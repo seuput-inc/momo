@@ -43,7 +43,154 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::agent::types::HistoryMessage;
+use crate::agent::{BackendId, types::HistoryMessage};
+use crate::agentctl::journal::items::ItemRecord;
+use crate::agentctl::service::{AgentControl, native_lane, types::ControlTab};
+use crate::sessions::deleted;
+
+/// A live request, never serialized with the transcript or a provider resume handle.
+pub(super) struct Recovery {
+    lane: String,
+    backend: BackendId,
+    session: String,
+    goal: Option<String>,
+    bot: Option<String>,
+    assignment: Option<(String, u64)>,
+}
+
+fn visible(session: &str, backend: Option<BackendId>) -> bool {
+    !session.is_empty()
+        && !deleted::mutating(session, None)
+        && !deleted::has_of(session, None, backend)
+}
+
+impl Recovery {
+    pub fn prepare(
+        lane: &str,
+        backend: BackendId,
+        session: String,
+        goal: Option<String>,
+        bot: Option<String>,
+    ) -> Option<Self> {
+        let (control, tab) = native_lane(lane, backend, Some(&session))?;
+        let assignment = Self::assignment(&control, &tab);
+        let bot = bot.or_else(|| control.bots().of_session(&session).map(|b| b.id.clone()));
+        if assignment.is_none() && bot.is_none() && goal.is_none() {
+            return None;
+        }
+        Some(Self {
+            lane: lane.to_owned(),
+            backend,
+            session,
+            goal,
+            bot,
+            assignment,
+        })
+    }
+
+    fn assignment(control: &AgentControl, tab: &ControlTab) -> Option<(String, u64)> {
+        control
+            .items()
+            .bound_worker(Some(&tab.tab_id), tab.session_path.as_deref())
+            .map(|(id, generation)| (id.to_owned(), generation))
+    }
+
+    fn rows(&self, control: &AgentControl, tab: &ControlTab) -> Option<Vec<ItemRecord>> {
+        if control
+            .host
+            .state()
+            .deleted_at_path(&self.session, None)
+            .is_some()
+            || tab.hidden
+            || tab.session_moved
+            || tab.session_held
+            || control.worker_revoked(tab)
+        {
+            return None;
+        }
+        if Self::assignment(control, tab) != self.assignment {
+            return None;
+        }
+        if let Some((id, generation)) = &self.assignment {
+            if !control.native_worker(tab) || self.bot.is_some() {
+                return None;
+            }
+            let item = control.items().get(id)?.clone();
+            let work = item.work.as_ref()?;
+            if !work.authorized()
+                || work.generation != *generation
+                || work.device.is_some()
+                || work.session.as_deref() != Some(&self.session)
+                || !item.is_open()
+                || control
+                    .host
+                    .state()
+                    .deleted_at_path(&item.session, None)
+                    .is_some()
+                || !visible(&item.session, None)
+            {
+                return None;
+            }
+            let bots = control.bots();
+            let owner = bots.of_session(&item.session)?;
+            return (owner.id == item.bot && !owner.paused && owner.moving.is_none())
+                .then(|| vec![item]);
+        }
+        let board = {
+            let bots = control.bots();
+            let Some(owner) = bots.of_session(&self.session) else {
+                return (self.bot.is_none()
+                    && tab.bot_chat_id.is_none()
+                    && bots.of_folder(&tab.cwd).is_none())
+                .then(Vec::new);
+            };
+            if self.bot.as_ref() != Some(&owner.id)
+                || tab.agent_worker
+                || owner.paused
+                || owner.moving.is_some()
+                || !crate::agentctl::runtime::same_bot_cwd(&owner.folder, &tab.cwd)
+                || tab.bot_chat_id.as_ref().is_some_and(|id| id != &owner.id)
+            {
+                return None;
+            }
+            owner.id.clone()
+        };
+        let store = control.items();
+        let mut items: Vec<_> = store
+            .bot_open(&board)
+            .filter(|item| {
+                item.session == self.session && item.bot == board && !item.snoozed(control.now())
+            })
+            .collect();
+        items.sort_by_key(|item| (item.status != "working", std::cmp::Reverse(item.number)));
+        Some(items.into_iter().take(16).cloned().collect())
+    }
+
+    fn snapshot(&self) -> Option<Vec<ItemRecord>> {
+        if !visible(&self.session, Some(self.backend)) {
+            return None;
+        }
+        let (control, tab) = native_lane(&self.lane, self.backend, Some(&self.session))?;
+        self.rows(&control, &tab)
+    }
+
+    /// Receipt validation can walk worktrees. Keep it off the async executor
+    /// and re-read authority, generation and evidence after that work finishes.
+    pub async fn current(self) -> Option<String> {
+        let rows = self.snapshot()?;
+        if rows.is_empty() && self.goal.is_none() {
+            return None;
+        }
+        let goal = self.goal.clone();
+        let (text, original) = tokio::task::spawn_blocking(move || {
+            let text = super::bot_rules::recovery(goal.as_deref(), &mut rows.clone());
+            (text, rows)
+        })
+        .await
+        .ok()?;
+        (self.snapshot()? == original && !text.is_empty()).then_some(text)
+    }
+}
 
 /// The request that carries the handoff.
 #[derive(Clone, Debug, PartialEq, Eq)]

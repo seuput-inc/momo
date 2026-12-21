@@ -75,12 +75,19 @@ pub fn route(input: &mut TurnInput, index: &str, guidance: &str) {
             system.push_str(index);
         }
     }
-    if !guidance.is_empty() {
-        let system = input.system_prompt.get_or_insert_default();
-        system.push_str("\n\n");
-        input.turn_context_start = Some(system.len());
-        system.push_str(guidance);
+    append_turn_context(input, guidance);
+}
+
+/// Skill guidance and recovery share a single per-turn tail. Moving this
+/// boundary on a second append would promote the first note into the cache.
+pub fn append_turn_context(input: &mut TurnInput, note: &str) {
+    if note.is_empty() {
+        return;
     }
+    let system = input.system_prompt.get_or_insert_default();
+    system.push_str("\n\n");
+    input.turn_context_start.get_or_insert(system.len());
+    system.push_str(note);
 }
 
 #[derive(Clone, Default)]
@@ -159,4 +166,28 @@ pub fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
         system.push_str(dynamic);
     }
     Some((system, prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_keeps_the_cache_bytes_and_instruction_digest_after_routing() {
+        for memory in [None, Some("memory")] {
+            for guidance in ["", "skill warning"] {
+                let mut input = standing("go".into(), ["rules 🎯"].into_iter().chain(memory), 1);
+                route(&mut input, "inventory", guidance);
+                let (before, end) = direct_system(&input).unwrap();
+                let (stable, _) = Sections::split(&before, &input);
+                append_turn_context(&mut input, "goal 🚀");
+                let (after, boundary) = direct_system(&input).unwrap();
+                let (current, tail) = Sections::split(&after, &input);
+                assert_eq!(&before[..end], &after[..boundary]);
+                assert_eq!(stable.digest(), current.digest());
+                assert_eq!(tail.unwrap(), format!("{guidance}\n\ngoal 🚀").trim_start());
+                assert_eq!(input.prompt, "go");
+            }
+        }
+    }
 }
