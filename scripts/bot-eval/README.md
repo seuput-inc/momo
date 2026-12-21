@@ -12,10 +12,10 @@ The ordinary Rust and Vitest suites run their own gates without invoking one ano
 | falsePass / validEvidence | Does the current assignment have a matching successful terminal tool receipt, and does item evidence still match the specification and generation? This does not judge the quality of the worker's code. |
 | toolHit | Top result of native capability ranking over a fixed, overlapping local catalog. |
 | prefixStability | The bridge rebuild and restore keep the same SHA-256 of the static bot section across board and memory edits. A changed soul must change the digest. |
-| memoryPrecision / memoryRecall | Correct selected candidates divided by all selections / all relevant candidates. Uses the lexical fallback with a same-session decoy. The mixed-language query misses one synonym at baseline. |
+| memoryPrecision / memoryRecall | Correct selected candidates divided by all selections / all relevant candidates. Exercises bilingual lexical matching with a same-session decoy. |
 | contaminationBlocked | Requests with no relevant memory, including commands and subagent prompts, return no candidates. |
 | duplicateNotices / deletedNotices / expiredNotices | Unexpected notices after a repeated idle event, a tombstone lookup that removes the tab, or expiry of a routine wake in the in-memory outbox. liveNotices checks positive controls, including the TTL boundary. |
 
-Error metrics require zero events. Success metrics require 100% except memoryRecall (80%). Scores use exact ratios before display rounding. Fixtures do not open real bot profiles, contact providers, send notifications or run a scheduler.
+Error metrics require zero events. Memory recall must reach 95% and all other success metrics must reach 100%. Scores use exact ratios before display rounding. Fixtures do not open real bot profiles, contact providers, send notifications or run a scheduler.
 
-The native `agentctl::trace::DecisionTrace` is caller-owned. Record a typed decision at the point it is made and read `since(last_sequence)` in order. The 256-record ring has no persistence or global reader. Only pass static cache bytes to `PrefixHash::of`. The probes exercise the API locally. Production call sites outside the module still need to opt in.
+Call `AgentControl::enable_decision_trace()` to opt in for one service and its clones. Read `decision_trace_since(last_sequence)` for finish checks, plan transitions, follow-up delivery checks, memory reviews and native context compilation. A sequence gap means records aged out of the 256-entry in-memory ring. Prefix fingerprints cover only the leading trusted instructions, stopping before any profile, path, bot identity or live context. No prompts, error text or identifying strings enter the trace.

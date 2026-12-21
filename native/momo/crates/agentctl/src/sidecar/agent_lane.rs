@@ -10,6 +10,7 @@ mod context;
 pub(super) mod goal;
 mod image_refs;
 mod mail;
+mod memory;
 mod queue;
 pub(super) mod stall;
 mod turn_scope;
@@ -2313,6 +2314,7 @@ pub(super) struct AgentBackend {
     /// a turn starts with a `<momo-bot-note>` when they differ, as omp's bridge sends `botNote`.
     bot_digest: Option<String>,
     bot_digest_sent: Option<String>,
+    memory: memory::Memory,
     /// The digest the turn in flight carries; it is the conversation's once that turn was delivered.
     bot_digest_carried: Option<String>,
     /// Another session's agent opened this chat (`agent_control_worker`, `momo open`): the worker contract rides each
@@ -2579,6 +2581,7 @@ impl AgentBackend {
             bot: None,
             bot_digest: None,
             bot_digest_sent: None,
+            memory: Default::default(),
             bot_digest_carried: None,
             speed: saved_speed,
             handle_changed: false,
@@ -3201,6 +3204,7 @@ impl AgentBackend {
         let AgentEvent::TurnFinished { reason, .. } = event else {
             return;
         };
+        self.memory.finish(reason.delivered());
         self.note_scope_turn_finished(event);
         if !reason.delivered() {
             let _ = self.restore_mail(false);
@@ -3779,6 +3783,7 @@ impl AgentBackend {
         self.worker_contract_pending =
             self.worker && !super::bot_rules::takes_instructions(backend);
         self.contract_sent = false;
+        self.memory = Default::default();
         self.bot_digest_sent = None;
         self.bot_digest_carried = None;
         self.hold_worker_mark();
@@ -3947,6 +3952,7 @@ impl AgentBackend {
             compaction,
             Some(CompactionChange::Completed | CompactionChange::Ended { confirmed: true })
         ) {
+            self.memory = Default::default();
             self.context_usage.on_compacted(now_ms);
         }
         frames.extend(compaction_frames(compaction));
@@ -5605,7 +5611,8 @@ impl AgentBackend {
                 }
                 let text = self.prompt_text(text);
                 self.mcp_context = self.mcp_instructions(cwd, now_ms);
-                let mut input = self.turn_input(text);
+                let (mut input, memory) =
+                    self.prepare_input(tab, text, active_triple.is_none() || replacing);
                 input.permission_scope = self.turn_scope.take();
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
@@ -5663,6 +5670,9 @@ impl AgentBackend {
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
                         include_recovery(recovery, &mut input).await;
+                        if let Some(memory) = memory {
+                            memory.inject(&mut input);
+                        }
                         submitted = true;
                         adapter.send_turn(&guard, input).await
                     } else if let Some((
@@ -5725,6 +5735,9 @@ impl AgentBackend {
                                             Err(err)
                                         } else {
                                             include_recovery(recovery, &mut input).await;
+                                            if let Some(memory) = memory {
+                                                memory.inject(&mut input);
+                                            }
                                             submitted = true;
                                             let res = adapter.send_turn(&session, input).await;
                                             let history = adapter.session_messages(&session).await;
@@ -5868,7 +5881,21 @@ impl AgentBackend {
                     .map_or(tab, |h| h.native_id.as_str())
                     .to_owned();
                 self.mcp_context = self.mcp_instructions(cwd, now_ms);
-                let mut input = self.turn_input(text);
+                // A live steer supplies user input only. Do not replace the
+                // pending receipt of the turn that is already running.
+                let (mut input, memory) = if running {
+                    let (sections, stable) = self.instruction_sections(false);
+                    (
+                        context_compiler::standing(
+                            text,
+                            sections.iter().map(|s| s.text.as_str()),
+                            stable,
+                        ),
+                        None,
+                    )
+                } else {
+                    self.prepare_input(tab, text, false)
+                };
                 input.attachments = attachments;
                 self.choose_turn_options(parsed, &mut input);
                 let turn_state = Arc::clone(&self.turn_state);
@@ -5938,6 +5965,9 @@ impl AgentBackend {
                         Failed(AgentError),
                     }
                     let guard = session.lock().await;
+                    if let Some(memory) = memory {
+                        memory.inject(&mut input);
+                    }
                     let mut effective_turn_gen = input.turn_gen;
                     let mut effective_turn_id = input.turn_id.clone();
                     let outcome = if preallocated_fallback.is_some() {
@@ -6107,6 +6137,7 @@ impl AgentBackend {
                     .map_err(|err| Fault::new(err.code(), err.to_string()))?;
                 if changed {
                     self.turn_observer.manual_compaction_completed(now_ms);
+                    self.memory = Default::default();
                     self.context_usage.on_compacted(now_ms);
                     self.outbox
                         .extend(compaction_frames(Some(CompactionChange::Completed)));
@@ -6231,6 +6262,9 @@ impl AgentBackend {
                     ));
                 };
                 let changed = self.bot.as_ref() != Some(&bot);
+                if changed {
+                    self.memory = Default::default();
+                }
                 self.bot = Some(bot);
                 self.bot_digest = parsed.get("context").map(super::bot_rules::digest);
                 if !super::bot_rules::takes_instructions(self.backend) {
@@ -7008,6 +7042,10 @@ impl AgentBackend {
 
     /// The inspector's ordered sections and the count before live context.
     fn standing_instruction_sections(&self) -> (Vec<context::InstructionSection>, usize) {
+        self.instruction_sections(true)
+    }
+
+    fn instruction_sections(&self, inspector: bool) -> (Vec<context::InstructionSection>, usize) {
         let backend = crate::agent::backend_display_name(self.backend);
         let mut sections: Vec<context::InstructionSection> = Vec::new();
         // Preserve the first section and its original bytes. Never fold case,
@@ -7111,7 +7149,7 @@ impl AgentBackend {
         }
         // Mutable notes always follow the cacheable instruction prefix. They
         // are data and never take part in deduplicating instructions.
-        if let Some(bot) = self.bot.as_ref() {
+        if inspector && let Some(bot) = self.bot.as_ref() {
             sections.push(context::InstructionSection {
                 label: "MEMORY.md",
                 category: "systemContext",
@@ -7138,8 +7176,8 @@ impl AgentBackend {
         )
     }
 
-    /// Both prompts and steers use exactly the inspector's sections. A worker on
-    /// a generic PTY gets its contract in `prompt_text` instead.
+    /// Offline rendering of the inspector with a full snapshot.
+    #[cfg(test)]
     fn turn_input(&self, text: String) -> TurnInput {
         let (sections, stable) = self.standing_instruction_sections();
         context_compiler::standing(text, sections.iter().map(|s| s.text.as_str()), stable)
@@ -7183,6 +7221,7 @@ impl AgentBackend {
         self.worker_contract_pending = false;
         self.contract_sent = false;
         // The new conversation holds no digest yet: its first turn carries one.
+        self.memory = Default::default();
         self.bot_digest_sent = None;
         self.bot_digest_carried = None;
         // The new conversation is untitled; a request still on its way names the old one and is called off.
@@ -7259,6 +7298,7 @@ impl AgentBackend {
     /// tab stops, restarts or quits, so nobody can answer them); returns their cards' `cancel`
     /// frames.
     pub(super) fn stop(&mut self) -> Vec<Value> {
+        self.memory = Default::default();
         self.judge.cancel();
         self.judge.admitted = None;
         self.promoting.clear();

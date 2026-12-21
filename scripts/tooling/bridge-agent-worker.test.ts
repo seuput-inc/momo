@@ -8,17 +8,7 @@ import { methods, WORKER_CONTRACT } from "../../resources/gui-bridge/agent-contr
 import { install } from "../../resources/gui-bridge/agent-control-install";
 import { botWriteRefusal } from "../../resources/gui-bridge/modes/bot-write-guard";
 import { BOT_ENTRY, BOT_NOTE_TYPE } from "../../resources/gui-bridge/modes/bots-contracts";
-import {
-	botDigest,
-	botNote,
-	botSection,
-	latestBot,
-	loadedMemory,
-	memoryUpdate,
-	parseBotContext,
-	quotedMemory,
-} from "../../resources/gui-bridge/modes/bots-core";
-import budgets from "../../resources/gui-bridge/modes/context-compiler.json";
+import { botDigest, botNote, botSection, latestBot, parseBotContext } from "../../resources/gui-bridge/modes/bots-core";
 import { type JournalEntry, withTurnSections } from "../../resources/gui-bridge/prompt-sections";
 
 vi.mock("../../resources/gui-bridge/omp/pi-coding-agent/config/registry", () => ({
@@ -130,7 +120,7 @@ it("keeps OMP identity byte-stable while board, host, goals, events and memory c
 	if (!first || !next) throw new Error("Expected bot contexts");
 	const before = botNote(first, [], "go", "- kept\n- old");
 	const branch = [{ type: "custom_message", customType: BOT_NOTE_TYPE, details: before }];
-	const after = botNote(next, branch, "go", "- kept\n- new");
+	const after = botNote(next, branch, "go", "Added:\n<<<\n- new\n>>>");
 	expect(Buffer.from(botSection(first.bot, "고정 역할"))).toEqual(Buffer.from(botSection(next.bot, "고정 역할")));
 	expect(after?.content).toContain("No open items.");
 	expect(after?.content).toContain("Host: RAM low · slots 1/2.");
@@ -138,10 +128,10 @@ it("keeps OMP identity byte-stable while board, host, goals, events and memory c
 	expect(after?.content).toContain("Recent events:\ntime 2");
 	expect(after?.content).toContain("- new");
 	expect(after?.content).not.toContain("- kept");
-	expect(botNote(next, [{ ...branch[0], details: after }], "go", "- kept\n- new")).toBeNull();
+	expect(botNote(next, [{ ...branch[0], details: after }], "go")).toBeNull();
 });
 
-it("matches native UTF-8 budgets and preserves memory fences on overflow", () => {
+it("matches native digest UTF-8 budgets on overflow", () => {
 	const rows = Array.from({ length: 50 }, (_, i) => ({
 		number: i + 1,
 		title: overflow.row.repeat(140),
@@ -167,18 +157,6 @@ it("matches native UTF-8 budgets and preserves memory fences on overflow", () =>
 	expect(digest).toContain("Host: RAM low · slots 1/2.");
 	expect(digest).toContain("no host MCP servers");
 	expect(digest).not.toContain("�");
-	const loaded = loadedMemory(overflow.row.repeat(9000));
-	expect(hash(quotedMemory(loaded))).toBe(overflow.quotedMemorySha256);
-	const fenced = quotedMemory(loadedMemory(">".repeat(100_000)));
-	expect(Buffer.byteLength(fenced)).toBeLessThanOrEqual(budgets.memory);
-	const [, open, body, close] = fenced.split("\n");
-	expect(open?.length).toBe(close?.length);
-	expect(body).toContain(budgets.truncated);
-	expect(body).not.toContain(close);
-	const list = (letter: string) => loadedMemory(`- same\n- ${letter.repeat(14000)}`);
-	const update = memoryUpdate(list("a"), list("b")) ?? "";
-	expect(Buffer.byteLength(update)).toBeLessThanOrEqual(budgets.memory);
-	expect(update).toContain(quotedMemory(list("b")));
 });
 
 it("nudges only active bots with multiple ready items, even with no free slots", () => {
@@ -228,7 +206,7 @@ it("keeps investigations on worker and reserves fastHelper for simple checks acr
 });
 
 it("keeps coordinator batching guidance aligned with the host plan schema", () => {
-	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false }, null);
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
 	const orchestration = guide("orchestration");
 	const schema = desktop.hostTools.find(tool => tool.name === "momo_ptc")?.parameters.properties;
 	const allowed = schema?.steps?.items.properties.tool.enum;
@@ -288,7 +266,10 @@ describe("worker system maintenance", () => {
 	});
 
 	it("keeps the bot coordinator guard and directs system work outside the bot folder", async () => {
-		const instructions = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false }, null);
+		const instructions = botSection(
+			{ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false },
+			null,
+		);
 		expect(instructions).toContain("worktree: false and an existing working folder outside bot folders");
 		const refusal = await botWriteRefusal(
 			"/bots/ada",

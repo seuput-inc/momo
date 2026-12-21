@@ -6230,12 +6230,27 @@ impl Lane {
             .and_then(|_| self.recovery(session, frame["bot"].as_str()));
         let bridge = run.bridge.clone();
         let id = id.to_owned();
+        let memory = frame["memory"] == true;
+        let bot = frame["bot"].as_str().map(str::to_owned);
+        let cursor = frame.get("cursor").cloned();
         tokio::spawn(async move {
-            let note = match request {
-                Some(request) => request.current().await,
-                None => None,
+            let params = if memory {
+                let update = tokio::task::spawn_blocking(move || {
+                    request?.memory(bot.as_deref()?, cursor.as_ref())
+                })
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+                json!({"id":id,"note":update["note"],"cursor":update["cursor"]})
+            } else {
+                let note = match request {
+                    Some(request) => request.current().await,
+                    None => None,
+                };
+                json!({"id":id,"note":note})
             };
-            let params = serde_json::value::to_raw_value(&json!({"id":id,"note":note})).ok();
+            let params = serde_json::value::to_raw_value(&params).ok();
             let _ = bridge
                 .request("work_context.resolve", params, Some(Duration::from_secs(1)))
                 .await;

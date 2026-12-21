@@ -1,0 +1,344 @@
+//! Only a delivered turn can advance the baseline. A send racing with a
+//! reset may fill its own receipt, never the replacement lane's receipt.
+use super::*;
+use crate::agentctl::trace::{Decision, PrefixHash};
+use std::sync::OnceLock;
+
+struct Delivered {
+    cursor: Value,
+    // Stateless APIs need the same bounded notes on their next wire request.
+    // Keep them out of conversation history, journals and provider metadata.
+    replay: String,
+}
+
+#[derive(Default)]
+pub(super) struct Memory {
+    held: Option<Delivered>,
+    pending: Option<Arc<OnceLock<Delivered>>>,
+}
+
+impl Memory {
+    pub(super) fn finish(&mut self, delivered: bool) {
+        if let Some(pending) = self.pending.take() {
+            self.held = Arc::into_inner(pending)
+                .and_then(OnceLock::into_inner)
+                .filter(|_| delivered);
+        }
+    }
+}
+
+pub(super) struct Request {
+    recovery: super::super::handoff::Recovery,
+    bot: String,
+    previous: Option<Delivered>,
+    receipt: Arc<OnceLock<Delivered>>,
+    direct: bool,
+}
+
+impl Request {
+    pub(super) fn inject(self, input: &mut TurnInput) {
+        let Self {
+            recovery,
+            bot,
+            previous,
+            receipt,
+            direct,
+        } = self;
+        let Some(mut update) = recovery.memory(&bot, previous.as_ref().map(|h| &h.cursor)) else {
+            return;
+        };
+        let mut replay = String::new();
+        if direct
+            && update["snapshot"] == false
+            && let Some(held) = previous
+        {
+            let bytes = update["note"].as_str().map_or(0, |note| note.len() + 2);
+            if held.replay.len() + bytes > context_compiler::BUDGETS.memory {
+                let Some(snapshot) = recovery.memory(&bot, None) else {
+                    return;
+                };
+                update = snapshot;
+            } else {
+                replay = held.replay;
+                input.prior_memory = Some(replay.clone());
+            }
+        }
+        if let Some(note) = update["note"].as_str() {
+            context_compiler::append_turn_context(input, note);
+            if direct {
+                if !replay.is_empty() {
+                    replay.push_str("\n\n");
+                }
+                replay.push_str(note);
+            }
+        }
+        let _ = receipt.set(Delivered {
+            cursor: update["cursor"].take(),
+            replay,
+        });
+    }
+}
+
+impl AgentBackend {
+    pub(super) fn prepare_input(
+        &mut self,
+        tab: &str,
+        text: String,
+        fresh: bool,
+    ) -> (TurnInput, Option<Request>) {
+        let (sections, stable) = self.instruction_sections(false);
+        let input =
+            context_compiler::standing(text, sections.iter().map(|s| s.text.as_str()), stable);
+        let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());
+        let owner = crate::agentctl::service::native_lane(tab, self.backend, session);
+        if let Some((control, _)) = &owner {
+            // Stop at the first externally supplied section. Even cacheable
+            // profile, path, SOUL and inventory bytes must never reach trace.
+            control.trace_decision(|| {
+                let trusted = sections[..stable]
+                    .iter()
+                    .take_while(|s| {
+                        matches!(
+                            s.label,
+                            "Momo CLI tools"
+                                | "Worker contract"
+                                | "System maintenance"
+                                | "Bot instructions"
+                        )
+                    })
+                    .map(|s| s.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                Decision::CachePrefix {
+                    hash: PrefixHash::of(trusted.as_bytes()),
+                }
+            });
+        }
+        let previous = std::mem::take(&mut self.memory).held.filter(|_| !fresh);
+        let request = (|| {
+            let bot = self.bot.as_ref()?.id.clone();
+            let session = owner?.1.session_path?;
+            let recovery = super::super::handoff::Recovery::prepare(
+                tab,
+                self.backend,
+                session,
+                None,
+                Some(bot.clone()),
+                self.inherited_goal.as_ref(),
+            )?;
+            let receipt = Arc::default();
+            self.memory.pending = Some(Arc::clone(&receipt));
+            Some(Request {
+                recovery,
+                bot,
+                previous,
+                receipt,
+                direct: matches!(self.backend, BackendId::DirectApi(_)),
+            })
+        })();
+        (input, request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{
+        DirectApiProvider,
+        ProviderCliKind::{Antigravity, ClaudeCode, Codex},
+    };
+    use crate::agentctl::journal::{bots::BotRecord, system_clock};
+    use crate::agentctl::service::{self, Files, host::Caps, tuning::Tuning};
+    use crate::ports::{Port, apply_state};
+    use crate::sidecar::{bot_rules, handoff::Handoff};
+
+    fn turn(lane: &mut AgentBackend, fresh: bool, delivered: bool) -> TurnInput {
+        let (mut input, request) = lane.prepare_input("lane958", "private prompt".into(), fresh);
+        context_compiler::route(&mut input, "untrusted inventory", "warning");
+        request.unwrap().inject(&mut input);
+        lane.settle_turn(&AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: if delivered {
+                TurnFinishReason::Completed
+            } else {
+                TurnFinishReason::Interrupted
+            },
+            resume_handle: None,
+        });
+        input
+    }
+
+    #[tokio::test]
+    async fn memory_follows_only_delivered_live_turns_and_preserves_the_prefix() {
+        let id = 0x958_0000_0000;
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let port =
+            Port::open(&crate::server::test_events(&frames), id, Default::default()).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let ctl = AgentControl::new(
+            port.clone(),
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        let folder = scratch.path().to_str().unwrap();
+        let session = "memory958";
+        let path = scratch.path().join("MEMORY.md");
+        std::fs::write(scratch.path().join("SOUL.md"), "private identity").unwrap();
+        ctl.bots().add(BotRecord {
+            id: "b958".into(),
+            folder: folder.into(),
+            home: Some(session.into()),
+            ..Default::default()
+        });
+        service::test_register(id, ctl.clone());
+        ctl.enable_decision_trace();
+        let mut seq = 0;
+        let mut publish = |backend: BackendId, deleted: Value, enabled: bool| {
+            seq += 1;
+            let state = json!({"enabled":enabled,"deleted":deleted,"tabs":[{"status":"ready","tabId":"tab958","laneTab":"lane958","sessionPath":session,"cwd":folder,"backend":backend}]});
+            apply_state(&port, seq, &state.to_string()).unwrap();
+        };
+        for backend in [
+            BackendId::ProviderCli(ClaudeCode),
+            BackendId::ProviderCli(Codex),
+            BackendId::ProviderCli(Antigravity),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            publish(backend, json!({}), true);
+            let mut lane = AgentBackend::new(
+                backend,
+                None,
+                None,
+                Some(ResumeHandle::new(backend, session)),
+            );
+            lane.bot = Some(bot_rules::BotRules {
+                id: "b958".into(),
+                folder: folder.into(),
+                name: "Ada".into(),
+                first_run: false,
+            });
+            let cursor = ctl.decision_trace_since(0).last().map_or(0, |r| r.sequence);
+            let base = "private 메모 🚀 ".repeat(32);
+            std::fs::write(&path, format!("{base}\nold\ntoken=hidden_key")).unwrap();
+            let first = turn(&mut lane, true, true);
+            let (system, end) = context_compiler::direct_system(&first).unwrap();
+            assert!(system.contains(&base) && !system.contains("hidden_key"));
+            std::fs::write(&path, format!("{base}\nnew\ntoken=hidden_key")).unwrap();
+            let second = turn(&mut lane, false, true);
+            let delta = second.system_prompt.as_deref().unwrap();
+            assert!(
+                delta.contains("\"removed\":[1]")
+                    && delta.contains("\"text\":\"new\"")
+                    && !delta.contains(&base)
+                    && !delta.contains("hidden_key"),
+                "{delta}"
+            );
+            let (wire, boundary) = context_compiler::direct_system(&second).unwrap();
+            assert_eq!(&system[..end], &wire[..boundary]);
+            if matches!(backend, BackendId::DirectApi(_)) {
+                assert_eq!(wire.matches(&base).count(), 1);
+                assert!(!json!(second).to_string().contains(&base));
+            }
+            let trace = ctl.decision_trace_since(cursor);
+            let common = bot_rules::instructions(
+                lane.bot.as_ref().unwrap(),
+                crate::agent::backend_display_name(backend),
+            )
+            .0;
+            assert_eq!(trace.len(), 2);
+            for record in trace {
+                assert_eq!(
+                    record.decision,
+                    Decision::CachePrefix {
+                        hash: PrefixHash::of(common.as_bytes())
+                    }
+                );
+                assert!(!json!(record).to_string().contains("private"));
+            }
+            let same = turn(&mut lane, false, true);
+            assert!(!same.system_prompt.unwrap().contains("MEMORY.md, as notes"));
+            lane.begin_turn(None);
+            lane.translate_current(
+                &AgentEvent::SessionStateChanged {
+                    state: crate::agent::SessionLifecycleState::Running,
+                    detail: Some(DETAIL_COMPACTED.into()),
+                },
+                session,
+                123,
+            );
+            assert!(
+                turn(&mut lane, false, false)
+                    .system_prompt
+                    .unwrap()
+                    .contains(&base)
+            );
+            assert!(
+                turn(&mut lane, false, true)
+                    .system_prompt
+                    .unwrap()
+                    .contains(&base)
+            );
+            assert!(
+                turn(&mut lane, true, true)
+                    .system_prompt
+                    .unwrap()
+                    .contains(&base)
+            );
+            for (deleted, enabled) in [
+                (json!({"byPath":[{"path":session,"at":1}]}), true),
+                (json!({"byId":{session:1.0}}), true),
+                (json!({}), false),
+            ] {
+                let (mut input, request) = lane.prepare_input("lane958", "go".into(), true);
+                publish(backend, deleted, enabled);
+                request.unwrap().inject(&mut input);
+                assert!(!input.system_prompt.unwrap().contains(&base));
+                publish(backend, json!({}), true);
+            }
+            ctl.bots().change("b958", |bot| bot.paused = true);
+            assert!(
+                !turn(&mut lane, false, true)
+                    .system_prompt
+                    .unwrap()
+                    .contains(&base)
+            );
+            ctl.bots().change("b958", |bot| bot.paused = false);
+            assert!(
+                turn(&mut lane, false, true)
+                    .system_prompt
+                    .unwrap()
+                    .contains(&base)
+            );
+            lane.bot.as_mut().unwrap().id = "wrong".into();
+            assert!(
+                !turn(&mut lane, true, true)
+                    .system_prompt
+                    .unwrap()
+                    .contains(&base)
+            );
+        }
+        publish(BackendId::Omp, json!({}), true);
+        let stock = Handoff::default()
+            .stock_recovery("lane958", session.into(), "stock958", Some("b958".into()))
+            .unwrap();
+        let first = stock.memory("b958", None).unwrap();
+        assert_eq!(first["snapshot"], true);
+        std::fs::write(
+            &path,
+            format!("{}\nnew stock", "private 메모 🚀 ".repeat(32)),
+        )
+        .unwrap();
+        assert_eq!(
+            stock.memory("b958", Some(&first["cursor"])).unwrap()["snapshot"],
+            false
+        );
+        assert!(stock.memory("wrong", None).is_none());
+        publish(BackendId::Omp, json!({"byId":{"stock958":1.0}}), true);
+        assert!(stock.memory("b958", None).is_none());
+        service::test_unregister(id);
+        port.close();
+    }
+}

@@ -42,6 +42,35 @@ export function shouldRecall(prompt: string, agentKind: string | undefined): boo
 // Terms
 // ---------------------------------------------------------------------------------------------
 
+// Only whole, stemmed tokens share a concept. Expanding substrings would turn e.g. 캐시미어 into "cache".
+const ALIASES = new Map<string, string[]>();
+for (const group of [
+	["cache", "캐시", "caches", "cached", "caching"],
+	["invalidation", "무효화", "invalidate", "invalidated"],
+	["session", "세션", "sessions"],
+	["recovery", "복구", "recover"],
+	["memory", "메모리"],
+	["database", "데이터베이스", "db"],
+	["backup", "백업", "backups"],
+	["server", "서버", "servers"],
+	["network", "네트워크"],
+	["timeout", "타임아웃", "timeouts"],
+	["retry", "재시도", "retries"],
+	["error", "오류", "에러", "errors"],
+	["log", "로그", "logs"],
+	["permission", "권한", "permissions"],
+	["authentication", "인증"],
+	["build", "빌드", "builds"],
+	["test", "테스트", "tests", "testing"],
+	["release", "릴리스", "릴리즈", "releases"],
+	["deployment", "배포", "deploy", "deployments"],
+	["rollback", "롤백"],
+	["update", "업데이트", "updates"],
+	["signing", "서명"],
+]) {
+	for (const term of group) ALIASES.set(term, group);
+}
+
 /**
  * Korean particles and copula endings a noun carries in a prompt (`메모리도`, `테일스케일로`, `검토가`), longest first so
  * `으로` wins over `로`. The server's search adds a prefix term for such a stem itself (ai-memory-store `fts_query.rs`
@@ -60,6 +89,7 @@ const PARTICLES = [
 	"한테서",
 	"까지는",
 	"부터는",
+	"이라도",
 	"이랑",
 	"에서",
 	"으로",
@@ -70,6 +100,8 @@ const PARTICLES = [
 	"처럼",
 	"보다",
 	"마다",
+	"라도",
+	"조차",
 	"이나",
 	"라고",
 	"라는",
@@ -113,6 +145,7 @@ export function koreanStem(token: string): string {
 	const tail = token.slice(MIN_STEM_SYLLABLES).search(VERB_TAIL);
 	let stem = tail >= 0 ? token.slice(0, MIN_STEM_SYLLABLES + tail) : token;
 	for (let stripped = 0; stripped < MAX_PARTICLES; stripped++) {
+		if (ALIASES.has(stem)) break; // The 도 in 재시도 is part of the noun.
 		const particle = PARTICLES.find(
 			candidate => stem.endsWith(candidate) && stem.length - candidate.length >= MIN_STEM_SYLLABLES,
 		);
@@ -128,6 +161,8 @@ export function koreanStem(token: string): string {
  */
 const STOPWORDS: Record<string, true> = Object.fromEntries(
 	[
+		// After a Latin token, a particle such as 에서도 is a separate token, never a second topic.
+		...PARTICLES,
 		// ai-memory-store fts_query.rs DEFAULT_STOPWORDS
 		..."a an and are as at be been but by can could did do does for from had has have how i if in is it its me my of on or our she should so that the their them they this to was we were what when where which who why will with would you your".split(
 			" ",
@@ -148,13 +183,17 @@ function meaningful(term: string): boolean {
 	return term.length >= 2 && !/^\d{1,2}$/.test(term);
 }
 
+function* recallTokens(text: string) {
+	for (const match of text.normalize("NFKC").toLowerCase().matchAll(TOKEN)) {
+		const stem = koreanStem(match[0]);
+		if (meaningful(stem) && meaningful(match[0])) yield { word: match[0], stem };
+	}
+}
+
 /** The distinct content terms of `text` (lowercased, stemmed, stopwords and one-letter words out), in order. */
 export function contentTerms(text: string): string[] {
 	const terms = new Set<string>();
-	for (const match of text.toLowerCase().matchAll(TOKEN)) {
-		const stem = koreanStem(match[0]);
-		if (meaningful(stem) && meaningful(match[0])) terms.add(stem);
-	}
+	for (const { stem } of recallTokens(text)) terms.add(stem);
 	return [...terms];
 }
 
@@ -165,26 +204,30 @@ const QUERY_MAX_WORDS = 24;
 
 /**
  * The `memory_query` text for a prompt: each content word as typed (the server adds its own prefix stem since C4) and
- * its Korean stem (`koreanStem`), OR-joined by the server. Empty when the prompt has no content word (a greeting).
+ * its Korean stem (`koreanStem`), OR-joined by the server. Use remaining slots for aliases so translations cannot
+ * displace literal terms. A Hangul prefix also retrieves a noun with an attached particle in the index.
  */
 export function recallQuery(prompt: string): string {
 	const words = new Set<string>();
-	for (const match of prompt.slice(0, QUERY_PROMPT_CHARS).toLowerCase().matchAll(TOKEN)) {
-		const stem = koreanStem(match[0]);
-		if (!meaningful(stem) || !meaningful(match[0])) continue;
-		words.add(match[0]);
+	const aliases = new Set<string>();
+	for (const { word, stem } of recallTokens(prompt.slice(0, QUERY_PROMPT_CHARS))) {
+		words.add(word);
 		words.add(stem);
+		for (const alias of ALIASES.get(stem) ?? []) {
+			if (alias !== stem) aliases.add(HANGUL_ONLY.test(alias) ? `${alias}*` : alias);
+		}
 		if (words.size >= QUERY_MAX_WORDS) break;
 	}
+	for (const alias of aliases) words.add(alias);
 	return [...words].slice(0, QUERY_MAX_WORDS).join(" ");
 }
 
-/** Two terms match when equal or one is a prefix of the other long enough to mean something (`테일스케일`, `tailscaled`). */
+/** Match known stems as whole concepts. A shared prefix alone would conflate 로그 and 로그인. */
 function termsMatch(a: string, b: string): boolean {
-	if (a === b) return true;
+	if (a === b || ALIASES.get(a)?.includes(b)) return true;
 	const [short, long] = a.length <= b.length ? [a, b] : [b, a];
 	const minimum = HANGUL_ONLY.test(short) ? MIN_STEM_SYLLABLES : 4;
-	return short.length >= minimum && long.startsWith(short);
+	return !ALIASES.has(short) && short.length >= minimum && long.startsWith(short);
 }
 
 /** How many of the query's terms appear in `terms`. */
@@ -456,7 +499,9 @@ export function codeRuleSelect(
 	candidates: readonly RecallCandidate[],
 	stats?: RecallTermStats,
 ): RecallCandidate[] {
-	const query = contentTerms(prompt);
+	// Count a concept only once toward the two-term minimum and IDF coverage. Keep corpus keys in the original
+	// language so the existing incremental counts and new conclusions use the same vocabulary.
+	const query = [...new Map(contentTerms(prompt).map(term => [ALIASES.get(term)?.[0] ?? term, term])).values()];
 	const needed = requiredTerms(query.length);
 	const seen =
 		stats && stats.n > 0

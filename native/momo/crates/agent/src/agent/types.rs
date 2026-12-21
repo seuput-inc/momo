@@ -851,6 +851,10 @@ pub struct TurnInput {
     /// Only local assembly knows the boundary, never a wire request.
     #[serde(skip)]
     pub memory_start: Option<usize>,
+    /// Direct API only. Previously delivered reference data for stateless
+    /// requests, scoped to the live runtime and never serialized.
+    #[serde(skip)]
+    pub prior_memory: Option<String>,
     /// Separately replaceable inventory and the following per-turn guidance.
     #[serde(skip)]
     pub capabilities_start: Option<usize>,
@@ -895,6 +899,7 @@ impl TurnInput {
             sub_provider_override: None,
             system_prompt: None,
             memory_start: None,
+            prior_memory: None,
             capabilities_start: None,
             turn_context_start: None,
             speed: None,

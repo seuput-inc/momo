@@ -31,38 +31,36 @@ import {
 	BOT_METHOD,
 	BOT_NOTE_TYPE,
 	BOT_SECTION_ID,
+	type BotContext,
 	type BotHomeManager,
 	botHomeOf,
-	MEMORY_FILE,
 	requireBotHome,
 	SOUL_FILE,
 } from "./bots-contracts";
-import { botNote, botSection, chatFacts, latestBot, parseBotContext, sameBot } from "./bots-core";
+import { botNote, botSection, chatFacts, latestBot, latestNote, parseBotContext, sameBot } from "./bots-core";
+import BUDGETS from "./context-compiler.json" with { type: "json" };
 import { boundEnv, record } from "./shared";
 
 /** The slice of omp's ExtensionAPI this module uses (no omp imports, like prompt-sections.ts). */
-interface BotHost extends PromptSectionHost {
-	on(event: "session_compact", handler: (event: unknown, ctx: WorkContext) => void): void;
+type BotHost = {
 	on(
 		event: "before_agent_start",
 		handler: (
 			event: { prompt?: string; systemPrompt: string[] },
-			ctx: { agent: { kind: string }; sessionManager: { getBranch(): readonly JournalEntry[] } },
-		) => { message: Record<string, unknown> } | undefined,
+			ctx: WorkContext,
+		) => Promise<{ message: Record<string, unknown> } | undefined>,
 	): void;
 	on(
-		event: "session_start" | "session_switch",
-		handler: (
-			event: unknown,
-			ctx: { agent: { kind: string }; sessionManager: { getBranch(): readonly JournalEntry[] } },
-		) => void,
+		event: "session_compact" | "session_start" | "session_switch" | "session_branch" | "session_tree",
+		handler: (event: unknown, ctx: WorkContext) => void,
 	): void;
 	on(
 		event: "tool_call",
 		handler: (event: { toolName: string; input?: unknown }) => Promise<{ block: true; reason: string } | undefined>,
 	): void;
 	pi: { AgentRegistry: { global(): { get(id: string): { session: unknown } | undefined } }; MAIN_AGENT_ID: string };
-}
+} & PromptSectionHost &
+	ContextHookHost;
 
 /** Makes the session's connections match the scope just set (the MCP module loads stock, so only when one is in play). */
 async function enforceScope(session: unknown, widened: boolean): Promise<void> {
@@ -110,32 +108,109 @@ interface WorkContext {
 }
 
 const WORK_CONTEXT = "momo.work-context";
-const pending = new Map<string, (note: unknown) => void>();
+interface ContextReply {
+	note: unknown;
+	cursor: unknown;
+}
+const pending = new Map<string, (reply?: ContextReply) => void>();
 
 /** Re-arm for the next request, leaving ordinary tool rounds off stock's context clone path. */
 function armWorkContext(ctx: WorkContext): void {
 	if (ctx.agent.kind === "main") armContextHook(WORK_CONTEXT, ctx.sessionManager)();
 }
 
-/** Append only to stock's per-request projection. Never journal the note, put
- * it in the system prompt or reuse a result after the session changes. */
-async function workContext(event: { messages: readonly unknown[] }, ctx: WorkContext) {
+/** The core authorizes each read against the live session. Recheck identity
+ * after *both* replies to avoid delivering the first across a session change. */
+async function requestContext(
+	ctx: WorkContext,
+	context: BotContext | undefined,
+	request: { work?: boolean; memory?: boolean; cursor?: object },
+) {
 	const env = boundEnv();
-	if (ctx.agent.kind !== "main" || !env || !event.messages.length) return;
+	if (ctx.agent.kind !== "main" || !env) return;
 	const manager = ctx.sessionManager;
 	const home = botHomeOf(manager);
 	if (!home.sessionPath || !home.sessionId) return;
-	const bot = latestBot(manager.getBranch())?.bot.id;
-	const id = randomUUID();
-	const { promise, resolve } = Promise.withResolvers<unknown>();
-	pending.set(id, resolve);
-	const timer = setTimeout(() => resolve(undefined), 1000);
+	const ask = async (memory: boolean) => {
+		const id = randomUUID();
+		const { promise, resolve } = Promise.withResolvers<ContextReply | undefined>();
+		pending.set(id, resolve);
+		const timer = setTimeout(() => resolve(undefined), 1000);
+		try {
+			env.emit({
+				type: "work_context",
+				id,
+				session: home.sessionPath,
+				sessionId: home.sessionId,
+				bot: context?.bot.id,
+				...(memory && { memory: true }),
+				...(memory && request.cursor && { cursor: request.cursor }),
+			});
+			return { id, ...(await promise) };
+		} finally {
+			clearTimeout(timer);
+			pending.delete(id);
+		}
+	};
 	try {
-		env.emit({ type: "work_context", id, session: home.sessionPath, sessionId: home.sessionId, bot });
-		const content = await promise;
-		if (typeof content !== "string" || !content || latestBot(manager.getBranch())?.bot.id !== bot) return;
+		const [work, memory] = await Promise.all([
+			request.work ? ask(false) : undefined,
+			request.memory && context ? ask(true) : undefined,
+		]);
 		requireBotHome(home, botHomeOf(manager));
 		requireBotHome(home, botHomeOf(env.session().sessionManager));
+		const current = latestBot(manager.getBranch());
+		if (context ? !sameBot(current, context) : current) return;
+		const live = typeof work?.note === "string" ? work.note : undefined;
+		// A change must fit in full. Dropping a malformed update also drops
+		// the cursor, so the next request cannot build on an unseen delta.
+		const cursor = memory?.cursor;
+		const note = typeof memory?.note === "string" && memory.note ? memory.note : undefined;
+		if (
+			!memory ||
+			!cursor ||
+			typeof cursor !== "object" ||
+			Array.isArray(cursor) ||
+			(!note && memory.note !== null) ||
+			(note && Buffer.byteLength(note) > BUDGETS.memory)
+		)
+			return { live };
+		return { live, memory: { id: memory.id, note, cursor } };
+	} catch {
+		// A disconnected or replaced lane supplies no context.
+		return;
+	}
+}
+
+/** Called once per extension instance (main and every subagent rebinding) by index.ts. */
+export function install(pi: BotHost): void {
+	// The opaque cursor never leaves this instance except on an authorized
+	// core request. Journal only the matching receipt, never a second copy
+	// of MEMORY.md. A new instance, a fork or a lost note starts fresh.
+	let held: { id: string; bot: string; cursor: object } | undefined;
+	let generation = 0;
+	let restoring = true;
+	const reset = (_event: unknown, ctx: WorkContext) => {
+		if (ctx.agent.kind !== "main") return;
+		held = undefined;
+		generation++;
+		restoring = true;
+		armWorkContext(ctx);
+	};
+	for (const name of ["session_compact", "session_start", "session_switch", "session_branch", "session_tree"] as const)
+		pi.on(name, reset);
+
+	// Restore and mid-run compaction can continue without before_agent_start.
+	// In that case include a snapshot in this projection only. It cannot
+	// establish a cursor since stock never journals this tail.
+	installContextHook(pi, WORK_CONTEXT, async (event: { messages: readonly unknown[] }, ctx: WorkContext) => {
+		if (ctx.agent.kind !== "main" || !event.messages.length) return;
+		const at = generation;
+		const context = latestBot(ctx.sessionManager.getBranch());
+		const result = await requestContext(ctx, context, { work: true, memory: restoring });
+		if (at !== generation || !result) return;
+		const content = [result.live, result.memory?.note].filter(Boolean).join("\n\n");
+		if (!content) return;
 		armWorkContext(ctx);
 		return {
 			messages: [
@@ -150,19 +225,7 @@ async function workContext(event: { messages: readonly unknown[] }, ctx: WorkCon
 				},
 			],
 		};
-	} catch {
-		// A disconnected or replaced lane supplies no context.
-		return;
-	} finally {
-		clearTimeout(timer);
-		pending.delete(id);
-	}
-}
-
-/** Called once per extension instance (main and every subagent rebinding) by index.ts. */
-export function install(pi: BotHost): void {
-	installContextHook(pi as ContextHookHost, WORK_CONTEXT, workContext);
-	pi.on("session_compact", (_event, ctx) => armWorkContext(ctx));
+	});
 	guardBotMcpScope(pi);
 	guardBotWrites(pi);
 	// A restarted bot chat keeps its owner's scope from the journal until the core says one. This module loads after
@@ -180,19 +243,25 @@ export function install(pi: BotHost): void {
 		const context = latestBot(ctx.sessionManager.getBranch());
 		return context ? botSection(context.bot, readBotFile(context.bot.folder, SOUL_FILE)) : undefined;
 	});
-	pi.on("before_agent_start", (event, ctx) => {
+	pi.on("before_agent_start", async (event, ctx) => {
 		if (ctx.agent.kind !== "main") return undefined;
 		const branch = ctx.sessionManager.getBranch();
 		// Before the turn's first tool call, whatever loaded or arrived since.
 		holdJournalScope(pi, branch, false);
 		const context = latestBot(branch);
+		const at = generation;
+		const previous =
+			held && held.bot === context?.bot.id && latestNote(branch).memoryId === held.id ? held : undefined;
+		const result = context
+			? await requestContext(ctx, context, { memory: true, cursor: previous?.cursor })
+			: undefined;
+		if (at !== generation || (context && !result)) return;
+		restoring = false;
+		const memory = result?.memory;
+		if (context && memory?.note) held = { id: memory.id, bot: context.bot.id, cursor: memory.cursor };
+		else held = memory ? previous : undefined;
 		const note = context
-			? botNote(
-					context,
-					branch,
-					typeof event.prompt === "string" ? event.prompt : "",
-					readBotFile(context.bot.folder, MEMORY_FILE),
-				)
+			? botNote(context, branch, typeof event.prompt === "string" ? event.prompt : "", memory?.note)
 			: null;
 		const clock = turnClock();
 		return {
@@ -200,9 +269,7 @@ export function install(pi: BotHost): void {
 				customType: note ? BOT_NOTE_TYPE : "momo.turn-clock",
 				content: note ? `${clock}\n${note.content}` : clock,
 				display: false,
-				details: note
-					? { digest: note.digest, ...(note.memory === undefined ? {} : { memory: note.memory }) }
-					: undefined,
+				details: note ? { digest: note.digest, ...(held && { memoryId: held.id }) } : undefined,
 				attribution: "agent",
 			},
 		};
@@ -221,9 +288,9 @@ interface BotSession {
 
 export const methods = guard("bots", {
 	"work_context.resolve": async params => {
-		const { id, note } = record(params);
+		const { id, note, cursor } = record(params);
 		const finish = typeof id === "string" ? pending.get(id) : undefined;
-		finish?.(note);
+		finish?.({ note, cursor });
 		return !!finish;
 	},
 	[BOT_HOME_PERSIST]: async (expected, env) => {

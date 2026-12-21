@@ -3,6 +3,7 @@
 use super::super::bot_files::{FILE_MAX, inside, real_bot_folder};
 use super::*;
 use crate::agentctl::service::types::StoredSession;
+use crate::agentctl::trace::Decision;
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::sha256_hex;
 use std::{collections::BTreeMap, fs, io, time::SystemTime};
@@ -516,10 +517,15 @@ impl AgentControl {
             now,
             &self.recently_tidied(bot, now as f64),
         );
-        if !snapshot.apply(folder, &plan, valid)? {
+        let applied = snapshot.apply(folder, &plan, valid);
+        let changed = plan.after != memory;
+        self.trace_decision(|| Decision::Memory {
+            distilled: matches!(applied, Ok(true)) && changed,
+        });
+        if !applied? {
             return Ok(());
         }
-        if plan.after != memory {
+        if changed {
             let mut change = memory_change(
                 memory,
                 &plan.after,

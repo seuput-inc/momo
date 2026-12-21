@@ -245,174 +245,24 @@ export function ownerPrompt(prompt: string): boolean {
 	);
 }
 
-/** The newest note's details this branch holds since its last compaction (the model no longer sees older ones). */
-function latestNote(branch: readonly unknown[]): { digest?: string; memory?: string } {
-	let note: { digest?: string; memory?: string } = {};
-	for (const entry of branch) {
+/** Never reuse an old details.memory snapshot or look through a compaction.
+ * Only an in-process cursor can refer to a note still present on this branch. */
+export function latestNote(branch: readonly unknown[]): { digest?: string; memoryId?: string } {
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i];
 		const type = field(entry, "type");
-		if (type === "compaction") note = {};
-		else if (type === "custom_message" && field(entry, "customType") === BOT_NOTE_TYPE) {
+		if (type === "compaction") break;
+		if (type === "custom_message" && field(entry, "customType") === BOT_NOTE_TYPE) {
 			const details = field(entry, "details");
 			const digest = field(details, "digest");
-			const memory = field(details, "memory");
-			note = {
+			const memoryId = field(details, "memoryId");
+			return {
 				...(typeof digest === "string" ? { digest } : {}),
-				...(typeof memory === "string"
-					? { memory }
-					: typeof note.memory === "string"
-						? { memory: note.memory }
-						: {}),
+				...(typeof memoryId === "string" ? { memoryId } : {}),
 			};
 		}
 	}
-	return note;
-}
-
-/** Text between markers it cannot close: one `<`/`>` longer than its longest run of `>` (Orca's `fenceQuotedText`). */
-export function fenceQuoted(text: string): string {
-	let longest = 0;
-	let run = 0;
-	for (const char of text) {
-		run = char === ">" ? run + 1 : 0;
-		longest = Math.max(longest, run);
-	}
-	const length = Math.max(3, longest + 1);
-	return ["<".repeat(length), text, ">".repeat(length)].join("\n");
-}
-
-/** MEMORY.md as a chat loads it: its first `memoryCap` lines, and how many more stay on disk (Orca's index cap). */
-export function loadedMemory(memory: string | null): string {
-	const lines = (memory ?? "").trimEnd().split(/\r?\n/);
-	if (lines.length === 1 && lines[0] === "") return "";
-	const omitted = lines.length - SECTION.memoryCap;
-	const loaded =
-		omitted > 0
-			? [...lines.slice(0, SECTION.memoryCap), fillSection(SECTION.memoryMore, { count: String(omitted) })].join(
-					"\n",
-				)
-			: lines.join("\n");
-	// Account for both labels, separators and fences before quoting. A long
-	// run of '>' expands both fences. Never slice a rendered fence or delta.
-	const room = BUDGETS.memory - encoder.encode(SECTION.memoryChanged + SECTION.memoryLabel).length - 5;
-	const bytes = encoder.encode(loaded);
-	let fence = 3;
-	let run = 0;
-	let kept = 0;
-	for (const [at, byte] of bytes.entries()) {
-		run = byte === 62 ? run + 1 : 0;
-		fence = Math.max(fence, run + 1);
-		const used = at + 1 + 2 * fence;
-		if (used > room) {
-			while (((bytes[kept] ?? 0) & 0xc0) === 0x80) kept--;
-			return decoder.decode(bytes.subarray(0, kept)) + BUDGETS.truncated;
-		}
-		if (used + markerBytes <= room) kept = at + 1;
-	}
-	return loaded;
-}
-
-/** The loaded MEMORY.md under Momo's label, fenced (Orca's `quotedBotMemory`). */
-export function quotedMemory(loaded: string): string {
-	return `${SECTION.memoryLabel}\n${fenceQuoted(loaded || "(empty)")}`;
-}
-
-const listLine = (line: string): boolean => /^\s*[-*+]\s+\S/.test(line);
-const headingLine = (line: string): boolean => /^ {0,3}#{1,6}(?:\s|$)/.test(line);
-
-/**
- * The lines of `lines` the other text does not hold (each as often as it holds them more), by index: the first
- * occurrences are the shared ones.
- */
-function unmatched(lines: readonly string[], other: readonly string[]): number[] {
-	const left = new Map<string, number>();
-	for (const line of other) left.set(line, (left.get(line) ?? 0) + 1);
-	const out: number[] = [];
-	lines.forEach((line, index) => {
-		const count = left.get(line) ?? 0;
-		if (count > 0) left.set(line, count - 1);
-		else out.push(index);
-	});
-	return out;
-}
-
-/**
- * The changed lines `at` of `lines`, each group under the heading it sits beneath in that text (re-review W2-B4: a
- * line edited and moved under another heading reads as such), or bare when the text has no heading.
- */
-function underHeadings(lines: readonly string[], at: readonly number[]): string[] {
-	if (!lines.some(headingLine)) return at.map(index => lines[index] ?? "");
-	const out: string[] = [];
-	let shown: number | undefined;
-	for (const index of at) {
-		let heading = -1;
-		for (let above = index - 1; above >= 0; above--) {
-			if (headingLine(lines[above] ?? "")) {
-				heading = above;
-				break;
-			}
-		}
-		if (heading !== shown) {
-			out.push(heading < 0 ? SECTION.memoryNoHeading : (lines[heading] ?? ""));
-			shown = heading;
-		}
-		out.push(lines[index] ?? "");
-	}
-	return out;
-}
-
-/**
- * What the bot is told of MEMORY.md this turn (Orca's `botMemoryUpdateText`): the whole loaded file first (a fresh
- * branch, after a compaction), then only when it changed since the branch last told it: its added and removed list
- * lines when only those changed, they are fewer than the file's and the lines both hold keep their order, else the file
- * again (a moved line is in neither list). In a file with headings each added line comes under the heading it now sits
- * beneath and each removed one under the heading it sat beneath, so a line edited while it moved says where it went.
- * Null when nothing changed.
- */
-export function memoryUpdate(held: string | undefined, loaded: string): string | null {
-	if (held === loaded) return null;
-	if (held === undefined) return quotedMemory(loaded);
-	const before = held.split("\n");
-	const after = loaded.split("\n");
-	const addedAt = unmatched(after, before);
-	const removedAt = unmatched(before, after);
-	const added = addedAt.map(index => after[index] ?? "");
-	const removed = removedAt.map(index => before[index] ?? "");
-	const facts = [...added, ...removed].every(line => listLine(line) || line.trim() === "");
-	// The lines both texts hold must stay in their order: a line moved (to another heading, or within a list) is in
-	// neither list, so only the file again says where it went.
-	if (!facts || added.length + removed.length > after.length || !sameOrder(before, after))
-		return `${SECTION.memoryChanged}\n\n${quotedMemory(loaded)}`;
-	const headed = before.some(headingLine) || after.some(headingLine);
-	const block = (label: string, lines: string[]) => (lines.length ? [`${label}:`, fenceQuoted(lines.join("\n"))] : []);
-	const delta = [
-		headed ? `${SECTION.memoryChange} ${SECTION.memoryUnderHeading}` : SECTION.memoryChange,
-		...block("Added", underHeadings(after, addedAt)),
-		...block("Removed", underHeadings(before, removedAt)),
-	].join("\n");
-	return encoder.encode(delta).length <= BUDGETS.memory
-		? delta
-		: `${SECTION.memoryChanged}\n\n${quotedMemory(loaded)}`;
-}
-
-/** Whether the lines `before` and `after` share (each as often as both hold it) come in the same order in both. */
-function sameOrder(before: readonly string[], after: readonly string[]): boolean {
-	const count = (lines: readonly string[]) => {
-		const counts = new Map<string, number>();
-		for (const line of lines) counts.set(line, (counts.get(line) ?? 0) + 1);
-		return counts;
-	};
-	const had = count(before);
-	const has = count(after);
-	const shared = (lines: readonly string[]) => {
-		const left = new Map<string, number>();
-		return lines.filter(line => {
-			const taken = left.get(line) ?? 0;
-			left.set(line, taken + 1);
-			return taken < Math.min(had.get(line) ?? 0, has.get(line) ?? 0);
-		});
-	};
-	const kept = shared(before);
-	return shared(after).every((line, index) => line === kept[index]);
+	return {};
 }
 
 /** How many turns the owner typed on this branch before this one. */
@@ -535,30 +385,18 @@ export function chatFacts(branch: readonly unknown[], kickoff: string | undefine
 
 export const OWNER_REMINDER = "Put any question still waiting for the owner on an item (momo_item set with ask).";
 
-/**
- * The note this turn starts with, or null: the digest when it differs from the newest one the model holds, MEMORY.md
- * (`memory`, the file now; undefined when not read) when the branch does not hold this text of it (Orca's memory in
- * the launch preamble, then its turn update), and on every `OWNER_REMINDER_EVERY`th turn the owner typed the reminder
- * to put open questions on items. `memory` in the details is the loaded text the branch now holds.
- */
+/** The native compiler supplies an already masked, quoted and bounded snapshot
+ * or delta. Do not cut its fences or copy its contents into journal metadata. */
 export function botNote(
 	context: TurnContext,
 	branch: readonly unknown[],
 	prompt: string,
-	memory?: string | null,
-): { content: string; digest: string; memory?: string } | null {
+	memory?: string,
+): { content: string; digest: string } | null {
 	const digest = botDigest(context);
-	const held = latestNote(branch);
-	const changed = digest !== held.digest;
-	const loaded = memory === undefined ? undefined : loadedMemory(memory);
-	const told = loaded === undefined ? null : memoryUpdate(held.memory, loaded);
+	const changed = digest !== latestNote(branch).digest;
 	const remind = ownerPrompt(prompt) && (ownerTurns(branch) + 1) % OWNER_REMINDER_EVERY === 0;
-	if (!changed && !remind && !told) return null;
-	const content = [changed ? digest : "", told ?? "", remind ? OWNER_REMINDER : ""].filter(Boolean).join("\n\n");
-	const kept = loaded ?? held.memory;
-	return {
-		content: `<momo-bot-note>\n${content}\n</momo-bot-note>`,
-		digest,
-		...(kept === undefined ? {} : { memory: kept }),
-	};
+	if (!changed && !remind && !memory) return null;
+	const content = [changed ? digest : "", memory, remind ? OWNER_REMINDER : ""].filter(Boolean).join("\n\n");
+	return { content: `<momo-bot-note>\n${content}\n</momo-bot-note>`, digest };
 }

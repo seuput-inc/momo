@@ -28,18 +28,30 @@ pub enum Schedule {
     RevalidationFailed,
 }
 
+/// Plan transitions without the assignment, evidence or halt reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Continuation {
+    Checking,
+    Continuing,
+    Replan,
+    Halted,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum Decision {
     ToolSearch { hit: bool },
     CompletionEvidence { accepted: bool },
+    FinishCheck { accepted: bool },
+    Continuation { phase: Continuation },
     Turn { resume: bool },
     Memory { distilled: bool },
     Schedule { outcome: Schedule },
     CachePrefix { hash: PrefixHash },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Record {
     pub sequence: u64,
     #[serde(flatten)]
