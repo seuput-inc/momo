@@ -1,10 +1,11 @@
 /**
  * Window events other surfaces fill or drive the composer through, each for one tab (`tabId`, else the active tab):
- * `omp:insert-mention` appends an `@path` mention (the Files tree, a drop), `omp:fill-composer` places a text
+ * `omp:insert-mention` appends an `@path` mention (the Files tree menu), `omp:fill-composer` places a text
  * and pictures (starter cards, history recall, a dequeue restore, the editor dialog, review notes, a quote), `omp:composer-action` runs
  * History / Expand / Attach (the command palette).
  */
 import { type RefObject, useEffect } from "react";
+import { splitAttachedMentions } from "../../../../shared/file-mentions";
 import type { ImageContent } from "../../../../shared/rpc-types";
 import {
 	COMPOSER_ACTION_EVENT,
@@ -69,7 +70,10 @@ export function useComposerEvents({
 			const restoredImages = detail?.images ?? [];
 			if (!detail?.text && restoredImages.length === 0) return;
 			const composer = (sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer") ?? useComposerStore).getState();
-			const next = offsetPictureReferences(detail?.text ?? "", restoredImages.length, composer.pictureSlots.length);
+			const body = detail?.text ?? "";
+			const entry = detail?.prepend ? splitAttachedMentions(body, "draft") : { text: body, paths: [] };
+			if (entry.paths.length) composer.attachFiles(entry.paths);
+			const next = offsetPictureReferences(entry.text, restoredImages.length, composer.pictureSlots.length);
 			// The editor dialog writes back fully-inline text — consume the blobs.
 			if (detail?.clearPastes) dropReferencedPastes(composer.draft);
 			if (next) {

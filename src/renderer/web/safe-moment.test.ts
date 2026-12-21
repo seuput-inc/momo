@@ -52,6 +52,13 @@ describe("pageSafeMoment", () => {
 		expect(safeToReload(moment)).toBe(false);
 	});
 
+	it("waits for the last file chip to leave an otherwise empty draft", () => {
+		useComposerStore.getState().attachFiles(["/web-uploads/1/plan.xlsx"]);
+		expect(safeToReload(moment)).toBe(false);
+		useComposerStore.getState().setFiles([]);
+		expect(safeToReload(moment)).toBe(true);
+	});
+
 	it("never reloads a hidden page", () => {
 		expect(safeToReload(pageSafeMoment(() => false))).toBe(false);
 	});

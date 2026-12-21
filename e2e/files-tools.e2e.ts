@@ -10,7 +10,7 @@ import { openSidePanel } from "./work-rail";
 // Files panel writes and live state on the fake omp: git marks (C39), new file
 // and folder (C34), rename (C35), Move to Trash with confirm (C36; the
 // test shell moves the fixture into its private profile so the test never touches the
-// user's Trash), drag into the composer as an @mention (C42), and an open file
+// user's Trash), drag into the composer as a file chip (C42), and an open file
 // that reloads when it changes on disk and says so when it disappears (C18),
 // and the viewer's Edit with ⌘S and an outside change while editing (C2).
 // MOMO_FILES_TOOLS_CAPTURES=<dir> keeps the captures.
@@ -205,10 +205,11 @@ for (const [language, theme] of variants([
 				)
 				.toBe(false);
 
-			// C42: a row dragged onto the composer becomes an @mention.
+			// C42: a row dragged onto the composer attaches without changing the draft text.
 			const composer = page.locator("textarea").first();
 			await row("file:notes.md").dragTo(composer);
-			await expect(composer).toHaveValue("@notes.md ");
+			await expect(page.locator('[data-draft-file-cards] [data-file-path="notes.md"]')).toBeVisible();
+			await expect(composer).toHaveValue("");
 
 			// C46/C47/C48: ⌥⌘F searches file contents through stock grep; Match case narrows it; a hit opens its line.
 			await page.keyboard.press("Alt+ControlOrMeta+f");

@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { fileMentionFor, fileTextAttachment, intakeComposerFiles } from "./composer-files";
+import { splitAttachedMentions } from "../../../../shared/file-mentions";
+import { fileMentionFor, fileTextAttachment, intakeComposerFiles, withDraftFiles } from "./composer-files";
+
+describe("withDraftFiles", () => {
+	it("keeps files outside an unfinished code fence and sends a manually mentioned path once", () => {
+		const body = "see @src/a.ts\n~~~js\nconst value = 1";
+		const path = "/web-uploads/1/book.xlsx";
+		const sent = withDraftFiles(body, ["src/a.ts", path]);
+		expect(splitAttachedMentions(sent)).toEqual({ text: body, paths: [path, "src/a.ts"] });
+		expect(splitAttachedMentions(sent, "draft")).toEqual({ text: body, paths: [path] });
+	});
+});
 
 describe("fileMentionFor", () => {
 	it("makes paths inside the session folder relative", () => {

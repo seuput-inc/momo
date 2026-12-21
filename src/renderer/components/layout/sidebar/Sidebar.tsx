@@ -122,7 +122,7 @@ import {
 import { useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { ensureClosedChildren, useClosedChildrenStore } from "../../../stores/closed-children";
-import { useComposerStore } from "../../../stores/composer";
+import { hasComposerDraft, useComposerStore } from "../../../stores/composer";
 import { LOCAL_SUMMARIES, summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
 import { useMessagesStore } from "../../../stores/messages";
 import { useQueueStore } from "../../../stores/queue";
@@ -348,8 +348,7 @@ function activeTabUntouched(): boolean {
 		useMessagesStore.getState().messages.length === 0 &&
 		queue.steering.length === 0 &&
 		queue.followUp.length === 0 &&
-		composer.draft.trim().length === 0 &&
-		composer.pictureSlots.length === 0
+		!hasComposerDraft(composer)
 	);
 }
 

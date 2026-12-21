@@ -23,7 +23,7 @@ import { useSessionList } from "../../hooks/use-session-list";
 import { useSwitchingTabs } from "../../hooks/use-session-switch";
 import { sessionHasContent } from "../../lib/session-title";
 import { tabKeepsWorking } from "../../lib/tab-close";
-import { type ComposerStore, useComposerStore } from "../../stores/composer";
+import { type ComposerStore, hasComposerDraft, useComposerStore } from "../../stores/composer";
 import { type MessagesStore, useMessagesStore } from "../../stores/messages";
 import { type QueueStore, useQueueStore } from "../../stores/queue";
 import { type SessionStore, useSessionStore } from "../../stores/session";
@@ -40,8 +40,7 @@ export function TabHousekeeping({ confirmCloseMs = CONFIRM_CLOSE_MS }: { confirm
 	const tabs = useTabsStore(s => s.tabs);
 	const activeTabId = useTabsStore(s => s.activeTabId);
 	const closeTab = useTabsStore(s => s.closeTab);
-	const liveDraft = useComposerStore(s => s.draft);
-	const liveImageCount = useComposerStore(s => s.images.length);
+	const liveDraft = useComposerStore(hasComposerDraft);
 	const liveMessageCount = useSessionStore(s => s.messageCount);
 	const liveStreaming = useSessionStore(s => s.isStreaming);
 	const liveCompacting = useSessionStore(s => s.isCompacting);
@@ -100,8 +99,7 @@ export function TabHousekeeping({ confirmCloseMs = CONFIRM_CLOSE_MS }: { confirm
 				composer.restoredQueue.length === 0 &&
 				queue.steering.length === 0 &&
 				queue.followUp.length === 0 &&
-				composer.draft.trim().length === 0 &&
-				composer.pictureSlots.length === 0
+				!hasComposerDraft(composer)
 			);
 		};
 		const left = tabs.find(
@@ -153,8 +151,7 @@ export function TabHousekeeping({ confirmCloseMs = CONFIRM_CLOSE_MS }: { confirm
 						liveMessageCount === 0 &&
 						liveRenderedMessages === 0 &&
 						liveQueuedMessages === 0 &&
-						liveDraft.trim().length === 0 &&
-						liveImageCount === 0
+						!liveDraft
 					);
 				}
 
@@ -170,7 +167,6 @@ export function TabHousekeeping({ confirmCloseMs = CONFIRM_CLOSE_MS }: { confirm
 		closeTab,
 		liveCompacting,
 		liveDraft,
-		liveImageCount,
 		liveMessageCount,
 		liveQueuedMessages,
 		liveRenderedMessages,

@@ -517,11 +517,6 @@ async function replyWhileHidden(phone: Page, record: string, message: string) {
 	await phone.waitForTimeout(500);
 }
 
-/** The host path a prompt names for `name` (`@/…/name` or `@"/…/name"`). */
-function mentionedPath(message: string | undefined, name: string): string | undefined {
-	return new RegExp(`@"?([^"\\s]*${name.replace(".", "\\.")})`).exec(message ?? "")?.[1];
-}
-
 for (const engine of ENGINES)
 	test(`Through the + menu on the phone (${engine.name}), a PDF, a text file and a photo picked while the page hides behind the picker and a reply streams all reach omp; a file over 25 MB is refused with a message`, async () => {
 		test.setTimeout(240_000);
@@ -560,27 +555,32 @@ for (const engine of ENGINES)
 				await captureTo(CAPTURES, phone, `${engine.name}-${file.name}-uploading`);
 				upload.release();
 				await expect(chip).toHaveCount(0, { timeout: 30_000 });
-				// The file is on the computer and the draft names it there.
-				await expect(field).toHaveValue(new RegExp(`web-uploads.*${file.name.replace(".", "\\.")}`), {
-					timeout: 30_000,
-				});
+				// The chip keeps the host path while the field stays ready for the person's own words.
+				const attached = phone.locator("[data-draft-file-cards] [data-file-path]");
+				await expect(attached).toContainText(file.name, { timeout: 30_000 });
+				await expect(field).toHaveValue("");
+				const hostPath = await attached.getAttribute("data-file-path");
+				if (!hostPath) throw new Error("missing upload path");
+				expect(hostPath).toContain(path.join(profile.desktop, "web-uploads"));
+				expect(path.basename(hostPath)).toBe(file.name);
 				// The page caught up on what it missed while hidden without loading again; the draft stays.
 				await caughtUpInPlace(phone);
-				await expect(field).toHaveValue(new RegExp(`web-uploads.*${file.name.replace(".", "\\.")}`), {
-					timeout: 30_000,
-				});
-				const message = `${(await field.inputValue()).trim()} read it`;
-				await field.fill(message);
+				await expect(attached).toHaveAttribute("data-file-path", hostPath);
+				await expect(field).toHaveValue("");
+				await captureTo(CAPTURES, phone, `${engine.name}-${file.name}-attached`);
+				await field.fill("read it");
 				await phone.getByRole("button", { name: /^(Send|보내기)$/ }).click();
+				const message = `read it\n@${/[\s@]/.test(hostPath) ? `"${hostPath}"` : hostPath}`;
 				await expect.poll(() => receivedPrompt(profile.record, message), { timeout: 60_000 }).toBeTruthy();
-				const hostPath = mentionedPath(message, file.name);
-				expect(hostPath).toContain(path.join(profile.desktop, "web-uploads"));
 				// What the agent reads at that path is the phone's file.
-				expect(await fs.readFile(hostPath ?? "")).toEqual(file.buffer);
+				expect(await fs.readFile(hostPath)).toEqual(file.buffer);
+				await expect(attached).toHaveCount(0);
 				await expect(field).toHaveValue("", { timeout: 30_000 });
 				// The sent bubble shows the file as a card the phone can save back to itself (it is on the computer).
-				const card = phone.locator("[data-prompt-files] [data-file-card]").last();
-				await expect(card).toHaveAttribute("data-file-path", hostPath ?? "", { timeout: 30_000 });
+				const bubble = phone.locator(".omp-user-bubble").last();
+				const card = bubble.locator("[data-prompt-files] [data-file-card]");
+				await expect(card).toHaveAttribute("data-file-path", hostPath, { timeout: 30_000 });
+				await expect(bubble.locator(".omp-user-text")).toHaveText("read it");
 				await expect(card.locator("[data-file-card-action='save']")).toHaveAttribute(
 					"aria-label",
 					/^(Save to this device|이 기기에 저장)$/,

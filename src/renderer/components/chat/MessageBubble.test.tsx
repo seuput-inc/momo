@@ -10,6 +10,7 @@ import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { preloadMarkdownPipeline } from "../../lib/markdown";
 import { useSessionStore } from "../../stores/session";
+import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { useToolsStore } from "../../stores/tools";
 
 import { CustomMessageCard } from "./CustomMessageCard";
@@ -273,6 +274,37 @@ describe("MessageBubble user executions", () => {
 });
 
 describe("MessageBubble user content", () => {
+	it("keeps uploads on their cards without folding a short prompt or removing an inline mention", () => {
+		const name = "2026년 생산계획표_v2.xlsx";
+		const path = `/Library/Application Support/momo/web-uploads/${"folder/".repeat(90)}${name}`;
+		const text = "Compare @src/foo.ts with this plan";
+		const html = renderToStaticMarkup(
+			<I18nProvider>
+				<MessageBubble message={{ role: "user", content: `${text}\n@"${path}"`, timestamp: 1 }} />
+			</I18nProvider>,
+		);
+		const bubble = parseHTML(html).document.querySelector(".omp-user-bubble");
+		expect(bubble?.querySelector(".omp-user-text")?.textContent).toBe(text);
+		expect(bubble?.textContent).not.toContain("web-uploads");
+		const card = bubble?.querySelector('[data-prompt-files] [data-file-card="spreadsheet"]');
+		expect(card?.getAttribute("data-file-path")).toBe(path);
+		expect(card?.querySelector(".omp-file-card-name")?.textContent).toBe(name);
+		expect(html).not.toContain("data-prompt-fold-toggle");
+	});
+
+	it("shows the filename alone for an upload-only prompt in a read-only transcript", () => {
+		const html = renderToStaticMarkup(
+			<I18nProvider>
+				<SessionRuntimeProvider runtime={{ readOnly: true, tabId: "stored", command: vi.fn(), stores: new Map() }}>
+					<MessageBubble
+						message={{ role: "user", content: '@"C:\\Momo\\web-uploads\\1\\plan v2.xlsx"', timestamp: 1 }}
+					/>
+				</SessionRuntimeProvider>
+			</I18nProvider>,
+		);
+		expect(parseHTML(html).document.querySelector(".omp-user-bubble")?.textContent).toBe("plan v2.xlsx");
+	});
+
 	it("shows the owner's words alone when a read-back transcript holds the lane's bot note (#252)", () => {
 		const html = renderToStaticMarkup(
 			<I18nProvider>

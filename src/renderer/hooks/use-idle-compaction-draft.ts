@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import { createTabRpc } from "../lib/tab-rpc";
-import type { ComposerStore } from "../stores/composer";
+import { type ComposerStore, hasComposerDraft } from "../stores/composer";
 import { sessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 
@@ -49,7 +49,7 @@ export function useIdleCompactionDraft(): void {
 			// stale "non-empty" applied last held suggestions and idle compaction back.
 			const report = () => {
 				if (!live || inFlight) return;
-				const empty = store.getState().draft.trim() === "";
+				const empty = !hasComposerDraft(store.getState());
 				if (empty === reported) return;
 				reported = empty;
 				inFlight = true;

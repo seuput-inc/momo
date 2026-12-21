@@ -14,7 +14,7 @@ import { abortActiveTurn } from "../../../lib/messages";
 import { useSendsHeld } from "../../../lib/outbox-delivery";
 import { parseQueueShorthand, splitQueuedMessages } from "../../../lib/queue-input";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { type ComposerStore, useComposerStore } from "../../../stores/composer";
+import { type ComposerStore, hasComposerDraft, useComposerStore } from "../../../stores/composer";
 import { useFirstRunStore } from "../../../stores/first-run";
 import { useMessagesStore } from "../../../stores/messages";
 import { useNextPromptStore } from "../../../stores/next-prompt";
@@ -94,6 +94,8 @@ export function InputArea() {
 	// switches snapshot/restore it per tab. Value + updater-form setter are
 	// drop-in for the old useState pair.
 	const text = useComposerStore(s => s.draft);
+	const files = useComposerStore(s => s.files);
+	const hasDraft = useComposerStore(hasComposerDraft);
 	const setText = useComposerStore(s => s.setDraft);
 	const images = useComposerStore(s => s.images);
 	const setImages = useComposerStore(s => s.setImages);
@@ -138,6 +140,7 @@ export function InputArea() {
 	useComposerDraft({
 		// While a queued message is edited the field holds it, not the draft: the saved draft stays the one it replaced.
 		text: editingQueued ? editingQueued.snapshot.draft : text,
+		files: editingQueued ? editingQueued.snapshot.files : files,
 		pictures: editingQueued ? editingQueued.snapshot.pictureSlots : pictureSlots,
 		runtimeTabId,
 		device: historyDevice,
@@ -167,7 +170,7 @@ export function InputArea() {
 	/** Runner-up suggestions: only over an empty, idle composer with nothing else open. */
 	/** The suggestion row's place is kept while a draft is typed (its chips hide): the transcript never resizes on a keystroke. */
 	const chipRow = chipList.length > 0 && status === "ready" && !isStreaming;
-	const chipsShown = chipRow && text === "" && !menu && !pasteMenu;
+	const chipsShown = chipRow && !files.length && text === "" && !menu && !pasteMenu;
 	const pickChip = useCallback(
 		(chip: string) => {
 			textareaRef.current?.focus();
@@ -234,7 +237,8 @@ export function InputArea() {
 	const queueEdit = useComposerQueueEdit();
 	const stopArmed = useComposerStore(state => state.stopArmedAt !== null);
 	/** The suggestion shows as the placeholder only while nothing more urgent owns it. */
-	const shownPrompt = blockedBy === null && queueEdit.editing === null ? placeholderPrompt : undefined;
+	const shownPrompt =
+		blockedBy === null && queueEdit.editing === null && !files.length ? placeholderPrompt : undefined;
 	const focusField = useCallback(() => textareaRef.current?.focus(), [textareaRef]);
 	/** Cancel or Esc: the draft and pictures the edit took over come back exactly, and typing goes on in the field. */
 	const cancelQueueEdit = useCallback(() => {
@@ -267,14 +271,14 @@ export function InputArea() {
 			if (composer.getState().editingQueued) return queueEdit.save(composer.getState().draft);
 			// A restored picture still being checked, or one to attach again, is never left out of a send silently.
 			if (composer.getState().pictureSlots.length !== composer.getState().images.length) return false;
-			const hadContent = (overrideText ?? composer.getState().draft).trim() !== "" || images.length > 0;
+			const hadContent = hasComposerDraft(composer.getState()) || !!overrideText?.trim();
 			dispatchSend(overrideText);
 			const after = composer.getState();
-			const sent = hadContent && after.draft === "" && after.images.length === 0;
+			const sent = hadContent && !hasComposerDraft(after);
 			if (sent) useNextPromptStore.getState().clear(nextPromptKey);
 			return sent;
 		},
-		[dispatchSend, queueEdit.save, runtimeTabId, images.length, nextPromptKey],
+		[dispatchSend, queueEdit.save, runtimeTabId, nextPromptKey],
 	);
 	/** The send of the latest render: a take transcribed later sends what the composer holds then (pictures, mode, run). */
 	const sendRef = useRef(send);
@@ -303,7 +307,7 @@ export function InputArea() {
 	const keys = useComposerKeys({
 		rpc,
 		text,
-		images: pictureSlots,
+		hasDraft,
 		setImages,
 		textareaRef,
 		placeDraft,
@@ -330,7 +334,7 @@ export function InputArea() {
 		(sendStatus !== "ready" && sendStatus !== "starting") ||
 		sending ||
 		pictureSlots.length !== images.length ||
-		(!text.trim() && images.length === 0);
+		!hasDraft;
 	// The toolbar is memoised: its handlers keep their identity while the draft changes.
 	const sendFromToolbar = useStableCallback(() => {
 		// The expanded composer collapses only once the draft went out.
@@ -375,8 +379,6 @@ export function InputArea() {
 	/** Tab-accept hint chip: only while the suggestion is the visible placeholder. */
 	const showSuggestionHint = shownPrompt !== undefined && text === "";
 	const menuId = useId();
-	/** While a turn runs, an empty draft makes the action button Stop (send-slot.ts). */
-	const hasDraft = text.trim() !== "" || pictureSlots.length > 0;
 
 	return (
 		<div
@@ -443,7 +445,7 @@ export function InputArea() {
 					<div
 						className="omp-composer-box relative flex flex-col rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-elevated) shadow-(--sc-shadow-sm) transition-[border-color,box-shadow] duration-(--sc-duration-fast)"
 						data-composer-mode={composerMode?.mode}
-						data-composer-draft={text !== "" || undefined}
+						data-composer-draft={hasDraft || undefined}
 						data-drag-active={dragActive || undefined}
 					>
 						<ComposerParticles />

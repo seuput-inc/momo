@@ -941,9 +941,13 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(focused[1]).toBe(rowButton("Session /work/beta/three"));
 	});
 
-	it("replaces an untouched empty tab instead of opening a second one", async () => {
+	it.each([
+		{ files: [], replace: true },
+		{ files: ["plan.xlsx"], replace: false },
+	])("replaces a blank tab only when it has no attachments (files: $files)", async ({ files, replace }) => {
 		const omp = installMockOmp(LIST);
 		useSessionStore.setState({ sessionId: "empty", cwd: "/work/alpha", isStreaming: false, messageCount: 0 });
+		useComposerStore.getState().setFiles(files);
 		useTabsStore.setState({
 			tabs: [{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false }],
 			activeTabId: "t0",
@@ -953,8 +957,13 @@ describe("Sidebar menus and pinned ordering", () => {
 
 		await fire(rowButton("Session /work/alpha/one"), "onClick");
 		await flush();
-		expect(omp.tabs.spawn).not.toHaveBeenCalled();
-		expect(omp.rpc.switchSession).toHaveBeenCalledWith("/work/alpha/one.jsonl");
+		if (replace) {
+			expect(omp.tabs.spawn).not.toHaveBeenCalled();
+			expect(omp.rpc.switchSession).toHaveBeenCalledWith("/work/alpha/one.jsonl");
+		} else {
+			expect(omp.tabs.spawn).toHaveBeenCalledOnce();
+			expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+		}
 	});
 
 	it("keeps a pick made while the landing tab is learning its session identity", async () => {

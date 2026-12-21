@@ -17,7 +17,7 @@
  * `omp.composerDrafts`, is moved over on the first read that finds it, whoever wrote it.
  */
 import type { OmpApi } from "../../../../shared/ipc-types";
-import type { ComposerImage, DraftPictureRef, DraftPictureSlot } from "../../../stores/composer";
+import type { ComposerImage, DraftFile, DraftPictureRef, DraftPictureSlot } from "../../../stores/composer";
 
 /** Every draft's time, text length and pictures; no text. */
 const INDEX_KEY = "omp.composerDrafts.index";
@@ -46,6 +46,7 @@ export interface DraftKeys {
 
 interface SavedDraft {
 	text: string;
+	attachments?: DraftFile[];
 	at: number;
 	images?: DraftPictureRef[];
 }
@@ -53,6 +54,8 @@ interface SavedDraft {
 /** A draft as the index holds it: its text is the entry of `session` (a folder copy's) or of its own key. */
 interface IndexedDraft {
 	at: number;
+	/** Only entries with attachments store a JSON envelope in the session's text slot. */
+	withFiles?: true;
 	/** The text's length: a save of other text never reads the stored one to compare. */
 	n: number;
 	/** A folder copy: the session key whose draft it is, and whose text entry it reads. */
@@ -131,6 +134,7 @@ function parseIndex(raw: string | null): DraftIndex {
 		index[key] = {
 			at: value.at,
 			n: value.n,
+			...("withFiles" in value && value.withFiles === true ? { withFiles: true as const } : {}),
 			...(session === undefined ? {} : { session }),
 			...(images.length ? { images } : {}),
 		};
@@ -255,10 +259,19 @@ export function saveDraft(
 	{
 		now = Date.now(),
 		pictures = [],
+		attachments = [],
 		files = pictureFiles(),
 		onError = reportError,
-	}: { now?: number; pictures?: readonly DraftPictureSlot[]; files?: PictureFiles; onError?: PictureError } = {},
+	}: {
+		now?: number;
+		attachments?: readonly DraftFile[];
+		pictures?: readonly DraftPictureSlot[];
+		files?: PictureFiles;
+		onError?: PictureError;
+	} = {},
 ): "saved" | "cleared" | "tooLarge" {
+	const withFiles = attachments.length > 0;
+	if (withFiles) text = JSON.stringify({ text, attachments });
 	const result =
 		text.length > MAX_DRAFT_CHARS ? "tooLarge" : text.trim() !== "" || pictures.length > 0 ? "saved" : "cleared";
 	const keep = result === "saved";
@@ -269,6 +282,7 @@ export function saveDraft(
 		keep &&
 		current !== undefined &&
 		current.n === text.length &&
+		!!current.withFiles === withFiles &&
 		(current.images?.length ?? 0) === refs.length &&
 		refs.every((ref, i) => current.images?.[i]?.id === ref.id) &&
 		readText(storage, keys.session, current) === text;
@@ -285,7 +299,12 @@ export function saveDraft(
 				// Storage full or unavailable: the draft stays in memory for this window's life.
 				return result;
 			}
-			const draft = { at: now, n: text.length, ...(refs.length ? { images: refs } : {}) };
+			const draft = {
+				at: now,
+				n: text.length,
+				...(withFiles ? { withFiles: true as const } : {}),
+				...(refs.length ? { images: refs } : {}),
+			};
 			drafts[keys.session] = draft;
 			if (keys.folder !== undefined) drafts[keys.folder] = { ...draft, session: keys.session };
 		}
@@ -307,6 +326,38 @@ export function saveDraft(
 	return result;
 }
 
+function unpackDraft(text: string, entry: IndexedDraft): SavedDraft {
+	const meta = { at: entry.at, ...(entry.images?.length ? { images: entry.images } : {}) };
+	if (entry.withFiles) {
+		try {
+			const saved: unknown = JSON.parse(text);
+			if (
+				saved &&
+				typeof saved === "object" &&
+				"text" in saved &&
+				typeof saved.text === "string" &&
+				"attachments" in saved &&
+				Array.isArray(saved.attachments)
+			) {
+				const attachments = saved.attachments.filter(
+					(file: unknown): file is DraftFile =>
+						typeof file === "string" ||
+						(typeof file === "object" &&
+							file !== null &&
+							"name" in file &&
+							typeof file.name === "string" &&
+							"content" in file &&
+							typeof file.content === "string"),
+				);
+				return { ...meta, text: saved.text, attachments };
+			}
+		} catch {
+			// A plain text entry may have been written before its index update failed.
+		}
+	}
+	return { ...meta, text };
+}
+
 /**
  * The session's own draft, else a folder draft written before `since` (claimed: it moves to this
  * session, so no other tab takes it too).
@@ -315,13 +366,12 @@ export function loadDraft(storage: Storage, keys: DraftKeys, since: number, now 
 	const drafts = readIndex(storage);
 	const own = drafts[keys.session];
 	const ownText = own === undefined ? null : readText(storage, keys.session, own);
-	if (own && ownText !== null)
-		return { text: ownText, at: own.at, ...(own.images?.length ? { images: own.images } : {}) };
+	if (own && ownText !== null) return unpackDraft(ownText, own);
 	const folder = keys.folder === undefined ? undefined : drafts[keys.folder];
 	if (keys.folder === undefined || !folder || folder.at >= since) return undefined;
 	const text = readText(storage, keys.folder, folder);
 	if (text === null) return undefined;
-	const draft = { text, at: now, images: folder.images };
+	const draft = unpackDraft(text, { ...folder, at: now });
 	const moved = { ...drafts };
 	delete moved[keys.folder];
 	try {
@@ -330,7 +380,12 @@ export function loadDraft(storage: Storage, keys: DraftKeys, since: number, now 
 		// Storage full: this tab shows the draft, and the folder keeps it.
 		return draft;
 	}
-	moved[keys.session] = { at: now, n: text.length, ...(folder.images?.length ? { images: folder.images } : {}) };
+	moved[keys.session] = {
+		at: now,
+		n: text.length,
+		withFiles: folder.withFiles,
+		...(folder.images?.length ? { images: folder.images } : {}),
+	};
 	writeIndex(storage, drafts, moved, pictureFiles(), reportError);
 	return draft;
 }

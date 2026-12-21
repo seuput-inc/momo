@@ -30,6 +30,7 @@ import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { toast, toastError } from "../../../stores/toast";
 import { Badge, Button } from "../../common";
+import { withDraftFiles } from "./composer-files";
 import { queueRowName } from "./queue-lane";
 import { useStableCallback } from "./use-stable-callback";
 
@@ -174,13 +175,14 @@ export function useBeginQueueEdit(): (item: RpcQueuedMessage, lane: QueueLane) =
 /** Save and cancel of the queued message the field is editing; `editing` is null when none is. */
 export function useComposerQueueEdit() {
 	const editing = useComposerStore(state => state.editingQueued);
+	const files = useComposerStore(state => state.files);
 	const endEdit = useComposerStore(state => state.endEditQueued);
 	const ready = useSessionStore(state => state.status) === "ready";
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	/** Save `text` (the field's draft) as the queued message; true when the edit ended. */
 	const save = useStableCallback((text: string): boolean => {
-		const next = expandPasteMarkers(text).trim();
+		const next = withDraftFiles(expandPasteMarkers(text).trim(), files);
 		if (!editing || !ready || next === "") return false;
 		endEdit();
 		void requeue(rpc, tabStores(tabId), editing, next, false);
