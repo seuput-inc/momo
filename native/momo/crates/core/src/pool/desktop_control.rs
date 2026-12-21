@@ -17,6 +17,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod callbacks;
 mod stored;
 
+pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
+    let rows = stored::list(ctx, &Value::Null).await?;
+    rows.as_array()
+        .ok_or_else(no_desktop)?
+        .iter()
+        .map(|row| {
+            row["cwd"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(no_desktop)
+        })
+        .collect()
+}
+
 pub(crate) async fn discard_item_tree(tree: Value) -> R<Value> {
     on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move { callbacks::discard(&ctx.ok_or_else(no_desktop)?, &tree).await })

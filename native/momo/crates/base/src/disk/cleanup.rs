@@ -253,7 +253,9 @@ pub struct Scan {
 pub fn holds(folder: &str, cwd: &str) -> bool {
     let norm = |path: &str| {
         let mut path = if cfg!(windows) {
-            path.replace('\\', "/").to_lowercase()
+            crate::fs::disk::spelled(std::path::Path::new(path))
+                .replace('\\', "/")
+                .to_lowercase()
         } else {
             path.to_owned()
         };
@@ -913,6 +915,8 @@ mod tests {
         assert!(!holds("/w/a", "/w/ab"));
         if cfg!(windows) {
             assert!(holds(r"C:\W\A", "c:/w/a/b"));
+            assert!(holds(r"\\?\C:\W\A", "c:/w/a/b"));
+            assert!(holds(r"\\server\share\w", r"\\?\UNC\server\share\W\a"));
         }
         assert_eq!(
             locked_paths("worktree /r\0HEAD 1\0\0worktree /r/wt\0HEAD 2\0locked reason\0\0"),

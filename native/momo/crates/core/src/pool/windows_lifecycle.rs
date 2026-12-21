@@ -11,7 +11,12 @@ use super::state::{Ctx, Entry, R, owner_key};
 use crate::agentctl::service::host::canonical_local_path_key;
 use crate::server::Fault;
 
-type Exits = HashMap<(u64, String, u64), watch::Receiver<Option<bool>>>;
+struct Exit {
+    folder: Option<String>,
+    receipt: watch::Receiver<Option<bool>>,
+}
+
+type Exits = HashMap<(u64, String, u64), Exit>;
 
 thread_local! {
     static EXITING: RefCell<Exits> = RefCell::new(HashMap::new());
@@ -36,7 +41,21 @@ pub(super) fn retiring(pool: u64, entry: &Entry) {
     };
     let tag = (pool, key(path, entry.device.as_deref()), entry.seq);
     let (sender, receiver) = watch::channel(None);
-    EXITING.with_borrow_mut(|exits| exits.insert(tag.clone(), receiver));
+    let folder = entry
+        .worktree
+        .as_ref()
+        .and_then(|tree| tree["path"].as_str())
+        .or(entry.cwd.as_deref())
+        .map(canonical_local_path_key);
+    EXITING.with_borrow_mut(|exits| {
+        exits.insert(
+            tag.clone(),
+            Exit {
+                folder,
+                receipt: receiver,
+            },
+        )
+    });
     let lane = lane.clone();
     let id = id.clone();
     super::spawn(async move {
@@ -48,13 +67,27 @@ pub(super) fn retiring(pool: u64, entry: &Entry) {
     });
 }
 
+/// Orphans have no session id to wait on. A missing exit receipt must
+/// also stop the background pass, even after the tab left the pool.
+pub(super) fn pending_exit_in(pool: u64, path: &str) -> bool {
+    EXITING.with_borrow(|exits| {
+        exits.iter().any(|((id, _, _), exit)| {
+            *id == pool
+                && exit
+                    .folder
+                    .as_ref()
+                    .is_none_or(|cwd| crate::disk::cleanup_holds(path, cwd))
+        })
+    })
+}
+
 pub(super) async fn exited(pool: u64, path: &str, device: Option<&str>) -> R<()> {
     let key = key(path, device);
     let pending = EXITING.with_borrow(|exits| {
         exits
             .iter()
             .filter(|((id, file, _), _)| *id == pool && file == &key)
-            .map(|(_, rx)| rx.clone())
+            .map(|(_, exit)| exit.receipt.clone())
             .collect::<Vec<_>>()
     });
     for mut rx in pending {
@@ -215,7 +248,17 @@ mod tests {
         let path = "lane-exit.jsonl";
         let key = (pool, key(path, None), 1);
         let (sender, receiver) = watch::channel(None);
-        EXITING.with_borrow_mut(|exits| exits.insert(key.clone(), receiver));
+        EXITING.with_borrow_mut(|exits| {
+            exits.insert(
+                key.clone(),
+                Exit {
+                    folder: Some("/repo/worker/src".into()),
+                    receipt: receiver,
+                },
+            )
+        });
+        assert!(pending_exit_in(pool, "/repo/worker"));
+        assert!(!pending_exit_in(pool, "/repo/other"));
         let wait = exited(pool, path, None);
         tokio::pin!(wait);
         assert!(futures_util::poll!(&mut wait).is_pending());

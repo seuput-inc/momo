@@ -65,7 +65,7 @@ fn archive_path(dir: &Path, id: &str) -> Result<PathBuf, Fault> {
     Ok(path)
 }
 
-fn records(file: &Path) -> Result<Vec<Value>, Fault> {
+pub(super) fn records(file: &Path) -> Result<Vec<Value>, Fault> {
     unlinked(file)?;
     match fs::read(file) {
         Ok(bytes) => {

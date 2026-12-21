@@ -105,6 +105,20 @@ fn is_regenerable_cache_entry(worktree: &Path, entry: &str) -> bool {
     is_regenerable_cache_path(entry) || has_cachedir_tag(worktree, entry)
 }
 
+// Require the Python environment marker. A directory named .venv alone
+// is not evidence that its contents can be rebuilt.
+fn virtual_environment(root: &Path, entry: &str) -> bool {
+    entry.ends_with('/')
+        && Path::new(entry)
+            .file_name()
+            .is_some_and(|name| name == ".venv")
+        && root
+            .join(entry)
+            .join("pyvenv.cfg")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+}
+
 /// What removing a worktree would lose of the files git ignores.
 #[derive(Debug, Default, PartialEq)]
 pub struct LocalFiles {
@@ -127,6 +141,14 @@ enum Verdict {
 pub async fn list_non_cache_ignored(
     git: &Git,
     worktree: &str,
+) -> Result<Option<Vec<String>>, Fault> {
+    ignored_except_caches(git, worktree, false).await
+}
+
+pub(super) async fn ignored_except_caches(
+    git: &Git,
+    worktree: &str,
+    worker: bool,
 ) -> Result<Option<Vec<String>>, Fault> {
     let status = git
         .capped(
@@ -158,7 +180,10 @@ pub async fn list_non_cache_ignored(
     let excluded: Vec<String> = blocking(move || {
         ignored_entries
             .into_iter()
-            .filter(|entry| is_regenerable_cache_entry(&root, entry))
+            .filter(|entry| {
+                is_regenerable_cache_entry(&root, entry)
+                    || (worker && virtual_environment(&root, entry))
+            })
             .collect()
     })
     .await?;
@@ -175,7 +200,16 @@ pub async fn list_non_cache_ignored(
 
 /// The ignored files of `worktree` its removal would lose, judged against the main checkout at `main`.
 pub async fn unsaved(git: &Git, worktree: &str, main: &str) -> Result<LocalFiles, Fault> {
-    let Some(names) = list_non_cache_ignored(git, worktree).await? else {
+    unsaved_except_caches(git, worktree, main, false).await
+}
+
+pub(super) async fn unsaved_except_caches(
+    git: &Git,
+    worktree: &str,
+    main: &str,
+    worker: bool,
+) -> Result<LocalFiles, Fault> {
+    let Some(names) = ignored_except_caches(git, worktree, worker).await? else {
         // The listing failed: nothing was judged, which is not the same as nothing at risk.
         return Ok(LocalFiles {
             paths: Vec::new(),
