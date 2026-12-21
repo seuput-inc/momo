@@ -127,7 +127,7 @@ describe("work card chips", () => {
 		expect(chip("tests")?.textContent).toBe("Tests128");
 		// The ✓ is decorative: the chip's name says the tests passed.
 		expect(chip("tests")?.getAttribute("aria-label")).toBe("128 tests passed");
-		expect(body()).toBeNull();
+		expect(body()?.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
 		await click(chip("tests"));
 		expect(body()).not.toBeNull();
 		await wait(120);

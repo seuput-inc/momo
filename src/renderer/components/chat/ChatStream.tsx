@@ -82,7 +82,7 @@ import {
 } from "./chat-stream-utils";
 import { TODO_STATUS_LABEL_KEY, TodoStatusIcon } from "./dock/TodoStatusIcon";
 import { ExecutionGroup, WorkFrame } from "./ExecutionGroup";
-import { createStageCall, StageCallContext, useStageCall, WorkCardPending } from "./LiveStepPeek";
+import { createStageCall, StageCallContext, WorkCardPending } from "./LiveStepPeek";
 import { drawsMessageActions, MessageBubble } from "./MessageBubble";
 import { type MailWork, MailWorkProvider, mailWorkFolds } from "./mail-work";
 import { installPaneKeys } from "./pane-keys";
@@ -91,7 +91,6 @@ import { StreamingText } from "./StreamingText";
 import { FoldedReminders } from "./TodoReminderNote";
 import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
 import { type TurnUsage, turnUsageRows } from "./turn-usage";
-import { UsageRow } from "./UsageRow";
 import { ChatJumpPill } from "./viewport/ChatJumpPill";
 import { ConversationNavigator, useConversationRailWake } from "./viewport/ConversationNavigator";
 import { type ContentAnchor, contentAnchor } from "./viewport/content-anchor";
@@ -120,7 +119,7 @@ import { TranscriptFind } from "./viewport/TranscriptFind";
 import { estimateRowSize, RowSizeLearner, rowSizeKey } from "./viewport/transcript-row-estimate";
 import { ChildrenAtWork, useShowsChildrenAtWork } from "./work/ChildrenAtWork";
 import { REVEAL_STEP_EVENT, type RevealStepRequest, revealStep, type StepReveal } from "./work/reveal-step";
-import { StepGroups } from "./work/StepGroups";
+import { type LiveCard, StepGroups } from "./work/StepGroups";
 import { turnGoals } from "./work/work-run";
 import { messageTimestampMs } from "./work/work-turn";
 
@@ -1492,8 +1491,6 @@ function SessionTranscript() {
 /** Stable "nothing live" set for rows that don't watch the tools store. */
 const NO_LIVE_TOOLS: ReadonlyMap<string, ToolEntry> = new Map();
 
-type LiveCard = { id: string; name: string; args: Record<string, unknown> };
-
 /**
  * The streaming message's work so far. `streamingMessage.content` only fills
  * at message_end; mid-stream the live tool calls accumulate in the tools
@@ -1602,7 +1599,6 @@ export const ProcessGroup = memo(function ProcessGroup({
 	/** The goal the row's turn worked under, read back from the transcript (`turnGoals`). */
 	turnGoal?: string;
 }) {
-	const t = useT();
 	const changeExpanded = useCallback((next: boolean) => onExpandedChange(rowKey, next), [onExpandedChange, rowKey]);
 	const stageCall = useMemo(createStageCall, []);
 	const quietUsage = endsTurn && turn?.answer?.usage && quietMarker(turn.answer) ? turn.answer : undefined;
@@ -1627,7 +1623,10 @@ export const ProcessGroup = memo(function ProcessGroup({
 	);
 	const hasText = useMessagesStore(s => live && hasStreamingReply(s));
 	const liveTools = useToolsStore(s => (live && streamingMessage ? s.liveTools : NO_LIVE_TOOLS));
-	const liveCards = streamingMessage ? liveProcessParts(streamingMessage, liveTools).allCards : [];
+	const liveCards = useMemo(
+		() => (streamingMessage ? liveProcessParts(streamingMessage, liveTools).allCards : []),
+		[streamingMessage, liveTools],
+	);
 	const known = new Set(row.toolCallIds);
 	const toolCallIds =
 		liveCards.length === 0
@@ -1662,16 +1661,15 @@ export const ProcessGroup = memo(function ProcessGroup({
 								endsTurn={endsTurn}
 								turnGoal={turnGoal}
 							>
-								<div className="omp-process-group">
-									<StepGroups timeline={!hideThinking} appendOnly={live} messages={row.messages} />
-									{quietUsage && <UsageRow message={quietUsage} />}
-									{hasThinking || liveCards.length > 0 ? (
-										<div className="omp-process-group--live">
-											{hasThinking ? <ReasoningRow live liveLabel={t("chat.thinking.live")} /> : null}
-											<StreamingCards cards={liveCards} listed={row.messages.length > 0} />
-										</div>
-									) : null}
-								</div>
+								<StepGroups
+									preview={!expanded}
+									timeline={!hideThinking}
+									appendOnly={live}
+									messages={row.messages}
+									liveCards={liveCards}
+									liveThinking={hasThinking && (!hideThinking || !hasText)}
+									quietUsage={quietUsage}
+								/>
 							</ExecutionGroup>
 						</BotCardsInRun.Provider>
 					</StageCallContext.Provider>
@@ -1682,20 +1680,6 @@ export const ProcessGroup = memo(function ProcessGroup({
 		</>
 	);
 });
-
-/**
- * The in-flight message's calls; the one the stage shows running is not listed again at the end, unless it would
- * leave the opened list empty (`listed`: the card's finalized steps show above).
- */
-function StreamingCards({ cards, listed }: { cards: readonly LiveCard[]; listed: boolean }) {
-	const stageCall = useStageCall();
-	const leaveLast = (listed || cards.length > 1) && cards.at(-1)?.id === stageCall;
-	return cards.map((card, index) =>
-		leaveLast && index === cards.length - 1 ? null : (
-			<ToolCard args={card.args} key={card.id} runningIndicator="dot" toolCallId={card.id} toolName={card.name} />
-		),
-	);
-}
 
 /**
  * The in-flight assistant turn outside a compact work card. Full detail shows

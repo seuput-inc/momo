@@ -127,7 +127,8 @@ describe("ExecutionGroup", () => {
 		useToolsStore.setState(toolEntriesState([["change", { ...toolEntry("running"), toolName: "edit_file", args }]]));
 		await mount(["change"], true);
 		expect(container.querySelector(".omp-work-sub .omp-tool-diffstat")?.textContent).toContain("+3−2");
-		expect(container.querySelector(".omp-work-stage, .omp-execution-group-body")).toBeNull();
+		expect(container.querySelector(".omp-work-stage")).toBeNull();
+		expect(container.querySelector(".omp-execution-group-body")).not.toBeNull();
 		await toggleWork();
 		expect(container.querySelector(".omp-work-stage .omp-tool-diff-well")?.textContent).toContain("three");
 		expect(container.querySelector(".omp-execution-group-body")).not.toBeNull();
@@ -241,13 +242,18 @@ describe("ExecutionGroup", () => {
 		expect(container.querySelector('[data-work-finding="changes"]')?.textContent).toContain("1");
 	});
 
-	it("keeps completed work to one summary line until requested", async () => {
+	it("keeps the timeline mounted under the summary through expansion and folding", async () => {
 		await mount();
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("2 steps");
-		expect(container.querySelector('[data-testid="details"]')).toBeNull();
-
+		const timeline = container.querySelector('[data-testid="details"]');
+		expect(timeline).not.toBeNull();
+		const header = container.querySelector(".omp-execution-group-header");
+		expect(header?.getAttribute("aria-expanded")).toBe("false");
 		await toggleWork();
-		expect(container.querySelector('[data-testid="details"]')).not.toBeNull();
+		expect(header?.getAttribute("aria-expanded")).toBe("true");
+		await toggleWork();
+		expect(header?.getAttribute("aria-expanded")).toBe("false");
+		expect(container.querySelector('[data-testid="details"]')).toBe(timeline);
 	});
 
 	it("keeps failed work compact while preserving its error summary and details", async () => {
@@ -255,10 +261,10 @@ describe("ExecutionGroup", () => {
 		await mount(["tool-1"]);
 
 		expect(headLabel()).toContain("1 failed · 1 command");
-		expect(container.querySelector('[data-testid="details"]')).toBeNull();
+		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-expanded")).toBe("false");
 
 		await toggleWork();
-		expect(container.querySelector('[data-testid="details"]')).not.toBeNull();
+		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-expanded")).toBe("true");
 	});
 
 	it("includes failed completion events in the existing group status", async () => {
@@ -270,23 +276,23 @@ describe("ExecutionGroup", () => {
 	it("never overrides the user's disclosure while execution activity changes", async () => {
 		useToolsStore.setState(toolEntriesState([["tool-1", toolEntry("running")]]));
 		await mount(["tool-1"]);
-		expect(container.querySelector('[data-testid="details"]')).toBeNull();
+		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-expanded")).toBe("false");
 
 		await toggleWork();
-		expect(container.querySelector('[data-testid="details"]')).not.toBeNull();
+		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-expanded")).toBe("true");
 
 		await act(async () => {
 			useToolsStore.setState(toolEntriesState([["tool-1", toolEntry("error", true)]]));
 		});
 
 		expect(headLabel()).toContain("1 failed · 1 command");
-		expect(container.querySelector('[data-testid="details"]')).not.toBeNull();
+		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-expanded")).toBe("true");
 
 		await act(async () => {
 			(container.querySelector(".omp-execution-group-header") as unknown as { click: () => void }).click();
 			useToolsStore.setState(toolEntriesState([["tool-1", toolEntry("running")]]));
 		});
-		expect(container.querySelector('[data-testid="details"]')).toBeNull();
+		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-expanded")).toBe("false");
 	});
 
 	it("shows no clock for a step that has not run a full second yet, then whole seconds", async () => {

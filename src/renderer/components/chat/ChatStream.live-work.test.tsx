@@ -135,8 +135,22 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 	expect(header?.textContent).toContain("Thinking · 4 tools · 1 skill");
 	expect(header?.getAttribute("aria-expanded")).toBe("false");
 	expect(card?.querySelector(".omp-live-step[data-compact]")).not.toBeNull();
-	expect(card?.querySelector(".omp-execution-group-body")).toBeNull();
+	const preview = card?.querySelector(".omp-process-group[data-preview]");
+	expect(preview?.querySelectorAll(".omp-tool-header")).toHaveLength(4);
+	expect(preview?.querySelector(".omp-thinking-header")).toBeNull();
+	const edit = preview?.querySelector<HTMLButtonElement>("[data-tool-call-id='edit_file'] .omp-tool-header");
+	await act(async () => edit?.click());
+	const change = card?.querySelector(".omp-tool-edit");
+	expect(change?.textContent).not.toMatch(/Target|Replacement|no output|Result/);
+	expect(change?.querySelector("[data-path-text]")?.getAttribute("title")).toBe("/repo/MEMORY.md");
+	expect(change?.querySelector(".omp-tool-diff-well")?.textContent).toContain("new line");
+	const toggle = change?.querySelector<HTMLButtonElement>(".omp-tool-field");
+	await act(async () => toggle?.click());
+	expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+	await act(async () => edit?.click());
 	await act(async () => header?.click());
+	expect(header?.getAttribute("aria-expanded")).toBe("true");
+	expect(card?.querySelector(".omp-process-group[data-preview]")).toBeNull();
 	expect(card?.querySelector(".omp-live-step[data-compact]")).toBeNull();
 	expect(card?.querySelector('[data-work-finding="skills"]')).toBeNull();
 	const body = card?.querySelector(".omp-execution-group-body");
@@ -154,15 +168,10 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 	expect(thought?.closest(".omp-tool-body")).toBeNull();
 	await act(async () => thought?.click());
 	expect(thought?.getAttribute("aria-expanded")).toBe("true");
-	const edit = body?.querySelector<HTMLButtonElement>("[data-tool-call-id='edit_file'] .omp-tool-header");
-	await act(async () => edit?.click());
-	const change = body?.querySelector(".omp-tool-edit");
-	expect(change?.textContent).not.toMatch(/Target|Replacement|no output|Result/);
-	expect(change?.querySelector("[data-path-text]")?.getAttribute("title")).toBe("/repo/MEMORY.md");
-	expect(change?.querySelector(".omp-tool-diff-well")?.textContent).toContain("new line");
-	const toggle = change?.querySelector<HTMLButtonElement>(".omp-tool-field");
-	await act(async () => toggle?.click());
-	expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+	await act(async () => header?.click());
+	expect(header?.getAttribute("aria-expanded")).toBe("false");
+	expect(card?.querySelectorAll(".omp-process-group[data-preview] .omp-tool-header")).toHaveLength(4);
+	expect(card?.querySelector(".omp-thinking-header")).toBeNull();
 });
 
 it.each(["generate_image", "momo_generate_image"])(
@@ -608,6 +617,37 @@ describe("an omp turn's work card", () => {
 			assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "빌드가 끝났습니다." },
 		},
 	] as AgentSessionEvent[];
+
+	it("naturally fits up to three rows, then follows the latest four as work arrives", async () => {
+		await open();
+		await play(frames.slice(0, upTo(frames, isType("message_end"))));
+		const ids: string[] = [];
+		for (let index = 1; index <= 5; index++) {
+			const id = `call-${index}`;
+			ids.push(id);
+			await play([
+				{ type: "message_end", message: { ...step, timestamp: now + 2 * index - 1, content: [{ ...call, id }] } },
+				{ type: "tool_execution_start", toolCallId: id, toolName: call.name, args: call.arguments },
+				{
+					type: "tool_execution_end",
+					toolCallId: id,
+					toolName: call.name,
+					result: { content: result.content },
+					isError: false,
+				},
+				{ type: "message_end", message: { ...result, timestamp: now + 2 * index, toolCallId: id } },
+			]);
+			const timeline = host.querySelector(".omp-process-group");
+			expect(transcript().running).toBe(true);
+			expect(host.querySelector(".omp-execution-group-header")?.getAttribute("aria-expanded")).toBe("false");
+			expect(timeline?.hasAttribute("data-preview")).toBe(index >= 4);
+			expect(
+				[...host.querySelectorAll(".omp-process-group [data-tool-call-id]")].map(row =>
+					row.getAttribute("data-tool-call-id"),
+				),
+			).toEqual(ids.slice(-4));
+		}
+	});
 
 	it("shows the streaming call, the running call and the finished call under the prompt", async () => {
 		await open();

@@ -37,7 +37,11 @@ const row = {
 
 let root: Root;
 let container: HTMLElement;
-const mounted = () => container.querySelector(".omp-process-group")?.childElementCount ?? 0;
+const mounted = () => container.querySelectorAll(".omp-process-group [data-tool-call-id]").length;
+const previewIds = () =>
+	[...container.querySelectorAll(".omp-process-group[data-preview] [data-tool-call-id]")].map(step =>
+		step.getAttribute("data-tool-call-id"),
+	);
 const show = (expanded: boolean) =>
 	act(async () =>
 		root.render(
@@ -62,7 +66,10 @@ afterEach(async () => {
 describe("expanding a huge finished work card", () => {
 	it("mounts the first slice with the click and the rest on later tasks", async () => {
 		await show(false);
+		const tail = row.toolCallIds.slice(-4);
+		expect(previewIds()).toEqual(tail);
 		await show(true);
+		expect(container.querySelector(".omp-process-group[data-preview]")).toBeNull();
 		const first = mounted();
 		expect(first).toBeGreaterThan(0);
 		expect(first).toBeLessThanOrEqual(80);
@@ -71,6 +78,8 @@ describe("expanding a huge finished work card", () => {
 				vi.advanceTimersByTime(20);
 			});
 		expect(mounted()).toBe(STEPS);
+		await show(false);
+		expect(previewIds()).toEqual(tail);
 	});
 
 	it("mounts a small card whole with the click", async () => {
@@ -102,6 +111,7 @@ describe("a step asked for from outside the transcript (the work board's failed 
 			scrolled.push(this.dataset.toolCallId ?? "");
 		});
 		await show(false);
+		expect(container.querySelector('[data-tool-call-id="call-390"]')).toBeNull();
 		await act(async () =>
 			root.render(
 				<I18nProvider>
@@ -119,7 +129,10 @@ describe("a step asked for from outside the transcript (the work board's failed 
 			await act(async () => {
 				vi.advanceTimersByTime(50);
 			});
-		expect(container.querySelector('[data-tool-call-id="call-390"]')).not.toBeNull();
+		expect(container.querySelector(".omp-process-group[data-preview]")).toBeNull();
+		expect(
+			container.querySelector('[data-tool-call-id="call-390"] .omp-tool-header')?.getAttribute("aria-expanded"),
+		).toBe("true");
 		expect(scrolled).toContain("call-390");
 	});
 });

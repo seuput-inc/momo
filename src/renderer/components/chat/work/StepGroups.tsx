@@ -1,6 +1,7 @@
 import { ListChecks } from "lucide-react";
 import { memo, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentMessage, ReadGroupTarget } from "../../../../shared/rpc-types";
+import { useListMotion } from "../../../hooks/use-list-motion";
 import { useDisplayPreference } from "../../../lib/display-preferences";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -32,17 +33,23 @@ const MOUNT_SLICE = 60;
  * frame (all 490 messages of a 245-step card in one commit made a 60 ms frame), and rows that come
  * later mount as they arrive.
  */
-function useMountedCount(total: number): number {
-	const [limit, setLimit] = useState(() => (total <= MOUNT_SLICE ? Number.POSITIVE_INFINITY : MOUNT_SLICE));
+function useMountedCount(total: number, preview: boolean): number {
+	const [limit, setLimit] = useState(() =>
+		!preview && total <= MOUNT_SLICE ? Number.POSITIVE_INFINITY : MOUNT_SLICE,
+	);
 	useEffect(() => {
+		if (preview) {
+			setLimit(MOUNT_SLICE);
+			return;
+		}
 		if (limit >= total) {
 			if (limit !== Number.POSITIVE_INFINITY) setLimit(Number.POSITIVE_INFINITY);
 			return;
 		}
 		const timer = setTimeout(() => setLimit(value => value + MOUNT_SLICE), 0);
 		return () => clearTimeout(timer);
-	}, [limit, total]);
-	return Math.min(limit, total);
+	}, [limit, total, preview]);
+	return preview ? total : Math.min(limit, total);
 }
 
 /** One tool row in the frame a message's own tool row sits in. */
@@ -292,6 +299,11 @@ function useBatchRows(
 	}, [messages, cuts, readTargets, timeline]);
 }
 
+export type LiveCard = { id: string; name: string; args: Record<string, unknown> };
+
+// The leading row is half visible. Count actual grouped rows, including the streaming tail.
+const PREVIEW_ROWS = 4;
+
 /**
  * A card's steps, grouped by intent (`groupSteps`). The call the live stage shows running is left off the end, so it
  * is not said twice, unless it is the only step; it joins the list where it stands once it ends. Memoized: a running
@@ -301,31 +313,79 @@ export const StepGroups = memo(function StepGroups({
 	messages,
 	appendOnly = false,
 	timeline = false,
+	preview = false,
+	liveCards = [],
+	liveThinking = false,
+	quietUsage,
 }: {
 	messages: readonly AgentMessage[];
 	/** A running card: rows already shown never regroup, later calls only add rows after them. */
 	appendOnly?: boolean;
 	timeline?: boolean;
+	preview?: boolean;
+	liveCards?: readonly LiveCard[];
+	liveThinking?: boolean;
+	quietUsage?: AgentMessage;
 }) {
+	const t = useT();
+	const list = useRef<HTMLDivElement>(null);
+	useListMotion(list, { selector: ":scope > [data-flip-key]", enter: true });
 	const readTargets = useMessagesStore(state => state.readTargets);
-	const rows = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
+	const grouped = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
+	// A hydrated parallel batch can include calls waiting their turn. Keep the active call
+	// in view until they start. In-flight argument deltas are separate, in liveCards.
+	const live = useToolsStore(state => (appendOnly && preview ? state.liveTools : null));
+	const rows = useMemo(
+		() =>
+			live?.size ? grouped.filter(row => row.kind !== "call" || live.get(row.key)?.status !== "pending") : grouped,
+		[grouped, live],
+	);
 	const stageCall = useStageCall();
 	const last = rows.at(-1);
 	const leaveLast = rows.length > 1 && last?.kind === "call" && last.key === stageCall;
-	const mounted = useMountedCount(rows.length - (leaveLast ? 1 : 0));
+	const count = leaveLast ? rows.length - 1 : rows.length;
+	const staged = (count > 0 || liveCards.length > 1) && liveCards.at(-1)?.id === stageCall;
+	const streaming = staged ? liveCards.slice(0, -1) : liveCards;
+	// Reserve space for the in-flight rows before taking the tail of the saved steps.
+	const remaining = PREVIEW_ROWS - streaming.length - Number(liveThinking);
+	const start = preview ? Math.max(0, count - remaining) : 0;
+	const mounted = useMountedCount(count, preview);
 	const shown: ReactNode[] = [];
-	for (let index = 0; index < mounted; index++) {
+	function add(key: string, body: ReactNode) {
+		shown.push(
+			<div key={key} data-flip-key={key}>
+				{body}
+			</div>,
+		);
+	}
+	for (let index = start; index < mounted; index++) {
 		const row = rows[index];
 		if (!row) continue;
 		// A grouped last row keeps its line and count; opened, it leaves the stage's call out.
 		const hidden = row === last ? stageCall : null;
-		shown.push(
+		add(
+			row.key,
 			row.kind === "intent" ? (
-				<IntentGroup group={row} hidden={hidden} key={row.key} />
+				<IntentGroup group={row} hidden={hidden} />
 			) : (
-				<StepItemView hidden={hidden} item={row} key={row.key} />
+				<StepItemView hidden={hidden} item={row} />
 			),
 		);
 	}
-	return shown;
+	if (liveThinking && (!preview || streaming.length < PREVIEW_ROWS)) {
+		add("live:thinking", <ReasoningRow live liveLabel={t("chat.thinking.live")} />);
+	}
+	for (const card of preview ? streaming.slice(-PREVIEW_ROWS) : streaming) {
+		add(card.id, <ToolCard args={card.args} runningIndicator="dot" toolCallId={card.id} toolName={card.name} />);
+	}
+	return shown.length || quietUsage ? (
+		<div
+			className="omp-process-group"
+			data-preview={(preview && shown.length === PREVIEW_ROWS) || undefined}
+			ref={appendOnly && preview ? list : undefined}
+		>
+			{shown}
+			{quietUsage && <UsageRow message={quietUsage} />}
+		</div>
+	) : null;
 });
