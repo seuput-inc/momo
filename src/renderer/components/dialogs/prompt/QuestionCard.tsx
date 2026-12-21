@@ -1,13 +1,11 @@
 import { Check, ChevronLeft, MessageCircleQuestion } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ExtensionAskDialogResult, ExtensionUIRequest } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
-import { isImeKeyEvent } from "../../../lib/ime";
 import { MarkdownRenderer } from "../../../lib/markdown";
-import { useRuntimeTabId } from "../../../stores/session-runtime-context";
-import { useTabsStore } from "../../../stores/tabs";
-import { Badge, Button, ChoiceList, Input, LinkButton, Tabs, TextArea } from "../../common";
+import { Button, LinkButton, Tabs } from "../../common";
 import { PromptCard, splitTitle, TimeoutFooter } from "./PromptCard";
+import PromptSurface, { navigatePrompt } from "./PromptSurface";
 
 interface AskAnswerState {
 	selected: Set<string>;
@@ -25,7 +23,6 @@ export function QuestionCard(p: {
 	onCancel: () => void;
 }) {
 	const t = useT();
-	const tabId = useRuntimeTabId();
 	const formId = useId();
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const stepTopRef = useRef<HTMLFormElement>(null);
@@ -45,22 +42,12 @@ export function QuestionCard(p: {
 	const [problem, setProblem] = useState<FormProblem | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 
-	useEffect(() => () => clearTimeout(advanceRef.current), []);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new step resets the card body's scroll.
 	useLayoutEffect(() => {
 		const body = stepTopRef.current?.closest<HTMLElement>("[data-card-body]");
 		if (body) body.scrollTop = 0;
+		return () => clearTimeout(advanceRef.current);
 	}, [step]);
-
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a step change moves focus to its first choice.
-	useEffect(() => {
-		if (stepFromStrip.current) {
-			stepFromStrip.current = false;
-			return;
-		}
-		if (tabId && useTabsStore.getState().activeTabId !== tabId) return;
-		bodyRef.current?.querySelector<HTMLElement>("[data-choice]")?.focus();
-	}, [step, tabId]);
 
 	const question = questions[step];
 	const answer = answers[step];
@@ -76,28 +63,21 @@ export function QuestionCard(p: {
 	const update = (i: number, change: (entry: AskAnswerState) => AskAnswerState) =>
 		setAnswers(prev => prev.map((entry, at) => (at === i ? change(entry) : entry)));
 
-	const choose = (label: string) => {
-		if (multi) {
-			update(step, entry => {
-				const selected = new Set(entry.selected);
-				if (selected.has(label)) selected.delete(label);
-				else selected.add(label);
-				return { ...entry, selected };
-			});
-			return;
-		}
-		update(step, entry => ({ ...entry, selected: new Set([label]), custom: "" }));
-		if (!last) {
+	const select = (labels: string[]) => {
+		update(step, entry => ({ ...entry, selected: new Set(labels), custom: multi ? entry.custom : "" }));
+		if (!multi && !last) {
 			clearTimeout(advanceRef.current);
 			const from = step;
 			advanceRef.current = setTimeout(() => setStep(c => (c === from ? from + 1 : c)), 200);
 		}
 	};
 
-	const setCustom = (custom: string) =>
+	const setCustom = (custom: string) => {
+		clearTimeout(advanceRef.current);
 		update(step, entry =>
 			!multi && custom.trim() ? { ...entry, custom, selected: new Set<string>() } : { ...entry, custom },
 		);
+	};
 
 	const submit = async () => {
 		setSubmitting(true);
@@ -144,39 +124,6 @@ export function QuestionCard(p: {
 		if (submitBlocked) return;
 		if (last) void submit();
 		else setStep(step + 1);
-	};
-
-	const onBodyKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-		if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || isImeKeyEvent(event.nativeEvent)) return;
-		const target = event.target instanceof HTMLElement ? event.target : null;
-		const body = bodyRef.current;
-		if (!target || !body) return;
-		const row = target.closest<HTMLElement>("[data-choice]");
-		const field = body.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-ask-answer-field]");
-		const inField = field !== null && target === field;
-		if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-			const next = step + (event.key === "ArrowRight" ? 1 : -1);
-			if (!row || next < 0 || next >= total) return;
-			event.preventDefault();
-			event.stopPropagation();
-			setStep(next);
-			return;
-		}
-		if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || (!row && !inField)) return;
-		const up = event.key === "ArrowUp";
-		if (inField) {
-			const start = field.selectionStart ?? 0;
-			if (start !== (field.selectionEnd ?? start) || start !== (up ? 0 : field.value.length)) return;
-		}
-		const rows = Array.from(body.querySelectorAll<HTMLButtonElement>("[data-choice]")).filter(item => !item.disabled);
-		const stops: HTMLElement[] = field ? [...rows, field] : rows;
-		if (stops.length === 0) return;
-		const current = inField ? stops.length - 1 : rows.indexOf(row as HTMLButtonElement);
-		const next = stops[current < 0 ? 0 : (current + (up ? -1 : 1) + stops.length) % stops.length];
-		event.preventDefault();
-		event.stopPropagation();
-		next?.focus();
-		if (next === field) field.setSelectionRange?.(field.value.length, field.value.length);
 	};
 
 	return (
@@ -228,8 +175,7 @@ export function QuestionCard(p: {
 			onCancel={p.onCancel}
 			onConfirm={confirm}
 			onDigit={n => {
-				const option = question.options[n - 1];
-				if (option) choose(option.label);
+				bodyRef.current?.querySelectorAll<HTMLButtonElement>("[data-choice]")[n - 1]?.click();
 			}}
 			regionLabel={
 				total > 1
@@ -253,7 +199,7 @@ export function QuestionCard(p: {
 						data-ask-steps=""
 						onChange={(id, via) => {
 							const next = Number(id);
-							stepFromStrip.current = via === "key" && next !== step;
+							stepFromStrip.current = via === "key" && next !== step && Boolean(questions[next]?.options.length);
 							setStep(next);
 						}}
 						tabs={questions.map((item, index) => {
@@ -274,7 +220,12 @@ export function QuestionCard(p: {
 						variant="segmented"
 					/>
 				)}
-				<div className="space-y-2.5" key={question.id} onKeyDownCapture={onBodyKeyDown} ref={bodyRef}>
+				<div
+					className="space-y-2.5"
+					key={question.id}
+					onKeyDownCapture={event => navigatePrompt(event, step, total, setStep)}
+					ref={bodyRef}
+				>
 					{question.context && (
 						<div className="text-sc-sm" data-ask-context>
 							<MarkdownRenderer content={question.context} />
@@ -293,21 +244,16 @@ export function QuestionCard(p: {
 							{multi && <p className="text-sc-md text-(--sc-text-muted)">{t("extDialog.ask.multiHint")}</p>}
 						</div>
 					)}
-					<ChoiceList
-						choices={question.options.map((option, i) => ({
-							key: option.label,
-							label: option.label,
-							description: option.description,
-							aside:
-								question.recommended === i ? (
-									<Badge variant="accent">{t("extDialog.ask.recommended")}</Badge>
-								) : undefined,
-						}))}
-						labelledBy={choicesLabelledBy}
-						mode={multi ? "multi" : "single"}
-						onChoose={choose}
-						selected={answer.selected}
-					/>
+					{question.options.length > 0 && (
+						<PromptSurface
+							fromStrip={stepFromStrip}
+							kind="ask"
+							labelledBy={choicesLabelledBy}
+							onSelect={select}
+							question={question}
+							selected={answer.selected}
+						/>
+					)}
 					{question.options
 						.filter(o => answer.selected.has(o.label) && o.preview)
 						.map(o => (
@@ -318,33 +264,27 @@ export function QuestionCard(p: {
 								<MarkdownRenderer content={o.preview ?? ""} />
 							</div>
 						))}
-					{question.formField?.multiline ? (
-						<TextArea
-							aria-label={question.question}
-							data-ask-answer-field=""
-							onChange={e => setCustom(e.target.value)}
-							value={answer.custom}
-						/>
-					) : question.formField?.custom !== false ? (
-						<Input
-							aria-label={
-								question.formField && !question.options.length
+					{(question.formField?.multiline || question.formField?.custom !== false) && (
+						<PromptSurface
+							kind="custom"
+							label={
+								question.formField?.multiline || (question.formField && !question.options.length)
 									? question.question
 									: t("extDialog.ask.customPlaceholder")
 							}
-							data-ask-answer-field=""
-							onChange={e => setCustom(e.target.value)}
-							placeholder={t("extDialog.ask.customPlaceholder")}
+							multiline={question.formField?.multiline}
+							onChange={setCustom}
+							placeholder={question.formField?.multiline ? undefined : t("extDialog.ask.customPlaceholder")}
 							value={answer.custom}
 						/>
-					) : null}
+					)}
 					{problem?.index === step && <p role="alert">{problem.problem}</p>}
 					{question.formField ? null : showNote ? (
-						<Input
-							aria-label={t("extDialog.ask.notePlaceholder")}
-							autoFocus={answer.note === "" && (!tabId || useTabsStore.getState().activeTabId === tabId)}
-							controlSize="sm"
-							onChange={e => update(step, entry => ({ ...entry, note: e.target.value }))}
+						<PromptSurface
+							kind="note"
+							label={t("extDialog.ask.notePlaceholder")}
+							autoFocus={answer.note === ""}
+							onChange={note => update(step, entry => ({ ...entry, note }))}
 							placeholder={t("extDialog.ask.notePlaceholder")}
 							value={answer.note}
 						/>

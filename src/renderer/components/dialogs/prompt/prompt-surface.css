@@ -1,0 +1,71 @@
+/* The prompt title or placeholder already names the field visually. */
+[data-prompt-surface] label {
+	display: none;
+}
+
+/* Keep the picker buttons full width even for long choices on a phone. */
+[data-prompt-surface] [data-choice-list] {
+	flex-direction: column;
+	gap: var(--sc-space-1);
+}
+
+[data-prompt-surface] [data-choice] {
+	width: 100%;
+	height: auto;
+	padding: var(--sc-space-2);
+	gap: var(--sc-space-2);
+	justify-content: flex-start;
+	align-items: flex-start;
+	text-align: start;
+	white-space: pre-wrap;
+	font-size: var(--sc-font-md);
+	border-radius: var(--sc-radius-sm);
+	color: var(--sc-text);
+}
+
+[data-prompt-surface] [data-choice] > :is(span, div) {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-size: var(--sc-font-sm);
+	font-weight: normal;
+	color: var(--sc-text-muted);
+}
+
+[data-prompt-surface] [data-choice] > :is(span, div)::first-line {
+	font-size: var(--sc-font-md);
+	font-weight: 500;
+	color: var(--sc-text);
+}
+
+[data-prompt-surface] [data-choice]::before {
+	content: attr(data-number);
+	content: attr(data-number) / "";
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 1.25rem;
+	height: 1.25rem;
+	border: 1px solid var(--sc-line-strong);
+	border-radius: var(--sc-radius-sm);
+	font-size: var(--sc-font-xs);
+	color: var(--sc-text-muted);
+}
+
+[data-prompt-surface] [aria-checked="true"]::before {
+	background: var(--sc-accent);
+	color: var(--sc-accent-fg);
+}
+
+[data-prompt-surface] [data-a2ui-surface="confirm"] [data-choice="deny"] > div::first-line {
+	color: var(--sc-danger);
+}
+
+html[data-input="touch"] [data-prompt-surface] [data-choice-list] {
+	gap: var(--sc-space-1);
+	--hit-gap-y: var(--sc-space-1);
+}
+
+html[data-input="touch"] [data-prompt-surface] [data-choice]::before,
+html:not([data-input="touch"]) [data-prompt-surface] [data-choice] > svg {
+	display: none;
+}
