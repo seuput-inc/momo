@@ -74,6 +74,43 @@ describe.skipIf(!stockSource("pi-ai", "utils/schema/json-schema-validator.ts"))(
 			expect(paths.refused).toEqual(["refused", "refused", "refused", "refused", "refused"]);
 		});
 
+		it("validate the rich components and require exactly one complete Diff input", () => {
+			const validator = stockSource("pi-ai", "utils/schema/json-schema-validator.ts");
+			const failures = runStock<unknown[]>(`
+			import { checkA2uiMessages } from ${JSON.stringify(resolve("resources/gui-bridge/modes/a2ui-core.ts"))};
+			import { validateJsonSchemaValue } from ${JSON.stringify(validator)};
+			const errors = props => checkA2uiMessages([{
+				version: "1.0", createSurface: { surfaceId: "s", components: [{ id: "root", ...props }] },
+			}], validateJsonSchemaValue);
+			const bound = { "@path": "/value" };
+			const valid = [
+				{ component: "Diagram", kind: "mermaid", source: "graph LR; A-->B", caption: bound },
+				{ component: "Diagram", kind: "svg", source: "<svg/>" },
+				{ component: "File", path: "report.pdf", label: bound },
+				{ component: "Media", url: "clip.mp4", kind: "video", description: bound },
+				{ component: "Media", url: "tone.wav" },
+				{ component: "Diff", before: "", after: "hello", path: "a.ts", language: "ts" },
+				{ component: "Diff", patch: "+hello" },
+				{ component: "Diff", diff: "-hello" },
+			];
+			const invalid = [
+				{ component: "Diagram", kind: "html", source: "<script/>" },
+				{ component: "Diagram", source: "<svg/>" },
+				{ component: "Diagram", kind: "svg", source: bound },
+				{ component: "File", path: bound },
+				{ component: "Media", url: bound },
+				{ component: "Media", url: "tone.wav", kind: "image" },
+				...[
+					{}, { before: "" }, { after: "" }, { before: "", patch: "+" }, { after: "", diff: "+" },
+					{ patch: "+", diff: "+" }, { before: "", after: "", patch: "+" }, { patch: bound },
+					{ before: bound, after: "" }, { before: "", after: false }, { patch: "+", path: bound },
+				].map(fields => ({ component: "Diff", ...fields })),
+			];
+			console.log(JSON.stringify([...valid.flatMap(errors), ...invalid.filter(props => !errors(props).length)]));
+		`);
+			expect(failures).toEqual([]);
+		});
+
 		it("take the 3D model viewer with its props and refuse a bound url or a prop of another type", () => {
 			const validator = stockSource("pi-ai", "utils/schema/json-schema-validator.ts");
 			const verdicts = runStock<{ ok: unknown[]; refused: string[] }>(`

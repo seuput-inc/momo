@@ -25,6 +25,14 @@ export const A2UI_ANSWER_FIELD = "a2ui_answer";
 export const A2UI_ANSWER_MAX_CHARS = 65_536;
 
 /**
+ * When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of falling
+ * back to a markdown table. A bot's owner-approval question still goes through `momo_item`. `momo_a2ui` says the same
+ * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
+ */
+export const A2UI_USE_HINT =
+	"Use unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), diagrams (Diagram), local media (Media), files (File), changes (Diff), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use this for status and lookups, momo_item for owner approvals.";
+
+/**
  * Whether a tool call name belongs to Momo's A2UI tool across all backends:
  * OMP (`a2ui`), Direct API (`momo_a2ui`), or MCP-prefixed forms (`mcp__momo__momo_a2ui`,
  * `mcp_momo_momo_a2ui`, `mcp__momo__a2ui`, `mcp_momo_a2ui`, `momo/momo_a2ui`, `momo:momo_a2ui`).

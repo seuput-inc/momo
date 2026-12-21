@@ -3,9 +3,9 @@
 	"$id": "https://github.com/seuput-inc/momo/a2ui/v1",
 	"protocolVersion": "1.0",
 	"title": "Momo A2UI catalog",
-	"description": "The components and functions Momo draws with its own controls. Derived from the A2UI basic catalog v1 (https://github.com/a2ui-project/a2ui, catalogs/basic/v1/catalog.json, Copyright 2025 Google LLC, Apache-2.0). Modified by SeuPut: no Video or AudioPlayer, Image.url is a literal string, TextField has no obscured variant; Chart, Badge, Progress, Stat, Table, Code, Callout and Model3D added.",
+	"description": "The components and functions Momo draws with its own controls. Derived from the A2UI basic catalog v1 (https://github.com/a2ui-project/a2ui, catalogs/basic/v1/catalog.json, Copyright 2025 Google LLC, Apache-2.0). Modified by SeuPut: no Video or AudioPlayer, Image.url is a literal string, TextField has no obscured variant; Chart, Badge, Progress, Stat, Table, Code, Callout, Model3D, Diagram, Media, File and Diff added.",
 	"catalogId": "https://github.com/seuput-inc/momo/a2ui/v1",
-	"instructions": "For layout, use the Row and Column components to organize other components.\n\n## Catalog Guidelines\n\n1. String Concatenation & Formatting: A2UI does not support binary operators like '+' or formatting symbols. To concatenate strings or dynamically inject data bindings into text, you must use the catalog function `formatString(value)` where the value string contains placeholders formatted as `${expression}`:\n   formatString(\"Hello ${/user/name}\")\n\n2. Strict Hierarchy: You must strictly adhere to the requested component nesting and hierarchy. If the prompt specifies that a component is 'inside' or 'contained in' another component, you MUST place it as a child of that specific component, not as a sibling or in a different container.\n\n3. Validation Checks: When components support validation checks, specify any custom error messages directly as the 'message' inside the check. Do NOT create separate text-display components to display validation errors.",
+	"instructions": "Prefer momo_a2ui (a2ui in OMP) for static or structured visuals. Use Chart, Diagram, Media, File, Diff or Model3D. Use gui_visualize for pages, versioned previews or custom interactive HTML.\n\nFor layout, use the Row and Column components to organize other components.\n\n## Catalog Guidelines\n\n1. String Concatenation & Formatting: A2UI does not support binary operators like '+' or formatting symbols. To concatenate strings or dynamically inject data bindings into text, you must use the catalog function `formatString(value)` where the value string contains placeholders formatted as `${expression}`:\n   formatString(\"Hello ${/user/name}\")\n\n2. Strict Hierarchy: You must strictly adhere to the requested component nesting and hierarchy. If the prompt specifies that a component is 'inside' or 'contained in' another component, you MUST place it as a child of that specific component, not as a sibling or in a different container.\n\n3. Validation Checks: When components support validation checks, specify any custom error messages directly as the 'message' inside the check. Do NOT create separate text-display components to display validation errors.",
 	"components": {
 		"Text": {
 			"type": "object",
@@ -1169,6 +1169,160 @@
 				"component",
 				"url"
 			]
+		},
+		"Diagram": {
+			"type": "object",
+			"description": "An inline Mermaid or SVG diagram.",
+			"properties": {
+				"component": {
+					"const": "Diagram"
+				},
+				"kind": {
+					"type": "string",
+					"enum": [
+						"mermaid",
+						"svg"
+					]
+				},
+				"source": {
+					"type": "string",
+					"minLength": 1
+				},
+				"caption": {
+					"$ref": "common_types.json#/$defs/DynamicString"
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"kind",
+				"source"
+			]
+		},
+		"Media": {
+			"type": "object",
+			"description": "An audio or video player. Omit kind to detect it from the file name.",
+			"properties": {
+				"component": {
+					"const": "Media"
+				},
+				"url": {
+					"type": "string",
+					"description": "A literal local or session-relative path. No remote URLs or parent directory segments."
+				},
+				"kind": {
+					"type": "string",
+					"enum": [
+						"audio",
+						"video"
+					]
+				},
+				"description": {
+					"$ref": "common_types.json#/$defs/DynamicString"
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"url"
+			]
+		},
+		"File": {
+			"type": "object",
+			"description": "A preview of a file on the session host.",
+			"properties": {
+				"component": {
+					"const": "File"
+				},
+				"path": {
+					"type": "string",
+					"description": "A literal local or session-relative path. No remote URLs or parent directory segments."
+				},
+				"label": {
+					"$ref": "common_types.json#/$defs/DynamicString"
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"path"
+			]
+		},
+		"Diff": {
+			"type": "object",
+			"description": "Compare before and after, or show a unified patch using patch or diff. The optional path is a display label.",
+			"properties": {
+				"component": {
+					"const": "Diff"
+				},
+				"before": {
+					"type": "string"
+				},
+				"after": {
+					"type": "string"
+				},
+				"patch": {
+					"type": "string",
+					"minLength": 1
+				},
+				"diff": {
+					"type": "string",
+					"minLength": 1
+				},
+				"path": {
+					"type": "string"
+				},
+				"language": {
+					"type": "string"
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component"
+			],
+			"oneOf": [
+				{
+					"required": [
+						"before",
+						"after"
+					]
+				},
+				{
+					"required": [
+						"patch"
+					]
+				},
+				{
+					"required": [
+						"diff"
+					]
+				}
+			],
+			"if": {
+				"required": [
+					"before"
+				]
+			},
+			"then": {
+				"required": [
+					"after"
+				]
+			},
+			"else": {
+				"not": {
+					"required": [
+						"after"
+					]
+				}
+			}
 		}
 	},
 	"functions": {
@@ -1737,6 +1891,18 @@
 				},
 				{
 					"$ref": "#/components/Model3D"
+				},
+				{
+					"$ref": "#/components/Diagram"
+				},
+				{
+					"$ref": "#/components/Media"
+				},
+				{
+					"$ref": "#/components/File"
+				},
+				{
+					"$ref": "#/components/Diff"
 				}
 			],
 			"discriminator": {

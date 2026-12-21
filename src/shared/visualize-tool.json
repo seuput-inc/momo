@@ -1,7 +1,7 @@
 {
 	"name": "gui_visualize",
 	"label": "Visualize",
-	"description": "Show the user a page, SVG or image in Momo's Preview panel beside the chat.\nShow the user a page, SVG or image you made, or a web page, in Momo's Preview panel beside the chat, and keep each change as a version they can flip through. open: show `target` (a .html/.svg/image file inside the working directory, or an http(s) URL) or `html` (a complete HTML document you write); opening the same file, URL or visual id again adds a version. The user can comment on elements or regions of the page and tweak its CSS variables; that feedback arrives as their next message. check: the shown page's title and console errors. choose: wait for the user to click an element with a data-choice attribute in the page and return its value (use it to let them pick between options you drew). close: remove a visual.",
+	"description": "Show a page, SVG or image beside chat in Momo Preview.\nFor inline charts, diagrams, media, files, diffs and 3D use momo_a2ui (a2ui in OMP). open accepts target (.html, .svg or image in working directory, or HTTP(S) URL) or html. Reopening a file, URL or visual id adds a browsable version. Element or region comments and CSS variable edits arrive as the next message. check returns title and console errors. choose waits for a click on a data-choice element and returns its value. close removes the visual.",
 	"parameters": {
 		"type": "object",
 		"properties": {

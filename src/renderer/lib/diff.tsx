@@ -34,11 +34,11 @@ const NUMBERED_ROW_RE = /^([+\- ])(\d+)\|(.*)$/s;
  * headers and blank gap rows) and plain unified diffs (numbers derived from
  * hunk headers). Rows without either stay unnumbered.
  */
-function parseDiffRows(text: string): DiffRow[] {
+function parseDiffRows(text: string, unifiedOnly = false): DiffRow[] {
 	const lines = text.split("\n");
-	// The producer numbers every row when it numbers any; a plain unified diff
-	// never contains the `N|` pipe form, so one hit settles the whole block.
-	const numbered = lines.some(line => NUMBERED_ROW_RE.test(line));
+	// Stock numbers every row when it numbers any. In a known unified patch
+	// (e.g. A2UI comparing literal text), a leading "1|" belongs to the data.
+	const numbered = !unifiedOnly && lines.some(line => NUMBERED_ROW_RE.test(line));
 	const rows: DiffRow[] = [];
 	let oldCursor: number | undefined;
 	let newCursor: number | undefined;
@@ -338,6 +338,8 @@ const INTRA_STYLES: Record<"add" | "remove", string> = {
 
 interface DiffViewProps {
 	diff: string;
+	unifiedOnly?: boolean;
+	language?: string;
 	/** Path of the edited file — infers the context-line highlight language. */
 	filePath?: string;
 	className?: string;
@@ -376,9 +378,17 @@ const CHAT_PREFIX_TONE: Record<DiffLine["type"], string> = {
  * intra-line highlight on single-line replacements, leading-whitespace
  * visualization, syntax-highlighted context lines, and gap ellipsis rows.
  */
-export function DiffView({ diff, filePath, className, focusRow, variant = "panel" }: DiffViewProps) {
+export function DiffView({
+	diff,
+	filePath,
+	language,
+	unifiedOnly,
+	className,
+	focusRow,
+	variant = "panel",
+}: DiffViewProps) {
 	const t = useT();
-	const allRows = useMemo(() => parseDiffRows(diff), [diff]);
+	const allRows = useMemo(() => parseDiffRows(diff, unifiedOnly), [diff, unifiedOnly]);
 	/**
 	 * Rows the current budget allows to be painted. A large patch is read from
 	 * its top, so the tail stays behind a "show more" row instead of becoming
@@ -390,7 +400,7 @@ export function DiffView({ diff, filePath, className, focusRow, variant = "panel
 	const rendered = Math.min(rowBudget, allRows.length, MAX_RENDER_ROWS);
 	const rows = useMemo(() => allRows.slice(0, rendered), [allRows, rendered]);
 	const intra = useMemo(() => computeIntraLine(rows), [rows]);
-	const lang = languageFromPath(filePath);
+	const lang = language || languageFromPath(filePath);
 
 	const [hljs, setHljs] = useState(getLoadedHljs);
 	useEffect(() => {

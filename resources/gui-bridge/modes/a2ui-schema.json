@@ -1861,6 +1861,160 @@
 				"url"
 			]
 		},
+		"catalog_component_Diagram": {
+			"type": "object",
+			"description": "An inline Mermaid or SVG diagram.",
+			"properties": {
+				"component": {
+					"const": "Diagram"
+				},
+				"kind": {
+					"type": "string",
+					"enum": [
+						"mermaid",
+						"svg"
+					]
+				},
+				"source": {
+					"type": "string",
+					"minLength": 1
+				},
+				"caption": {
+					"$ref": "#/$defs/DynamicString"
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"kind",
+				"source"
+			]
+		},
+		"catalog_component_Media": {
+			"type": "object",
+			"description": "An audio or video player. Omit kind to detect it from the file name.",
+			"properties": {
+				"component": {
+					"const": "Media"
+				},
+				"url": {
+					"type": "string",
+					"description": "A literal local or session-relative path. No remote URLs or parent directory segments."
+				},
+				"kind": {
+					"type": "string",
+					"enum": [
+						"audio",
+						"video"
+					]
+				},
+				"description": {
+					"$ref": "#/$defs/DynamicString"
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"url"
+			]
+		},
+		"catalog_component_File": {
+			"type": "object",
+			"description": "A preview of a file on the session host.",
+			"properties": {
+				"component": {
+					"const": "File"
+				},
+				"path": {
+					"type": "string",
+					"description": "A literal local or session-relative path. No remote URLs or parent directory segments."
+				},
+				"label": {
+					"$ref": "#/$defs/DynamicString"
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"path"
+			]
+		},
+		"catalog_component_Diff": {
+			"type": "object",
+			"description": "Compare before and after, or show a unified patch using patch or diff. The optional path is a display label.",
+			"properties": {
+				"component": {
+					"const": "Diff"
+				},
+				"before": {
+					"type": "string"
+				},
+				"after": {
+					"type": "string"
+				},
+				"patch": {
+					"type": "string",
+					"minLength": 1
+				},
+				"diff": {
+					"type": "string",
+					"minLength": 1
+				},
+				"path": {
+					"type": "string"
+				},
+				"language": {
+					"type": "string"
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component"
+			],
+			"oneOf": [
+				{
+					"required": [
+						"before",
+						"after"
+					]
+				},
+				{
+					"required": [
+						"patch"
+					]
+				},
+				{
+					"required": [
+						"diff"
+					]
+				}
+			],
+			"if": {
+				"required": [
+					"before"
+				]
+			},
+			"then": {
+				"required": [
+					"after"
+				]
+			},
+			"else": {
+				"not": {
+					"required": [
+						"after"
+					]
+				}
+			}
+		},
 		"catalog_function_required": {
 			"type": "object",
 			"description": "Checks that the value is not null, undefined, or empty.",
@@ -2424,6 +2578,18 @@
 				},
 				{
 					"$ref": "#/$defs/catalog_component_Model3D"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Diagram"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Media"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_File"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Diff"
 				}
 			],
 			"discriminator": {

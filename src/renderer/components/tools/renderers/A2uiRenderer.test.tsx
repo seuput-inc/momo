@@ -23,7 +23,13 @@ import { useToolsStore } from "../../../stores/tools";
 import { A2uiCard } from "./A2uiRenderer";
 
 const { document, window } = parseHTML("<html><body></body></html>");
-Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
+Object.assign(globalThis, {
+	document,
+	window,
+	HTMLElement: window.HTMLElement,
+	MutationObserver: window.MutationObserver,
+	IS_REACT_ACT_ENVIRONMENT: true,
+});
 
 const v = (body: Record<string, unknown>) => ({ version: "1.0", ...body });
 const MESSAGES = [
@@ -71,9 +77,21 @@ const dataUrl =
 	"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const readImage = vi.fn(async (_path: string) => ({ ok: true, mime: "image/png", dataUrl, size: 70 }));
 
+const stat = vi.fn(async (_path: string) => ({ ok: true, size: 100 }));
+const filePreview = vi.fn(async (_path: string) => null);
+const mediaStream = vi.fn(async (path: string) => ({
+	ok: true,
+	url: `momo-media://stream/${encodeURIComponent(path)}`,
+	mime: "audio/wav",
+	size: 100,
+}));
+
 afterEach(async () => {
 	await act(async () => root?.unmount());
 	root = undefined;
+	filePreview.mockClear();
+	stat.mockClear();
+	mediaStream.mockClear();
 	readImage.mockClear();
 	useMessagesStore.getState().reset();
 	useToolsStore.getState().reset();
@@ -86,7 +104,12 @@ async function show(
 	toolCallId = "call_1",
 ) {
 	respond = vi.fn(async () => {});
-	Object.assign(window, { omp: { ui: { respondExtensionUi: respond }, fs: { readImage } } });
+	Object.assign(window, {
+		omp: {
+			ui: { respondExtensionUi: respond },
+			fs: { readImage, stat, mediaStream, releaseMediaStream: vi.fn(), filePreview },
+		},
+	});
 	await act(async () => {
 		useMessagesStore.setState({ messages: transcript });
 		useToolsStore.getState().hydrateMessages(transcript, { turnIsLive: true });
@@ -140,29 +163,105 @@ const send = (container: Element) => [...container.querySelectorAll("button")].f
 const off = (element: Element | undefined) =>
 	(element as HTMLInputElement | undefined)?.disabled === true || element?.getAttribute("aria-disabled") === "true";
 
-it("reads an extensionless report image through the workspace for a path or file URL", async () => {
-	const path = `/Users/sample/Library/Application Support/momo/agent-attachments/${"ab".repeat(32)}`;
+async function showReport(items: { id: string; component: string; [key: string]: unknown }[]) {
+	const id = `report-${items[0]?.id}`;
 	const messages = [
 		v({ createSurface: { surfaceId: "report", catalogId: A2UI_CATALOG_ID } }),
 		v({
 			updateComponents: {
 				surfaceId: "report",
-				components: [
-					{ id: "root", component: "Row", children: ["path", "uri"] },
-					{ id: "path", component: "Image", url: path },
-					{ id: "uri", component: "Image", url: `file://${encodeURI(path)}` },
-				],
+				components: [{ id: "root", component: "Row", children: items.map(item => item.id) }, ...items],
 			},
 		}),
 	];
 	const report: AgentMessage = {
 		role: "assistant",
-		content: [{ type: "toolCall", id: "report", name: "mcp__momo__momo_a2ui", arguments: { messages } }],
+		content: [{ type: "toolCall", id, name: "mcp__momo__momo_a2ui", arguments: { messages } }],
 		timestamp: 1,
 	};
-	const card = await show([report], { live: true, pending: false }, "report");
+	return show([report], { live: true, pending: false }, id);
+}
+
+it("reads an extensionless report image through the workspace for a path or file URL", async () => {
+	const path = `/Users/sample/Library/Application Support/momo/agent-attachments/${"ab".repeat(32)}`;
+	const card = await showReport([
+		{ id: "path", component: "Image", url: path },
+		{ id: "uri", component: "Image", url: `file://${encodeURI(path)}` },
+	]);
 	expect(readImage.mock.calls.map(([file]) => file)).toEqual([path, path]);
 	expect([...card.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual([dataUrl, dataUrl]);
+});
+
+describe("rich A2UI cards", () => {
+	it("isolates SVG in a sanitized image and keeps captions literal", async () => {
+		const card = await showReport([
+			{
+				id: "diagram",
+				component: "Diagram",
+				kind: "svg",
+				caption: "<img onerror=alert(1)>",
+				source:
+					'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script><image href="https://example.org/pixel"/><circle r="9"/></svg>',
+			},
+		]);
+		const src = card.querySelector("[data-svg-preview] img")?.getAttribute("src") ?? "";
+		expect(src).toMatch(/^data:image\/svg\+xml/);
+		expect(decodeURIComponent(src)).toContain("<circle");
+		expect(decodeURIComponent(src)).not.toMatch(/script|onload|example.org/);
+		expect(card.querySelector("figcaption")?.textContent).toBe("<img onerror=alert(1)>");
+		expect(card.querySelector("script, [onerror]")).toBeNull();
+	});
+
+	it("passes only local decoded paths to the session player and file card", async () => {
+		const card = await showReport([
+			{ id: "audio", component: "Media", url: "out/first%20take.wav", description: "First take" },
+			{ id: "video", component: "Media", url: "recording", kind: "video" },
+			{ id: "file", component: "File", path: "out/archive.zip", label: "Results" },
+			{ id: "remote", component: "Media", url: "https://example.org/song.mp3" },
+			{ id: "escape", component: "File", path: "%2E%2E/private.pdf" },
+			{ id: "unc", component: "File", path: "file://server/share/a.zip" },
+		]);
+		expect(mediaStream.mock.calls.map(([path]) => path)).toEqual(["out/first take.wav", "recording"]);
+		expect(filePreview.mock.calls.map(([path]) => path)).toEqual(["out/archive.zip"]);
+		expect(stat.mock.calls).toEqual([["out/archive.zip"]]);
+		expect(card.querySelector("audio[controls]")?.getAttribute("aria-label")).toBe("First take");
+		expect(card.querySelector("video[controls]")).not.toBeNull();
+		expect(card.querySelector("[data-a2ui-block=File]")?.textContent).toContain("Results");
+		expect(card.querySelector('[src^="http"]')).toBeNull();
+	});
+
+	it("renders both patch aliases and text pairs in bounded, inert diff viewers", async () => {
+		const card = await showReport([
+			{
+				id: "pair",
+				component: "Diff",
+				path: "src/demo.ts",
+				language: "typescript",
+				before: "keep\n1|old",
+				after: "keep\n2|new",
+			},
+			{ id: "patch", component: "Diff", patch: "-old\n+<script>alert(1)</script>" },
+			{ id: "diff", component: "Diff", diff: "+line\n".repeat(600) },
+			{ id: "empty", component: "Diff", before: "", after: "" },
+			{ id: "large", component: "Diff", before: "-- original", after: "replacement\n".repeat(600) },
+		]);
+		await act(async () => {
+			await import("../../../lib/a2ui/views/Diff");
+		});
+		const diffs = [...card.querySelectorAll("[data-a2ui-diff]")];
+		expect(diffs).toHaveLength(5);
+		expect(diffs[0]?.textContent).toContain("src/demo.ts");
+		expect(diffs[0]?.textContent).toContain("1|old");
+		expect(diffs[0]?.textContent).toContain("2|new");
+		expect(diffs[0]?.textContent?.match(/keep/g)).toHaveLength(1);
+		expect(diffs[1]?.textContent).toContain("<script>alert(1)</script>");
+		expect(card.querySelector("script")).toBeNull();
+		expect(diffs[2]?.querySelector(".max-h-72.overflow-auto")).not.toBeNull();
+		expect(diffs[3]?.textContent).toContain(translate("tools.edit.noChanges"));
+		expect(diffs[4]?.textContent).toContain("-- original");
+		expect(diffs[4]?.textContent).toContain("replacement");
+		expect(stat).not.toHaveBeenCalled();
+	});
 });
 
 describe("A2uiCard answers", () => {
