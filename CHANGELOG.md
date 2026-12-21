@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.28] - 2026-12-21
+
+봇이 새 세션에서도 이전 대화에서 공유한 메시지와 링크를 다시 찾을 수 있습니다.
+
+- **봇 대화 검색** — `momo_recall`이 현재 대화와 이전 세션에서 최근 128 KB 범위 밖의 메시지도 찾습니다. 봇 대화는 같은 봇에 등록된 기록만 검색하며 숨기거나 삭제한 대화는 제외합니다. 한국어는 조사가 붙은 단어도 일부만 입력해 찾을 수 있습니다. ‘유튜브 영상’으로 검색하면 사용자가 공유한 유튜브 링크를 우선 보여 줍니다. (#928)
+- **이전 대화 색인** — 기존 네이티브 봇 대화 기록도 처음 검색할 때 메시지 위치를 자동으로 색인합니다. 재시작 후에도 유효한 색인을 재사용하고 새로 추가된 부분만 이어서 색인합니다. 위치 캐시에는 원문, URL, 검색어를 저장하지 않습니다. 중복 발췌문을 제거하고 발췌문은 각각 240자, 전체 응답은 8 KiB로 제한했습니다. 봇에 항상 제공하는 지침과 메모리 도구 설명도 줄였습니다. (#928)
+- **상단 탭 바** — 페어링된 기기에 다시 연결할 때 임시 세션 ID가 확정 ID로 바뀌어도 이전 ID와 원격 탭 ID를 대조해 기존 탭을 제자리에서 재사용합니다. 로컬과 원격 기기별로 네이티브 세션 ID와 경로를 대조해 같은 대화가 두 번 열리지 않도록 했습니다. 봇 홈을 열 때 상태 알림이 먼저 도착해도 탭이 중복되지 않으며, 탭 바에서 닫은 탭은 재시작 후에도 숨겨집니다. 같은 폴더의 다른 대화는 별도 탭으로 유지합니다. (#927)
+- **봇 역할 선택** — 파일·양식·도메인 분석, 기술 설계, 아키텍처와 구현 가능성 검토, 코드베이스 연동과 원인 조사는 기본 역할인 `worker`에 맡기도록 안내합니다. 코드 리뷰는 `review`, UI/UX는 `design`에 맡기고 `fastHelper`는 단순 상태 조회와 기계적 확인에만 사용하도록 했습니다. 공통 지침, 도구 설명, 모델 지정 안내와 내장 스킬에 같은 기준을 적용하고 계약 테스트를 추가했습니다. (#926)
+
+<!-- en -->
+
+Bots can now find messages and links you shared before a conversation moved to a new session.
+
+- **Bot chat search** — `momo_recall` searches the current chat and earlier sessions, including messages beyond the most recent 128 KB. Each bot can search its own registered chats, excluding hidden or deleted chats. A partial keyword can match a Korean word even when it has a particle attached. Searching for “YouTube video” prioritizes YouTube links you shared. (#928)
+- **Indexing earlier chats** — Momo automatically starts indexing message positions in existing native bot journals the first time it searches them. After a restart, it reuses a valid index and continues indexing from where it left off. The offset cache stores no message text, URLs or search terms. Momo removes duplicate excerpts and limits each excerpt to 240 characters and the whole response to 8 KiB. We also shortened the standing bot instructions and memory tool descriptions. (#928)
+- **Tab bar** — When a paired device reconnects after a provisional session ID becomes permanent, Momo checks the previous ID and the remote tab ID to reuse the tab in its original position. It matches native session IDs and paths separately on each local or remote device to prevent duplicate tabs. Opening a bot’s home chat no longer creates a duplicate if a status notification arrives first. Tabs dismissed from the bar stay hidden after a restart. Other chats in the same folder keep their own tabs. (#927)
+- **Bot roles** — The guidance now recommends the default `worker` role for file, form and domain analysis, technical design, architecture, feasibility checks, codebase integration and root cause investigations. It recommends `review` for code review, `design` for UI/UX and `fastHelper` only for simple status lookups and mechanical checks. We aligned the shared instructions, tool descriptions, model selection notices and built-in skills, and added contract tests for these rules. (#926)
+
 ## [0.18.27] - 2026-12-21
 
 채팅에서 작업 과정을 한눈에 보고 필요한 단계만 펼쳐 볼 수 있습니다.
