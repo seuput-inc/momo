@@ -23,7 +23,7 @@ import { removeWhenFree } from "./test-folders";
  * off its socket. Each scenario is a way a turn can wait without saying why (28 Oct 2026: two silent waits of 346 and
  * 364 s in a main session), and the line it must produce:
  *
- * - a normal turn: no frame at all;
+ * - an on-time turn: no frame at all;
  * - a provider that accepts the request and never answers: stock's first-event timer (300 s by default, shortened here
  *   by `PI_STREAM_FIRST_EVENT_TIMEOUT_MS`) aborts the attempt and the Anthropic provider sends the request again
  *   (up to 10 retries, backoff 0.5 s doubling to 8 s); the user's Stop ends the run and the line says it sat in the
@@ -31,16 +31,12 @@ import { removeWhenFree } from "./test-folders";
  * - a slow `before_agent_start` handler: the handlers alone took long enough to make the first output late;
  * - a connection that is refused: the same retries, then the run ends errored with the provider's message.
  *
- * Each scenario runs on an omp, provider and folder of its own, side by side with the others, after a normal turn of
- * its own that must write nothing.
+ * Each scenario runs on an omp, provider and folder of its own, side by side with the others, after a successful turn of
+ * its own.
  */
 /** Stock's first-event timer, shortened from its 300 s default (pi-ai `idle-iterator.ts`). */
 const FIRST_EVENT_TIMEOUT_MS = 3_000;
-/**
- * The bridge's "late" threshold, shortened from 30 s. It must outlast a normal turn on a loaded runner (a cold omp's
- * first turn took over 1.5 s in ci run 43393668979 and wrote a stage line of its own); the slow handler below must
- * outlast it.
- */
+/** The scripted handler must outlast the shortened threshold. Even an immediate reply can be late on CI. */
 const LATE_MS = 6_000;
 const SLOW_HANDLER_MS = 7_500;
 
@@ -83,8 +79,7 @@ interface Provider {
 	url: string;
 	/** `answer`: a normal reply; `silent`: the request is accepted and never answered. */
 	mode: "answer" | "silent";
-	/** When each request arrived (`Date.now()`), in order. */
-	arrivals: number[];
+	arrivals: number;
 	reads: string[];
 	/** Closes the listening socket, so the next connection is refused. */
 	stop(): Promise<void>;
@@ -98,7 +93,7 @@ async function startProvider(): Promise<Provider> {
 	const provider: Provider = {
 		url: "",
 		mode: "answer",
-		arrivals: [],
+		arrivals: 0,
 		reads: [],
 		stop: async () => {
 			const closing = server;
@@ -113,11 +108,11 @@ async function startProvider(): Promise<Provider> {
 			const created = http.createServer((req, res) => {
 				req.resume();
 				req.on("end", () => {
-					provider.arrivals.push(Date.now());
+					provider.arrivals++;
 					if (provider.mode === "silent") return;
 					res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
 					const file = provider.reads.shift();
-					const answer = file ? readFile(`tool_${provider.arrivals.length}`, file) : ANSWER;
+					const answer = file ? readFile(`tool_${provider.arrivals}`, file) : ANSWER;
 					res.end(answer.map(chunk => `event: ${chunk.type}\ndata: ${JSON.stringify(chunk)}\n\n`).join(""));
 				});
 			});
@@ -272,19 +267,25 @@ async function startOmp(provider: Provider, isolated: string, extension: string,
 }
 
 /**
- * `before_agent_start` handler that holds the turn while the flag file exists (a stand-in for any slow handler); it
- * writes `<flag>.entered` as it starts holding, so a test can Stop the setup while it is held.
+ * A slow `before_agent_start` handler. For Stop, hold until the abort RPC has answered even if the test process
+ * is descheduled for longer than the simulated delay.
  */
 function slowHandlerExtension(dir: string, flag: string): string {
 	const file = join(dir, "slow-handler.mjs");
 	writeFileSync(
 		file,
 		[
-			'import { existsSync, writeFileSync } from "node:fs";',
+			'import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";',
 			"export default function (pi) {",
 			'\tpi.on("before_agent_start", async () => {',
-			`\t\tif (!existsSync(${JSON.stringify(flag)})) return undefined;`,
-			`\t\twriteFileSync(${JSON.stringify(`${flag}.entered`)}, "");`,
+			`\t\tconst flag = ${JSON.stringify(flag)};`,
+			"\t\tif (!existsSync(flag)) return;",
+			'\t\tif (readFileSync(flag, "utf8") === "hold") {',
+			"\t\t\tawait new Promise(done => {",
+			"\t\t\t\tconst watcher = watch(flag, () => { watcher.close(); done(); });",
+			'\t\t\t\twriteFileSync(flag + ".entered", "");',
+			"\t\t\t});",
+			"\t\t}",
 			`\t\tawait new Promise(done => setTimeout(done, ${SLOW_HANDLER_MS}));`,
 			"\t\treturn undefined;",
 			"\t});",
@@ -296,8 +297,7 @@ function slowHandlerExtension(dir: string, flag: string): string {
 }
 
 /**
- * One omp with its own provider and folder, auto-retry off and its session named, after a normal turn: no line, and its
- * one request went out and was answered.
+ * One omp with its own provider and folder, auto-retry off and its session named, after a successful turn.
  */
 async function afterNormalTurn(prefix: string, assert: typeof expect) {
 	const provider = await startProvider();
@@ -312,7 +312,8 @@ async function afterNormalTurn(prefix: string, assert: typeof expect) {
 	// the first reply arrives, which landed 1.3 s after the turn's own and made `arrivals` two (omp-latest run
 	// 44615080026, Windows).
 	assert((await run.send({ type: "set_session_name", name: prefix })).success).toBe(true);
-	const lines = () => run.bridgeEvents.filter(event => event.type === TURN_STAGES_EVENT);
+	let baseline = 0;
+	const lines = () => run.bridgeEvents.filter(event => event.type === TURN_STAGES_EVENT).slice(baseline);
 	const details = (index: number): Record<string, unknown> => {
 		const found = lines()[index]?.details;
 		return typeof found === "object" && found !== null ? Object.fromEntries(Object.entries(found)) : {};
@@ -321,19 +322,38 @@ async function afterNormalTurn(prefix: string, assert: typeof expect) {
 	const phases = () =>
 		run.bridgeEvents.filter(event => event.type === MODEL_REQUEST_EVENT).map(event => String(event.phase));
 
-	// A normal turn: no frame, and its one request went out and was answered.
-	await (await run.prompt("hello"))();
-	assert(provider.arrivals).toHaveLength(1);
-	assert(phases()).toEqual(["sent", "answered"]);
-	// No line yet: one here is the threshold too short for the machine, not a stage that waited.
-	assert(lines()).toHaveLength(0);
-	return { provider, flag, run, lines, details, phases };
+	// Run 50762852769 saw a second line after Stop. Bound the recorder's wait by this prompt alone, so a
+	// legitimately late reply can pass but a duplicate cancellation or time borrowed from setup cannot.
+	async function normalTurn(message: string) {
+		const before = lines().length;
+		const requests = provider.arrivals;
+		const previous = phases().length;
+		const start = Date.now();
+		await (await run.prompt(message))();
+		const elapsed = Date.now() - start;
+		// agent_end arrives on stdout. Drain the separate bridge socket before checking for absent events.
+		await run.bridge.request("sessions.transcript", {});
+		assert(provider.arrivals).toBe(requests + 1);
+		assert(phases().slice(previous)).toEqual(["sent", "answered"]);
+		const extra = lines().slice(before);
+		if (!extra.length) return;
+		expectLogLine(assert, extra);
+		const late = details(before);
+		assert(late).toMatchObject({ outcome: "late", call: 0, providerRequestSent: true, providerRequests: 1 });
+		assert(late.waitedMs).toBeGreaterThan(LATE_MS);
+		assert(late.waitedMs).toBeLessThanOrEqual(elapsed);
+		assert(late["at.first_output"]).toBe(late.waitedMs);
+		assert(late).not.toHaveProperty("at.setup_end");
+	}
+	await normalTurn("hello");
+	baseline = lines().length;
+	return { provider, flag, run, lines, details, phases, normalTurn };
 }
 
-/** Each frame is one runtime-log line (sidecar-factory.ts writes those with a message), and the normal turns sent none. */
-function expectLogLines(assert: typeof expect, lines: readonly Frame[], count: number): void {
-	assert(lines).toHaveLength(count);
-	for (const frame of lines) assert(typeof frame.message).toBe("string");
+/** Each frame is one runtime-log line. */
+function expectLogLine(assert: typeof expect, lines: readonly Frame[]): void {
+	assert(lines, JSON.stringify(lines)).toHaveLength(1);
+	assert(typeof lines[0].message).toBe("string");
 }
 
 // On a loaded runner, preparing the model call took 9896 ms after agent_start (run 50664189312).
@@ -360,6 +380,66 @@ it.each([
 	]);
 });
 
+// A prompt exactly at the threshold stays quiet. One millisecond later only the new prompt's wait counts.
+it.each([LATE_MS, LATE_MS + 1])("resets cancelled setup before a %i ms reply", wait => {
+	let now = 0;
+	const frames: TurnStagesFrame[] = [];
+	const recorder = new TurnStageRecorder({ now: () => now, lateMs: LATE_MS, emit: frame => frames.push(frame) });
+	const stopped = recorder.promptStarted("stop", false);
+	recorder.handlersStart();
+	now += SLOW_HANDLER_MS;
+	recorder.handlersEnd();
+	recorder.promptSettled(stopped);
+	recorder.promptSettled(stopped);
+	recorder.promptReceived("next", false);
+	const next = recorder.promptStarted("next", false);
+	recorder.handlersStart();
+	recorder.handlersEnd();
+	recorder.sessionEvent({ type: "agent_start" });
+	recorder.sessionEvent({ type: "turn_start" });
+	recorder.providerRequest();
+	now += wait;
+	recorder.providerResponse();
+	const output = { type: "message_update", message: { role: "assistant" } };
+	recorder.sessionEvent(output);
+	recorder.sessionEvent(output);
+	recorder.sessionEvent({ type: "agent_end" });
+	recorder.promptSettled(next);
+	const cancelled = { outcome: "cancelled", waitedMs: SLOW_HANDLER_MS, "at.setup_end": SLOW_HANDLER_MS };
+	const late = { outcome: "late", waitedMs: wait, "at.handlers_end": 0, "at.first_output": wait };
+	expect(frames.map(frame => frame.details)).toMatchObject(wait > LATE_MS ? [cancelled, late] : [cancelled]);
+});
+
+it.each(["aborted", "error"])("names the unanswered request as the longest wait on %s", stopReason => {
+	let now = 0;
+	const frames: TurnStagesFrame[] = [];
+	const recorder = new TurnStageRecorder({ now: () => now, lateMs: LATE_MS, emit: frame => frames.push(frame) });
+	recorder.promptStarted("hello", false);
+	recorder.sessionEvent({ type: "agent_start" });
+	recorder.sessionEvent({ type: "turn_start" });
+	recorder.providerRequest();
+	now += FIRST_EVENT_TIMEOUT_MS;
+	const message = { role: "assistant", stopReason };
+	const open = { type: "message_start", message };
+	const end = { type: "agent_end", messages: [message] };
+	recorder.sessionEvent(open);
+	recorder.sessionEvent(end);
+	expect(frames).toMatchObject([
+		{ details: { outcome: stopReason, longestGap: `provider_request>stream_open ${FIRST_EVENT_TIMEOUT_MS}ms` } },
+	]);
+});
+
+function expectUnanswered(assert: typeof expect, details: Record<string, unknown>) {
+	assert(details.lastStage).toBe("stream_open");
+	assert(details).not.toHaveProperty("at.provider_response");
+	assert(details).not.toHaveProperty("at.first_output");
+	// Model preparation can take longer than the HTTP attempts. Check the request interval itself.
+	const request = Number(details["at.provider_request"]);
+	const opened = Number(details["at.stream_open"]);
+	assert(opened).toBeGreaterThanOrEqual(request);
+	assert(Number(details["at.agent_end"])).toBeGreaterThanOrEqual(opened);
+}
+
 function expectSlowHandlers(
 	assert: typeof expect,
 	details: Record<string, unknown>,
@@ -372,7 +452,7 @@ function expectSlowHandlers(
 }
 
 describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
-	it.concurrent("writes no line for a normal turn and names the request of one accepted and never answered", async ({
+	it.concurrent("writes no line for an on-time turn and names the request of one accepted and never answered", async ({
 		expect,
 	}) => {
 		const { provider, run, lines, details, phases } = await afterNormalTurn("turn-stages", expect);
@@ -383,13 +463,9 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		// Accepted and never answered. Stock's first-event timer aborts each attempt at its timeout and the provider
 		// sends the request again; the user's Stop ends the run (as after the 28 Oct stalls).
 		provider.mode = "silent";
-		const first = provider.arrivals.length;
+		const first = provider.arrivals;
 		const stalled = await run.prompt("hello again");
-		await expect.poll(() => provider.arrivals.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(first + 2);
-		const [asked, askedAgain] = provider.arrivals.slice(first);
-		// The attempt was given up at the shortened timeout (not earlier, not left to run), then sent again after the backoff.
-		expect(askedAgain - asked).toBeGreaterThanOrEqual(FIRST_EVENT_TIMEOUT_MS);
-		expect(askedAgain - asked).toBeLessThan(FIRST_EVENT_TIMEOUT_MS + 10_000);
+		await expect.poll(() => provider.arrivals, { timeout: 60_000 }).toBeGreaterThanOrEqual(first + 2);
 		expect((await run.send({ type: "abort" })).success).toBe(true);
 		await stalled();
 		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(1);
@@ -401,14 +477,13 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 			call: 0,
 			providerRequestSent: true,
 			providerRequests: 1,
-			lastStage: "stream_open",
 		});
-		// The gap is the request phase: the abort's own message opens the stream a moment before the run ends.
-		expect(String(silent.longestGap)).toMatch(/^provider_request>stream_open \d+ms$/);
-		expect(silent).not.toHaveProperty("at.provider_response");
-		expect(silent).not.toHaveProperty("at.first_output");
-		expect(Number(silent.waitedMs)).toBeGreaterThanOrEqual(FIRST_EVENT_TIMEOUT_MS);
-		expectLogLines(expect, lines(), 1);
+		expectUnanswered(expect, silent);
+		// Start at the request callback. A busy test server can receive both attempts in one batch.
+		expect(Number(silent["at.stream_open"]) - Number(silent["at.provider_request"])).toBeGreaterThanOrEqual(
+			FIRST_EVENT_TIMEOUT_MS,
+		);
+		expectLogLine(expect, lines());
 	}, 120_000);
 
 	it.concurrent("names the handlers of a slow before_agent_start handler: the output came, late", async ({
@@ -421,32 +496,30 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		const slow = details(0);
 		expect(slow).toMatchObject({ outcome: "late", call: 0, providerRequestSent: true });
 		expectSlowHandlers(expect, slow, "first_output");
-		expectLogLines(expect, lines(), 1);
+		expectLogLine(expect, lines());
 	}, 120_000);
 
-	it.concurrent("writes one cancelled line for a Stop while that handler holds the setup, and none for the next turn", async ({
+	it.concurrent("writes one cancelled line for a Stop while that handler holds the setup, and none for an on-time next turn", async ({
 		expect,
 	}) => {
-		const { flag, run, lines, details } = await afterNormalTurn("turn-stopped", expect);
-		writeFileSync(flag, "");
-		// Stock ends the prompt with no agent event. One cancelled line, and the next normal turn writes nothing (before,
-		// the stale run's prompt time and handlers made it "late").
+		const { flag, run, lines, details, normalTurn } = await afterNormalTurn("turn-stopped", expect);
+		writeFileSync(flag, "hold");
+		// Stock ends the prompt with no agent event. Its setup time must not reach the next turn.
 		const agentEnds = run.frames.filter(frame => frame.type === "agent_end").length;
 		const entered = `${flag}.entered`;
-		rmSync(entered, { force: true });
 		await run.prompt("stopped during setup");
 		// RPC answers a prompt before the session takes it: a Stop sent at once can cancel it in RPC's own input queue.
 		await expect.poll(() => existsSync(entered), { timeout: 30_000 }).toBe(true);
 		expect((await run.send({ type: "abort" })).success).toBe(true);
+		rmSync(flag);
 		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(1);
 		const stopped = details(0);
 		expect(stopped).toMatchObject({ outcome: "cancelled", providerRequestSent: false });
 		expectSlowHandlers(expect, stopped, "setup_end");
 		expect(stopped).not.toHaveProperty("at.agent_start");
 		expect(run.frames.filter(frame => frame.type === "agent_end")).toHaveLength(agentEnds);
-		rmSync(flag);
-		await (await run.prompt("a normal turn after the Stop"))();
-		expectLogLines(expect, lines(), 1);
+		expectLogLine(expect, lines());
+		await normalTurn("a normal turn after the Stop");
 	}, 120_000);
 
 	// The file's longest case: stock's Anthropic provider sleeps 0.5 s doubling to 8 s between its ten retries (pi-ai
@@ -462,10 +535,8 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		const refused = details(0);
 		expect(refused).toMatchObject({ outcome: "error", call: 0, providerRequestSent: true });
 		expect(String(refused.error)).toMatch(/connection refused/i);
-		expect(String(refused.longestGap)).toMatch(/^provider_request>stream_open \d+ms$/);
-		expect(refused).not.toHaveProperty("at.provider_response");
-		expect(refused).not.toHaveProperty("at.first_output");
-		expectLogLines(expect, lines(), 1);
+		expectUnanswered(expect, refused);
+		expectLogLine(expect, lines());
 	}, 120_000);
 
 	/**
@@ -536,7 +607,7 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		expect((await run.send({ type: "set_thinking_level", level: "auto" })).success).toBe(true);
 		writeFileSync(join(isolated, "ok.txt"), "success");
 		provider.reads.push("missing.txt", "ok.txt");
-		const first = provider.arrivals.length;
+		const first = provider.arrivals;
 		await (await run.prompt("hello"))();
 		expect(requests).toMatchObject([
 			{ prompt: "hello", images: false, levels: expect.arrayContaining(["low", "high"]) },
@@ -544,7 +615,7 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 			{ tools: [{ name: "read", error: false }] },
 		]);
 		expect(await Promise.all(answers)).toEqual([true, true, true]);
-		expect(provider.arrivals.length - first).toBe(3);
+		expect(provider.arrivals - first).toBe(3);
 		const resolved = run.frames.filter(
 			frame => frame.type === "thinking_level_changed" && frame.configured === "auto" && frame.resolved,
 		);

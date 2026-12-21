@@ -609,11 +609,35 @@ mod tests {
         assert!(rx.try_recv().is_ok(), "the windows are told to read again");
     }
 
+    // The only wakeups before the scripted host answers come from hub publications and
+    // waiters handing off a failed scan. Drain both, including a retry that changes generation.
+    async fn wait_for_host(mut asks: std::pin::Pin<&mut impl Future>) {
+        use std::task::{Context, Wake, Waker};
+
+        struct Woken(AtomicBool);
+        impl Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let woken = Arc::new(Woken(AtomicBool::new(true)));
+        let waker = Waker::from(woken.clone());
+        while woken.0.swap(false, Ordering::SeqCst) {
+            assert!(
+                asks.as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+            on_hub(|| ()).await;
+        }
+    }
+
     /// Two windows ask while one read is under way and that read fails: one of them reads the host again, for both, at
     /// the generation the list has by then, so a change that overtakes this read is recorded and its answer is shown.
     #[tokio::test]
     async fn an_ask_that_waited_for_a_failed_read_reads_again_at_the_newest_generation() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::cell::Cell;
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         crate::server::registry();
         let key = "peer:retry-host";
@@ -633,41 +657,38 @@ mod tests {
             }));
             first_began.await.unwrap();
 
-            let reads = Arc::new(AtomicUsize::new(0));
-            let (began, mut again) = tokio::sync::mpsc::unbounded_channel();
+            let reads = Cell::new(0);
             let (answer, answered) = tokio::sync::watch::channel(false);
-            let waiting: Vec<_> = (0..2)
-                .map(|_| {
-                    let (reads, began, mut answered) =
-                        (reads.clone(), began.clone(), answered.clone());
-                    tokio::spawn(ipc::read_shared(key, async move {
-                        reads.fetch_add(1, Ordering::SeqCst);
-                        let _ = began.send(());
-                        let _ = answered.wait_for(|answered| *answered).await;
-                        Ok(json!({"hostVersion":"host.5",
-                            "sessions":[{"path":"a","modified":"2026-12-09","title":"five"}]}))
-                    }))
+            let ask = || {
+                let mut answered = answered.clone();
+                let reads = &reads;
+                ipc::read_shared(key, async move {
+                    reads.set(reads.get() + 1);
+                    let _ = answered.wait_for(|answered| *answered).await;
+                    Ok(json!({"hostVersion":"host.5",
+                        "sessions":[{"path":"a","modified":"2026-12-09","title":"five"}]}))
                 })
-                .collect();
-            // Both asked the list for its generation before the read they wait for fails.
-            tokio::task::yield_now().await;
-            on_hub(|| ()).await;
+            };
+            let mut waiting = std::pin::pin!(async { tokio::join!(ask(), ask()) });
+            wait_for_host(waiting.as_mut()).await;
+            assert_eq!(reads.get(), 0);
             if overtaken {
                 change().await;
             }
             fail.send(()).unwrap();
             assert_eq!(first.await.unwrap().unwrap_err().code, "remote_timeout");
 
-            again.recv().await.unwrap();
+            // The first retry starting doesn't mean the second waiter has joined it yet.
+            // If the answer gets there first, that waiter can legitimately read the next generation.
+            wait_for_host(waiting.as_mut()).await;
+            assert_eq!(reads.get(), 1);
             change().await;
             if replaced {
                 on_hub(move || session_list::attach(key.into(), events)).await;
             }
             answer.send(true).unwrap();
-            let mut results = Vec::new();
-            for ask in waiting {
-                results.push(ask.await.unwrap());
-            }
+            let (one, two) = waiting.await;
+            let results = [one, two];
             let case = format!("overtaken {overtaken}, replaced {replaced}");
             if replaced {
                 // The old link's answer is listed nowhere. The other ask may read the new link's list.
@@ -681,7 +702,7 @@ mod tests {
                 for result in results {
                     assert_eq!(result.unwrap()["sessions"][0]["title"], "five", "{case}");
                 }
-                assert_eq!(reads.load(Ordering::SeqCst), 1, "one read for both: {case}");
+                assert_eq!(reads.get(), 1, "one read for both: {case}");
                 let after = on_hub(move || session_list::publication(key, None).unwrap()).await;
                 assert_eq!(after["copy"]["sessions"][0]["title"], "five", "{case}");
                 assert_eq!(
