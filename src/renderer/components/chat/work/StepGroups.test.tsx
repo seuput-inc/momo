@@ -85,6 +85,39 @@ const toggle = (group: HTMLElement | undefined) =>
 const bash = (command: string, status: ToolEntry["status"] = "done") => entry("bash", { command }, status);
 
 describe("StepGroups", () => {
+	it("shares the preview between grouped history and in-flight calls", async () => {
+		const history = [
+			assistant([
+				call("a", "bash", { command: "a" }, "Checking"),
+				call("b", "bash", { command: "b" }, "Checking"),
+				call("c", "bash", { command: "c" }),
+			]),
+		];
+		await mount(history, []);
+		const liveCards = ["d", "e", "f", "g", "h"].map(id => ({ id, name: "bash", args: { command: id } }));
+		const show = (count: number) =>
+			act(async () =>
+				root?.render(
+					<I18nProvider>
+						<StepGroups messages={history} preview appendOnly liveCards={liveCards.slice(0, count)} />
+					</I18nProvider>,
+				),
+			);
+		await show(1);
+		expect(groups()).toHaveLength(1);
+		expect(cards()).toEqual(["c", "d"]);
+		expect(container.querySelector("[data-preview]")).toBeNull();
+		await show(2);
+		expect(container.querySelector("[data-preview]")).not.toBeNull();
+		expect(groups()).toHaveLength(1);
+		expect(cards()).toEqual(["c", "d", "e"]);
+		await show(3);
+		expect(groups()).toHaveLength(0);
+		expect(cards()).toEqual(["c", "d", "e", "f"]);
+		await show(5);
+		expect(cards()).toEqual(["e", "f", "g", "h"]);
+	});
+
 	it("lines same-intent calls up under one closed row that counts them, and opens to every call's own card", async () => {
 		await mount(
 			[
@@ -264,7 +297,7 @@ describe("StepGroups", () => {
 				),
 			);
 		}
-		const rows = () => [...container.children];
+		const rows = () => [...container.querySelectorAll(".omp-process-group > *")];
 		const said = (index: number): AgentMessage =>
 			assistant([
 				call(

@@ -478,7 +478,10 @@ export function ExecutionGroup({
 					? "text-(--sc-danger)"
 					: "text-(--sc-text-muted) hover:text-(--sc-text) aria-expanded:text-(--sc-text-secondary)",
 			)}
-			onClick={() => onExpandedChange(!expanded)}
+			onClick={() => {
+				if (expanded) setReveal(null);
+				onExpandedChange(!expanded);
+			}}
 			type="button"
 			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
 			aria-label={`${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
@@ -860,23 +863,25 @@ export function ExecutionGroup({
 				headline={headline}
 				runStartedAt={clock.startedAt}
 			/>
-			<Collapse open={expanded}>
-				<StepRevealContext.Provider value={reveal}>
-					<div className="omp-execution-group-body">
-						{routedSkills?.map(name => (
-							<div
-								key={name}
-								className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
-							>
-								<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
-								<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
-								<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
-							</div>
-						))}
-						{children}
-					</div>
-				</StepRevealContext.Provider>
-			</Collapse>
+			<StepRevealContext.Provider value={reveal}>
+				<div className="omp-execution-group-body">
+					{routedSkills?.length ? (
+						<Collapse open={expanded}>
+							{routedSkills.map(name => (
+								<div
+									key={name}
+									className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+								>
+									<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
+									<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
+									<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
+								</div>
+							))}
+						</Collapse>
+					) : null}
+					{children}
+				</div>
+			</StepRevealContext.Provider>
 		</WorkFrame>
 	);
 }

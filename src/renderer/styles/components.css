@@ -2341,6 +2341,27 @@ html[data-input="touch"]
 	padding-block: 0;
 }
 
+/* Only the first of the last four rows tucks under the head. Keeping the other
+   rows in flow lets a diff or terminal grow without a second scroll box. */
+.omp-process-group[data-preview] {
+	--step-height: var(--sc-control-lg);
+	display: flow-root;
+	overflow: clip;
+}
+
+html[data-input="touch"] .omp-process-group[data-preview] {
+	--step-height: var(--sc-touch-target);
+}
+
+.omp-process-group[data-preview]:not(:has(> :first-child :is(:focus-visible:where(:not(html[data-focus-modality="pointer"] *)), [aria-expanded="true"]))) {
+	--step-crop: calc(var(--step-height) * -0.4);
+	mask-image: linear-gradient(to bottom, transparent, black calc(var(--step-height) * 0.6));
+}
+
+.omp-process-group[data-preview] > :first-child {
+	margin-block-start: var(--step-crop, 0px);
+}
+
 .omp-execution-group-body .omp-process-group::before {
 	content: "";
 	position: absolute;
@@ -2379,7 +2400,8 @@ html[data-input="touch"]
 	display: none;
 }
 
-.omp-execution-group-body :is(.omp-tool-header, .omp-thinking-header, .omp-thinking-block--pulse, .omp-routed-skill) {
+.omp-execution-group-body
+	:is(.omp-tool-header, .omp-thinking-header, .omp-step-group-header, .omp-read-group-header, .omp-thinking-block--pulse, .omp-routed-skill) {
 	gap: var(--sc-space-1-5);
 	min-height: var(--sc-control-lg);
 	padding: 0 var(--sc-space-2);
@@ -2400,7 +2422,7 @@ html[data-input="touch"]
 	color: var(--sc-text-muted);
 }
 
-.omp-tool-header:is(:hover, :focus-visible, [aria-expanded="true"]) .omp-tool-action {
+.omp-tool-header:is(:hover, :focus-visible:where(:not(html[data-focus-modality="pointer"] *)), [aria-expanded="true"]) .omp-tool-action {
 	background: color-mix(in srgb, var(--sc-text) 10%, var(--sc-surface-sidebar));
 	color: var(--sc-text);
 }
@@ -2439,7 +2461,8 @@ html[data-input="touch"] .omp-tool-field {
 	min-height: var(--sc-row-touch);
 }
 
-html[data-input="touch"] .omp-execution-group-body :is(.omp-tool-header, .omp-thinking-header) {
+html[data-input="touch"] .omp-execution-group-body
+	:is(.omp-tool-header, .omp-thinking-header, .omp-step-group-header, .omp-read-group-header, .omp-thinking-block--pulse) {
 	min-height: var(--sc-touch-target);
 }
 

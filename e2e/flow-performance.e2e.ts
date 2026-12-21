@@ -797,7 +797,9 @@ test.describe("flow performance", () => {
 				const expand = await measure(app, page, `expand-${subject.name}-${run}-open`, 1, async () => {
 					await header.click();
 					expandMs = await inputToFrame(page, () => {
-						const body = document.querySelector(".omp-execution-group-body");
+						const body = document.querySelector(
+							'.omp-execution-group:has(.omp-execution-group-header[aria-expanded="true"]) .omp-execution-group-body',
+						);
 						return body instanceof HTMLElement && body.offsetHeight > 0 ? performance.now() : 0;
 					});
 					await page.waitForTimeout(1500);
@@ -816,7 +818,7 @@ test.describe("flow performance", () => {
 				const collapse = await measure(app, page, `expand-${subject.name}-${run}-collapse`, 1, async () => {
 					await page.locator('.omp-execution-group-header[aria-expanded="true"]').first().click();
 					collapseMs = await inputToFrame(page, () =>
-						document.querySelector(".omp-execution-group-body") ? 0 : performance.now(),
+						document.querySelector('.omp-execution-group-header[aria-expanded="true"]') ? 0 : performance.now(),
 					);
 					await page.waitForTimeout(1000);
 				});
