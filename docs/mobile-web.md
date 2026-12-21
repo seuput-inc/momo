@@ -2,43 +2,52 @@
 
 [한국어](mobile-web.ko.md) · [Back to the README](../README.md)
 
-Use Momo from a phone or tablet: steer a running task, answer a question, read the result. **Beta, off by default**; it has not had real-device checks on every phone yet.
+Use a phone or tablet to follow a session, steer a running task, or answer a question. **Mobile web is off by default.** Your computer serves Momo over HTTPS on your [Tailscale](https://tailscale.com) network. Keep the computer awake with Momo running.
 
-The page is served by Momo on your computer and published only to your own [Tailscale](https://tailscale.com) network. Nothing goes through a server of ours, and only devices on your tailnet can open it. **There is no pairing code:** a device signed in to your Tailscale account opens the link and is connected.
+**New devices get Full access by default**, including the ability to run commands and manage other devices. Only allow accounts you trust. You can require approval before a new device connects.
 
-## Set it up
+## Connect a phone or tablet
 
-1. On the computer, open **Settings › Devices & connections › Mobile web** and turn on **Use Momo from a phone or tablet**. Momo walks you through what is missing: installing Tailscale, signing in, and (if your tailnet needs it) enabling HTTPS certificates.
-2. Install Tailscale on the phone and sign in with the same account.
-3. Press **Copy link** (or scan the QR code next to it) and open the link on the phone. The first visit connects the phone; you do not enter a code or approve anything.
-4. Optional: on iPhone and iPad, tap Share › Add to Home Screen to run it as an app.
+1. On the computer, open **Settings › Devices & connections › Mobile web** and turn on **Use Momo from a phone or tablet**.
+2. Follow the prompts to install or start Tailscale, sign in, and complete any system or device approvals. If HTTPS certificates are disabled, a tailnet administrator must enable them. The computer's device name will appear in public certificate transparency logs.
+3. To review each first connection, turn on **Approve new devices on this computer**. This is off by default. If **Momo sharing** is on, look there for this switch, **Allowed Tailscale users**, and **Blocked**. These settings apply to both phones and computers.
+4. On the phone, install Tailscale and sign in with the same account. On the computer, choose **Copy link** and open that HTTPS link on the phone, or scan the QR code next to the link. No pairing code is needed.
+5. If approval is on, check the request on the computer, choose an access level, and approve within 60 seconds. Otherwise the computer shows a notice with a **Block** button after the device connects.
 
-When a new device connects, Momo shows one quiet notice on the computer (for example "New device connected: SeuPut S25U") with a **Block** button. If you want to say yes first, turn on **Approve new devices on this computer** (off by default): a new device then waits for your OK in a dialog on the computer before it connects.
+On iPhone or iPad, use **Share › Add to Home Screen** in Safari. On other supported browsers, look for **Install app** in Momo's Help menu or installation instructions under **Mobile web**. A Home Screen app with separate browser storage may need its own approval.
 
-Your other computers come along: the computers this one is connected to (Settings › Devices & connections) are listed on the phone too, and you can open their sessions through this computer. When such a computer has Mobile web on as well, its header in the phone's sidebar has a button that opens that computer's own page directly; the phone connects there the same way, by its Tailscale account.
+## Work in a session
 
-A device that opens the link while signed in to a *different* Tailscale account sees a page that says so and names the accounts that may open it.
+- On a phone screen, even at 390 px wide, tap the menu button or swipe in from the left edge to open the session list. Tap a session to join it or **…** for session actions. The side panel opens full screen.
+- Send instructions while a reply is streaming, or stop the task. You can fill in an interactive A2UI form in the chat or skip it. The first answer from any connected view counts. Requests to approve an action have a separate approval card.
+- Use **Changes** to review a diff and **Files** to edit a file. **Preview** streams the page from the computer and accepts touch and keyboard input. **Terminal** includes touch keys for Esc, Tab, Ctrl, and arrows. The interface language, theme, and font size can differ from the desktop.
+- Open a session on a [paired computer](remote-devices.md) from its section of the sidebar. The connection goes through the computer serving this page. If the other computer is online and offers its own Mobile web link, the button beside its name opens that page directly, subject to its own access settings.
 
-In a narrow chat, the composer shows the model name ahead of its account label. Swipe sideways inside terminal output to read long lines. In Settings, paired computers wrap onto another row.
+## Attach photos and files
 
-## Control who can do what
+Choose **+ › Attach files** in the composer. The same picker handles photos and documents. Wait for uploads to finish and check the attachments before sending. A document such as a PDF gets a temporary path on the computer. For a session on another paired computer, Momo can forward the file to that computer.
 
-- **Connected devices** lists every phone and tablet, named after its Tailscale device name. Rename one, change its access (**Full access**, **No computer control**, **Chat and view only**, or custom permissions), or **Block** it.
-- **Block** keeps a device out for good, not only until its next visit: the block is kept for that device's Tailscale node, so your other devices keep working. It sees a "This device is blocked" page and cannot connect again. If Tailscale does not say which device it is, Momo blocks every device signed in to that account instead, and the confirm says so. Blocked devices are listed under **Blocked**, where **Unblock** lets a device connect again on its next visit.
-- **Allowed Tailscale users** are the accounts whose devices can connect, without a code. This computer's own account is allowed by default.
-- Turning the switch off removes Momo's own Tailscale handler and nothing else.
-- If Tailscale Funnel exposes the port to the public internet, Mobile web refuses to start. Turn Funnel off for that port.
+The web upload limit is **25 MiB per file**. Up to **200 MiB per device** can be held in temporary uploads from the last 24 hours. Momo periodically removes temporary uploads older than 24 hours. If a draft refers to a missing upload, attach the file again. This cleanup applies only to the temporary copies.
 
-## How it is secured
+## Manage access
 
-Your Tailscale account is the identity. `tailscale serve` tells Momo which account a request comes from (the `Tailscale-User-Login` header), and Momo believes it only when:
+Under **Mobile web › Connected devices**, rename a device, pick an access level, or open **Fine-tune permissions**. The **…** menu has **Limits** for daily requests and tokens, and **Block**.
 
-- the request came through `tailscale serve`: Momo publishes a per-install secret path (`serve --bg --https=<port> http://127.0.0.1:<local>/<secret>`), the page itself never sees it, and a request without it gets a 404 and no header on it is read; a program on your computer that writes the same headers straight to Momo's local port gets nothing;
-- it is for the published address (Host, Origin and fetch-site checks), comes from this computer's loopback, and is not a Tailscale Funnel (public internet) request, which is always refused;
-- the account is one of the allowed ones.
+| Access level | What it allows |
+| --- | --- |
+| Full access | All eight permissions, including account and device management, settings, installs, and updates. |
+| No computer control | All permissions except opening files or links on the computer's screen. Device management remains enabled. |
+| Chat and view only | Workspace access and the device's own settings. **This includes file changes, Git, and terminal commands** running as the computer user. |
+| Custom | A combination you set with the individual permission switches. |
 
-The device then gets its own cookie and key, and later visits use those. Limits: the secret sits in `web-serve-secret.json` (mode 0600) and in the serve config, so a program running as you could read it, but such a program can already read Momo's cookie store and your files. Anyone you share the Tailscale device with, or any user of an allowed account, can connect a device. Allow only accounts you trust, and use **Approve new devices on this computer** if you want to see each one first.
+Only grant workspace access to devices you trust to run code. The computer's Tailscale account is allowed by default. Add another login under **Allowed Tailscale users** only if you trust that person with this access.
 
-## Limits
+**Block** disconnects the device and prevents it from pairing again. The block covers its Tailscale node across browsers. If the node identity is unavailable, the confirmation warns that the block covers every device using that account. Choose **Blocked › Unblock** to allow a new connection.
 
-The page is for steering and reading. Preview and Terminal work on a phone; opening a file or link on the computer needs the **Control this computer** permission.
+## Connection and security
+
+- If the link drops, Momo reconnects and catches up on missed updates. Text messages sent during the outage wait in the composer and go out in order per session when the connection returns. You can cancel them while they wait. Check **Settings › Devices & connections › Mobile web › Connection** on the phone for recent events.
+- If the page refuses access, check that Tailscale is connected on both devices, the phone is signed in as an allowed user, and the device is unblocked. If the account is wrong, the refusal page lists the allowed accounts. Momo also refuses connections without a Tailscale user identity.
+- Momo listens on loopback. Tailscale Serve publishes the HTTPS link, trying port `47831` first. Use the exact link shown. If Tailscale Funnel exposes the port to the public internet, Momo stops serving the page. Disable Funnel for that port and retry. Turning off Mobile web removes only a Serve handler that Momo recognizes as its own.
+- Momo checks the secret Serve path, the destination and browser origin, and the Tailscale login. When pairing, it rejects a conflicting login from Tailscale's device lookup. For later visits the browser uses a device cookie and, where supported, a device key. WebSocket tickets are single-use and expire after 30 seconds. Pairing expires after 14 days of inactivity or 90 days total.
+- Protect the computer account as well as the Tailscale account. A process running as you can read the secret path in the Serve configuration or `web-serve-secret.json`. Keep these details out of shared logs and screenshots.
