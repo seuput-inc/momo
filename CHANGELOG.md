@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.32] - 2026-12-22
+
+작업별로 어떤 완료 기준을 충족했는지 확인할 수 있고, 봇은 대화가 길어지거나 계정을 바꿔도 원래 목표를 기억합니다.
+
+- **작업 검증** — 작업 상세에서 완료 기준별로 검증 결과와 출처를 볼 수 있습니다. 통과, 실패, 미확인, 만료를 구분해 이전 결과가 여전히 유효한지 알 수 있습니다.
+- **봇 학습** — 봇이 스킬을 바꾼 근거와 버전별 검증 결과를 표시합니다. 이전 버전으로 되돌리기를 권하는 경우와 실제로 복원한 경우도 구분합니다.
+- **작업 이어가기** — 봇이 완료 여부가 불분명한 작업을 다시 확인하고, 같은 문제로 막히면 방법을 바꿉니다. 다시 살펴보기로 한 시간이 오면 아직 대기 중인 작업만 확인합니다.
+- **기억 정리** — 봇이 사실과 선호를 구분하고 직접 정한 규칙을 보존합니다. 중단한 정리를 이어가고, 한국어나 영어로 물어볼 때 관련 기억을 더 잘 찾습니다.
+- **긴 대화** — 대화를 요약하거나 계정이나 모델을 바꿔도 작업 목표와 확인한 결과를 이어받습니다. 봇이 같은 지침을 반복해 보내는 일을 줄이고, 필요한 도구의 사용법도 더 쉽게 찾습니다.
+- **이미지가 많은 대화** — 지원하는 모델에서는 한 번에 보낼 이미지가 너무 많거나 크면 최근 이미지를 우선하고, 오래된 이미지는 파일 이름 등으로 대신 보냅니다. 대화에 남은 원본은 그대로입니다.
+- **자동 정리** — 봇의 작업을 병합한 뒤에도 이 기기에 작업 폴더나 작업용 사본이 남아 있으면 다시 정리합니다. 아직 반영하지 않은 변경 사항은 보존하고, 사용하지 않는 임시 파일은 72시간이 지나면 정리합니다.
+
+<!-- en -->
+
+You can now see which requirements each task meets, and bots keep track of the original goal even in long chats or after you switch accounts.
+
+- **Task checks** — Open a work item to see the result and source of each check. Passed, failed, unverified and stale results are shown separately so you can tell which ones still apply.
+- **Bot learning** — See why a bot changed a skill and how each version fared in checks. You can also tell whether the bot recommends restoring an earlier version or has already restored it.
+- **Follow-ups** — Bots check whether work is finished before reporting and try a new approach when the same problem recurs. When a scheduled follow-up comes due, the bot checks that the item is still waiting.
+- **Memory** — Bots keep facts and preferences separate, preserve your rules and pick up where they left off when organizing memories. They also find relevant memories more reliably in Korean and English.
+- **Long chats** — Bots retain the goal and earlier findings when a chat is summarized or you switch accounts or models. They send fewer repeated instructions and can find guidance on using tools more easily.
+- **Chats with many images** — When images exceed the size or count limit, Momo gives recent images priority and uses file names or other references for older ones on supported models. The originals stay in your chat.
+- **Automatic cleanup** — Momo retries cleanup of work folders and local copies left behind after a merge. It keeps folders with pending changes and clears abandoned temporary files after 72 hours.
+
 ## [0.18.31] - 2026-12-22
 
 작업 항목을 마감하면 봇이 연 대화가 사이드바에서 자동으로 정리되고, 채팅에서는 완료된 작업을 두 줄로 확인할 수 있습니다.
