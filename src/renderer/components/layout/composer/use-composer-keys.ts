@@ -39,7 +39,7 @@ export interface ComposerKeys {
 export function useComposerKeys({
 	rpc,
 	text,
-	images,
+	hasDraft,
 	setImages,
 	textareaRef,
 	placeDraft,
@@ -63,8 +63,7 @@ export function useComposerKeys({
 }: {
 	rpc: TabRpc;
 	text: string;
-	/** Only its count is read: an Esc with nothing typed and no picture slot stops at once. */
-	images: { readonly length: number };
+	hasDraft: boolean;
 	setImages: (next: ComposerImage[]) => void;
 	textareaRef: RefObject<HTMLTextAreaElement | null>;
 	placeDraft: (next: string, caret: number) => void;
@@ -106,6 +105,8 @@ export function useComposerKeys({
 	const queueActions = useQueueActions();
 	const tabId = useRuntimeTabId();
 	const firstFollowUp = useQueueStore(state => state.followUp[0]?.id ?? null);
+	const files = useComposerStore(s => s.files);
+	const setFiles = useComposerStore(s => s.setFiles);
 	const heldByStop = useComposerStore(state => state.restoredQueue.length > 0);
 	const sendQueuedHead = (): boolean => {
 		if (runActive && firstFollowUp && queueActions.ready) {
@@ -132,7 +133,7 @@ export function useComposerKeys({
 	useEffect(() => {
 		escArmedAt.current = null;
 		setEscHint(false);
-	}, [text]);
+	}, [text, files]);
 
 	/** Stock `doubleEscapeAction` (default `rewind`): the rewind picker, the session tree, or nothing. */
 	const runDoubleEscapeAction = async () => {
@@ -334,7 +335,7 @@ export function useComposerKeys({
 				const now = Date.now();
 				const armed = escArmedAt.current !== null && now - escArmedAt.current < DOUBLE_ESC_MS;
 				escArmedAt.current = armed ? null : now;
-				if (text.trim() === "" && images.length === 0) {
+				if (!hasDraft) {
 					if (armed) void runDoubleEscapeAction();
 					return;
 				}
@@ -347,6 +348,7 @@ export function useComposerKeys({
 				// One native edit: Cmd/Ctrl+Z brings the cleared text back.
 				placeDraft("", 0);
 				setImages([]);
+				setFiles([]);
 				setEscHint(false);
 				return;
 			}
@@ -393,8 +395,7 @@ export function useComposerKeys({
 			e.preventDefault();
 			// A held Enter sends once, never again on auto-repeat.
 			if (e.repeat) return;
-			if ((e.metaKey || e.ctrlKey) && !queueEdit && text.trim() === "" && images.length === 0 && sendQueuedHead())
-				return;
+			if ((e.metaKey || e.ctrlKey) && !queueEdit && !hasDraft && sendQueuedHead()) return;
 			// ⌘↵ collapses the expanded composer only once the draft went out.
 			if (send() && expanded) collapse();
 		}

@@ -300,6 +300,7 @@ afterEach(async () => {
 	useFirstRunStore.getState().reset();
 	useToastStore.setState({ toasts: [], heldSince: null });
 	useUiStore.setState({
+		btwRequest: null,
 		panelTab: "diff",
 		branchPickerOpen: false,
 		modesOpen: false,
@@ -1896,7 +1897,11 @@ describe("InputArea file intake", () => {
 		const entries = files.map((_, index) => ({ webkitGetAsEntry: () => ({ isDirectory: index === 2 }) }));
 		await act(async () => dropFiles(files, entries));
 		await flush();
-		expect(useComposerStore.getState().draft).toBe('@docs/spec.pdf @"/Users/me/My Deck.pptx" @src ');
+		expect(document.querySelector("textarea")?.value).toBe("");
+		expect(useComposerStore.getState().files).toEqual(["docs/spec.pdf", "/Users/me/My Deck.pptx", "src"]);
+		await pressEnter(findTextarea());
+		await flush();
+		expect(steer.mock.calls[0]?.[0]).toBe('@docs/spec.pdf @"/Users/me/My Deck.pptx" @src');
 	});
 
 	it.each(["drop", "paste", "pick"])(
@@ -1954,7 +1959,7 @@ describe("InputArea file intake", () => {
 		const heic = new File([new Uint8Array([0, 0, 0, 24, 102, 116])], "IMG_0001.HEIC", { type: "image/heic" });
 		await act(async () => dropFiles([heic], [{ webkitGetAsEntry: () => ({ isDirectory: false }) }]));
 		await flush();
-		expect(useComposerStore.getState().draft).toBe("@/Users/me/Pictures/IMG_0001.HEIC ");
+		expect(useComposerStore.getState().files).toEqual(["/Users/me/Pictures/IMG_0001.HEIC"]);
 		expect(useComposerStore.getState().images).toEqual([]);
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});
@@ -1984,11 +1989,74 @@ describe("InputArea file intake", () => {
 		expect(prevented).toBe(true);
 		const draft = useComposerStore.getState().draft;
 		expect(saved).toEqual(["blob.bin"]);
-		expect(draft).toMatch(/^@\/up\/this-computer\/1\/blob\.bin \[Paste #\d+, \d+ chars\] $/);
-		expect(expandPasteMarkers(draft)).toBe(
-			`@/up/this-computer/1/blob.bin <attachment name="notes.txt">\nline one\nline two\n</attachment> `,
+		expect(draft).toBe("");
+		expect(document.querySelector("[data-inline-file]")?.textContent).toContain("notes.txt");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(steer.mock.calls[0]?.[0]).toBe(
+			'@/up/this-computer/1/blob.bin\n<attachment name="notes.txt">\nline one\nline two\n</attachment>',
 		);
 		expect(useToastStore.getState().toasts).toEqual([]);
+	});
+
+	it("keeps an uploaded workbook out of the field, preserves an inline mention and sends only the remaining chip", async () => {
+		await mount(true);
+		const host = "/Users/example/Library/Application Support/momo/web-uploads/this-computer/id";
+		const name = "2026년 생산계획표_v2.xlsx";
+		const body = "Compare @src/foo.ts with this";
+		await typeInto(findTextarea(), body);
+		Object.assign(findTextarea(), { selectionStart: 3, selectionEnd: 6 });
+		window.omp.fs.pathForFile = async file => `${host}/${file.name}`;
+		await act(async () => dropFiles([new File(["a"], "remove.pdf"), new File(["b"], name)]));
+		await flush();
+		const strip = document.querySelector("[data-draft-file-cards]");
+		expect(strip?.textContent).toContain(name);
+		expect(strip?.textContent).not.toContain("web-uploads");
+		expect(document.querySelector("textarea")?.value).toBe(body);
+		await click(strip?.querySelector("[data-strip-remove]") as unknown as TestElement);
+		expect(document.querySelector("textarea")?.value).toBe(body);
+		await pressEnter(findTextarea());
+		await flush();
+		expect(prompt.mock.calls[0]?.[0]).toBe(`${body}\n@"${host}/${name}"`);
+		expect(useComposerStore.getState().files).toEqual([]);
+	});
+
+	it("restores a rejected file-only send as a removable chip and drops it from the retry", async () => {
+		await mountWithPaths({ "notes.md": "/tmp/notes.md" });
+		await act(async () => dropFiles([new File(["ok"], "notes.md")]));
+		await flush();
+		steer.mockResolvedValueOnce({ success: false, error: "refused" });
+		await pressEnter(findTextarea(), { ctrlKey: true });
+		await flush();
+		expect(steer.mock.calls[0]?.[0]).toBe("@notes.md");
+		expect(document.querySelector("textarea")?.value).toBe("");
+		expect(useComposerStore.getState().files).toEqual(["notes.md"]);
+		await click(document.querySelector("[data-draft-file-cards] [data-strip-remove]") as unknown as TestElement);
+		await pressEnter(findTextarea());
+		expect(steer).toHaveBeenCalledTimes(1);
+		await typeInto(findTextarea(), "retry");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(steer.mock.calls[1]?.[0]).toBe("retry");
+	});
+
+	it("sends a paired host's own upload path and never shows it in the field", async () => {
+		await mount();
+		await act(async () => {
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, device: "studio" })) }));
+		});
+		const path = "C:\\Users\\example\\momo\\web-uploads\\1\\계약서 수정.docx";
+		const upload = vi.fn(async () => ({ ok: true as const, path }));
+		Object.assign(window.omp.fs, { uploadToHost: upload });
+		const file = new File(["document"], "계약서 수정.docx");
+		await act(async () => dropFiles([file]));
+		await flush();
+		expect(upload).toHaveBeenCalledWith("t0", file);
+		expect(document.querySelector("textarea")?.value).toBe("");
+		expect(document.querySelector("[data-draft-file-cards]")?.textContent).toContain(file.name);
+		await pressEnter(findTextarea());
+		await flush();
+		expect(prompt).toHaveBeenCalledWith(`@"${path}"`, [], "steer");
 	});
 
 	it("offers every file type in the + menu picker", async () => {
@@ -2009,7 +2077,8 @@ describe("InputArea file intake", () => {
 		await act(async () => upload.resolve("/up/dev/1/report.pdf"));
 		await flush();
 		expect(chips()).toEqual([]);
-		expect(useComposerStore.getState().draft).toBe("@/up/dev/1/report.pdf ");
+		expect(document.querySelector("textarea")?.value).toBe("");
+		expect(useComposerStore.getState().files).toEqual(["/up/dev/1/report.pdf"]);
 	});
 
 	it("says why a file was not sent, once, and inserts nothing for it", async () => {
@@ -2043,7 +2112,8 @@ describe("InputArea file intake", () => {
 		await act(async () => upload.resolve("/up/dev/1/report.pdf"));
 		await flush();
 		expect(filePickInProgress()).toBe(false);
-		expect(useComposerStore.getState().draft).toBe("@/up/dev/1/report.pdf ");
+		expect(document.querySelector("textarea")?.value).toBe("");
+		expect(useComposerStore.getState().files).toEqual(["/up/dev/1/report.pdf"]);
 	});
 });
 
@@ -2120,6 +2190,73 @@ describe("InputArea composer keys", () => {
 		await pressKey({ key: "Enter" });
 		await flush();
 		expect(prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["/clear", "/compact", "/btw a question", "/mcp enable foo"])(
+		"runs %s without consuming or recording the file chip",
+		async command => {
+			await mountIdle();
+			const clearContext = vi.fn(async () => ok({ droppedCount: 1 }));
+			const compact = vi.fn(async () => ok());
+			const mcpAction = vi.fn(async () => ok());
+			Object.assign(window.omp.rpc, { clearContext, compact, mcpAction });
+			await act(async () => useComposerStore.getState().setFiles(["report.pdf"]));
+			await typeInto(findTextarea(), command);
+			await pressEnter(findTextarea());
+			await flush();
+			expect(prompt).not.toHaveBeenCalled();
+			expect(steer).not.toHaveBeenCalled();
+			if (command === "/clear") expect(clearContext).toHaveBeenCalledExactlyOnceWith();
+			if (command === "/compact") expect(compact).toHaveBeenCalledExactlyOnceWith(undefined);
+			if (command.startsWith("/mcp")) expect(mcpAction).toHaveBeenCalledExactlyOnceWith("foo", "enable");
+			if (command.startsWith("/btw")) expect(useUiStore.getState().btwRequest).toBe("a question");
+			expect(useComposerStore.getState().draft).toBe("");
+			expect(useComposerStore.getState().files).toEqual(["report.pdf"]);
+			expect(document.querySelector("[data-draft-file-cards]")?.textContent).toContain("report.pdf");
+			expect(useInputHistoryStore.getState().entries[0]?.prompt).toBe(command);
+			await typeInto(findTextarea(), "/review changes");
+			await pressEnter(findTextarea());
+			await flush();
+			expect(prompt.mock.calls[0]?.[0]).toBe("/review changes\n@report.pdf");
+			expect(useComposerStore.getState().files).toEqual([]);
+		},
+	);
+
+	it("restores a refused /clear without reviving a chip removed while waiting", async () => {
+		await mountIdle();
+		const deferred = Promise.withResolvers<RpcResponse>();
+		Object.assign(window.omp.rpc, { clearContext: () => deferred.promise });
+		await act(async () => useComposerStore.getState().setFiles(["report.pdf"]));
+		await typeInto(findTextarea(), "/clear");
+		await pressEnter(findTextarea());
+		expect(useComposerStore.getState().files).toEqual(["report.pdf"]);
+		await act(async () => useComposerStore.getState().setFiles([]));
+		deferred.resolve({ type: "response", command: "clear_context", success: false, error: "busy" });
+		await flush();
+		expect(useComposerStore.getState()).toMatchObject({ draft: "/clear", files: [] });
+		expect(useInputHistoryStore.getState().entries).toHaveLength(0);
+	});
+
+	it("keeps a blocked /clear and its file chip untouched", async () => {
+		await mount();
+		await act(async () => useComposerStore.getState().setFiles(["report.pdf"]));
+		await typeInto(findTextarea(), "/clear");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(useComposerStore.getState()).toMatchObject({ draft: "/clear", files: ["report.pdf"] });
+		expect(prompt).not.toHaveBeenCalled();
+		expect(steer).not.toHaveBeenCalled();
+		expect(useInputHistoryStore.getState().entries).toHaveLength(0);
+	});
+
+	it.each(["! echo test", "$ print(1)"])("keeps hidden file paths out of double-Esc history for %s", async command => {
+		await mountIdle();
+		await act(async () => useComposerStore.getState().setFiles(["report.pdf"]));
+		await typeInto(findTextarea(), command);
+		setCaret(command.length);
+		await pressKey({ key: "Escape" });
+		await pressKey({ key: "Escape" });
+		expect(useInputHistoryStore.getState().entries[0]?.prompt).toBe(command);
 	});
 
 	it("collapses a selection on Esc, then clears the draft on a second Esc into ↑ history", async () => {
@@ -3117,7 +3254,8 @@ describe("InputArea composer audit", () => {
 			}),
 		);
 		await flush();
-		expect(draft()).toBe("caption text @report.pdf ");
+		expect(draft()).toBe("caption text");
+		expect(useComposerStore.getState().files).toEqual(["report.pdf"]);
 		// A file manager's copy names the files as text: that is the file, not a caption.
 		await typeInto(findTextarea(), "");
 		setCaret(0);
@@ -3131,7 +3269,8 @@ describe("InputArea composer audit", () => {
 			}),
 		);
 		await flush();
-		expect(draft()).toBe("@report.pdf ");
+		expect(draft()).toBe("");
+		expect(useComposerStore.getState().files).toEqual(["report.pdf"]);
 	});
 
 	it("M7: a ⌃R pick stashes the draft and its pictures like ↑, so ↓ brings them back", async () => {
@@ -3520,7 +3659,7 @@ describe("InputArea attachments (DI-9, DI-14, DI-15, DI-18)", () => {
 		expect(refused.dropEffect).toBe("none");
 		await act(async () => void fire("drop", transcript, { types: ["Files"], files: [file] }));
 		await flush();
-		expect(useComposerStore.getState().draft).toBe("@notes.md ");
+		expect(useComposerStore.getState().files).toEqual(["notes.md"]);
 	});
 
 	it("refuses an empty file that has a path, and does not mention the same file twice", async () => {
@@ -3536,13 +3675,13 @@ describe("InputArea attachments (DI-9, DI-14, DI-15, DI-18)", () => {
 		const notes = () => new File(["alpha"], "notes.md");
 		await act(async () => drop([notes(), notes(), new File([], "empty.txt")]));
 		await flush();
-		expect(useComposerStore.getState().draft).toBe("@notes.md ");
+		expect(useComposerStore.getState().files).toEqual(["notes.md"]);
 		expect(useToastStore.getState().toasts.map(item => item.message)).toContain(
 			translate("input.files.empty", { name: "empty.txt" }),
 		);
 		await act(async () => drop([notes()]));
 		await flush();
-		expect(useComposerStore.getState().draft).toBe("@notes.md ");
+		expect(useComposerStore.getState().files).toEqual(["notes.md"]);
 		expect(useToastStore.getState().toasts.map(item => item.message)).toContain(
 			translate("input.files.duplicates", { count: 1 }),
 		);

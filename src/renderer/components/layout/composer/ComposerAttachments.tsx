@@ -72,6 +72,11 @@ export function ComposerAttachments({
 	);
 	/** The field's own text: the draft a keystroke ago is what `text` can be on a long draft. */
 	const fieldText = () => textareaRef.current?.value ?? text;
+	const removeMentions = (paths: readonly string[]) => {
+		const current = fieldText();
+		const next = paths.reduce(removeFileMention, current);
+		if (next !== current) placeDraft(next, next.length);
+	};
 	const removePastes = useCallback(
 		(ids: readonly number[]) => {
 			const el = textareaRef.current;
@@ -121,20 +126,8 @@ export function ComposerAttachments({
 			/>
 			<DraftFileCards
 				focusField={focusField}
-				onRemove={path => {
-					// The chip leaves with its mention: one native edit in the focused field (⌘Z puts it back).
-					const el = textareaRef.current;
-					el?.focus();
-					const next = removeFileMention(el?.value ?? fieldText(), path);
-					placeDraft(next, next.length);
-				}}
-				onRemoveAll={paths => {
-					const el = textareaRef.current;
-					el?.focus();
-					let next = el?.value ?? fieldText();
-					for (const path of paths) next = removeFileMention(next, path);
-					placeDraft(next, next.length);
-				}}
+				onRemove={path => removeMentions([path])}
+				onRemoveAll={removeMentions}
 				text={text}
 			/>
 			<PastedTextDialog onAsText={pasteAsText} onClose={closePaste} onSave={savePaste} pasteId={editingPaste} />

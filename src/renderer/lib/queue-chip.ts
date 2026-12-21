@@ -3,6 +3,8 @@
  * `src/main/local/queue.ts` knows the same string). It is a placeholder, not content: nothing to edit or re-queue,
  * and never something to show a Korean reader as is.
  */
+import { splitAttachedMentions } from "../../shared/file-mentions";
+import { basename } from "./format";
 import { translate } from "./i18n";
 import { mapPictureReferences } from "./picture-references";
 
@@ -18,7 +20,10 @@ export function onlyPictureReferences(text: string, imageCount: number): boolean
  * word (with the count when the renderer knows more than one picture went with it).
  */
 export function queueChipLabel(text: string, imageCount = 0): string {
-	if (text !== IMAGE_ONLY_CHIP && text !== "" && !onlyPictureReferences(text, imageCount)) return text;
+	if (text !== IMAGE_ONLY_CHIP && text !== "" && !onlyPictureReferences(text, imageCount)) {
+		const entry = splitAttachedMentions(text, "draft");
+		return [entry.text, ...entry.paths.map(path => basename(path))].filter(Boolean).join("\n");
+	}
 	if (imageCount > 1) return translate("composerQueue.imageOnlyMany", { count: imageCount });
 	return translate("composerQueue.imageOnly");
 }

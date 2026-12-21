@@ -35,6 +35,7 @@ import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-ru
 import { restoreTabComposer, useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { webRuntime } from "../../../web/runtime";
+import { withDraftFiles } from "./composer-files";
 
 export function useComposerSubmit({
 	text,
@@ -66,6 +67,8 @@ export function useComposerSubmit({
 	setSending: (value: boolean) => void;
 }) {
 	const t = useT();
+	const files = useComposerStore(s => s.files);
+	const setFiles = useComposerStore(s => s.setFiles);
 	const rpc = useTabRpc();
 	const contextTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
@@ -74,17 +77,17 @@ export function useComposerSubmit({
 		(draft: string) => (emojiAutocomplete ? expandEmoticons(expandPasteMarkers(draft)) : expandPasteMarkers(draft)),
 		[emojiAutocomplete],
 	);
-	const heldSend = useRef<{ message: string; overrideText?: string } | null>(null);
+	const heldSend = useRef<{ message: string; overrideText?: string; files: typeof files } | null>(null);
 	const send = useCallback(
 		// `overrideText` sends a freshly computed value (voice dictation submit
 		// trigger) instead of the rendered `text` state, which lags a setText.
 		(overrideText?: string) => {
 			const message = (overrideText ?? text).trim();
-			if (!message && images.length === 0) return;
+			if (!message && images.length === 0 && !files.length) return;
 			// The previous send is still being answered (a prompt's round trip, a `!` command's whole run): the Enter is
 			// held, not dropped, and goes out once that send settles (the effect below).
 			if (sending) {
-				heldSend.current = { message, overrideText };
+				heldSend.current = { message, overrideText, files };
 				return;
 			}
 			// An edit that cut into a paste marker left text that names a paste but is not one: sending it would
@@ -96,8 +99,10 @@ export function useComposerSubmit({
 			}
 			// ↑ history brings the pictures back with the text (stock keeps text only). History holds the
 			// paste-expanded text, as stock's does: the blobs are freed once the send is accepted.
-			const historyText = expandPasteMarkers(message);
-			rememberHistoryImages(historyText, images);
+			const typedMode = parseComposerMode(message);
+			// Never interpolate a picked file name or its contents into shell code.
+			const attachments = typedMode ? [] : files;
+			const historyBody = expandPasteMarkers(message);
 			if (!routeReady || !runtimeTabId) return;
 			// A tab whose omp is still starting takes the message: the tab runtime holds the command until it is ready.
 			if (status !== "ready" && status !== "starting") {
@@ -127,14 +132,28 @@ export function useComposerSubmit({
 					? sessionRuntimeStore<ComposerStore>(originTabId, "composer") === originComposer
 					: useTabsStore.getState().activeTabId === originTabId &&
 						useSessionStore.getState().sessionId === originSessionId;
-			const restoreDraft = (draft: string, attachments: ComposerImage[]) =>
+			const restoreDraft = (draft: string, pictures: ComposerImage[], restoreFiles = attachments) =>
 				restoreTabComposer(
 					originTabId,
 					originSessionId,
 					draft,
-					attachments,
+					pictures,
 					originSession ? originComposer : undefined,
+					restoreFiles,
 				);
+
+			const recordHistory = (sentFiles: typeof files) => {
+				const historyText = withDraftFiles(historyBody, sentFiles);
+				rememberHistoryImages(historyText, images, sentFiles, historyBody);
+				useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
+			};
+
+			const clearSentDraft = (sentFiles: typeof files) => {
+				setText("");
+				setImages([]);
+				if (sentFiles.length) setFiles([]);
+				setMenu(null);
+			};
 
 			const receipt = {
 				queue,
@@ -160,13 +179,13 @@ export function useComposerSubmit({
 			// composer showed is the path it takes. Emoticon expansion runs at submit time over the prose
 			// (input-controller.ts:617 — Enter without a trailing space after `:)`), never in a shell command
 			// (`expandProse` above).
-			const expandedMessage = expandProse(message);
+			const expandedProse = expandProse(message);
+			const expandedMessage = withDraftFiles(expandedProse, attachments);
 
 			// ↑ history is a record of what the model received, so it is written only
 			// once delivery is confirmed. Recording up front left every failed or
 			// blocked send in the list, and a recalled entry replays a prompt that
 			// never ran.
-			const typedMode = parseComposerMode(message);
 			// The link to the computer is down: a message waits in the outbox, shown above the field, and goes once the
 			// link is back (lib/outbox-delivery.ts). A command, a shell line or a queue list needs the computer's answer
 			// now: it stays in the field.
@@ -175,10 +194,9 @@ export function useComposerSubmit({
 					toast({ variant: "warning", message: t("outbox.messagesOnly") });
 					return;
 				}
+				rememberHistoryImages(expandedMessage, images, attachments, historyBody);
 				holdMessage(originTab, { text: expandedMessage, images: images.map(image => image.content) });
-				setText("");
-				setImages([]);
-				setMenu(null);
+				clearSentDraft(attachments);
 				dropReferencedPastes(message);
 				return;
 			}
@@ -220,9 +238,7 @@ export function useComposerSubmit({
 			if (execution) {
 				const { pending, failedTitle } = execution;
 				const previousImages = images;
-				setText("");
-				setImages([]);
-				setMenu(null);
+				clearSentDraft(attachments);
 				setSending(true);
 				let accepted = false;
 				originMessages?.getState().appendMessage(pending);
@@ -236,7 +252,7 @@ export function useComposerSubmit({
 							return;
 						}
 						accepted = true;
-						useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
+						recordHistory(attachments);
 						if (!originStillActive()) return;
 						dropReferencedPastes(message);
 						await hydrateTabSession(originTabId);
@@ -267,21 +283,18 @@ export function useComposerSubmit({
 				const items = splitQueuedMessages(queueBody).map(expandProse);
 				// Bare prefix + no images hits the usage warning, it does NOT enqueue
 				// (input-controller.ts:1186-1190). Images alone queue a single empty item.
-				if (items.length === 0 && payload.length === 0) {
+				if (items.length === 0 && payload.length === 0 && !attachments.length) {
 					toast({ variant: "warning", message: t("input.queue.usage") });
 					return;
 				}
 				const previousImages = images;
-				setText("");
-				setImages([]);
-				setMenu(null);
 				const dispatchItems = items.length > 0 ? items : [""];
 				if (dispatchItems.some(item => isGuiOnlyBuiltinCommand(item, commands))) {
-					setText(message);
-					setImages(previousImages);
 					toast({ variant: "warning", message: t("input.queue.guiCommand") });
 					return;
 				}
+				dispatchItems[0] = withDraftFiles(dispatchItems[0] ?? "", attachments);
+				clearSentDraft(attachments);
 				const startImmediately = hostDecides || (!isStreaming && queuedMessageCount === 0);
 				// session.followUp throws on extension-command text (agent-session.ts:5508-5510),
 				// so those items go through prompt, whose slash chain executes them.
@@ -317,7 +330,7 @@ export function useComposerSubmit({
 						// Only a fully dispatched shorthand enters history. A partial run
 						// restores the unsent remainder as the draft, so recording the
 						// original would offer ↑ a list whose first items already ran.
-						useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
+						recordHistory(attachments);
 						if (originStillActive()) dropReferencedPastes(message);
 					} catch (error) {
 						if (pending) originMessages.getState().forgetOwnSend(pending);
@@ -335,7 +348,7 @@ export function useComposerSubmit({
 									: `=>\n${remaining
 											.map((item, index) => `${index + 1}. ${item.replaceAll("\n", "\n   ")}`)
 											.join("\n")}`;
-							restoreDraft(remainingDraft, []);
+							restoreDraft(remainingDraft, [], []);
 							if (originStillActive()) dropReferencedPastes(message);
 						}
 						toast({
@@ -357,7 +370,8 @@ export function useComposerSubmit({
 			// busy, and local-only resolutions rehydrate the transcript.
 			const payload = promptImages(images.map(image => image.content));
 			const submit = planComposerSubmit({
-				message: expandedMessage,
+				message: expandedProse,
+				promptMessage: expandedMessage,
 				typed: message,
 				images: payload,
 				isStreaming,
@@ -366,11 +380,10 @@ export function useComposerSubmit({
 				rpc,
 			});
 			if (submit.kind === "blocked") return;
+			const sentFiles = submit.kind === "send" && submit.usesFiles ? attachments : [];
 			if (submit.kind === "handled") {
-				useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
-				setText("");
-				setImages([]);
-				setMenu(null);
+				recordHistory(sentFiles);
+				clearSentDraft(sentFiles);
 				dropReferencedPastes(message);
 				return;
 			}
@@ -378,16 +391,14 @@ export function useComposerSubmit({
 			// is restored when the server refuses (busy).
 			if (submit.kind === "clear") {
 				const previousImages = images;
-				setText("");
-				setImages([]);
-				setMenu(null);
+				clearSentDraft(sentFiles);
 				void clearSessionContext(rpc, () => hydrateTabSession(originTabId)).then(cleared => {
 					if (cleared) {
-						useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
+						recordHistory(sentFiles);
 						if (originStillActive()) dropReferencedPastes(message);
 						return;
 					}
-					restoreDraft(message, previousImages);
+					restoreDraft(message, previousImages, sentFiles);
 				});
 				return;
 			}
@@ -407,9 +418,7 @@ export function useComposerSubmit({
 			// Sending owns the live edge: pull the transcript back to the bottom even
 			// when the user had scrolled up through history before pressing Enter.
 			(originSession ?? useSessionStore).getState().pinTranscriptToBottom();
-			setText("");
-			setImages([]);
-			setMenu(null);
+			clearSentDraft(sentFiles);
 			setSending(true);
 			// Give React a chance to paint the cleared draft before serializing large attachments.
 			setTimeout(async () => {
@@ -417,7 +426,7 @@ export function useComposerSubmit({
 				try {
 					if (!originStillActive()) {
 						if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
-						restoreDraft(message, previousImages);
+						restoreDraft(message, previousImages, sentFiles);
 						return;
 					}
 					const response = optimisticMessage
@@ -435,14 +444,14 @@ export function useComposerSubmit({
 					if (!response.success) throw response;
 					accepted = true;
 					releaseSend();
-					useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
+					recordHistory(sentFiles);
 					if (!originStillActive()) return;
 					dropReferencedPastes(message);
 					await settleComposerResponse(response, () => hydrateTabSession(originTabId));
 				} catch (error) {
 					if (!accepted) {
 						if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
-						restoreDraft(message, previousImages);
+						restoreDraft(message, previousImages, sentFiles);
 					}
 					toastError({ title: t(accepted ? "input.refreshFailed" : "input.sendFailed"), error });
 				} finally {
@@ -453,6 +462,8 @@ export function useComposerSubmit({
 		[
 			text,
 			images,
+			files,
+			setFiles,
 			sending,
 			status,
 			isStreaming,
@@ -478,9 +489,9 @@ export function useComposerSubmit({
 		const held = heldSend.current;
 		if (sending || !held) return;
 		heldSend.current = null;
-		if (held.overrideText === undefined && text.trim() !== held.message) return;
+		if (held.files !== files || (held.overrideText === undefined && text.trim() !== held.message)) return;
 		latestSend.current(held.overrideText);
-	}, [sending, text]);
+	}, [sending, text, files]);
 
 	return send;
 }

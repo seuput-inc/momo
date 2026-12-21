@@ -1,7 +1,6 @@
 /**
  * A Files tree row dragged onto the composer (C42): the row puts
- * `{ path, tabId }` under this type, and the composer turns the drop into an
- * @mention through the same `omp:insert-mention` event the tree's menu uses.
+ * `{ path, tabId }` under this type, and the composer attaches the path as a chip.
  */
 export const FILE_DRAG_TYPE = "application/x-momo-file";
 

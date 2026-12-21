@@ -420,6 +420,7 @@ function carryGhostComposer(ghostId: string, tabId: string): void {
 	if (!from || !to) return;
 	const held = to.getState();
 	if (from.draft !== "" && held.draft === "") held.setDraft(from.draft);
+	if (from.files.length && !held.files.length) held.setFiles(from.files);
 	if (from.pictureSlots.length > 0 && held.pictureSlots.length === 0) held.setPictureSlots(from.pictureSlots);
 }
 
@@ -1389,6 +1390,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					(!info || tabSessionChanged(tab, info)) &&
 					(Boolean(
 						composer?.draft ||
+							composer?.files.length ||
 							composer?.pictureSlots.length ||
 							composer?.sending ||
 							composer?.restoredQueue.length ||
@@ -2785,12 +2787,14 @@ export function restoreTabComposer(
 	draft: string,
 	images: ComposerImage[],
 	originComposer?: StoreApi<ComposerStore>,
+	files: ComposerStore["files"] = [],
 ): void {
 	if (!tabId) return;
 	const session = sessionRuntimeStore<SessionStore>(tabId, "session");
 	const composer = sessionRuntimeStore<ComposerStore>(tabId, "composer");
 	const restore = (current: ComposerStore) => ({
 		draft: prependToDraft(draft, offsetPictureReferences(current.draft, current.pictureSlots.length, images.length)),
+		files: [...new Set([...files, ...current.files])],
 		images: [...images, ...current.images],
 		pictureSlots: [...images, ...current.pictureSlots],
 	});

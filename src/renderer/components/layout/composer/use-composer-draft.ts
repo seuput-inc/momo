@@ -11,6 +11,7 @@ import { useT } from "../../../lib/i18n";
 import { expandPasteMarkers } from "../../../lib/paste-blobs";
 import {
 	type ComposerStore,
+	type DraftFile,
 	type DraftPictureRef,
 	type DraftPictureSlot,
 	useComposerStore,
@@ -34,6 +35,7 @@ const reading = new WeakSet<DraftPictureRef>();
 
 export function useComposerDraft({
 	text,
+	files,
 	pictures,
 	runtimeTabId,
 	device,
@@ -43,6 +45,7 @@ export function useComposerDraft({
 	empty,
 }: Parameters<typeof draftKeys>[0] & {
 	text: string;
+	files: DraftFile[];
 	/** The draft's pictures in order: attached ones, and restored ones still being checked or missing. */
 	pictures: readonly DraftPictureSlot[];
 	runtimeTabId: string | null;
@@ -55,8 +58,8 @@ export function useComposerDraft({
 	/** The session key whose saved draft was read; saving waits for it so an empty first render never erases it. */
 	const [draftLoadedFor, setDraftLoadedFor] = useState<string | null>(null);
 	/** The latest draft and pictures, read by the flush listeners without re-binding them per keystroke. */
-	const latest = useRef({ text, pictures });
-	latest.current = { text, pictures };
+	const latest = useRef({ text, pictures, files });
+	latest.current = { text, pictures, files };
 	/** A session whose too-large draft was already announced. */
 	const announcedLarge = useRef<string | null>(null);
 	/** The latest draft's save: the composer leaving the screen (a crash at the root, a closed view) flushes it. */
@@ -66,11 +69,12 @@ export function useComposerDraft({
 	useEffect(() => {
 		if (!draftStore || draftLoadedFor === draftStore.session || !browserStorage) return;
 		const composer = sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer") ?? useComposerStore;
-		const { draft, pictureSlots } = composer.getState();
-		if (draft === "" && pictureSlots.length === 0) {
+		const { draft, pictureSlots, files } = composer.getState();
+		if (draft === "" && pictureSlots.length === 0 && !files.length) {
 			const saved = loadDraft(browserStorage, draftStore, performance.timeOrigin);
 			if (saved !== undefined) {
 				composer.getState().setDraft(saved.text);
+				composer.getState().setFiles(saved.attachments ?? []);
 				composer.getState().restorePictureRefs(saved.images ?? []);
 			}
 		}
@@ -124,6 +128,7 @@ export function useComposerDraft({
 			const { text: current, pictures: slots } = latest.current;
 			const result = saveDraft(storage, draftStore, expandPasteMarkers(current), {
 				pictures: slots,
+				attachments: latest.current.files,
 				onError: pictureError,
 			});
 			if (result === "tooLarge" && announcedLarge.current !== draftStore.session) {
@@ -150,7 +155,7 @@ export function useComposerDraft({
 		if (!save) return;
 		const timer = setTimeout(save, text ? DRAFT_SAVE_MS : 0);
 		return () => clearTimeout(timer);
-	}, [text, pictures, draftStore, draftLoadedFor, t]);
+	}, [text, pictures, files, draftStore, draftLoadedFor, t]);
 	// Unmounted with a save still pending (its timer and listeners just went): the draft is kept now.
 	useEffect(() => () => flush.current?.(), []);
 }

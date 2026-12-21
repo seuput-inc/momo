@@ -228,10 +228,24 @@ describe("ComposerQueue", () => {
 		expect(text.getAttribute("aria-expanded")).toBe("false");
 	});
 
+	it("shows the upload name in the queue and edits its body without inserting the host path", async () => {
+		const path = "/Library/Application Support/momo/web-uploads/id/report.xlsx";
+		const text = `check @src/a.ts\n@"${path}"`;
+		await mount([queued("s1", text)], []);
+		expect(document.querySelector("[data-queue-row-text]")?.textContent).not.toContain("web-uploads");
+		await click(byLabel("Edit: check @src/a.ts report.xlsx"));
+		await flush();
+		expect(useComposerStore.getState().draft).toBe("check @src/a.ts");
+		expect(useComposerStore.getState().files).toEqual([path]);
+		expect(useComposerStore.getState().editingQueued?.original).toBe(text);
+		await act(async () => useComposerStore.getState().endEditQueued());
+	});
+
 	it("hands a message to the composer field on Edit, held by the core and out of stock's queue first", async () => {
 		const image = { content: { type: "image" as const, data: "AA==", mimeType: "image/png" }, preview: "p" };
 		useComposerStore.getState().setDraft("my draft");
 		useComposerStore.getState().setImages([image]);
+		useComposerStore.getState().setFiles(["notes.md"]);
 		await mount([queued("s1", "queued text")], []);
 		await click(byLabel("Edit: queued text"));
 		await flush();
@@ -247,7 +261,8 @@ describe("ComposerQueue", () => {
 			original: "queued text",
 			token: hold.token,
 		});
-		expect(state.editingQueued?.snapshot).toEqual({ draft: "my draft", pictureSlots: [image] });
+		expect(state.editingQueued?.snapshot).toEqual({ draft: "my draft", files: ["notes.md"], pictureSlots: [image] });
+		expect(state.files).toEqual([]);
 		expect(state.draft).toBe("queued text");
 		expect(state.images).toEqual([]);
 		expect(settled).toHaveBeenCalledTimes(1);
@@ -256,6 +271,7 @@ describe("ComposerQueue", () => {
 		expect(document.querySelector("[data-queue-list]")).toBeNull();
 		await act(async () => useComposerStore.getState().endEditQueued());
 		expect(useComposerStore.getState().draft).toBe("my draft");
+		expect(useComposerStore.getState().files).toEqual(["notes.md"]);
 		expect(useComposerStore.getState().images).toEqual([image]);
 	});
 

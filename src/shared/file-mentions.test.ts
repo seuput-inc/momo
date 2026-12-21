@@ -55,6 +55,14 @@ describe("file mentions", () => {
 		expect(splitAttachedMentions("@a.pdf")).toEqual({ text: "", paths: ["a.pdf"] });
 	});
 
+	it("restores upload lines as draft chips while leaving typed mentions and code untouched", () => {
+		const body =
+			'Check @src/foo.ts\n@docs/file.md\n@"/web-uploads/example.md" in a sentence\n' +
+			"~~~\n@/web-uploads/code.md\n~~~";
+		const path = "C:\\Momo\\web-uploads\\1\\plan v2.xlsx";
+		expect(splitAttachedMentions(`${body}\n@"${path}"`, "draft")).toEqual({ text: body, paths: [path] });
+	});
+
 	it("leaves code and people alone: a decorator, a package name and a handle are not attachments", () => {
 		const prompt = [
 			"Fix this:",

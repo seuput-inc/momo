@@ -12,6 +12,17 @@ const picture = (data: string, name?: string): ComposerImage => ({
 	...(name ? { name } : {}),
 });
 
+it("applies consecutive chip removals to the latest files, including an upload that just finished", () => {
+	const store = createComposerStore();
+	const { setFiles, attachFiles } = store.getState();
+	const inline = { name: "notes.txt", content: "hello" };
+	setFiles([inline, "report.pdf"]);
+	setFiles(current => current.filter(file => file !== inline));
+	attachFiles(["new.xlsx"]);
+	setFiles(current => current.filter(file => file !== "report.pdf"));
+	expect(store.getState().files).toEqual(["new.xlsx"]);
+});
+
 describe("composer picture slots", () => {
 	it("restores refs as unread places at once and fills each in place when its read lands", () => {
 		const store = createComposerStore();

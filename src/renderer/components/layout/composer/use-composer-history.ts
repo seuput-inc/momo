@@ -3,11 +3,13 @@
  * draft Esc clears. While entries show, the draft and its pictures wait in the history's stash.
  */
 import { useEffect, useRef } from "react";
-import { historyImages } from "../../../lib/history-images";
+import { historyDraft, historyImages, rememberHistoryImages } from "../../../lib/history-images";
+import { parseComposerMode } from "../../../lib/input-modes";
 import { expandPasteMarkers } from "../../../lib/paste-blobs";
 import type { TabRpc } from "../../../lib/tab-rpc";
-import type { DraftPictureSlot } from "../../../stores/composer";
+import { type DraftFile, type DraftPictureSlot, useComposerStore } from "../../../stores/composer";
 import { type InputHistoryContext, useInputHistoryStore } from "../../../stores/input-history";
+import { withDraftFiles } from "./composer-files";
 
 export interface ComposerHistory {
 	/**
@@ -45,6 +47,9 @@ export function useComposerHistory({
 	placeDraft: (next: string, caret: number) => void;
 }): ComposerHistory {
 	/** The draft's picture strip while ↑/↓ shows history entries (restored on the way back). */
+	const files = useComposerStore(s => s.files);
+	const setFiles = useComposerStore(s => s.setFiles);
+	const navFiles = useRef<DraftFile[]>([]);
 	const navDraftImages = useRef<DraftPictureSlot[]>([]);
 
 	// Refresh from this tab's omp machine when its bridge is ready.
@@ -68,10 +73,15 @@ export function useComposerHistory({
 	 * browsing and come back with it, an entry brings the pictures it was sent with.
 	 */
 	const showRecalled = (recalled: string, wasBrowsing: boolean, caret: number) => {
-		if (!wasBrowsing) navDraftImages.current = pictureSlots;
+		if (!wasBrowsing) {
+			navDraftImages.current = pictureSlots;
+			navFiles.current = files;
+		}
 		const backToDraft = useInputHistoryStore.getState().navIndex === -1;
 		setPictureSlots(backToDraft ? navDraftImages.current : [...historyImages(recalled)]);
-		placeDraft(recalled, caret);
+		const entry = backToDraft ? { draft: recalled, files: navFiles.current } : historyDraft(recalled);
+		setFiles(entry.files);
+		placeDraft(entry.draft, Math.min(caret, entry.draft.length));
 	};
 
 	return {
@@ -96,8 +106,18 @@ export function useComposerHistory({
 			const wasBrowsing = browsing();
 			if (useInputHistoryStore.getState().recall(prompt, text, context))
 				showRecalled(prompt, wasBrowsing, prompt.length);
-			else placeDraft(prompt, prompt.length);
+			else {
+				const entry = historyDraft(prompt);
+				setFiles(entry.files);
+				placeDraft(entry.draft, entry.draft.length);
+			}
 		},
-		record: text => useInputHistoryStore.getState().record(expandPasteMarkers(text), cwd, rpc, device),
+		record: text => {
+			const body = expandPasteMarkers(text);
+			const attachments = parseComposerMode(text.trim()) ? [] : files;
+			const prompt = withDraftFiles(body, attachments);
+			if (attachments.length) rememberHistoryImages(prompt, [], attachments, body);
+			useInputHistoryStore.getState().record(prompt, cwd, rpc, device);
+		},
 	};
 }

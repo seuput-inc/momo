@@ -104,25 +104,38 @@ export function isPathLikeMention(path: string): boolean {
  * but mentions (what the composer's picker, drop and paste insert), and every path it mentions
  * outside code, in order. A mention inside a sentence stays in the text, which reads wrong without it.
  */
-export function splitAttachedMentions(text: string): { text: string; paths: string[] } {
+export function splitAttachedMentions(
+	text: string,
+	mode: "display" | "draft" = "display",
+): { text: string; paths: string[] } {
+	// Only the host upload folder identifies automatic attachments in text-only history or queue entries.
+	if (mode === "draft" && !text.includes("web-uploads")) return { text, paths: [] };
 	const tokens = attachedTokens(text);
 	if (tokens.length === 0) return { text, paths: [] };
 	const kept: string[] = [];
+	const uploads: string[] = [];
 	let lineStart = 0;
 	for (const line of text.split("\n")) {
 		const lineEnd = lineStart + line.length;
 		let rest = "";
 		let cursor = lineStart;
+		const paths: string[] = [];
 		for (const token of tokens) {
 			if (token.start < lineStart || token.end > lineEnd) continue;
+			paths.push(token.path);
 			rest += text.slice(cursor, token.start);
 			cursor = token.end;
 		}
 		rest += text.slice(cursor, lineEnd);
 		const onlyMentions = cursor !== lineStart && rest.trim() === "";
 		if (!onlyMentions) kept.push(line);
+		else if (mode === "draft") {
+			if (paths.some(path => /[\\/]web-uploads[\\/]/.test(path))) uploads.push(...paths);
+			else kept.push(line);
+		}
 		lineStart = lineEnd + 1;
 	}
+	if (mode === "draft") return { text: kept.join("\n"), paths: [...new Set(uploads)] };
 	return {
 		text: kept.join("\n").replace(/^\n+|\n+$/g, ""),
 		paths: [...new Set(tokens.map(token => token.path))],

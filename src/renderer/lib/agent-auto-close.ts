@@ -1,4 +1,4 @@
-import type { ComposerStore } from "../stores/composer";
+import { type ComposerStore, hasComposerDraft } from "../stores/composer";
 import { sessionRuntimeStore } from "../stores/session-runtime-context";
 
 /**
@@ -9,5 +9,5 @@ import { sessionRuntimeStore } from "../stores/session-runtime-context";
 export function autoCloseHeld(tabId: string, shownTabIds: readonly string[]): boolean {
 	if (shownTabIds.includes(tabId)) return true;
 	const composer = sessionRuntimeStore<ComposerStore>(tabId, "composer");
-	return (composer?.getState().draft.trim() ?? "") !== "";
+	return !!composer && hasComposerDraft(composer.getState());
 }

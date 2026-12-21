@@ -1,8 +1,7 @@
 /**
  * Files into the composer and paths out of replies, on the fake omp. Picked
- * files of any type become `@path` mentions (the host's copy of the bytes: a
- * WebView2 File has no path; quoted when the path has a space), a dropped file without a path goes in as its
- * text, the drop overlay names files and folders; bare path mentions in a
+ * and dropped files appear as chips. Sending resolves the remaining chips to
+ * quoted host paths or inline text. The drop overlay names files and folders. Bare path mentions in a
  * reply link only when the path exists, a file link opens the viewer and a
  * folder link the Files panel. Captures: light/dark × en/ko and a narrow window.
  */
@@ -10,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
-import { capture, exitApp, launchApp, variants } from "./harness";
+import { capture, exitApp, launchApp, recordsOfType, variants } from "./harness";
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -20,7 +19,7 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 async function launch(
 	language: Language,
 	theme: Theme,
-): Promise<{ app: ElectronApplication; page: Page; profile: string; project: string }> {
+): Promise<{ app: ElectronApplication; page: Page; profile: string; project: string; record: string }> {
 	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-composer-files-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
@@ -39,21 +38,22 @@ async function launch(
 		path.join(desktop, "prefs.json"),
 		JSON.stringify({ language, themeName: theme, firstRunComplete: true }),
 	);
-	const app = await launchApp({ project, desktop, agent, profile });
+	const record = path.join(profile, "commands.jsonl");
+	const app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_RECORD: record } });
 	const page = await app.firstWindow();
 	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 		.toBe("ready");
-	return { app, page, profile, project };
+	return { app, page, profile, project, record };
 }
 
 for (const language of variants(["en", "ko"] as const))
 	for (const theme of variants(["light", "dark"] as const))
 		test(`composer takes files and replies link paths (${language} ${theme})`, async () => {
 			test.setTimeout(150_000);
-			const { app, page, profile, project } = await launch(language, theme);
+			const { app, page, profile, project, record } = await launch(language, theme);
 			try {
 				const errors: string[] = [];
 				page.on("pageerror", error => errors.push(error.message));
@@ -71,12 +71,18 @@ for (const language of variants(["en", "ko"] as const))
 				const uploads = path.join(profile, "desktop", "web-uploads");
 				const copy = (name: string) =>
 					`${escapeRegExp(path.join(uploads, "this-computer"))}${escapeRegExp(path.sep)}[0-9a-f-]{36}${escapeRegExp(path.sep)}${escapeRegExp(name)}`;
-				const picked = new RegExp(`^@(${copy("spec.pdf")}) @"(${copy("Quarter Report.xlsx")})" $`);
-				await expect(input).toHaveValue(picked);
-				const mentions = picked.exec(await input.inputValue());
-				if (!mentions) throw new Error("picked mentions missing");
-				expect(await fs.readFile(mentions[1] ?? "")).toEqual(await fs.readFile(sources[0] ?? ""));
-				expect(await fs.readFile(mentions[2] ?? "")).toEqual(await fs.readFile(sources[1] ?? ""));
+				const chips = box.locator("[data-draft-file-cards]");
+				const picked = chips.locator("[data-file-path]");
+				await expect(picked).toHaveCount(2);
+				await expect(input).toHaveValue("");
+				for (const [index, source] of sources.entries()) {
+					const chip = picked.nth(index);
+					const name = path.basename(source);
+					await expect(chip).toContainText(name);
+					const uploaded = await chip.getAttribute("data-file-path");
+					expect(uploaded).toMatch(new RegExp(`^${copy(name)}$`));
+					expect(await fs.readFile(uploaded ?? "")).toEqual(await fs.readFile(source));
+				}
 
 				// A dropped file without a path (a browser blob) goes in as its text.
 				await page.evaluate(() => {
@@ -97,9 +103,26 @@ for (const language of variants(["en", "ko"] as const))
 					transfer.items.add(new File(["alpha\nbravo"], "notes.txt", { type: "text/plain" }));
 					target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
 				});
-				await expect(input).toHaveValue(/\[Paste #\d+, \d+ chars\] $/);
+				await expect(chips.locator("[data-inline-file]")).toContainText("notes.txt");
+				await expect(input).toHaveValue("");
 				await expect(box.locator(".omp-composer-drop")).toHaveCount(0);
 				await capture(page, `${language}-${theme}-composer-files`);
+
+				// A file-only send includes the remaining workbook and text, leaving the removed PDF out.
+				const workbook = await picked.nth(1).getAttribute("data-file-path");
+				await picked.first().locator("[data-strip-remove]").click();
+				await expect(picked).toHaveCount(1);
+				await input.press("Enter");
+				await expect
+					.poll(async () => (await recordsOfType(record, "prompt"))[0]?.message)
+					.toBe(`@"${workbook}"\n<attachment name="notes.txt">\nalpha\nbravo\n</attachment>`);
+				await expect(chips).toHaveCount(0);
+				await expect(page.locator(".omp-user-bubble [data-prompt-files] [data-file-path]")).toHaveAttribute(
+					"data-file-path",
+					workbook ?? "",
+				);
+				await expect(page.locator(".omp-user-bubble")).not.toContainText("web-uploads");
+				await expect(page.locator(".omp-composer-toolbar[data-turn-running]")).toHaveCount(0);
 
 				// Replies: existing paths link, a missing one stays text.
 				await input.fill("fixture paths");

@@ -15,7 +15,13 @@ import type {
 } from "../../shared/rpc-types";
 import { draftKeys, saveDraft } from "../components/layout/composer/draft-persistence";
 import { hydrateSession, resetRetryPending } from "../hooks/use-rpc-events";
-import { type ComposerImage, type ComposerStore, DOUBLE_ESC_MS, useComposerStore } from "../stores/composer";
+import {
+	type ComposerImage,
+	type ComposerStore,
+	DOUBLE_ESC_MS,
+	hasComposerDraft,
+	useComposerStore,
+} from "../stores/composer";
 import { useMessagesStore } from "../stores/messages";
 import { type SessionStore, useSessionStore } from "../stores/session";
 import { focusedRuntimeTabId, sessionRuntimeStore, withSessionRuntime } from "../stores/session-runtime-context";
@@ -553,7 +559,7 @@ export function stopFromEscape(now = Date.now()): "armed" | "stopping" | "idle" 
 		composer.disarmStop();
 		return "idle";
 	}
-	const holdsDraft = composer.draft.trim() !== "" || composer.pictureSlots.length > 0;
+	const holdsDraft = hasComposerDraft(composer);
 	const armed = composer.stopArmedAt !== null && now - composer.stopArmedAt < DOUBLE_ESC_MS;
 	if (running && holdsDraft && !armed) {
 		composer.armStop(now);

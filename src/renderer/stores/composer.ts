@@ -12,10 +12,18 @@
  * automatic mode choice a prompt waits on, and the queued messages a Stop withdrew (`restoredQueue`).
  */
 import { createStore } from "zustand/vanilla";
+import { extractFileMentions, splitAttachedMentions } from "../../shared/file-mentions";
 import type { ImageContent } from "../../shared/rpc-types";
 import { imageReference, mapPictureReferences } from "../lib/picture-references";
 import { isWaitingEcho, type MessagesStore, useMessagesStore, userText } from "./messages";
 import { createScopedStoreHook, sessionRuntimeStore } from "./session-runtime-context";
+
+/** Paths on the session host, or the contents of a text file that has no path there. */
+export type DraftFile = string | { name: string; content: string };
+
+export function hasComposerDraft({ draft, files, pictureSlots }: ComposerStore): boolean {
+	return files.length > 0 || pictureSlots.length > 0 || draft.trim() !== "";
+}
 
 export interface ComposerImage {
 	content: ImageContent;
@@ -58,12 +66,16 @@ export function offsetPictureReferences(text: string, count: number, offset: num
 function mergeQueuedDrafts(state: ComposerStore, items: readonly Pick<RestoredQueueItem, "text" | "images">[]) {
 	const added: ComposerImage[] = [];
 	const parts: string[] = [];
+	const files = new Set(state.files);
 	for (const item of items) {
-		if (item.text.trim())
-			parts.push(offsetPictureReferences(item.text, item.images.length, state.pictureSlots.length + added.length));
+		const { text, paths } = splitAttachedMentions(item.text, "draft");
+		for (const path of paths) files.add(path);
+		if (text.trim())
+			parts.push(offsetPictureReferences(text, item.images.length, state.pictureSlots.length + added.length));
 		added.push(...item.images);
 	}
 	return {
+		files: [...files],
 		draft: parts.length ? prependToDraft(parts.join("\n\n"), state.draft) : state.draft,
 		images: [...state.images, ...added],
 		pictureSlots: [...state.pictureSlots, ...added],
@@ -100,6 +112,7 @@ export const DOUBLE_ESC_MS = 1500;
  * draft typed meanwhile, a blank line between: every restore joins the same way.
  */
 export function prependToDraft(restored: string, draft: string): string {
+	if (!restored) return draft;
 	return draft.trim() ? `${restored}\n\n${draft}` : restored;
 }
 
@@ -153,11 +166,15 @@ export interface EditingQueued {
 	/** Settles once the core holds the message and stock's queue let it go (true), or the edit could not begin (false). */
 	began: Promise<boolean>;
 	/** The draft and pictures the field held before the edit took it over. */
-	snapshot: { draft: string; pictureSlots: DraftPictureSlot[] };
+	snapshot: Pick<ComposerStore, "draft" | "files" | "pictureSlots">;
 }
 
 export interface ComposerStore {
 	draft: string;
+	files: DraftFile[];
+	setFiles: (next: DraftFile[] | ((current: DraftFile[]) => DraftFile[])) => void;
+	/** Add uploads atomically, returning the number already attached or typed. */
+	attachFiles: (added: DraftFile[]) => number;
 	sending: boolean;
 	/** A Stop was sent for the running turn and the turn has not ended yet: a second click or Esc sends nothing. */
 	stopping: boolean;
@@ -234,6 +251,16 @@ let nextRestoredId = 0;
 export const createComposerStore = (tabId?: string) =>
 	createStore<ComposerStore>()((set, get) => ({
 		draft: "",
+		files: [],
+		setFiles: next =>
+			set(state => ({ files: typeof next === "function" ? next(state.files) : next, stopArmedAt: null })),
+		attachFiles: added => {
+			const { draft, files } = get();
+			const held = new Set([...extractFileMentions(draft), ...files]);
+			const fresh = [...new Set(added)].filter(file => !held.has(file));
+			if (fresh.length) set({ files: [...files, ...fresh], stopArmedAt: null });
+			return added.length - fresh.length;
+		},
 		sending: false,
 		stopping: false,
 		stopArmedAt: null,
@@ -277,7 +304,8 @@ export const createComposerStore = (tabId?: string) =>
 			}),
 		setRestoredTrayMounted: mounted =>
 			set(state => ({ restoredTrayMounted: Math.max(0, state.restoredTrayMounted + (mounted ? 1 : -1)) })),
-		beginEditQueued: ({ id, lane, text, images = [], token, began }) =>
+		beginEditQueued: ({ id, lane, text, images = [], token, began }) => {
+			const entry = splitAttachedMentions(text, "draft");
 			set(state => ({
 				// A second Edit while one runs keeps the first snapshot: Cancel still returns to what the user typed.
 				editingQueued: {
@@ -287,22 +315,27 @@ export const createComposerStore = (tabId?: string) =>
 					images,
 					token,
 					began,
-					snapshot: state.editingQueued?.snapshot ?? { draft: state.draft, pictureSlots: state.pictureSlots },
+					snapshot: state.editingQueued?.snapshot ?? {
+						draft: state.draft,
+						files: state.files,
+						pictureSlots: state.pictureSlots,
+					},
 				},
-				draft: text,
+				draft: entry.text,
+				files: entry.paths,
 				images: [],
 				pictureSlots: [],
 				stopArmedAt: null,
-			})),
+			}));
+		},
 		endEditQueued: () =>
 			set(state => {
 				const editing = state.editingQueued;
 				if (!editing) return state;
 				return {
 					editingQueued: null,
-					draft: editing.snapshot.draft,
+					...editing.snapshot,
 					images: readyOf(editing.snapshot.pictureSlots),
-					pictureSlots: editing.snapshot.pictureSlots,
 					stopArmedAt: null,
 				};
 			}),
@@ -373,6 +406,7 @@ export const createComposerStore = (tabId?: string) =>
 		reset: () =>
 			set({
 				draft: "",
+				files: [],
 				images: [],
 				pictureSlots: [],
 				sending: false,

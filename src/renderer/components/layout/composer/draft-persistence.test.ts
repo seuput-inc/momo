@@ -32,6 +32,19 @@ function memoryStorage(): Storage {
 }
 
 describe("composer draft persistence", () => {
+	it("keeps file-only drafts across a folder handoff without turning attachment paths into editable text", () => {
+		const storage = memoryStorage();
+		const before = { session: "old", folder: "work" };
+		const next = { session: "new", folder: "work" };
+		const attachments = ["/web-uploads/1/report 1.xlsx", { name: "notes.txt", content: "a\nb" }];
+		expect(saveDraft(storage, before, "", { attachments, now: 1 })).toBe("saved");
+		expect(loadDraft(storage, next, 2, 3)).toEqual({ text: "", attachments, at: 3 });
+		expect(loadDraft(storage, next, 4)).toEqual({ text: "", attachments, at: 3 });
+		const literal = JSON.stringify({ text: "", attachments });
+		saveDraft(storage, next, literal);
+		expect(loadDraft(storage, next, 5)?.text).toBe(literal);
+		expect(loadDraft(storage, next, 5)?.attachments).toBeUndefined();
+	});
 	it("keeps a session's draft for its next load and drops it once sent", () => {
 		const storage = memoryStorage();
 		const keys = draftKeys({ sessionFile: "/s/a.jsonl", sessionId: "a", cwd: "/p", empty: false });

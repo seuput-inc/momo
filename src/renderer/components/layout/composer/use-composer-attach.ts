@@ -4,19 +4,17 @@
  */
 import type { ChangeEvent, RefObject } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { extractFileMentions } from "../../../../shared/file-mentions";
 import { HOST_UPLOAD_MAX_BYTES } from "../../../../shared/ipc-types";
 import { FILE_DRAG_TYPE, readFileDrag } from "../../../lib/file-drag";
 import { trackFilePick } from "../../../lib/file-pick";
 import { formatBytes } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { pasteMarkerText, storePaste } from "../../../lib/paste-blobs";
 import { useComposerStore } from "../../../stores/composer";
 import { useHostView } from "../../../stores/remote";
 import { toast } from "../../../stores/toast";
 import { webRuntime } from "../../../web/runtime";
 import { UPLOAD_MAX_BYTES } from "../../../web/upload";
-import { fileTextAttachment, intakeComposerFiles } from "./composer-files";
+import { intakeComposerFiles } from "./composer-files";
 import { fileToImage } from "./input-area-utils";
 
 /** A file on its way to the computer (a web page's `pathForFile` upload), shown as a chip until it lands. */
@@ -64,12 +62,13 @@ export function useComposerAttach({
 	mountedRef: RefObject<boolean>;
 	/** Splice text in at the caret, space-separated from its neighbours. */
 	insertAtCaret: (insert: string) => void;
-	/** The field: it takes focus when an attach is done, and says which mentions the draft already holds. */
+	/** The field: it takes focus when an attach is done, and keeps its selection. */
 	textareaRef: RefObject<HTMLTextAreaElement | null>;
 	/** The composer's own region: a drop anywhere in its session pane (the transcript included) lands here. */
 	regionRef: RefObject<HTMLElement | null>;
 }): ComposerAttach {
 	const t = useT();
+	const attachDraftFiles = useComposerStore(s => s.attachFiles);
 	const attachImages = useComposerStore(s => s.attachImages);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	/** Ends the file pick in flight (lib/file-pick.ts) once its files landed in the composer. */
@@ -139,18 +138,7 @@ export function useComposerAttach({
 				asFiles: options?.asFiles,
 			});
 			if (!mountedRef.current) return;
-			// A mention the draft already holds is not typed in again.
-			const held = new Set(extractFileMentions(textareaRef.current?.value ?? ""));
-			const fresh = intake.mentions.filter(mention => !held.has(extractFileMentions(mention)[0] ?? mention));
-			let duplicates = intake.duplicates + (intake.mentions.length - fresh.length);
-			const pieces = [
-				...fresh,
-				...intake.texts.map(file => {
-					const blob = storePaste(fileTextAttachment(file.name, file.content));
-					return pasteMarkerText(blob.id, blob.content);
-				}),
-			];
-			if (pieces.length > 0) insertAtCaret(pieces.join(" "));
+			let duplicates = intake.duplicates + attachDraftFiles([...intake.paths, ...intake.texts]);
 			const reasons = {
 				empty: "input.files.empty",
 				unreadable: "input.files.unreadable",
@@ -214,7 +202,7 @@ export function useComposerAttach({
 	};
 
 	// Files dropped on the session pane (the transcript, the composer's padding and the box alike) go through
-	// attachFiles like a paste; a Files tree row becomes an @mention (C42); a folder becomes its path. Anything
+	// attachFiles like a paste; a Files tree row attaches by path (C42); a folder becomes its path. Anything
 	// that is not a file is refused outright over the pane (no drop effect, never the browser's "open it"), except
 	// in a field that takes text, which keeps the browser's own drop.
 	const attachRef = useRef(attachFiles);
@@ -260,9 +248,8 @@ export function useComposerAttach({
 			event.preventDefault();
 			const row = readFileDrag(transfer);
 			if (row) {
-				window.dispatchEvent(
-					new CustomEvent("omp:insert-mention", { detail: { path: row.path, tabId: runtimeTabId } }),
-				);
+				attachDraftFiles([row.path]);
+				textareaRef.current?.focus();
 				return;
 			}
 			const files = Array.from(transfer.files);
@@ -287,7 +274,7 @@ export function useComposerAttach({
 			window.removeEventListener("dragend", reset);
 			window.removeEventListener("blur", reset);
 		};
-	}, [regionRef, runtimeTabId]);
+	}, [regionRef, attachDraftFiles, textareaRef]);
 
 	return { fileInputRef, onFilesPicked, openFilePicker, attachFiles, sendingFiles, dragActive };
 }

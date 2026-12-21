@@ -14,6 +14,9 @@
  * format the composer cannot draw, a damaged file) is attached as a file.
  */
 
+import { extractFileMentions } from "../../../../shared/file-mentions";
+import type { DraftFile } from "../../../stores/composer";
+
 /** Stock auto-read ceiling for a mentioned text file (`MAX_AUTO_READ_TEXT_BYTES`). */
 export const MAX_INLINE_TEXT_BYTES = 5 * 1024 * 1024;
 /**
@@ -55,7 +58,9 @@ export type ComposerFileRejection = "empty" | "unreadable" | "notSent" | "remote
 
 export interface ComposerFileIntake {
 	images: File[];
-	/** Ready-to-insert mention tokens (`@src/a.ts`, `@"/Users/me/My Report.pdf"`). */
+	/** Host paths in chip order, relative inside the session folder. */
+	paths: string[];
+	/** Ready-to-send mention tokens (`@src/a.ts`, `@"/Users/me/My Report.pdf"`). */
 	mentions: string[];
 	/** Text of files that could not be referenced by path. */
 	texts: Array<{ name: string; content: string }>;
@@ -101,13 +106,17 @@ const TRAILING_PUNCTUATION = /[)\]}>.,;:!?"'`]$/;
  * would cut it short.
  */
 export function fileMentionFor(path: string, cwd: string): string {
-	const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(path);
-	const comparable = (value: string) => (windows ? value.replace(/\\/g, "/").toLowerCase() : value);
-	const base = cwd.replace(/[\\/]+$/, "");
-	const target = base && comparable(path).startsWith(`${comparable(base)}/`) ? path.slice(base.length + 1) : path;
+	const target = attachmentPath(path, cwd);
 	const needsQuotes = /[\s@]/.test(target) || LEADING_PUNCTUATION.test(target) || TRAILING_PUNCTUATION.test(target);
 	if (!needsQuotes) return `@${target}`;
 	return target.includes('"') ? `@'${target}'` : `@"${target}"`;
+}
+
+function attachmentPath(path: string, cwd: string): string {
+	const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(path);
+	const comparable = (value: string) => (windows ? value.replace(/\\/g, "/").toLowerCase() : value);
+	const base = cwd.replace(/[\\/]+$/, "");
+	return base && comparable(path).startsWith(`${comparable(base)}/`) ? path.slice(base.length + 1) : path;
 }
 
 async function readText(file: File): Promise<string | "empty" | "tooLarge" | "binary" | "unreadable"> {
@@ -127,8 +136,17 @@ export async function intakeComposerFiles(
 	files: readonly File[],
 	options: ComposerFileIntakeOptions,
 ): Promise<ComposerFileIntake> {
-	const intake: ComposerFileIntake = { images: [], mentions: [], texts: [], rejected: [], duplicates: 0 };
-	const seen: Record<string, true> = {};
+	const intake: ComposerFileIntake = {
+		images: [],
+		paths: [],
+		texts: [],
+		rejected: [],
+		duplicates: 0,
+		get mentions() {
+			return this.paths.map(path => fileMentionFor(path, ""));
+		},
+	};
+	const seen = new Set<string>();
 	for (const file of files) {
 		// A file with no bytes is refused whether it has a path or not (a folder reports zero bytes: it is not a file).
 		if (file.size === 0 && !options.directories?.has(file)) {
@@ -140,11 +158,11 @@ export async function intakeComposerFiles(
 			continue;
 		}
 		const mention = (path: string): void => {
-			const token = fileMentionFor(path, options.cwd);
+			const target = attachmentPath(path, options.cwd);
 			// The same file twice in one drop or pick is one mention.
-			if (seen[token]) intake.duplicates++;
-			else intake.mentions.push(token);
-			seen[token] = true;
+			if (seen.has(target)) intake.duplicates++;
+			else intake.paths.push(target);
+			seen.add(target);
 		};
 		const notSent = (error: unknown): void => {
 			intake.rejected.push({
@@ -188,4 +206,21 @@ export async function intakeComposerFiles(
 /** Attachment block for a file's text (the TUI paste wrapper, with the file name). */
 export function fileTextAttachment(name: string, content: string): string {
 	return `<attachment name="${name.replace(/"/g, "'")}">\n${content}\n</attachment>`;
+}
+
+/** Keep automatic mentions on their own line so the transcript can show them as cards. */
+export function withDraftFiles(text: string, files: readonly DraftFile[]): string {
+	if (!files.length) return text;
+	const typed = new Set(extractFileMentions(text));
+	const paths: string[] = [];
+	const inline: string[] = [];
+	for (const file of files) {
+		if (typeof file !== "string") inline.push(fileTextAttachment(file.name, file.content));
+		else if (!typed.has(file)) paths.push(fileMentionFor(file, ""));
+	}
+	// A trailing attachment inside an unfinished code fence would be rendered literally.
+	const mentions = paths.join(" ");
+	const parts =
+		!text.startsWith("/") && (text.includes("~~~") || text.includes("```")) ? [mentions, text] : [text, mentions];
+	return [...parts, ...inline].filter(Boolean).join("\n");
 }

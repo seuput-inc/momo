@@ -1,3 +1,4 @@
+import { basename } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { FileCard } from "../tools/media/FileCard";
 
@@ -18,7 +19,7 @@ export function PromptFiles({ files }: { files: readonly PromptFile[] }) {
 	return (
 		<div aria-label={t("chat.promptFiles")} className="omp-prompt-files" data-prompt-files="" role="group">
 			{files.map(file => (
-				<FileCard hideMissing={file.inText} key={file.path} path={file.path} />
+				<FileCard hideMissing={file.inText} key={file.path} label={basename(file.path)} path={file.path} />
 			))}
 		</div>
 	);

@@ -761,21 +761,24 @@ export const MessageBubble = memo(function MessageBubble({
 		: [];
 	const agentSent = agentMessages.find(agent => agent !== null) ?? null;
 	const userMentions = (() => {
-		if (!isUser) return { chips: [] as ModelMentionChip[], blocks: content, files: [] as PromptFile[] };
+		if (!isUser) return { chips: [] as ModelMentionChip[], blocks: content, files: [] as PromptFile[], foldText: "" };
 		const chips: ModelMentionChip[] = [];
 		const files: PromptFile[] = [];
+		const body: string[] = [];
 		const blocks = content.map((block, index) => {
 			if (block.type !== "text") return block;
 			const extracted = extractModelMentions(agentMessages[index]?.body ?? block.text);
 			chips.push(...extracted.chips);
 			// Files the prompt attached show as cards under it; a line that only named them leaves the text.
 			const attached = splitAttachedMentions(extracted.body);
+			// File cards sit outside the fold. Their paths must not fold a short or empty prompt.
+			if (attached.text) body.push(attached.text);
 			const inText = new Set(extractFileMentions(attached.text));
 			for (const path of attached.paths)
 				if (!files.some(file => file.path === path)) files.push({ path, inText: inText.has(path) });
 			return { ...block, text: replaceFileMentions(attached.text, mentionLink) };
 		});
-		return { chips, blocks, files };
+		return { chips, blocks, files, foldText: body.join("\n\n") };
 	})();
 	const userGallery = isUser ? messageGallery(content, t("chat.attachedImage")) : [];
 	const customLabel =
@@ -852,7 +855,7 @@ export const MessageBubble = memo(function MessageBubble({
 							})}
 						</div>
 					)}
-					<PromptFold message={message} text={agentSent ? "" : messageText()}>
+					<PromptFold message={message} text={agentSent ? "" : userMentions.foldText}>
 						{userMentions.blocks.map((block, i) => {
 							if (block.type === "text") {
 								if (block.text.trim() === "") return null;

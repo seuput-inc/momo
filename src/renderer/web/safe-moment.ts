@@ -3,7 +3,7 @@
  * never lands on anything the user made and has not finished with.
  */
 import { filePickInProgress } from "../lib/file-pick";
-import { useComposerStore } from "../stores/composer";
+import { hasComposerDraft, useComposerStore } from "../stores/composer";
 import { useExtensionUiStore } from "../stores/extension-ui";
 import { useUiStore } from "../stores/ui";
 import { useHostUiStore } from "./host-ui/host-ui-store";
@@ -13,10 +13,7 @@ import { uploadsInFlight } from "./upload";
 export function pageSafeMoment(isVisible: () => boolean = () => document.visibilityState === "visible"): SafeMoment {
 	return {
 		visible: isVisible,
-		draftEmpty: () => {
-			const composer = useComposerStore.getState();
-			return composer.draft.trim() === "" && composer.pictureSlots.length === 0;
-		},
+		draftEmpty: () => !hasComposerDraft(useComposerStore.getState()),
 		attached: () => useComposerStore.getState().images.length > 0,
 		picking: filePickInProgress,
 		askOpen: () => useExtensionUiStore.getState().pendingRequests.length > 0,
