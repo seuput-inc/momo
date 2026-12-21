@@ -4,12 +4,9 @@ globs:
   - "native/momo/crates/remote/src/web/**"
   - "native/momo/crates/base/src/tailscale/**"
   - "native/momo/crates/core/src/hub/desktop/{web,page,host}.rs"
-  - "src/main/web/**"
   - "src/renderer/web/**"
-  - "src/main/tailscale/**"
   - "src/shared/web-*.ts"
   - "src/shared/device-prefs.ts"
-  - "src/main/sidecar-pool.ts"
   - "native/momo/crates/core/src/pool/**"
 ---
 ## Multi-viewer and mobile web

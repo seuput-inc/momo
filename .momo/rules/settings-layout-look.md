@@ -7,7 +7,6 @@ globs:
   - "src/renderer/styles/**"
   - "src/renderer/lib/theme*.ts"
   - "src/renderer/components/layout/sidebar/**"
-  - "src/main/sidebar-projects.ts"
   - "native/momo/crates/agent/src/prefs/retired.rs"
   - "src/shared/theme-names.ts"
 ---

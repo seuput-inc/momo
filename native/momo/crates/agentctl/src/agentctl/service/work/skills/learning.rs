@@ -108,11 +108,11 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn rows(&mut self, target: &Target) -> R<Vec<Value>> {
-        self.learning_rows(target, None)
-    }
-
-    fn learning_rows(&mut self, target: &Target, control: Option<&AgentControl>) -> R<Vec<Value>> {
+    pub(super) fn rows(
+        &mut self,
+        target: &Target,
+        control: Option<&AgentControl>,
+    ) -> R<Vec<Value>> {
         let mut rows = vec![];
         for name in names(&target.folder, target.scope)? {
             match self.owner_skill(target, &name) {
@@ -151,9 +151,7 @@ impl AgentControl {
                 return self.learning_memory(bot, matches!(request, Request::Curate));
             }
             Request::Skills => {
-                return Ok(
-                    json!({"skills":self.skills.relock().learning_rows(&target,Some(self))?}),
-                );
+                return Ok(json!({"skills":self.skills.relock().rows(&target,Some(self))?}));
             }
             Request::Toggle { name, digest, .. }
             | Request::Preview { name, digest }

@@ -2768,11 +2768,21 @@ async fn skill_ledger_resumes_after_item_commit_and_expires_before_patching() {
             view["evidence"],
             if round == 0 { "passed" } else { "failed" }
         );
+        let inventory = || control.skill_hub(json!({"action":"list"}));
         if round == 0 {
             control
                 .item_worker_report(worker, "done", "Failed", "two", Some(&checks(false)))
                 .await
                 .unwrap();
+            // Only the in-memory fate journal knows about this deletion.
+            let session = control.fated(worker, None);
+            control.fates().closed(session.clone(), "user");
+            assert_eq!(
+                inventory().await.unwrap()["skills"][0]["evidence"],
+                "passed"
+            );
+            control.fates().deleted(session, "user", None);
+            assert_eq!(inventory().await.unwrap()["skills"][0]["evidence"], "stale");
             continue;
         }
         let id = control.items().find(&bot, "1").unwrap().unwrap().id.clone();
@@ -2783,6 +2793,7 @@ async fn skill_ledger_resumes_after_item_commit_and_expires_before_patching() {
                 item.expire_evidence();
             })
             .unwrap();
+        assert_eq!(inventory().await.unwrap()["skills"][0]["evidence"], "stale");
         let path = root.0.join("ada/skills/release-check/SKILL.md");
         let before = fs::read(&path).unwrap();
         let patch =

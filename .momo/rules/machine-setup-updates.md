@@ -7,13 +7,8 @@ globs:
   - "native/momo/crates/core/src/hub/desktop/{disk,schedules}.rs"
   - "native/momo/crates/agentctl/src/routines/**"
   - "native/momo/crates/agent/src/agent/cli_manager/**"
-  - "src/main/setup/**"
-  - "src/main/tools/**"
   - "native/momo/crates/core/src/tools/**"
-  - "src/main/disk/**"
-  - "src/main/schedules.ts"
   - "native/momo/crates/agentctl/src/schedules/**"
-  - "src/main/extension-reload.ts"
 ---
 ## Machine setup and updates
 

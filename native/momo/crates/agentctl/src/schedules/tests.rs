@@ -3038,6 +3038,60 @@ fn item_follow_up_is_local_spent_once_and_a_refusal_is_not_a_resend() {
 }
 
 #[test]
+fn timed_item_follow_up_stays_spent_after_run_pruning_and_relaunch() {
+    use serde_json::json;
+    for (status, legacy) in [
+        ("succeeded", false),
+        ("failed", false),
+        ("skipped", false),
+        ("failed", true),
+    ] {
+        let mut play = Play::new(0);
+        let mut wake = wait(HOUR);
+        wake["name"] = json!("[agent] Waiting");
+        wake["frequency"] = json!({"kind":"once","at":rules_iso(HOUR)});
+        wake["routine"] =
+            json!({"kind":"normal","followUp":{"bot":"b","item":"i","generation":0,"version":1}});
+        let id = play.engine.create(&wake, None, 0).unwrap();
+        let resume = json!({"action":"setEnabled","id":id,"enabled":true});
+        play.run(json!({"action":"setEnabled","id":id,"enabled":false}))
+            .unwrap();
+        play.relaunch(0);
+        play.run(resume.clone()).unwrap();
+        if status == "skipped" {
+            play.relaunch(3 * HOUR);
+        } else {
+            play.now = HOUR;
+            play.engine.tick(play.now);
+            play.settle();
+            assert_eq!(play.starts_after_receipt, [true]);
+            play.end_last(Some(i64::from(status == "failed")), None);
+        }
+        assert_eq!(play.runs()[0]["status"], status);
+        if legacy {
+            let mut journal: Value = serde_json::from_str(&play.engine.journal()).unwrap();
+            journal["schedules"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("followUpSpent");
+            play.engine.load(Some(&journal.to_string()), play.now);
+        }
+        play.now += 8 * 24 * HOUR;
+        play.engine.prune(play.now, play.now);
+        play.relaunch(0);
+        assert!(play.runs().is_empty());
+        assert_eq!(play.engine.state()["schedules"][0]["id"], id);
+        assert!(play.run(resume).is_err());
+        wake["frequency"]["at"] = json!(rules_iso(play.now + HOUR));
+        assert!(
+            play.run(json!({"action":"save","id":id,"draft":wake}))
+                .is_err()
+        );
+        assert_eq!(play.engine.state()["schedules"][0]["enabled"], false);
+    }
+}
+
+#[test]
 fn missed_item_deadlines_do_not_send_an_unguarded_note() {
     let mut play = Play::new(0);
     let mut wake = wait(HOUR);

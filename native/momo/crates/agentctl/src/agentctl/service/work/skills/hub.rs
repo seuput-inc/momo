@@ -111,7 +111,7 @@ impl AgentControl {
                 targets.push(target);
             }
         }
-        let (rows, unavailable) = self.skills.relock().inventory_rows(targets);
+        let (rows, unavailable) = self.skills.relock().inventory_rows(targets, Some(self));
         let builtins = self
             .builtin_skills
             .snapshot()
@@ -281,12 +281,16 @@ pub(super) fn review_owned(risk: scan::Risk) -> R<()> {
 }
 
 impl Store {
-    fn inventory_rows(&mut self, targets: Vec<Target>) -> (Vec<Value>, Vec<String>) {
+    fn inventory_rows(
+        &mut self,
+        targets: Vec<Target>,
+        control: Option<&AgentControl>,
+    ) -> (Vec<Value>, Vec<String>) {
         let mut rows = vec![];
         let mut unavailable = vec![];
         for target in targets {
             let scope = target.scope.label();
-            match self.rows(&target) {
+            match self.rows(&target, control) {
                 Ok(items) => {
                     for item in items {
                         if item["unavailable"] == true {
@@ -410,11 +414,11 @@ mod tests {
             .set_enabled(&project, "audit", &scoped, false)
             .unwrap();
         assert!(
-            !store.rows(&project).unwrap()[0]["enabled"]
+            !store.rows(&project, None).unwrap()[0]["enabled"]
                 .as_bool()
                 .unwrap()
         );
-        assert_eq!(store.rows(&bot).unwrap()[0]["enabled"], true);
+        assert_eq!(store.rows(&bot, None).unwrap()[0]["enabled"], true);
         let warn = Candidate::parse(doc("See .env")).unwrap();
         assert!(warn.verify(&warn.digest, false).is_err());
         warn.verify(&warn.digest, true).unwrap();
@@ -484,7 +488,7 @@ mod tests {
             "Disabled",
         )
         .unwrap();
-        let (rows, unavailable) = Store::new(None).inventory_rows(vec![target]);
+        let (rows, unavailable) = Store::new(None).inventory_rows(vec![target], None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "ok");
         assert_eq!(unavailable, ["project:conflict"]);

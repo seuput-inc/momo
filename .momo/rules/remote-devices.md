@@ -6,9 +6,7 @@ globs:
   - "native/momo/crates/core/src/pool/peer.rs"
   - "native/momo/crates/core/src/pool/peer/**"
   - "native/momo/crates/core/src/hub/desktop/peer_services.rs"
-  - "src/main/remote/**"
   - "src/shared/link-notice.ts"
-  - "src/main/tailscale/tailnet.ts"
 ---
 ## Remote devices
 
