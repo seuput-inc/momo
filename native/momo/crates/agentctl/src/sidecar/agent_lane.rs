@@ -9057,13 +9057,72 @@ mod tests {
             apply_state(&port, seq + 2, &state.to_string()).unwrap();
             assert!(lane.recovery(tab).is_none());
         }
+        // A live selection keeps the goal while Momo promotes the board
+        // and the new adapter publishes its own (account-local) handle.
+        let mut lane = AgentBackend::new(BackendId::ProviderCli(ClaudeCode), None, None, None);
+        lane.goal = Some(goal::NativeGoal {
+            objective: "switch objective".into(),
+            status: goal::GoalStatus::Active,
+            token_budget: None,
+        });
+        let mut previous = session.to_owned();
+        for (i, (account, backend, model, changed)) in [
+            ("one", BackendId::ProviderCli(ClaudeCode), "opus", true),
+            ("one", BackendId::ProviderCli(ClaudeCode), "sonnet", false),
+            ("two", BackendId::ProviderCli(ClaudeCode), "opus", true),
+            ("three", BackendId::ProviderCli(Codex), "codex", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                lane.apply_selection(
+                    account.into(),
+                    backend,
+                    model.into(),
+                    None,
+                    BTreeMap::new(),
+                    None
+                )
+                .unwrap(),
+                changed
+            );
+            if changed {
+                let next = format!("recovery-promoted-{i}");
+                control
+                    .items()
+                    .promote_local_session(&previous, &next)
+                    .unwrap();
+                control
+                    .bots()
+                    .change("ada952", |bot| bot.home = Some(next.clone()));
+                lane.adopt_handle(ResumeHandle::new(backend, &next));
+                previous = next;
+            }
+            let state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"tab952","laneTab":tab,"sessionPath":previous,"cwd":"/ada952","backend":backend}]});
+            apply_state(&port, 60 + i as u64, &state.to_string()).unwrap();
+            let note = lane.recovery(tab).unwrap().current().await.unwrap();
+            assert!(
+                note.contains("switch objective")
+                    && note.contains("승인 기준")
+                    && note.contains("Unknown")
+                    && note.contains("Stale")
+            );
+            assert!(lane.handoff_history.is_empty());
+        }
+        lane.begin_new_session().unwrap();
+        assert!(lane.recovery(tab).is_none());
+        let session = previous.as_str();
         let worker = "worker952";
         let state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"worker","laneTab":tab,"sessionPath":worker,"agentWorker":true}]});
         apply_state(&port, 100, &state.to_string()).unwrap();
         let assign = |generation| {
-            control.items().commit_work("i952",serde_json::from_value(json!({
-            "generation":generation,"requestedBy":session,"effectKey":"dispatch","session":worker,"acceptedTab":"worker"
-        })).unwrap()).unwrap()
+            let work = serde_json::from_value(json!({
+                "generation":generation,"requestedBy":session,"effectKey":"dispatch",
+                "session":worker,"acceptedTab":"worker"
+            }))
+            .unwrap();
+            control.items().commit_work("i952", work).unwrap()
         };
         let prepare = || {
             super::super::handoff::Recovery::prepare(tab, BackendId::Omp, worker.into(), None, None)
