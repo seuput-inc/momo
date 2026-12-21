@@ -1,0 +1,220 @@
+import { parseHTML } from "linkedom";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Bot } from "../../../../shared/bots";
+import type { AgentMessage } from "../../../../shared/rpc-types";
+import { scheduleResultNote } from "../../../../shared/schedule-result-note";
+import { I18nProvider } from "../../../lib/i18n";
+import { useBotsStore } from "../../../stores/bots";
+import { SessionRuntimeProvider } from "../../../stores/session-runtime-context";
+import { useToastStore } from "../../../stores/toast";
+import * as launch from "../../bots/bot-launch";
+import { BotNote, BotToolCard } from "./BotCards";
+import { useHiddenCards } from "./hidden-cards";
+
+const dom = parseHTML("<html><body></body></html>");
+const { document, window, Event, HTMLElement, Element, Node } = dom;
+Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
+const bot: Bot = {
+	id: "ada",
+	name: "Ada",
+	folder: "/bots/ada",
+	home: null,
+	sessions: [],
+	paused: false,
+	model: null,
+	autoApprove: false,
+	reach: [],
+	staleDays: null,
+	createdAt: "",
+};
+const added = (
+	<BotToolCard
+		kind="toolsAdded"
+		toolName="momo_app"
+		args={{ action: "extensions.install_mcp", args: { name: "docs_server" } }}
+		result={{ content: [{ type: "text", text: "needs a sign-in" }] }}
+		failed={false}
+	/>
+);
+const offer = (
+	<BotToolCard
+		kind="botOffers"
+		toolName="momo_bot"
+		args={{ action: "offer", name: "Ada", text: "Read [news](https://example.org)" }}
+		result={{}}
+		failed={false}
+	/>
+);
+const item = (
+	<BotToolCard
+		kind="itemNotes"
+		toolName="momo_item"
+		args={{ action: "add", title: "Review" }}
+		result={{ content: [{ type: "text", text: "Added item #3 “Review” (planned)." }] }}
+		failed={false}
+	/>
+);
+const request = (
+	<BotToolCard
+		kind="botRequests"
+		toolName="momo_session_send"
+		args={{ session: "bot:Ada", message: "Review docs\n**Details**" }}
+		result={{}}
+		failed={false}
+	/>
+);
+function note(id: string, text: string): AgentMessage {
+	return {
+		role: "custom",
+		customType: "momo.mail",
+		content: "",
+		display: true,
+		details: { id, from: "momo", text },
+		timestamp: 1,
+	};
+}
+const rpc = { mcpReauth: vi.fn(), mcpAction: vi.fn() };
+const save = vi.fn();
+let root: Root;
+beforeEach(() => {
+	Object.assign(window, { omp: { rpc, prefs: { get: async () => [], set: save } } });
+	root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
+});
+afterEach(async () => {
+	await act(async () => root.unmount());
+	document.body.innerHTML = "";
+	launch.useBotDialogs.getState().close();
+	useBotsStore.getState().reset();
+	useHiddenCards.setState({ hidden: [] });
+	useToastStore.setState({ toasts: [] });
+	vi.restoreAllMocks();
+	vi.clearAllMocks();
+});
+
+async function render(node: ReactNode) {
+	await act(async () => {
+		root.render(<I18nProvider>{node}</I18nProvider>);
+	});
+	await act(async () => {
+		await vi.dynamicImportSettled();
+	});
+}
+function action(label: string) {
+	return [...document.querySelectorAll("[data-a2ui-action]")].find(button => button.textContent === label);
+}
+async function click(element: Element | null | undefined) {
+	if (!element) throw new Error(`Missing button: ${document.body.textContent}`);
+	await act(async () => {
+		element.dispatchEvent(new Event("click", { bubbles: true }));
+	});
+}
+describe("bot card surfaces", () => {
+	it("renders all four with one transcript frame each for the offer and tool, and keeps the draft literal", async () => {
+		await render(
+			<>
+				{item}
+				{offer}
+				{request}
+				{added}
+			</>,
+		);
+		for (const kind of ["itemNotes", "botOffers", "botRequests", "toolsAdded"]) {
+			expect(document.querySelector(`[data-bot-card="${kind}"] [data-a2ui-surface="${kind}"]`)).toBeTruthy();
+		}
+		expect(document.querySelectorAll("[data-chat-card-frame]")).toHaveLength(2);
+		expect(document.querySelector("a")).toBeNull();
+		expect(document.body.textContent).toContain("#3 Review");
+		expect(document.body.textContent).toContain("Read [news](https://example.org)");
+		await click(action("Create bot…"));
+		expect(launch.useBotDialogs.getState().dialog).toEqual({
+			kind: "new",
+			draft: { name: "Ada", purpose: "Read [news](https://example.org)" },
+		});
+		const open = vi.spyOn(launch, "openBotHome").mockResolvedValue(null);
+		await act(async () => useBotsStore.setState({ state: { bots: [bot], items: [] } }));
+		expect(document.body.textContent).toContain("Created");
+		await click(action("Open Ada"));
+		await click(action("Ada"));
+		expect(open).toHaveBeenCalledTimes(2);
+		expect(open).toHaveBeenCalledWith(bot);
+	});
+	it("uses the remote name, exposes a failed report and expands its Markdown", async () => {
+		await render(
+			<BotToolCard
+				kind="botRequests"
+				toolName="momo_report"
+				args={{ to: "bot:Ada@studio", text: "Review docs\n**Details**" }}
+				failed
+				result={{ content: [{ type: "text", text: "Offline\nTrace" }] }}
+			/>,
+		);
+		expect(document.body.textContent).toContain("Not sent to");
+		expect(document.body.textContent).toContain("on studio");
+		expect(action("Ada")).toBeUndefined();
+		expect(document.querySelector("[data-a2ui-callout=danger]")?.textContent).toBe("Offline");
+		await click(document.querySelector("[aria-expanded=false]"));
+		expect(document.querySelector("strong")?.textContent).toBe("Details");
+		await click(document.querySelector("[aria-expanded=true]"));
+		expect(document.body.textContent).not.toContain("Details");
+	});
+	it("locks pending actions, retries failures and removes the signed-in server", async () => {
+		let finish: (result: { success: boolean }) => void = () => {};
+		rpc.mcpReauth.mockResolvedValueOnce({ success: false, error: "offline" }).mockImplementationOnce(
+			() =>
+				new Promise(resolve => {
+					finish = resolve;
+				}),
+		);
+		rpc.mcpAction.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce({ success: true });
+		await render(added);
+		await click(action("Sign in"));
+		expect(useToastStore.getState().toasts[0]?.title).toBe("Couldn't sign in");
+		await click(action("Sign in"));
+		expect(rpc.mcpReauth).toHaveBeenCalledWith("docs_server");
+		expect(action("Remove")?.getAttribute("aria-disabled")).toBe("true");
+		await click(action("Remove"));
+		expect(rpc.mcpAction).not.toHaveBeenCalled();
+		await act(async () => finish({ success: true }));
+		expect(action("Sign in")).toBeUndefined();
+		await click(action("Remove"));
+		expect(useToastStore.getState().toasts.at(-1)?.title).toBe("Couldn't remove the tool");
+		expect(action("Sign in")).toBeUndefined();
+		await click(action("Remove"));
+		expect(rpc.mcpAction).toHaveBeenCalledWith("docs_server", "remove");
+		expect(action("Remove")).toBeUndefined();
+		expect(document.body.textContent).toContain("Removed tool");
+	});
+	it("expands item mail and automation results and honors hidden kinds", async () => {
+		const changes = [1, 2, 3, 4].map(n => `Item #${n} “Docs” [done]: The owner commented: Thanks`).join("\n");
+		await render(
+			<>
+				<BotNote message={note("item-1", changes)} />
+				<BotNote message={note("run-1", scheduleResultNote("Daily", "Done\n**Report**"))} />
+			</>,
+		);
+		expect(document.querySelectorAll("[data-bot-card-item]")).toHaveLength(3);
+		await click(action("+1 more"));
+		expect(document.querySelectorAll("[data-bot-card-item]")).toHaveLength(4);
+		expect(document.querySelector("[data-a2ui-surface=runResults]")?.textContent).toBe("Done");
+		await click(document.querySelector("[data-bot-run-result] [aria-expanded]"));
+		expect(document.querySelector("strong")?.textContent).toBe("Report");
+		await act(async () => useHiddenCards.setState({ hidden: ["itemNotes", "runResults"] }));
+		expect(document.body.textContent).toBe("");
+	});
+	it("hides an entire kind and never mounts live actions in stored transcripts", async () => {
+		await render(offer);
+		await click(document.querySelector("[data-bot-card] button[aria-label]"));
+		expect(save).toHaveBeenCalledWith("hiddenChatCards", ["botOffers"]);
+		expect(document.querySelector("[data-bot-card]")).toBeNull();
+		await render(
+			<SessionRuntimeProvider runtime={{ tabId: "history", readOnly: true, command: vi.fn(), stores: new Map() }}>
+				{item}
+				{request}
+				{added}
+			</SessionRuntimeProvider>,
+		);
+		expect(document.querySelector("[data-bot-card]")).toBeNull();
+	});
+});

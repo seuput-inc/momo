@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { A2UI_CATALOG_ID } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import { translate } from "../i18n";
+import {
+	answerSurface,
+	itemSurface,
+	moreItemsSurface,
+	offerSurface,
+	requestFailure,
+	requestSurface,
+	toolSurface,
+} from "./bot-card-surfaces";
+
+describe("local bot surfaces", () => {
+	it.each([
+		[offerSurface(translate, "Ada", "", undefined), ["create"]],
+		[offerSurface(translate, "Ada", "", "Ada"), ["open"]],
+		[toolSurface(translate, "docs", false, true), ["signIn", "remove"]],
+		[toolSurface(translate, "docs", false, false), ["remove"]],
+		[toolSurface(translate, "docs", true, false), []],
+		[requestSurface("Ada", "", true), ["open"]],
+		[requestSurface("Ada", "studio", false), []],
+		[requestFailure("unavailable"), []],
+		[itemSurface("#34 Review", true), ["openItem"]],
+		[itemSurface("#34 Review", false), []],
+		[moreItemsSurface("+1 more"), ["more"]],
+		[answerSurface("runResults", "Done", false), []],
+		[answerSurface("runResults", "**Done**", true), []],
+	] as const)("draws one borderless surface and exposes only the intended actions (%#)", (messages, names) => {
+		expect(messages).toHaveLength(1);
+		const [{ version, createSurface }] = messages;
+		expect(version).toBe("1.0");
+		expect(createSurface.catalogId).toBe(A2UI_CATALOG_ID);
+		const { components } = createSurface;
+		expect(components.some(c => c.component === "Card")).toBe(false);
+		expect(components.filter(c => c.component === "Button").map(c => c.action)).toEqual(
+			names.map(name => ({ event: { name } })),
+		);
+	});
+});

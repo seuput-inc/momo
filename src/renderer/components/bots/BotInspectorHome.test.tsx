@@ -2283,7 +2283,8 @@ describe("the bot chat's item chip", () => {
 		expect(row?.textContent).toContain("Asked you on");
 		expect(row?.textContent).toContain("#3 Pick the release window");
 		expect(row?.textContent).not.toContain("asks:");
-		await click('[data-bot-card-item="3"]');
+		await act(async () => vi.dynamicImportSettled());
+		await click('[data-bot-card-item="3"] [data-a2ui-action]');
 		expect(useUiStore.getState()).toMatchObject({ panelVisible: true, panelTab: "bot-home" });
 		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "ask-3"));
 	});
