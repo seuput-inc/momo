@@ -124,13 +124,16 @@ export interface BotWorkerLive {
 	elapsed?: number;
 }
 
-/** One session a bot's chat opened or was handed, and what its tab does now. */
+/** Mirrors WorkerOrigin in agentctl/journal/bots.rs. */
+export const BOT_WORKER_ORIGINS = ["opened", "handed", "observed"] as const;
+
+/** One session linked to a bot's chat and what its tab does now. */
 export interface BotWorker {
 	/** Its session file, else its tab id until it has one. */
 	session: string;
 	device?: string;
-	/** Missing from older records. The opener alone does not prove who created the session. */
-	origin?: "opened" | "handed";
+	/** Missing from older records. Observing a parent link does not prove who created the session. */
+	origin?: (typeof BOT_WORKER_ORIGINS)[number];
 	/** The opening chat's saved file on the bot's host; absent from older records. */
 	openedBySession?: string;
 	title: string;

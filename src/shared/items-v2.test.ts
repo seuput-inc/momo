@@ -41,6 +41,20 @@ const detail = { protocol: 2, action: "itemDetail", id: "i1", bot: bot.id } as c
 const receipt = { protocol: 2, action: "itemReceipt", id: "i1", bot: bot.id, requestId: "retry" } as const;
 
 describe("protocol 2 across host versions", () => {
+	it("restores observed worker links in a cached itemsFeed seed and botHome (#943)", () => {
+		const worker = { session: "old", title: "", cwd: "/w", branch: null, since: at, state: "idle" };
+		const workers = [
+			worker,
+			...["opened", "handed", "observed"].map(origin => ({ ...worker, session: origin, origin })),
+		];
+		const seed = { ...projectLegacyItemsV2(feed, old([])), bots: [{ ...bot, workers }] };
+		expect(parseItemsV2Reply(feed, JSON.parse(JSON.stringify(seed)))).toEqual(seed);
+		const request = { protocol: 2, action: "botHome", bot: bot.id } as const;
+		const home = { ...projectLegacyItemsV2(request, old([])), workers };
+		expect(parseItemsV2Reply(request, home).workers).toEqual(workers);
+		expect(() => parseItemsV2Reply(request, { ...home, workers: [{ ...worker, origin: "invalid" }] })).toThrow();
+	});
+
 	it("keeps a bot's replacement IDs in a current seed and accepts one without them (#881)", () => {
 		const seed = projectLegacyItemsV2(feed, old([]));
 		expect(parseItemsV2Reply(feed, seed)).toEqual(seed);

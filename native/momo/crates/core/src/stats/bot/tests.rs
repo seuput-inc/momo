@@ -285,6 +285,19 @@ async fn bot_home_and_side_chat_recover_a_retired_item_and_ignore_other_bots() {
         id: "bot".into(),
         home: Some("home".into()),
         sessions: vec!["side".into()],
+        workers: [
+            ("opened", Some(WorkerOrigin::Opened)),
+            ("legacy", None),
+            ("observed", Some(WorkerOrigin::Observed)),
+            ("handed", Some(WorkerOrigin::Handed)),
+        ]
+        .into_iter()
+        .map(|(session, origin)| BotWorker {
+            session: session.into(),
+            origin,
+            ..Default::default()
+        })
+        .collect(),
         ..Default::default()
     });
     for (id, bot) in [("retired", "bot"), ("foreign", "other")] {
@@ -321,6 +334,12 @@ async fn bot_home_and_side_chat_recover_a_retired_item_and_ignore_other_bots() {
         }
     }
     let _cleanup = Cleanup;
+    for session in ["observed", "handed"] {
+        assert_eq!(owner(session).resolve(), None);
+    }
+    for session in ["opened", "legacy"] {
+        assert_eq!(owner(session).resolve(), Some(("bot".into(), true)));
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut book = Book::default();
     let mut child = owner("live");
@@ -344,6 +363,8 @@ async fn bot_home_and_side_chat_recover_a_retired_item_and_ignore_other_bots() {
         assert_eq!(totals["yesterday"]["costPartial"], false);
         assert_eq!(totals["yesterday"]["workers"], 1);
         assert_eq!(totals["today"]["workerTokens"], 42);
+        assert!(book.scanned.contains("opened") && book.scanned.contains("legacy"));
+        assert!(!book.scanned.contains("observed") && !book.scanned.contains("handed"));
     }
     assert!(
         book.read(dir.path(), owner("ordinary"), days)

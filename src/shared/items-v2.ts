@@ -1,5 +1,13 @@
 import { z } from "zod/mini";
-import { type BotsState, type BotWorker, ITEM_STATUSES, type Item, linkedWorkerIndex, type RemoteBots } from "./bots";
+import {
+	BOT_WORKER_ORIGINS,
+	type BotsState,
+	type BotWorker,
+	ITEM_STATUSES,
+	type Item,
+	linkedWorkerIndex,
+	type RemoteBots,
+} from "./bots";
 import { activityAt, othersLast } from "./item-activity";
 import { APPROVAL_MODES } from "./tool-approval";
 
@@ -212,7 +220,7 @@ const workerLive = z.object({
 const worker = z.object({
 	session: text,
 	device: optionalText,
-	origin: z.optional(z.enum(["opened", "handed"])),
+	origin: z.optional(z.enum(BOT_WORKER_ORIGINS)),
 	openedBySession: optionalText,
 	title: text,
 	cwd: text,
