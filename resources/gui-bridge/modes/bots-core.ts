@@ -28,6 +28,7 @@ const markerBytes = encoder.encode(BUDGETS.truncated).length;
 function bounded(text: string, budget: number): string {
 	const bytes = encoder.encode(text);
 	if (bytes.length <= budget) return text;
+	if (budget < markerBytes) return "";
 	let end = budget - markerBytes;
 	while (((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
 	return decoder.decode(bytes.subarray(0, end)) + BUDGETS.truncated;
