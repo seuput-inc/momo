@@ -82,6 +82,7 @@ use crate::agentctl::journal::{Clock, system_clock};
 use crate::agentctl::rules::mail::{
     Deliver, DeliveryFailure, Mail, Mailbox, delivery_for, mail_details, mail_text,
 };
+use crate::agentctl::trace::{Decision, DecisionTrace, Record};
 use crate::ports::Port;
 use crate::server::{Call, Fault, Registry, Reply};
 
@@ -274,6 +275,7 @@ pub struct Inner {
     pub tuning: Tuning,
     pub clock: Clock,
     mem: Mutex<Mem>,
+    decisions: std::sync::OnceLock<Mutex<DecisionTrace>>,
     /// Acquired last, after Mem or Items. Never consult a store or the host
     /// while holding this lock. A writer can revoke a queued lane ticket
     /// before releasing Items without taking Mem.
@@ -550,6 +552,7 @@ impl AgentControl {
                 .map(|items| items.with_file_name("bot-config")),
             clock,
             mem: Mutex::new(Mem::default()),
+            decisions: Default::default(),
             continuations: Default::default(),
             arrived: tokio::sync::Notify::new(),
             app: std::sync::OnceLock::new(),
@@ -557,6 +560,26 @@ impl AgentControl {
         control.hold_paused();
         control.settle_moves();
         Ok(control)
+    }
+
+    /// Opt this service into in-memory diagnostics for its remaining lifetime.
+    pub fn enable_decision_trace(&self) {
+        self.decisions.get_or_init(Default::default);
+    }
+
+    /// Compute even the static prefix digest only on demand and outside the trace lock.
+    pub(crate) fn trace_decision(&self, make: impl FnOnce() -> Decision) {
+        if let Some(trace) = self.decisions.get() {
+            let decision = make();
+            trace.relock().record(decision);
+        }
+    }
+
+    /// Return an owned snapshot so readers cannot retain a guard across an await.
+    pub fn decision_trace_since(&self, after: u64) -> Vec<Record> {
+        self.decisions.get().map_or_else(Vec::new, |trace| {
+            trace.relock().since(after).cloned().collect()
+        })
     }
 
     /// `tab_id`'s running turn showed a sign of life now (`running`), or its turn ended or its tab went (`!running`).
@@ -2571,6 +2594,41 @@ pub fn register(registry: &mut Registry) {
     registry.add("agentControl.open", |call| Box::pin(open(call)));
     registry.add("agentControl.call", |call| Box::pin(call_method(call)));
     registry.add("agentControl.close", |call| Box::pin(close(call)));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn decision_trace_is_lazy_and_shared_only_by_clones_of_one_service() {
+    let create = || {
+        let (port, _) = tests::port_for(json!({}));
+        AgentControl::new(
+            port,
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap()
+    };
+    let control = create();
+    let worker = control.clone();
+    worker.trace_decision(|| panic!("disabled trace must skip the producer"));
+    assert!(control.decision_trace_since(0).is_empty());
+    control.enable_decision_trace();
+    for _ in 0..257 {
+        worker.trace_decision(|| Decision::Memory { distilled: false });
+    }
+    worker.enable_decision_trace();
+    let rows = control.decision_trace_since(0);
+    assert_eq!(rows.len(), 256);
+    assert_eq!(rows[0].sequence, 2);
+    assert_eq!(control.decision_trace_since(256)[0].sequence, 257);
+    assert!(worker.decision_trace_since(257).is_empty());
+    let other = create();
+    other.enable_decision_trace();
+    assert!(other.decision_trace_since(0).is_empty());
+    other.host.port().close();
+    control.host.port().close();
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ use crate::agentctl::service::host::HostState;
 use crate::agentctl::service::text::{checks_run, content_text, with_dispatch};
 use crate::agentctl::service::types::{AgentMessage, SessionStateInfo};
 use crate::agentctl::service::wrap::{parse_agent_message, wrap_agent_message};
+use crate::agentctl::trace::{Continuation, Decision as TraceDecision};
 use crate::sidecar::{LocalCommand, single_shot};
 
 const INSTRUCTION: &str = r#"Check whether the worker explicitly left a required, currently actionable step unfinished.
@@ -346,15 +347,23 @@ impl Guard<'_> {
             .plans
             .get_mut(&self.tab.tab_id)?
             .get_mut(self.dispatch)?;
-        match plan.advance(evidence) {
-            Phase::Continuing => Some(message),
-            Phase::Replan => Some(wrap_agent_message(
-                &with_dispatch(REPLAN, Some(self.dispatch), None),
-                "Momo",
-                None,
-            )),
-            _ => None,
-        }
+        let (phase, next) = match plan.advance(evidence) {
+            Phase::Continuing => (Continuation::Continuing, Some(message)),
+            Phase::Replan => (
+                Continuation::Replan,
+                Some(wrap_agent_message(
+                    &with_dispatch(REPLAN, Some(self.dispatch), None),
+                    "Momo",
+                    None,
+                )),
+            ),
+            Phase::Halted(_) => (Continuation::Halted, None),
+            Phase::Idle | Phase::Checking => return None,
+        };
+        drop(mailbox);
+        self.ctl
+            .trace_decision(|| TraceDecision::Continuation { phase });
+        next
     }
 
     fn same_turn(&self, state: &HostState) -> bool {
@@ -443,6 +452,9 @@ impl Guard<'_> {
         if !self.reserve(&question) {
             return false;
         }
+        self.ctl.trace_decision(|| TraceDecision::Continuation {
+            phase: Continuation::Checking,
+        });
         // Dropping this scope cancels the helper even if the sweep itself is dropped.
         struct Cancel(watch::Sender<bool>);
         impl Drop for Cancel {
@@ -462,7 +474,11 @@ impl Guard<'_> {
         if !self.current() {
             return true;
         }
-        let Some(message) = result.and_then(|s| question.continuation(&s, self.dispatch)) else {
+        let continuation = result.and_then(|s| question.continuation(&s, self.dispatch));
+        self.ctl.trace_decision(|| TraceDecision::FinishCheck {
+            accepted: continuation.is_some(),
+        });
+        let Some(message) = continuation else {
             return false;
         };
         let Some(message) = self.drain(&question.evidence, message) else {
@@ -854,6 +870,7 @@ mod tests {
     #[tokio::test]
     async fn no_call_for_stock_failed_or_reported_turns_and_no_decision_on_ungrounded_output() {
         let ctl = rig();
+        ctl.enable_decision_trace();
         let state = ctl.host.state();
         let g = guard(&ctl, &state);
         let mut tab = g.tab.clone();
@@ -904,6 +921,21 @@ mod tests {
         ] {
             assert!(q.continuation(result, "d1").is_none());
         }
+        assert!(
+            !g.run(
+                q,
+                async |_, _| Some("secret token in malformed answer".into()),
+                async |_| panic!("unverified continuation"),
+            )
+            .await
+        );
+        assert_eq!(
+            serde_json::to_value(ctl.decision_trace_since(0)).unwrap(),
+            json!([
+                {"sequence":1,"event":"continuation","phase":"checking"},
+                {"sequence":2,"event":"finishCheck","accepted":false}
+            ])
+        );
         let ko = Question {
             task: "단위 테스트를 실행하세요".into(),
             reply: "단위 테스트가 남았습니다".into(),
@@ -1068,6 +1100,7 @@ mod tests {
         use crate::agentctl::service::continuation::MAX_CONTINUATIONS;
         for mode in ["unchanged", "failure", "progress"] {
             let ctl = rig();
+            ctl.enable_decision_trace();
             let mut history = messages(ANSWER);
             let expected = if mode == "progress" {
                 MAX_CONTINUATIONS
@@ -1114,6 +1147,22 @@ mod tests {
                     )
                     .await;
                 ctl.continuations().finish("kid", &g.live, true);
+                let cursor = (step * 3) as u64;
+                let phase = if step == expected {
+                    "halted"
+                } else if step == 1 && mode != "progress" {
+                    "replan"
+                } else {
+                    "continuing"
+                };
+                assert_eq!(
+                    serde_json::to_value(ctl.decision_trace_since(cursor)).unwrap(),
+                    json!([
+                        {"sequence":cursor+1,"event":"continuation","phase":"checking"},
+                        {"sequence":cursor+2,"event":"finishCheck","accepted":true},
+                        {"sequence":cursor+3,"event":"continuation","phase":phase}
+                    ])
+                );
                 if step < expected {
                     assert!(defer);
                     let message = sent.last().unwrap();

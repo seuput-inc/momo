@@ -80,6 +80,11 @@ fn visible(session: &str, backend: Option<BackendId>) -> bool {
         && !deleted::has_of(session, None, backend)
 }
 
+enum Scope {
+    Bot { id: String, folder: String },
+    Other(Vec<ItemRecord>),
+}
+
 impl Recovery {
     pub fn prepare(
         lane: &str,
@@ -137,7 +142,7 @@ impl Recovery {
             .map(|(id, generation)| (id.to_owned(), generation))
     }
 
-    fn rows(&self, control: &AgentControl, tab: &ControlTab) -> Option<Vec<ItemRecord>> {
+    fn scope(&self, control: &AgentControl, tab: &ControlTab) -> Option<Scope> {
         let state = control.host.state();
         if state.deleted_at_path(&self.session, None).is_some()
             || self
@@ -187,15 +192,15 @@ impl Recovery {
                 && !owner.chat_pins.iter().any(|pin| {
                     pin.path == item.session && state.deleted_local_id(&pin.id).is_some()
                 }))
-            .then(|| vec![item]);
+            .then(|| Scope::Other(vec![item]));
         }
-        let board = {
+        {
             let bots = control.bots();
             let Some(owner) = bots.of_session(&self.session) else {
                 return (self.bot.is_none()
                     && tab.bot_chat_id.is_none()
                     && bots.of_folder(&tab.cwd).is_none())
-                .then(Vec::new);
+                .then(|| Scope::Other(Vec::new()));
             };
             if self.bot.as_ref() != Some(&owner.id)
                 || tab.agent_worker
@@ -220,30 +225,24 @@ impl Recovery {
             {
                 return None;
             }
-            owner.id.clone()
-        };
-        let store = control.items();
-        let mut items: Vec<_> = store
-            .bot_open(&board)
-            .filter(|item| {
-                item.session == self.session && item.bot == board && !item.snoozed(control.now())
+            Some(Scope::Bot {
+                id: owner.id.clone(),
+                folder: owner.folder.clone(),
             })
-            .collect();
-        items.sort_by_key(|item| (item.status != "working", std::cmp::Reverse(item.number)));
-        Some(items.into_iter().take(16).cloned().collect())
+        }
     }
 
-    fn snapshot(&self) -> Option<Vec<ItemRecord>> {
+    fn validated(&self) -> Option<(AgentControl, Scope)> {
         if !visible(&self.session, Some(self.backend)) {
             return None;
         }
         let (control, tab) = native_lane(&self.lane, self.backend, Some(&self.session))?;
-        let rows = self.rows(&control, &tab)?;
+        let scope = self.scope(&control, &tab)?;
         if let Some(goal) = &self.inherited {
-            let owner = self
-                .bot
-                .as_ref()
-                .or_else(|| rows.first().map(|row| &row.bot));
+            let owner = match &scope {
+                Scope::Bot { id, .. } => Some(id),
+                Scope::Other(rows) => rows.first().map(|row| &row.bot),
+            };
             let state = control.host.state();
             if goal.tab != tab.tab_id
                 || goal.bot.as_ref() != owner
@@ -258,7 +257,57 @@ impl Recovery {
                 return None;
             }
         }
-        Some(rows)
+        Some((control, scope))
+    }
+
+    fn snapshot(&self) -> Option<Vec<ItemRecord>> {
+        let (control, scope) = self.validated()?;
+        let board = match scope {
+            Scope::Bot { id, .. } => id,
+            Scope::Other(rows) => return Some(rows),
+        };
+        let store = control.items();
+        let mut items: Vec<_> = store
+            .bot_open(&board)
+            .filter(|item| {
+                item.session == self.session && item.bot == board && !item.snoozed(control.now())
+            })
+            .collect();
+        items.sort_by_key(|item| (item.status != "working", std::cmp::Reverse(item.number)));
+        Some(items.into_iter().take(16).cloned().collect())
+    }
+
+    /// Share recovery's live ownership, tombstone and worker checks. A
+    /// bridge frame can select neither the folder nor a different bot.
+    pub fn memory(&self, bot: &str, cursor: Option<&Value>) -> Option<Value> {
+        if self.assignment.is_some() || self.bot.as_deref() != Some(bot) {
+            return None;
+        }
+        let authorized = || {
+            let (control, Scope::Bot { folder, .. }) = self.validated()? else {
+                return None;
+            };
+            control
+                .host
+                .state()
+                .deleted_local_id(&self.session)
+                .is_none()
+                .then_some(folder)
+        };
+        let folder = authorized()?;
+        let memory = AgentControl::read_bot_memory(&folder)
+            .ok()?
+            .unwrap_or_default();
+        if authorized()? != folder {
+            return None;
+        }
+        let scope = format!(
+            "{}\0{}\0{}",
+            self.session,
+            self.stock_id.as_deref().unwrap_or(""),
+            bot
+        );
+        Some(AgentControl::memory_delta(&folder, &scope, &memory, cursor))
     }
 
     /// Receipt validation can walk worktrees. Keep it off the async executor

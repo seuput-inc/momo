@@ -38,9 +38,6 @@ const SECTION_JSON: &str =
 const SOUL_FILE: &str = "SOUL.md";
 /// The largest SOUL.md read (the Bots page's own limit, `bot_files.rs`).
 const SOUL_BYTES_MAX: u64 = 200_000;
-/// The largest MEMORY.md a chat loads (the bot's file tools write at most this much, `work/bot_files.rs`).
-const MEMORY_BYTES_MAX: u64 = 200_000;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Section {
@@ -246,15 +243,11 @@ impl BotRules {
         std::fs::read_to_string(path).ok()
     }
 
-    /// `MEMORY.md` in the bot's folder as it is now, held to the same bounds as `SOUL.md` (a regular file in the
-    /// folder itself, at most `MEMORY_BYTES_MAX`); None when missing, a link, too big or unreadable.
+    /// Use the same file and directory link guards as the live compiler.
     pub fn memory(&self) -> Option<String> {
-        let path = Path::new(&self.folder).join("MEMORY.md");
-        let meta = std::fs::symlink_metadata(&path).ok()?;
-        if !meta.file_type().is_file() || meta.len() > MEMORY_BYTES_MAX {
-            return None;
-        }
-        std::fs::read_to_string(path).ok()
+        crate::agentctl::service::AgentControl::read_bot_memory(&self.folder)
+            .ok()
+            .flatten()
     }
 }
 
@@ -326,41 +319,48 @@ fn identity(bot: &BotRules, soul: Option<&str>) -> String {
     format!("{intro}\n{who}\n</momo-bot>")
 }
 
-/// MEMORY.md as a chat loads it, under Momo's label and fenced: its first `memoryCap` lines and how many more stay on
-/// disk (the bridge's `loadedMemory` and `quotedMemory`, Orca's `quotedBotMemory`).
-pub(super) fn quoted_memory(memory: Option<&str>) -> String {
+/// Fingerprint only the redacted, bounded lines the model can actually see.
+pub(crate) fn memory_lines(memory: &str) -> Vec<String> {
     let words = section_text();
-    let text = memory.unwrap_or("").trim_end();
-    let lines: Vec<&str> = if text.is_empty() {
-        Vec::new()
-    } else {
-        text.lines().collect()
-    };
-    let mut loaded: Vec<String> = lines
-        .iter()
-        .take(words.memory_cap)
-        .map(|line| (*line).to_owned())
-        .collect();
-    if lines.len() > words.memory_cap {
-        let count = (lines.len() - words.memory_cap).to_string();
-        loaded.push(fill(&words.memory_more, &[("count", &count)]));
+    let mut lines = memory.trim_end().lines();
+    let mut loaded = crate::redact::secret_lines(
+        &lines
+            .by_ref()
+            .take(words.memory_cap)
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+    );
+    let more = lines.count();
+    if more > 0 {
+        loaded.push(fill(&words.memory_more, &[("count", &more.to_string())]));
     }
-    let loaded = loaded.join("\n");
-    let body = if loaded.is_empty() {
-        "(empty)"
-    } else {
-        loaded.as_str()
-    };
-    // Reserve both labels (OMP can send a replacement), separators and
-    // the unforgeable closing fence. Never truncate already quoted data.
-    let room = BUDGETS.memory - words.memory_changed.len() - words.memory_label.len() - 5;
-    let (body, fence) = memory_body(body, room);
+    let body = loaded.join("\n");
+    let (bounded, _) = memory_body(&body, memory_room());
+    if let std::borrow::Cow::Owned(bounded) = bounded {
+        return bounded.split('\n').map(str::to_owned).collect();
+    }
+    loaded
+}
+
+fn memory_room() -> usize {
+    let words = section_text();
+    BUDGETS.memory - words.memory_changed.len() - words.memory_label.len() - 5
+}
+
+pub(crate) fn quote_lines(lines: &[String]) -> String {
+    let text = lines.join("\n");
+    let body = if text.is_empty() { "(empty)" } else { &text };
+    let (body, fence) = memory_body(body, memory_room());
     format!(
         "{}\n{}\n{body}\n{}",
-        words.memory_label,
+        section_text().memory_label,
         "<".repeat(fence),
         ">".repeat(fence)
     )
+}
+
+pub(super) fn quoted_memory(memory: Option<&str>) -> String {
+    quote_lines(&memory_lines(memory.unwrap_or_default()))
 }
 
 /// Track the last prefix that still fits with a marker. A long run of

@@ -1002,7 +1002,12 @@ async fn idle_review_resumes_after_restart_and_archives_the_previous_value() {
     let bot = ctl.create_bot("Ada", None, None).unwrap();
     ctl.change_bot(&bot.id, |b| b.home = Some(session.into()))
         .unwrap();
+    ctl.enable_decision_trace();
     ctl.memory_pass().await;
+    assert_eq!(
+        serde_json::to_value(ctl.decision_trace_since(0)).unwrap(),
+        json!([{"sequence":1,"event":"memory","distilled":true}])
+    );
     let text = read(&bot.folder, "MEMORY.md");
     assert_eq!(text.matches("Fact(lang): Rust").count(), 1, "{text}");
     assert!(text.contains("Prefers: short replies") && !text.contains("attributed"));
@@ -1010,7 +1015,9 @@ async fn idle_review_resumes_after_restart_and_archives_the_previous_value() {
     quit(ctl).await;
 
     let ctl = start();
+    ctl.enable_decision_trace();
     ctl.memory_pass().await;
+    assert!(ctl.decision_trace_since(0).is_empty());
     assert_eq!(requests.load(Ordering::Relaxed), 1);
     let mut item = ItemRecord {
         id: "a".into(),

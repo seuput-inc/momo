@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
+import { BOT_METHOD } from "../../resources/gui-bridge/modes/bots-contracts";
 import { fakeAgent, sse, startOmp, startProvider } from "./bridge-todo-stock-rig";
 import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 
@@ -36,6 +37,57 @@ it.skipIf(!existsSync(omp))(
 		current = null;
 		await session.turn("After revocation");
 		expect(provider.bodies.at(-1)).not.toContain("목표 952");
+		await Promise.all(replies);
+	},
+	180_000,
+);
+
+it.skipIf(!existsSync(omp))(
+	"stock sends a memory receipt only after journaling and requests a fresh snapshot after compaction",
+	async () => {
+		const provider = await startProvider(() => sse([{ content: "Done." }], "stop"));
+		const options = {
+			...fakeAgent(provider.url),
+			model: "fake/m1",
+			bridge: resolve("resources/gui-bridge/index.ts"),
+		};
+		const session = await startOmp(options);
+		const requests: unknown[] = [];
+		const replies: Promise<unknown>[] = [];
+		const cursor = { scope: "stock", lines: ["hash"] };
+		writeFileSync(resolve(session.root, "MEMORY.md"), "- unapproved local file");
+		await session.bridge.request(BOT_METHOD, { bot: { id: "ada", name: "Ada", folder: session.root } });
+		const connect = (current: typeof session) =>
+			current.bridge.onEvent(event => {
+				if (event.type !== "work_context") return;
+				if (event.memory) requests.push(event);
+				const note = event.memory ? (event.cursor ? "delta-958" : "snapshot-958") : null;
+				replies.push(current.bridge.request("work_context.resolve", { id: event.id, note, cursor }));
+			});
+		connect(session);
+		await session.turn("Begin");
+		expect(provider.bodies.at(-1)).not.toContain("unapproved local file");
+		expect(requests).toEqual([
+			expect.objectContaining({ session: expect.any(String), sessionId: expect.any(String), bot: "ada" }),
+		]);
+		expect(provider.bodies.at(-1)).toContain("snapshot-958");
+		await session.turn("Continue ".repeat(10000));
+		expect(requests[1]).toMatchObject({ cursor });
+		expect(provider.bodies.at(-1)?.match(/snapshot-958/g)).toHaveLength(1);
+		expect(provider.bodies.at(-1)).toContain("delta-958");
+		const compact = await session.send({ type: "compact" });
+		expect(compact.success, String(compact.error)).toBe(true);
+		await session.turn("Resume");
+		expect(requests).toHaveLength(3);
+		expect(requests[2]).not.toHaveProperty("cursor");
+		expect(provider.bodies.at(-1)).toContain("snapshot-958");
+		await Promise.all(replies);
+		await session.quit();
+		const resumed = await startOmp({ ...options, resume: session.root });
+		connect(resumed);
+		await resumed.turn("After relaunch");
+		expect(requests).toHaveLength(4);
+		expect(requests[3]).not.toHaveProperty("cursor");
 		await Promise.all(replies);
 	},
 	180_000,

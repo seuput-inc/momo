@@ -37,6 +37,7 @@ use crate::agentctl::service::fail::{Fail, R};
 use crate::agentctl::service::host::{Deadline, HostState};
 use crate::agentctl::service::turn_scope::{ScopeAsk, ScopeRelease, ScopedTurn, TurnEnd};
 use crate::agentctl::service::types::MEMORY_ROUTINE;
+use crate::agentctl::trace::{Decision, Schedule};
 use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 /// A run waiting for the turn its wake-up mail starts.
@@ -213,6 +214,31 @@ impl Runtime {
         Ok(tab.tab_id.clone())
     }
 
+    /// Only the final check may authorize delivery to the initially selected tab.
+    fn follow_up_delivery(
+        &self,
+        link: &crate::schedules::FollowUp,
+        session: &str,
+        expected: Option<&str>,
+    ) -> R<String> {
+        let target = self.follow_up_tab(link, session);
+        let approved = target.as_deref().is_ok_and(|tab| Some(tab) == expected);
+        self.control.trace_decision(|| Decision::Schedule {
+            outcome: if approved {
+                Schedule::Fired
+            } else {
+                Schedule::RevalidationFailed
+            },
+        });
+        if approved {
+            target
+        } else {
+            Err(Fail::Tool(
+                "The follow-up target changed before delivery.".into(),
+            ))
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn deliver_wake(
         self: &Arc<Self>,
@@ -340,7 +366,13 @@ impl Runtime {
             );
         }
         let reached = if let Some(link) = follow_up {
-            self.follow_up_tab(link, session_path).map(Some)
+            self.follow_up_tab(link, session_path)
+                .inspect_err(|_| {
+                    self.control.trace_decision(|| Decision::Schedule {
+                        outcome: Schedule::RevalidationFailed,
+                    })
+                })
+                .map(Some)
         } else {
             self.host().reach(session_path).await
         };
@@ -397,15 +429,13 @@ impl Runtime {
             };
             if let Some(link) = follow_up {
                 details["itemSession"] = json!(session_path);
-                let sent = match self.follow_up_tab(link, session_path) {
-                    Ok(tab) if existing.as_ref() == Some(&tab) => {
+                let sent = match self.follow_up_delivery(link, session_path, existing.as_deref()) {
+                    Ok(tab) => {
                         self.host()
                             .send_mail(&tab, &content, &details, delivery)
                             .await
                     }
-                    _ => Err(Fail::Tool(
-                        "The follow-up target changed before delivery.".into(),
-                    )),
+                    Err(error) => Err(error),
                 };
                 if let Err(error) = sent {
                     if let Some(wake) = self.rt().wakes.remove(run_id) {
@@ -929,6 +959,25 @@ mod tests {
             .unwrap();
         let link = crate::schedules::FollowUp::bind(&row);
         assert_eq!(runtime.follow_up_tab(&link, path).unwrap(), "tab");
+        control.enable_decision_trace();
+        assert_eq!(
+            runtime
+                .follow_up_delivery(&link, path, Some("tab"))
+                .unwrap(),
+            "tab"
+        );
+        assert!(
+            runtime
+                .follow_up_delivery(&link, path, Some("changed"))
+                .is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(control.decision_trace_since(0)).unwrap(),
+            json!([
+                {"sequence":1,"event":"schedule","outcome":"fired"},
+                {"sequence":2,"event":"schedule","outcome":"revalidationFailed"}
+            ])
+        );
         for (i, (field, value)) in [
             ("deleted", json!({"byPath":[{"path":path,"at":1}]})),
             ("enabled", json!(false)),
@@ -942,7 +991,17 @@ mod tests {
             denied[field] = value;
             crate::ports::apply_state(control.host.port(), i as u64 + 1, &denied.to_string())
                 .unwrap();
-            assert!(runtime.follow_up_tab(&link, path).is_err(), "{field}");
+            assert!(
+                runtime
+                    .follow_up_delivery(&link, path, Some("tab"))
+                    .is_err(),
+                "{field}"
+            );
+            let after = i as u64 + 2;
+            assert_eq!(
+                serde_json::to_value(control.decision_trace_since(after)).unwrap(),
+                json!([{"sequence":after+1,"event":"schedule","outcome":"revalidationFailed"}])
+            );
         }
         crate::ports::apply_state(control.host.port(), 10, &state.to_string()).unwrap();
         control

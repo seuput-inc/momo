@@ -152,7 +152,11 @@ pub fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
                     .and_then(|prefix| prefix.strip_suffix("\n\n"))
                     .map_or(0, str::len)
             });
-        return Some((text.to_owned(), end));
+        let mut system = text.to_owned();
+        if let Some(memory) = &input.prior_memory {
+            system.insert_str(end, &format!("\n\n{memory}"));
+        }
+        return Some((system, end));
     }
     let (parts, once) = Sections::split(text, input);
     let mut system = parts.rules.unwrap_or_default();
@@ -161,7 +165,10 @@ pub fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
         system.push_str(&index);
     }
     let prefix = system.len();
-    for dynamic in [parts.memory.as_deref(), once].into_iter().flatten() {
+    for dynamic in [input.prior_memory.as_deref(), parts.memory.as_deref(), once]
+        .into_iter()
+        .flatten()
+    {
         system.push_str("\n\n");
         system.push_str(dynamic);
     }

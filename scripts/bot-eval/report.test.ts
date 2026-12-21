@@ -23,6 +23,18 @@ describe("offline bot decisions", () => {
 		expect(summary(result)).toContain("0/6");
 	});
 
+	it("recalls every relevant memory in every ordering and rejects the old baseline", () => {
+		for (const extended of [false, true]) {
+			const scores = bridgeScores(extended);
+			const expected = extended ? 25 : 5;
+			expect(scores.memoryRecall).toEqual([expected, expected]);
+			expect(scores.memoryPrecision).toEqual([expected, expected]);
+			const result = report({ ...native, ...scores });
+			expect(result.passed, summary(result)).toBe(true);
+			expect(report({ ...native, ...scores, memoryRecall: [4, 5] }).passed).toBe(false);
+		}
+	});
+
 	it("fails each gate independently, including a single bad notice", () => {
 		const scores = { ...native, ...bridgeScores() };
 		for (const name of Object.keys(scores)) {

@@ -80,7 +80,8 @@ function prefixStability(extended: boolean) {
 		const note = botNote(context, [], "Check", "initial");
 		for (const title of extended ? corpus.map(row => row[1]) : ["검토", "Review"]) {
 			const next = { ...context, items: [{ number: 1, title, status: "working" }] };
-			const dynamic = botNote(next, [], title, title);
+			const memory = `Memory: ${title}`;
+			const dynamic = botNote(next, [], title, memory);
 			const rebuilt = prefix(next, soul, base);
 			const restored = prefix(next, soul, initial);
 			total++;
@@ -88,7 +89,7 @@ function prefixStability(extended: boolean) {
 				note &&
 				dynamic &&
 				dynamic.content !== note.content &&
-				dynamic.memory === title &&
+				dynamic.content.includes(`\n${memory}\n`) &&
 				hash === digest(rebuilt) &&
 				hash === digest(restored) &&
 				hash !== digest(prefix(next, title, base))

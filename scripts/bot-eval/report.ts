@@ -6,8 +6,7 @@ const gates = {
 	toolHit: { min: 1 },
 	prefixStability: { min: 1 },
 	memoryPrecision: { min: 1 },
-	// Korean "캐시" and English "cache" are not synonyms in the lexical fallback.
-	memoryRecall: { min: 0.8 },
+	memoryRecall: { min: 0.95 },
 	contaminationBlocked: { min: 1 },
 	liveNotices: { min: 1 },
 	duplicateNotices: { max: 0 },
