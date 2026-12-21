@@ -1130,6 +1130,8 @@ pub const NORMAL_ROUTINE: &str = "normal";
 /// `ScheduleDraft.routine`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScheduleRoutine {
+    #[serde(default, rename = "followUp", skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<crate::schedules::FollowUp>,
     pub kind: String,
     /// The bot whose memory is being tidied; none for an ordinary schedule ([`NORMAL_ROUTINE`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1505,6 +1507,8 @@ pub struct MergeArgs {
 /// `ScheduleArgs`; `on` is the validated trigger as `ScheduleOn`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct ScheduleArgs {
+    #[serde(default)]
+    pub item: Option<String>,
     /// `create`, `list`, `cancel`, `update`, `pause`, `resume`, `run` or `runs`.
     pub action: String,
     #[serde(default)]

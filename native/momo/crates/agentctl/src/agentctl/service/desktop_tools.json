@@ -808,10 +808,14 @@
     {
       "name": "momo_schedule",
       "label": "Schedule an Momo run",
-      "description": "Schedule a run or routine while Momo is open on the selected device.\nCreate needs name, prompt and one trigger (every_minutes, daily_at, cron, at, in_minutes or on). Update accepts at most one trigger. Other actions use only id and device as needed. Default is a fresh session. Use run for a test now, runs for history. See skill://momo.\nOnly change or cancel agent-made schedules. Runs never auto-approve tools. The user confirms every precheck and confirms creation if agent session management is off.",
+      "description": "Run while Momo is open.\nCreate needs name, prompt and one trigger (every_minutes, daily_at, cron, at, in_minutes or on). Update accepts at most one trigger. Other actions use only id and device as needed. Default is a fresh session. Use run for a test now, runs for history. See skill://momo.\nOnly change or cancel agent-made schedules. Runs never auto-approve tools. The user confirms every precheck and confirms creation if agent session management is off.",
       "parameters": {
         "type": "object",
         "properties": {
+          "item": {
+            "type": "string",
+            "description": "Waiting item id or number. Create with target self in its open bot chat. Fires once on event or timer, no precheck."
+          },
           "action": {
             "type": "string",
             "enum": [
@@ -831,7 +835,7 @@
           },
           "prompt": {
             "type": "string",
-            "description": "Instructions for each run. Fresh runs lack this chat history. Events include trigger details."
+            "description": "Instructions. Fresh runs lack chat history. Events add details."
           },
           "folder": {
             "type": "string",
@@ -1002,7 +1006,7 @@
           },
           "target": {
             "type": "string",
-            "description": "Create only, local, no folder/model/device. \"self\" starts a turn here (reopens in background). Write a note to yourself, history stays. \"bot:<name>\" wakes its existing home chat with its folder and model. Repeats and events run until cancelled unless one-shot."
+            "description": "Local create without folder/model/device. self wakes this chat (reopens unless item). bot:<name> wakes its home chat."
           }
         },
         "required": [
@@ -2523,6 +2527,12 @@
     "momo_schedule": {
       "type": "object",
       "properties": {
+        "item": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "x-trim": true
+        },
         "action": {
           "type": "string",
           "enum": [

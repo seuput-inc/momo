@@ -65,3 +65,36 @@ describe("a GitHub run wait", () => {
 			expect(scheduleDraftProblem(wait(bad)), JSON.stringify(bad)).toBe("event");
 	});
 });
+
+it("keeps legacy schedules and accepts only local one-shot item wakes", () => {
+	const followUp = { bot: "b", item: "i", generation: 0, version: 2 };
+	const wake: ScheduleDraft = {
+		...draft,
+		wakeSession: "/sessions/a.jsonl",
+		frequency: { kind: "event", event: { source: "files", path: "/work" } },
+		routine: { kind: "normal", followUp },
+	};
+	expect(scheduleDraftProblem(JSON.parse(JSON.stringify(wake)))).toBeNull();
+	expect(scheduleDraftProblem({ ...wake, frequency: { kind: "once", at: "2030-01-01T00:00:00Z" } })).toBeNull();
+	for (const change of [
+		{ wakeSession: undefined },
+		{ precheck: "echo" },
+		{ frequency: draft.frequency },
+		{ device: "peer" },
+	]) {
+		expect(scheduleDraftProblem({ ...wake, ...change })).toBe("event");
+	}
+	for (const change of [
+		{ generation: -1 },
+		{ generation: 1.5 },
+		{ generation: 2 ** 53 },
+		{ version: 2 ** 32 },
+		{ item: " " },
+		{ bot: "" },
+		{ extra: 1 },
+	]) {
+		expect(scheduleDraftProblem({ ...wake, routine: { kind: "normal", followUp: { ...followUp, ...change } } })).toBe(
+			"event",
+		);
+	}
+});

@@ -37,6 +37,9 @@ mod agent_run;
 mod cron;
 mod draft;
 mod engine;
+mod follow_up;
+pub use follow_up::FollowUp;
+
 mod hooks;
 mod launch;
 mod marks;
@@ -558,6 +561,22 @@ fn service_for_file(file: &Path) -> Option<Arc<Service>> {
 
 fn bot_schedule_service(file: &Path) -> Result<Arc<Service>, String> {
     service_for_file(file).ok_or_else(|| "The bot's schedules are not open yet.".into())
+}
+
+pub(crate) fn claim_follow_up(
+    file: &Path,
+    id: &str,
+    run: &str,
+    session: &str,
+    link: &FollowUp,
+) -> bool {
+    let Some(service) = service_for_file(file) else {
+        return false;
+    };
+    let mut engine = service.engine.relock();
+    // Never dispatch if the spent receipt could have been lost on a full disk.
+    engine.claim_follow_up(id, run, session, link)
+        && service.journal.checkpoint(engine.journal()).is_ok()
 }
 
 pub(crate) fn starts_on_event(file: &Path, id: &str) -> Option<bool> {

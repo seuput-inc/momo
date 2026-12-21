@@ -27,6 +27,14 @@ pub(super) fn action_issues(
     .into_iter()
     .filter(|&key| has(key))
     .count();
+    if has("item")
+        && (action != "create"
+            || !filled("target")
+            || !(has("on") || has("at") || has("in_minutes"))
+            || has("precheck"))
+    {
+        issue("item needs create with target self and on, at or in_minutes, without precheck");
+    }
     if has("days") && !has("daily_at") {
         issue("days goes with daily_at");
     }

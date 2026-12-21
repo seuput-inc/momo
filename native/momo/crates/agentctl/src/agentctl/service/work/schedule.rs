@@ -337,6 +337,28 @@ impl AgentControl {
                 }
             }
         }
+        let routine = if let Some(key) = &args.item {
+            if args.target.as_deref() != Some("self") || caller.device.is_some() {
+                return fail("An item follow-up needs target self in its local bot chat.");
+            }
+            let session = wake_session.as_deref().unwrap_or_default();
+            let bot =
+                self.bots().of_session(session).cloned().ok_or_else(|| {
+                    Fail::other("Only a bot chat can schedule an item follow-up.")
+                })?;
+            let items = self.items();
+            let item = items.write_address(&bot.id, key).map_err(Fail::Tool)?;
+            if item.session != session || item.status != "waiting" {
+                return fail("Choose a waiting item belonging to this chat.");
+            }
+            Some(super::super::types::ScheduleRoutine {
+                kind: super::super::types::NORMAL_ROUTINE.into(),
+                bot: String::new(),
+                follow_up: Some(crate::schedules::FollowUp::bind(item)),
+            })
+        } else {
+            None
+        };
         let name = format!(
             "{AGENT_SCHEDULE_PREFIX}{}",
             args.name.as_deref().unwrap_or("")
@@ -393,7 +415,7 @@ impl AgentControl {
                 results_to,
                 thinking: args.thinking.clone().filter(|level| !level.is_empty()),
                 worktree: args.worktree.filter(|worktree| *worktree),
-                routine: None,
+                routine,
             })
             .await?;
         let when = describe_frequency(&row.frequency);
@@ -404,6 +426,12 @@ impl AgentControl {
                 format!("next {word} {}", row.next_run.as_deref().unwrap_or("—"))
             }
         };
+        if args.item.is_some() {
+            return Ok(format!(
+                "Scheduled one follow-up {when} in this open chat if the item is still waiting. Id {}.",
+                row.id
+            ));
+        }
         if wake_session.is_some() {
             return Ok(format!(
                 "Scheduled “{}” {when}: it wakes this session with the prompt, opening it in the background if no tab holds it; id {}; {}. It runs only while Momo is open on this computer; the owner sees it in Settings › Schedules with its runs. {}{}",

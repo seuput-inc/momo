@@ -267,7 +267,11 @@ export interface ScheduleDraft {
 }
 
 /** `ScheduleDraft.routine`: only ordinary schedules are visible. */
-export type ScheduleRoutine = { kind: "normal" };
+export type ScheduleRoutine = {
+	kind: "normal";
+	/** One local wake for this waiting item revision. Zero generation means no worker yet. */
+	followUp?: { bot: string; item: string; generation: number; version: number };
+};
 
 /** Where a fresh run's answer goes (`ScheduleDraft.resultsTo`). */
 export type ScheduleResultsTo = { kind: "session"; session: string };
@@ -455,6 +459,32 @@ export function scheduleDraftProblem(
 	if (!draft.prompt.trim()) return "prompt";
 	if (!draft.cwd || !ABSOLUTE.test(draft.cwd)) return "cwd";
 	const frequency = draft.frequency;
+	const link = draft.routine?.followUp;
+	if (
+		link !== undefined &&
+		(!link ||
+			draft.routine?.kind !== "normal" ||
+			typeof link.bot !== "string" ||
+			!link.bot.trim() ||
+			typeof link.item !== "string" ||
+			!link.item.trim() ||
+			!Number.isSafeInteger(link.generation) ||
+			link.generation < 0 ||
+			!Number.isInteger(link.version) ||
+			link.version < 0 ||
+			link.version > 0xffffffff ||
+			Object.keys(link).some(key => !["bot", "item", "generation", "version"].includes(key)) ||
+			typeof draft.wakeSession !== "string" ||
+			!draft.wakeSession.trim() ||
+			draft.precheck != null ||
+			draft.resultsTo != null ||
+			("device" in draft && draft.device != null) ||
+			(frequency.kind !== "once" &&
+				(frequency.kind !== "event" ||
+					["slack", "linear", "google"].includes(frequency.event?.source) ||
+					(frequency.event?.source === "github" && frequency.event.ask !== undefined))))
+	)
+		return "event";
 	switch (frequency.kind) {
 		case "interval": {
 			const { minutes } = frequency;

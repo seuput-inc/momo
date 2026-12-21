@@ -261,6 +261,7 @@ struct HookEvent {
 }
 
 struct Active {
+    claimed: bool,
     /// None while main is asked whether the start may be charged.
     run: Option<String>,
     launched: bool,
@@ -366,6 +367,10 @@ fn text<'a>(object: &'a Object, name: &str) -> Option<&'a str> {
 
 fn id_of(object: &Object) -> &str {
     text(object, "id").unwrap_or_default()
+}
+
+fn follow_up(schedule: &Object) -> Option<&Value> {
+    schedule.get("routine")?.get("followUp")
 }
 
 fn kind_of(schedule: &Object) -> Option<&str> {
@@ -589,6 +594,32 @@ impl Engine {
             .position(|schedule| id_of(schedule) == id)
     }
 
+    /// Take a live run once, after asynchronous host preparation.
+    pub(super) fn claim_follow_up(
+        &mut self,
+        id: &str,
+        run: &str,
+        session: &str,
+        link: &super::FollowUp,
+    ) -> bool {
+        let Some(at) = self.find(id) else {
+            return false;
+        };
+        let row = &self.schedules[at];
+        if self.closed
+            || self.paused
+            || text(row, "wakeSession") != Some(session)
+            || follow_up(row) != Some(&json!(link))
+        {
+            return false;
+        }
+        self.active.get_mut(id).is_some_and(|active| {
+            active.run.as_deref() == Some(run)
+                && !active.stop_requested
+                && !std::mem::replace(&mut active.claimed, true)
+        })
+    }
+
     /// Only event triggers can safely wake a bot home from a journal predating host stamps.
     pub(super) fn starts_on_event(&self, id: &str) -> Option<bool> {
         let at = self.find(id)?;
@@ -720,7 +751,10 @@ impl Engine {
                 let run = self.skipped(at, Trigger::Schedule, why, None);
                 self.spend_wait(at, &run, DEADLINE_EXPIRED);
                 self.reschedule(at);
-                if let Some(session) = text(&self.schedules[at], "wakeSession").map(str::to_owned) {
+                if follow_up(&self.schedules[at]).is_none()
+                    && let Some(session) =
+                        text(&self.schedules[at], "wakeSession").map(str::to_owned)
+                {
                     let name = text(&self.schedules[at], "name").unwrap_or_default();
                     let note = format!(
                         "Your wait \"{name}\" ended without its event: its deadline ({}) passed while Momo was closed, so it did not run.",
@@ -1664,6 +1698,22 @@ impl Engine {
                 "Turn this bot routine on in a window on its host computer first.",
             ));
         }
+        if let Some(at) = id.and_then(Value::as_str).and_then(|id| self.find(id))
+            && follow_up(&self.schedules[at]).is_some()
+            && !matches!(request["action"].as_str(), Some("get" | "delete"))
+            && (origin.is_some()
+                || !matches!(request["action"].as_str(), Some("setEnabled" | "save"))
+                || self.active.contains_key(id_of(&self.schedules[at]))
+                || self.schedules[at].contains_key("fired")
+                || self.runs.iter().any(|r| {
+                    text(r, "scheduleId") == Some(id_of(&self.schedules[at]))
+                        && text(r, "status") != Some("failed")
+                }))
+        {
+            return Err(fault(
+                "Item follow-ups only run once on their local trigger",
+            ));
+        }
         match request.get("action").and_then(Value::as_str) {
             Some("get") => {}
             Some("save") => {
@@ -2108,6 +2158,26 @@ impl Engine {
         {
             clean.insert("wakeSession".into(), string_of_value(kept).into());
         }
+        if let Some(link) = draft["routine"].get("followUp") {
+            if draft["routine"]["kind"] != "normal"
+                || existing.is_some_and(|at| follow_up(&self.schedules[at]) != Some(link))
+            {
+                return Err(fault("An item binding cannot be changed"));
+            }
+            clean.insert("routine".into(), json!({"kind":"normal","followUp":link}));
+        }
+        if let Some(link) = follow_up(&clean)
+            && (origin.is_some()
+                || self
+                    .schedules
+                    .iter()
+                    .enumerate()
+                    .any(|(i, row)| Some(i) != existing && follow_up(row) == Some(link)))
+        {
+            return Err(fault(
+                "This item follow-up is local and can only be scheduled once",
+            ));
+        }
         let before = existing.and_then(|at| self.schedules[at].get("frequency"));
         if let Some(sent) = webhook_key(clean.get("frequency")).map(str::to_owned) {
             let kept = before
@@ -2287,6 +2357,7 @@ impl Engine {
     fn one_time(&self, at: usize) -> bool {
         kind_of(&self.schedules[at]) == Some("once")
             || self.deadline(at).is_some()
+            || follow_up(&self.schedules[at]).is_some()
             || github_run(&self.schedules[at]).is_some()
     }
 
@@ -2354,6 +2425,7 @@ impl Engine {
             id.to_owned(),
             Active {
                 run: None,
+                claimed: false,
                 launched: false,
                 stop_requested: false,
                 charge: Some(self.last_ask),
@@ -2574,6 +2646,7 @@ impl Engine {
             id.clone(),
             Active {
                 run: None,
+                claimed: false,
                 launched: false,
                 stop_requested: false,
                 charge: None,
@@ -2879,6 +2952,7 @@ impl Engine {
             schedule_id.clone(),
             Active {
                 run: Some(id.clone()),
+                claimed: false,
                 launched: false,
                 stop_requested: false,
                 charge,
@@ -3120,6 +3194,12 @@ impl Engine {
         let stopped = active.stop_requested || code == Some(STOPPED_CODE);
         let (status, error) = if stopped {
             ("stopped", None)
+        } else if !active.launched
+            && self
+                .find(&id)
+                .is_some_and(|at| follow_up(&self.schedules[at]).is_some())
+        {
+            ("skipped", error)
         } else if code == Some(0) {
             ("succeeded", error)
         } else {
@@ -3270,7 +3350,10 @@ impl Engine {
     /// A one-time schedule or a wait an agent made (`[agent] …`) whose start is spent (it turned itself off).
     fn spent_agent_once(&self, at: usize) -> bool {
         let schedule = &self.schedules[at];
-        self.one_time(at) && !self.enabled(at) && self.agents(schedule)
+        self.one_time(at)
+            && !self.enabled(at)
+            && self.agents(schedule)
+            && follow_up(schedule).is_none()
     }
 
     fn agents(&self, schedule: &Object) -> bool {
