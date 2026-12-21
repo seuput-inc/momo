@@ -159,8 +159,6 @@ pub struct Mem {
     /// Per child tab, the dispatch and ended turn whose `done` report or fallback wakeup main sent for it
     /// (`#autoDoneFor`): `dN#turn`.
     pub auto_done_for: HashMap<String, String>,
-    /// Revocable automatic work only. Regular sends and reports own their outboxes.
-    continuations: continuation::Mailbox,
     /// Openers due a pass after the current sweep.
     finish_resweep: HashSet<String>,
     /// Per child tab, a `done`/`review` report it sent its opener while its turn still ran (or a `momo_merge` the
@@ -276,6 +274,10 @@ pub struct Inner {
     pub tuning: Tuning,
     pub clock: Clock,
     mem: Mutex<Mem>,
+    /// Acquired last, after Mem or Items. Never consult a store or the host
+    /// while holding this lock. A writer can revoke a queued lane ticket
+    /// before releasing Items without taking Mem.
+    continuations: Mutex<continuation::Mailbox>,
     /// Woken at every arrival (`arrive`), so a blocking wait notices at once.
     pub arrived: tokio::sync::Notify,
     fates: Mutex<SessionFates>,
@@ -361,8 +363,12 @@ impl Inner {
     }
 
     /// The items.
-    pub fn items(&self) -> MutexGuard<'_, Items> {
-        self.items.relock()
+    pub fn items(&self) -> continuation::ItemsGuard<'_> {
+        continuation::ItemsGuard::new(self.items.relock(), &self.continuations)
+    }
+
+    fn continuations(&self) -> MutexGuard<'_, continuation::Mailbox> {
+        self.continuations.relock()
     }
 
     /// The bot groups and their rooms.
@@ -544,6 +550,7 @@ impl AgentControl {
                 .map(|items| items.with_file_name("bot-config")),
             clock,
             mem: Mutex::new(Mem::default()),
+            continuations: Default::default(),
             arrived: tokio::sync::Notify::new(),
             app: std::sync::OnceLock::new(),
         }));
@@ -567,7 +574,7 @@ impl AgentControl {
     pub fn arrive(&self, tab_id: &str) {
         {
             let mut mem = self.mem();
-            mem.continuations.interrupt(tab_id);
+            self.continuations().interrupt(tab_id);
             *mem.arrivals.entry(tab_id.to_owned()).or_default() += 1;
         }
         self.arrived.notify_waiters();
@@ -633,8 +640,8 @@ impl AgentControl {
         session: Option<&ReleasedSession>,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let closing = {
-            let mut mem = self.mem();
-            mem.continuations.interrupt(tab_id);
+            let mem = self.mem();
+            self.continuations().interrupt(tab_id);
             mem.closing.contains(tab_id)
         };
         if let Some(session) = session
@@ -694,7 +701,7 @@ impl AgentControl {
             mem.watched.remove(tab_id);
             mem.arrivals.remove(tab_id);
             mem.finish_resweep.remove(tab_id);
-            mem.continuations.release(tab_id)
+            self.continuations().release(tab_id)
         };
         self.mailbox.forget(tab_id);
         if checked {

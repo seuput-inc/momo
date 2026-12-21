@@ -11,8 +11,8 @@ use super::{
     AgentControl, AutoCloseFacts, ControlTab, Ended, MailKind, TabStatus, Verdict,
     assignment_messages, parse_worker_result, transcript_ending, waits,
 };
-use crate::agentctl::journal::items::{EvidenceStatus, ItemEvidence, ItemRecord};
-use crate::agentctl::service::continuation::{Admission, Evidence, Phase};
+use crate::agentctl::journal::items::{EvidenceStatus, ItemRecord};
+use crate::agentctl::service::continuation::{Admission, Assignment, Evidence, Phase};
 use crate::agentctl::service::host::HostState;
 use crate::agentctl::service::text::{checks_run, content_text, with_dispatch};
 use crate::agentctl::service::types::{AgentMessage, SessionStateInfo};
@@ -219,41 +219,6 @@ fn probe(tab: &ControlTab, data: Option<Value>) -> Probe {
     Probe::Idle(data)
 }
 
-#[derive(PartialEq)]
-struct Assignment {
-    id: String,
-    generation: u64,
-    version: u32,
-    spec: String,
-    done_means: Option<String>,
-    evidence: Vec<ItemEvidence>,
-}
-
-impl Assignment {
-    fn of(item: &ItemRecord) -> Option<Self> {
-        let work = item.work.as_ref()?;
-        (work.authorized()
-            && !work.review
-            && item.status == "working"
-            && item.wait.is_none()
-            && item.question.is_none()
-            && item.closed.is_none())
-        .then(|| Self {
-            id: item.id.clone(),
-            generation: work.generation,
-            version: item.version,
-            spec: item.specification(),
-            done_means: item.done_means.clone(),
-            evidence: item
-                .evidence
-                .iter()
-                .filter(|e| e.generation == work.generation)
-                .cloned()
-                .collect(),
-        })
-    }
-}
-
 fn question(
     messages: &[AgentMessage],
     answer: &str,
@@ -351,15 +316,12 @@ impl Guard<'_> {
                 .to_string()
                 .as_bytes(),
         );
-        let mut mem = self.ctl.mem();
-        if self.live.has_changed().is_err() || mem.closing.contains(&self.tab.tab_id) {
+        let mut mailbox = self.ctl.continuations();
+        if self.live.has_changed().is_err() {
             return false;
         }
-        let plans = mem
-            .continuations
-            .plans
-            .entry(self.tab.tab_id.clone())
-            .or_default();
+        mailbox.bind(&self.tab.tab_id, self.item.as_ref());
+        let plans = mailbox.plans.entry(self.tab.tab_id.clone()).or_default();
         if question.reminders == 0 && plans.values().any(|prior| prior.initial == initial) {
             return false;
         }
@@ -376,12 +338,11 @@ impl Guard<'_> {
     // The drain consumes only a positive, quote-checked decision. Nothing
     // supplied by the judge, transcript or failed tool is executable input.
     fn drain(&self, evidence: &Evidence, message: String) -> Option<String> {
-        let mut mem = self.ctl.mem();
-        if self.live.has_changed().is_err() || mem.closing.contains(&self.tab.tab_id) {
+        let mut mailbox = self.ctl.continuations();
+        if self.live.has_changed().is_err() {
             return None;
         }
-        let plan = mem
-            .continuations
+        let plan = mailbox
             .plans
             .get_mut(&self.tab.tab_id)?
             .get_mut(self.dispatch)?;
@@ -539,7 +500,7 @@ impl AgentControl {
     pub(in crate::agentctl::service) fn begin_closing(&self, tab: &str) -> bool {
         let inserted = {
             let mut mem = self.mem();
-            mem.continuations.interrupt(tab);
+            self.continuations().interrupt(tab);
             mem.closing.insert(tab.to_owned())
         };
         self.arrived.notify_waiters();
@@ -549,7 +510,7 @@ impl AgentControl {
     pub(in crate::agentctl::service) fn cancel_finish(&self, tab: &str) {
         // Revoke the queued lane ticket synchronously. Even a close that is
         // refused or a message settled before the next poll ends this check.
-        self.mem().continuations.interrupt(tab);
+        self.continuations().interrupt(tab);
         self.arrived.notify_waiters();
     }
 
@@ -615,11 +576,11 @@ impl AgentControl {
         check: impl FnOnce(watch::Receiver<()>) -> F + Send + 'static,
     ) -> bool {
         let mut live = {
-            let mut mem = self.mem();
+            let mem = self.mem();
             if mem.closing.contains(&tab) {
                 return true;
             }
-            match mem.continuations.offer(&tab, key) {
+            match self.continuations().offer(&tab, key) {
                 Admission::Defer => return true,
                 Admission::Report => return false,
                 Admission::Drain(ticket) => ticket,
@@ -633,7 +594,7 @@ impl AgentControl {
                 _ = live.changed() => return,
                 result = check(admission) => result,
             };
-            if ctl.mem().continuations.finish(&tab, &live, defer) {
+            if ctl.continuations().finish(&tab, &live, defer) {
                 ctl.resume_finish_reports(caller);
             }
         });
@@ -769,7 +730,7 @@ mod tests {
 
     fn guard<'a>(ctl: &'a AgentControl, state: &'a HostState) -> Guard<'a> {
         let tab = &state.tabs[1];
-        let Admission::Drain(live) = ctl.mem().continuations.offer("kid", "d1#1") else {
+        let Admission::Drain(live) = ctl.continuations().offer("kid", "d1#1") else {
             panic!("missing admission");
         };
         Guard {
@@ -1083,9 +1044,8 @@ mod tests {
             q,
             async |_, cancel| {
                 token = Some(cancel);
-                assert!(ctl.mem().continuations.plans.contains_key("kid"));
-                ctl.mem()
-                    .continuations
+                assert!(ctl.continuations().plans.contains_key("kid"));
+                ctl.continuations()
                     .plans
                     .insert("other".into(), Default::default());
                 assert!(ctl.released("kid", None).is_none());
@@ -1099,8 +1059,8 @@ mod tests {
                 .unwrap()
         );
         assert!(*token.unwrap().borrow());
-        assert!(!ctl.mem().continuations.plans.contains_key("kid"));
-        assert!(ctl.mem().continuations.plans.contains_key("other"));
+        assert!(!ctl.continuations().plans.contains_key("kid"));
+        assert!(ctl.continuations().plans.contains_key("other"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1153,7 +1113,7 @@ mod tests {
                         },
                     )
                     .await;
-                ctl.mem().continuations.finish("kid", &g.live, true);
+                ctl.continuations().finish("kid", &g.live, true);
                 if step < expected {
                     assert!(defer);
                     let message = sent.last().unwrap();
@@ -1193,7 +1153,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn priority_events_revoke_the_queued_admission_before_the_next_poll() {
-        for event in ["person", "arrival", "stop", "question", "release"] {
+        for event in [
+            "person",
+            "arrival",
+            "stop",
+            "question",
+            "done",
+            "generation",
+            "revoked",
+            "release",
+        ] {
             let ctl = rig();
             let state = ctl.host.state();
             let g = guard(&ctl, &state);
@@ -1215,6 +1184,17 @@ mod tests {
                         crate::ports::apply_state(ctl.host.port(), 2, &snapshot.to_string()).unwrap();
                         ctl.child_asked("boss", "kid", "ask").await.unwrap();
                     }
+                    "done" | "generation" | "revoked" => {
+                        // No-op writes must leave this admission alone.
+                        ctl.items().change("job", |_| {}).unwrap();
+                        assert!(g.live.has_changed().is_ok());
+                        ctl.items().change("job", |item| match event {
+                            "done" => item.status = "done".into(),
+                            "generation" => item.work.as_mut().unwrap().generation += 1,
+                            _ => item.work.as_mut().unwrap().revoked = true,
+                        }).unwrap();
+                        // Even before the board publishes its update.
+                    }
                     "release" => assert!(ctl.released("kid", None).is_none()),
                     _ => unreachable!(),
                 }
@@ -1223,20 +1203,15 @@ mod tests {
                 false
             }).await;
             assert!(reached && deferred, "{event}");
-            let mut mem = ctl.mem();
-            assert!(!mem.continuations.pending("kid"));
+            let mem = ctl.mem();
+            let mut mailbox = ctl.continuations();
+            assert!(!mailbox.pending("kid"));
             if event == "release" {
-                assert!(!mem.continuations.plans.contains_key("kid"));
-                assert!(matches!(
-                    mem.continuations.offer("kid", "d1#1"),
-                    Admission::Drain(_)
-                ));
+                assert!(!mailbox.plans.contains_key("kid"));
+                assert!(matches!(mailbox.offer("kid", "d1#1"), Admission::Drain(_)));
                 assert!(!mem.arrivals.contains_key("kid"));
             } else {
-                assert!(matches!(
-                    mem.continuations.offer("kid", "d1#1"),
-                    Admission::Report
-                ));
+                assert!(matches!(mailbox.offer("kid", "d1#1"), Admission::Report));
             }
         }
     }
@@ -1320,7 +1295,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(now, tokio::time::Instant::now());
-            assert!(!ctl.mem().continuations.pending("kid"));
+            assert!(!ctl.continuations().pending("kid"));
         }
     }
 

@@ -2,17 +2,114 @@
 //! delivery rules. Taking this slot away also revokes a prompt in the lane queue.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::text::CheckRun;
-use crate::agentctl::journal::items::{EvidenceStatus, ItemEvidence};
+use crate::agentctl::journal::items::{EvidenceStatus, ItemEvidence, ItemRecord, Items};
 use crate::agentctl::rules::custody::BranchFacts;
+use crate::relock::Relock;
 
 pub(super) const MAX_CONTINUATIONS: usize = 3;
 
+#[derive(Clone, PartialEq)]
+pub(super) struct Assignment {
+    pub id: String,
+    pub generation: u64,
+    version: u32,
+    holder: Option<String>,
+    session: Option<String>,
+    pub spec: String,
+    pub done_means: Option<String>,
+    pub evidence: Vec<ItemEvidence>,
+}
+
+impl Assignment {
+    pub fn of(item: &ItemRecord) -> Option<Self> {
+        let work = item.work.as_ref()?;
+        (work.authorized()
+            && !work.review
+            && item.status == "working"
+            && item.wait.is_none()
+            && item.question.is_none()
+            && item.closed.is_none())
+        .then(|| Self {
+            id: item.id.clone(),
+            generation: work.generation,
+            version: item.version,
+            holder: work.accepted_tab.clone(),
+            session: work.session.clone(),
+            spec: item.specification(),
+            done_means: item.done_means.clone(),
+            evidence: item
+                .evidence
+                .iter()
+                .filter(|e| e.generation == work.generation)
+                .cloned()
+                .collect(),
+        })
+    }
+}
+
+// An item change can precede its board notification by several awaits.
+// Revoke the ticket at the store boundary, while the changed binding is
+// still protected. Reads and failed writes leave live siblings alone.
+pub struct ItemsGuard<'a> {
+    items: MutexGuard<'a, Items>,
+    mailbox: &'a Mutex<Mailbox>,
+    writing: bool,
+}
+
+impl<'a> ItemsGuard<'a> {
+    pub(super) fn new(items: MutexGuard<'a, Items>, mailbox: &'a Mutex<Mailbox>) -> Self {
+        Self {
+            items,
+            mailbox,
+            writing: false,
+        }
+    }
+}
+
+impl Deref for ItemsGuard<'_> {
+    type Target = Items;
+    fn deref(&self) -> &Items {
+        &self.items
+    }
+}
+
+impl DerefMut for ItemsGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Items {
+        self.writing = true;
+        &mut self.items
+    }
+}
+
+impl Drop for ItemsGuard<'_> {
+    fn drop(&mut self) {
+        if !self.writing {
+            return;
+        }
+        let mut mailbox = self.mailbox.relock();
+        let stale: Vec<_> = mailbox
+            .pending
+            .iter()
+            .filter_map(|(tab, ticket)| {
+                let bound = ticket.item.as_ref()?;
+                let current = self.items.get(&bound.id).and_then(Assignment::of);
+                (current.as_ref() != Some(bound)).then(|| tab.clone())
+            })
+            .collect();
+        for tab in stale {
+            mailbox.interrupt(&tab);
+        }
+    }
+}
+
 struct Ticket {
+    item: Option<Assignment>,
     key: String,
     _live: watch::Sender<()>,
 }
@@ -31,6 +128,12 @@ pub(super) struct Mailbox {
 }
 
 impl Mailbox {
+    pub fn bind(&mut self, tab: &str, item: Option<&Assignment>) {
+        if let Some(ticket) = self.pending.get_mut(tab) {
+            ticket.item = item.cloned();
+        }
+    }
+
     pub fn pending(&self, tab: &str) -> bool {
         self.pending.contains_key(tab)
     }
@@ -46,6 +149,7 @@ impl Mailbox {
         self.pending.insert(
             tab.to_owned(),
             Ticket {
+                item: None,
                 key: key.to_owned(),
                 _live: live,
             },

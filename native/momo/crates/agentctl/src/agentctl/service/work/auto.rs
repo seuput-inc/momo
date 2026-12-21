@@ -1057,7 +1057,7 @@ impl AgentControl {
         if self.moved(tab) {
             return Ok(false);
         }
-        if self.mem().continuations.pending(&tab.tab_id) {
+        if self.continuations().pending(&tab.tab_id) {
             return Ok(true);
         }
         if let Some(id) = dispatch.as_deref()
@@ -1069,8 +1069,7 @@ impl AgentControl {
         // An item needs the same dispatch receipt and worker event even without a Result line.
         // The bot still owns review and closure. This only records the end of the worker turn.
         let halted = self
-            .mem()
-            .continuations
+            .continuations()
             .plans
             .get(&tab.tab_id)
             .and_then(|plans| plans.get(dispatch.as_deref()?))
