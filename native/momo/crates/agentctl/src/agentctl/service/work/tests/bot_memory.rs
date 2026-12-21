@@ -688,3 +688,276 @@ async fn momo_recall_filters_fts5_and_journal_matches_before_limiting_results() 
     );
     control.host.port().close();
 }
+
+#[tokio::test]
+async fn recall_finds_owner_links_before_rollover_in_the_registered_home() {
+    use crate::agent::{
+        BackendId, ResumeHandle,
+        backends::direct_api::ConversationMessage,
+        journal::{JournalEntry, JournalHeader, JournalStore},
+        types::ProviderCliKind,
+    };
+    let root = Scratch::new();
+    let folder = root.0.join("ada");
+    let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let handle = ResumeHandle::new(backend, "continued-home");
+    let mut files = bot_files(&root);
+    files.bots = Some(root.0.join("bots.json"));
+    files.calls = Some(crate::agentctl::service::JournalFile::default());
+    let mut world = bot_world(folder.to_str().unwrap());
+    let prefs = root.0.join("prefs.json");
+    world["prefsFile"] = json!(prefs);
+    world["tabs"][1]["sessionPath"] = json!(handle.native_id);
+    world["tabs"][1]["backend"] = json!(backend);
+    let (ctl, _) = rig_files(
+        world,
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), |method, _| {
+            (method == "memory.query").then(
+                || json!({"result":{"hits":[{"path":"notes/noise.md","snippet":"unrelated"}]}}),
+            )
+        }),
+    );
+    let bot = ctl.create_bot("Ada", None, None).unwrap();
+    ctl.change_bot(&bot.id, |bot| {
+        bot.home = Some(handle.native_id.clone());
+        bot.home_handle = Some(handle.clone());
+    })
+    .unwrap();
+    let store = JournalStore::new(root.0.join("agent-journals"));
+    let id = handle.journal_id().unwrap();
+    let mut header = JournalHeader::new(&id, backend);
+    header.cwd = Some(folder.clone());
+    header
+        .metadata
+        .insert("catalogNativeId".into(), handle.native_id.clone());
+    let file = store.create_new(&header).unwrap();
+    {
+        use std::io::Write;
+        let mut out =
+            std::io::BufWriter::new(std::fs::OpenOptions::new().append(true).open(file).unwrap());
+        for seq in 1..=4332 {
+            let message = match seq {
+                1 => ConversationMessage::user("별빛정원 https://youtu.be/Ab12Cd34Ef5"),
+                2 => ConversationMessage::user("유튜브에서 본 달빛공원 게임 영상을 저장해"),
+                4331 => ConversationMessage::user(
+                    "<momo-agent-message from=\"worker\">\n유튜브 영상 https://youtu.be/noise\n</momo-agent-message>",
+                ),
+                4332 => ConversationMessage::user("유튜브 영상으로 보여줬던 게임 있잖아"),
+                _ => ConversationMessage::assistant("유튜브 영상이 없는 최근 처리 결과입니다."),
+            };
+            serde_json::to_writer(
+                &mut out,
+                &JournalEntry::Message {
+                    seq,
+                    timestamp_ms: seq,
+                    message,
+                },
+            )
+            .unwrap();
+            writeln!(out).unwrap();
+        }
+        out.flush().unwrap();
+    }
+    let old = std::time::Instant::now();
+    assert_eq!(store.catalog_history(&id).unwrap().messages.len(), 4332);
+    let replay = old.elapsed();
+    let cache = root.0.join("recall-offsets").join(crate::sha256_hex(
+        crate::sessions::journal_ref(backend, &id).as_bytes(),
+    ));
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, br#"{"version":0,"end":99999999,"rows":[]}"#).unwrap();
+    let recall = async |query: &str| {
+        let result = ctl
+            .run(
+                "bot1",
+                "momo_recall",
+                json!({"query":query,"limit":1}),
+                None,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.text);
+        serde_json::from_str::<Value>(&result.text).unwrap()
+    };
+    for (query, needle) in [
+        ("유튜브 영상", "Ab12Cd34Ef5"),
+        ("유튜브 달빛", "달빛공원"),
+        ("빛정원", "Ab12Cd34Ef5"),
+        ("youtube.com", "Ab12Cd34Ef5"),
+    ] {
+        let result = recall(query).await;
+        assert!(
+            result["hits"][0]["excerpt"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(needle),
+            "{result}"
+        );
+    }
+    let started = std::time::Instant::now();
+    let compact = ctl
+        .run(
+            "bot1",
+            "momo_recall",
+            json!({"query":"유튜브 영상","project":folder}),
+            None,
+        )
+        .await;
+    assert!(
+        !compact.is_error
+            && compact.text.len() < 640
+            && compact.text.matches("Ab12Cd34Ef5").count() == 1
+            && !compact.text.contains("noise")
+            && !compact.text.contains("최근 처리"),
+        "{}",
+        compact.text
+    );
+    println!(
+        "4332 rows: full replay {replay:?}, warm recall {:?}, response {} bytes",
+        started.elapsed(),
+        compact.text.len()
+    );
+    let plan = json!({"request_id":"recall","steps":[{"id":"r","tool":"momo_recall","args":{"query":"별빛정원","limit":1}}],"select":["r/hits"]});
+    let batch = async |call: &str| {
+        ctl.run(
+            "bot1",
+            "momo_ptc",
+            plan.clone(),
+            Some(crate::agentctl::service::CallId {
+                id: call.into(),
+                resent: false,
+                local_session: None,
+            }),
+        )
+        .await
+    };
+    let initial = batch("first").await;
+    assert!(
+        !initial.is_error && initial.text.contains("Ab12Cd34Ef5"),
+        "{}",
+        initial.text
+    );
+    // The original remains searchable after another backend takes over Home.
+    ctl.change_bot(&bot.id, |bot| {
+        bot.sessions.push(handle.native_id.clone());
+        bot.home = Some("another-home".into());
+        bot.home_handle = None;
+    })
+    .unwrap();
+    assert!(recall("별빛정원").await.to_string().contains("Ab12Cd34Ef5"));
+    let outside = ctl
+        .run(
+            "main0001",
+            "momo_recall",
+            json!({"query":"별빛정원","project":folder}),
+            None,
+        )
+        .await;
+    assert!(!outside.is_error && !outside.text.contains("Ab12Cd34Ef5"));
+    crate::prefs::set(
+        prefs.to_str().unwrap(),
+        "sidebar.agentHidden",
+        json!([crate::sessions::journal_ref(backend, &id)]),
+    )
+    .unwrap();
+    assert!(!recall("별빛정원").await.to_string().contains("Ab12Cd34Ef5"));
+    let replay = batch("again").await;
+    crate::prefs::flush(std::time::Duration::from_secs(2));
+    assert!(
+        replay.is_error && !replay.text.contains("Ab12Cd34Ef5"),
+        "{}",
+        replay.text
+    );
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn recall_searches_registered_stock_chat_through_the_host_and_keeps_memory_explicit() {
+    let root = Scratch::new();
+    let folder = root.0.join("ada");
+    let file = root.0.join("time_stock.jsonl");
+    std::fs::write(
+        &file,
+        json!({"type":"session","id":"stock","cwd":folder}).to_string(),
+    )
+    .unwrap();
+    let mut world = bot_world(folder.to_str().unwrap());
+    world["tabs"][1]["sessionPath"] = json!(file);
+    let expected = file.clone();
+    let (ctl, _) = rig_files(
+        world,
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), move |method, args| {
+            if method != "memory.journal" {
+                return None;
+            }
+            assert_eq!(args["sessionPath"], json!(expected));
+            Some(json!([
+                {"role":"user","content":format!("{} 별빛정원 https://www.youtube.com/watch?v=Ab12Cd34Ef5 password=private1234","가".repeat(850))},
+                {"role":"user","content":"유튜브로 시청한 영상 https://youtu.be/mail","attribution":"agent"},
+                {"role":"toolResult","content":"https://youtu.be/tool"}
+            ]))
+        }),
+    );
+    let bot = ctl.create_bot("Ada", None, None).unwrap();
+    ctl.change_bot(&bot.id, |b| {
+        b.home = Some(file.to_str().unwrap().to_owned())
+    })
+    .unwrap();
+    let result = ctl
+        .run(
+            "bot1",
+            "momo_recall",
+            json!({"query":"유튜브 영상","limit":1}),
+            None,
+        )
+        .await;
+    assert!(
+        !result.is_error
+            && result.text.contains("Ab12Cd34Ef5")
+            && !result.text.contains("private1234"),
+        "{}",
+        result.text
+    );
+    assert!(!folder.join("MEMORY.md").exists());
+    let fact = "별빛정원 https://www.youtube.com/watch?v=Ab12Cd34Ef5";
+    let saved = ctl
+        .run(
+            "bot1",
+            "momo_memory",
+            json!({"action":"add","text":fact}),
+            None,
+        )
+        .await;
+    assert!(!saved.is_error, "{}", saved.text);
+    let read = ctl
+        .run("bot1", "momo_memory", json!({"action":"read"}), None)
+        .await;
+    assert!(read.text.contains(fact), "{}", read.text);
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn recall_deduplicates_and_bounds_multibyte_results() {
+    let (ctl, _) = rig(
+        family(),
+        Caps::default(),
+        main_of(|method, _| match method {
+            "stored" => Some(json!([])),
+            "memory.query" => Some(
+                json!({"result":{"hits":(0..30).map(|n| json!({"path":"notes/example.md","snippet":format!("{}-{}",n/2,"검색결과".repeat(200))})).collect::<Vec<_>>()}}),
+            ),
+            _ => None,
+        }),
+    );
+    let (body, err) = run(&ctl, "momo_recall", json!({"query":"검색","limit":30})).await;
+    assert!(!err && body.len() <= 8192);
+    let result: Value = serde_json::from_str(&body).unwrap();
+    let hits = result["hits"].as_array().unwrap();
+    assert!(hits.len() > 1 && hits.len() < 15);
+    assert_ne!(hits[0]["excerpt"], hits[1]["excerpt"]);
+    assert!(hits[0]["excerpt"].as_str().unwrap().chars().count() <= 240);
+    ctl.host.port().close();
+}
