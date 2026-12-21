@@ -31,6 +31,13 @@ describe("botHomeName", () => {
 		expect(botHomeName(undefined, bots)).toBeUndefined();
 	});
 
+	it("names a paired native home while only its id is known and respects a different current path", () => {
+		const home = bot("b", "스풋게임즈", "thread_home", "studio");
+		const saved = { ...tab("old", "thread_side", "studio"), sessionId: "thread_home" };
+		expect(botHomeName({ ...saved, sessionPath: undefined }, [home])).toBe(home.name);
+		expect(botHomeName(saved, [home])).toBeUndefined();
+	});
+
 	it("gives each home chat tab in the strip its bot's name", () => {
 		const tabs = [
 			tab("t1", "/bots/momo/home.jsonl"),

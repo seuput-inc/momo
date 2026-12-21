@@ -2123,6 +2123,8 @@ export interface IpcTabInfo {
 	sessionPath?: string | null;
 	/** Present once the tab's sidecar reported session_info_update. */
 	sessionId?: string;
+	/** This conversation's provisional CLI id, when the host confirmed it during restore. */
+	previousPendingId?: string;
 	/** Null explicitly clears the previous session's cached title. */
 	title?: string | null;
 	/**
