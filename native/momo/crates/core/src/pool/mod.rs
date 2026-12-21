@@ -1070,6 +1070,7 @@ impl Ctx {
         }
         if let Some(history) = item.get("initialHistory") {
             params["initialHistory"] = history.clone();
+            params["initialGoal"] = item["initialGoal"].clone();
             params["spawnRotation"] = json!("already_selected");
             // A replacement lane has no handle carrying the old worker mark.
             params["resumeWorker"] =

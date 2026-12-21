@@ -872,6 +872,7 @@ pub struct OpenParams {
     /// older lane and opens a replacement lane on a new account/backend.
     #[serde(default)]
     pub initial_history: Vec<crate::agent::types::HistoryMessage>,
+    initial_goal: Option<handoff::Goal>,
     /// A fresh tab's serving speed from its orchestration role (`agent::speed`); a restored tab's handle keeps its own.
     #[serde(default)]
     pub speed: Option<crate::agent::SpeedMode>,
@@ -1694,6 +1695,9 @@ impl Lane {
         // R14: An OMP lane's handoff lives in its authority (`handoff.rs`); an agent backend's adapter takes its own.
         if is_omp {
             lane.handoff.stage(params.initial_history);
+            lane.handoff.goal = params.initial_goal;
+        } else {
+            lane.agent.inherited_goal = params.initial_goal;
         }
         tokio::spawn(async move {
             // A reopened stock chat keeps its transcript when the user's only account runs another
@@ -2277,6 +2281,10 @@ impl Lane {
                                     .await;
                             });
                         }
+                    } else if frame.ty.as_deref() == Some("work_context") {
+                        if bridge && !self.quiet {
+                            self.resolve_work_context(&frame.value);
+                        }
                     } else if frame.ty.as_deref() == Some("item_work_check") {
                         if bridge && !self.quiet {
                             self.check_item_tool(&frame);
@@ -2772,6 +2780,12 @@ impl Lane {
                 let kind = command["type"].as_str().unwrap_or_default();
                 if self.disposed || self.quit || (spawn.is_some() && spawn != current) {
                     let _ = reply.send(Err(disconnected()));
+                } else if kind == "get_recovery_goal" {
+                    let goal = command["session"]
+                        .as_str()
+                        .and_then(|session| self.recovery(session, None))
+                        .and_then(|request| request.export_goal());
+                    let _ = reply.send(Ok(goal.map(|goal| json!(goal))));
                 } else if !self.agent.is_omp()
                     && let Some(read) = self.agent.computer_read(&command)
                 {
@@ -6036,6 +6050,14 @@ impl Lane {
         if ty != "response" {
             self.omp_live.observe_value(&ty, &frame.value, now_ms());
             match ty.as_str() {
+                "goal_updated" => {
+                    let goal = &frame.value["goal"];
+                    self.handoff.goal = None;
+                    self.handoff.active_goal = goal["objective"]
+                        .as_str()
+                        .filter(|_| goal["status"] == "active")
+                        .map(super::bot_rules::masked_goal);
+                }
                 "agent_start" => {
                     self.omp_turn_active = true;
                 }
@@ -6162,6 +6184,61 @@ impl Lane {
             _ => {}
         }
         self.emit_frame(frame, bot_spawn);
+    }
+
+    fn recovery(&self, session: &str, bot: Option<&str>) -> Option<handoff::Recovery> {
+        if !self.agent.is_omp() {
+            return (self.agent.resume_handle.as_ref()?.native_id == session)
+                .then(|| self.agent.recovery(&self.tab))?;
+        }
+        let run = self.running.as_ref()?;
+        let pinned = run.bot.as_ref().map(|b| b.id.as_str());
+        if self.held_session().as_deref() != Some(session)
+            || run
+                .pending
+                .iter()
+                .any(|p| SESSION_CHANGING_COMMANDS.contains(&p.command.ty.as_str()))
+            || pinned.zip(bot).is_some_and(|(a, b)| a != b)
+        {
+            return None;
+        }
+        self.handoff.stock_recovery(
+            &self.tab,
+            session.to_owned(),
+            pinned.or(bot).map(str::to_owned),
+        )
+    }
+
+    /// Private exchange with the requesting spawn only. No snapshot or journal
+    /// entry can retain this model-only tail across a change of authority.
+    fn resolve_work_context(&self, frame: &Value) {
+        let (Some(run), Some(id), Some(session)) = (
+            &self.running,
+            frame["id"].as_str(),
+            frame["session"].as_str(),
+        ) else {
+            return;
+        };
+        let request = self
+            .session
+            .as_ref()
+            .filter(|s| {
+                s.session_file.as_deref() == Some(session)
+                    && s.session_id.as_deref() == frame["sessionId"].as_str()
+            })
+            .and_then(|_| self.recovery(session, frame["bot"].as_str()));
+        let bridge = run.bridge.clone();
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            let note = match request {
+                Some(request) => request.current().await,
+                None => None,
+            };
+            let params = serde_json::value::to_raw_value(&json!({"id":id,"note":note})).ok();
+            let _ = bridge
+                .request("work_context.resolve", params, Some(Duration::from_secs(1)))
+                .await;
+        });
     }
 
     /// The session the person's queued messages belong to: the tab's, else the one omp named.

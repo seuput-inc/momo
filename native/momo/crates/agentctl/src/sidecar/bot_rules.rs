@@ -122,10 +122,18 @@ fn section_text() -> &'static Section {
 
 /// Quote data only after masking the entire field. Cutting a token first can
 /// hide its shape from the redactor. Never include report bodies or run ids.
-fn field(text: &str, bytes: usize) -> String {
+fn masked(text: &str) -> String {
     let lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
     let masked = momo_base::redact::secret_lines(&lines).join(" ");
-    let clean = crate::agent::redact_secrets(&masked);
+    crate::agent::redact_secrets(&masked)
+}
+
+pub(super) fn masked_goal(text: &str) -> String {
+    bounded(masked(text), BUDGETS.active_goals / 2)
+}
+
+fn field(text: &str, bytes: usize) -> String {
+    let clean = masked(text);
     let escaped = serde_json::to_string(&clean).expect("text");
     format!(
         "\"{}\"",

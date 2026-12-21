@@ -2356,6 +2356,7 @@ pub(super) struct AgentBackend {
     turn_observer: TurnObserver,
     /// Native Goal mode state for non-OMP tabs (`set_goal` / `get_goal`).
     pub(super) goal: Option<goal::NativeGoal>,
+    pub(super) inherited_goal: Option<super::handoff::Goal>,
     /// Cumulative tokens and USD observed on this session (`get_session_stats`).
     pub(super) session_tokens: u64,
     output_rate: super::OutputRate,
@@ -2588,6 +2589,7 @@ impl AgentBackend {
             scopes: turn_scope::Scopes::default(),
             turn_observer: TurnObserver::default(),
             goal: None,
+            inherited_goal: None,
             session_tokens: 0,
             output_rate: Default::default(),
             session_cost_usd: 0.0,
@@ -6909,6 +6911,7 @@ impl AgentBackend {
 
         match action {
             Some("pause") => {
+                self.inherited_goal = None;
                 let data = if let Some(goal) = self.goal.as_mut() {
                     goal.status = goal::GoalStatus::Paused;
                     self.outbox.push(goal.updated_frame());
@@ -6919,6 +6922,7 @@ impl AgentBackend {
                 ok(data)
             }
             Some("drop") => {
+                self.inherited_goal = None;
                 self.goal = None;
                 self.outbox.push(goal::dropped_goal_frame());
                 ok(json!({ "enabled": false }))
@@ -6956,6 +6960,7 @@ impl AgentBackend {
                 };
                 let data = goal.state_json();
                 self.outbox.push(goal.updated_frame());
+                self.inherited_goal = None;
                 self.goal = Some(goal);
                 if let Err(err) = self.start_goal_turn(tab, cwd, seq, generation, now_ms, inbox) {
                     self.goal = None;
@@ -7116,7 +7121,7 @@ impl AgentBackend {
         (sections, stable)
     }
 
-    fn recovery(&self, tab: &str) -> Option<super::handoff::Recovery> {
+    pub(super) fn recovery(&self, tab: &str) -> Option<super::handoff::Recovery> {
         let session = self.resume_handle.as_ref()?.native_id.clone();
         let goal = self
             .goal
@@ -7129,6 +7134,7 @@ impl AgentBackend {
             session,
             goal,
             self.bot.as_ref().map(|bot| bot.id.clone()),
+            self.inherited_goal.as_ref(),
         )
     }
 
@@ -7185,6 +7191,7 @@ impl AgentBackend {
         self.title_epoch += 1;
         self.turn_observer = TurnObserver::default();
         self.goal = None;
+        self.inherited_goal = None;
         self.session_tokens = 0;
         self.output_rate = Default::default();
         self.session_cost_usd = 0.0;
@@ -9045,6 +9052,7 @@ mod tests {
                 session.to_owned(),
                 None,
                 Some("foreign".into()),
+                None,
             )
             .unwrap();
             assert!(wrong.current().await.is_none());
@@ -9110,7 +9118,67 @@ mod tests {
             );
             assert!(lane.handoff_history.is_empty());
         }
+        // A replacement uses only the masked objective from the old lane.
+        // Its first request reads the promoted session's live board.
+        let exported = lane.recovery(tab).unwrap().export_goal().unwrap();
+        let wire = serde_json::to_value(&exported).unwrap();
+        let source = previous;
+        let previous = "after-switch-952".to_owned();
+        control
+            .items()
+            .promote_local_session(&source, &previous)
+            .unwrap();
+        control
+            .bots()
+            .change("ada952", |bot| bot.home = Some(previous.clone()));
+        let mut state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"tab952","laneTab":"stock952","sessionPath":previous,"cwd":"/ada952"}]});
+        apply_state(&port, 70, &state.to_string()).unwrap();
+        let mut stock = super::super::handoff::Handoff::default();
+        stock.goal = serde_json::from_value(wire).unwrap();
+        let request = |stock: &super::super::handoff::Handoff| {
+            stock
+                .stock_recovery("stock952", previous.clone(), Some("ada952".into()))
+                .unwrap()
+        };
+        let note = request(&stock).current().await.unwrap();
+        assert!(
+            note.contains("switch objective")
+                && note.contains("승인 기준")
+                && note.contains("Unknown")
+                && note.contains("Stale")
+        );
+        let returned = request(&stock).export_goal().unwrap();
+        assert!(
+            stock
+                .stock_recovery("stock952", source.clone(), None)
+                .is_none()
+        );
+        state["tabs"][0]["tabId"] = "another-tab".into();
+        apply_state(&port, 71, &state.to_string()).unwrap();
+        assert!(request(&stock).current().await.is_none());
+        state["tabs"][0]["tabId"] = "tab952".into();
+        state["deleted"] = json!({"byPath":[{"path":source,"at":1}]});
+        apply_state(&port, 72, &state.to_string()).unwrap();
+        assert!(request(&stock).current().await.is_none());
+        stock.commit();
+        assert!(stock.goal.is_none());
+        state["deleted"] = json!({});
+        state["tabs"][0]["backend"] = json!(BackendId::ProviderCli(Codex));
+        state["tabs"][0]["laneTab"] = tab.into();
+        apply_state(&port, 73, &state.to_string()).unwrap();
+        lane.goal = None;
+        lane.inherited_goal = Some(returned);
+        lane.adopt_handle(ResumeHandle::new(BackendId::ProviderCli(Codex), &previous));
+        assert!(
+            lane.recovery(tab)
+                .unwrap()
+                .current()
+                .await
+                .unwrap()
+                .contains("switch objective")
+        );
         lane.begin_new_session().unwrap();
+        assert!(lane.inherited_goal.is_none());
         assert!(lane.recovery(tab).is_none());
         let session = previous.as_str();
         let worker = "worker952";
@@ -9125,8 +9193,15 @@ mod tests {
             control.items().commit_work("i952", work).unwrap()
         };
         let prepare = || {
-            super::super::handoff::Recovery::prepare(tab, BackendId::Omp, worker.into(), None, None)
-                .unwrap()
+            super::super::handoff::Recovery::prepare(
+                tab,
+                BackendId::Omp,
+                worker.into(),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
         };
         assign(1);
         let old = prepare();

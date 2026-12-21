@@ -48,12 +48,26 @@ use crate::agentctl::journal::items::ItemRecord;
 use crate::agentctl::service::{AgentControl, native_lane, types::ControlTab};
 use crate::sessions::deleted;
 
+/// Only the objective crosses a runtime replacement. Never transfer a
+/// provider session, a cached board, or permission to start another turn.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Goal {
+    source: String,
+    backend: BackendId,
+    tab: String,
+    bot: Option<String>,
+    assignment: Option<(String, u64)>,
+    objective: String,
+}
+
 /// A live request, never serialized with the transcript or a provider resume handle.
 pub(super) struct Recovery {
     lane: String,
+    tab: String,
     backend: BackendId,
     session: String,
     goal: Option<String>,
+    inherited: Option<Goal>,
     bot: Option<String>,
     assignment: Option<(String, u64)>,
 }
@@ -71,20 +85,44 @@ impl Recovery {
         session: String,
         goal: Option<String>,
         bot: Option<String>,
+        inherited: Option<&Goal>,
     ) -> Option<Self> {
         let (control, tab) = native_lane(lane, backend, Some(&session))?;
         let assignment = Self::assignment(&control, &tab);
         let bot = bot.or_else(|| control.bots().of_session(&session).map(|b| b.id.clone()));
-        if assignment.is_none() && bot.is_none() && goal.is_none() {
+        if assignment.is_none() && bot.is_none() && goal.is_none() && inherited.is_none() {
             return None;
         }
         Some(Self {
             lane: lane.to_owned(),
+            tab: tab.tab_id,
             backend,
             session,
             goal,
+            inherited: inherited.cloned(),
             bot,
             assignment,
+        })
+    }
+
+    pub fn export_goal(&self) -> Option<Goal> {
+        if self.goal.is_none() && self.inherited.is_none() {
+            return None;
+        }
+        let rows = self.snapshot()?;
+        if let Some(goal) = &self.inherited {
+            return Some(goal.clone());
+        }
+        Some(Goal {
+            source: self.session.clone(),
+            backend: self.backend,
+            tab: self.tab.clone(),
+            bot: self
+                .bot
+                .clone()
+                .or_else(|| rows.first().map(|row| row.bot.clone())),
+            assignment: self.assignment.clone(),
+            objective: super::bot_rules::masked_goal(self.goal.as_deref()?),
         })
     }
 
@@ -101,6 +139,7 @@ impl Recovery {
             .state()
             .deleted_at_path(&self.session, None)
             .is_some()
+            || tab.tab_id != self.tab
             || tab.hidden
             || tab.session_moved
             || tab.session_held
@@ -171,17 +210,39 @@ impl Recovery {
             return None;
         }
         let (control, tab) = native_lane(&self.lane, self.backend, Some(&self.session))?;
-        self.rows(&control, &tab)
+        let rows = self.rows(&control, &tab)?;
+        if let Some(goal) = &self.inherited {
+            let owner = self
+                .bot
+                .as_ref()
+                .or_else(|| rows.first().map(|row| &row.bot));
+            if goal.tab != tab.tab_id
+                || goal.bot.as_ref() != owner
+                || goal.assignment != self.assignment
+                || !visible(&goal.source, Some(goal.backend))
+                || control
+                    .host
+                    .state()
+                    .deleted_at_path(&goal.source, None)
+                    .is_some()
+            {
+                return None;
+            }
+        }
+        Some(rows)
     }
 
     /// Receipt validation can walk worktrees. Keep it off the async executor
     /// and re-read authority, generation and evidence after that work finishes.
     pub async fn current(self) -> Option<String> {
         let rows = self.snapshot()?;
-        if rows.is_empty() && self.goal.is_none() {
+        let goal = self
+            .goal
+            .clone()
+            .or_else(|| self.inherited.as_ref().map(|g| g.objective.clone()));
+        if rows.is_empty() && goal.is_none() {
             return None;
         }
-        let goal = self.goal.clone();
         let (text, original) = tokio::task::spawn_blocking(move || {
             let text = super::bot_rules::recovery(goal.as_deref(), &mut rows.clone());
             (text, rows)
@@ -232,6 +293,8 @@ struct Verify {
 #[derive(Default)]
 pub(super) struct Handoff {
     staged: Vec<HistoryMessage>,
+    pub goal: Option<Goal>,
+    pub active_goal: Option<String>,
     /// The session's slash command catalog, as omp last listed it ([`carries`]).
     commands: Option<BTreeSet<String>>,
     owner: Option<Owner>,
@@ -395,6 +458,25 @@ impl Handoff {
         carries(message, self.commands.as_ref())
     }
 
+    pub fn stock_recovery(
+        &self,
+        lane: &str,
+        session: String,
+        bot: Option<String>,
+    ) -> Option<Recovery> {
+        if self.verify.is_some() {
+            return None;
+        }
+        Recovery::prepare(
+            lane,
+            BackendId::Omp,
+            session,
+            self.active_goal.clone(),
+            bot,
+            self.goal.as_ref(),
+        )
+    }
+
     pub fn stage(&mut self, history: Vec<HistoryMessage>) {
         self.staged = history;
     }
@@ -488,6 +570,8 @@ impl Handoff {
     pub fn commit(&mut self) {
         self.epoch += 1;
         self.staged.clear();
+        self.goal = None;
+        self.active_goal = None;
         self.owner = None;
         self.verify = None;
     }

@@ -1855,7 +1855,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"Pins a bot chat to its home, materializes its journal, checks stock file tool targets before an edit and lets through a bash line made only of the core's momo_* host tools that stock's tools.commands mounts (stock's own tool-command classifier and tokenizer).",
+			"Adds freshly authorized work context to the main request after compaction or handoff, pins a bot chat to its home, materializes its journal, checks stock file tool targets before an edit and lets through a bash line made only of the core's momo_* host tools that stock's tools.commands mounts (stock's own tool-command classifier and tokenizer).",
 		files: [
 			"resources/gui-bridge/modes/bots.ts",
 			"resources/gui-bridge/modes/bot-write-guard.ts",
@@ -1864,6 +1864,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: [
+			"ExtensionAPI.on(context)",
+			"ExtensionAPI.on(session_compact)",
 			"SessionManager.getArtifactsDir",
 			"SessionManager.getCwd",
 			"SessionManager.getSessionFile",
@@ -1882,6 +1884,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		tests: [
 			"scripts/tooling/bridge-capabilities.test.ts",
+			"scripts/tooling/bridge-work-context.test.ts",
 			"scripts/tooling/bridge-bot-write-guard.test.ts",
 			"scripts/tooling/bridge-bot-tool-commands-stock.test.ts",
 		],

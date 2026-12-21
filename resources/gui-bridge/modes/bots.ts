@@ -15,6 +15,8 @@
  *   (after stock's boot `session_start`) and again before each turn; a `tool_call` guard refuses any call that reaches
  *   one of them anyway (a subagent's, an eval cell's or a tool command's call included).
  */
+import { randomUUID } from "node:crypto";
+import { armContextHook, type ContextHookHost, installContextHook } from "../context-hook";
 import { guardBotMcpScope } from "../extensions/mcp-bot-guard";
 import { botMcpScope, botMcpScopeTold, setBotMcpScope } from "../extensions/mcp-bot-scope";
 import { guard } from "../health";
@@ -36,9 +38,11 @@ import {
 	SOUL_FILE,
 } from "./bots-contracts";
 import { botNote, botSection, chatFacts, latestBot, parseBotContext, sameBot } from "./bots-core";
+import { boundEnv, record } from "./shared";
 
 /** The slice of omp's ExtensionAPI this module uses (no omp imports, like prompt-sections.ts). */
 interface BotHost extends PromptSectionHost {
+	on(event: "session_compact", handler: (event: unknown, ctx: WorkContext) => void): void;
 	on(
 		event: "before_agent_start",
 		handler: (
@@ -100,8 +104,65 @@ function holdJournalScope(pi: BotHost, branch: readonly JournalEntry[], connect:
 	if (session) void enforceScope(session, widened).catch(() => {});
 }
 
+interface WorkContext {
+	agent: { kind: string };
+	sessionManager: BotHomeManager & { getBranch(): readonly JournalEntry[] };
+}
+
+const WORK_CONTEXT = "momo.work-context";
+const pending = new Map<string, (note: unknown) => void>();
+
+/** Re-arm for the next request, leaving ordinary tool rounds off stock's context clone path. */
+function armWorkContext(ctx: WorkContext): void {
+	if (ctx.agent.kind === "main") armContextHook(WORK_CONTEXT, ctx.sessionManager)();
+}
+
+/** Append only to stock's per-request projection. Never journal the note, put
+ * it in the system prompt or reuse a result after the session changes. */
+async function workContext(event: { messages: readonly unknown[] }, ctx: WorkContext) {
+	const env = boundEnv();
+	if (ctx.agent.kind !== "main" || !env || !event.messages.length) return;
+	const manager = ctx.sessionManager;
+	const home = botHomeOf(manager);
+	if (!home.sessionPath || !home.sessionId) return;
+	const bot = latestBot(manager.getBranch())?.bot.id;
+	const id = randomUUID();
+	const { promise, resolve } = Promise.withResolvers<unknown>();
+	pending.set(id, resolve);
+	const timer = setTimeout(() => resolve(undefined), 1000);
+	try {
+		env.emit({ type: "work_context", id, session: home.sessionPath, sessionId: home.sessionId, bot });
+		const content = await promise;
+		if (typeof content !== "string" || !content || latestBot(manager.getBranch())?.bot.id !== bot) return;
+		requireBotHome(home, botHomeOf(manager));
+		requireBotHome(home, botHomeOf(env.session().sessionManager));
+		armWorkContext(ctx);
+		return {
+			messages: [
+				...event.messages,
+				{
+					role: "custom",
+					customType: WORK_CONTEXT,
+					content,
+					display: false,
+					timestamp: Date.now(),
+					attribution: "agent",
+				},
+			],
+		};
+	} catch {
+		// A disconnected or replaced lane supplies no context.
+		return;
+	} finally {
+		clearTimeout(timer);
+		pending.delete(id);
+	}
+}
+
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: BotHost): void {
+	installContextHook(pi as ContextHookHost, WORK_CONTEXT, workContext);
+	pi.on("session_compact", (_event, ctx) => armWorkContext(ctx));
 	guardBotMcpScope(pi);
 	guardBotWrites(pi);
 	// A restarted bot chat keeps its owner's scope from the journal until the core says one. This module loads after
@@ -159,6 +220,12 @@ interface BotSession {
 }
 
 export const methods = guard("bots", {
+	"work_context.resolve": async params => {
+		const { id, note } = record(params);
+		const finish = typeof id === "string" ? pending.get(id) : undefined;
+		finish?.(note);
+		return !!finish;
+	},
 	[BOT_HOME_PERSIST]: async (expected, env) => {
 		const session = env.session() as unknown as BotSession;
 		const manager = session.sessionManager;
