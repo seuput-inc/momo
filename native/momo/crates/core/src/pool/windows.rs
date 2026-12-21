@@ -729,9 +729,11 @@ impl Ctx {
                 .await
                 .unwrap_or_else(|| cwd.into());
             if self.with(|p| {
-                p.desktop
-                    .as_ref()
-                    .is_some_and(|d| d.removing.iter().any(|root| path.starts_with(root)))
+                p.desktop.as_ref().is_some_and(|d| {
+                    d.removing.iter().any(|root| {
+                        crate::disk::cleanup_holds(&root.to_string_lossy(), &path.to_string_lossy())
+                    })
+                })
             }) {
                 refusal = Some(AcquireRefusal::Removing);
             }

@@ -1,4 +1,6 @@
 //! Keep command names, checkout roots, process arguments and credentials on the host.
+pub(in crate::pool) mod retired;
+
 use super::{Fault, R, Value, desktop_launch, json};
 use crate::{
     git::{branches, project::default_git_runner, read, run::Git, worktree},
@@ -533,7 +535,10 @@ fn open_folders(ctx: &super::Ctx) -> Vec<String> {
         pool.entries
             .iter()
             .filter(|e| e.device.is_none())
-            .filter_map(|e| e.cwd.clone())
+            .flat_map(|e| {
+                let tree = e.worktree.as_ref().and_then(|w| w["path"].as_str());
+                e.cwd.iter().cloned().chain(tree.map(str::to_owned))
+            })
             .collect::<Vec<_>>()
     })
 }
@@ -549,7 +554,7 @@ async fn claim_removal(ctx: &super::Ctx, events: &Events, path: &Path) -> R<Remo
     let in_use = folders
         .iter()
         .filter_map(Value::as_str)
-        .any(|s| Path::new(s).starts_with(path));
+        .any(|s| crate::disk::cleanup_holds(&path.to_string_lossy(), s));
     if in_use {
         return Err(Fault::new("in_use", "This worktree is in use"));
     }
@@ -568,7 +573,7 @@ async fn claim_folder(ctx: &super::Ctx, path: &Path) -> R<Removal> {
     if real_folders(open_folders(ctx))
         .await
         .iter()
-        .any(|s| Path::new(s).starts_with(path))
+        .any(|s| crate::disk::cleanup_holds(&path.to_string_lossy(), s))
     {
         return Err(Fault::new("in_use", "This worktree is in use"));
     }
@@ -591,7 +596,7 @@ pub(in crate::pool) async fn worker_worktree(
     let primary = read::primary_root(&git, &tree.base_cwd).await?;
     let _lock = checkout::lock(&primary).await;
     let (repo, path) = worktree::registered_linked(&git, &tree.path).await?;
-    if repo != primary {
+    if !momo_base::paths::same_folder(Path::new(&repo), Path::new(&primary)) {
         return Err(Fault::new(
             "not_a_worktree",
             "Worker checkout changed repositories",

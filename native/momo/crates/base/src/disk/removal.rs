@@ -220,10 +220,7 @@ async fn oid(git: &Git, cwd: &str, reference: &str) -> Result<Option<String>, Fa
 }
 
 fn real(path: &str) -> String {
-    let real = std::fs::canonicalize(path)
-        .map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned());
-    real.strip_prefix(r"\\?\")
-        .map_or(real.clone(), str::to_owned)
+    crate::fs::disk::spelled(&std::fs::canonicalize(path).unwrap_or_else(|_| path.into()))
 }
 
 /// The workspace at `path`, refused unless it is a registered linked worktree.
@@ -327,6 +324,7 @@ fn status_paths(listed: &str) -> Vec<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protect {
     All,
+    WorkerCaches,
     NonIgnored,
 }
 
@@ -364,7 +362,15 @@ async fn inspect(
     let mut dirty: BTreeSet<String> = status_paths(&status.text()).into_iter().collect();
     dirty.extend(crate::git::worktree::hidden_changes(git, path).await?);
     let local = match protect {
-        Protect::All => super::local_files::unsaved(git, path, &identity.primary).await?,
+        Protect::All | Protect::WorkerCaches => {
+            super::local_files::unsaved_except_caches(
+                git,
+                path,
+                &identity.primary,
+                protect == Protect::WorkerCaches,
+            )
+            .await?
+        }
         Protect::NonIgnored => super::local_files::LocalFiles::default(),
     };
     let submodules = crate::git::worktree::holds_submodules(git, path).await?;
@@ -427,7 +433,12 @@ async fn inspect(
 /// files, non-cache ignored files when they count, files git is told not to check), each with its size, time and what
 /// the index holds for it, sorted. Regenerable build and dependency caches are skipped so large `node_modules/` or
 /// `target/` trees never stall or overflow `seal`. Anything that cannot be read whole keeps it.
-async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fault> {
+async fn seal(
+    git: &Git,
+    path: &str,
+    with_ignored: bool,
+    protect: Protect,
+) -> Result<Vec<Mark>, Fault> {
     let args = [
         "status",
         "--porcelain=v1",
@@ -450,7 +461,10 @@ async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fa
     }
     let mut files: BTreeSet<String> = status_paths(&status.text()).into_iter().collect();
     if with_ignored {
-        let Some(ignored) = super::local_files::list_non_cache_ignored(git, path).await? else {
+        let Some(ignored) =
+            super::local_files::ignored_except_caches(git, path, protect == Protect::WorkerCaches)
+                .await?
+        else {
             return Err(keep(format!(
                 "ignored files of {path} could not be read whole"
             )));
@@ -513,22 +527,30 @@ fn sorted<T: Ord + Clone>(items: &[T]) -> Vec<T> {
 /// Whether a saved record of an earlier Momo names `path` (`<dir>/saved.json`). A file that cannot be read keeps it.
 fn saved_record(dir: &str, path: &str) -> Result<bool, Fault> {
     let file = Path::new(dir).join("saved.json");
-    let bytes = match std::fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(keep(format!(
-                "the saved records could not be read: {error}"
-            )));
-        }
-    };
-    let records: Vec<serde_json::Value> = serde_json::from_slice(&bytes)
-        .map_err(|error| keep(format!("the saved records could not be read: {error}")))?;
+    let records = super::saved_records::records(&file).map_err(|error| {
+        keep(format!(
+            "the saved records could not be read: {}",
+            error.message
+        ))
+    })?;
     Ok(records.iter().any(|record| {
         record["path"]
             .as_str()
             .is_some_and(|recorded| recorded == path || real(recorded) == path)
     }))
+}
+
+/// A saved checkout can outlive both its working folder and its original branch.
+pub fn saved_branches(dir: &Path) -> Result<BTreeSet<String>, Fault> {
+    let mut branches = BTreeSet::new();
+    for record in super::saved_records::records(&dir.join("saved.json"))? {
+        for field in ["branch", "savedBranch"] {
+            if let Some(name) = record[field].as_str() {
+                branches.insert(name.strip_prefix("refs/heads/").unwrap_or(name).to_owned());
+            }
+        }
+    }
+    Ok(branches)
 }
 
 /// Whether `branch` may go with its workspace at `tip`: no base, default, main-checkout or saved branch, and its work
@@ -627,7 +649,7 @@ async fn remove(git: &Git, request: &Request, protect: Protect) -> Result<Remove
     };
     let keep_branch = !branch_goes;
     let with_ignored = !request.ignored_ok || request.approved.is_some();
-    let sealed = seal(git, &now.path, with_ignored).await?;
+    let sealed = seal(git, &now.path, with_ignored, protect).await?;
     let work = inspect(git, &now, keep_branch, protect).await?;
     if work.submodules {
         return Err(keep(format!("{} holds submodule checkouts", now.path)));
@@ -702,7 +724,7 @@ async fn remove(git: &Git, request: &Request, protect: Protect) -> Result<Remove
             now.path
         )));
     }
-    if seal(git, &now.path, with_ignored).await? != sealed {
+    if seal(git, &now.path, with_ignored, protect).await? != sealed {
         return Err(keep(format!(
             "files in {} changed while it was judged",
             now.path
@@ -794,6 +816,35 @@ pub async fn remove_clean(
     saved_dir: Option<&str>,
 ) -> Result<Option<Removed>, Fault> {
     remove_linked(git, path, expected, saved_dir, Protect::All).await
+}
+
+/// The orphan retry has no live worker to vouch for arbitrary ignored
+/// output. Keep private files and require a recognized environment marker.
+pub async fn remove_worker_orphan(
+    git: &Git,
+    home: &Path,
+    path: &str,
+    repo: &str,
+    branch: &str,
+    tip: &str,
+    saved_dir: &str,
+) -> Result<Option<Removed>, Fault> {
+    if !branch.starts_with("momo/agent/")
+        || !crate::git::momo_made_below(home, Path::new(path)).await
+    {
+        return Ok(None);
+    }
+    remove_linked(
+        git,
+        path,
+        &Expected {
+            repo,
+            on: Some((branch, tip)),
+        },
+        Some(saved_dir),
+        Protect::WorkerCaches,
+    )
+    .await
 }
 
 pub(crate) async fn remove_linked(
