@@ -25,6 +25,15 @@ import { type ReactNode, useEffect, useState } from "react";
 import { type Bot, ITEM_STATUSES, type ItemStatus } from "../../../../shared/bots";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { parseScheduleResultNote } from "../../../../shared/schedule-result-note";
+import {
+	answerSurface,
+	itemSurface,
+	moreItemsSurface,
+	offerSurface,
+	requestFailure,
+	requestSurface,
+	toolSurface,
+} from "../../../lib/a2ui/bot-card-surfaces";
 import { cx, resultBodyText, resultDetails } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
@@ -44,9 +53,10 @@ import { BotAvatar } from "../../bots/BotAvatar";
 import { openBotDialog, openBotHome } from "../../bots/bot-launch";
 import { ItemStatusIcon, statusName } from "../../bots/items/ItemStatusIcon";
 import { showBotItemInPanel } from "../../bots/items/item-place";
-import { Button, Chip, DisclosureButton, IconButton, LinkButton } from "../../common";
+import { Chip, DisclosureButton, IconButton, Spinner } from "../../common";
+import { A2uiSurface } from "../../common/A2uiSurface";
 import { MailNote } from "../CustomMessageCard";
-import { CardActions, CardFrame, CardStatus } from "../cards/CardFrame";
+import { CardFrame } from "../cards/CardFrame";
 import type { BotCardKind } from "./bot-card-kind";
 import { botTarget, useCardHidden } from "./bot-card-kind";
 import { ensureHiddenCards, hideCardKind } from "./hidden-cards";
@@ -84,6 +94,22 @@ function useChatBot(): Bot | undefined {
 	);
 }
 
+// Keep a single transcript frame. Only its lightweight Column and action row come from the catalog.
+const PLAIN = "[&_code]:[all:unset]!";
+const FRAME_CONTENT = cx(
+	PLAIN,
+	"[&_[data-a2ui-row]:first-child]:pe-8 [&_[data-a2ui-surface]>div]:gap-1 [&_hr]:my-1",
+	"[&_[data-a2ui-row]:last-child>button]:min-h-8 [&_[data-a2ui-row]:last-child>button]:text-sc-sm @max-[420px]/card:[&_[data-a2ui-row]:last-child>button]:flex-1",
+	"[&_[data-a2ui-surface]>div>:nth-child(2)]:font-semibold [&_[data-a2ui-surface]>div>:nth-child(2)]:**:text-(--sc-text)!",
+);
+// layout.css gives standalone touch buttons the full row minimum outside Tailwind's layers.
+// Inline actions keep their compact box, with the shared ::after extending the touch target.
+const TOUCH_REACH = "[&_[data-a2ui-surface]]:[--hit-gap-y:calc(36px_-_100%)]!";
+const INLINE_ACTION = cx(
+	TOUCH_REACH,
+	"[&_button]:min-h-6! [&_button]:min-w-0! [&_button]:p-0 [&_button]:text-sc-sm [&_button]:text-inherit [&_button]:whitespace-nowrap! [&_button]:justify-start [&_button>*]:min-w-0 [&_button>*]:truncate [&_[data-a2ui-row]]:overflow-x-clip",
+);
+
 function HideButton({ kind }: { kind: BotCardKind }) {
 	const t = useT();
 	useEffect(() => {
@@ -116,7 +142,7 @@ function Row({
 		<div className="group/bot-card flex min-w-0 flex-col py-0.5 text-sc-sm" data-bot-card={kind}>
 			<div className="flex min-h-7 min-w-0 items-center gap-1.5 text-(--sc-text-muted)">
 				<span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-(--sc-icon-sm)">{icon}</span>
-				<span className="flex min-w-0 flex-1 items-center gap-1.5">{children}</span>
+				<div className="flex min-w-0 flex-1 items-center gap-1.5">{children}</div>
 				<HideButton kind={kind} />
 			</div>
 			{below}
@@ -137,15 +163,29 @@ function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; t
 	const shown = item?.status ?? status;
 	const name = item?.title ?? title;
 	const label = `#${number} ${name}`;
+	const open = bot && number > 0 ? () => showBotItemInPanel(bot, item?.id ?? number) : undefined;
+	const icon = shown ? <ItemStatusIcon status={shown} /> : <ListTodo aria-hidden className="size-(--sc-icon-sm)" />;
+	const tooltip = shown ? `${label}, ${statusName(shown, t)}` : label;
+	// Anchor ::after to the whole chip, including its glyph. mobile.css extends it vertically to the row edges.
 	return (
 		<Chip
-			className="max-w-64 shrink"
+			className="relative max-w-64 shrink focus-within:ring-2 focus-within:ring-(--sc-focus-ring)"
 			data-bot-card-item={number}
-			icon={shown ? <ItemStatusIcon status={shown} /> : <ListTodo aria-hidden className="size-(--sc-icon-sm)" />}
-			onClick={bot && number > 0 ? () => showBotItemInPanel(bot, item?.id ?? number) : undefined}
-			tooltip={shown ? `${label}, ${statusName(shown, t)}` : label}
+			icon={icon}
+			tooltip={tooltip}
 		>
-			{label}
+			<A2uiSurface
+				className={cx(
+					PLAIN,
+					TOUCH_REACH,
+					"[&_button]:block [&_button]:truncate! [&_button]:static! [&_button]:min-h-0! [&_button]:min-w-0! [&_button]:p-0 [&_button]:text-sc-xs [&_button]:text-inherit [&_button]:after:absolute [&_button]:after:inset-x-0 [html:not([data-input=touch])_&_button]:after:inset-y-0 [&_p]:truncate [&_p]:text-sc-xs [&_p]:text-(--sc-text-secondary)",
+				)}
+				fallback={<span>{label}</span>}
+				messages={itemSurface(label, !!open)}
+				onAction={action => {
+					if (action.name === "openItem") open?.();
+				}}
+			/>
 		</Chip>
 	);
 }
@@ -214,6 +254,10 @@ export function ItemNote({ message }: { message: AgentMessage }) {
 	const changes = parseItemMail(text(details?.text));
 	if (changes.length === 0) return null;
 	const shown = all ? changes : changes.slice(0, CHANGES_SHOWN);
+	const more =
+		changes.length > shown.length
+			? t("chat.botCards.item.more", { count: String(changes.length - shown.length) })
+			: "";
 	return (
 		<div className="flex flex-col ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-bot-item-note>
 			{shown.map(change => {
@@ -239,10 +283,18 @@ export function ItemNote({ message }: { message: AgentMessage }) {
 					</Row>
 				);
 			})}
-			{changes.length > shown.length && (
-				<LinkButton className="ms-5.5 self-start text-sc-xs" onClick={() => setAll(true)} tone="muted">
-					{t("chat.botCards.item.more", { count: String(changes.length - shown.length) })}
-				</LinkButton>
+			{more && (
+				<A2uiSurface
+					className={cx(
+						"ms-5.5 self-start text-(--sc-text-muted) min-h-(--sc-row-touch) justify-center",
+						INLINE_ACTION,
+					)}
+					fallback={<span className="ms-5.5 truncate text-sc-sm text-(--sc-text-muted)">{more}</span>}
+					messages={moreItemsSurface(more)}
+					onAction={action => {
+						if (action.name === "more") setAll(true);
+					}}
+				/>
 			)}
 		</div>
 	);
@@ -287,7 +339,11 @@ function ItemToolCard({ args, result }: { args: Record<string, unknown>; result:
 			{number > 0 ? (
 				<ItemChip bot={bot} number={number} status={isStatus(rawStatus) ? rawStatus : undefined} title={title} />
 			) : (
-				<span className="min-w-0 truncate">{title}</span>
+				<A2uiSurface
+					className={cx(PLAIN, "[&_p]:truncate")}
+					fallback={<span className="min-w-0 truncate">{title}</span>}
+					messages={itemSurface(title, false)}
+				/>
 			)}
 		</Row>
 	);
@@ -305,36 +361,28 @@ function OfferCard({ args }: { args: Record<string, unknown> }) {
 	return (
 		<div className="group/bot-card py-1.5" data-bot-card="botOffers" data-bot-offer={made ? "created" : "open"}>
 			<CardFrame
+				className="relative"
 				data-card-kind="bot-offer"
-				heading={t("chat.botCards.offer.heading")}
-				footer={
-					<CardActions>
-						{made ? (
-							<Button onClick={() => openBotHome(made)} size="sm" variant="secondary">
-								{t("chat.botCards.offer.open", { name: made.name })}
-							</Button>
-						) : (
-							<Button
-								onClick={() => openBotDialog({ kind: "new", draft: { name, purpose: purpose || undefined } })}
-								size="sm"
-								variant="primary"
-							>
-								{t("chat.botCards.offer.create")}
-							</Button>
-						)}
-					</CardActions>
-				}
-				trailing={<HideButton kind="botOffers" />}
+				label={name}
 				avatar={
 					<BotAvatar
 						bot={made ?? { id: text(args.botId) || (device && `${device}:${name}`), name: name || "?" }}
 						size={32}
 					/>
 				}
-				status={made ? <CardStatus tone="success">{t("chat.botCards.offer.created")}</CardStatus> : undefined}
-				title={name}
 			>
-				{purpose ? <p className="leading-relaxed text-(--sc-text-secondary)">{purpose}</p> : null}
+				<div className="absolute end-3 top-2">
+					<HideButton kind="botOffers" />
+				</div>
+				<A2uiSurface
+					className={FRAME_CONTENT}
+					messages={offerSurface(t, name, purpose, made?.name)}
+					onAction={action => {
+						if (action.name === "open" && made) openBotHome(made);
+						if (action.name === "create" && !made)
+							openBotDialog({ kind: "new", draft: { name, purpose: purpose || undefined } });
+					}}
+				/>
 			</CardFrame>
 		</div>
 	);
@@ -371,10 +419,18 @@ function RequestCard({
 		<Row
 			below={
 				<>
-					{why && <p className="ms-5.5 text-sc-xs text-(--sc-danger)">{why}</p>}
+					{why && (
+						<A2uiSurface
+							className={cx("ms-5.5", PLAIN)}
+							fallback={<p className="ms-5.5 truncate text-sc-xs text-(--sc-danger)">{why}</p>}
+							messages={requestFailure(why)}
+						/>
+					)}
 					{open && (
 						<div className="ms-5.5 border-s-2 border-(--sc-line) ps-2 text-(--sc-text-secondary)">
-							<MarkdownRenderer content={text(report ? args.text : args.message)} />
+							<A2uiSurface
+								messages={answerSurface("botRequests", text(report ? args.text : args.message), true)}
+							/>
 						</div>
 					)}
 				</>
@@ -392,16 +448,18 @@ function RequestCard({
 				}
 				size={16}
 			/>
-			{bot ? (
-				<LinkButton className="shrink-0 font-medium" onClick={() => openBotHome(bot)} tone="inherit">
-					{bot.name}
-				</LinkButton>
-			) : (
-				<span className="shrink-0 font-medium">{target.name}</span>
-			)}
-			{target.device && (
-				<span className="shrink-0">{t("chat.botCards.request.onDevice", { device: target.device })}</span>
-			)}
+			<A2uiSurface
+				className={cx("font-medium", bot && "max-w-[40%] shrink-0", INLINE_ACTION, PLAIN)}
+				fallback={<span>{bot?.name ?? target.name}</span>}
+				messages={requestSurface(
+					bot?.name ?? target.name,
+					target.device ? t("chat.botCards.request.onDevice", { device: target.device }) : "",
+					!!bot,
+				)}
+				onAction={action => {
+					if (action.name === "open" && bot) openBotHome(bot);
+				}}
+			/>
 			{subject && (
 				<DisclosureButton
 					className="min-w-0 text-(--sc-text-muted)"
@@ -424,79 +482,58 @@ function ToolAddedCard({ args, result }: { args: Record<string, unknown>; result
 	const server = args.args && typeof args.args === "object" ? (args.args as Record<string, unknown>) : {};
 	const name = text(server.name);
 	const needsSignIn = /needs a sign-in/.test(resultBodyText(result));
-	const [state, setState] = useState<"added" | "signingIn" | "signedIn" | "removing" | "removed">("added");
-	const signIn = () => {
-		setState("signingIn");
-		rpc.mcpReauth(name)
-			.then(res => {
-				if (!res.success) throw new Error(res.error ?? "sign-in failed");
-				setState("signedIn");
-			})
-			.catch((error: unknown) => {
-				setState("added");
-				toastError({ title: t("chat.botCards.tool.signInFailed"), error });
-			});
-	};
-	const remove = () => {
-		setState("removing");
-		rpc.mcpAction(name, "remove")
-			.then(res => {
-				if (!res.success) throw new Error(res.error ?? "remove failed");
-				setState("removed");
-			})
-			.catch((error: unknown) => {
-				setState("added");
-				toastError({ title: t("chat.botCards.tool.removeFailed"), error });
-			});
-	};
+	const [state, setState] = useState<"added" | "signedIn" | "removed">("added");
+	const [busy, setBusy] = useState(false);
 	const removed = state === "removed";
 	const showSignIn = !removed && needsSignIn && state !== "signedIn";
+	async function run(action: string) {
+		if (busy || removed || (action !== "remove" && !(action === "signIn" && showSignIn))) return;
+		const signIn = action === "signIn";
+		setBusy(true);
+		try {
+			const res = await (signIn ? rpc.mcpReauth(name) : rpc.mcpAction(name, "remove"));
+			if (!res.success) throw new Error(res.error ?? (signIn ? "sign-in failed" : "remove failed"));
+			setState(signIn ? "signedIn" : "removed");
+		} catch (error) {
+			toastError({
+				title: t(signIn ? "chat.botCards.tool.signInFailed" : "chat.botCards.tool.removeFailed"),
+				error,
+			});
+		} finally {
+			setBusy(false);
+		}
+	}
 	return (
 		<div className="group/bot-card py-1" data-bot-card="toolsAdded">
 			<CardFrame
+				className="relative"
 				data-card-kind="tool-added"
-				heading={removed ? t("chat.botCards.tool.removed") : t("chat.botCards.tool.added")}
-				footer={
-					!removed ? (
-						<CardActions>
-							{showSignIn && (
-								<Button
-									disabled={state !== "added"}
-									loading={state === "signingIn"}
-									onClick={signIn}
-									size="sm"
-									variant="primary"
-								>
-									{t("chat.botCards.tool.signIn")}
-								</Button>
-							)}
-							<Button
-								disabled={state !== "added" && state !== "signedIn"}
-								loading={state === "removing"}
-								onClick={remove}
-								size="sm"
-								variant="ghost"
-							>
-								{t("chat.botCards.tool.remove")}
-							</Button>
-						</CardActions>
-					) : undefined
-				}
-				trailing={<HideButton kind="toolsAdded" />}
+				label={name}
+				aria-busy={busy}
 				avatar={
 					<span className="flex size-7 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover) text-(--sc-text-muted)">
 						<Wrench aria-hidden className="size-(--sc-icon-sm)" />
 					</span>
 				}
-				status={
-					removed ? (
-						<CardStatus tone="muted">{t("chat.botCards.tool.removed")}</CardStatus>
-					) : showSignIn ? (
-						<CardStatus tone="warning">{t("chat.botCards.tool.signIn")}</CardStatus>
-					) : undefined
-				}
-				title={<span className={cx("font-mono text-sc-sm", removed && "line-through opacity-60")}>{name}</span>}
-			/>
+			>
+				<div className="absolute end-3 top-2 flex items-center gap-1">
+					{busy && <Spinner size="sm" spin />}
+					<HideButton kind="toolsAdded" />
+				</div>
+				<div inert={busy} className={busy ? "opacity-60" : undefined}>
+					<A2uiSurface
+						className={cx(
+							FRAME_CONTENT,
+							busy && "[&_[data-a2ui-row]:first-child]:pe-12!",
+							"[&_[data-a2ui-surface]>div>:nth-child(2)]:font-mono",
+							removed &&
+								"[&_[data-a2ui-surface]>div>:nth-child(2)]:line-through [&_[data-a2ui-surface]>div>:nth-child(2)]:opacity-60",
+						)}
+						messages={toolSurface(t, name, removed, showSignIn)}
+						onAction={action => run(action.name)}
+					/>
+				</div>
+			</CardFrame>
 		</div>
 	);
 }
@@ -515,6 +552,9 @@ export function BotToolCard({
 	result: unknown;
 	failed: boolean;
 }) {
+	const workspace = useWorkspaceAccess();
+	const hidden = useCardHidden(kind);
+	if (!workspace || hidden || (failed && kind !== "botRequests")) return null;
 	switch (kind) {
 		case "itemNotes":
 			return (
@@ -588,14 +628,18 @@ function RunResultNote({ name, answer }: { name: string; answer: string }) {
 					<span className="truncate">{t("chat.botCards.runResult", { name })}</span>
 				</DisclosureButton>
 				{!open && first && (
-					<span className="min-w-0 truncate text-(--sc-text-subtle)" title={first}>
-						{first}
-					</span>
+					<div className="min-w-0 truncate text-(--sc-text-subtle) [&_p]:truncate" title={first}>
+						<A2uiSurface
+							className={PLAIN}
+							fallback={<span>{first}</span>}
+							messages={answerSurface("runResults", first, false)}
+						/>
+					</div>
 				)}
 			</Row>
 			{open && (
 				<div className="ms-5.5 border-s-2 border-(--sc-line) ps-2 text-sc-sm text-(--sc-text-secondary)">
-					<MarkdownRenderer content={answer} />
+					<A2uiSurface messages={answerSurface("runResults", answer, true)} />
 				</div>
 			)}
 		</div>
