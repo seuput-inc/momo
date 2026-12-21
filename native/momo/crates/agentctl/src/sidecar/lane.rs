@@ -4157,7 +4157,7 @@ impl Lane {
         }
     }
 
-    fn on_agent_event(&mut self, generation: u64, turn_gen: Option<u64>, event: AgentEvent) {
+    fn on_agent_event(&mut self, generation: u64, turn_gen: Option<u64>, mut event: AgentEvent) {
         if !self.is_live(generation) {
             return;
         }
@@ -4167,6 +4167,11 @@ impl Lane {
         };
         if matches!(event, AgentEvent::TurnStarted { .. }) {
             self.cancel_rewrite();
+        }
+        if let AgentEvent::Usage { usage } = &mut event
+            && usage.model.is_none()
+        {
+            usage.model = self.agent.usage_model().map(str::to_owned);
         }
         self.agent.stall.observe(&event, event_gen, now_ms());
         self.agent.settle_turn(&event);

@@ -75,6 +75,7 @@ pub fn extract_text_content(value: &Value) -> Option<String> {
 /// Parses Anthropic Messages `usage` objects shared by Claude Code `stream-json` and Direct SSE.
 pub fn parse_anthropic_usage(usage: &Map<String, Value>) -> TokenUsage {
     TokenUsage {
+        model: None,
         input_tokens: value_as_u64(usage.get("input_tokens")),
         output_tokens: value_as_u64(usage.get("output_tokens")),
         cache_read_tokens: value_as_u64(usage.get("cache_read_input_tokens")),

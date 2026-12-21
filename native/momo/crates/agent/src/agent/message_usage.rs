@@ -1,4 +1,9 @@
 //! Shared billing projection for live assistant events and persisted replies.
+mod pricing;
+mod replay;
+pub use pricing::cost_usd;
+pub use replay::BillingReplay;
+
 use super::types::{BackendId, DirectApiProvider, ProviderCliKind, TokenUsage};
 use serde_json::{Value, json};
 

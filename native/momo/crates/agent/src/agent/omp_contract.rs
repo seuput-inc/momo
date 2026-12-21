@@ -466,6 +466,7 @@ fn translate_message_end(obj: &Map<String, Value>) -> OmpFrameTranslation {
         _ => None,
     });
     let usage = TokenUsage {
+        model: None,
         input_tokens: value_as_u64(usage_obj.get("input")),
         output_tokens: value_as_u64(usage_obj.get("output")),
         cache_read_tokens: value_as_u64(usage_obj.get("cacheRead")),
@@ -764,6 +765,7 @@ mod tests {
             usage,
             OmpFrameTranslation::Events(vec![AgentEvent::Usage {
                 usage: TokenUsage {
+                    model: None,
                     input_tokens: 100,
                     output_tokens: 25,
                     cache_read_tokens: 40,

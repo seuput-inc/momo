@@ -14,6 +14,7 @@ pub(super) enum Replay {
 pub(super) struct Progress {
     pub messages: usize,
     pub header_end: u64,
+    pub billing: crate::agent::message_usage::BillingReplay,
     pub last_reply: Option<String>,
     last_interrupted: bool,
     had_tools: bool,

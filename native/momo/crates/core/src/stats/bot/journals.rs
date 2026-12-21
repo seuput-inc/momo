@@ -5,11 +5,10 @@ use crate::agent::backends::direct_api::ReplyMeta;
 use crate::agent::journal::{
     DIRECT_RESUME_PREFIX, JOURNAL_FORMAT_VERSION, JournalHeader, JournalStore, TurnCheckpoint,
 };
-use crate::agent::message_usage::{input_includes_cache, prompt_tokens_of, total_tokens};
-use crate::agent::parsers::claude_stream::claude_cost_delta;
+use crate::agent::message_usage::{BillingReplay, cost_usd, prompt_tokens_of, total_tokens};
+
 use crate::agent::{
-    AdapterRegistry, BackendId, ConversationRole, DEFAULT_PREFERENCE_ORDER, ProviderCliKind,
-    TokenUsage,
+    AdapterRegistry, BackendId, ConversationRole, DEFAULT_PREFERENCE_ORDER, TokenUsage,
 };
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -26,7 +25,7 @@ impl Sample {
             tokens: total_tokens(backend, usage),
             prompt: prompt_tokens_of(backend, usage),
             cached: usage.cache_read_tokens,
-            cost: usage.cost_usd,
+            cost: cost_usd(backend, usage, at),
         }
     }
 }
@@ -90,47 +89,6 @@ struct Message {
     reply: Option<ReplyMeta>,
 }
 
-fn reply_usage(
-    backend: BackendId,
-    message: Message,
-    prior_cost: &mut Option<f64>,
-) -> Option<TokenUsage> {
-    if message.role != ConversationRole::Assistant {
-        return None;
-    }
-    let fields = message.reply?.usage;
-    if fields.get("recorded").is_some_and(|v| v == true) {
-        return None;
-    }
-    let count = |name: &str| {
-        fields
-            .get(name)
-            .and_then(|v| v.as_u64())
-            .unwrap_or_default()
-    };
-    let cached = count("cacheRead");
-    let cost = fields.get("cost").and_then(|cost| cost["total"].as_f64());
-    // message_usage_json stores uncached input. Restore the provider's convention before
-    // passing this reading through the same projection as a live usage event.
-    Some(TokenUsage {
-        input_tokens: count("input").saturating_add(if input_includes_cache(backend) {
-            cached
-        } else {
-            0
-        }),
-        output_tokens: count("output"),
-        cache_read_tokens: cached,
-        cache_write_tokens: count("cacheWrite"),
-        reasoning_tokens: count("reasoning"),
-        cost_usd: if backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
-            cost.and_then(|total| claude_cost_delta(prior_cost, total))
-        } else {
-            cost
-        },
-        ..Default::default()
-    })
-}
-
 pub(super) fn read(
     profile: &Path,
     sessions: &HashSet<String>,
@@ -154,7 +112,18 @@ pub(super) fn read(
         let mut input = BufReader::new(file);
         let mut line = Vec::new();
         let mut start = None;
-        let mut prior_cost = None;
+        let mut billing = BillingReplay::default();
+        billing.header(header.model);
+        let flush = |billing: &mut BillingReplay, rows: &mut Vec<Sample>| {
+            for (at, usage) in billing.drain(backend) {
+                if (since..until).contains(&at) {
+                    let sample = Sample::usage(session, at, backend, &usage);
+                    if sample.bill().is_some() {
+                        rows.push(sample);
+                    }
+                }
+            }
+        };
         loop {
             line.clear();
             let Ok(1..) = input.read_until(b'\n', &mut line) else {
@@ -165,6 +134,12 @@ pub(super) fn read(
             };
             let at = row.timestamp_ms;
             if row.kind == "checkpoint" {
+                if matches!(
+                    row.turn,
+                    Some(TurnCheckpoint::InputAccepted { .. } | TurnCheckpoint::Finished { .. })
+                ) {
+                    flush(&mut billing, &mut rows);
+                }
                 match row.turn {
                     Some(TurnCheckpoint::InputAccepted { .. }) => start = Some(at.max(since)),
                     Some(TurnCheckpoint::Finished { recovered, .. }) => {
@@ -185,26 +160,19 @@ pub(super) fn read(
                 }
                 continue;
             }
-            // New CLI journals, like Direct API, persist each raw reading. Old
-            // CLI replies without a recorded marker can coexist in that file.
-            let usage = match (backend, row.kind.as_str()) {
-                (_, "usage") => row.usage,
-                (BackendId::ProviderCli(_), "message") => {
-                    // Compute the baseline before filtering by date.
-                    row.message
-                        .and_then(|m| reply_usage(backend, m, &mut prior_cost))
-                }
-                _ => None,
-            };
-            if (since..until).contains(&at)
-                && let Some(usage) = usage
+            if row.kind == "usage"
+                && let Some(usage) = row.usage
             {
-                let sample = Sample::usage(session, at, backend, &usage);
-                if sample.bill().is_some() {
-                    rows.push(sample);
-                }
+                billing.push(backend, at, usage);
+            } else if row.kind == "message"
+                && let Some(message) = row.message
+                && message.role == ConversationRole::Assistant
+                && let Some(reply) = message.reply
+            {
+                billing.reply(backend, at, &reply);
             }
         }
+        flush(&mut billing, &mut rows);
     }
     rows
 }
@@ -214,7 +182,7 @@ mod tests {
     use super::*;
     use crate::agent::journal::{JournalEntry, TurnCheckpointOutcome};
     use crate::agent::message_usage::message_usage_json;
-    use crate::agent::{ConversationMessage, DirectApiProvider};
+    use crate::agent::{ConversationMessage, DirectApiProvider, ProviderCliKind};
 
     fn seed(store: &JournalStore, backend: BackendId, session: &str) -> String {
         let id = AdapterRegistry::journal_id(backend, session).unwrap();

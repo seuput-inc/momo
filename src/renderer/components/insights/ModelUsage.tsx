@@ -12,6 +12,7 @@ import { modelSelector, usageByModel } from "../../lib/model-usage";
 import { useModelStore } from "../../stores/model";
 import { useSubagentsStore } from "../../stores/subagents";
 import { Card, ProgressBar, SectionLabel } from "../common";
+import { sessionCost } from "../layout/session-metrics";
 import { compactModelLabels, compactModelText, modelRefOf } from "../settings/providers/provider-marks";
 
 export function ModelUsage({ stats }: { stats: SessionStats }) {
@@ -55,7 +56,7 @@ export function ModelUsage({ stats }: { stats: SessionStats }) {
 								</span>
 								<span className="shrink-0 tabular-nums text-(--sc-text)">{formatTokens(row.tokens)}</span>
 								<span className="w-16 shrink-0 text-right tabular-nums text-(--sc-text-muted)">
-									{formatUsd(row.cost)}
+									{row.main ? sessionCost(stats.history ?? stats) : formatUsd(row.cost)}
 								</span>
 							</div>
 							<span className="truncate text-sc-xs text-(--sc-text-muted)">

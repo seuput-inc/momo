@@ -10,14 +10,22 @@ import { SectionLabel } from "../common";
 import { advisorSeverityBreakdown, hasAdvisorActivity, useAdvisorUsage } from "../layout/composer/AdvisorUsageRow";
 import { MetricCard, MetricGrid } from "../stats/shared";
 
-export function AdvisorInsights({ sessionCost, refreshKey }: { sessionCost: number; refreshKey: string | number }) {
+export function AdvisorInsights({
+	sessionCost,
+	refreshKey,
+}: {
+	sessionCost: number | null;
+	refreshKey: string | number;
+}) {
 	const t = useT();
 	const usage = useAdvisorUsage(false, refreshKey);
 	if (usage === null || !hasAdvisorActivity(usage)) return null;
 
-	const spend = sessionCost + usage.cost;
+	const spend = sessionCost === null ? null : sessionCost + usage.cost;
 	const costSub = [
-		spend > 0 ? t("insights.advisor.share", { percent: formatPercent((usage.cost / spend) * 100) }) : null,
+		spend !== null && spend > 0
+			? t("insights.advisor.share", { percent: formatPercent((usage.cost / spend) * 100) })
+			: null,
 		usage.subscription ? t("insights.advisor.listPrice") : null,
 	]
 		.filter(Boolean)

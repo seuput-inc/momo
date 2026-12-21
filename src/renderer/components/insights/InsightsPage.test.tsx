@@ -178,6 +178,23 @@ describe("InsightsPage", () => {
 		expect(document.querySelector("h2")?.textContent).toBe("Build the Tally app");
 	});
 
+	it.each([
+		[{ cost: 0, costKnown: false }, "—"],
+		[{ cost: 0, costKnown: true }, "$0"],
+		[{ cost: 2.82, costKnown: true, costPartial: true }, "~$2.82"],
+	])("shows %j consistently in the session overview and usage details", async (pricing, expected) => {
+		const omp = installOmp();
+		omp.getSessionStats.mockResolvedValue({ success: true, data: { ...stats, ...pricing } });
+		useSessionStore.getState().setStatus("ready", "/repo");
+		useSessionStore.setState({ sessionId: stats.sessionId });
+		useUiStore.getState().openInsights("stats", "session");
+		await mount();
+		const label = document.querySelector('.omp-metric-card [title="Cost"]');
+		expect(label?.parentElement?.querySelector("[data-metric-value]")?.textContent).toBe(expected);
+		const cost = [...document.querySelectorAll("dt")].find(node => node.textContent === "Cost");
+		expect(cost?.nextElementSibling?.textContent).toBe(expected);
+	});
+
 	it("shows premium requests only for a session that made some", async () => {
 		const omp = installOmp();
 		omp.getSessionStats.mockResolvedValue({
@@ -230,6 +247,12 @@ describe("InsightsPage", () => {
 		expect(text).toContain("Model calls");
 		expect(text).toContain("Advisories");
 		expect(text).toContain("Concern 2 · Nit 1");
+
+		// A partial bill cannot establish the advisor's share of the whole session.
+		omp.getSessionStats.mockResolvedValue({ success: true, data: { ...stats, costPartial: true } });
+		await act(async () => useSessionStore.setState({ statsPulse: 1 }));
+		expect(section?.textContent).toContain("$0.45");
+		expect(section?.textContent).not.toContain("of this session's spend");
 	});
 
 	it("leaves the advisor section out when the advisor cannot be read or never ran", async () => {

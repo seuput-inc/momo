@@ -378,7 +378,7 @@ impl ClaudeStreamParser {
                 if top_level && model.is_some() {
                     self.model.clone_from(&model);
                 }
-                self.ensure_turn_open(msg_id, model, events);
+                self.ensure_turn_open(msg_id, model.clone(), events);
 
                 // One call's usage is passed on once, at its `message_delta`; here only what the context holds as
                 // the call begins (its prompt), so the ring moves before a long answer ends.
@@ -387,6 +387,8 @@ impl ClaudeStreamParser {
                     .and_then(Value::as_object)
                     .map(parse_anthropic_usage)
                     .unwrap_or_default();
+                // A nested call can use a different model than the main conversation.
+                self.pending_step_usage.model = model;
                 if top_level {
                     let usage = &self.pending_step_usage;
                     let prompt = usage

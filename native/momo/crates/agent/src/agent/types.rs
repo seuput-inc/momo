@@ -1125,6 +1125,9 @@ pub enum ApprovalDecision {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
+    /// The model that produced this call (never part of a cumulative provider baseline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -1818,6 +1821,7 @@ mod tests {
             },
             AgentEvent::Usage {
                 usage: TokenUsage {
+                    model: None,
                     input_tokens: 100,
                     output_tokens: 42,
                     cache_read_tokens: 10,
