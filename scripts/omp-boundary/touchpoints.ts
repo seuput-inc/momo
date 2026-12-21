@@ -1885,6 +1885,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		tests: [
 			"scripts/tooling/bridge-capabilities.test.ts",
 			"scripts/tooling/bridge-work-context.test.ts",
+			"scripts/tooling/bridge-work-context-stock.test.ts",
 			"scripts/tooling/bridge-bot-write-guard.test.ts",
 			"scripts/tooling/bridge-bot-tool-commands-stock.test.ts",
 		],
