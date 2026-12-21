@@ -554,17 +554,7 @@ impl State {
 /// a reset would forget the person's switches and reopen the preview gate.
 pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
     match std::fs::read(file) {
-        Ok(bytes) => {
-            let value: Value = serde_json::from_slice(&bytes)
-                .map_err(|error| Fault::new("corrupt", format!("{}: {error}", file.display())))?;
-            let mut state: State = serde_json::from_value(value.clone())
-                .map_err(|error| Fault::new("corrupt", format!("{}: {error}", file.display())))?;
-            state.rules = Rules::normalize(field(&value, "rules"));
-            forget_lost_preview(&mut state);
-            validate(&state, now)
-                .map_err(|why| Fault::new("corrupt", format!("{}: {why}", file.display())))?;
-            Ok(state)
-        }
+        Ok(bytes) => parse_state(file, &bytes, now),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let state = State::fresh(now);
             write_state(file, &state)?;
@@ -572,6 +562,18 @@ pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
         }
         Err(error) => Err(super::tree::fault(&error, "open", file)),
     }
+}
+
+pub(super) fn parse_state(file: &Path, bytes: &[u8], now: u64) -> Result<State, Fault> {
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|error| Fault::new("corrupt", format!("{}: {error}", file.display())))?;
+    let mut state: State = serde_json::from_value(value.clone())
+        .map_err(|error| Fault::new("corrupt", format!("{}: {error}", file.display())))?;
+    state.rules = Rules::normalize(field(&value, "rules"));
+    forget_lost_preview(&mut state);
+    validate(&state, now)
+        .map_err(|why| Fault::new("corrupt", format!("{}: {why}", file.display())))?;
+    Ok(state)
 }
 
 /// Momo up to 0.7.1 let the seen preview age out of a full history (`record` kept the newest `RUN_LIMIT` runs,

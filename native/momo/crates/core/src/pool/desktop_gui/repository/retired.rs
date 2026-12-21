@@ -19,12 +19,54 @@ pub(in crate::pool) fn start(ctx: Ctx) {
     crate::pool::spawn(async move {
         tokio::time::sleep(Duration::from_secs(120)).await;
         while ctx.out.open() && !ctx.with(|p| p.quitting) {
+            if let Err(error) = sweep_temps(&ctx).await {
+                eprintln!("[worker-temp] {}", error.message);
+            }
             if let Err(error) = sweep(&ctx).await {
                 eprintln!("[worker-retirement] {}", error.message);
             }
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
+}
+
+// Independent of Git availability and project discovery. The desktop starts
+// this loop only for automatic care outside isolated profiles.
+async fn sweep_temps(ctx: &Ctx) -> R<()> {
+    let (events, profile) = ctx
+        .with(|p| {
+            p.desktop
+                .as_ref()
+                .map(|d| (d.events.clone(), d.profile.clone()))
+        })
+        .ok_or_else(crate::pool::no_desktop)?;
+    let candidates =
+        read::blocking(move || crate::disk::temp_cleanup::candidates(&profile)).await?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let stored = super::real_folders(desktop_control::stored_folders(ctx).await?).await;
+    for candidate in candidates {
+        if !ctx.out.open() || ctx.with(|p| p.quitting) {
+            break;
+        }
+        let Some(path) = candidate.path().to_str() else {
+            continue;
+        };
+        if candidate.held_by(&stored) {
+            continue;
+        }
+        let claim = if cfg!(windows) {
+            claim_folder(ctx, candidate.path()).await
+        } else {
+            claim_removal(ctx, &events, candidate.path()).await
+        };
+        let Ok(_claim) = claim else { continue };
+        if !windows_lifecycle::pending_exit_in(ctx.out.id(), path) {
+            read::blocking(move || candidate.retire()).await?;
+        }
+    }
+    Ok(())
 }
 
 // The ownership marker survives removal of the last checkout. A marker is

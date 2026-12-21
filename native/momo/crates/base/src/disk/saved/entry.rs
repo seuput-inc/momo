@@ -96,7 +96,11 @@ impl<'a> Entry<'a> {
         Self::in_dir(directory(root)?, relative, create)
     }
 
-    pub(super) fn in_dir(root_handle: File, relative: &'a Path, create: bool) -> io::Result<Self> {
+    pub(in crate::disk) fn in_dir(
+        root_handle: File,
+        relative: &'a Path,
+        create: bool,
+    ) -> io::Result<Self> {
         let name = relative.file_name().ok_or_else(unsafe_path)?;
         if relative
             .components()
@@ -287,7 +291,39 @@ impl<'a> Entry<'a> {
         }
     }
 
-    pub(super) fn remove(&self) -> io::Result<()> {
+    pub(in crate::disk) fn open_directory(&self) -> io::Result<File> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, openat};
+            let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW;
+            Ok(openat(&self.parent, self.name, flags, Mode::empty())?.into())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let path = self.parent.join(self.name);
+            // A cwd or another handle denying delete sharing keeps the tree.
+            File::options()
+                .access_mode(0x10000)
+                .custom_flags(0x0200_0000 | 0x0020_0000)
+                .open(&path)?;
+            directory(&path)
+        }
+    }
+
+    pub(in crate::disk) fn remove_empty_directory(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{AtFlags, unlinkat};
+            Ok(unlinkat(&self.parent, self.name, AtFlags::REMOVEDIR)?)
+        }
+        #[cfg(windows)]
+        {
+            std::fs::remove_dir(self.parent.join(self.name))
+        }
+    }
+
+    pub(in crate::disk) fn remove(&self) -> io::Result<()> {
         #[cfg(unix)]
         {
             Ok(rustix::fs::unlinkat(
