@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.30] - 2026-12-21
+
+채팅에서 첨부 파일은 이름만 보이고, 작업상자를 접어도 최근 단계를 실시간으로 확인할 수 있습니다.
+
+- **파일 첨부** — 파일을 선택하거나 붙여넣거나 끌어 놓으면 입력창에 파일 이름이 칩으로 표시됩니다. 칩을 지우면 첨부가 취소되고, 글 없이 파일만 보낼 수도 있습니다. 전송할 때만 `@경로`를 붙이고 말풍선에는 파일 카드를 표시합니다. 직접 입력한 경로는 그대로 보입니다. 앱에서 처리하는 슬래시 명령에는 첨부 파일을 넘기지 않고 칩을 남겨 둡니다. (#936)
+- **작업 미리보기** — 작업상자를 접으면 최근 세 단계가 보입니다. 네 단계부터는 바로 앞 단계도 위쪽에 반 줄만 흐리게 표시합니다. 작업이 진행되면 미리보기가 최신 단계를 따라갑니다. (#937)
+- **작업 타임라인** — 왼쪽 세로선에 단계별 상태를 표시하고 도구와 작업 내용을 한 줄로 묶었습니다. 제목을 터치해도 작업상자가 펼쳐지거나 접힙니다. (#935)
+- **채팅 속 시각 자료** — 다이어그램, 미디어, 파일, 코드 변경 내용을 대화 안에서 바로 볼 수 있습니다. 전체를 감싸던 테두리를 없애고 개별 카드의 테두리는 유지했습니다. 별도 미리보기는 웹 페이지와 사용자 지정 HTML 등에 사용합니다. (#932)
+- **질문과 답변** — 선택지와 입력란을 같은 형식으로 표시하고 겹친 테두리를 없앴습니다. 권한 승인 요청은 별도 카드에서 처리합니다. (#933)
+- **봇 카드** — 작업 메모, 봇 만들기 제안, 다른 봇에 보낸 요청, 추가한 도구와 자동화 실행 결과를 같은 형식으로 정리했습니다. 좁은 휴대폰 화면에서도 버튼을 누르기 쉽도록 조정했습니다. 로그인이나 삭제가 진행 중일 때는 중복 조작을 막고, 도구 삭제에 실패해도 로그인 상태를 유지합니다. (#934)
+
+<!-- en -->
+
+Chat now shows attachments by filename and keeps the latest steps in view even when you collapse the work card.
+
+- **File attachments** — Picking, pasting or dropping a file adds a filename chip to the composer. Remove the chip to detach the file, or send the file on its own. Momo adds the `@path` only when sending and shows a file card in the message. Paths you type stay visible. Slash commands handled by the app leave attachments in the composer. (#936)
+- **Work preview** — A collapsed work card shows up to three recent steps in full. If there are more, the preceding step appears as a faded half row at the top. The preview follows the latest step as work progresses. (#937)
+- **Work timeline** — Each step’s status appears on a vertical line to the left. The tool and its action share one row. Tapping the title now expands or collapses the card. (#935)
+- **Visuals in chat** — View diagrams, media, files and code changes directly in the conversation. Individual cards keep their borders without an extra frame around the whole group. Separate previews remain available for web pages and custom HTML. (#932)
+- **Questions and answers** — Choices and text fields use a consistent layout with no double borders. Permission requests still use a separate approval card. (#933)
+- **Bot cards** — Item notes, bot creation suggestions, requests to other bots, newly added tools and automation results share a common layout. Buttons are easier to tap on narrow phones. Momo blocks repeat taps during sign-in or removal and keeps you signed in if removing a tool fails. (#934)
+
 ## [0.18.29] - 2026-12-21
 
 구독이나 CLI로 사용한 토큰도 모델별 API 단가로 환산한 비용을 확인할 수 있습니다.
