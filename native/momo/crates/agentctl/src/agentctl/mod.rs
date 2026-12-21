@@ -13,6 +13,7 @@ pub mod runtime;
 pub mod service;
 pub mod spawn_folder;
 pub mod target_answer;
+pub mod trace;
 
 use crate::server::Registry;
 
