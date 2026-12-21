@@ -42,6 +42,9 @@ export const WAIT = "WAIT-MARK run";
 /** Three shell steps then a reply. The first model request waits for `release`; the first shell needs an interrupt. */
 export const STEPS = "STEPS-MARK run";
 
+/** One queued steer per step, so every shell needs to stay alive until interrupted. */
+export const STEER_STEPS = `STEER-${STEPS}`;
+
 /** Same gate, but all three shells finish on their own for messages that don't interrupt a running command. */
 export const QUICK_STEPS = `QUICK-${STEPS}`;
 
@@ -168,9 +171,9 @@ export async function startProvider(): Promise<Provider> {
 					arrived.resolve();
 					await released.promise;
 				}
-				// A steer or urgent aside backgrounds the first shell. It must outlive the test: if it finishes
-				// during the last reply, stock sends its completion notice in an extra model request.
-				const interruptible = results === 0 && !body.includes(QUICK_STEPS);
+				// Stock backgrounds a shell for each queued steer. Keep every such job alive until teardown
+				// so a completion notice cannot trigger a separate model request during the last reply.
+				const interruptible = body.includes(STEER_STEPS) || (results === 0 && !body.includes(QUICK_STEPS));
 				const command = interruptible ? "sleep 300" : `echo step-${results + 1}`;
 				reply([{ id: `call_s${results + 1}`, name: shell, args: { command } }]);
 				return;

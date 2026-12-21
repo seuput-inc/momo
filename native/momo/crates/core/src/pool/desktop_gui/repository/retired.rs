@@ -489,7 +489,9 @@ mod tests {
         fs::write(dir.join("saved.json"), r#"[{"branch":"momo/agent/saved"}]"#).unwrap();
         let git = git();
         let saved = saved_branches(&dir).unwrap();
-        let held = [root.join("stored").to_string_lossy().into_owned()];
+        // Match sweep's normalization when TMPDIR is an alias such as /var on macOS.
+        let stored = root.join("stored").to_string_lossy().into_owned();
+        let held = super::super::real_folders(vec![stored]).await;
         let mut pass = Pass {
             ctx: &ctx,
             cutoff: SystemTime::UNIX_EPOCH,

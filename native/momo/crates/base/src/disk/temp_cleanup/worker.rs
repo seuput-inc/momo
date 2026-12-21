@@ -6,19 +6,19 @@ pub const ROOT: &str = "momo-worker-scratch";
 pub const RANDOM: usize = 20;
 
 pub fn private_root(path: &Path) -> bool {
-    if path.file_name().is_none_or(|name| name != ROOT)
-        || !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !crate::fs::disk::linked(&m))
-        || !fs::canonicalize(path).is_ok_and(|real| real == path)
-    {
-        return false;
-    }
+    let valid_root = path.file_name().is_some_and(|name| name == ROOT)
+        && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !crate::fs::disk::linked(&m))
+        && fs::canonicalize(path).is_ok_and(|real| real == path);
     #[cfg(windows)]
     {
-        true
+        valid_root
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        if !valid_root {
+            return false;
+        }
         #[cfg(target_os = "macos")]
         let uid = crate::sys::own_uid();
         #[cfg(not(target_os = "macos"))]
