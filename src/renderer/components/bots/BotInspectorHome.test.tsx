@@ -2418,6 +2418,7 @@ it("names an unindexed Home in the title bar and opens it directly from the Bots
 			),
 		);
 		expect(document.querySelector("h1")?.textContent).toBe("Maple Home chat");
+		await act(async () => vi.dynamicImportSettled());
 		const openFromEverySurface = async () => {
 			await click('[data-bots-page-row="maple"]');
 			for (const [group, text] of [

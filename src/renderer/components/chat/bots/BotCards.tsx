@@ -102,7 +102,10 @@ const FRAME_CONTENT = cx(
 	"[&_[data-a2ui-row]:last-child>button]:min-h-8 [&_[data-a2ui-row]:last-child>button]:text-sc-sm @max-[420px]/card:[&_[data-a2ui-row]:last-child>button]:flex-1",
 	"[&_[data-a2ui-surface]>div>:nth-child(2)]:font-semibold [&_[data-a2ui-surface]>div>:nth-child(2)]:**:text-(--sc-text)!",
 );
-const INLINE_ACTION = "[&_button]:min-h-6 [&_button]:px-0 [&_button]:text-sc-sm [&_button]:text-inherit";
+// layout.css gives standalone touch buttons the full row minimum outside Tailwind's layers.
+// Inline actions keep their compact box, with the shared ::after extending the touch target.
+const INLINE_ACTION =
+	"[&_button]:min-h-6! [&_button]:min-w-0! [&_button]:p-0 [&_button]:block [&_button]:truncate! [&_button]:text-sc-sm [&_button]:text-inherit";
 
 function HideButton({ kind }: { kind: BotCardKind }) {
 	const t = useT();
@@ -160,7 +163,7 @@ function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; t
 	const open = bot && number > 0 ? () => showBotItemInPanel(bot, item?.id ?? number) : undefined;
 	const icon = shown ? <ItemStatusIcon status={shown} /> : <ListTodo aria-hidden className="size-(--sc-icon-sm)" />;
 	const tooltip = shown ? `${label}, ${statusName(shown, t)}` : label;
-	// The kit chip owns the live glyph and status tooltip. Its only control is the catalog Button.
+	// Keep the button static even on touch so its ::after covers the chip, including the status glyph.
 	return (
 		<Chip
 			className="relative max-w-64 shrink focus-within:ring-2 focus-within:ring-(--sc-focus-ring)"
@@ -171,7 +174,7 @@ function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; t
 			<A2uiSurface
 				className={cx(
 					PLAIN,
-					"[&_button]:block [&_button]:truncate! [&_button]:min-h-0 [&_button]:p-0 [&_button]:text-sc-xs [&_button]:text-inherit [&_button]:after:absolute [&_button]:after:inset-0 [&_p]:truncate [&_p]:text-sc-xs [&_p]:text-(--sc-text-secondary)",
+					"[&_button]:block [&_button]:truncate! [&_button]:static! [&_button]:min-h-0! [&_button]:min-w-0! [&_button]:p-0 [&_button]:text-sc-xs [&_button]:text-inherit [&_button]:after:absolute [&_button]:after:inset-0 [&_p]:truncate [&_p]:text-sc-xs [&_p]:text-(--sc-text-secondary)",
 				)}
 				fallback={<span>{label}</span>}
 				messages={itemSurface(label, !!open)}
@@ -247,6 +250,10 @@ export function ItemNote({ message }: { message: AgentMessage }) {
 	const changes = parseItemMail(text(details?.text));
 	if (changes.length === 0) return null;
 	const shown = all ? changes : changes.slice(0, CHANGES_SHOWN);
+	const more =
+		changes.length > shown.length
+			? t("chat.botCards.item.more", { count: String(changes.length - shown.length) })
+			: "";
 	return (
 		<div className="flex flex-col ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-bot-item-note>
 			{shown.map(change => {
@@ -272,12 +279,11 @@ export function ItemNote({ message }: { message: AgentMessage }) {
 					</Row>
 				);
 			})}
-			{changes.length > shown.length && (
+			{more && (
 				<A2uiSurface
 					className={cx("ms-5.5 self-start text-(--sc-text-muted)", INLINE_ACTION)}
-					messages={moreItemsSurface(
-						t("chat.botCards.item.more", { count: String(changes.length - shown.length) }),
-					)}
+					fallback={<span className="ms-5.5 truncate text-sc-xs text-(--sc-text-muted)">{more}</span>}
+					messages={moreItemsSurface(more)}
 					onAction={action => {
 						if (action.name === "more") setAll(true);
 					}}
@@ -406,7 +412,13 @@ function RequestCard({
 		<Row
 			below={
 				<>
-					{why && <A2uiSurface className={cx("ms-5.5", PLAIN)} messages={requestFailure(why)} />}
+					{why && (
+						<A2uiSurface
+							className={cx("ms-5.5", PLAIN)}
+							fallback={<p className="ms-5.5 truncate text-sc-xs text-(--sc-danger)">{why}</p>}
+							messages={requestFailure(why)}
+						/>
+					)}
 					{open && (
 						<div className="ms-5.5 border-s-2 border-(--sc-line) ps-2 text-(--sc-text-secondary)">
 							<A2uiSurface
@@ -430,7 +442,7 @@ function RequestCard({
 				size={16}
 			/>
 			<A2uiSurface
-				className={cx("font-medium", INLINE_ACTION, PLAIN)}
+				className={cx("font-medium", bot && "max-w-[40%] shrink-0", INLINE_ACTION, PLAIN)}
 				fallback={<span>{bot?.name ?? target.name}</span>}
 				messages={requestSurface(
 					bot?.name ?? target.name,
@@ -501,18 +513,19 @@ function ToolAddedCard({ args, result }: { args: Record<string, unknown>; result
 					{busy && <Spinner size="sm" spin />}
 					<HideButton kind="toolsAdded" />
 				</div>
-				<A2uiSurface
-					className={cx(
-						FRAME_CONTENT,
-						busy && "[&_[data-a2ui-row]:first-child]:pe-12!",
-						"[&_[data-a2ui-surface]>div>:nth-child(2)]:font-mono",
-						removed &&
-							"[&_[data-a2ui-surface]>div>:nth-child(2)]:line-through [&_[data-a2ui-surface]>div>:nth-child(2)]:opacity-60",
-					)}
-					inert={busy}
-					messages={toolSurface(t, name, removed, showSignIn)}
-					onAction={action => run(action.name)}
-				/>
+				<div inert={busy} className={busy ? "opacity-60" : undefined}>
+					<A2uiSurface
+						className={cx(
+							FRAME_CONTENT,
+							busy && "[&_[data-a2ui-row]:first-child]:pe-12!",
+							"[&_[data-a2ui-surface]>div>:nth-child(2)]:font-mono",
+							removed &&
+								"[&_[data-a2ui-surface]>div>:nth-child(2)]:line-through [&_[data-a2ui-surface]>div>:nth-child(2)]:opacity-60",
+						)}
+						messages={toolSurface(t, name, removed, showSignIn)}
+						onAction={action => run(action.name)}
+					/>
+				</div>
 			</CardFrame>
 		</div>
 	);

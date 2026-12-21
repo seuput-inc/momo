@@ -173,10 +173,15 @@ describe("bot card surfaces", () => {
 		expect(useToastStore.getState().toasts[0]?.title).toBe("Couldn't sign in");
 		await click(action("Sign in"));
 		expect(rpc.mcpReauth).toHaveBeenCalledWith("docs_server");
-		expect(action("Remove")?.getAttribute("aria-disabled")).toBe("true");
+		// HTML inert keeps busy controls out of the tab order. A2UI inert would explain
+		// the delay as an agent no longer waiting for a reply.
+		expect(action("Remove")?.closest("[aria-busy=true] [inert]")).toBeTruthy();
+		expect(action("Remove")?.hasAttribute("aria-disabled")).toBe(false);
+		expect(action("Sign in")?.hasAttribute("aria-disabled")).toBe(false);
 		await click(action("Remove"));
 		expect(rpc.mcpAction).not.toHaveBeenCalled();
 		await act(async () => finish({ success: true }));
+		expect(action("Remove")?.closest("[inert]")).toBeNull();
 		expect(action("Sign in")).toBeUndefined();
 		await click(action("Remove"));
 		expect(useToastStore.getState().toasts.at(-1)?.title).toBe("Couldn't remove the tool");
