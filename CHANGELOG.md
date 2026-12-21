@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.29] - 2026-12-21
+
+구독이나 CLI로 사용한 토큰도 모델별 API 단가로 환산한 비용을 확인할 수 있습니다.
+
+- **API 비용 환산** — 공급자가 비용을 알려 주지 않으면 `pi-catalog`에서 가져온 129개 모델의 내장 단가표로 입력·출력·캐시 읽기·쓰기 비용을 계산합니다. 단가는 토큰 100만 개당 미국 달러 기준이며, 모델에 따라 요청 시점과 캐시를 포함한 프롬프트 길이에 맞는 요금을 적용합니다. (#930)
+- **중복 계산 방지** — Codex의 입력에서 캐시 읽기 토큰을 뺀 뒤 캐시 요금을 따로 계산합니다. Claude Code와 Antigravity는 입력과 캐시 사용량을 따로 보고하므로 그대로 계산합니다. 공급자가 보고한 금액은 0달러여도 우선 반영합니다. Claude Code가 나중에 누적 비용을 보내면 해당 턴의 추정액을 새로 정산된 금액으로 교체합니다.
+- **누락 비용 복원** — 오늘과 어제의 봇 사용 기록에서 빠진 비용을 자동으로 채웁니다. 세션별로 해당 날짜의 전체 토큰 수, 프롬프트 토큰 수, 캐시 읽기 토큰 수가 기존 원장과 모두 일치하고 다시 계산한 금액이 기존 금액 이상일 때만 반영합니다.
+- **비용 표시** — 봇 상태 팝오버와 세션 통계의 비용란에는 공급자 금액과 모델 단가가 모두 없으면 `—`를, 일부만 계산할 수 있으면 `~$2.82`처럼 금액 앞에 `~`를 표시합니다. 상태바도 같은 기준으로 비용을 표시하며, 오늘 비용을 전혀 계산할 수 없으면 두 날짜 모두 토큰 수로 비교합니다.
+
+<!-- en -->
+
+You can now see what the tokens you used through a subscription or CLI would cost at each model’s API rates.
+
+- **API cost estimates** — When the provider omits the cost, Momo prices input, output, cache reads and cache writes using a built-in table of 129 models from `pi-catalog`. Rates are in US dollars per million tokens. Where applicable, Momo uses the rates in effect at the time of the request and the long-context tier for the full prompt length, including cached tokens. (#930)
+- **Avoiding double counting** — Momo subtracts cache reads from Codex input before pricing them separately. Claude Code and Antigravity already report input and cache usage separately. Provider amounts take precedence, including zero. When Claude Code reports a cumulative cost later, Momo replaces the estimate for that turn with the newly reported portion of the total.
+- **Recovering missing costs** — Momo automatically fills gaps in today’s and yesterday’s bot usage costs. For each session and day, the total, prompt and cache-read token counts must all match the existing ledger, and the recalculated amount must be at least as high as the recorded amount.
+- **Cost display** — The bot status popover and session statistics show `—` when neither a provider amount nor a model rate is available. Partial totals start with `~`, as in `~$2.82`. The status bar follows the same pricing rules and compares token counts for both days if no cost is available for today.
+
 ## [0.18.28] - 2026-12-21
 
 봇이 새 세션에서도 이전 대화에서 공유한 메시지와 링크를 다시 찾을 수 있습니다.
