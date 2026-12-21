@@ -565,6 +565,16 @@ impl MailOutbox {
         Some((replay.source.clone(), replay.report.clone()))
     }
 
+    /// An accepted delivery still awaiting journaling, or the receipt kept after journaling.
+    pub(crate) fn delivered_done_id(&self, id: &str) -> bool {
+        let state = self.state();
+        state.receipts.iter().any(|receipt| receipt.id == id)
+            || state
+                .entries
+                .iter()
+                .any(|(mail, replay)| mail.id == id && replay.confirmed)
+    }
+
     pub(crate) fn confirmed_done(&self, mail: &OutboxMail) -> bool {
         self.state()
             .entries

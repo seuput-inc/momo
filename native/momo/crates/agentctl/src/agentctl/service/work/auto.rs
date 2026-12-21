@@ -44,14 +44,29 @@ const UNREPLIED: &str =
 pub(super) struct SavedEnding {
     pub empty: bool,
     pub assistant: bool,
+    pub assigned_first: bool,
     pub dispatch: u64,
     pub ending: TranscriptEnding,
 }
 
 impl SavedEnding {
-    fn of(messages: &[AgentMessage]) -> SavedEnding {
+    pub(super) fn of(messages: &[AgentMessage]) -> SavedEnding {
         SavedEnding {
             empty: messages.is_empty(),
+            assigned_first: messages
+                .iter()
+                .find(|m| {
+                    matches!(m.role.as_str(), "user" | "assistant") && m.synthetic != Some(true)
+                })
+                .is_some_and(|m| {
+                    m.role == "user"
+                        && (m.attribution.as_deref() == Some("agent")
+                            || super::super::wrap::parse_agent_message(
+                                &super::super::text::content_text(m.content.as_ref()),
+                            )
+                            .is_some())
+                        && super::super::text::journal_marks(std::slice::from_ref(m)).dispatch == 1
+                }),
             dispatch: super::super::text::journal_marks(messages).dispatch,
             assistant: messages.iter().any(|message| message.role == "assistant"),
             ending: transcript_ending(messages),
@@ -521,12 +536,12 @@ impl AgentControl {
             }
             let item_finished = self.worker_item_finished(tab);
             // A known parent can leave restored=false on a sleeping, turn-zero worker.
-            // Only an exact closed-item binding may recover it from saved history.
+            // A shared checkout has no worktree. Require a binding or a fresh bot spawn.
+            let spawned = bot && tab.agent_worker && self.bot_spawn(tab);
             let recovered;
-            let tab = if item_finished == Some(true)
+            let tab = if (item_finished == Some(true) || spawned)
                 && tab.agent_worker
                 && !tab.restored
-                && tab.worktree.is_some()
                 && tab.status == TabStatus::Asleep
                 && tab.last_run.is_none()
                 && tab.close_turn.as_ref().is_some_and(|turn| turn.turn == 0)
@@ -540,11 +555,17 @@ impl AgentControl {
             } else {
                 tab
             };
+            let throwaway = self.mem().throwaway.contains(&tab.tab_id);
+            let working_check = bot
+                && item_finished == Some(false)
+                && self.worker_item_released(tab, |work| throwaway || work.review) == Some(true);
             let mut cleanup = {
                 let mem = self.mem();
-                if item_finished == Some(false) {
+                if working_check {
+                    Some(Cleanup::WorkingItem { throwaway })
+                } else if item_finished == Some(false) {
                     None
-                } else if mem.throwaway.contains(&tab.tab_id) {
+                } else if throwaway {
                     Some(Cleanup::Throwaway)
                 } else if item_finished == Some(true) {
                     Some(Cleanup::ItemClosed)
@@ -552,6 +573,9 @@ impl AgentControl {
                     && mem.reviewed.get(&tab.tab_id) == Some(&tab.close_turn)
                 {
                     Some(Cleanup::Merged)
+                } else if spawned {
+                    // Use the regular done mailbox even for a plain answer or terminal failure.
+                    Some(Cleanup::Reported)
                 } else {
                     None
                 }
@@ -633,6 +657,9 @@ impl AgentControl {
                 bot && facts.answered && super::super::messages::review_decision(&answer).is_some();
             if bot
                 && (collected || restoring)
+                && !spawned
+                && !working_check
+                && facts.ended != Ended::Failed
                 && !saved_done
                 && !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id)
                 && !(facts.answered
@@ -678,15 +705,8 @@ impl AgentControl {
                 cleanup = Some(Cleanup::Reported);
                 facts.throwaway = true;
             }
-            if item_finished == Some(false) {
-                if !bot || cleanup.is_none() {
-                    continue;
-                }
-                let throwaway = self.mem().throwaway.contains(&tab.tab_id);
-                if self.worker_item_released(tab, |work| throwaway || work.review) != Some(true) {
-                    continue;
-                }
-                cleanup = Some(Cleanup::WorkingItem { throwaway });
+            if item_finished == Some(false) && !working_check {
+                continue;
             }
             if finished && cleanup.is_some() {
                 facts.collected = true;
@@ -852,7 +872,7 @@ impl AgentControl {
                 let marks = self.journal_marks(&tab.tab_id).await;
                 self.mailbox.seed(&tab.tab_id, marks.dispatch);
             }
-            if transcript_ending(&self.transcript(tab, false).await).reported_done {
+            if transcript_ending(&self.transcript(tab, false).await).delivered {
                 return Ok(false);
             }
         }
@@ -1163,7 +1183,12 @@ impl AgentControl {
                 && transcript.as_ref().is_none_or(|read| read.empty))
                 || ending.as_ref().is_some_and(|e| e.person_prompted));
         let saved_done = tab.restored
-            && ending.as_ref().is_some_and(|e| e.delivered)
+            && transcript.as_ref().is_some_and(|saved| {
+                saved.ending.delivered
+                    || (tab.device.is_none()
+                        && self
+                            .saved_delivery(tab.session_path.as_deref().unwrap_or_default(), saved))
+            })
             && !self.mailbox.knows(&tab.tab_id);
         // A turn that ended with no word or call after the message it was handed never took it (its backend ended the
         // turn before the reply, #185): the last answer is an earlier message's, never told as this one's.

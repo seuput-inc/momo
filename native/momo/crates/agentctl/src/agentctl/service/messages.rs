@@ -14,7 +14,6 @@
 //! Already shared: `find`, `open`, `send_target`, `own_closed`, `session_state`, `refuse_hidden`, `mailbox`.
 
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 use super::fail::{Fail, R, fail};
@@ -50,6 +49,10 @@ use crate::agentctl::rules::mail::{
 use crate::agentctl::rules::pickup::parse_worker_result;
 
 mod item_mail;
+
+pub(super) fn report_id(parts: &[&str]) -> String {
+    crate::sha256_hex(parts.join("\0").as_bytes())[..24].to_owned()
+}
 
 // A standalone decision or labelled verdict, never a mention of a possible
 // decision in the body of a review. Conflicting verdicts are inconclusive.
@@ -1330,13 +1333,7 @@ impl AgentControl {
                     }
                 }
             }
-            let joined = parts.join("\u{0}");
-            let digest = Sha256::digest(joined.as_bytes());
-            digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()[..24]
-                .to_owned()
+            report_id(&parts)
         };
         let text = [
             Some(args.text.clone()),
