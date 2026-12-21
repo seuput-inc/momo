@@ -28,6 +28,7 @@ pub mod codex_shared;
 pub mod context_compiler;
 pub mod detect;
 pub mod direct_api;
+mod image_budget;
 mod instructions;
 pub mod shared_server;
 

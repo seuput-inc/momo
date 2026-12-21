@@ -76,6 +76,8 @@ impl InlineMedia {
     }
 }
 
+pub(super) const MAX_IMAGES: usize = 20;
+
 pub fn validate(backend: BackendId, attachments: &[TurnAttachment]) -> Result<(), AgentError> {
     // Antigravity admits only a bounded subset to ACP and turns the rest into file references.
     let demotes = backend == BackendId::ProviderCli(ProviderCliKind::Antigravity);
@@ -95,9 +97,9 @@ pub fn validate(backend: BackendId, attachments: &[TurnAttachment]) -> Result<()
             });
         }
         images += usize::from(image);
-        if images > 20 && !demotes {
+        if images > MAX_IMAGES && !demotes {
             return Err(AgentError::InvalidSpec {
-                message: "At most 20 images may be attached".into(),
+                message: format!("At most {MAX_IMAGES} images may be attached"),
             });
         }
         if !(demotes && att.path.is_some() && att.data_base64.is_none()) {

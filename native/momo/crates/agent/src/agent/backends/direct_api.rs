@@ -33,7 +33,7 @@ use tokio_rustls::TlsConnector;
 use url::{Host, Position, Url};
 
 use super::detect::{TurnCancelSlot, resolve_env_base_url_in};
-use super::{Sessions, lookup_session};
+use super::{Sessions, image_budget, lookup_session};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::effort::Adaptive;
 use crate::agent::journal::{
@@ -535,6 +535,8 @@ fn build_request(
     sub_provider: Option<&str>,
 ) -> Result<DirectApiHttpRequest, AgentError> {
     let tools = prefix.tools;
+    let projected = image_budget::for_request(messages);
+    let messages = projected.as_ref();
     let paired = paired_tool_history(messages);
     let messages = paired.as_deref().unwrap_or(messages);
     let backend = BackendId::DirectApi(provider);
@@ -781,10 +783,12 @@ fn build_user_content(
     }
     for att in &msg.attachments {
         let mime = att.mime_type.trim().to_ascii_lowercase();
-        if mime.starts_with("image/")
-            && let Some(data) = att.data_base64.as_deref().filter(|d| !d.trim().is_empty())
-        {
-            blocks.push(image(att, &mime, data));
+        if mime.starts_with("image/") {
+            match att.data_base64.as_deref() {
+                Some(data) if !data.trim().is_empty() => blocks.push(image(att, &mime, data)),
+                None => blocks.push(text(&format!("[image left out: {}]", att.name.trim()))),
+                _ => {}
+            }
         } else if is_supported_text_mime(&mime)
             && let Some(decoded) = decode_text_attachment(att)
         {
@@ -1834,8 +1838,13 @@ fn context_bytes(message: &ConversationMessage) -> usize {
         + message
             .attachments
             .iter()
-            .filter_map(|a| a.data_base64.as_ref())
-            .map(String::len)
+            // Base64 is transport overhead. Estimate visual context separately
+            // so one screenshot cannot cause a whole conversation summary.
+            .map(|a| match &a.data_base64 {
+                Some(_) if image_budget::is_image(a) => 2048,
+                Some(data) => data.len(),
+                None => a.name.len() + 20,
+            })
             .sum::<usize>()
         + message
             .tool_calls
@@ -3040,7 +3049,10 @@ impl AgentAdapter for DirectApiAdapter {
                     spec.effort.clone_from(&input.effort);
                     spec
                 });
-                let mut messages = runtime.history.relock().clone();
+                // Snapshot only the recent pictures, including after journal resume.
+                // build_request also handles new steers and standalone HTTP callers.
+                let mut messages =
+                    image_budget::for_request(&runtime.history.relock()).into_owned();
                 let mut stage = Stage::Start;
                 let mut toolset = Toolset::new(runtime.loaded_tools.clone());
                 toolset.refresh(&tools, &turn_spec, &input, stage);
@@ -6576,6 +6588,138 @@ pub mod tests {
         )
         .expect("OPENAI_BASE_URL request builds cleanly");
         assert_eq!(req2.url, "https://litellm.example.com/v1/chat/completions");
+    }
+
+    #[test]
+    fn image_budget_replaces_only_old_images_in_every_wire_format() {
+        let spec = SessionSpec::new("photos", "/repo");
+        let mut mixed = crate::agent::attachments::pictures();
+        mixed[0].mime_type = " IMAGE/PNG ".into();
+        mixed.insert(
+            1,
+            TurnAttachment {
+                name: "note".into(),
+                mime_type: "text/plain".into(),
+                data_base64: Some("b2s=".into()),
+                path: None,
+                client_message_id: None,
+            },
+        );
+        let history = [
+            ConversationMessage::user_with_attachments("", mixed),
+            ConversationMessage::user_with_attachments(
+                "now",
+                vec![crate::agent::attachments::pictures().remove(0); 19],
+            ),
+        ];
+        for provider in [
+            DirectApiProvider::Anthropic,
+            DirectApiProvider::OpenAi,
+            DirectApiProvider::Google,
+            DirectApiProvider::OpenRouter,
+            DirectApiProvider::OpenAiCompatible,
+        ] {
+            let req =
+                build_http_request(provider, &spec, &history, &[], Some("test"), None).unwrap();
+            let key = if provider == DirectApiProvider::OpenAi {
+                "input"
+            } else {
+                "messages"
+            };
+            let earlier = &req.body[key][0]["content"];
+            assert_eq!(earlier[0]["text"], "[image left out: image.png]");
+            assert_eq!(earlier[0]["type"], earlier[1]["type"]);
+            assert_eq!(earlier[1]["text"], "[Attachment: note]\nok");
+            assert!(earlier[2].to_string().contains("Ag=="));
+            assert_eq!(req.body[key][1]["content"].as_array().unwrap().len(), 20);
+        }
+    }
+
+    #[test]
+    fn image_budget_does_not_charge_base64_as_text_or_summarize_recent_evidence() {
+        let mut photos = crate::agent::attachments::pictures();
+        photos[0].data_base64 = Some("AAAA".repeat(100_000));
+        let history = [
+            ConversationMessage::user_with_attachments("compare these", photos),
+            ConversationMessage::assistant("ok"),
+            ConversationMessage::user("what changed?"),
+        ];
+        let (wire, changed) = ContextProjection::default().project(&history, 128_000, false);
+        assert!(!changed);
+        assert_eq!(wire, history);
+    }
+
+    #[tokio::test]
+    async fn image_budget_survives_resume_and_tool_rounds_without_rewriting_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("note.txt"), "ok").unwrap();
+        let original = root.join("old.png");
+        fs::write(&original, [1]).unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            text_round("first"),
+            tool_use_round("read"),
+            text_round("second"),
+        ]));
+        let adapter = || {
+            DirectApiAdapter::new(
+                DirectApiProvider::Anthropic,
+                Arc::new(LocalToolExecutor::with_root(root)),
+            )
+            .with_api_key("test")
+            .with_journal_dir(root)
+            .with_transport(transport.clone())
+        };
+        let first = adapter();
+        let spec = SessionSpec::new("photos", root);
+        let (mut session, mut events) = start_session(&first, spec.clone()).await;
+        let mut input = TurnInput::text("earlier");
+        let mut old = crate::agent::attachments::pictures().remove(0);
+        old.name = "old.png".into();
+        old.path = Some(original.clone());
+        input.attachments = vec![old; 20];
+        first.send_turn(&session, input.clone()).await.unwrap();
+        finished_turn(&mut events).await;
+        let handle = first.hibernate(&mut session).await.unwrap();
+        let store = JournalStore::new(root);
+        let path = store.path_for(&handle.native_id).unwrap();
+        let before = fs::read(&path).unwrap();
+        let blob = root.join("images").join(crate::sha256_hex(b"AQ=="));
+        assert_eq!(fs::read(&blob).unwrap(), b"AQ==");
+
+        let second = adapter();
+        let mut resumed = second.resume(handle.clone(), spec).await.unwrap();
+        let mut current = TurnInput::text("current");
+        current.attachments = crate::agent::attachments::pictures();
+        second.send_turn(&resumed, current).await.unwrap();
+        finished_turn(resumed.events_mut().unwrap()).await;
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 3);
+        for request in &requests[1..] {
+            let messages = &request.body["messages"];
+            let earlier = messages[0]["content"].as_array().unwrap();
+            assert_eq!(earlier[0]["text"], "earlier");
+            assert_eq!(earlier.len(), 21);
+            assert!(
+                earlier[1..3]
+                    .iter()
+                    .all(|b| b["text"].as_str().unwrap().contains("old.png"))
+            );
+            assert!(earlier[3..].iter().all(|b| b["source"]["data"] == "AQ=="));
+            assert_eq!(messages[2]["content"][1]["source"]["data"], "AQ==");
+            assert_eq!(messages[2]["content"][2]["source"]["data"], "Ag==");
+        }
+        assert!(fs::read(path).unwrap().starts_with(&before));
+        assert_eq!(fs::read(blob).unwrap(), b"AQ==");
+        assert_eq!(fs::read(original).unwrap(), [1]);
+        assert_eq!(
+            store.load(&handle.native_id).unwrap().messages[0].attachments,
+            input.attachments
+        );
+        assert_eq!(
+            second.session_history("photos").unwrap()[0].attachments,
+            input.attachments
+        );
     }
 
     #[tokio::test]
