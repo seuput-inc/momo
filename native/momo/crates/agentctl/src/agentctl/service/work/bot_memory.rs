@@ -42,6 +42,8 @@ use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{MemoryAuthor, MemoryChange};
 
 mod curator;
+mod delta;
+mod review;
 use curator::editable_lines;
 
 pub const MEMORY_FILE: &str = "MEMORY.md";
@@ -770,6 +772,9 @@ pub fn protected_line(text: &str) -> bool {
     let lower = text.to_lowercase();
     let marked = [
         "owner rule",
+        "owner principle",
+        "오너 원칙",
+        "사용자 원칙",
         "from now on",
         "going forward",
         "for all future",
@@ -1372,10 +1377,12 @@ impl AgentControl {
                 // First sight this launch: what is there is where the record starts.
                 self.mem().memory_known.insert(bot.id.clone(), now_text);
                 take_runs(self);
+                self.review_memory(bot, &chats).await;
                 continue;
             };
             if known == now_text {
                 take_runs(self);
+                self.review_memory(bot, &chats).await;
                 continue;
             }
             // One chat's turn ended: its words. Several: none is the owner's own word for all of it.
@@ -1457,6 +1464,7 @@ impl AgentControl {
             }
             self.mem().memory_known.insert(bot.id.clone(), final_text);
             take_runs(self);
+            self.review_memory(bot, &chats).await;
         }
     }
 

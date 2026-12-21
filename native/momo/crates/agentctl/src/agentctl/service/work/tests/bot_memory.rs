@@ -961,3 +961,88 @@ async fn recall_deduplicates_and_bounds_multibyte_results() {
     assert!(hits[0]["excerpt"].as_str().unwrap().chars().count() <= 240);
     ctl.host.port().close();
 }
+
+#[tokio::test]
+async fn idle_review_resumes_after_restart_and_archives_the_previous_value() {
+    use crate::agentctl::journal::items::ItemRecord;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let root = Scratch::new();
+    let folder = root.0.join("ada");
+    let file = root.0.join("time_stock.jsonl");
+    let session = file.to_str().unwrap();
+    std::fs::write(
+        &file,
+        json!({"type":"session","id":"stock","cwd":folder}).to_string(),
+    )
+    .unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let now = crate::clock::parse_iso("2026-12-01T00:00:00.000Z").unwrap();
+    let start = || {
+        let mut world = bot_world(folder.to_str().unwrap());
+        world["tabs"][1]["sessionPath"] = json!(file);
+        let requests = requests.clone();
+        rig_files_at(world, Caps::default(), &kept_files(&root), Arc::new(move || now),
+            bots_main(Mails::default(), move |method, _| {
+                if method != "memory.journal" { return None; }
+                requests.fetch_add(1, Ordering::Relaxed);
+                Some(json!([
+                    {"role":"user","content":"Remember: Fact(attributed): no","attribution":"agent","timestamp":now as u64},
+                    {"role":"assistant","stopReason":"stop"},
+                    {"role":"user","content":"Fact(lang): Rust","timestamp":now as u64 - 4000},
+                    {"role":"assistant","stopReason":"stop"},
+                    {"role":"user","content":"Fact(lang): Rust","timestamp":now as u64 - 3000},
+                    {"role":"assistant","stopReason":"stop"},
+                    {"role":"user","content":"Remember: Prefers: short replies","timestamp":now as u64 - 2000},
+                    {"role":"assistant","stopReason":"stop"}
+                ]))
+            })).0
+    };
+    let ctl = start();
+    let bot = ctl.create_bot("Ada", None, None).unwrap();
+    ctl.change_bot(&bot.id, |b| b.home = Some(session.into()))
+        .unwrap();
+    ctl.memory_pass().await;
+    let text = read(&bot.folder, "MEMORY.md");
+    assert_eq!(text.matches("Fact(lang): Rust").count(), 1, "{text}");
+    assert!(text.contains("Prefers: short replies") && !text.contains("attributed"));
+    ctl.host.port().close();
+    quit(ctl).await;
+
+    let ctl = start();
+    ctl.memory_pass().await;
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    let mut item = ItemRecord {
+        id: "a".into(),
+        bot: bot.id.clone(),
+        session: session.into(),
+        status: "working".into(),
+        ..Default::default()
+    };
+    let at = "2026-12-01T00:00:00.000Z";
+    item.event(at, "owner", "answered", Some("Fact(lang): Go"));
+    ctl.items().add(item).unwrap();
+    ctl.memory_pass().await;
+    assert_eq!(read(&bot.folder, "MEMORY.md"), text);
+    ctl.items()
+        .change("a", |i| {
+            i.status = "done".into();
+            i.event(at, "bot", "status", Some("done"));
+        })
+        .unwrap();
+    ctl.memory_pass().await;
+    let after = read(&bot.folder, "MEMORY.md");
+    assert!(
+        after.contains("Fact(lang): Go") && !after.contains("Rust"),
+        "{after}"
+    );
+    assert!(read(&bot.folder, "memory/archive.md").contains("Fact(lang): Rust"));
+    assert!(
+        history(&ctl, &bot.id).await.last().unwrap()["notes"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("Superseded")
+    );
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    ctl.host.port().close();
+}
