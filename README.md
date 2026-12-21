@@ -7,7 +7,7 @@
   <img src="resources/brand/wordmark-light.svg" alt="Momo" height="64">
 </picture>
 
-**Rust-first multi-agent desktop studio for macOS and Windows.**
+**Run AI agents in parallel and review their work in one desktop app for macOS and Windows.**
 
 <a href="https://github.com/seuput-inc/momo/releases/latest/download/momo-mac-arm64.dmg"><img src="resources/brand/download-macos.svg" alt="Download for macOS (Apple Silicon)" width="280" height="64"></a>
 <a href="https://github.com/seuput-inc/momo/releases/latest/download/momo-windows-setup.exe"><img src="resources/brand/download-windows.svg" alt="Download for Windows (x64)" width="280" height="64"></a>
@@ -16,84 +16,109 @@
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Windows-F5654D?style=flat-square)
 [![Apache-2.0 license](https://img.shields.io/badge/license-Apache--2.0-F5654D?style=flat-square)](LICENSE)
 
-<sub>English &amp; Korean UI · Powered by Rust (`momo-core` + Tauri 2) · Open source under Apache-2.0</sub>
+<sub>English &amp; Korean UI · Powered by Rust (<code>momo-core</code> + Tauri 2) · Open source under Apache-2.0</sub>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.webp">
-  <img src="docs/media/hero.webp" alt="Momo desktop workspace showing the Peach-Orb titlebar, composer runtime selector, collapsible tool and diff cards, inline visual, and live work board" width="880">
+  <img src="docs/media/hero.webp" alt="A Momo session with a question, parallel tasks and the Work Board" width="880">
 </picture>
 
-<sub>Captured from a clean Momo build with synthetic project data — no real accounts or repositories.</sub>
+<sub>Example workspace with synthetic project data.</sub>
 
 </div>
 
-## Three agent runtimes, zero lock-in
+## Choose a runtime for each tab
 
-Momo's Rust core (`trait AgentAdapter`) runs three runtime families side by side — switch per tab directly from the composer:
+Run **Claude Code**, **Codex**, **Antigravity**, **Direct API** and the optional [`omp`](https://github.com/can1357/oh-my-pi) side by side. Pick a runtime and model in the composer. Direct API connects to OpenAI, Anthropic, Gemini, OpenRouter or your own OpenAI-compatible endpoint.
 
-- **Provider CLIs** — Claude Code, Codex, and Antigravity using your local CLI installs and credentials.
-- **Direct LLM APIs** — OpenAI, Anthropic, Gemini, OpenRouter, and custom OpenAI-compatible endpoints without a wrapper CLI.
-- **Optional `omp` adapter** — Drives stock [`omp`](https://github.com/can1357/oh-my-pi) on your machine (never forked or modified) when you want its full extension and session ecosystem.
+## Follow the work in chat
 
-## Built for parallel agent work
+- **Work Card** — Follow each step on a Manus-style vertical timeline. A single-line pill pairs the tool with its action. Expand an edit to review the diff in an inline drawer. By default, the collapsed card shows the latest three steps and a faded half-row of the previous step, updating as work progresses.
+- **Inline visuals** — Agents can combine 28 [A2UI components](resources/gui-bridge/modes/a2ui-catalog.json) directly in a reply, including `Diagram` (Mermaid or SVG), `Media`, `File`, `Diff`, `Chart`, `Table`, `Stat` and `Model3D`. Each visual sits in the conversation without an extra frame around the group.
+- **Questions and bot cards** — Pick an option or type an answer in an A2UI prompt. Bot notes, handoffs and automation results share the same layout. Permission requests use a separate approval card.
+- **Attachments** — Pick, paste or drop a file to add a removable filename chip. Long paths stay out of the draft unless you type them. You can send a file on its own.
+
+## Arrange your workspace
+
+Drag the top tabs to reorder them. Replies leave tabs in place, and Momo restores the order after a restart or reconnect. Split chats, files, terminals and previews into rows or columns. Use separate Git worktrees for parallel edits.
 
 <table>
 <tr>
-<td width="50%" valign="top"><b>Orca-style desktop UX &amp; split view</b><br>Unified single custom titlebar on Windows and macOS, up to four sessions side by side, Git worktrees, and a live Work Board tracking subagents, todos, checks, and diffs. Multi-session idle hibernation and Rust process-tree memory guards keep long sessions lean.<br><a href="docs/media/split-board.webp"><img src="docs/media/split-board.webp" alt="Momo split view with parallel agent sessions and the live Work Board" width="100%"></a></td>
-<td width="50%" valign="top"><b>Rich native chat UI &amp; workspace panel</b><br>Inline HTML visuals, collapsible tool and diff cards, approval cards, viewport jump rail, unread indicator, and link peek cards — paired with Files, Changes, Preview, and Terminal beside the conversation.<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/files-dark.webp"><img src="docs/media/files.webp" alt="Momo chat UI with collapsible tool and diff cards beside the Files workspace panel" width="100%"></picture></td>
-</tr>
-<tr>
-<td width="50%" valign="top"><b>Living-Face bots</b><br>Built-in Living-Face bots give scheduled and background assistants expressive animated faces (incorporating <a href="LICENSES/MIT-momobot.txt"><code>momobot</code></a> under the MIT License).</td>
-<td width="50%" valign="top"><b>Models, runtimes &amp; accounts</b><br>Configure Provider CLIs, Direct LLM API keys, and multiple subscription accounts with live usage gauges, then assign model roles in seconds.<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/models-dark.webp"><img src="docs/media/models.webp" alt="Momo Settings showing configured agent runtimes, provider accounts, and usage windows" width="100%"></picture></td>
-</tr>
-<tr>
-<td width="50%" valign="top"><b>Windows WSL host &amp; Remote devices</b><br>On Windows, run sessions inside your existing registered WSL distros — Momo does not modify existing WSL distros or settings and does not use containers. Or drive sessions on another of your computers over your own Tailscale network (<a href="docs/remote-devices.md">setup</a>).<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/devices-dark.webp"><img src="docs/media/devices.webp" alt="Momo Settings for Windows WSL execution host, Tailscale remote devices, SSH, and Mobile web" width="100%"></picture></td>
-<td width="50%" valign="top"><b>Mobile web (beta, off by default)</b><br>Steer running tasks from your phone over your own Tailscale network — no pairing code (<a href="docs/mobile-web.md">setup</a>).<br><a href="docs/media/phone.webp"><img src="docs/media/phone.webp" alt="Momo Mobile web view on a 390px phone viewport steering an active session" width="45%"></a></td>
+<td width="50%" valign="top"><b>Work Board</b><br>See which workers are running, which questions need you and what changed across sessions.<br><a href="docs/media/split-board.webp"><img src="docs/media/split-board.webp" alt="Split sessions with the Work Board" width="100%"></a></td>
+<td width="50%" valign="top"><b>Right panel</b><br>Open Work, Explorer, Agents, Source Control, Checks, Terminal or Preview beside a project chat.<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/files-dark.webp"><img src="docs/media/files.webp" alt="Project files beside a conversation" width="100%"></picture></td>
 </tr>
 </table>
 
-### Also included
+Preview uses an installed browser, looking for Chrome, Edge and Chromium in that order. Idle tabs can sleep to free memory, and Momo can resume interrupted work after a restart.
 
-- **Resume after restart &amp; hibernation.** Quit, crash, or update mid-task and Momo picks sessions back up where they stopped; idle tabs hibernate cleanly under Rust process-tree memory guards.
-- **Local memory &amp; skill packs.** Built-in local memory recalls prior decisions across projects; ships with [Ponytail](https://github.com/DietrichGebert/ponytail), [pstack](https://github.com/cursor/plugins/tree/main/pstack), and [ECC](https://github.com/affaan-m/ECC) skills.
-- **Local-first privacy.** Sessions, settings, credentials, and memory stay on your machines with zero telemetry. Mobile web and remote devices operate exclusively on your Tailscale network.
+## Delegate to bots
 
-## Install &amp; data paths
+**Living-Face** bots show their status through animated expressions. Open **Items**, **Chats** or **Settings** beside a bot chat.
 
-1. **Download** the installer above. macOS: drag **Momo** to Applications. Windows: run `momo-windows-setup.exe`.
-2. **Launch** Momo and pick a runtime — sign in to a Provider CLI, add a Direct API key, or let Momo install stock `omp` on demand.
+- **Parallel work** — Bots track tasks on the Work Board with `momo_item` and delegate independent tasks to multiple workers. Schedule one-off or recurring runs with `momo_schedule` while Momo is open on the selected device.
+- **Local memory** — Save project decisions with `momo_memory`. With `momo_recall`, a bot can find messages and links across its own sessions, excluding hidden and deleted chats.
+- **Skills and MCP** — Bots can turn repeated successes into skills and refine them using version history and outcomes (`momo_skill`). All runtimes share Momo’s own skill store and MCP server configuration.
 
-**First launch.** Momo is signed with its own certificate but not notarized by Apple, and the Windows installer is unsigned, so each system warns once ([why, and how to check your download](SECURITY.md#signing-and-first-launch)):
+The five [bundled packs](resources/momo-builtin/builtin-packs.json) are [pstack](resources/momo-builtin/pstack/), [ECC](resources/momo-builtin/ecc/), [Ponytail](resources/momo-builtin/ponytail/), [Interfaces](resources/momo-builtin/interfaces/) and [Matt Pocock](resources/momo-builtin/matt/). Momo also includes [app and mobile emulator skills](resources/momo-builtin/skills/) and [formal verification](resources/momo-builtin/formal/).
 
-- **macOS:** open Momo, close the warning (don't move it to the Trash), then in **System Settings → Privacy & Security** click **Open Anyway** within about an hour, enter your password and click **Open**. Right-click → Open no longer skips this on macOS 15 and later.
-- **Windows:** if the browser says the file isn't commonly downloaded, keep it. At **Windows protected your PC**, click **More info → Run anyway**. With **Smart App Control** on, Windows blocks unsigned installers and has no per-app exception.
+## Models, accounts and costs
 
-Requires **macOS 14+** (Apple Silicon) or **Windows 10/11 x64**.
+- **Model picker** — Browse by provider. Each model appears once, even when several accounts or runtimes offer it.
+- **Quota and failover** — Momo rotates accounts based on remaining quota and reset times. You can also keep using one until it runs out. Model pools distribute work by role, remaining quota and load. Configure automatic failover per role to switch models on quota limits or service errors.
+- **API cost estimates** — Provider-reported costs take priority, including $0. Otherwise Momo estimates what subscription and CLI tokens would cost at published API rates for [129 models from `pi-catalog`](native/momo/crates/agent/src/agent/api-prices.json), including cache reads and writes. Partial totals start with `~`. An unknown cost appears as `—`.
 
-**Clean-start data paths:** Momo keeps its own fresh directories, completely separate from stock `omp` (`~/.omp`):
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/models-dark.webp">
+  <img src="docs/media/models.webp" alt="Model settings, accounts and usage limits" width="680">
+</picture>
 
-| Platform | User data | Local config / hooks |
-|---|---|---|
-| macOS | `~/Library/Application Support/momo` | `~/.momo` · repo `.momo/` |
-| Windows | `%APPDATA%\momo` | `%USERPROFILE%\.momo` · repo `.momo/` |
+## Work across devices
+
+<table>
+<tr>
+<td width="65%" valign="top"><b>Windows and remote computers</b><br>Run a project in a registered WSL distribution on Windows. Connect to <a href="docs/remote-devices.md">another computer</a> running Momo over your own Tailscale network.<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/devices-dark.webp"><img src="docs/media/devices.webp" alt="Device and connection settings" width="100%"></picture></td>
+<td width="35%" valign="top"><b>Mobile web (beta)</b><br><a href="docs/mobile-web.md">Enable Mobile web</a> to steer sessions from your phone with an allowed Tailscale account. Off by default.<br><a href="docs/media/phone.webp"><img src="docs/media/phone.webp" alt="A session in a phone browser" width="65%"></a></td>
+</tr>
+</table>
+
+## Install and first launch
+
+Download the installer above and [verify its SHA-256](SECURITY.md#signing-and-first-launch) against the release before opening it.
+
+- **macOS 14+ (Apple Silicon)** — Open `momo-mac-arm64.dmg` and drag Momo to Applications. Momo is self-signed and has no Apple notarization. If macOS blocks the first launch, dismiss the warning and choose **System Settings → Privacy & Security → Open Anyway**.
+- **Windows 10/11 x64** — Run `momo-windows-setup.exe`. The installer is unsigned. If SmartScreen warns you, choose **More info → Run anyway** for the verified download. Smart App Control can block installation and has no per-app exception.
+
+Sign in to your chosen CLI, add a Direct API key or let Momo set up `omp` on demand. Review tool permissions before opening a project. The runtime and services you connect may receive prompts, attachments and tool results.
+
+### Local data
+
+| Platform | App data | User configuration | Git worktrees |
+|---|---|---|---|
+| macOS | `~/Library/Application Support/momo` | `~/.momo` | `~/momo/workspaces` |
+| Windows | `%APPDATA%\momo` | `%USERPROFILE%\.momo` | `%USERPROFILE%\momo\workspaces` |
+
+The user configuration directory holds `skills/`, `bots/` and the MCP server settings in `mcp.json`. A project can also supply `.momo/skills/` and `.momo/mcp.json`.
 
 ## Build from source
 
-Requires Bun, Git, and the Rust toolchain pinned in `native/momo/rust-toolchain.toml`:
+Install Git, Bun and the [pinned Rust toolchain](native/momo/rust-toolchain.toml). On Windows, enable Developer Mode and follow the [Windows setup guide](docs/windows-dev.md) for MSVC and symlinks.
 
 ```bash
-git clone https://github.com/seuput-inc/momo.git
+git clone -c core.symlinks=true https://github.com/seuput-inc/momo.git
 cd momo
-bun install
+bun install --frozen-lockfile
 bun run dev
 ```
 
-`bun run dev` compiles the Rust workspace (`momo-core`, `momo-tauri-shell`, `momo-cli`) on first run and uses an independent `momo-dev` profile so it runs safely beside an installed Momo.
+`bun run dev` prepares the native binaries and Tauri host as needed, starts the renderer with hot reload and uses a separate `momo-dev` profile.
+
+- [Rust workspace](native/momo/Cargo.toml) (`bun run build:native`) — `momo-agent`, `momo-agentctl`, `momo-base`, `momo-checks`, `momo-cli`, `momo-core`, `momo-remote`, `momo-services`, `momo-shellenv`, `momo-sysproxy`.
+- [Separate Tauri build](native/momo/crates/tauri-shell/Cargo.toml) (`bun run build:tauri`) — `momo-tauri-shell` with `momo-shell` and `momo-shell-preview`.
 
 ## Docs
 
-- [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows dev](docs/windows-dev.md)
-- Architecture &amp; design: [AGENTS.md](AGENTS.md) · [Work board](docs/work-board-design.md) · [Work card](docs/work-card-design.md) · [CHANGELOG.md](CHANGELOG.md)
+- [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows development](docs/windows-dev.md)
+- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [A2UI](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.30](CHANGELOG.md#01830---2026-12-21)
 
 ## Contributing · Security · License
 
