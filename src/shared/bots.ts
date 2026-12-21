@@ -14,7 +14,7 @@ import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
 import type { ModelRolesResult } from "./rpc-types";
 import type { ScheduleEvent, ScheduleFrequency } from "./schedules";
-import type { HubSkill, SkillHubAnswer, SkillHubParams } from "./skills-hub";
+import type { HubSkill, SkillHubAnswer, SkillHubParams, SkillPreview } from "./skills-hub";
 import type { ApprovalMode } from "./tool-approval";
 
 export { isQuietResult, NO_REPLY } from "../../resources/gui-bridge/modes/quiet-result";
@@ -635,10 +635,7 @@ export type BotLearningRequest =
 	| { op: "delete"; name: string; digest: string }
 	| { op: "toggle"; name: string; digest: string; enabled: boolean };
 
-export type BotSkillPreview = {
-	content: string;
-	patches: { version: number; at: number | null; reason: string | null }[];
-};
+export type BotSkillPreview = Pick<SkillPreview, "content" | "patches">;
 
 export type BotLearningMemory = {
 	count: number;

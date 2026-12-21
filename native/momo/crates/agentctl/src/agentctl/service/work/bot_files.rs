@@ -181,6 +181,18 @@ pub(super) fn replace_text(
     expected: Option<&str>,
     next: &str,
 ) -> R<bool> {
+    replace_text_guarded(folder, rel, expected, next, &|| true)
+}
+
+/// Recheck the caller's authorization and the expected bytes immediately
+/// before every rename attempt, including Windows sharing-violation retries.
+pub(super) fn replace_text_guarded(
+    folder: &Path,
+    rel: &str,
+    expected: Option<&str>,
+    next: &str,
+    guard: &dyn Fn() -> bool,
+) -> R<bool> {
     if next.len() > FILE_MAX {
         return fail(format!("{rel} is at most {FILE_MAX} bytes."));
     }
@@ -189,7 +201,8 @@ pub(super) fn replace_text(
         return Ok(false);
     }
     let mode = mode_of(&path).or_else(|| mode_of(&folder.join("MEMORY.md")));
-    let still = || matches!(read_text(folder, rel), Ok(now) if now.as_deref() == expected);
+    let still =
+        || guard() && matches!(read_text(folder, rel), Ok(now) if now.as_deref() == expected);
     write_atomic_if(&path, next.as_bytes(), mode, 0o777, &still)
         .or_else(|fault| fail(format!("Could not write {rel}: {}", fault.message)))
 }
@@ -535,6 +548,29 @@ mod tests {
     }
     fn scratch() -> Scratch {
         Scratch(crate::fs::disk::make_temp_dir("momo-bot-files-").unwrap())
+    }
+
+    #[test]
+    fn replacement_requires_both_the_guard_and_unchanged_bytes_at_publish() {
+        let scratch = scratch();
+        let dir = &scratch.0;
+        let path = dir.join("SKILL.md");
+        let replace = |guard: &dyn Fn() -> bool| {
+            replace_text_guarded(dir, "SKILL.md", Some("original"), "updated", guard).unwrap()
+        };
+        assert!(!replace_text_guarded(dir, "SKILL.md", None, "original", &|| false).unwrap());
+        assert!(!path.exists());
+        assert!(replace_text(dir, "SKILL.md", None, "original").unwrap());
+        assert!(!replace(&|| false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        assert!(!replace(&|| {
+            std::fs::write(&path, "owner edit").unwrap();
+            true
+        }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "owner edit");
+        assert!(replace_text(dir, "SKILL.md", Some("owner edit"), "updated").unwrap());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "updated");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
     }
 
     #[test]

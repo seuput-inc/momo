@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BOTS_COMMAND, type BotLearningRequest, type BotSkill } from "../../../shared/bots";
 import { createOmpApi } from "../../../shared/omp-api";
+import { type HubSkill, SkillLearningSchema } from "../../../shared/skills-hub";
 import { I18nProvider } from "../../lib/i18n";
 import { useToastStore } from "../../stores/toast";
 import { BotLearning } from "./BotLearning";
@@ -33,6 +34,8 @@ function handle(request: BotLearningRequest) {
 			return null;
 		case "preview":
 			return { content: "**Verify** first", patches: [{ version: 2, reason: "Add tests", at: null }] };
+		case "skillHub":
+			return { content: "**Verify** first", versions: [], patches: [] };
 		case "memory":
 			return memory;
 		case "curate":
@@ -63,8 +66,13 @@ beforeEach(async () => {
 		createOmpApi({
 			async invoke<T>(channel: string, payload: unknown) {
 				expect(channel).toBe(BOTS_COMMAND);
-				expect(payload).toMatchObject({ action: "learning", id: "ada", device: "peer" });
-				return handle((payload as { request: BotLearningRequest }).request) as T;
+				const { request } = payload as { request: BotLearningRequest };
+				expect(payload).toMatchObject({
+					action: "learning",
+					id: request.op === "skillHub" ? "" : "ada",
+					device: "peer",
+				});
+				return handle(request) as T;
 			},
 			send: vi.fn(),
 			on: () => () => {},
@@ -100,6 +108,7 @@ it("reads the selected host's statistics, fetches preview on demand and refreshe
 	expect(text).toContain("4 uses · Success 75%");
 	expect(text).toContain("Manual");
 	expect(text).toContain("0 uses · Success —");
+	expect(text).not.toContain("Unverified");
 	await click("[data-learning-skill=check] [aria-expanded]");
 	expect(document.querySelector("strong")?.textContent).toBe("Verify");
 	expect(document.body.textContent).toContain("Add tests");
@@ -108,6 +117,57 @@ it("reads the selected host's statistics, fetches preview on demand and refreshe
 	await click(toggle);
 	expect(requests.at(-2)).toEqual({ op: "toggle", name: "check", digest: "sha", enabled: false });
 	expect(document.querySelector(toggle)?.getAttribute("aria-checked")).toBe("false");
+});
+it("pairs verification with the source revision, distinguishing a proposed rollback from a completed one", async () => {
+	const skill = {
+		name: "review",
+		bot: "ada",
+		scope: "bot" as const,
+		location: "/ada/review",
+		digest: "sha",
+		tags: "",
+		version: 4,
+		enabled: true,
+		description: null,
+		learned: true,
+		generated: true,
+		successes: 3,
+		failures: 1,
+		uses: 4,
+		successRate: 0.75,
+	};
+	skills = [
+		{
+			...skill,
+			evidence: "failed",
+			rollbackCandidate: 3,
+			patches: [
+				{ version: 4, fromVersion: 3, evidence: "passed" },
+				{ version: 3, fromVersion: 2, evidence: "failed", restoredVersion: 1 },
+				{ version: 2 },
+			],
+		},
+		{ ...skill, name: "audit", evidence: "stale" },
+		{ ...skill, name: "verify", evidence: "unverified" },
+	] satisfies HubSkill[];
+	await mount();
+	const text = document.body.textContent;
+	expect(text).toContain("Checks outdated");
+	expect(text).toContain("Unverified");
+	expect(text).toContain("Checks failed");
+	expect(text).toContain("Suggested rollback to v3");
+	expect(text).not.toContain("Restored v1");
+	await click("[data-learning-skill=review] [aria-expanded]");
+	expect(document.body.textContent).toContain("v3Checks passed→v4");
+	expect(document.body.textContent).toContain("v2Checks failed→v3Restored v1");
+	expect(document.querySelector("strong")?.textContent).toBe("Verify");
+	expect(requests.at(-1)).toMatchObject({ op: "skillHub", params: { action: "preview", bot: "ada", name: "review" } });
+});
+it("accepts legacy summaries and rejects invalid verification metadata", () => {
+	expect(SkillLearningSchema.safeParse({}).success).toBe(true);
+	expect(SkillLearningSchema.safeParse({ patches: [{ version: 2 }] }).success).toBe(true);
+	expect(SkillLearningSchema.safeParse({ evidence: "approved" }).success).toBe(false);
+	expect(SkillLearningSchema.safeParse({ rollbackCandidate: -1 }).success).toBe(false);
 });
 it("only deletes on confirmation and rereads the list", async () => {
 	await mount();

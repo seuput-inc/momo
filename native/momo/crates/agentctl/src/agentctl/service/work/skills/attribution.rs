@@ -3,6 +3,7 @@
 use super::*;
 use crate::agent::BackendId;
 use crate::agentctl::journal::attachments::sha256_hex;
+use crate::agentctl::journal::items::EvidenceStatus;
 use serde::Serialize;
 use std::collections::VecDeque;
 
@@ -28,6 +29,8 @@ struct Session {
     manual: bool,
     #[serde(default)]
     automatic: bool,
+    #[serde(default)]
+    cursor: ledger::Cursor,
 }
 
 // Reset on revision change. Persist only hashes and never report prose,
@@ -101,6 +104,10 @@ impl Activity {
         true
     }
 
+    pub(super) fn reset_failures(&mut self) {
+        self.last_failed = None;
+    }
+
     pub(super) fn repeated_failure(&mut self, session: &str, passed: bool) -> bool {
         let previous = self.last_failed.take();
         if passed {
@@ -114,6 +121,7 @@ impl Activity {
 pub(super) struct SessionId {
     hash: String,
     backend: BackendId,
+    cursor: ledger::Cursor,
 }
 
 // The original receipt id stays stable when a provisional handle is confirmed.
@@ -162,6 +170,38 @@ impl Uses {
             .map_or(&session.hash, |u| &u.receipt)
     }
 
+    // Once this session has used a named skill it may not silently carry
+    // a patch over to a same-named skill, even a recreation with v1 bytes.
+    pub(super) fn matches_use(
+        &self,
+        session: &SessionId,
+        key: &str,
+        name: &str,
+        history: &History,
+    ) -> bool {
+        let key = sha256_hex(key.as_bytes());
+        let mut found = false;
+        for used in self
+            .0
+            .iter()
+            .filter(|u| u.session == session.hash && u.name == name)
+        {
+            found = true;
+            if used.key == key
+                && used.version == history.version()
+                && used.digest == history.digest()
+                && history
+                    .activity
+                    .sessions
+                    .iter()
+                    .any(|seen| seen.id == used.receipt)
+            {
+                return true;
+            }
+        }
+        !found
+    }
+
     fn remember(&mut self, used: Used) -> bool {
         if self.0.contains(&used) {
             return false;
@@ -190,7 +230,16 @@ impl Store {
             .uses
             .receipt_id(session, &key, history.version())
             .to_owned();
+        let first_use = !history
+            .activity
+            .session(&receipt)
+            .stages
+            .iter()
+            .any(|s| *s != Exposure::Routed);
         if history.expose(&receipt, stage) {
+            if stage != Exposure::Routed && first_use {
+                history.activity.session(&receipt).cursor = session.cursor.clone();
+            }
             self.save(&key, history)?;
         }
         if stage != Exposure::Routed
@@ -212,10 +261,10 @@ impl Store {
     fn attribute(
         &mut self,
         control: &AgentControl,
+        tab: &ControlTab,
         target: &hub::Target,
         used: &Used,
-        evidence: &str,
-        passed: bool,
+        event: Option<(&str, bool)>,
     ) -> R<()> {
         let rel = target.scope.file(&used.name);
         let Some(content) = bot_files::read_text(&target.folder, &rel)? else {
@@ -224,26 +273,87 @@ impl Store {
         let key = &target.key(&used.name);
         let now = control.now() as u64;
         let mut history = self.load(key, &content, false)?;
-        if history.version() != used.version
-            || history.digest() != used.digest
-            || !history.admit(&used.receipt, evidence)
-        {
+        if history.version() != used.version || history.digest() != used.digest {
             return Ok(());
         }
-        history.record(passed, 0, (!passed).then(|| "Verification failed".into()));
-        let rollback = history.rollback_target(&used.receipt, passed, now);
-        if let Some(version) = rollback {
-            history.suggest_rollback(version);
+        let Some(session) = history
+            .activity
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == used.receipt && !s.manual)
+        else {
+            return Ok(());
+        };
+        let live = event.and_then(|(id, _)| {
+            id.strip_prefix("report:")
+                .or_else(|| id.strip_prefix("review:"))
+        });
+        let before = session.cursor.clone();
+        let (linked, proofs) = session.cursor.pending(control, tab, live);
+        let mut changed = before != session.cursor;
+        let mut outcomes = Vec::new();
+        for proof in proofs {
+            let status = proof.status(control);
+            outcomes.push((proof.report.clone(), status, Some(proof)));
+        }
+        // Ordinary session checks have no item. Never fall back to the mail
+        // boolean for a linked worker, including a refused or stale report.
+        if let Some((id, passed)) = event
+            && (!linked || live.is_none())
+        {
+            let status = if passed {
+                EvidenceStatus::Passed
+            } else {
+                EvidenceStatus::Failed
+            };
+            outcomes.push((id.to_owned(), status, None));
+        }
+        changed |= history.refresh(control);
+        for (id, status, proof) in outcomes {
+            if !history.admit(&used.receipt, &id) {
+                continue;
+            }
+            changed = true;
+            let checked = proof.is_some() || id.starts_with("report:");
+            if checked {
+                history.evidence(status, proof);
+            }
+            let passed = match status {
+                EvidenceStatus::Passed => true,
+                EvidenceStatus::Failed => false,
+                _ => continue,
+            };
+            history.record(passed, 0, (!passed).then(|| "Verification failed".into()));
+            if checked
+                && let Some(version) = history.rollback_target(&used.receipt, passed, now)
+                && history.can_revert(control)
+            {
+                history.suggest_rollback(version);
+            }
+        }
+        if !changed {
+            return Ok(());
         }
         self.save(key, &history)?;
-        if let Some(version) = rollback {
+        if let Some(version) = history.rollback() {
             let previous = self.restore(key, &history, version)?;
             hub::review_owned(scan::scan(&previous).risk)?;
-            // An evidence event cannot answer a change approval on the owner's behalf.
-            if !control.host.state().full_enabled {
+            if !control.host.state().full_enabled
+                || history.modified().is_none()
+                || routing::Document::parse(&content).manual
+            {
                 return Ok(());
             }
-            self.replace(
+            let guard = || {
+                control.current_skill_session(tab)
+                    && control.host.state().full_enabled
+                    && session_hash(control, tab) == used.session
+                    && control
+                        .review_targets(tab)
+                        .iter()
+                        .any(|t| t.key(&used.name) == *key && t.folder == target.folder)
+            };
+            self.replace_checked(
                 &Change {
                     key,
                     folder: &target.folder,
@@ -255,16 +365,28 @@ impl Store {
                 },
                 &mut history,
                 &previous,
+                Some((control, &guard)),
             )?;
         }
         Ok(())
     }
 }
 
+fn session_hash(control: &AgentControl, tab: &ControlTab) -> String {
+    sha256_hex(routing::session_key(control, tab).as_bytes())
+}
+
 pub(super) fn session_id(control: &AgentControl, tab: &ControlTab) -> SessionId {
     SessionId {
-        hash: sha256_hex(routing::session_key(control, tab).as_bytes()),
+        hash: session_hash(control, tab),
         backend: tab.backend.unwrap_or(BackendId::Omp),
+        cursor: ledger::Cursor::start(control, tab),
+    }
+}
+
+impl SessionId {
+    pub(super) fn current(&self, control: &AgentControl, tab: &ControlTab) -> bool {
+        self.hash == session_hash(control, tab)
     }
 }
 
@@ -302,46 +424,56 @@ impl AgentControl {
         let control = self.clone();
         let _ = tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
-            let mut store = control.skills.relock();
-            let state = control.host.state();
-            if !super::super::capabilities::current(&state, &tab) || control.worker_revoked(&tab) {
-                return;
-            }
-            let session = session_id(&control, &tab);
-            let uses: Vec<_> = store
-                .uses
-                .0
-                .iter()
-                .filter(|u| u.session == session.hash)
-                .cloned()
-                .collect();
-            if uses.is_empty() {
-                return;
-            }
-            let mut targets = control.skill_targets(&tab, None);
-            if let Some(parent) = state.parent_of(&tab.tab_id)
-                && let Some(opener) = state.tabs.iter().find(|t| t.tab_id == parent)
-                && super::super::capabilities::current(&state, opener)
-            {
-                targets.extend(control.skill_targets(opener, Some(&tab)));
-            }
-            for used in uses {
-                let Some(target) = targets
-                    .iter()
-                    .find(|target| sha256_hex(target.key(&used.name).as_bytes()) == used.key)
-                else {
-                    continue;
-                };
-                // Evidence is secondary to a committed merge, report or owner edit.
-                if store
-                    .attribute(&control, target, &used, &evidence, passed)
-                    .is_err()
-                {
-                    eprintln!("[skills] could not record evidence or recover revision");
-                }
-            }
+            control.review_skills(&tab, Some((&evidence, passed)));
         })
         .await;
+    }
+
+    fn review_targets(&self, tab: &ControlTab) -> Vec<std::sync::Arc<hub::Target>> {
+        let state = self.host.state();
+        let mut targets = self.skill_targets(tab, None);
+        if let Some(parent) = state.parent_of(&tab.tab_id)
+            && let Some(opener) = state.tabs.iter().find(|t| t.tab_id == parent)
+            && self.current_skill_session(opener)
+        {
+            targets.extend(self.skill_targets(opener, Some(tab)));
+        }
+        // A bot can consult other projects, but a report can only mutate
+        // the current checkout's project skill.
+        targets.retain(|target| {
+            target.scope != Scope::Project || target.folder == Path::new(&tab.cwd)
+        });
+        targets
+    }
+
+    pub(super) fn review_skills(&self, tab: &ControlTab, event: Option<(&str, bool)>) {
+        if !self.current_skill_session(tab) {
+            return;
+        }
+        let session = session_hash(self, tab);
+        let mut store = self.skills.relock();
+        let uses: Vec<_> = store
+            .uses
+            .0
+            .iter()
+            .filter(|u| u.session == session)
+            .cloned()
+            .collect();
+        if uses.is_empty() {
+            return;
+        }
+        let targets = self.review_targets(tab);
+        for used in uses {
+            let Some(target) = targets
+                .iter()
+                .find(|target| sha256_hex(target.key(&used.name).as_bytes()) == used.key)
+            else {
+                continue;
+            };
+            if store.attribute(self, tab, target, &used, event).is_err() {
+                eprintln!("[skills] could not record evidence or recover revision");
+            }
+        }
     }
 }
 

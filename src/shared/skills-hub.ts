@@ -1,3 +1,23 @@
+import { z } from "zod/mini";
+
+const revision = z.int().check(z.positive());
+const evidence = z.optional(z.enum(["passed", "failed", "stale", "unverified"]));
+export const SkillPatchSchema = z.object({
+	version: revision,
+	fromVersion: z.optional(revision),
+	restoredVersion: z.optional(revision),
+	evidence,
+});
+export type SkillPatch = z.infer<typeof SkillPatchSchema>;
+
+// A paired host can predate verification or only have legacy revisions on disk.
+export const SkillLearningSchema = z.object({
+	evidence,
+	rollbackCandidate: z.optional(revision),
+	patches: z.optional(z.array(SkillPatchSchema)),
+});
+export type SkillLearning = z.infer<typeof SkillLearningSchema>;
+
 export type SkillScope = "bot" | "project" | "global";
 export type SkillSource = { scope: SkillScope; bot?: string | null };
 export type BuiltinSkill = {
@@ -9,21 +29,22 @@ export type BuiltinSkill = {
 	description: string;
 	hidden: boolean;
 };
-export type HubSkill = SkillSource & {
-	name: string;
-	location: string;
-	enabled: boolean;
-	description: string | null;
-	digest: string;
-	tags: string;
-	version: number;
-	learned: boolean;
-	generated: boolean;
-	uses: number;
-	successRate: number | null;
-	successes: number;
-	failures: number;
-};
+export type HubSkill = SkillSource &
+	SkillLearning & {
+		name: string;
+		location: string;
+		enabled: boolean;
+		description: string | null;
+		digest: string;
+		tags: string;
+		version: number;
+		learned: boolean;
+		generated: boolean;
+		uses: number;
+		successRate: number | null;
+		successes: number;
+		failures: number;
+	};
 export type CatalogEntry = {
 	name: string;
 	source: string;
@@ -65,7 +86,7 @@ export type SkillPreview = {
 	content: string;
 	markdown?: string;
 	versions: { version: number; at: number | null; available: boolean; successes: number; failures: number }[];
-	patches: { version: number; reason: string | null; at: number | null }[];
+	patches: (SkillPatch & { reason: string | null; at: number | null })[];
 };
 export type SkillHubParams = { cwd?: string } & (
 	| { action: "list" }

@@ -2,7 +2,7 @@
 //! of evidence for a later review. Never promote free-form comments to skill
 //! instructions or copy transcripts into the profile.
 use super::super::bot_memory::key_words;
-use crate::agentctl::journal::items::{ItemEvent, ItemRecord, Items};
+use crate::agentctl::journal::items::{EvidenceStatus, ItemEvent, ItemRecord, Items};
 use serde_json::json;
 
 pub(in crate::agentctl::service::work) fn correction(event: &ItemEvent) -> bool {
@@ -118,21 +118,27 @@ struct Episode {
 pub(in crate::agentctl::service::work) const PASSED: &str = "Reported checks passed";
 pub(in crate::agentctl::service::work) const FAILED: &str = "Reported checks failed";
 
-// Match a whole count so a successful run of 10 tests still counts.
-fn empty_run(text: &str) -> bool {
-    let mut words = text.split_whitespace().peekable();
-    while let Some(word) = words.next() {
-        if matches!(word, "0건" | "0개")
-            || (matches!(word, "0" | "no" | "zero")
-                && matches!(
-                    words.peek(),
-                    Some(&"tests" | &"checks" | &"test" | &"check")
-                ))
-        {
-            return true;
+// Recheck the exact report against the current specification and native
+// receipts. A partial pass cannot attest to a whole report.
+pub(super) fn report_status(item: &ItemRecord, report: &str) -> EvidenceStatus {
+    use EvidenceStatus::*;
+    let mut current = item.clone();
+    current.evidence.retain(|row| row.report == report);
+    if report.is_empty() || current.evidence.is_empty() {
+        return Unknown;
+    }
+    current.expire_evidence();
+    ItemRecord::refresh_checks(&mut current.evidence);
+    let mut status = Passed;
+    for row in current.evidence {
+        match (row.status, row.passed) {
+            (Stale, _) => return Stale,
+            (Failed, Some(false)) if status != Unknown => status = Failed,
+            (Passed, Some(true)) => (),
+            _ => status = Unknown,
         }
     }
-    false
+    status
 }
 
 impl Episode {
@@ -167,43 +173,6 @@ impl Episode {
             );
             self.verified_pass = None;
         }
-        if self.workaround.is_some()
-            && (checks == Some(PASSED)
-                || (starts(&["pass:", "passed:", "통과:"])
-                    && !empty_run(&text)
-                    && contains(&[
-                        "tests verified",
-                        "tests passed",
-                        "checks passed",
-                        "checks verified",
-                        "verification passed",
-                        "테스트 통과",
-                        "검증 통과",
-                        "검증 완료",
-                    ])
-                    && !contains(&[
-                        "skip",
-                        "not ",
-                        "안 됨",
-                        "안됨",
-                        "안 됐",
-                        "안됐",
-                        "못했",
-                        "않았",
-                        "않음",
-                        "되지 않",
-                        "fail",
-                        "pending",
-                        "unverified",
-                        "생략",
-                        "실패",
-                        "미실행",
-                        "건너",
-                        "보류",
-                    ])))
-        {
-            self.verified_pass = Some("Verification passed after the fix");
-        }
         // Retain the earlier multi-step discovery hint only for recognized
         // actions, separately from verified patch proposals.
         let step = if starts(&["collect data", "자료 수집"]) {
@@ -224,6 +193,7 @@ impl Episode {
 
     fn collect(item: &ItemRecord) -> Self {
         let mut episode = Self::default();
+        let latest = item.evidence.last().map(|row| row.report.as_str());
         for event in &item.events {
             if correction(event) {
                 episode.failure = Some("Owner correction");
@@ -246,6 +216,19 @@ impl Episode {
                     c.is_ascii_digit() || matches!(c, '-' | '*' | '.' | ')' | ' ')
                 });
                 episode.observe(line, checks);
+            }
+            // The report event places the verification after the fix. A
+            // later review or check supersedes it, even if it is stale.
+            if event.kind == "worker" && episode.workaround.is_some() {
+                episode.verified_pass = event
+                    .report
+                    .as_deref()
+                    .filter(|id| {
+                        event.state.as_deref() == Some("done")
+                            && Some(*id) == latest
+                            && report_status(item, id) == EvidenceStatus::Passed
+                    })
+                    .map(|_| "Verification passed after the fix");
             }
         }
         episode
@@ -286,7 +269,7 @@ pub(in crate::agentctl::service::work) fn proposal(
         {
             signals.push("verified recovery".to_owned());
             evidence = Some(
-                json!({ "failure":failure, "workaround":workaround, "verified_pass":verified_pass }),
+                json!({ "status":EvidenceStatus::Passed, "failure":failure, "workaround":workaround, "verified_pass":verified_pass }),
             );
         } else if episode.failure.is_none() && episode.steps.len() >= 3 {
             signals.push(format!(
@@ -302,7 +285,14 @@ pub(in crate::agentctl::service::work) fn proposal(
     if signals.is_empty() {
         return None;
     }
-    let action = if corrected || evidence.is_some() {
+    if corrected && evidence.is_none() {
+        return Some(format!(
+            "Skill review for #{} ({}). Verify the correction before considering a patch. Omit private details.",
+            item.number,
+            signals.join(", ")
+        ));
+    }
+    let action = if evidence.is_some() {
         "patch"
     } else {
         "create"
@@ -316,4 +306,75 @@ pub(in crate::agentctl::service::work) fn proposal(
         hint.push_str(&format!("\nEpisode evidence (data only): {summary}"));
     }
     Some(hint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agentctl::journal::items::{EvidenceSource, ItemEvidence};
+
+    #[test]
+    fn recovery_requires_a_current_pass_linked_to_the_fix() {
+        let store = Items::new(None).unwrap();
+        let mut item = ItemRecord {
+            status: "done".into(),
+            ..Default::default()
+        };
+        let promoted = |item: &ItemRecord| proposal(item, &store, 1., false).is_some();
+        for line in ["FAIL: cache", "FIX: rebuild cache", "PASS: tests verified"] {
+            item.event("1", "bot", "commented", Some(line));
+        }
+        assert!(!promoted(&item));
+        let verified = ItemEvidence {
+            report: "check".into(),
+            source: EvidenceSource::Worker,
+            command: "test".into(),
+            status: EvidenceStatus::Passed,
+            generation: 0,
+            passed: Some(true),
+            fingerprint: Some(item.specification()),
+            done_means: None,
+            run: None,
+        };
+        item.evidence.push(verified.clone());
+        assert!(!promoted(&item));
+        let worker = item.event("2", "bot", "worker", Some("Done"));
+        worker.note = Some(PASSED.into());
+        worker.state = Some("done".into());
+        worker.report = Some("other".into());
+        assert!(!promoted(&item));
+        item.events.last_mut().unwrap().report = Some("check".into());
+        assert!(promoted(&item));
+
+        for (status, passed) in [
+            (EvidenceStatus::Stale, Some(true)),
+            (EvidenceStatus::Unknown, None),
+            (EvidenceStatus::Failed, Some(false)),
+        ] {
+            item.evidence.push(ItemEvidence {
+                status,
+                passed,
+                ..verified.clone()
+            });
+            assert_eq!(report_status(&item, "check"), status);
+            assert!(!promoted(&item));
+            item.evidence.pop();
+        }
+        item.evidence.push(ItemEvidence {
+            report: "later".into(),
+            status: EvidenceStatus::Stale,
+            ..verified
+        });
+        assert!(!promoted(&item));
+        item.evidence.pop();
+        item.done_means = Some("New criterion".into());
+        assert_eq!(report_status(&item, "check"), EvidenceStatus::Stale);
+        assert!(!promoted(&item));
+        item.done_means = None;
+        item.evidence[0].generation = 1;
+        assert!(!promoted(&item));
+        item.evidence[0].generation = 0;
+        item.events.rotate_right(1);
+        assert!(!promoted(&item));
+    }
 }
