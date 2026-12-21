@@ -12,6 +12,7 @@ import {
 	type Provider,
 	QUICK_STEPS,
 	runCleanups,
+	STEER_STEPS,
 	STEPS,
 	startOmp,
 	startProvider,
@@ -38,17 +39,33 @@ const stockSuite = describe.skipIf(!existsSync(omp)).concurrent;
  */
 async function busyOmp(
 	expect: ExpectStatic,
-	options?: { hold: typeof STEPS | typeof QUICK_STEPS },
-): Promise<{ provider: Provider; session: Omp }> {
+	options?: { hold: typeof STEPS | typeof QUICK_STEPS | typeof STEER_STEPS },
+): Promise<{ provider: Provider; session: Omp; finishSteps(): Promise<void> }> {
 	const provider = await startProvider();
 	atEnd(() => provider.close());
 	const session = await startOmp(provider, undefined, expect);
+	// Stand in for the core's empty work context. Otherwise each step waits for the bridge timeout.
+	const replies: Promise<unknown>[] = [];
+	session.bridge.onEvent(event => {
+		if (event.type === "work_context")
+			replies.push(session.bridge.request("work_context.resolve", { id: event.id, note: null }));
+	});
+	async function finishSteps() {
+		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
+		await Promise.all(replies);
+		const ends = session.frames.filter(frame => frame.type === "tool_execution_end");
+		expect(ends.map(frame => [frame.toolCallId, frame.isError])).toEqual([
+			["call_s1", false],
+			["call_s2", false],
+			["call_s3", false],
+		]);
+	}
 	// Stock writes the session file with its first reply; the turn under test comes after it.
 	await session.send({ type: "prompt", message: "first" });
 	await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
 	await session.send({ type: "prompt", message: options?.hold ?? STEPS });
 	await provider.held;
-	if (options?.hold) return { provider, session };
+	if (options?.hold) return { provider, session, finishSteps };
 	provider.release();
 	await expect
 		.poll(
@@ -58,7 +75,7 @@ async function busyOmp(
 			},
 		)
 		.toBe(true);
-	return { provider, session };
+	return { provider, session, finishSteps };
 }
 
 const ended = (frames: readonly Frame[]) => frames.filter(frame => frame.type === "agent_end").length;
@@ -70,29 +87,26 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 	it("as a steer, is read at the next step of the same turn, and no call of the turn is skipped", async ({
 		expect,
 	}) => {
-		const { provider, session } = await busyOmp(expect);
+		const { provider, session, finishSteps } = await busyOmp(expect);
 		const answer = await session.send({
 			type: "prompt",
 			message: wrapAgentMessage("steer-now", "Other"),
 			streamingBehavior: "steer",
 		});
 		expect(answer.success).toBe(true);
-		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
+		await finishSteps();
 
 		// Requests: the first prompt's reply, then the turn's first step, then the one that carries the message.
 		expect(firstWith(provider, "steer-now")).toBe(2);
 		expect(provider.bodies.at(-1)?.match(/steer-now/g)).toHaveLength(1);
 		// It rode a step the turn made anyway: three steps and the reply, no extra request.
 		expect(provider.turns).toBe(5);
-		const ends = session.frames.filter(frame => frame.type === "tool_execution_end");
-		expect(ends.map(frame => frame.toolCallId)).toEqual(["call_s1", "call_s2", "call_s3"]);
-		expect(ends.map(frame => frame.isError)).toEqual([false, false, false]);
 		expect(session.frames.some(frame => frame.type === "queue_update" && frame.followUp?.length)).toBe(false);
 	}, 180_000);
 
 	it("as a follow-up, waits in the receiver's queue until the turn's last reply", async ({ expect }) => {
 		// A follow-up won't interrupt a shell. Queue it while the first model request is held.
-		const { provider, session } = await busyOmp(expect, { hold: QUICK_STEPS });
+		const { provider, session, finishSteps } = await busyOmp(expect, { hold: QUICK_STEPS });
 		await session.send({
 			type: "prompt",
 			message: wrapAgentMessage("follow-later", "Other"),
@@ -101,7 +115,7 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 		// What the person sees meanwhile: one message waiting in that session's queue.
 		expect((await session.send({ type: "get_state" })).data).toMatchObject({ queuedMessageCount: 1 });
 		provider.release();
-		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
+		await finishSteps();
 
 		// Read only after the turn's three steps and its reply.
 		expect(firstWith(provider, "follow-later")).toBe(5);
@@ -167,10 +181,10 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 	}, 180_000);
 
 	it("as steers during a turn of tool steps, are read one per step", async ({ expect }) => {
-		const { provider, session } = await busyOmp(expect, { hold: STEPS });
+		const { provider, session, finishSteps } = await busyOmp(expect, { hold: STEER_STEPS });
 		for (const n of [1, 2, 3]) await steer(expect, session, `step-steer-${n}`);
 		provider.release();
-		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
+		await finishSteps();
 		expect(firsts(provider, "step-steer")).toEqual([2, 3, 4]);
 		expect(provider.turns).toBe(5);
 	}, 180_000);
@@ -180,28 +194,22 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 	}) => {
 		// An urgent aside backgrounds a running shell at the tool batch's next 250 ms peek, so asides sent one by one
 		// during a shell call can straddle a step boundary: all three are queued while the step's model request is held.
-		const { provider, session } = await busyOmp(expect, { hold: STEPS });
+		const { provider, session, finishSteps } = await busyOmp(expect, { hold: STEPS });
 		for (const n of [1, 2, 3]) await aside(expect, session, `step-aside-${n}`);
 		provider.release();
-		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
+		await finishSteps();
 		expect(firsts(provider, "step-aside")).toEqual([2, 2, 2]);
 		expect(provider.turns).toBe(5);
-		const ends = session.frames.filter(frame => frame.type === "tool_execution_end");
-		expect(ends.map(frame => [frame.toolCallId, frame.isError])).toEqual([
-			["call_s1", false],
-			["call_s2", false],
-			["call_s3", false],
-		]);
 		expect(queued(session.frames)).toBe(0);
 	}, 180_000);
 
 	it("as asides sent one by one during a running shell step, each reaches the model once, in order", async ({
 		expect,
 	}) => {
-		const { provider, session } = await busyOmp(expect);
+		const { provider, session, finishSteps } = await busyOmp(expect);
 		const texts = [1, 2, 3].map(n => `live-aside-${n}`);
 		for (const text of texts) await aside(expect, session, text);
-		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
+		await finishSteps();
 		// Whatever batches they ride (each may background the running shell): the order they first reached the model,
 		// and each once in what the model read last.
 		const arrivals = provider.bodies.flatMap((body, i) =>
@@ -212,8 +220,6 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		expect(arrivals).toEqual(texts);
 		const last = provider.bodies.at(-1) ?? "";
 		expect(texts.map(text => last.split(text).length - 1)).toEqual([1, 1, 1]);
-		const ends = session.frames.filter(frame => frame.type === "tool_execution_end");
-		expect(ends.map(frame => frame.toolCallId)).toEqual(["call_s1", "call_s2", "call_s3"]);
 		expect(queued(session.frames)).toBe(0);
 	}, 180_000);
 
