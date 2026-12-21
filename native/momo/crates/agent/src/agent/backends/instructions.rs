@@ -1,62 +1,9 @@
 //! Claude Code and Codex keep their initial instructions. On resume, only new
 //! material goes ahead of the message. Never infer boundaries from user text.
+use super::context_compiler::Sections;
+pub(super) use super::context_compiler::direct_system;
 use super::{AgentEvent, TurnInput};
 use crate::agent::turn_state::DETAIL_COMPACTED;
-
-#[derive(Clone, Default)]
-struct Sections {
-    rules: Option<String>,
-    memory: Option<String>,
-    index: Option<String>,
-}
-
-impl Sections {
-    fn digest(&self) -> String {
-        // Encode the section boundaries too. Per-turn warnings never enter this digest.
-        crate::sha256_hex(
-            &serde_json::to_vec(&(&self.rules, &self.memory, &self.index)).expect("strings"),
-        )
-    }
-
-    fn split<'a>(mut text: &'a str, input: &TurnInput) -> (Self, Option<&'a str>) {
-        // Offsets come only from local assembly. Strip just the separator we inserted.
-        let mut take = |offset: Option<usize>| {
-            let (prefix, part) = text.split_at_checked(offset?)?;
-            text = prefix.strip_suffix("\n\n")?;
-            Some(part)
-        };
-        let once = take(input.turn_context_start);
-        let index = take(input.capabilities_start).map(str::to_owned);
-        let memory = take(input.memory_start).map(str::to_owned);
-        (
-            Self {
-                rules: Some(text.to_owned()),
-                memory,
-                index,
-            },
-            once,
-        )
-    }
-}
-
-/// Direct API resends the entire system field on every request. Keep the
-/// capability index with the rules, before mutable memory and turn guidance.
-/// Return the byte boundary for providers with explicit cache breakpoints.
-pub(super) fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
-    let text = input.system_prompt.as_deref()?;
-    let (parts, once) = Sections::split(text, input);
-    let mut system = parts.rules.unwrap_or_default();
-    if let Some(index) = parts.index {
-        system.push_str("\n\n");
-        system.push_str(&index);
-    }
-    let prefix = system.len();
-    for dynamic in [parts.memory.as_deref(), once].into_iter().flatten() {
-        system.push_str("\n\n");
-        system.push_str(dynamic);
-    }
-    Some((system, prefix))
-}
 
 /// A failed or interrupted send may already be in the conversation. Forget the
 /// old value as soon as its replacement is staged, even if no finish event
@@ -205,6 +152,27 @@ mod tests {
             reason,
             resume_handle: None,
         }
+    }
+
+    #[test]
+    fn compiled_inventory_precedes_memory_but_only_changes_ride_resume() {
+        use super::super::context_compiler::{route, standing};
+        let mut state = Instructions::default();
+        let mut compile = |memory: &str, resumed: bool| {
+            let mut turn = standing("go".into(), ["rules", memory].into_iter(), 1);
+            route(&mut turn, "index", "once");
+            let (system, end) = direct_system(&turn).unwrap();
+            assert_eq!(&system[..end], "rules\n\nindex");
+            assert_eq!(&system[end..], format!("\n\n{memory}\n\nonce"));
+            let message = send(&mut state, &turn, resumed);
+            state.observe(&finish(TurnFinishReason::Completed));
+            message
+        };
+        assert_eq!(compile("old", false), "go");
+        assert_eq!(compile("old", true), "once\n\ngo");
+        assert_eq!(compile("새 메모", true), "새 메모\n\nonce\n\ngo");
+        let tail = standing("go".into(), ["live"].into_iter(), 0);
+        assert_eq!(direct_system(&tail), Some(("live".into(), 0)));
     }
 
     #[test]

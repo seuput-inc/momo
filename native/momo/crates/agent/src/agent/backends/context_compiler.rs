@@ -1,0 +1,162 @@
+//! Compile Momo's structured context before transport. Only the assembler
+//! supplies byte offsets. No user text, markup or memory can declare a boundary.
+use super::TurnInput;
+use serde::Deserialize;
+use std::sync::LazyLock;
+
+/// UTF-8 bytes, including labels and truncation markers. The OMP bridge uses
+/// the same table. Keep mandatory instructions and access rules outside it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Budgets {
+    pub items: usize,
+    pub needs_you: usize,
+    pub live: usize,
+    pub host: usize,
+    pub active_goals: usize,
+    pub recent_events: usize,
+    pub memory: usize,
+    pub truncated: String,
+}
+
+pub static BUDGETS: LazyLock<Budgets> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../../../../resources/gui-bridge/modes/context-compiler.json"
+    ))
+    .expect("context-compiler.json")
+});
+
+/// Reserve the marker before cutting, never split a Unicode scalar.
+pub fn bounded(mut text: String, bytes: usize) -> String {
+    if text.len() > bytes {
+        let marker = &BUDGETS.truncated;
+        if bytes < marker.len() {
+            return String::new();
+        }
+        text.truncate(text.floor_char_boundary(bytes - marker.len()));
+        text.push_str(marker);
+    }
+    text
+}
+
+/// Compile the inspector's sections in order, with one independently
+/// replaceable tail. The boundary belongs to this bot, including its SOUL.
+pub fn standing<'a>(
+    prompt: String,
+    sections: impl Iterator<Item = &'a str>,
+    stable_count: usize,
+) -> TurnInput {
+    let mut input = TurnInput::text(prompt);
+    for (i, text) in sections.enumerate() {
+        let system = input.system_prompt.get_or_insert_default();
+        if !system.is_empty() {
+            system.push_str("\n\n");
+        }
+        if i == stable_count {
+            input.memory_start = Some(system.len());
+        }
+        system.push_str(text);
+    }
+    input
+}
+
+/// Routing finishes after the lane has read memory. Put the reusable
+/// inventory before the live tail even on transports that send the raw text.
+pub fn route(input: &mut TurnInput, index: &str, guidance: &str) {
+    if !index.is_empty() {
+        let system = input.system_prompt.get_or_insert_default();
+        if let Some(start) = &mut input.memory_start {
+            system.insert_str(*start, &format!("{index}\n\n"));
+            input.capabilities_start = Some(*start);
+            *start += index.len() + 2;
+        } else {
+            system.push_str("\n\n");
+            input.capabilities_start = Some(system.len());
+            system.push_str(index);
+        }
+    }
+    if !guidance.is_empty() {
+        let system = input.system_prompt.get_or_insert_default();
+        system.push_str("\n\n");
+        input.turn_context_start = Some(system.len());
+        system.push_str(guidance);
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Sections {
+    pub(super) rules: Option<String>,
+    pub(super) memory: Option<String>,
+    pub(super) index: Option<String>,
+}
+
+impl Sections {
+    pub(super) fn digest(&self) -> String {
+        // Encode the section boundaries too. Per-turn warnings never enter this digest.
+        crate::sha256_hex(
+            &serde_json::to_vec(&(&self.rules, &self.memory, &self.index)).expect("strings"),
+        )
+    }
+
+    pub(super) fn split<'a>(mut text: &'a str, input: &TurnInput) -> (Self, Option<&'a str>) {
+        // Offsets come only from local assembly. Strip just the separator we inserted.
+        let mut take = |offset: Option<usize>| {
+            let (prefix, part) = text.split_at_checked(offset?)?;
+            text = if prefix.is_empty() {
+                ""
+            } else {
+                prefix.strip_suffix("\n\n")?
+            };
+            Some(part)
+        };
+        let once = take(input.turn_context_start);
+        // Accept both already-compiled turns and callers that append
+        // inventory after memory. Consume the last section first.
+        let (memory, index) = if input.memory_start > input.capabilities_start {
+            (take(input.memory_start), take(input.capabilities_start))
+        } else {
+            let index = take(input.capabilities_start);
+            (take(input.memory_start), index)
+        };
+        (
+            Self {
+                rules: Some(text.to_owned()),
+                memory: memory.map(str::to_owned),
+                index: index.map(str::to_owned),
+            },
+            once,
+        )
+    }
+}
+
+/// Direct API resends the entire system field on every request. Keep the
+/// capability index with the rules, before mutable memory and turn guidance.
+/// Return the byte boundary for providers with explicit cache breakpoints.
+pub fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
+    let text = input.system_prompt.as_deref()?;
+    if !matches!((input.memory_start, input.capabilities_start), (Some(m), Some(i)) if m < i) {
+        // The lane already compiled this turn. Avoid copying and rejoining
+        // each section and preserve a tail at byte zero (no standing rules).
+        let end = input
+            .memory_start
+            .or(input.turn_context_start)
+            .map_or(text.len(), |start| {
+                text.get(..start)
+                    .and_then(|prefix| prefix.strip_suffix("\n\n"))
+                    .map_or(0, str::len)
+            });
+        return Some((text.to_owned(), end));
+    }
+    let (parts, once) = Sections::split(text, input);
+    let mut system = parts.rules.unwrap_or_default();
+    if let Some(index) = parts.index {
+        system.push_str("\n\n");
+        system.push_str(&index);
+    }
+    let prefix = system.len();
+    for dynamic in [parts.memory.as_deref(), once].into_iter().flatten() {
+        system.push_str("\n\n");
+        system.push_str(dynamic);
+    }
+    Some((system, prefix))
+}

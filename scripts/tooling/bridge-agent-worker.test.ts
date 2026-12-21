@@ -1,12 +1,24 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import desktop from "../../native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json";
 import cases from "../../native/momo/crates/agentctl/src/sidecar/bot_rules_cases.json";
+import overflow from "../../native/momo/crates/agentctl/src/sidecar/context_compiler_cases.json";
 import { methods, WORKER_CONTRACT } from "../../resources/gui-bridge/agent-control";
 import { install } from "../../resources/gui-bridge/agent-control-install";
 import { botWriteRefusal } from "../../resources/gui-bridge/modes/bot-write-guard";
-import { BOT_ENTRY } from "../../resources/gui-bridge/modes/bots-contracts";
-import { botNote, botSection, latestBot, parseBotContext } from "../../resources/gui-bridge/modes/bots-core";
+import { BOT_ENTRY, BOT_NOTE_TYPE } from "../../resources/gui-bridge/modes/bots-contracts";
+import {
+	botDigest,
+	botNote,
+	botSection,
+	latestBot,
+	loadedMemory,
+	memoryUpdate,
+	parseBotContext,
+	quotedMemory,
+} from "../../resources/gui-bridge/modes/bots-core";
+import budgets from "../../resources/gui-bridge/modes/context-compiler.json";
 import { type JournalEntry, withTurnSections } from "../../resources/gui-bridge/prompt-sections";
 
 vi.mock("../../resources/gui-bridge/omp/pi-coding-agent/config/registry", () => ({
@@ -103,6 +115,70 @@ it("shows the same planned item states in live and restored turn notes as the na
 	for (const bot of [live, restored]) {
 		expect(bot && botNote(bot, [], "status")?.digest).toBe(digest);
 	}
+});
+
+it("keeps OMP identity byte-stable while board, host, goals, events and memory change", () => {
+	const input = cases.planned.context;
+	const first = parseBotContext(input);
+	const next = parseBotContext({
+		...input,
+		items: [],
+		host: "RAM low · slots 1/2",
+		activeGoals: ["ship"],
+		recentEvents: ["time 2"],
+	});
+	if (!first || !next) throw new Error("Expected bot contexts");
+	const before = botNote(first, [], "go", "- kept\n- old");
+	const branch = [{ type: "custom_message", customType: BOT_NOTE_TYPE, details: before }];
+	const after = botNote(next, branch, "go", "- kept\n- new");
+	expect(Buffer.from(botSection(first.bot, "고정 역할"))).toEqual(Buffer.from(botSection(next.bot, "고정 역할")));
+	expect(after?.content).toContain("No open items.");
+	expect(after?.content).toContain("Host: RAM low · slots 1/2.");
+	expect(after?.content).toContain("Active goals:\nship");
+	expect(after?.content).toContain("Recent events:\ntime 2");
+	expect(after?.content).toContain("- new");
+	expect(after?.content).not.toContain("- kept");
+	expect(botNote(next, [{ ...branch[0], details: after }], "go", "- kept\n- new")).toBeNull();
+});
+
+it("matches native UTF-8 budgets and preserves memory fences on overflow", () => {
+	const rows = Array.from({ length: 50 }, (_, i) => ({
+		number: i + 1,
+		title: overflow.row.repeat(140),
+		status: "planned",
+		ready: true,
+	}));
+	const lines = rows.map(row => row.title);
+	const context = parseBotContext({
+		bot: cases.planned.context.bot,
+		items: rows,
+		needsYou: rows,
+		live: lines,
+		host: overflow.host,
+		hostMcp: [],
+		activeGoals: lines,
+		recentEvents: lines,
+	});
+	if (!context) throw new Error("Expected a bot context");
+	const digest = botDigest(context);
+	const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+	expect(hash(digest)).toBe(overflow.digestSha256);
+	expect(botDigest(context)).toBe(digest);
+	expect(digest).toContain("Host: RAM low · slots 1/2.");
+	expect(digest).toContain("no host MCP servers");
+	expect(digest).not.toContain("�");
+	const loaded = loadedMemory(overflow.row.repeat(9000));
+	expect(hash(quotedMemory(loaded))).toBe(overflow.quotedMemorySha256);
+	const fenced = quotedMemory(loadedMemory(">".repeat(100_000)));
+	expect(Buffer.byteLength(fenced)).toBeLessThanOrEqual(budgets.memory);
+	const [, open, body, close] = fenced.split("\n");
+	expect(open?.length).toBe(close?.length);
+	expect(body).toContain(budgets.truncated);
+	expect(body).not.toContain(close);
+	const list = (letter: string) => loadedMemory(`- same\n- ${letter.repeat(14000)}`);
+	const update = memoryUpdate(list("a"), list("b")) ?? "";
+	expect(Buffer.byteLength(update)).toBeLessThanOrEqual(budgets.memory);
+	expect(update).toContain(quotedMemory(list("b")));
 });
 
 it("nudges only active bots with multiple ready items, even with no free slots", () => {

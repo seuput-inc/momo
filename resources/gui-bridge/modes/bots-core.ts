@@ -15,16 +15,41 @@ import {
 	OWNER_REMINDER_EVERY,
 	SOUL_MAX,
 } from "./bots-contracts";
+import BUDGETS from "./context-compiler.json" with { type: "json" };
 
 const TEXT_MAX = 400;
 const LIST_MAX = 50;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+const markerBytes = encoder.encode(BUDGETS.truncated).length;
+
+// The same UTF-8 budgets as the native context compiler. Keep every
+// section independent, including the space for its truncation marker.
+function bounded(text: string, budget: number): string {
+	const bytes = encoder.encode(text);
+	if (bytes.length <= budget) return text;
+	let end = budget - markerBytes;
+	while (((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+	return decoder.decode(bytes.subarray(0, end)) + BUDGETS.truncated;
+}
+
+function sliceUnits(text: string, limit: number): string {
+	const last = text.charCodeAt(limit - 1);
+	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
+type TurnContext = BotContext & { activeGoals?: string[]; recentEvents?: string[] };
+
+function lines(value: unknown): string[] {
+	return Array.isArray(value) ? value.map(line).filter(Boolean).slice(0, LIST_MAX) : [];
+}
 
 function field(value: unknown, name: string): unknown {
 	return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[name] : undefined;
 }
 
 function line(value: unknown): string {
-	return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, TEXT_MAX) : "";
+	return typeof value === "string" ? sliceUnits(value.replace(/\s+/g, " ").trim(), TEXT_MAX) : "";
 }
 
 type PlannedState = { snoozed?: true; blockedBy?: number; queued?: true; assigned?: true; ready?: true };
@@ -54,7 +79,7 @@ function brief(value: unknown): BotItemBrief | null {
 				.map(decision => {
 					const prompt = line(field(decision, "question"));
 					const replies = field(decision, "options");
-					const said = Array.isArray(replies) ? replies.map(line).filter(Boolean) : [];
+					const said = Array.isArray(replies) ? replies.map(line).filter(Boolean).slice(0, 10) : [];
 					return prompt && said.length ? `${prompt} (${said.join(" / ")})` : prompt;
 				})
 				.filter(Boolean)
@@ -83,13 +108,14 @@ function briefs(value: unknown): BotItemBrief[] {
 }
 
 /** Main's payload, checked at the trust boundary; null when it names no bot. */
-export function parseBotContext(params: unknown): BotContext | null {
+export function parseBotContext(params: unknown): TurnContext | null {
 	const bot = field(params, "bot");
 	const id = line(field(bot, "id"));
 	const name = line(field(bot, "name"));
 	const folder = typeof field(bot, "folder") === "string" ? (field(bot, "folder") as string) : "";
 	if (!id || !name || !folder) return null;
-	const live = field(params, "live");
+	const activeGoals = lines(field(params, "activeGoals"));
+	const recentEvents = lines(field(params, "recentEvents"));
 	const home = field(bot, "home");
 	const host = line(field(params, "host"));
 	return {
@@ -103,7 +129,9 @@ export function parseBotContext(params: unknown): BotContext | null {
 		},
 		items: briefs(field(params, "items")),
 		needsYou: briefs(field(params, "needsYou")),
-		live: Array.isArray(live) ? live.map(line).filter(Boolean).slice(0, LIST_MAX) : [],
+		live: lines(field(params, "live")),
+		...(activeGoals.length ? { activeGoals } : {}),
+		...(recentEvents.length ? { recentEvents } : {}),
 		...(host ? { host } : {}),
 		hostMcp: parseHostMcp(field(params, "hostMcp")),
 	};
@@ -139,7 +167,7 @@ export function fillSection(text: string, values: Readonly<Record<string, string
  * `bot-section.json`, which the core also renders for a bot chat on another backend (`sidecar/bot_rules.rs`).
  */
 export function botSection(bot: BotContext["bot"], soul: string | null): string {
-	const who = soul?.trim() ? fillSection(SECTION.soul, { soul: soul.trim().slice(0, SOUL_MAX) }) : SECTION.noSoul;
+	const who = soul?.trim() ? fillSection(SECTION.soul, { soul: sliceUnits(soul.trim(), SOUL_MAX) }) : SECTION.noSoul;
 	return [
 		"<momo-bot>",
 		SECTION.tools,
@@ -162,7 +190,7 @@ function itemStatus(entry: BotItemBrief & PlannedState): string {
 	return entry.ready && !entry.assigned ? READY : "planned";
 }
 
-function itemList(entries: BotItemBrief[], suggestBatch = false): string {
+function itemList(entries: BotItemBrief[], label: string, budget: number, suggestBatch = false): string {
 	let ready = 0;
 	const lines = entries.map(entry => {
 		const ask = entry.question
@@ -172,22 +200,30 @@ function itemList(entries: BotItemBrief[], suggestBatch = false): string {
 		if (entry.status === "planned" && status === READY) ready++;
 		return `- #${entry.number} ${entry.title} [${status}]${ask}`;
 	});
-	if (suggestBatch && ready >= 2) lines.push(SECTION.readyHint);
-	return lines.join("\n");
+	const hint = suggestBatch && ready >= 2 ? `\n${SECTION.readyHint}` : "";
+	return bounded(`${label}:\n${lines.join("\n")}`, budget - encoder.encode(hint).length) + hint;
 }
 
 /**
  * What the bot should know at this turn's start: its open items, what waits on the owner, its other chats at work and
  * the host's worker budget. The core renders the same digest for a bot chat on another backend (`bot_rules.rs`).
  */
-export function botDigest(context: BotContext): string {
+export function botDigest(context: TurnContext): string {
 	const parts = [
 		context.bot.paused ? "You are paused: nothing wakes you until the owner resumes you." : "",
-		context.items.length ? `Open items:\n${itemList(context.items, !context.bot.paused)}` : "No open items.",
-		context.needsYou.length ? `Waiting on the owner:\n${itemList(context.needsYou)}` : "",
-		context.live.length ? `Your other chats at work now: ${context.live.join("; ")}.` : "",
-		context.host ? `Host: ${context.host}.` : "",
+		context.items.length
+			? itemList(context.items, "Open items", BUDGETS.items, !context.bot.paused)
+			: "No open items.",
+		context.needsYou.length ? itemList(context.needsYou, "Waiting on the owner", BUDGETS.needsYou) : "",
+		context.live.length ? bounded(`Your other chats at work now: ${context.live.join("; ")}.`, BUDGETS.live) : "",
+		context.host ? bounded(`Host: ${context.host}.`, BUDGETS.host) : "",
 		scopeLine(context.hostMcp),
+		context.activeGoals?.length
+			? bounded(`Active goals:\n${context.activeGoals.join("\n")}`, BUDGETS.activeGoals)
+			: "",
+		context.recentEvents?.length
+			? bounded(`Recent events:\n${context.recentEvents.join("\n")}`, BUDGETS.recentEvents)
+			: "",
 	];
 	return parts.filter(Boolean).join("\n\n");
 }
@@ -248,9 +284,30 @@ export function loadedMemory(memory: string | null): string {
 	const lines = (memory ?? "").trimEnd().split(/\r?\n/);
 	if (lines.length === 1 && lines[0] === "") return "";
 	const omitted = lines.length - SECTION.memoryCap;
-	return omitted > 0
-		? [...lines.slice(0, SECTION.memoryCap), fillSection(SECTION.memoryMore, { count: String(omitted) })].join("\n")
-		: lines.join("\n");
+	const loaded =
+		omitted > 0
+			? [...lines.slice(0, SECTION.memoryCap), fillSection(SECTION.memoryMore, { count: String(omitted) })].join(
+					"\n",
+				)
+			: lines.join("\n");
+	// Account for both labels, separators and fences before quoting. A long
+	// run of '>' expands both fences. Never slice a rendered fence or delta.
+	const room = BUDGETS.memory - encoder.encode(SECTION.memoryChanged + SECTION.memoryLabel).length - 5;
+	const bytes = encoder.encode(loaded);
+	let fence = 3;
+	let run = 0;
+	let kept = 0;
+	for (const [at, byte] of bytes.entries()) {
+		run = byte === 62 ? run + 1 : 0;
+		fence = Math.max(fence, run + 1);
+		const used = at + 1 + 2 * fence;
+		if (used > room) {
+			while (((bytes[kept] ?? 0) & 0xc0) === 0x80) kept--;
+			return decoder.decode(bytes.subarray(0, kept)) + BUDGETS.truncated;
+		}
+		if (used + markerBytes <= room) kept = at + 1;
+	}
+	return loaded;
 }
 
 /** The loaded MEMORY.md under Momo's label, fenced (Orca's `quotedBotMemory`). */
@@ -326,11 +383,14 @@ export function memoryUpdate(held: string | undefined, loaded: string): string |
 		return `${SECTION.memoryChanged}\n\n${quotedMemory(loaded)}`;
 	const headed = before.some(headingLine) || after.some(headingLine);
 	const block = (label: string, lines: string[]) => (lines.length ? [`${label}:`, fenceQuoted(lines.join("\n"))] : []);
-	return [
+	const delta = [
 		headed ? `${SECTION.memoryChange} ${SECTION.memoryUnderHeading}` : SECTION.memoryChange,
 		...block("Added", underHeadings(after, addedAt)),
 		...block("Removed", underHeadings(before, removedAt)),
 	].join("\n");
+	return encoder.encode(delta).length <= BUDGETS.memory
+		? delta
+		: `${SECTION.memoryChanged}\n\n${quotedMemory(loaded)}`;
 }
 
 /** Whether the lines `before` and `after` share (each as often as both hold it) come in the same order in both. */
@@ -481,7 +541,7 @@ export const OWNER_REMINDER = "Put any question still waiting for the owner on a
  * to put open questions on items. `memory` in the details is the loaded text the branch now holds.
  */
 export function botNote(
-	context: BotContext,
+	context: TurnContext,
 	branch: readonly unknown[],
 	prompt: string,
 	memory?: string | null,

@@ -25,6 +25,7 @@ mod codex_bot;
 pub mod codex_cli;
 mod codex_config;
 pub mod codex_shared;
+pub mod context_compiler;
 pub mod detect;
 pub mod direct_api;
 mod instructions;
