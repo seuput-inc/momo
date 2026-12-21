@@ -121,6 +121,8 @@ describe("work card on a narrow window (#21)", () => {
 		expect(rule(stylesheet, head)).toContain("position: relative");
 		expect(rule(stylesheet, `html[data-input="touch"] ${head}`)).toContain("min-height: var(--sc-touch-target)");
 		expect(rule(stylesheet, ".omp-execution-group-header::after")).toContain("inset: 0");
+		// The crossfade's raised incoming frame otherwise intercepts taps on the title.
+		expect(rule(stylesheet, ".omp-work-head-text")).toContain("isolation: isolate");
 		expect(stylesheet).toMatch(/\.omp-work-head-side \.omp-work-copy \{[^}]*z-index: var\(--sc-z-raised\)/);
 	});
 

@@ -141,7 +141,14 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 	expect(card?.querySelector('[data-work-finding="skills"]')).toBeNull();
 	const body = card?.querySelector(".omp-execution-group-body");
 	expect(body?.querySelectorAll(".omp-tool-header")).toHaveLength(4);
-	expect(body?.querySelector("[data-tool-call-id=read] .omp-tool-summary")?.textContent).toBe("tdd");
+	const command = body?.querySelector("[data-tool-call-id=bash] .omp-tool-header");
+	expect(command?.querySelector('.omp-tool-status-icon[data-step-state="done"]')).not.toBeNull();
+	const action = command?.querySelector(".omp-tool-action");
+	expect(action?.querySelector("svg[aria-hidden]")).not.toBeNull();
+	expect(action?.querySelector(".omp-tool-name")?.textContent).toBe("Run command");
+	expect(action?.querySelector(".omp-tool-summary")?.textContent).toBe("ls");
+	expect(command?.querySelector(".omp-tool-action + .omp-tool-meta")).not.toBeNull();
+	expect(body?.querySelector("[data-tool-call-id=read] .omp-tool-action .omp-tool-summary")?.textContent).toBe("tdd");
 	expect(body?.textContent).toContain("MCP");
 	const thought = body?.querySelector<HTMLButtonElement>(".omp-thinking-header");
 	expect(thought?.closest(".omp-tool-body")).toBeNull();

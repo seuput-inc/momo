@@ -1,4 +1,4 @@
-import { Ban, CircleX } from "lucide-react";
+import { Ban, CircleCheck, CircleX } from "lucide-react";
 import {
 	type ReactNode,
 	type RefObject,
@@ -149,10 +149,10 @@ export function ToolStatusIcon({
 	runningIndicator: RunningIndicator;
 	kindIcon: ReactNode;
 }) {
-	const t = useT();
 	return (
 		<span
 			aria-hidden
+			data-step-state={state}
 			className={cx(
 				"omp-tool-status-icon flex size-(--sc-icon-sm) shrink-0 items-center justify-center [&>svg]:size-(--sc-icon-sm)",
 				state === "error" ? "text-(--sc-danger)/70" : "text-(--sc-text-subtle)",
@@ -162,7 +162,7 @@ export function ToolStatusIcon({
 				runningIndicator === "spinner" ? (
 					<Spinner size="sm" spin />
 				) : (
-					<StatusDot label={t("tools.status.running")} labelHidden tone="neutral" />
+					<StatusDot decorative pulse={false} tone="working" />
 				)
 			) : state === "error" ? (
 				<CircleX />
@@ -424,6 +424,7 @@ export function ToolCard({
 		return <BotToolCard args={args} failed={failed} kind={botCard} result={result} toolName={toolName} />;
 	}
 
+	const state = failed ? "error" : isAborted ? "aborted" : status === "running" ? "running" : "done";
 	return (
 		<div
 			className="omp-tool-card min-w-0"
@@ -440,80 +441,75 @@ export function ToolCard({
 				ref={rowRef}
 			>
 				<ToolStatusIcon
-					kindIcon={<KindIcon />}
+					kindIcon={inRun ? <CircleCheck /> : <KindIcon />}
 					runningIndicator={runningIndicator}
-					state={failed ? "error" : isAborted ? "aborted" : status === "running" ? "running" : "done"}
+					state={state}
 				/>
-				{inRun && header.labelKey === "tools.label.mcpTool" && (
-					<Badge size="xs" variant="info">
-						{t("activeTools.source.mcp")}
-					</Badge>
-				)}
-				{intent && !labelAfterIntent && !namedTool ? <span className="sr-only">{`${label}, `}</span> : null}
-				<span
-					className={cx(
-						intent
-							? "omp-tool-intent min-w-0 truncate"
-							: // A tool's name is the row's verb: it keeps its width beside a target, but a name that is itself
-								// long (an MCP tool, a name carrying a path) clips instead of pushing the row past the pane.
-								cx("omp-tool-name min-w-0 truncate", targetText && "max-w-[60%] shrink-0"),
-						failed ? "text-(--sc-danger)" : ROW_VERB_CLASS,
-					)}
-					title={intent ?? label}
-				>
-					{inRun && !intent && !failed && header.labelKey && header.labelKey !== "tools.label.mcpTool" ? (
-						<Badge size="xs" truncate variant={header.learning ? "accent" : "default"}>
-							{label}
+				{/* Keep status on the timeline and the tool with its target. Metadata stays outside the action. */}
+				<span className={inRun ? "omp-tool-action" : "contents"}>
+					{inRun ? <KindIcon aria-hidden className="size-(--sc-icon-sm) shrink-0" /> : null}
+					{inRun && header.labelKey === "tools.label.mcpTool" && (
+						<Badge size="xs" variant="info">
+							{t("activeTools.source.mcp")}
 						</Badge>
-					) : (
-						(intent ?? label)
 					)}
-				</span>
-				{slotPosition !== null && !failed ? (
-					<span
-						className="omp-tool-summary min-w-0 truncate text-(--sc-text-muted)"
-						data-desktop-slot-waiting={slotPosition}
-					>
-						{t("desktopSlot.waiting", { position: slotPosition })}
-					</span>
-				) : null}
-				{namedTool ? (
-					<span
-						className="omp-tool-named min-w-0 max-w-[45%] shrink-0 truncate text-(--sc-text-muted)"
-						title={label}
-					>
-						{label}
-					</span>
-				) : null}
-				{header.path ? (
-					<ToolPathTarget afterIntent={!!intent} moreFiles={header.moreFiles} path={header.path} />
-				) : target ? (
+					{intent && !labelAfterIntent && !namedTool ? <span className="sr-only">{`${label}, `}</span> : null}
 					<span
 						className={cx(
-							"omp-tool-summary min-w-0 truncate font-mono",
-							intent ? AFTER_INTENT_CLASS : "text-(--sc-text)",
+							intent
+								? "omp-tool-intent min-w-0 truncate"
+								: // A tool's name is the row's verb: it keeps its width beside a target, but a name that is itself
+									// long (an MCP tool, a name carrying a path) clips instead of pushing the row past the pane.
+									cx("omp-tool-name min-w-0 truncate", targetText && "max-w-[60%] shrink-0"),
+							failed ? "text-(--sc-danger)" : inRun ? "font-medium text-(--sc-text)" : ROW_VERB_CLASS,
 						)}
-						title={target}
+						title={intent ?? label}
 					>
-						{target}
+						{intent ?? label}
 					</span>
-				) : streamingSummary ? (
-					<span className="omp-tool-summary min-w-0 truncate font-mono text-(--sc-text-subtle)">
-						{streamingSummary}…
-					</span>
-				) : labelAfterIntent ? (
-					// No other target: the tool that ran (an MCP server's tool, a device) stays named after the intent.
-					<span className={cx("omp-tool-kind min-w-0 truncate", AFTER_INTENT_CLASS)} title={label}>
-						{label}
-					</span>
-				) : null}
+					{slotPosition !== null && !failed ? (
+						<span
+							className="omp-tool-summary min-w-0 truncate text-(--sc-text-muted)"
+							data-desktop-slot-waiting={slotPosition}
+						>
+							{t("desktopSlot.waiting", { position: slotPosition })}
+						</span>
+					) : null}
+					{namedTool ? (
+						<span
+							className="omp-tool-named min-w-0 max-w-[45%] shrink-0 truncate text-(--sc-text-muted)"
+							title={label}
+						>
+							{label}
+						</span>
+					) : null}
+					{header.path ? (
+						<ToolPathTarget afterIntent={!!intent} moreFiles={header.moreFiles} path={header.path} />
+					) : target ? (
+						<span
+							className={cx(
+								"omp-tool-summary min-w-0 truncate font-mono",
+								intent ? AFTER_INTENT_CLASS : "text-(--sc-text)",
+							)}
+							title={target}
+						>
+							{target}
+						</span>
+					) : streamingSummary ? (
+						<span className="omp-tool-summary min-w-0 truncate font-mono text-(--sc-text-subtle)">
+							{streamingSummary}…
+						</span>
+					) : labelAfterIntent ? (
+						// No other target: the tool that ran (an MCP server's tool, a device) stays named after the intent.
+						<span className={cx("omp-tool-kind min-w-0 truncate", AFTER_INTENT_CLASS)} title={label}>
+							{label}
+						</span>
+					) : null}
+				</span>
 				<span className="omp-tool-meta ms-auto flex shrink-0 items-center gap-1.5 ps-2">
 					{diffStats && (diffStats.added > 0 || diffStats.removed > 0) ? <DiffStatChip stats={diffStats} /> : null}
 					<DiagnosticsChip files={diagnostics} />
-					<ToolRowStateBadge
-						noMatch={noMatch}
-						state={failed ? "error" : isAborted ? "aborted" : status === "running" ? "running" : "done"}
-					/>
+					<ToolRowStateBadge noMatch={noMatch} state={state} />
 					{exitCode !== undefined ? (
 						// Orca's command metadata (`NativeChatCommandMetadata`): the exit code beside the time, red when non-zero.
 						<span

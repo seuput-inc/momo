@@ -40,6 +40,8 @@
 }
 
 .omp-work-head-text {
+	/* Keep the incoming frame's raised layer below the full-head disclosure and Copy. */
+	isolation: isolate;
 	min-width: 0;
 }
 
@@ -94,7 +96,7 @@
 
 .omp-work-head-clock {
 	flex-shrink: 0;
-	color: var(--sc-text-subtle);
+	color: var(--sc-text-muted);
 	font-size: var(--sc-font-xs);
 	font-variant-numeric: tabular-nums;
 }
@@ -379,6 +381,10 @@ button.omp-children-at-work-row:hover {
 
 .omp-work-status[data-state="running"]::before {
 	background: var(--sc-working);
+}
+
+.omp-work-head > .omp-work-status[data-state="running"]::before {
+	box-shadow: 0 0 0 var(--sc-space-1) color-mix(in srgb, var(--sc-working) 12%, transparent);
 }
 
 .omp-work-status[data-state="pending"]::before {
@@ -1407,10 +1413,6 @@ html[data-shell="phone"] .omp-live-step {
 
 html[data-shell="phone"] .omp-work-facts {
 	margin-inline: var(--sc-space-2-5, 10px);
-}
-
-html[data-shell="phone"] .omp-work-metric {
-	padding-inline: var(--sc-space-1-5);
 }
 
 html[data-shell="phone"] .omp-live-work-strip {
