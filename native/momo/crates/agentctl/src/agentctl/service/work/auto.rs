@@ -35,14 +35,18 @@ use crate::relock::Relock;
 #[path = "finish_check.rs"]
 mod finish_check;
 
-fn turn_checks(messages: &[AgentMessage]) -> Option<Vec<super::super::types::ReportCheck>> {
+fn assignment_messages(messages: &[AgentMessage]) -> &[AgentMessage] {
     let start = messages
         .iter()
         .rposition(|m| {
             m.role == "user" && m.synthetic != Some(true) && !finish_check::is_continuation(m)
         })
         .map_or(0, |i| i + 1);
-    let checks = super::super::text::checks_run(&messages[start..]);
+    &messages[start..]
+}
+
+fn turn_checks(messages: &[AgentMessage]) -> Option<Vec<super::super::types::ReportCheck>> {
+    let checks = super::super::text::checks_run(assignment_messages(messages));
     (!checks.is_empty()).then(|| {
         checks
             .into_iter()
@@ -1053,7 +1057,7 @@ impl AgentControl {
         if self.moved(tab) {
             return Ok(false);
         }
-        if self.mem().finish_pending.contains_key(&tab.tab_id) {
+        if self.mem().continuations.pending(&tab.tab_id) {
             return Ok(true);
         }
         if let Some(id) = dispatch.as_deref()
@@ -1064,18 +1068,30 @@ impl AgentControl {
         }
         // An item needs the same dispatch receipt and worker event even without a Result line.
         // The bot still owns review and closure. This only records the end of the worker turn.
-        if facts.throwaway || verdict || report_answer {
+        let halted = self
+            .mem()
+            .continuations
+            .plans
+            .get(&tab.tab_id)
+            .and_then(|plans| plans.get(dispatch.as_deref()?))
+            .and_then(|plan| plan.halted(turn));
+        if facts.throwaway || verdict || report_answer || halted.is_some() {
             let messages = self.transcript(tab, tab.status == TabStatus::Asleep).await;
             if self.moved(tab) {
                 return Ok(false);
             }
             let checks = turn_checks(&messages);
+            let (kind, text) = if let Some(reason) = halted {
+                ("blocked", format!("{reason}\n{answer}"))
+            } else {
+                ("done", answer.to_owned())
+            };
             self.report(
                 tab,
                 tabs,
                 ReportArgs {
-                    kind: "done".to_owned(),
-                    text: cut(answer, MESSAGE_MAX_CHARS),
+                    kind: kind.to_owned(),
+                    text: cut(&text, MESSAGE_MAX_CHARS),
                     checks,
                     dispatch,
                     ..ReportArgs::default()

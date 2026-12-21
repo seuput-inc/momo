@@ -19,6 +19,8 @@
 
 pub mod a2ui;
 pub mod attach;
+#[path = "work/continuation.rs"]
+mod continuation;
 pub mod desktop;
 pub mod fail;
 mod gui_tools;
@@ -157,12 +159,9 @@ pub struct Mem {
     /// Per child tab, the dispatch and ended turn whose `done` report or fallback wakeup main sent for it
     /// (`#autoDoneFor`): `dN#turn`.
     pub auto_done_for: HashMap<String, String>,
-    /// Per live worker tab, the evidence fingerprint already checked on each dispatch.
-    finish_checks: HashMap<String, HashMap<String, String>>,
-    /// Removing a worker's ticket cancels even a short-lived Stop or outbox reservation.
-    finish_pending: HashMap<String, tokio::sync::watch::Sender<()>>,
-    /// The exact ended turn to report on the next sweep, and openers due a pass.
-    finish_fallback: HashMap<String, String>,
+    /// Revocable automatic work only. Regular sends and reports own their outboxes.
+    continuations: continuation::Mailbox,
+    /// Openers due a pass after the current sweep.
     finish_resweep: HashSet<String>,
     /// Per child tab, a `done`/`review` report it sent its opener while its turn still ran (or a `momo_merge` the
     /// opener was refused while it worked): the opener is woken once more when that turn really ends (#447).
@@ -566,7 +565,11 @@ impl AgentControl {
 
     /// A message reached `tab_id`: a blocking wait of its own ends (`#arrived`).
     pub fn arrive(&self, tab_id: &str) {
-        *self.mem().arrivals.entry(tab_id.to_owned()).or_default() += 1;
+        {
+            let mut mem = self.mem();
+            mem.continuations.interrupt(tab_id);
+            *mem.arrivals.entry(tab_id.to_owned()).or_default() += 1;
+        }
         self.arrived.notify_waiters();
     }
 
@@ -629,7 +632,11 @@ impl AgentControl {
         tab_id: &str,
         session: Option<&ReleasedSession>,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        let closing = self.mem().closing.contains(tab_id);
+        let closing = {
+            let mut mem = self.mem();
+            mem.continuations.interrupt(tab_id);
+            mem.closing.contains(tab_id)
+        };
         if let Some(session) = session
             && !closing
         {
@@ -685,10 +692,9 @@ impl AgentControl {
             mem.routes.remove(tab_id);
             mem.last_spend.remove(tab_id);
             mem.watched.remove(tab_id);
-            mem.finish_pending.remove(tab_id);
-            mem.finish_fallback.remove(tab_id);
+            mem.arrivals.remove(tab_id);
             mem.finish_resweep.remove(tab_id);
-            mem.finish_checks.remove(tab_id).is_some()
+            mem.continuations.release(tab_id)
         };
         self.mailbox.forget(tab_id);
         if checked {

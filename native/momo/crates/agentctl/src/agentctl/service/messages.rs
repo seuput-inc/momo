@@ -823,9 +823,9 @@ impl AgentControl {
                 made.attachments = Some(carried.set.clone());
             }
             kept.outbox.try_keep(made.clone()).map_err(Fail::Tool)?;
-            self.cancel_finish(&target.tab_id);
             entry = Some(made);
         }
+        self.cancel_finish(&target.tab_id);
         // The turn it ended before this dispatch is not this dispatch's ending: a pass that runs before the new turn
         // shows (a CLI backend takes seconds to start) must not spend the dispatch's fallback wakeup on it (#168).
         let turn = self
@@ -1417,6 +1417,15 @@ impl AgentControl {
                 }
             }
         }
+        if to_parent
+            && matches!(
+                kind,
+                MailKind::Question | MailKind::Blocked | MailKind::Done | MailKind::Review
+            )
+            && (mail.dispatch.is_none() || mail.dispatch == self.mailbox.current(&caller.tab_id))
+        {
+            self.cancel_finish(&caller.tab_id);
+        }
         let outcome = self
             .mailbox
             .post_report(mail.clone(), caller.busy_since, &caller.former_ids)
@@ -1929,6 +1938,7 @@ impl AgentControl {
         let Some(ask) = child.asks.iter().find(|entry| entry.id == request_id) else {
             return Ok(());
         };
+        self.cancel_finish(child_tab_id);
         if is_agent_card(ask) || self.routed_away(child_tab_id, request_id) {
             return Ok(());
         }
