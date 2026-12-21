@@ -12,10 +12,11 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { baseTemp } from "../../scripts/run-temp";
+import { baseTemp, runTempParent } from "../../scripts/run-temp";
 import type { RpcSshTestResult } from "../../src/shared/rpc-types";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
-import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp } from "./test-bridge-probe";
+import { OMP_COMMAND, INSTALLED_OMP as omp, stockFixtureEnv, stopOmpDaemon } from "./test-bridge-probe";
+import { removeWhenFree } from "./test-folders";
 
 const stockRoot = path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-coding-agent");
 
@@ -23,10 +24,8 @@ describe.skipIf(process.platform === "win32" || !existsSync(omp) || !existsSync(
 	"ssh diagnostics bridge",
 	() => {
 		it("adds the verbose trace of a fresh attempt to a failed test", async () => {
-			// The temp folder the run started with, not the run's own (scripts/run-temp.ts): from that longer path stock's
-			// SSH control folder no longer fits a unix socket path on Linux, and stock then makes `/tmp/omp-<hash>`, which
-			// nothing here could find to remove.
-			const profile = await fs.mkdtemp(path.join(baseTemp(), "omp-ssh-diag-"));
+			// Keep the control socket path short on macOS and Linux so stock never falls back to /tmp/omp-<hash>.
+			const profile = await fs.mkdtemp(path.join(runTempParent(baseTemp()), "omp-ssh-"));
 			const agent = path.join(profile, "agent");
 			const bin = path.join(profile, "bin");
 			await fs.mkdir(agent, { mode: 0o700 });
@@ -43,14 +42,8 @@ describe.skipIf(process.platform === "win32" || !existsSync(omp) || !existsSync(
 			);
 			const address = newBridgeAddress();
 			const env = {
-				...process.env,
+				...stockFixtureEnv(profile),
 				PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-				HOME: profile,
-				USERPROFILE: profile,
-				PI_CODING_AGENT_DIR: agent,
-				PI_CONFIG_DIR: configDirName(profile, profile),
-				OMP_PROFILE: "",
-				PI_PROFILE: "",
 				MOMO_BRIDGE: address,
 			};
 			const child = spawn(
@@ -69,6 +62,7 @@ describe.skipIf(process.platform === "win32" || !existsSync(omp) || !existsSync(
 				],
 				{ cwd: profile, env, stdio: "pipe" },
 			);
+			const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
 			const client = new GuiBridgeClient(address);
 			let errors = "";
 			child.stderr.on("data", chunk => {
@@ -100,14 +94,13 @@ describe.skipIf(process.platform === "win32" || !existsSync(omp) || !existsSync(
 			} finally {
 				client.close();
 				child.stdin.end();
-				child.kill();
-				if (child.exitCode === null && child.signalCode === null) {
-					const exited = Promise.withResolvers<void>();
-					child.once("exit", () => exited.resolve());
-					await exited.promise;
-				}
+				const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+				await closed;
+				clearTimeout(timer);
+				// The private daemon can still be writing to the profile after the RPC process closes.
+				stopOmpDaemon(profile, env);
 				removeBridgeAddress(address);
-				await fs.rm(profile, { recursive: true, force: true });
+				await removeWhenFree(profile);
 			}
 		}, 60_000);
 	},
