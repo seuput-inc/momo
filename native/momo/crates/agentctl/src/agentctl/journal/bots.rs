@@ -164,6 +164,8 @@ pub const WORKERS_KEPT: usize = 30;
 pub enum WorkerOrigin {
     Opened,
     Handed,
+    /// A parent snapshot (including reopen or switching conversations), never proof of creation.
+    Observed,
 }
 
 /// One session a bot's chat opened or was handed (Orca's `bot-work-store.ts` link from a bot's chat to its worker):
@@ -896,7 +898,13 @@ impl Bots {
         }
         let worker = match at {
             Some(at) => BotWorker {
-                origin: seen.origin.or(bot.workers[at].origin),
+                origin: seen.origin.or_else(|| {
+                    if bot.workers[at].session == seen.session {
+                        bot.workers[at].origin
+                    } else {
+                        Some(WorkerOrigin::Observed)
+                    }
+                }),
                 since: bot.workers[at].since.clone(),
                 title: if seen.title.is_empty() {
                     bot.workers[at].title.clone()
@@ -905,7 +913,11 @@ impl Bots {
                 },
                 ..seen
             },
-            None => seen,
+            // Keep None only on records written before origin was introduced.
+            None => BotWorker {
+                origin: seen.origin.or(Some(WorkerOrigin::Observed)),
+                ..seen
+            },
         };
         if at.is_some_and(|at| bot.workers[at] == worker) {
             return removed;

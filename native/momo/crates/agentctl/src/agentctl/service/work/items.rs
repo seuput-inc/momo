@@ -1377,18 +1377,30 @@ impl AgentControl {
         };
         self.emit_item(caller, &changed);
         self.stop_revoked_worker(&changed);
-        if matches!(changed.status.as_str(), "done" | "canceled")
-            && let Some(work) = &changed.work
+        if matches!(changed.status.as_str(), "done" | "canceled") && changed.status != found.status
         {
-            let tab_id = {
-                let state = self.host.state();
-                worker_tab(&state, work)
+            let state = self.host.state();
+            let mut children = Vec::new();
+            if let Some(work) = &changed.work
+                && let Some(tab_id) = worker_tab(&state, work)
                     .map(|tab| tab.tab_id.clone())
                     .or_else(|| work.accepted_tab.clone())
-            };
-            if let Some(tab_id) = tab_id {
+            {
                 self.mem().collected.insert(tab_id.clone());
-                self.retire_worker(caller, &tab_id).await;
+                children.push(tab_id);
+            }
+            // Follow-up reviewers have session links but never own the assignment.
+            // Only schedule a normal sweep for a verified spawn, never grant collection by link.
+            for (tab, _) in item_sessions(&state, &changed) {
+                if tab.agent_worker
+                    && !children.contains(&tab.tab_id)
+                    && self.worker_link(tab).candidate()
+                {
+                    children.push(tab.tab_id.clone());
+                }
+            }
+            for child in children {
+                self.retire_worker(caller, &child).await;
             }
             // A worker whose tab closed before its item did has only its saved session left (#602).
             let control = self.clone();

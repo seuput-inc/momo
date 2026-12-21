@@ -678,6 +678,8 @@ pub struct AgentMessage {
     #[serde(default)]
     pub stop_reason: Option<String>,
     #[serde(default)]
+    pub error_message: Option<String>,
+    #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
     pub exit_code: Option<serde_json::Number>,

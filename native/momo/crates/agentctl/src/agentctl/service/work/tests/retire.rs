@@ -884,6 +884,14 @@ async fn one_session_file_spelled_differently_is_one_worker_session() {
 async fn bot_workers_require_a_delivered_finish_before_retirement() {
     for (case, kind, status, retire) in [
         ("restored-known-parent", "", Some("done"), true),
+        ("restored-shared", "", Some("done"), true),
+        ("aborted", "", Some("done"), true),
+        ("aborted-review", "", Some("working"), true),
+        ("plain-spawn", "", None, true),
+        ("failed-spawn", "", None, true),
+        ("draft-spawn", "", None, false),
+        ("dirty-spawn", "", None, false),
+        ("unmerged-spawn", "", None, false),
         ("review", "review", None, true),
         ("done", "done", Some("working"), false),
         ("review-holder", "done", Some("working"), true),
@@ -924,7 +932,7 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
                     {"role":"user","attribution":"agent","content":"Review this."},
                     {"role":"assistant","content":"Reviewed.\nResult: ok","stopReason":"stop"}
                 ])),
-                "landing" => Some(json!({"hasWork":case=="done","landed":true,"clean":true})),
+                "landing" => Some(json!({"hasWork":case=="done","landed":case!="unmerged-spawn","clean":case!="dirty-spawn"})),
                 "removeSafeWorktree" => Some(json!({"removal":"removed"})),
                 "exited" => Some(Value::Null),
                 _ => None,
@@ -941,7 +949,7 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
             json!({
                 "sessionPath":"/s/work.jsonl", "agentWorker":true, "autoClosable":true,
                 "worktree":worktree("momo/agent/review"),
-                "status":if restored {"asleep"} else {"ready"}, "restored":restored && case != "restored-known-parent",
+                "status":if restored {"asleep"} else {"ready"}, "restored":restored && !matches!(case, "restored-known-parent" | "restored-shared"),
                 "looked":case=="restored-looked",
                 "closeTurn":{"pool":1,"entry":2,"turn":if restored {0} else {1}},
             }),
@@ -949,10 +957,29 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
         if !restored {
             state["tabs"][3]["lastRun"] = json!({"id":1,"stopReason":"stop","reply":if case=="unreported" {"Still checking."} else {"Reviewed.\nResult: ok"}});
         }
+        if matches!(case, "restored-shared" | "plain-spawn" | "failed-spawn") {
+            state["tabs"][3]["worktree"] = Value::Null;
+        }
+        if matches!(case, "aborted" | "failed-spawn" | "aborted-review") {
+            state["tabs"][3]["lastRun"] = json!({"id":1,"stopReason":"aborted"});
+        }
+        if case == "plain-spawn" {
+            state["tabs"][3]["lastRun"]["reply"] = json!("Reviewed the changes.");
+        }
+        if case == "draft-spawn" {
+            state["tabs"][3]["userTouched"] = json!(true);
+        }
+        if case.ends_with("-spawn") {
+            let bot = control.bot_named("Ada").unwrap();
+            let worker = serde_json::from_value(json!({"session":"/s/work.jsonl","origin":"opened","openedBySession":"/s/bot.jsonl"})).unwrap();
+            control
+                .bots()
+                .observe_worker(Some(&bot.id), "work1", worker);
+        }
         let world = World::new(&control, state);
         if let Some(status) = status {
             let mut holder = work("/s/work.jsonl", "work1");
-            holder.review = case == "review-holder";
+            holder.review = matches!(case, "review-holder" | "aborted-review");
             finished_item(&control, "test", status, holder);
         }
         if case == "throwaway" {
@@ -1049,4 +1076,424 @@ async fn an_orphan_review_requires_a_bot_spawn_and_a_saved_delivery() {
     assert_eq!(deletes.len(), 1);
     assert_eq!(deletes[0].1["session"]["path"], "/s/review.jsonl");
     assert_eq!(deletes[0].1["onlyIfClosed"], true);
+}
+
+#[tokio::test]
+async fn sweep_reclaims_multiple_spawned_reviews_but_never_edits_the_shared_checkout() {
+    let root = Scratch::new();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    std::fs::write(repo.join("untracked"), "keep").unwrap();
+    let paths = [
+        "holder", "review1", "review2", "typed", "waiting", "handed", "active",
+    ];
+    let rows: Vec<_> = paths
+        .iter()
+        .map(|name| row(&format!("/s/{name}.jsonl"), &repo))
+        .collect();
+    let (control,asked,bot) = ada(&root, Mails::default(), move |method,args| match method {
+        "stored" => Some(json!(rows)),
+        "storedMessages" if args["session"]["path"] == "/s/typed.jsonl" => Some(typed_run()),
+        "storedMessages" if args["session"]["path"] == "/s/waiting.jsonl" => Some(json!([
+            {"role":"assistant","content":[{"type":"toolCall","id":"q","name":"momo_report","arguments":{"kind":"blocked"}}]}
+        ])),
+        "storedMessages" => Some(agent_run("APPROVE")),
+        "deleteStored" => Some(Value::Null),
+        _ => None,
+    }).await;
+    finished_item(&control, "closed", "done", work("/s/holder.jsonl", "gone"));
+    finished_item(
+        &control,
+        "open",
+        "working",
+        work("/s/active.jsonl", "active"),
+    );
+    for name in &paths[1..] {
+        let worker = serde_json::from_value(json!({"session":format!("/s/{name}.jsonl"),"origin":if *name=="handed" {"handed"} else {"opened"}})).unwrap();
+        control.bots().observe_worker(Some(&bot), name, worker);
+    }
+    control.retire_leftovers().await;
+    control.retire_leftovers().await;
+    assert!(removals_of(&asked).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("untracked")).unwrap(),
+        "keep"
+    );
+    let log = asked.lock().unwrap();
+    let mut deleted: Vec<_> = log
+        .iter()
+        .filter(|(method, _)| method == "deleteStored")
+        .map(|(_, args)| args["session"]["path"].as_str().unwrap())
+        .collect();
+    deleted.sort_unstable();
+    assert_eq!(
+        deleted,
+        ["/s/holder.jsonl", "/s/review1.jsonl", "/s/review2.jsonl"]
+    );
+}
+
+#[tokio::test]
+async fn automatic_delivery_survives_mailbox_loss_only_for_the_exact_saved_dispatch() {
+    let root = Scratch::new();
+    let (control, _, bot) = ada(&root, Mails::default(), |_, _| None).await;
+    let mut state = bot_world(&control.bot_named("Ada").unwrap().folder);
+    state["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    state["tabs"][3]["agentWorker"] = json!(true);
+    state["tabs"][3]["autoClosable"] = json!(true);
+    state["tabs"][3]["lastRun"] =
+        json!({"id":1,"reply":"Complete.\nResult: ok","stopReason":"stop"});
+    let _world = World::new(&control, state);
+    let worker = serde_json::from_value(
+        json!({"session":"/s/work.jsonl","origin":"opened","openedBySession":"/s/bot.jsonl"}),
+    )
+    .unwrap();
+    control.bots().observe_worker(Some(&bot), "work1", worker);
+    control.mailbox.seed("work1", 1);
+    control.auto_close("bot1").await.unwrap();
+    let outbox = control.host.outbox().unwrap();
+    let mail = outbox
+        .pending()
+        .into_iter()
+        .find(|m| m.details["kind"] == "done")
+        .unwrap();
+    let delivered = async |dispatch: &str, reply: &str| {
+        let run = json!([
+            {"role":"user","attribution":"agent","content":format!("[momo dispatch {dispatch}: task]")},
+            {"role":"assistant","content":reply,"stopReason":"stop"}
+        ]);
+        let messages: Vec<_> = serde_json::from_value(run).unwrap();
+        control
+            .retirement_delivery(
+                "/s/work.jsonl",
+                &super::super::auto::SavedEnding::of(&messages),
+                &mut Default::default(),
+            )
+            .await
+    };
+    assert!(delivered("d1", "Complete.\nResult: ok").await);
+    outbox.settle(&mail.id);
+    assert!(delivered("d1", "Complete.\nResult: ok").await);
+    assert!(!delivered("d2", "Complete.\nResult: ok").await);
+    assert!(!delivered("d1", "Different.\nResult: ok").await);
+}
+
+#[tokio::test]
+async fn legacy_boot_uses_the_openers_journal_after_item_and_outbox_expired() {
+    let root = Scratch::new();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    std::fs::write(repo.join("untracked"), "keep").unwrap();
+    let opener = root.0.join("bot.jsonl").to_string_lossy().into_owned();
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..retire_files(&root)
+    };
+    let paths = [
+        "/s/old.jsonl",
+        "/s/asleep.jsonl",
+        "/s/stale.jsonl",
+        "/s/user.jsonl",
+        "/s/typed.jsonl",
+    ];
+    let answer = "Reviewed.\nResult: ok";
+    let mut journal = String::new();
+    let mut workers = Vec::new();
+    for path in paths {
+        let id = super::super::super::messages::report_id(&[path, &opener, "done", "d1", answer]);
+        journal.push_str(&format!(
+            "{}\n",
+            json!({"type":"custom_message","customType":"momo.mail","details":{"id":id}})
+        ));
+        // Old BotWorker records have no origin, throwaway, delivery or item.
+        workers.push(json!({"session":path,"openedBySession":opener,"cwd":repo,"since":"2026-12-12T00:00:00Z"}));
+    }
+    std::fs::write(&opener, journal).unwrap();
+    {
+        let (control, _) = rig_files(json!({}), Caps::default(), &files, |_, _| Ok(Value::Null));
+        control.bots().add(
+            serde_json::from_value(
+                json!({"id":"ada","name":"Ada","folder":root.0,"home":opener,"workers":workers}),
+            )
+            .unwrap(),
+        );
+    }
+    let rows: Vec<_> = paths
+        .iter()
+        .filter(|p| **p != "/s/asleep.jsonl")
+        .map(|p| row(p, &repo))
+        .collect();
+    let (control, asked) = rig_files(
+        json!({}),
+        Caps::default(),
+        &files,
+        main_of(move |method, args| match method {
+            "stored" => Some(json!(rows)),
+            "storedMessages" => {
+                let path = args["session"]["path"].as_str().unwrap();
+                let mut run = json!([
+                    {"role":"user","attribution":"agent","content":"Review this.\n[momo dispatch d1: report with momo_report]"},
+                    {"role":"assistant","content":answer,"stopReason":"stop"}
+                ]);
+                if path == "/s/user.jsonl" {
+                    run[0] = json!({"role":"user","content":"Review this."});
+                }
+                if path == "/s/stale.jsonl" {
+                    run[0]["content"] = json!("[momo dispatch d2: follow-up]");
+                }
+                if path == "/s/typed.jsonl" {
+                    run.as_array_mut()
+                        .unwrap()
+                        .extend(typed_run().as_array().unwrap().clone());
+                }
+                Some(run)
+            }
+            "exited" | "deleteStored" => Some(Value::Null),
+            _ => None,
+        }),
+    );
+    let world = World::new(
+        &control,
+        json!({"enabled":true,"tabs":[restored_worker("kid","/s/asleep.jsonl",&repo)],"windowOf":{"kid":"w"}}),
+    );
+    let (_, closed) = tokio::join!(control.retire_leftovers(), world.close_on_view(&asked));
+    assert_eq!(closed.as_deref(), Some("kid"));
+    control.retire_leftovers().await;
+    assert!(removals_of(&asked).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("untracked")).unwrap(),
+        "keep"
+    );
+    let log = asked.lock().unwrap();
+    let deleted: Vec<_> = log
+        .iter()
+        .filter(|(method, _)| method == "deleteStored")
+        .map(|(_, args)| args["session"]["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(deleted, ["/s/asleep.jsonl", "/s/old.jsonl"]);
+}
+
+#[tokio::test]
+async fn old_closed_items_recover_the_matching_auto_report_after_losing_the_bot_link() {
+    let root = Scratch::new();
+    let folder = root.0.clone();
+    let (control, asked) = rig_files(
+        json!({"enabled":true}),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(move |method, _| match method {
+            "stored" => Some(json!([
+                row("/s/closed.jsonl", &folder),
+                row("/s/old.jsonl", &folder)
+            ])),
+            "storedMessages" => Some(json!([
+                {"role":"user","attribution":"agent","content":"[momo dispatch d2: finish]"},
+                {"role":"assistant","content":"Done.","stopReason":"stop"}
+            ])),
+            "deleteStored" => Some(Value::Null),
+            _ => None,
+        }),
+    );
+    for (key, dispatch) in [("closed", "d2"), ("old", "d1")] {
+        let session = format!("/s/{key}.jsonl");
+        finished_item(&control, key, "done", work(&session, key));
+        control
+            .items()
+            .change(key, |item| {
+                let event = item.event("2026-12-12T00:00:00Z", "bot", "worker", None);
+                event.link = Some(session.clone());
+                event.state = Some("done".into());
+                event.report = Some(super::super::super::messages::report_id(&[
+                    &session,
+                    "/s/bot.jsonl",
+                    "done",
+                    dispatch,
+                    "Done.",
+                ]));
+            })
+            .unwrap();
+    }
+    control.retire_leftovers().await;
+    let log = asked.lock().unwrap();
+    let deleted: Vec<_> = log
+        .iter()
+        .filter(|(method, _)| method == "deleteStored")
+        .map(|(_, args)| args["session"]["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(deleted, ["/s/closed.jsonl"]);
+}
+
+fn dispatch_run(answer: &str, reason: &str) -> Value {
+    json!([
+        {"role":"user","attribution":"agent","content":"[momo dispatch d1: review]"},
+        {"role":"assistant","content":answer,"stopReason":reason}
+    ])
+}
+
+fn receipt(sender: &str, opener: &str, answer: &str) -> String {
+    let id = super::super::super::messages::report_id(&[sender, opener, "done", "d1", answer]);
+    format!(
+        "{}\n",
+        json!({"type":"custom_message","customType":"momo.mail","details":{"id":id}})
+    )
+}
+
+#[tokio::test]
+async fn a_delivery_to_another_agent_never_authorizes_a_legacy_reopen_switch_or_hand() {
+    let root = Scratch::new();
+    let opener = root.0.join("bot.jsonl").to_string_lossy().into_owned();
+    let paths = [
+        "/s/reopened.jsonl",
+        "/s/switched.jsonl",
+        "/s/handed.jsonl",
+        "/s/observed.jsonl",
+    ];
+    let rows: Vec<_> = paths.iter().map(|p| row(p, &root.0)).collect();
+    let mut journal = String::new();
+    let mut workers = Vec::new();
+    for path in paths {
+        let mut worker = json!({"session":path,"openedBySession":opener});
+        if path == "/s/observed.jsonl" {
+            worker["origin"] = json!("observed");
+            journal.push_str(&receipt(path, &opener, "Done."));
+        } else {
+            journal.push_str(&receipt(path, "/s/other.jsonl", "Done."));
+        }
+        workers.push(worker);
+    }
+    std::fs::write(&opener, journal).unwrap();
+    let (control, asked) = rig_files(
+        json!({"enabled":true}),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(move |method, _| match method {
+            "stored" => Some(json!(rows)),
+            "storedMessages" => {
+                let mut run = agent_run("Done.");
+                run[0]["content"] = json!("[momo dispatch d1: review]");
+                Some(run)
+            }
+            "deleteStored" => Some(Value::Null),
+            _ => None,
+        }),
+    );
+    control.bots().add(
+        serde_json::from_value(
+            json!({"id":"ada","name":"Ada","folder":root.0,"home":opener,"workers":workers}),
+        )
+        .unwrap(),
+    );
+    control.retire_leftovers().await;
+    let log = asked.lock().unwrap();
+    assert_eq!(log.iter().filter(|(m, _)| m == "storedMessages").count(), 3);
+    assert!(!log.iter().any(|(m, _)| m == "deleteStored"));
+}
+
+#[tokio::test]
+async fn a_conflict_does_not_stop_a_live_home_sweep_or_repost_a_legacy_receipt() {
+    let root = Scratch::new();
+    let opener = root.0.join("home.jsonl").to_string_lossy().into_owned();
+    let previous = root.0.join("previous.jsonl").to_string_lossy().into_owned();
+    let file = r"\\?\C:\Users\Admin\old.jsonl";
+    let listed = "c:/Users/Admin/old.jsonl";
+    std::fs::write(&previous, "").unwrap();
+    std::fs::write(&opener, receipt(file, &opener, "Result: ok")).unwrap();
+    let state = json!({
+        "enabled":true,
+        "tabs":[
+            tab("home",json!({"sessionPath":opener,"botChatId":"ada"})),
+            tab("failed",json!({"autoClosable":true,"agentWorker":true,"sessionPath":"/s/failed.jsonl",
+                "lastRun":{"id":1,"reply":"Result: ok","stopReason":"stop"}})),
+            tab("old",json!({"status":"asleep","agentWorker":true,"autoClosable":true,"sessionPath":listed,
+                "restored":true,"closeTurn":{"pool":1,"entry":3,"turn":0}}))
+        ],
+        "windowOf":{"home":"w","failed":"w","old":"w"},
+        "parents":{"failed":{"callerTabId":"home"},"old":{"callerTabId":"home"}}
+    });
+    let reply = bots_main(Mails::default(), |method, _| match method {
+        "storedMessages" => Some(dispatch_run("Result: ok", "stop")),
+        "exited" | "deleteStored" => Some(Value::Null),
+        _ => None,
+    });
+    let (control, asked) = rig_files(
+        state.clone(),
+        Caps::default(),
+        &retire_files(&root),
+        move |method, args| {
+            if method == "mail" && args["details"]["kind"] == "done" {
+                return Err(crate::agentctl::rules::mail::REPORT_CONFLICT.to_owned());
+            }
+            reply(method, args)
+        },
+    );
+    control.bots().add(
+        serde_json::from_value(json!({
+            "id":"ada","name":"Ada","folder":root.0,"home":opener,"sessions":[previous],
+            "workers":[
+                {"session":"/s/failed.jsonl","origin":"opened","openedBySession":opener},
+                {"session":file,"openedBySession":previous},
+                {"session":file,"openedBySession":opener}
+            ]
+        }))
+        .unwrap(),
+    );
+    let world = World::new(&control, state);
+    let (pass, closed) = tokio::join!(control.auto_close("home"), world.close_on_view(&asked));
+    pass.unwrap();
+    let log = asked.lock().unwrap();
+    let reports: Vec<_> = log
+        .iter()
+        .filter(|(m, a)| m == "mail" && a["details"]["kind"] == "done")
+        .map(|(_, a)| a["details"]["from"].as_str().unwrap())
+        .collect();
+    assert_eq!(reports, ["failed"]);
+    assert_eq!(closed.as_deref(), Some("old"));
+    assert!(
+        log.iter()
+            .any(|(m, a)| m == "deleteStored" && a["session"]["path"] == listed)
+    );
+}
+
+#[tokio::test]
+async fn windows_item_receipts_match_the_original_wire_path_and_terminal_failure() {
+    let root = Scratch::new();
+    let (control, _) = rig_files(json!({}), Caps::default(), &retire_files(&root), |_, _| {
+        Ok(Value::Null)
+    });
+    for (reason, error) in [("error", Some("timed out")), ("aborted", None)] {
+        let session = format!("c:/Users/Admin/{reason}.jsonl");
+        let wire = format!(r"C:\Users\Admin\{reason}.jsonl");
+        let bound = format!(r"\\?\{wire}");
+        let answer = format!("Partial.\nResult: problem — {}", error.unwrap_or(reason));
+        finished_item(&control, reason, "done", work(&bound, reason));
+        control
+            .items()
+            .change(reason, |item| {
+                let event = item.event("2026-12-12T00:00:00Z", "bot", "worker", None);
+                event.link = Some(wire.clone());
+                event.state = Some("done".into());
+                event.report = Some(super::super::super::messages::report_id(&[
+                    &wire,
+                    "/s/bot.jsonl",
+                    "done",
+                    "d1",
+                    &answer,
+                ]));
+            })
+            .unwrap();
+        let mut run = dispatch_run("Partial.", reason);
+        run[1]["errorMessage"] = json!(error);
+        let messages: Vec<_> = serde_json::from_value(run).unwrap();
+        let mut saved = super::super::auto::SavedEnding::of(&messages);
+        assert!(
+            control
+                .retirement_delivery(&session, &saved, &mut Default::default())
+                .await
+        );
+        saved.dispatch += 1;
+        assert!(
+            !control
+                .retirement_delivery(&session, &saved, &mut Default::default())
+                .await
+        );
+    }
 }

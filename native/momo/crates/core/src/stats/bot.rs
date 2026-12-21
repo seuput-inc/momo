@@ -6,7 +6,7 @@ mod journals;
 
 use super::{HOSTS, PageHost, Phase, page};
 use crate::agent::types::{BackendId, TokenUsage};
-use crate::agentctl::journal::bots::{BotRecord, WorkerOrigin};
+use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::items::ItemRecord;
 use crate::agentctl::service::{self, desktop::PORT};
 use crate::clock::{now_ms, parse_iso};
@@ -482,6 +482,12 @@ pub(crate) struct Owner {
     pub parent_bot: Option<String>,
 }
 
+// A hand or a passive observation cannot attribute the session's history to this bot.
+// Preserve the totals of older registries that predate origin.
+fn local_worker_link(worker: &BotWorker) -> bool {
+    worker.device.is_none() && matches!(worker.origin, None | Some(WorkerOrigin::Opened))
+}
+
 impl Owner {
     fn resolve(&self) -> Option<(String, bool)> {
         let control = service::instance(PORT).ok()?;
@@ -508,9 +514,7 @@ impl Owner {
             .iter()
             .find(|b| {
                 b.workers.iter().any(|w| {
-                    w.device.is_none()
-                        && w.origin != Some(WorkerOrigin::Handed)
-                        && (w.session == self.session || w.session == self.tab)
+                    local_worker_link(w) && (w.session == self.session || w.session == self.tab)
                 })
             })
             .map(|b| (b.id.clone(), true))
@@ -648,7 +652,7 @@ impl Book {
         sessions.extend(
             bot.workers
                 .into_iter()
-                .filter(|w| w.device.is_none() && w.origin != Some(WorkerOrigin::Handed))
+                .filter(local_worker_link)
                 .map(|w| w.session),
         );
         sessions.extend(chats.iter().cloned());

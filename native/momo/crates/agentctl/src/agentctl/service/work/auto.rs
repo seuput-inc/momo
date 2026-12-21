@@ -19,6 +19,7 @@ use super::super::text::{TranscriptEnding, label, transcript_ending, transcript_
 use super::super::types::{
     AgentMessage, ClosedChild, ControlTab, ReportArgs, SessionStateInfo, StoredSession, TabStatus,
 };
+use super::retire::{Receipts, WorkerLink};
 use super::review::{Children, Stamp};
 use super::{EVIDENCE_MESSAGES, MESSAGE_MAX_CHARS};
 use crate::agentctl::journal::session_fates::fate_by;
@@ -44,14 +45,35 @@ const UNREPLIED: &str =
 pub(super) struct SavedEnding {
     pub empty: bool,
     pub assistant: bool,
+    pub assigned_first: bool,
+    pub error_message: Option<String>,
     pub dispatch: u64,
     pub ending: TranscriptEnding,
 }
 
 impl SavedEnding {
-    fn of(messages: &[AgentMessage]) -> SavedEnding {
+    pub(super) fn of(messages: &[AgentMessage]) -> SavedEnding {
         SavedEnding {
             empty: messages.is_empty(),
+            error_message: messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant")
+                .and_then(|m| m.error_message.clone()),
+            assigned_first: messages
+                .iter()
+                .find(|m| {
+                    matches!(m.role.as_str(), "user" | "assistant") && m.synthetic != Some(true)
+                })
+                .is_some_and(|m| {
+                    m.role == "user"
+                        && (m.attribution.as_deref() == Some("agent")
+                            || super::super::wrap::parse_agent_message(
+                                &super::super::text::content_text(m.content.as_ref()),
+                            )
+                            .is_some())
+                        && super::super::text::journal_marks(std::slice::from_ref(m)).dispatch == 1
+                }),
             dispatch: super::super::text::journal_marks(messages).dispatch,
             assistant: messages.iter().any(|message| message.role == "assistant"),
             ending: transcript_ending(messages),
@@ -60,38 +82,44 @@ impl SavedEnding {
 }
 
 /// A saved session file's size and modification time: omp appends each entry, and a rewrite moves the time.
-type FileStamp = (u64, SystemTime);
+pub(super) type FileStamp = (u64, SystemTime);
 
-/// Endings kept at most; the oldest goes first.
-const SAVED_ENDINGS_MAX: usize = 256;
+/// Per cache. Evict the oldest file first.
+const SAVED_FILES_MAX: usize = 256;
 
-/// The ending last read from each saved session file of this computer, with the stamp the file had just before it
-/// was read (#786: each 10 s sweep read and parsed every asleep or restored child's whole journal again, and long
-/// ones held gigabytes in the core). A file whose stamp did not move is not read again.
-#[derive(Default)]
-struct SavedEndings {
-    known: HashMap<String, (FileStamp, SavedEnding)>,
+/// Reuse worker endings and opener receipts across sweeps until the local file changes (#786, #943).
+pub(super) struct SavedFiles<T> {
+    known: HashMap<String, (FileStamp, T)>,
     order: VecDeque<String>,
 }
 
 static KEPT: LazyLock<Mutex<Children<BranchLanding>>> =
     LazyLock::new(|| Mutex::new(Children::new()));
 
-static SAVED_ENDINGS: LazyLock<Mutex<SavedEndings>> = LazyLock::new(Mutex::default);
+static SAVED_ENDINGS: LazyLock<Mutex<SavedFiles<SavedEnding>>> = LazyLock::new(Mutex::default);
 
-impl SavedEndings {
-    fn get(&self, file: &str, stamp: FileStamp) -> Option<SavedEnding> {
+impl<T> Default for SavedFiles<T> {
+    fn default() -> Self {
+        Self {
+            known: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+}
+
+impl<T: Clone> SavedFiles<T> {
+    pub(super) fn get(&self, file: &str, stamp: FileStamp) -> Option<T> {
         self.known
             .get(file)
             .filter(|(seen, _)| *seen == stamp)
             .map(|(_, ending)| ending.clone())
     }
 
-    fn keep(&mut self, file: String, stamp: FileStamp, ending: SavedEnding) {
+    pub(super) fn keep(&mut self, file: String, stamp: FileStamp, ending: T) {
         if self.known.insert(file.clone(), (stamp, ending)).is_none() {
             self.order.push_back(file);
         }
-        while self.order.len() > SAVED_ENDINGS_MAX {
+        while self.order.len() > SAVED_FILES_MAX {
             if let Some(oldest) = self.order.pop_front() {
                 self.known.remove(&oldest);
             }
@@ -101,8 +129,8 @@ impl SavedEndings {
 
 /// The stamp of a saved session file this computer holds; none for a session on another computer, a journal ref or a
 /// file that is gone.
-async fn saved_stamp(tab: &ControlTab, file: &str) -> Option<FileStamp> {
-    if tab.device.is_some() || !std::path::Path::new(file).is_absolute() {
+pub(super) async fn saved_stamp(device: Option<&str>, file: &str) -> Option<FileStamp> {
+    if device.is_some() || !std::path::Path::new(file).is_absolute() {
         return None;
     }
     let meta = tokio::fs::metadata(file).await.ok()?;
@@ -110,6 +138,12 @@ async fn saved_stamp(tab: &ControlTab, file: &str) -> Option<FileStamp> {
         return None;
     }
     Some((meta.len(), meta.modified().ok()?))
+}
+
+pub(super) fn failed_answer(last: Option<&str>, reason: &str) -> String {
+    format!("{}\nResult: problem — {reason}", last.unwrap_or(""))
+        .trim()
+        .to_owned()
 }
 
 fn close_facts(tab: &ControlTab) -> TabCloseFacts {
@@ -196,6 +230,7 @@ pub(super) fn same_worker_session(tab: &ControlTab, saved: &str) -> bool {
         return false;
     };
     path == saved
+        || (tab.device.is_none() && crate::agentctl::journal::items::same_local_worker(path, saved))
         || ((path.starts_with("momo-journal:") || saved.starts_with("momo-journal:"))
             && stored_session_ref(tab, path) == stored_session_ref(tab, saved))
 }
@@ -306,7 +341,7 @@ impl AgentControl {
         else {
             return SavedEnding::of(&[]);
         };
-        let stamp = saved_stamp(tab, &path).await;
+        let stamp = saved_stamp(tab.device.as_deref(), &path).await;
         if let Some(stamp) = stamp
             && let Some(known) = SAVED_ENDINGS.relock().get(&path, stamp)
         {
@@ -491,6 +526,7 @@ impl AgentControl {
                     .session_path
                     .as_deref()
                     .is_some_and(|path| self.bots().of_session(path).is_some()));
+        let mut receipts = Receipts::new();
         let opener_idle = !caller.busy && !caller.resuming && !waits(caller);
         // opened_by reconciles the whole pool, including bot records for restored workers.
         // Do it once per pass, not once per tab on the desktop hub.
@@ -521,12 +557,17 @@ impl AgentControl {
             }
             let item_finished = self.worker_item_finished(tab);
             // A known parent can leave restored=false on a sleeping, turn-zero worker.
-            // Only an exact closed-item binding may recover it from saved history.
+            // A shared checkout has no worktree. Require a binding or a fresh bot spawn.
+            let link = if bot {
+                self.worker_link(tab)
+            } else {
+                WorkerLink::Unknown
+            };
+            let spawned = tab.agent_worker && link.candidate();
             let recovered;
-            let tab = if item_finished == Some(true)
+            let tab = if (item_finished == Some(true) || spawned)
                 && tab.agent_worker
                 && !tab.restored
-                && tab.worktree.is_some()
                 && tab.status == TabStatus::Asleep
                 && tab.last_run.is_none()
                 && tab.close_turn.as_ref().is_some_and(|turn| turn.turn == 0)
@@ -540,11 +581,17 @@ impl AgentControl {
             } else {
                 tab
             };
+            let throwaway = self.mem().throwaway.contains(&tab.tab_id);
+            let working_check = bot
+                && item_finished == Some(false)
+                && self.worker_item_released(tab, |work| throwaway || work.review) == Some(true);
             let mut cleanup = {
                 let mem = self.mem();
-                if item_finished == Some(false) {
+                if working_check {
+                    Some(Cleanup::WorkingItem { throwaway })
+                } else if item_finished == Some(false) {
                     None
-                } else if mem.throwaway.contains(&tab.tab_id) {
+                } else if throwaway {
                     Some(Cleanup::Throwaway)
                 } else if item_finished == Some(true) {
                     Some(Cleanup::ItemClosed)
@@ -552,6 +599,9 @@ impl AgentControl {
                     && mem.reviewed.get(&tab.tab_id) == Some(&tab.close_turn)
                 {
                     Some(Cleanup::Merged)
+                } else if spawned {
+                    // Use the regular done mailbox even for a plain answer or terminal failure.
+                    Some(Cleanup::Reported)
                 } else {
                     None
                 }
@@ -586,8 +636,22 @@ impl AgentControl {
                 continue;
             }
             let (mut facts, answer, saved_done) = self
-                .auto_close_facts(caller, tab, opener_idle, cleanup.is_some(), down)
+                .auto_close_facts(
+                    caller,
+                    tab,
+                    opener_idle,
+                    cleanup.is_some(),
+                    down,
+                    &mut receipts,
+                )
                 .await;
+            // An observation cannot authorize deletion, and automatic reporting
+            // must not manufacture a receipt for a pre-origin hand or reopen.
+            if item_finished.is_none()
+                && (link == WorkerLink::Observed || (link == WorkerLink::Legacy && !saved_done))
+            {
+                continue;
+            }
             // Closing the item is the opener's collection. A worker still running at `momo_item done` lost its
             // `collected` mark on that pass, and its idle edge then waited for a busy bot to rest (#602).
             if item_finished == Some(true) {
@@ -633,6 +697,9 @@ impl AgentControl {
                 bot && facts.answered && super::super::messages::review_decision(&answer).is_some();
             if bot
                 && (collected || restoring)
+                && !spawned
+                && !working_check
+                && facts.ended != Ended::Failed
                 && !saved_done
                 && !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id)
                 && !(facts.answered
@@ -642,7 +709,7 @@ impl AgentControl {
                 continue;
             }
             if (bot || !(collected || restoring)) && !saved_done {
-                let reported = self
+                let reported = match self
                     .auto_done(
                         caller,
                         tabs,
@@ -651,7 +718,18 @@ impl AgentControl {
                         &answer,
                         item_finished == Some(false) || review,
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(reported) => reported,
+                    Err(error) => {
+                        eprintln!(
+                            "[auto-close] could not report {}: {}",
+                            tab.tab_id,
+                            error.message()
+                        );
+                        continue;
+                    }
+                };
                 if reported && !collected && !restoring {
                     continue;
                 }
@@ -678,15 +756,8 @@ impl AgentControl {
                 cleanup = Some(Cleanup::Reported);
                 facts.throwaway = true;
             }
-            if item_finished == Some(false) {
-                if !bot || cleanup.is_none() {
-                    continue;
-                }
-                let throwaway = self.mem().throwaway.contains(&tab.tab_id);
-                if self.worker_item_released(tab, |work| throwaway || work.review) != Some(true) {
-                    continue;
-                }
-                cleanup = Some(Cleanup::WorkingItem { throwaway });
+            if item_finished == Some(false) && !working_check {
+                continue;
             }
             if finished && cleanup.is_some() {
                 facts.collected = true;
@@ -852,7 +923,7 @@ impl AgentControl {
                 let marks = self.journal_marks(&tab.tab_id).await;
                 self.mailbox.seed(&tab.tab_id, marks.dispatch);
             }
-            if transcript_ending(&self.transcript(tab, false).await).reported_done {
+            if transcript_ending(&self.transcript(tab, false).await).delivered {
                 return Ok(false);
             }
         }
@@ -1123,6 +1194,7 @@ impl AgentControl {
         opener_idle: bool,
         disposable: bool,
         down: bool,
+        receipts: &mut Receipts,
     ) -> (AutoCloseFacts, String, bool) {
         let asleep = tab.status == TabStatus::Asleep;
         let session = if asleep || down {
@@ -1163,8 +1235,18 @@ impl AgentControl {
                 && transcript.as_ref().is_none_or(|read| read.empty))
                 || ending.as_ref().is_some_and(|e| e.person_prompted));
         let saved_done = tab.restored
-            && ending.as_ref().is_some_and(|e| e.delivered)
-            && !self.mailbox.knows(&tab.tab_id);
+            && !self.mailbox.knows(&tab.tab_id)
+            && match (
+                tab.device.as_ref(),
+                tab.session_path.as_deref(),
+                transcript.as_ref(),
+            ) {
+                (None, Some(path), Some(saved)) => {
+                    self.retirement_delivery(path, saved, receipts).await
+                }
+                (_, _, Some(saved)) => saved.ending.delivered,
+                _ => false,
+            };
         // A turn that ended with no word or call after the message it was handed never took it (its backend ended the
         // turn before the reply, #185): the last answer is an earlier message's, never told as this one's.
         let unreplied = ending.as_ref().is_some_and(|e| !e.replied);
@@ -1195,11 +1277,14 @@ impl AgentControl {
                         .as_ref()
                         .and_then(|r| r.error_message.as_deref())
                 })
+                .or_else(|| {
+                    transcript
+                        .as_ref()
+                        .and_then(|saved| saved.error_message.as_deref())
+                })
                 .or(stop_reason)
                 .unwrap_or("worker exited");
-            format!("{}\nResult: problem — {reason}", last.unwrap_or(""))
-                .trim()
-                .to_owned()
+            failed_answer(last, reason)
         } else if unreplied {
             format!(
                 "The worker's turn ended without replying to the last message it was sent; its last answer belongs to an earlier message.\nResult: problem — {UNREPLIED}"

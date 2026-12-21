@@ -1465,7 +1465,16 @@ async fn a_throwaway_waits_for_successful_delivery_after_a_mail_failure() {
     .unwrap();
     control.mem().throwaway.insert("kid00001".into());
     control.mailbox.seed("kid00001", 1);
-    assert!(control.auto_close("main0001").await.is_err());
+    control.auto_close("main0001").await.unwrap();
+    assert!(!control.mailbox.dispatch_finished("kid00001", "main0001"));
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "deleteStored"
+                || (method == "view" && args["event"]["how"] == "close"))
+    );
     control.auto_close("main0001").await.unwrap();
     let sent = mails_to(&asked, "main0001");
     assert_eq!(sent.len(), 2);

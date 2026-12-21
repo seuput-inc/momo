@@ -107,7 +107,7 @@ impl AgentControl {
     pub(super) fn worker_opened_by_bot(&self, bot: &BotRecord, worker: &BotWorker) -> bool {
         match worker.origin {
             Some(WorkerOrigin::Opened) => true,
-            Some(WorkerOrigin::Handed) => false,
+            Some(WorkerOrigin::Handed | WorkerOrigin::Observed) => false,
             None => worker.opened_by_session.as_deref().is_some_and(|from| {
                 is_absolute(from)
                     && bot.has_session(from)

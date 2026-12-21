@@ -466,12 +466,21 @@ pub struct Items {
 
 /// What tells two bindings of one worker session apart: a local session file's key that a Windows spelling does not
 /// change (`canonical_local_path_key`), and any other session (a native id, a paired host's file) as it is.
-fn worker_session_key(device: Option<&str>, session: &str) -> String {
+pub(crate) fn worker_session_key(device: Option<&str>, session: &str) -> String {
     if device.is_none() && session.ends_with(".jsonl") {
         crate::agentctl::service::host::canonical_local_path_key(session)
     } else {
         session.to_owned()
     }
+}
+
+pub(crate) fn same_local_worker(a: &str, b: &str) -> bool {
+    a == b
+        || (a.ends_with(".jsonl")
+            && b.ends_with(".jsonl")
+            // Do not resolve every unrelated file in a bot's history on each sweep.
+            && a.rsplit(['/', '\\']).next() == b.rsplit(['/', '\\']).next()
+            && worker_session_key(None, a) == worker_session_key(None, b))
 }
 
 impl Items {
@@ -621,10 +630,23 @@ impl Items {
     /// did is retired from here (`retire_stored_workers`): the tab path never sees it again. The spellings of one local
     /// session file (a Windows drive's case, `\` or `/`, a `\\?\` prefix) are one session, named as an item first did.
     pub fn finished_worker_sessions(&self) -> Vec<(Option<String>, String)> {
+        self.retirement_candidates(std::iter::empty())
+    }
+
+    /// Unbound local spawns may retire too, subject to every binding's veto.
+    pub(crate) fn retirement_candidates(
+        &self,
+        spawned: impl Iterator<Item = String>,
+    ) -> Vec<(Option<String>, String)> {
         let mut verdict: HashMap<(Option<String>, String), (String, bool)> = HashMap::new();
         for (device, session, finished, _) in self.worker_bindings(None) {
             let key = worker_session_key(device.as_deref(), &session);
             verdict.entry((device, key)).or_insert((session, true)).1 &= finished;
+        }
+        for session in spawned {
+            verdict
+                .entry((None, worker_session_key(None, &session)))
+                .or_insert((session, true));
         }
         verdict
             .into_iter()
@@ -635,17 +657,58 @@ impl Items {
     /// Whether `session` on `device` is still one `finished_worker_sessions` lists: an owner can reopen its item while
     /// a retirement awaits the host.
     pub fn worker_session_finished(&self, device: Option<&str>, session: &str) -> bool {
+        self.worker_session_status(device, session) == Some(true)
+    }
+
+    /// A board event carries the original report id even after the outbox expires.
+    pub(crate) fn worker_reported(
+        &self,
+        session: &str,
+        matches: impl Fn(&str, &str, &str) -> bool,
+    ) -> bool {
+        for (device, path, finished, item) in self.worker_bindings(None) {
+            if !finished || device.is_some() || !same_local_worker(&path, session) {
+                continue;
+            }
+            let Some(work) = item.work.as_ref() else {
+                continue;
+            };
+            for event in &item.events {
+                let (Some(link), Some(id)) = (event.link.as_deref(), event.report.as_deref())
+                else {
+                    continue;
+                };
+                // Compare identities by key, but the report id hashed the original wire spelling.
+                if event.kind == "worker"
+                    && event.state.as_deref() == Some("done")
+                    && same_local_worker(link, session)
+                    && [link, &path, session]
+                        .iter()
+                        .any(|sender| matches(sender, &work.requested_by, id))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(crate) fn worker_session_status(
+        &self,
+        device: Option<&str>,
+        session: &str,
+    ) -> Option<bool> {
         let key = worker_session_key(device, session);
         let mut bound = false;
         for (other, saved, finished, _) in self.worker_bindings(None) {
             if other.as_deref() == device && worker_session_key(device, &saved) == key {
                 if !finished {
-                    return false;
+                    return Some(false);
                 }
                 bound = true;
             }
         }
-        bound
+        bound.then_some(true)
     }
 
     pub fn revoked_worker(&self, device: Option<&str>, tab: &str, session: Option<&str>) -> bool {

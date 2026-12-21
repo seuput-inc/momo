@@ -7,16 +7,20 @@
 //! and a Momo worktree that is not landed and clean each keep the session. A folder Momo did not make (a plain one, a
 //! main checkout, the person's own linked worktree) is never touched: the saved session goes alone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use crate::agentctl::journal::items::{same_local_worker, worker_session_key};
+use crate::relock::Relock;
 
 use super::super::AgentControl;
 use super::super::host::canonical_local_path_key;
-use super::super::text::{transcript_ending, waits};
+use super::super::text::waits;
 use super::super::types::{ControlTab, StoredSession, TabStatus};
-use super::auto::same_worker_session;
+use super::auto::{SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp};
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
-use crate::agentctl::journal::bots::WorkerOrigin;
+use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
 
 /// How long a session kept for a reason that can change (an unlanded worktree, a transcript that could not be read,
@@ -24,7 +28,7 @@ use crate::agentctl::journal::session_fates::{FateState, FatedSession};
 const STORED_RECHECK_MS: f64 = 10.0 * 60_000.0;
 
 /// Who a stored retirement names in the session's fate.
-const RETIRED_BY: &str = "Momo (the bot closed its worker’s item)";
+const RETIRED_BY: &str = "Momo (the worker delivered its result)";
 
 /// Every backend whose conversations the catalog lists under a `momo-journal:` ref.
 const JOURNAL_BACKENDS: [BackendId; 9] = [
@@ -100,6 +104,97 @@ fn linked_root(cwd: &Path) -> Option<PathBuf> {
             }
         })
         .flatten()
+}
+
+// Read each opener once per sweep, off the runtime thread. Its journal outlives the outbox.
+type HeldMail = Arc<HashSet<String>>;
+pub(super) type Receipts = HashMap<String, HeldMail>;
+
+static STOCK_RECEIPTS: LazyLock<Mutex<SavedFiles<HeldMail>>> = LazyLock::new(Mutex::default);
+
+async fn opener_mail(path: String, profile: Option<PathBuf>, bot: BotRecord) -> HeldMail {
+    let stamp = if path.ends_with(".jsonl") {
+        saved_stamp(None, &path).await
+    } else {
+        None
+    };
+    if let Some(stamp) = stamp
+        && let Some(ids) = STOCK_RECEIPTS.relock().get(&path, stamp)
+    {
+        return ids;
+    }
+    let source = path.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        if source.ends_with(".jsonl") {
+            return crate::agent::ipc::saved_session_mail(&source).ok();
+        }
+        let handle = super::bot_home::stored_native(&profile?, &bot, &source)?;
+        crate::agent::ipc::shared_service()
+            .registry()
+            .persisted_journaled_mail(&handle)
+            .ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(ids) = result else {
+        return HeldMail::default();
+    };
+    let held: HeldMail = Arc::new(ids.into_iter().collect());
+    if let Some(stamp) = stamp {
+        STOCK_RECEIPTS.relock().keep(path, stamp, held.clone());
+    }
+    held
+}
+
+fn bot_opener<'a>(bot: &'a BotRecord, worker: &'a BotWorker) -> Option<&'a str> {
+    let from = worker.opened_by_session.as_deref()?;
+    bot.home
+        .iter()
+        .chain(&bot.sessions)
+        .find(|path| same_local_worker(path, from))
+        .map(String::as_str)
+}
+
+fn legacy_link(bot: &BotRecord, worker: &BotWorker) -> bool {
+    worker.origin.is_none() && worker.device.is_none() && bot_opener(bot, worker).is_some()
+}
+
+fn automatic_id(session: &str, opener: &str, saved: &SavedEnding) -> Option<String> {
+    let ending = &saved.ending;
+    if saved.dispatch == 0 || ending.waiting || !ending.replied {
+        return None;
+    }
+    let dispatch = format!("d{}", saved.dispatch);
+    let failure;
+    let answer = match ending.stop_reason.as_deref() {
+        Some(reason @ ("error" | "aborted")) => {
+            failure = failed_answer(
+                ending.last.as_deref(),
+                saved.error_message.as_deref().unwrap_or(reason),
+            );
+            &failure
+        }
+        _ => ending.last.as_deref()?,
+    };
+    let text = super::super::js::cut(answer, super::MESSAGE_MAX_CHARS);
+    Some(super::super::messages::report_id(&[
+        session, opener, "done", &dispatch, &text,
+    ]))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkerLink {
+    Spawn,
+    Legacy,
+    Observed,
+    Unknown,
+}
+
+impl WorkerLink {
+    pub(super) fn candidate(self) -> bool {
+        matches!(self, Self::Spawn | Self::Legacy)
+    }
 }
 
 /// What a stored pass decided for one session.
@@ -189,6 +284,7 @@ impl AgentControl {
     ) -> Vec<String> {
         let now = self.now();
         let mut children = Vec::new();
+        let mut receipts = Receipts::new();
         for tab in candidates {
             // `close_orphans` asks part of this again as it closes; the rest is the tab path's own.
             if tab.busy
@@ -212,13 +308,13 @@ impl AgentControl {
                 continue;
             }
             if self.unlinked_bot_worker(&tab) {
-                if self.transcript_spares(&tab, now).await {
+                if self.transcript_spares(&tab, now, &mut receipts).await {
                     self.retire_unlinked_orphan(&tab).await;
                 }
                 continue;
             }
             if self.worker_item_finished(&tab) != Some(true)
-                || !self.transcript_spares(&tab, now).await
+                || !self.transcript_spares(&tab, now, &mut receipts).await
             {
                 continue;
             }
@@ -231,20 +327,135 @@ impl AgentControl {
         children
     }
 
-    /// Only an explicit spawn record can authorize orphan cleanup. A bot
-    /// may also be handed a person's session or observe a parent link.
+    /// The pool's original worker flag survives older bot records. Never treat a hand as a spawn.
     pub(super) fn unlinked_bot_worker(&self, tab: &ControlTab) -> bool {
         tab.agent_worker
             && tab.device.is_none()
             && self.worker_item_finished(tab).is_none()
             && !super::worker_opener::has_live_opener(&self.host.state(), &tab.tab_id)
-            && self.bots().all().iter().any(|bot| {
+            && self.worker_link(tab).candidate()
+    }
+
+    pub(super) fn worker_link(&self, tab: &ControlTab) -> WorkerLink {
+        let bots = self.bots();
+        let mut link = WorkerLink::Unknown;
+        for bot in bots.all() {
+            for worker in &bot.workers {
+                if worker.device != tab.device || !same_worker_session(tab, &worker.session) {
+                    continue;
+                }
+                if self.worker_opened_by_bot(bot, worker) {
+                    return WorkerLink::Spawn;
+                }
+                if tab.agent_worker && legacy_link(bot, worker) {
+                    link = WorkerLink::Legacy;
+                } else if link == WorkerLink::Unknown {
+                    link = WorkerLink::Observed;
+                }
+            }
+        }
+        link
+    }
+
+    // An old link can be a hand or a reopen. A tool result alone does not identify its receiver.
+    // Hash the original wire spellings, after checking the paths identify the same local files.
+    pub(super) async fn retirement_delivery(
+        &self,
+        session: &str,
+        saved: &SavedEnding,
+        receipts: &mut Receipts,
+    ) -> bool {
+        if saved.ending.waiting || saved.ending.person_prompted || !saved.ending.replied {
+            return false;
+        }
+        let mut candidates = Vec::new();
+        {
+            let bots = self.bots();
+            let mut linked = false;
+            for bot in bots.all() {
+                for worker in &bot.workers {
+                    if worker.device.is_some() || !same_local_worker(&worker.session, session) {
+                        continue;
+                    }
+                    linked = true;
+                    if worker.origin == Some(WorkerOrigin::Opened) && saved.ending.delivered {
+                        return true;
+                    }
+                    if !matches!(worker.origin, None | Some(WorkerOrigin::Opened)) {
+                        continue;
+                    }
+                    let Some(opener) = bot_opener(bot, worker) else {
+                        continue;
+                    };
+                    let mut ids = HashSet::new();
+                    for sender in [&worker.session[..], session] {
+                        for receiver in [
+                            worker.opened_by_session.as_deref().unwrap_or(opener),
+                            opener,
+                        ] {
+                            if let Some(id) = automatic_id(sender, receiver, saved) {
+                                ids.insert(id);
+                            }
+                        }
+                    }
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    if self
+                        .host
+                        .outbox()
+                        .is_some_and(|outbox| ids.iter().any(|id| outbox.delivered_done_id(id)))
+                    {
+                        return true;
+                    }
+                    candidates.push((bot.id.clone(), opener.to_owned(), ids));
+                }
+            }
+            if !linked && saved.ending.delivered {
+                return true;
+            }
+        }
+        if self.items().worker_reported(session, |sender, opener, id| {
+            automatic_id(sender, opener, saved).as_deref() == Some(id)
+        }) {
+            return true;
+        }
+        for (bot_id, opener, ids) in candidates {
+            let key = worker_session_key(None, &opener);
+            let held = if let Some(held) = receipts.get(&key) {
+                held
+            } else {
+                let (profile, bot) = {
+                    let bots = self.bots();
+                    let Some(bot) = bots.find(&bot_id) else {
+                        continue;
+                    };
+                    (bots.profile().map(Path::to_owned), bot.clone())
+                };
+                let held = opener_mail(opener, profile, bot).await;
+                receipts.entry(key).or_insert(held)
+            };
+            if !held.is_disjoint(&ids) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn stored_finished(&self, session: &str, saved: &SavedEnding) -> bool {
+        let status = self.items().worker_session_status(None, session);
+        status.unwrap_or_else(|| {
+            self.bots().all().iter().any(|bot| {
                 bot.workers.iter().any(|worker| {
-                    worker.origin == Some(WorkerOrigin::Opened)
-                        && worker.device.is_none()
-                        && same_worker_session(tab, &worker.session)
+                    worker.device.is_none()
+                        && same_local_worker(&worker.session, session)
+                        && (self.worker_opened_by_bot(bot, worker)
+                            // Before origin was saved, require a bot's own link, a first agent
+                            // assignment and a verified delivery. No plain session link qualifies.
+                            || (saved.assigned_first && legacy_link(bot, worker)))
                 })
             })
+        })
     }
 
     /// Whether a message sent to the tab is still owed to it (not yet in its journal): work it has not done.
@@ -257,7 +468,7 @@ impl AgentControl {
 
     /// Whether the saved transcript of a tab a relaunch brought back lets it close: the launch's typing mark did not
     /// survive the relaunch, the transcript did. One that cannot be read waits; the person's prompt in it keeps it.
-    async fn transcript_spares(&self, tab: &ControlTab, now: f64) -> bool {
+    async fn transcript_spares(&self, tab: &ControlTab, now: f64, receipts: &mut Receipts) -> bool {
         let Some(path) = tab.session_path.clone() else {
             return false;
         };
@@ -275,7 +486,7 @@ impl AgentControl {
             now + STORED_RECHECK_MS
         } else if saved.ending.person_prompted {
             f64::INFINITY
-        } else if !saved.ending.delivered {
+        } else if !self.retirement_delivery(&key.1, &saved, receipts).await {
             now + STORED_RECHECK_MS
         } else {
             return true;
@@ -314,7 +525,20 @@ impl AgentControl {
             if !state.enabled {
                 return;
             }
-            let finished = self.items().finished_worker_sessions();
+            // Repeated reviews join beside the holder. Neither a manual link nor a handoff is a spawn.
+            let spawned: Vec<_> = self
+                .bots()
+                .all()
+                .iter()
+                .flat_map(|bot| {
+                    bot.workers.iter().filter(move |w| {
+                        w.device.is_none()
+                            && (w.origin == Some(WorkerOrigin::Opened) || legacy_link(bot, w))
+                    })
+                })
+                .map(|w| w.session.clone())
+                .collect();
+            let finished = self.items().retirement_candidates(spawned.into_iter());
             let mem = self.mem();
             finished
                 .into_iter()
@@ -344,8 +568,9 @@ impl AgentControl {
         if !local.is_empty() {
             match self.host.stored(None, None).await {
                 Ok(rows) => {
+                    let mut receipts = Receipts::new();
                     for (device, session) in local {
-                        let verdict = self.retire_stored(&rows, &session).await;
+                        let verdict = self.retire_stored(&rows, &session, &mut receipts).await;
                         let at = match verdict {
                             Judged::Settled => f64::INFINITY,
                             Judged::Later => now + STORED_RECHECK_MS,
@@ -366,7 +591,12 @@ impl AgentControl {
     }
 
     /// One finished worker's saved session on this computer.
-    async fn retire_stored(&self, rows: &[StoredSession], session: &str) -> Judged {
+    async fn retire_stored(
+        &self,
+        rows: &[StoredSession],
+        session: &str,
+        receipts: &mut Receipts,
+    ) -> Judged {
         let session_file = file_key(session);
         let isolated;
         let (row, history) = match rows
@@ -406,11 +636,20 @@ impl AgentControl {
         if messages.is_empty() {
             return Judged::Later;
         }
-        let ending = transcript_ending(&messages);
-        if ending.person_prompted {
+        let saved = SavedEnding::of(&messages);
+        if saved.ending.person_prompted {
             return Judged::Settled;
         }
-        if !ending.delivered
+        let finished = || self.stored_finished(session, &saved);
+        // A catalog path may be the original spelling on the wire. Native journal refs
+        // still use the provider conversation id recorded by the worker.
+        let sender = if session_file.is_some() {
+            row.path.as_str()
+        } else {
+            session
+        };
+        if !finished()
+            || !self.retirement_delivery(sender, &saved, receipts).await
             || self.send_outbox.as_ref().is_some_and(|outbox| {
                 !outbox.owed_to(session, None).is_empty()
                     || !outbox.owed_to(&row.path, None).is_empty()
@@ -419,11 +658,10 @@ impl AgentControl {
             return Judged::Later;
         }
         // Its owner may have reopened the item while the transcript was read, and again while git was asked.
-        let finished = || self.items().worker_session_finished(None, session);
         if !finished() {
             return Judged::Held;
         }
-        if !self.retire_stored_checkout(row, finished).await {
+        if !self.retire_stored_checkout(session, row, finished).await {
             return Judged::Later;
         }
         if !finished() {
@@ -481,6 +719,7 @@ impl AgentControl {
     /// `finished`: whether the item is still over, asked again just before git removes anything.
     async fn retire_stored_checkout(
         &self,
+        session: &str,
         row: &StoredSession,
         finished: impl Fn() -> bool,
     ) -> bool {
@@ -501,6 +740,23 @@ impl AgentControl {
         let tree = canonical_local_path_key(&worktree.path);
         if tree != canonical_local_path_key(&root.to_string_lossy())
             || !crate::git::momo_made_below(&self.momo_home, Path::new(&worktree.path)).await
+        {
+            return false;
+        }
+        // A review can borrow the holder’s folder. Its spawn authorizes only its own branch.
+        let assigned = self.items().worker_session_finished(None, session);
+        if !assigned
+            && !self
+                .bots()
+                .all()
+                .iter()
+                .flat_map(|bot| &bot.workers)
+                .any(|w| {
+                    w.device.is_none()
+                        && matches!(w.origin, None | Some(WorkerOrigin::Opened))
+                        && same_local_worker(&w.session, session)
+                        && w.branch.as_ref() == Some(&worktree.branch)
+                })
         {
             return false;
         }
@@ -540,6 +796,24 @@ mod tests {
     use super::super::auto::tests::{append, boss, saved_file, saved_reads, saved_rig};
     use crate::agentctl::service::types::ControlTab;
 
+    #[tokio::test]
+    async fn unchanged_opener_files_reuse_receipts_across_sweeps_until_append() {
+        let file = saved_file("receipts");
+        let read = async || {
+            super::opener_mail(
+                file.to_string_lossy().into_owned(),
+                None,
+                Default::default(),
+            )
+            .await
+        };
+        let first = read().await;
+        assert!(std::sync::Arc::ptr_eq(&first, &read().await));
+        append(&file);
+        assert!(!std::sync::Arc::ptr_eq(&first, &read().await));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
     /// A worker a relaunch restored is judged by its saved transcript on each sweep that reaches it: its file is read
     /// again only once it changed (#786), and one on another computer is asked every time.
     #[tokio::test]
@@ -557,18 +831,34 @@ mod tests {
         ]);
         let (control, asked) = saved_rig(vec![boss(), worker.clone()], run);
         let tab: ControlTab = serde_json::from_value(worker.clone()).unwrap();
-        assert!(control.transcript_spares(&tab, 1.0).await);
-        assert!(control.transcript_spares(&tab, 1.0).await);
+        assert!(
+            control
+                .transcript_spares(&tab, 1.0, &mut Default::default())
+                .await
+        );
+        assert!(
+            control
+                .transcript_spares(&tab, 1.0, &mut Default::default())
+                .await
+        );
         assert_eq!(saved_reads(&asked), 1, "the same file is not read again");
         append(&file);
-        assert!(control.transcript_spares(&tab, 1.0).await);
+        assert!(
+            control
+                .transcript_spares(&tab, 1.0, &mut Default::default())
+                .await
+        );
         assert_eq!(saved_reads(&asked), 2, "a written file is read again");
 
         let mut remote = worker;
         remote["device"] = json!("dev-1");
         let remote: ControlTab = serde_json::from_value(remote).unwrap();
-        control.transcript_spares(&remote, 1.0).await;
-        control.transcript_spares(&remote, 1.0).await;
+        control
+            .transcript_spares(&remote, 1.0, &mut Default::default())
+            .await;
+        control
+            .transcript_spares(&remote, 1.0, &mut Default::default())
+            .await;
         assert_eq!(
             saved_reads(&asked),
             4,
