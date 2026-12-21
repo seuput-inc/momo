@@ -5,6 +5,8 @@
 //! follows the turn it started (or the one it joined): the run ends when that turn ends, with the turn's error if it
 //! failed; a tab closed meanwhile, or no turn within `wake_turn_start_ms`, fails it. Main is told with `wakeDone`.
 //!
+//! Item follow-ups instead go directly to the open local chat, never through reach or the outbox.
+//!
 //! A bot's memory upkeep (the wake of its `memory_tidy` schedule into its home chat) runs read-only
 //! (`service/turn_scope.rs`): its backend must be one Momo can hold to that scope, checked before anything is reached
 //! or sent; its home chat must be between turns. The core holds the chat first, under a token of its own, then the
@@ -92,7 +94,15 @@ struct WakeParams {
     schedule_id: Option<String>,
     /// What the schedule itself says it is (`ScheduleDraft.routine`, written by the core when it made it).
     #[serde(default)]
-    routine: Option<WakeRoutine>,
+    routine: Option<WakeMark>,
+}
+
+#[derive(Deserialize)]
+struct WakeMark {
+    #[serde(flatten)]
+    routine: WakeRoutine,
+    #[serde(default, rename = "followUp")]
+    follow_up: Option<crate::schedules::FollowUp>,
 }
 
 /// `ScheduleDraft.routine`: the bot routine a schedule was made for.
@@ -134,6 +144,7 @@ struct StopParams {
 impl Runtime {
     /// Delivers the wake-up of run `run_id` to the session `session_path` and follows its turn. Fails when the session
     /// cannot be reached (no window to open it in, the open failed): nothing is kept then.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn wake(
         self: &Arc<Self>,
@@ -144,6 +155,75 @@ impl Runtime {
         stopped_code: i64,
         schedule_id: Option<&str>,
         routine: Option<&WakeRoutine>,
+    ) -> R<()> {
+        self.deliver_wake(
+            run_id,
+            session_path,
+            from_title,
+            text,
+            stopped_code,
+            schedule_id,
+            routine,
+            None,
+        )
+        .await
+    }
+
+    fn follow_up_tab(&self, link: &crate::schedules::FollowUp, session: &str) -> R<String> {
+        let state = self.host().state();
+        let denied =
+            || Fail::Tool("The follow-up chat is closed, deleted or no longer permitted.".into());
+        let tab = owner_of(&state, session).ok_or_else(denied)?;
+        if !state.enabled
+            || !state.manage_enabled
+            || !tab.status.is_up()
+            || self.control.turn_scope_of(tab).is_some()
+            || state.deleted_at_path(session, None).is_some()
+            || state.deleted_local_id(session).is_some()
+            || crate::sessions::deleted::mutating(session, None)
+            || crate::sessions::deleted::has_of(session, None, tab.backend)
+        {
+            return Err(denied());
+        }
+        {
+            let bots = self.control.bots();
+            let bot = bots.of_session(session).ok_or_else(denied)?;
+            if bot.id != link.bot
+                || bot.paused
+                || bot.moving.is_some()
+                || bot
+                    .chat_pins
+                    .iter()
+                    .any(|pin| pin.path == session && state.deleted_local_id(&pin.id).is_some())
+                || bot.held_chat(&state, session) != Some(tab.tab_id.as_str())
+            {
+                return Err(denied());
+            }
+        }
+        if !self
+            .control
+            .items()
+            .get(&link.item)
+            .is_some_and(|item| link.current(item, session, self.control.now()))
+        {
+            return Err(Fail::Tool(
+                "The waiting item changed, was resolved or is snoozed.".into(),
+            ));
+        }
+        Ok(tab.tab_id.clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_wake(
+        self: &Arc<Self>,
+        run_id: &str,
+        session_path: &str,
+        from_title: &str,
+        text: &str,
+        stopped_code: i64,
+        schedule_id: Option<&str>,
+        routine: Option<&WakeRoutine>,
+        follow_up: Option<&crate::schedules::FollowUp>,
     ) -> R<()> {
         // A paused bot is woken by nothing: the run fails with the same words a send to it gets.
         if let Some(name) = self.control.paused_bot_of(session_path) {
@@ -223,6 +303,23 @@ impl Runtime {
                     )
                 })?;
         }
+        // Item follow-ups may never restore a tab or enter the retry outbox.
+        if let Some(link) = follow_up {
+            let file = self.control.bots().schedules_file();
+            if !file.is_ok_and(|file| {
+                crate::schedules::claim_follow_up(
+                    &file,
+                    schedule_id.unwrap_or_default(),
+                    run_id,
+                    session_path,
+                    link,
+                )
+            }) {
+                return Err(Fail::Tool(
+                    "This follow-up is no longer active or has already fired.".into(),
+                ));
+            }
+        }
         // Watched from before the delivery, so a turn that starts and ends at once is never missed.
         {
             let state = self.host().state();
@@ -242,7 +339,11 @@ impl Runtime {
                 },
             );
         }
-        let reached = self.host().reach(session_path).await;
+        let reached = if let Some(link) = follow_up {
+            self.follow_up_tab(link, session_path).map(Some)
+        } else {
+            self.host().reach(session_path).await
+        };
         let existing = match reached {
             Ok(tab) => tab,
             Err(error) => {
@@ -294,38 +395,58 @@ impl Runtime {
                 trigger_turn: true,
                 aside: true,
             };
-            // Kept until the session's journal holds it, and sent to its tab when there is one; with none yet, or its
-            // omp starting, the outbox pass sends it once the tab answers.
-            let outbox = self.host().outbox().cloned();
-            if let Some(outbox) = &outbox {
-                outbox.keep(OutboxMail {
-                    id: id.clone(),
-                    session_path: session_path.to_owned(),
-                    device: None,
-                    from: None,
-                    from_device: None,
-                    content: content.clone(),
-                    details: details.clone(),
-                    delivery,
-                    attachments: None,
-                    attachments_corrupt: false,
-                    at: mail.at,
-                });
-            }
-            if let Some(tab) = existing {
-                let (me, outbox) = (self.clone(), outbox);
-                tokio::spawn(async move {
-                    if let Ok(Some(answer)) = me
-                        .host()
-                        .send_mail(&tab, &content, &details, delivery)
-                        .await
-                        && answer.duplicate
-                        && answer.journaled
-                        && let Some(outbox) = outbox
-                    {
-                        outbox.settle(&id);
+            if let Some(link) = follow_up {
+                details["itemSession"] = json!(session_path);
+                let sent = match self.follow_up_tab(link, session_path) {
+                    Ok(tab) if existing.as_ref() == Some(&tab) => {
+                        self.host()
+                            .send_mail(&tab, &content, &details, delivery)
+                            .await
                     }
-                });
+                    _ => Err(Fail::Tool(
+                        "The follow-up target changed before delivery.".into(),
+                    )),
+                };
+                if let Err(error) = sent {
+                    if let Some(wake) = self.rt().wakes.remove(run_id) {
+                        wake.cancel();
+                    }
+                    return Err(error);
+                }
+            } else {
+                // Kept until the session's journal holds it, and sent to its tab when there is one; with none yet, or its
+                // omp starting, the outbox pass sends it once the tab answers.
+                let outbox = self.host().outbox().cloned();
+                if let Some(outbox) = &outbox {
+                    outbox.keep(OutboxMail {
+                        id: id.clone(),
+                        session_path: session_path.to_owned(),
+                        device: None,
+                        from: None,
+                        from_device: None,
+                        content: content.clone(),
+                        details: details.clone(),
+                        delivery,
+                        attachments: None,
+                        attachments_corrupt: false,
+                        at: mail.at,
+                    });
+                }
+                if let Some(tab) = existing {
+                    let (me, outbox) = (self.clone(), outbox);
+                    tokio::spawn(async move {
+                        if let Ok(Some(answer)) = me
+                            .host()
+                            .send_mail(&tab, &content, &details, delivery)
+                            .await
+                            && answer.duplicate
+                            && answer.journaled
+                            && let Some(outbox) = outbox
+                        {
+                            outbox.settle(&id);
+                        }
+                    });
+                }
             }
         }
         let state = self.host().state();
@@ -724,14 +845,18 @@ async fn wake_call(call: Call) -> Result<Reply, Fault> {
     let params: WakeParams = call.params()?;
     let runtime = runtime_of(params.port)?;
     match runtime
-        .wake(
+        .deliver_wake(
             &params.run_id,
             &params.session_path,
             &params.from_title,
             &params.text,
             params.stopped_code,
             params.schedule_id.as_deref(),
-            params.routine.as_ref(),
+            params.routine.as_ref().map(|mark| &mark.routine),
+            params
+                .routine
+                .as_ref()
+                .and_then(|mark| mark.follow_up.as_ref()),
         )
         .await
     {
@@ -757,6 +882,7 @@ pub fn register(registry: &mut Registry) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     #[test]
     fn memory_upkeep_gets_no_token_when_the_system_random_source_fails() {
         let failed = super::scope_token(|_| Err(std::io::Error::other("no entropy"))).unwrap_err();
@@ -771,5 +897,59 @@ mod tests {
         })
         .unwrap();
         assert_eq!(made, "ab".repeat(16));
+    }
+
+    #[tokio::test]
+    async fn item_follow_up_requires_a_live_authorized_local_chat_without_a_tombstone() {
+        use crate::agentctl::{
+            journal::{bots::BotRecord, items::ItemRecord},
+            service::Files,
+        };
+        let path = "/s/follow-up.jsonl";
+        let state = json!({"enabled":true,"manageEnabled":true,"tabs":[{"tabId":"tab","status":"ready","sessionPath":path,"cwd":"/w"}]});
+        let (control, runtime, _) =
+            super::super::tests::rig(89749, state.clone(), Files::default(), |_, _| {
+                panic!("must not restore a session")
+            });
+        control.bots().add(BotRecord {
+            id: "bot".into(),
+            home: Some(path.into()),
+            folder: "/w".into(),
+            ..Default::default()
+        });
+        let row = control
+            .items()
+            .add(ItemRecord {
+                id: "i".into(),
+                bot: "bot".into(),
+                session: path.into(),
+                status: "waiting".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let link = crate::schedules::FollowUp::bind(&row);
+        assert_eq!(runtime.follow_up_tab(&link, path).unwrap(), "tab");
+        for (i, (field, value)) in [
+            ("deleted", json!({"byPath":[{"path":path,"at":1}]})),
+            ("enabled", json!(false)),
+            ("manageEnabled", json!(false)),
+            ("tabs", json!([])),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut denied = state.clone();
+            denied[field] = value;
+            crate::ports::apply_state(control.host.port(), i as u64 + 1, &denied.to_string())
+                .unwrap();
+            assert!(runtime.follow_up_tab(&link, path).is_err(), "{field}");
+        }
+        crate::ports::apply_state(control.host.port(), 10, &state.to_string()).unwrap();
+        control
+            .bots()
+            .change("bot", |bot| bot.paused = true)
+            .unwrap();
+        assert!(runtime.follow_up_tab(&link, path).is_err());
+        control.host.port().close();
     }
 }

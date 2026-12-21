@@ -2985,3 +2985,71 @@ fn memory_upkeep_preserves_all_two_hundred_user_runs_across_insertion_pruning_an
         );
     }
 }
+
+#[test]
+fn item_follow_up_is_local_spent_once_and_a_refusal_is_not_a_resend() {
+    use serde_json::json;
+    let mut play = Play::new(0);
+    let mut wake = wait(HOUR);
+    wake["name"] = json!("[agent] Waiting");
+    wake["frequency"].as_object_mut().unwrap().remove("by");
+    wake["routine"] =
+        json!({"kind":"normal","followUp":{"bot":"b","item":"i","generation":0,"version":1}});
+    let link = serde_json::from_value(wake["routine"]["followUp"].clone()).unwrap();
+    assert!(play.engine.create(&wake, Some("peer"), 0).is_err());
+    for (field, value) in [
+        ("resultsTo", json!({"kind":"session","session":"/other"})),
+        ("precheck", json!("echo")),
+    ] {
+        let mut invalid = wake.clone();
+        invalid[field] = value;
+        assert!(play.engine.create(&invalid, None, 0).is_err());
+    }
+    let id = play.engine.create(&wake, None, 0).unwrap();
+    play.settle();
+    play.relaunch(0);
+    assert_eq!(
+        play.engine.state()["schedules"][0]["routine"],
+        wake["routine"]
+    );
+    assert!(play.engine.create(&wake, None, 0).is_err());
+    assert!(play.run(json!({"action":"runNow","id":id})).is_err());
+    assert!(play.engine.fire(&id, "first", 1));
+    assert!(!play.engine.fire(&id, "second", 1));
+    let state = play.engine.state();
+    let run = state["runs"][0]["id"].as_str().unwrap();
+    assert!(!play.engine.claim_follow_up(&id, run, "/other", &link));
+    assert!(
+        play.engine
+            .claim_follow_up(&id, run, "/sessions/a.jsonl", &link)
+    );
+    assert!(
+        !play
+            .engine
+            .claim_follow_up(&id, run, "/sessions/a.jsonl", &link)
+    );
+    play.engine
+        .ended(run, None, Some("item resolved".into()), 2);
+    let state = play.engine.state();
+    assert_eq!(state["runs"][0]["status"], "skipped");
+    assert_eq!(state["runs"][0]["error"], "item resolved");
+    assert!(state["runs"][0].get("notStarted").is_none());
+    assert!(!play.engine.fire(&id, "again", 3));
+}
+
+#[test]
+fn missed_item_deadlines_do_not_send_an_unguarded_note() {
+    let mut play = Play::new(0);
+    let mut wake = wait(HOUR);
+    wake["routine"] = serde_json::json!({"kind":"normal","followUp":{"bot":"b","item":"i","generation":0,"version":1}});
+    play.engine.create(&wake, None, 0).unwrap();
+    play.engine.catch_up(2 * HOUR);
+    assert!(
+        !play
+            .engine
+            .outs
+            .iter()
+            .any(|out| matches!(out, Out::Note { .. }))
+    );
+    assert_eq!(play.engine.state()["runs"][0]["status"], "skipped");
+}

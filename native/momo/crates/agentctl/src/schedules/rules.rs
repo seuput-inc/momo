@@ -580,6 +580,9 @@ pub fn draft_problem(draft: &Value, zone: &dyn Zone) -> Result<Option<&'static s
     if !truthy(draft.get("cwd")) || !is_absolute(&text_or_empty(draft.get("cwd"))) {
         return Ok(Some("cwd"));
     }
+    if !super::FollowUp::valid(draft) {
+        return Ok(Some("event"));
+    }
     // A fresh run's `--thinking` is one of stock's levels.
     if draft
         .get("thinking")
