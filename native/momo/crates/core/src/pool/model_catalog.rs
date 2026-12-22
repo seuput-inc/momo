@@ -14,8 +14,13 @@ use crate::accounts::{AccountRegistry, types::AccountModelDescriptor};
 use crate::sidecar::{LocalCommand, LocalLane};
 
 thread_local! {
-    /// The accounts whose list was saved, or is being read, since the app started.
+    /// The accounts whose list was saved, or is being read, on this version of OMP.
     static SAVED: RefCell<HashSet<Option<String>>> = RefCell::default();
+}
+
+/// A shared host profile takes its extension models from the next ready session.
+pub(super) fn omp_updated() {
+    SAVED.with_borrow_mut(HashSet::clear);
 }
 
 /// The omp session a list is asked from. An account switch while stock answers makes the list another account's.

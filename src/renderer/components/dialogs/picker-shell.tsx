@@ -351,20 +351,28 @@ export function ModelSearchBar(p: {
 
 export function ModelRefreshButton(p: { disabled?: boolean; disabledReason?: string; onRefresh: () => unknown }) {
 	const t = useT();
+	const phone = useShellMode() === "phone";
 	const [refreshing, setRefreshing] = useState(false);
+	const refresh = async () => {
+		setRefreshing(true);
+		try {
+			await p.onRefresh();
+		} catch (error) {
+			toastError({ title: t("modelPicker.refresh"), error });
+		} finally {
+			setRefreshing(false);
+		}
+	};
 	return (
 		<IconButton
+			aria-busy={refreshing || undefined}
 			data-model-refresh
-			disabled={p.disabled}
-			disabledReason={p.disabledReason}
-			icon={<RefreshCw />}
+			disabled={p.disabled || refreshing}
+			disabledReason={p.disabled ? p.disabledReason : undefined}
+			icon={refreshing ? <Spinner inheritColor spin /> : <RefreshCw />}
 			label={t("modelPicker.refresh")}
-			loading={refreshing}
-			onClick={() => {
-				setRefreshing(true);
-				void Promise.resolve(p.onRefresh()).finally(() => setRefreshing(false));
-			}}
-			size="sm"
+			onClick={() => void refresh()}
+			size={phone ? "lg" : "md"}
 			variant="ghost"
 		/>
 	);

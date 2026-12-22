@@ -127,10 +127,11 @@ fn rpc_subscribe(call: Call) -> Answer {
         })));
         if params.scheduled {
             manager.start_scheduler();
+        } else {
+            // A scheduled launch already reads installed versions before its first pass.
+            let refresh = Arc::clone(&manager);
+            tokio::spawn(async move { refresh.refresh_all().await });
         }
-        // What is installed is read once now, off this answer's path.
-        let refresh = Arc::clone(&manager);
-        tokio::spawn(async move { refresh.refresh_all().await });
         Reply::json(&state_value(&manager)?)
     })
 }

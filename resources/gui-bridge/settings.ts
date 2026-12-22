@@ -284,6 +284,9 @@ async function setSetting(
 // ============================================================================
 
 const DISCOVERY_WAIT_MS = 4_000;
+// A forced model read must finish before a paired picker reloads its host's
+// accounts. Match the registry's discovery budget within the command timeout.
+const MANUAL_MODEL_WAIT_MS = 20_000;
 /** Monotonic across sidecar restarts too: the renderer drops snapshots older than the last applied one. */
 let lastGeneration = 0;
 const nextGeneration = () => {
@@ -416,7 +419,7 @@ function watchRefresh(env: BridgeEnv, session: AgentSession, refresh: Promise<vo
 }
 
 // Stock get_available_models blocks on refresh; this richer bounded catalog is required for responsive GUI discovery.
-async function refreshCatalog(env: BridgeEnv, session: AgentSession, params: Rec) {
+async function refreshCatalog(env: BridgeEnv, session: AgentSession, params: Rec, modelRead = false) {
 	if (typeof params.previousKeyStamp === "string") {
 		const stamp = typeof params.savedKeyStamp === "string" ? params.savedKeyStamp : null;
 		await keyAdditionsSaved(session, params.previousKeyStamp, stamp);
@@ -440,11 +443,15 @@ async function refreshCatalog(env: BridgeEnv, session: AgentSession, params: Rec
 		.awaitBackgroundRefresh()
 		.then(() => refreshForeignCatalog(session, online && !joined, joined));
 	const timeout = Promise.withResolvers<false>();
-	const timer = setTimeout(() => timeout.resolve(false), DISCOVERY_WAIT_MS);
+	const manual = modelRead && forceRefresh;
+	const timer = setTimeout(() => timeout.resolve(false), manual ? MANUAL_MODEL_WAIT_MS : DISCOVERY_WAIT_MS);
 	const completed = await Promise.race([
 		refresh.then(
 			() => true,
-			() => true,
+			error => {
+				if (manual) throw error;
+				return true;
+			},
 		),
 		timeout.promise,
 	]).finally(() => clearTimeout(timer));
@@ -1001,7 +1008,7 @@ export const methods: BridgeMethods = {
 		},
 	}),
 	...guard("models", {
-		models_catalog: async (params, env) => refreshCatalog(env, env.session(), asRecord(params)),
+		models_catalog: async (params, env) => refreshCatalog(env, env.session(), asRecord(params), true),
 	}),
 	...guard("providers", {
 		providers: async (params, env) => {

@@ -430,11 +430,47 @@ async fn checks_are_throttled_across_restarts() {
             .checked_at
             .is_some()
     );
-    // Once the interval has passed, it checks again.
-    h.clock
-        .fetch_add(CHECK_INTERVAL.as_millis() as u64, Ordering::SeqCst);
+    // A restart does not reset the deadline. Simultaneous automatic requests at the boundary share one fetch.
+    h.clock.fetch_add(59 * 60_000 - 1, Ordering::SeqCst);
     m.check(ProviderCliKind::Codex, false, true).await.unwrap();
+    assert_eq!(h.io.fetches.load(Ordering::SeqCst), after_first);
+    h.clock.fetch_add(1, Ordering::SeqCst);
+    let check = || m.check(ProviderCliKind::Codex, false, true);
+    tokio::try_join!(check(), check()).unwrap();
     assert_eq!(h.io.fetches.load(Ordering::SeqCst), after_first + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduler_checks_at_launch_and_once_after_missing_several_hours_asleep() {
+    let h = Harness::new();
+    let m = h.manager();
+    let kind = ProviderCliKind::Codex;
+    h.io.set_latest("codex", "0.170.0");
+    m.ensure_cli_available(kind).await.unwrap();
+    let before = h.io.fetches.load(Ordering::SeqCst);
+    let mut rx = listen(&m);
+    m.start_scheduler();
+    m.start_scheduler();
+    let checked = |at| {
+        move |s: &CliToolsState| {
+            let status = status_of(s, kind);
+            status.checked_at == Some(at) && status.phase == Phase::UpToDate
+        }
+    };
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        wait_for(&mut rx, checked(h.clock.load(Ordering::SeqCst))),
+    )
+    .await
+    .expect("no startup delay");
+    assert_eq!(h.io.fetches.load(Ordering::SeqCst), before + 1);
+    let wake = h.clock.fetch_add(6 * 3_600_000, Ordering::SeqCst) + 6 * 3_600_000;
+    tokio::time::timeout(Duration::from_secs(6), wait_for(&mut rx, checked(wake)))
+        .await
+        .expect("the next local clock check sees the wall time jump");
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert_eq!(h.io.fetches.load(Ordering::SeqCst), before + 2);
+    m.stop_scheduler();
 }
 
 #[tokio::test]

@@ -68,6 +68,15 @@ impl Clock {
         }
     }
 
+    /// Account for time asleep on the system clock only. Manual timers already fire with wall time.
+    pub async fn wait_for_check(&self, ms: u64) {
+        if self.manual.is_some() {
+            self.sleep(ms).await;
+        } else {
+            crate::agent::cli_manager::wait_for_check(ms, momo_base::clock::wall_ms).await;
+        }
+    }
+
     /// Waits `ms` on this clock. A manual timer main never fires (the instance closed) never ends.
     pub async fn sleep(&self, ms: u64) {
         let Some(manual) = &self.manual else {

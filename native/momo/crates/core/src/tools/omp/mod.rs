@@ -438,6 +438,12 @@ async fn check(tools: &Rc<Tools>, ctx: &Ctx, trigger: Trigger, released: &Rc<Cel
                 part.updated_to = Some(version.clone());
                 part.held = held.filter(|held| is_newer(&held.version, &version));
             });
+            if is_newer(&version, &installed) {
+                crate::accounts::cli_updated(
+                    tools.opts.user_data.as_ref(),
+                    crate::agent::BackendId::Omp,
+                );
+            }
             let _ = tools.ask("resume", json!({"updated": true})).await;
             tools
                 .main

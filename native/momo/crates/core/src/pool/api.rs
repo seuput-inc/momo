@@ -2759,6 +2759,7 @@ impl Ctx {
     /// `restartOnNewOmp`: every local tab moves to the new omp (`rules::omp_restart_decision`); idle tabs restart now on
     /// their session file, a tab in a turn when it ends. Returns how many tabs still wait.
     pub(super) async fn restart_on_new_omp(&self) -> R<usize> {
+        super::model_catalog::omp_updated();
         let tabs: Vec<String> = self.with(|pool| {
             pool.entries
                 .iter()

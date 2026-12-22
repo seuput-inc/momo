@@ -329,7 +329,7 @@ async fn a_manual_instance_runs_its_schedule_on_mains_timers() {
                 Ok(json!(false)),
                 "starts once"
             );
-            // The launch tick's pass ran on the queue, then the 4 h timer was armed. The launch's listings read PATH
+            // The launch tick's pass ran on the queue, then the hourly timer was armed. The launch's listings read PATH
             // on the blocking pool, so their steps armed a bound each; every one was cleared when its step ended.
             let checks = || {
                 main.of("timer")
@@ -357,7 +357,7 @@ async fn a_manual_instance_runs_its_schedule_on_mains_timers() {
                 Ok(json!(true))
             );
             assert_eq!(tools.clock.now_ms(), 1_000 + CHECK_INTERVAL_MS);
-            // The next tick: another pass and another 4 h timer.
+            // The next tick: another pass and another hourly timer.
             until(|| checks().len() == 2).await;
             assert_eq!(
                 now(call(&tools, "fire", json!({"timer": timer}))),
@@ -462,16 +462,19 @@ async fn reads_its_state_at_once_and_checks_each_key_before_it_queues() {
 }
 
 #[test]
-fn backs_off_four_hours_doubling_to_a_day() {
-    let hours = |failures| next_check_delay(failures) / 3_600_000;
-    assert_eq!([0, 1, 2, 3, 9, 40].map(hours), [4, 8, 16, 24, 24, 24]);
+fn backs_off_from_one_hour_doubling_to_a_day() {
+    let delays = [0, 1, 2, 3, 4, 5, 6, u32::MAX].map(next_check_delay);
+    assert_eq!(
+        delays,
+        [1, 2, 4, 8, 16, 24, 24, 24].map(|hours| hours * 3_600_000)
+    );
     let mut row = Backoff::default();
     row.settle(true, 1_000);
     assert_eq!(
         row,
         Backoff {
             failures: 1,
-            next_at: 1_000 + 8 * 3_600_000
+            next_at: 1_000 + 2 * 3_600_000
         }
     );
     row.settle(false, 2_000);

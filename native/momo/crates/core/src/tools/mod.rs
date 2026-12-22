@@ -115,7 +115,7 @@ pub const KIND: Kind = Kind {
 };
 
 /// Between scheduled checks while all is well (`CHECK_INTERVAL_MS`).
-pub const CHECK_INTERVAL_MS: u64 = 4 * 60 * 60 * 1000;
+pub const CHECK_INTERVAL_MS: u64 = crate::agent::cli_manager::CHECK_INTERVAL.as_millis() as u64;
 /// The longest wait after failures in a row (`MAX_CHECK_INTERVAL_MS`).
 pub const MAX_CHECK_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -558,7 +558,7 @@ async fn schedule(tools: Weak<Tools>, updater: Updater) {
             return;
         };
         tokio::select! {
-            () = clock.sleep(ms) => {}
+            () = clock.wait_for_check(ms) => {}
             () = rearm.notified() => {}
         }
     }

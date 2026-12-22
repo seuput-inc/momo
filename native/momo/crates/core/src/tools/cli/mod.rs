@@ -1,5 +1,5 @@
 //! The tool CLI updater's part (`src/main/cli-tools/updater.ts`, contract `src/shared/cli-update.ts`): keeps the
-//! vendor CLIs of connected accounts current. A scheduled pass (at launch after setup's first pass, every 4 h, with a
+//! vendor CLIs of connected accounts current. A scheduled pass (at launch after setup's first pass, every hour, with a
 //! longer wait per tool after failures in a row) lists the providers with a stored credential (stock's own store,
 //! through main's stock worker), finds each relevant tool that is installed, asks its owner for the newest version and,
 //! when that is newer, runs the owner's update under the setup supervisor ([`setup::run_tool_update`], inline in the
@@ -717,6 +717,14 @@ async fn check(tools: &Rc<Tools>, ctx: &Ctx, id: &'static str, deps: &DetectDeps
             .as_deref()
             .is_none_or(|latest| !is_newer(latest, Some(now)))
     {
+        if !tools.is_closed()
+            && let Some(kind) = crate::agent::cli_manager::kind_for_tool(id)
+        {
+            crate::accounts::cli_updated(
+                tools.opts.user_data.as_ref(),
+                crate::agent::BackendId::ProviderCli(kind),
+            );
+        }
         return finish(
             tools,
             id,

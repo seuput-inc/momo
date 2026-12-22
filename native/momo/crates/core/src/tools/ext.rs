@@ -8,7 +8,7 @@
 //! MCP config is never written. What changed is handed to the live tabs once per pass as one `ExtensionApplyPlan`
 //! (`ask applyExtensionUpdate {plan}`).
 //!
-//! The schedule is the hub's: a scheduled launch ticks at start and 4 h after each pass (with the pref off a tick
+//! The schedule is the hub's: a scheduled launch ticks at start and an hour after each pass (with the pref off a tick
 //! only lists), each row backs off by its own failures; a launch that does not schedule lists once at start. While
 //! omp's part is not idle a pass asks nothing and defers its rows without a back-off. A pass is one step of the one
 //! queue: a pass stopped by its bound or the quit is dropped where it stood, so it neither starts the next call nor
