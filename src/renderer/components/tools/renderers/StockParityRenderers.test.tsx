@@ -235,6 +235,20 @@ describe("MCP tools (stock tools/mcp.ts)", () => {
 		expect(parseMcpToolName("read")).toBeNull();
 	});
 
+	it("splits Claude Code's and Momo's `mcp__server__tool` at the double underscore", () => {
+		// The owner's report, 23 Dec 2026: the row read "momo / _momo_session_read".
+		expect(getToolHeader("mcp__momo__momo_session_read", {}).labelParams).toEqual({
+			server: "momo",
+			tool: "momo_session_read",
+		});
+		// A server name of several words keeps them; a tool's own double underscore stays in the tool.
+		expect(parseMcpToolName("mcp__claude_ai_Slack__slack_send")).toEqual({
+			server: "claude_ai_Slack",
+			tool: "slack_send",
+		});
+		expect(parseMcpToolName("mcp__files__open__binary")).toEqual({ server: "files", tool: "open__binary" });
+	});
+
 	it("labels the call by server and tool and renders JSON as a tree", async () => {
 		const header = getToolHeader("mcp__files_open_binary", { path: "/bin/ls" });
 		expect(header.labelKey).toBe("tools.label.mcpTool");

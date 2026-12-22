@@ -11,14 +11,18 @@ import { asRecord, asString, effectiveResultFallback, ToolDetails } from "./tool
 export const MCP_TOOL_NAME_PREFIX = "mcp__";
 
 /**
- * `mcp__<server>_<tool>` → server and tool, exactly as stock pi-coding-agent
- * `tools/details/mcp.ts` `parseMCPToolName` splits it (first underscore after the
- * prefix). A renderer copy: the renderer cannot import stock;
- * McpRenderer.test.tsx pins it to stock's cases.
+ * An MCP tool's server and tool. omp mints `mcp__<server>_<tool>`, split at the first
+ * underscore as stock pi-coding-agent `tools/details/mcp.ts` `parseMCPToolName` does (a
+ * renderer copy: the renderer cannot import stock; StockParityRenderers.test.tsx pins it to
+ * stock's cases). Claude Code and Momo's direct API join them with two
+ * (`mcp__momo__momo_session_read`), which a name omp minted never holds: its
+ * `sanitizeMCPToolNamePart` collapses them.
  */
 export function parseMcpToolName(name: string): { server: string; tool: string } | null {
 	if (!name.startsWith(MCP_TOOL_NAME_PREFIX)) return null;
 	const rest = name.slice(MCP_TOOL_NAME_PREFIX.length);
+	const double = rest.indexOf("__");
+	if (double > 0 && double + 2 < rest.length) return { server: rest.slice(0, double), tool: rest.slice(double + 2) };
 	const underscore = rest.indexOf("_");
 	if (underscore === -1) return null;
 	return { server: rest.slice(0, underscore), tool: rest.slice(underscore + 1) };

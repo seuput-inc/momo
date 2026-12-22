@@ -1141,3 +1141,129 @@ describe("an omp turn whose error the auto-retry answered past", () => {
 		expect(cardState()).toBe("failed");
 	});
 });
+
+/**
+ * The owner's report, 23 Dec 2026 (a bot chat on Claude Code): the coordinator guard refused a shell call, its parallel
+ * MCP call ran on, and the card read "Interrupted after 13s" though nobody stopped anything and the reply came. The
+ * frames are the bridge's for Claude Code 2.1.356: each parallel call is a step of its own, and the refusal is one
+ * call's error result that ends neither its sibling nor the turn.
+ */
+describe("a guard's refusal beside a call that runs on", () => {
+	beforeEach(useTimeoutClock);
+	afterEach(() => vi.useRealTimers());
+
+	const SESSION_READ = "mcp__momo__momo_session_read";
+	const at = 1_800_000_000_000;
+	const step = (id: string, name: string, timestamp: number, text?: string): AgentSessionEvent[] => {
+		const message: AgentMessage = {
+			role: "assistant",
+			entryId: `step-${id}`,
+			content: [...(text ? [{ type: "text" as const, text }] : []), { type: "toolCall", id, name, arguments: {} }],
+			stopReason: "toolUse",
+			timestamp,
+		};
+		return [
+			{ type: "message_start", message: { ...message, content: [] } },
+			{ type: "message_end", message },
+			{ type: "tool_execution_start", toolCallId: id, toolName: name, args: {} },
+		];
+	};
+	const settle = (
+		id: string,
+		name: string,
+		text: string,
+		isError: boolean,
+		timestamp: number,
+	): AgentSessionEvent[] => {
+		const content = [{ type: "text" as const, text }];
+		const message: AgentMessage = {
+			role: "toolResult",
+			entryId: `result-${id}`,
+			toolCallId: id,
+			toolName: name,
+			content,
+			isError,
+			timestamp,
+		};
+		return [
+			{ type: "tool_execution_end", toolCallId: id, toolName: name, result: { content }, isError },
+			{ type: "message_start", message },
+			{ type: "message_end", message },
+		];
+	};
+	const user = (text: string, timestamp: number): AgentSessionEvent[] => {
+		const message: AgentMessage = { role: "user", entryId: `user-${timestamp}`, content: text, timestamp };
+		return [
+			{ type: "message_start", message },
+			{ type: "message_end", message },
+		];
+	};
+	/** A reply that streams `text`: its card, if any, starts under the one above. */
+	const streams = (text: string, timestamp: number): AgentSessionEvent[] => {
+		const message: AgentMessage = { role: "assistant", content: [], timestamp };
+		return [
+			{ type: "message_start", message },
+			{
+				type: "message_update",
+				message,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text },
+			} as AgentSessionEvent,
+		];
+	};
+	const card = () => host.querySelector("section.omp-execution-group");
+
+	const REPLY = "네, 유유 인계 건으로 이해했습니다.";
+	const refusal = settle("shell", "PowerShell", "Coordinator chats cannot run this command.", true, at + 12_300);
+
+	it.each([
+		// The model says something and calls on in the same reply: the next call's card starts under the text.
+		[
+			"the reply goes on under it",
+			[
+				...step("list", "mcp__momo__momo_sessions", at + 2_100, REPLY),
+				...settle("list", "mcp__momo__momo_sessions", "[]", false, at + 2_200),
+				...refusal,
+				...streams("이어서 봅니다.", at + 12_400),
+			],
+		],
+		// The person adds a message mid-turn. A Provider CLI lane delivers it with no `steering` mark.
+		[
+			"a message arrives mid-turn",
+			[...user("인계 건 말이야", at + 12_000), ...refusal, ...streams(REPLY, at + 12_400)],
+		],
+	] as const)("keeps the card running when %s", async (_case, after) => {
+		await preloadMarkdownPipeline();
+		await open();
+		const before = [
+			...user("유유 상황 확인해줘", at),
+			...step("shell", "PowerShell", at + 1),
+			...step("session", SESSION_READ, at + 2_000),
+		];
+		await play([{ type: "agent_start" } as AgentSessionEvent, ...before]);
+		await play([...after]);
+		await advance(300);
+		expect(selectToolEntry(useToolsStore.getState(), "shell")?.status).toBe("error");
+		expect(selectToolEntry(useToolsStore.getState(), "session")?.status).toBe("running");
+		expect(card()?.textContent).not.toMatch(/Interrupted/);
+		expect(card()?.getAttribute("data-state")).toBe("running");
+
+		const reply: AgentMessage = {
+			role: "assistant",
+			entryId: "reply",
+			content: [{ type: "text", text: "확인했습니다." }],
+			stopReason: "stop",
+			timestamp: at + 12_400,
+		};
+		const rest: AgentSessionEvent[] = [
+			...settle("session", SESSION_READ, "session ok", false, at + 13_000),
+			{ type: "message_end", message: reply },
+		];
+		const messages = [...before, ...after, ...rest].flatMap(event =>
+			event.type === "message_end" ? [event.message] : [],
+		);
+		await play([...rest, { type: "agent_end", messages, isTerminal: true } as AgentSessionEvent]);
+		await advance(300);
+		expect(card()?.textContent).not.toMatch(/Interrupted/);
+		expect(useToolsStore.getState().liveTools.size).toBe(0);
+	});
+});

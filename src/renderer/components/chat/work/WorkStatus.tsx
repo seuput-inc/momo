@@ -38,10 +38,15 @@ export interface WorkGroupTally {
 	interruptedTools: number;
 	agents: readonly GroupAgent[];
 	/**
-	 * A later work card exists in the session: this one is resolved. Its unfinished calls
-	 * were cut off; agents still running report on their own lanes, never as this card's state.
+	 * A later work card exists in the session: this one is resolved. Agents still running report on
+	 * their own lanes, never as this card's state; unfinished calls were cut off, unless `sessionRuns`.
 	 */
 	superseded?: boolean;
+	/**
+	 * The session still runs a turn. A call running in a superseded card then runs on (a parallel call beside one a
+	 * guard refused, the reply going on under it): the turn's end settles every call, so nothing cut it off.
+	 */
+	sessionRuns?: boolean;
 	/**
 	 * Stock's empty aborted reply follows the group: the user stopped the run. A stop while the
 	 * model's next request was pending cuts no call, yet the run did not complete.
@@ -69,14 +74,15 @@ export interface WorkGroupResolution {
 export function resolveWorkGroup(tally: WorkGroupTally): WorkGroupResolution {
 	let runningAgents = 0;
 	let failed = tally.failedTools + tally.reportedFailures;
-	let interrupted = tally.interruptedTools + (tally.superseded ? tally.runningTools : 0);
+	const cutOff = tally.superseded && !tally.sessionRuns;
+	let interrupted = tally.interruptedTools + (cutOff ? tally.runningTools : 0);
 	for (const agent of tally.agents) {
 		const state = agentGroupState(agent.status);
 		if (state === "running") runningAgents += tally.superseded ? 0 : 1;
 		else if (state === "failed" && agent.parent !== "failed") failed += tally.agentFailures === false ? 0 : 1;
 		else if (state === "interrupted" && agent.parent !== "interrupted" && agent.parent !== "failed") interrupted++;
 	}
-	const live = !tally.superseded && (tally.live || tally.runningTools > 0);
+	const live = (!tally.superseded && tally.live) || (!cutOff && tally.runningTools > 0);
 	const state: WorkGroupState =
 		live || runningAgents > 0
 			? "running"
