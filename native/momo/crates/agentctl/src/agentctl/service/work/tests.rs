@@ -8073,3 +8073,49 @@ async fn ptc_compare_rechecks_the_paired_host_after_collecting_evidence_before_j
         "{out}"
     );
 }
+
+#[tokio::test]
+async fn decision_trace_read_is_local_bounded_and_does_not_start_collection() {
+    use crate::agentctl::trace::{Decision, PrefixHash};
+
+    let (control, _) = rig(json!({}), Caps::default(), |_, _| {
+        panic!("unexpected host call")
+    });
+    let read = json!({"action":"learning","device":null,"id":"","request":{"op":"decisionTrace"}});
+    assert_eq!(
+        control.bots_command(read.clone()).await.unwrap(),
+        json!({"enabled":false,"records":[]})
+    );
+    control.trace_decision(|| panic!("read must not activate the producer"));
+    assert!(
+        control
+            .bots_from(read.clone(), "peer", "Peer", None)
+            .await
+            .is_err()
+    );
+    let mut remote = read.clone();
+    remote["device"] = json!("peer");
+    assert!(control.bots_command(remote).await.is_err());
+    for invalid in [json!(-1), json!("secret")] {
+        let mut request = read.clone();
+        request["request"]["after"] = invalid;
+        assert!(control.bots_command(request).await.is_err());
+    }
+    control.enable_decision_trace();
+    for _ in 0..256 {
+        control.trace_decision(|| Decision::Memory { distilled: false });
+    }
+    let hash = PrefixHash::of(b"synthetic-private-marker");
+    control.trace_decision(|| Decision::CachePrefix { hash: hash.clone() });
+    let snapshot = control.bots_command(read.clone()).await.unwrap();
+    assert_eq!(snapshot["records"].as_array().unwrap().len(), 256);
+    assert_eq!(snapshot["records"][0]["sequence"], 2);
+    let mut cursor = read;
+    cursor["request"]["after"] = json!(256);
+    let last = control.bots_command(cursor).await.unwrap();
+    assert_eq!(
+        last,
+        json!({"enabled":true,"records":[{"sequence":257,"event":"cachePrefix","hash":hash}]})
+    );
+    assert_eq!(control.decision_trace_since(0).len(), 256);
+}

@@ -63,6 +63,7 @@ import {
 import { copyBotPath, exportBot } from "./BotActionsMenu";
 import { BotAppearancePicker } from "./BotAppearancePicker";
 import { BotConnectorsSection } from "./BotConnectors";
+import { BotDecisionTrace } from "./BotDecisionTrace";
 import { BotLearning } from "./BotLearning";
 import { Automations, TidyUp } from "./BotSections";
 import { RowIcon, toastFailure } from "./bot-kit";
@@ -420,6 +421,7 @@ function BotSettingsRoot({
 				</Group>
 			)}
 			{!bot.device && <BotConnectorsSection bot={bot} />}
+			{!bot.device && <BotDecisionTrace />}
 
 			<Button
 				className="self-start"

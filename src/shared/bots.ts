@@ -9,6 +9,7 @@
  *
  * Dependency-free (types aside).
  */
+import type { z as Zod } from "zod/mini";
 import type { BotAppearance } from "./bot-avatar";
 import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
@@ -627,7 +628,33 @@ export type BotSkill = (
 	  }
 ) & { unavailable?: false };
 
+// Mirrors agentctl::trace::Record. Reject extra fields and free-form text, even in a failure.
+// The lazy settings view supplies Zod to keep it off the first screen.
+export function botDecisionTraceSchema(z: typeof Zod) {
+	const sequence = z.int().check(z.positive());
+	const accepted = z.boolean();
+	const phase = z.enum(["checking", "continuing", "replan", "halted"]);
+	const outcome = z.enum(["fired", "duplicate", "expired", "deleted", "revalidationFailed"]);
+	const decision = z.discriminatedUnion("event", [
+		z.strictObject({ sequence, event: z.literal("toolSearch"), hit: z.boolean() }),
+		z.strictObject({ sequence, event: z.literal("completionEvidence"), accepted }),
+		z.strictObject({ sequence, event: z.literal("finishCheck"), accepted }),
+		z.strictObject({ sequence, event: z.literal("continuation"), phase }),
+		z.strictObject({ sequence, event: z.literal("turn"), resume: z.boolean() }),
+		z.strictObject({ sequence, event: z.literal("memory"), distilled: z.boolean() }),
+		z.strictObject({ sequence, event: z.literal("schedule"), outcome }),
+		z.strictObject({ sequence, event: z.literal("cachePrefix"), hash: z.hash("sha256").check(z.lowercase()) }),
+	]);
+	return z.strictObject({
+		enabled: z.boolean(),
+		records: z.array(decision).check(z.maxLength(256)),
+	});
+}
+export type BotDecisionTrace = Zod.infer<ReturnType<typeof botDecisionTraceSchema>>;
+export type BotDecision = BotDecisionTrace["records"][number];
+
 export type BotLearningRequest =
+	| { op: "decisionTrace"; after?: number }
 	| { op: "skillHub"; params: SkillHubParams }
 	| { op: "skills" }
 	| { op: "memory" | "curate" }
@@ -648,13 +675,15 @@ export type BotLearningMemory = {
 
 type LearningAnswer<R extends BotLearningRequest> = R extends { op: "skillHub"; params: infer P extends SkillHubParams }
 	? SkillHubAnswer<P>
-	: R extends { op: "skills" }
-		? { skills: (BotSkill | { name: string; unavailable: true })[] }
-		: R extends { op: "memory" | "curate" }
-			? BotLearningMemory
-			: R extends { op: "preview" }
-				? BotSkillPreview
-				: null;
+	: R extends { op: "decisionTrace" }
+		? BotDecisionTrace
+		: R extends { op: "skills" }
+			? { skills: (BotSkill | { name: string; unavailable: true })[] }
+			: R extends { op: "memory" | "curate" }
+				? BotLearningMemory
+				: R extends { op: "preview" }
+					? BotSkillPreview
+					: null;
 
 export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
 
