@@ -5,6 +5,7 @@ use super::*;
 use crate::agentctl::service::types::StoredSession;
 use crate::agentctl::trace::Decision;
 use crate::disk::saves::{waiting_content, write_kept};
+use crate::schedules::rules::native_session_id;
 use crate::sha256_hex;
 use std::{collections::BTreeMap, fs, io, time::SystemTime};
 
@@ -379,12 +380,16 @@ impl AgentControl {
         if bot.paused || !real_bot_folder(Path::new(&bot.folder)) {
             return;
         }
-        // A chat may be registered before the first prompt is saved. Don't
-        // start a blocking recall job (and retain the items store) when
-        // none of the bot's sessions has a journal to review yet.
-        if bot.home.iter().chain(&bot.sessions).all(|session| {
+        // A blocking recall keeps the item writer alive. Only start one for a
+        // saved stock file or a native ID. On Windows a rooted stock path
+        // without a drive is neither absolute nor a native ID.
+        if !bot.home.iter().chain(&bot.sessions).any(|session| {
             let path = Path::new(session);
-            path.is_absolute() && !path.is_file()
+            if path.is_absolute() {
+                path.is_file()
+            } else {
+                native_session_id(session)
+            }
         }) {
             return;
         }

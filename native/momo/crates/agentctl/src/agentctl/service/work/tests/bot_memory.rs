@@ -963,6 +963,36 @@ async fn recall_deduplicates_and_bounds_multibyte_results() {
 }
 
 #[tokio::test]
+async fn unsaved_stock_chat_does_not_hold_the_item_writer_across_restart() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let (ctl, _, bot) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
+    // Like /s/bot.jsonl on Windows, this is not an absolute local path.
+    ctl.change_bot(&bot, |b| b.sessions.push("s/unsaved.jsonl".into()))
+        .unwrap();
+    let added = ctl
+        .run(
+            "bot1",
+            "momo_item",
+            json!({"action":"add","title":"Restart"}),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    // The next host request lets the scheduled bot pass start before shutdown.
+    let list = ctl
+        .run("bot1", "momo_item", json!({"action":"list"}), None)
+        .await;
+    assert!(list.text.contains("Restart"), "{}", list.text);
+    assert!(ctl.mem().memory_known.contains_key(&bot));
+    let owner = Arc::downgrade(&ctl.0);
+    drop(ctl);
+    assert!(owner.upgrade().is_none());
+    let items = crate::agentctl::journal::items::Items::new(files.items).unwrap();
+    assert_eq!(items.find(&bot, "#1").unwrap().unwrap().title, "Restart");
+}
+
+#[tokio::test]
 async fn idle_review_resumes_after_restart_and_archives_the_previous_value() {
     use crate::agentctl::journal::items::ItemRecord;
     use std::sync::atomic::{AtomicUsize, Ordering};
