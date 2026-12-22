@@ -73,6 +73,47 @@ fn only_stale_terminal_transfers_go_and_decisions_remain() {
 }
 
 #[test]
+fn unrelated_handoffs_do_not_restart_the_ttl_and_the_selected_decision_must_still_match() {
+    let temp = world();
+    let profile = temp.path();
+    let record = profile.join("session-handoffs-in.json");
+    let mut rows = json!({
+        "transfer-1":{"from":"peer","state":{"kind":"done","path":"session.jsonl"}},
+        "transfer-2":{"from":"peer","state":{"kind":"aborted"}},
+        "transfer-3":{"from":"peer","state":{"kind":"committing"}}
+    });
+    let done = stage(profile, "transfer-1");
+    let aborted = stage(profile, "transfer-2");
+    let active = stage(profile, "transfer-3");
+    let now = later();
+    let save = |rows: &serde_json::Value| {
+        fs::write(&record, rows.to_string()).unwrap();
+        File::options()
+            .write(true)
+            .open(&record)
+            .unwrap()
+            .set_modified(now)
+            .unwrap();
+    };
+    save(&rows);
+    let candidates = scan(profile, profile, now);
+    assert_eq!(candidates.len(), 2);
+    rows["transfer-2"]["from"] = json!("other");
+    rows["transfer-4"] = json!({"from":"other","state":{"kind":"staged"}});
+    save(&rows);
+    for item in candidates {
+        let expected = item.path().ends_with("transfer-1");
+        assert_eq!(item.retire(), expected);
+    }
+    assert!(!done.exists());
+    assert!(aborted.exists());
+    assert!(active.exists());
+    assert_eq!(sweep(profile, now), 1);
+    assert!(!aborted.exists());
+    assert!(active.exists());
+}
+
+#[test]
 fn changed_policy_or_unknown_state_keeps_previously_selected_folders() {
     let temp = world();
     let profile = temp.path();
@@ -223,4 +264,30 @@ fn a_session_inside_the_folder_holds_it_and_a_replacement_cannot_inherit_approva
     assert!(!selected.retire());
     assert!(folder.join("session.jsonl").exists());
     assert!(moved.join("session.jsonl").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_cleanup_handle_and_a_cwd_denying_delete_sharing_exclude_each_other() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let temp = world();
+    let name = Path::new("folder");
+    let path = temp.path().join(name);
+    fs::create_dir(&path).unwrap();
+    let entry = Entry::at(temp.path(), name, false).unwrap();
+    let cwd = || {
+        File::options()
+            .access_mode(1)
+            .share_mode(3)
+            .custom_flags(0x0200_0000)
+            .open(&path)
+    };
+    let held = cwd().unwrap();
+    assert!(entry.open_directory().is_err());
+    drop(held);
+    let held = entry.open_directory().unwrap();
+    assert!(cwd().is_err());
+    drop(held);
+    assert!(cwd().is_ok());
 }
