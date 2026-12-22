@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.36] - 2026-12-23
+
+봇이 맡긴 작업을 끝낸 대화를 다시 열 때 자동 정리와 겹치면 대화가 열리지 않거나 삭제되던 문제를 해결했습니다.
+
+- **대화 다시 열기** — 이 기기나 연결된 기기에서 새 탭이나 새 창으로 열 때 자동 정리보다 여는 요청을 우선합니다. 봇이 남긴 링크로 열거나 에이전트가 메시지를 보내 다시 열 때도 마찬가지입니다.
+- **작업 폴더** — 자동 정리가 이미 작업 폴더를 삭제하기 시작했다면, 반쯤 정리된 폴더에서 대화가 열리지 않도록 막습니다.
+- **직접 삭제** — 대화나 작업 폴더를 직접 삭제하면 지금까지와 똑같이 바로 정리합니다.
+
+<!-- en -->
+
+We fixed an issue where a chat that had finished its work for a bot could fail to open again, or be deleted, if automatic cleanup was running at the same time.
+
+- **Returning to a chat** — When you open a chat in a new tab or window, that now takes priority over automatic cleanup, on this computer and on connected devices. The same goes for chats you open from a bot’s link and chats an agent reopens by sending a message.
+- **Work folders** — If automatic cleanup has already started deleting a work folder, Momo won’t open the chat in a half-removed folder.
+- **Deleting it yourself** — When you delete a chat or work folder yourself, Momo still removes it right away, just as before.
+
 ## [0.18.35] - 2026-12-22
 
 Windows에서 Claude 모델 목록이 갱신되지 않아 새 모델이 보이지 않던 문제를 해결했습니다.
