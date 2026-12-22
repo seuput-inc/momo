@@ -9,8 +9,8 @@
  *
  * Dependency-free (types aside).
  */
-import type { z as Zod } from "zod/mini";
 import type { BotAppearance } from "./bot-avatar";
+import type { BotDecisionTrace } from "./bot-decision-trace";
 import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
 import type { ModelRolesResult } from "./rpc-types";
@@ -628,33 +628,7 @@ export type BotSkill = (
 	  }
 ) & { unavailable?: false };
 
-// Mirrors agentctl::trace::Record. Reject extra fields and free-form text, even in a failure.
-// The lazy settings view supplies Zod to keep it off the first screen.
-export function botDecisionTraceSchema(z: typeof Zod) {
-	const sequence = z.int().check(z.positive());
-	const accepted = z.boolean();
-	const phase = z.enum(["checking", "continuing", "replan", "halted"]);
-	const outcome = z.enum(["fired", "duplicate", "expired", "deleted", "revalidationFailed"]);
-	const decision = z.discriminatedUnion("event", [
-		z.strictObject({ sequence, event: z.literal("toolSearch"), hit: z.boolean() }),
-		z.strictObject({ sequence, event: z.literal("completionEvidence"), accepted }),
-		z.strictObject({ sequence, event: z.literal("finishCheck"), accepted }),
-		z.strictObject({ sequence, event: z.literal("continuation"), phase }),
-		z.strictObject({ sequence, event: z.literal("turn"), resume: z.boolean() }),
-		z.strictObject({ sequence, event: z.literal("memory"), distilled: z.boolean() }),
-		z.strictObject({ sequence, event: z.literal("schedule"), outcome }),
-		z.strictObject({ sequence, event: z.literal("cachePrefix"), hash: z.hash("sha256").check(z.lowercase()) }),
-	]);
-	return z.strictObject({
-		enabled: z.boolean(),
-		records: z.array(decision).check(z.maxLength(256)),
-	});
-}
-export type BotDecisionTrace = Zod.infer<ReturnType<typeof botDecisionTraceSchema>>;
-export type BotDecision = BotDecisionTrace["records"][number];
-
 export type BotLearningRequest =
-	| { op: "decisionTrace"; after?: number }
 	| { op: "skillHub"; params: SkillHubParams }
 	| { op: "skills" }
 	| { op: "memory" | "curate" }
@@ -675,15 +649,13 @@ export type BotLearningMemory = {
 
 type LearningAnswer<R extends BotLearningRequest> = R extends { op: "skillHub"; params: infer P extends SkillHubParams }
 	? SkillHubAnswer<P>
-	: R extends { op: "decisionTrace" }
-		? BotDecisionTrace
-		: R extends { op: "skills" }
-			? { skills: (BotSkill | { name: string; unavailable: true })[] }
-			: R extends { op: "memory" | "curate" }
-				? BotLearningMemory
-				: R extends { op: "preview" }
-					? BotSkillPreview
-					: null;
+	: R extends { op: "skills" }
+		? { skills: (BotSkill | { name: string; unavailable: true })[] }
+		: R extends { op: "memory" | "curate" }
+			? BotLearningMemory
+			: R extends { op: "preview" }
+				? BotSkillPreview
+				: null;
 
 export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
 
@@ -734,7 +706,9 @@ export type BotHomeChat = {
 export type BotCreateFolder = { action: "createFolder"; name: string; device?: string };
 export type BotCreateModels = { action: "createModels"; device?: string; callerTabId: string };
 type BotFolderPreview = { folder: string; peerCreate?: true };
+type DecisionTraceRequest = { action: "decisionTrace"; after?: number } | { action: "startDecisionTrace" };
 export type BotsCall =
+	| DecisionTraceRequest
 	| BotsRequest
 	| { action: "deletePreview"; id: string }
 	| BotFileRequest
@@ -764,11 +738,16 @@ export type BotsAnswer<C extends BotsCall> = C extends {
 							? BotFolderPreview
 							: C extends BotCreateModels
 								? ModelRolesResult
-								: C extends { action: "deletePreview" }
-									? BotDeletePreview
-									: BotsState;
+								: C extends DecisionTraceRequest
+									? BotDecisionTrace
+									: C extends { action: "deletePreview" }
+										? BotDeletePreview
+										: BotsState;
 
 export interface BotsApi {
+	/** Native owner only. Reads never opt in. Starting is idempotent for the life of this profile's service. */
+	decisionTrace(after?: number): Promise<BotDecisionTrace>;
+	startDecisionTrace(): Promise<BotDecisionTrace>;
 	itemsV2<R extends ItemsV2Request>(device: string | null, request: R): Promise<ItemsV2Reply<R>>;
 	itemChange(device: string | null, request: ItemChangeRequest): Promise<ItemChangeResult>;
 	onItemsV2Changed(callback: (change: ItemsV2Change) => void): () => void;

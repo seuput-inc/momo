@@ -1,7 +1,8 @@
 /** A bot's Items (list and item page), its groups and rooms (`components/bots/items/*`, `components/bots/rooms/*`). */
 
 export const botItemsEn: Record<string, string> = {
-	"bots.trace.title": "Decisions on this computer",
+	"bots.trace.title": "Decisions on this device",
+	"bots.trace.start": "Start recording",
 	"bots.trace.off": "Recording is off",
 	"bots.trace.empty": "No decisions yet",
 	"bots.trace.toolSearch": "Tool search",
@@ -320,7 +321,8 @@ export const botItemsEn: Record<string, string> = {
 };
 
 export const botItemsKo: Record<string, string> = {
-	"bots.trace.title": "이 컴퓨터의 의사결정",
+	"bots.trace.title": "이 기기의 의사결정",
+	"bots.trace.start": "기록 시작",
 	"bots.trace.off": "기록이 꺼져 있어요",
 	"bots.trace.empty": "아직 기록된 결정이 없어요",
 	"bots.trace.toolSearch": "도구 검색",

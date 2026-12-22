@@ -124,6 +124,24 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
             .ok_or_else(|| Fault::invalid_params("Invalid bots request"))?;
         let native = ctx.caller.desktop_window().is_some();
         match request["action"].as_str() {
+            // Never expose device-wide diagnostics through the peer or agent command routes.
+            Some(action @ ("decisionTrace" | "startDecisionTrace")) => {
+                if !native || request.get("device").is_some() || request.get("id").is_some() {
+                    return Err(Fault::invalid_params("Use the owning computer’s window."));
+                }
+                let after = match request.get("after") {
+                    None => 0,
+                    Some(value) if action == "decisionTrace" => value
+                        .as_u64()
+                        .ok_or_else(|| Fault::invalid_params("Invalid sequence."))?,
+                    Some(_) => return Err(Fault::invalid_params("Invalid sequence.")),
+                };
+                let control = bot_service(&ctx).await?;
+                if action == "startDecisionTrace" {
+                    control.enable_decision_trace();
+                }
+                return Ok(Some(control.decision_trace_snapshot(after)));
+            }
             Some("pickPackage") => {
                 let wc = ctx.caller.window.filter(|_| native).ok_or_else(|| {
                     Fault::invalid_params("Choose from this computer's package list.")
@@ -474,6 +492,8 @@ mod tests {
                 json!({"action":"pickPackage"}),
                 json!({"action":"allowLegacyPeers"}),
                 json!({"action":"artifactShare"}),
+                json!({"action":"decisionTrace"}),
+                json!({"action":"startDecisionTrace"}),
                 json!({"action":"importPackage","file":"/user-supplied","selectionId":"id"}),
             ] {
                 assert_eq!(
@@ -512,6 +532,44 @@ mod tests {
         service::test_register(id, control);
         let mut local = ctx(Some(2), None);
         local.user_data = Some(dir.path().to_owned());
+        let trace = |request| ipc_bots_command(local.clone(), vec![request]);
+        for request in [
+            json!({"action":"decisionTrace","after":-1}),
+            json!({"action":"decisionTrace","after":"secret"}),
+            json!({"action":"decisionTrace","id":"ada"}),
+            json!({"action":"startDecisionTrace","device":"peer"}),
+            json!({"action":"startDecisionTrace","after":0}),
+        ] {
+            assert_eq!(trace(request).await.unwrap_err().code, "invalid_params");
+        }
+        let read = json!({"action":"decisionTrace"});
+        assert_eq!(
+            trace(read.clone()).await.unwrap(),
+            Some(json!({"enabled":false,"records":[]}))
+        );
+        let start = json!({"action":"startDecisionTrace"});
+        assert_eq!(
+            trace(start.clone()).await.unwrap(),
+            Some(json!({"enabled":true,"records":[]}))
+        );
+        bot_service(&local)
+            .await
+            .unwrap()
+            .trace_decision(|| crate::agentctl::trace::Decision::Memory { distilled: true });
+        let snapshot = trace(read).await.unwrap();
+        assert_eq!(
+            snapshot,
+            Some(
+                json!({"enabled":true,"records":[{"sequence":1,"event":"memory","distilled":true}]})
+            )
+        );
+        assert_eq!(trace(start).await.unwrap(), snapshot);
+        assert_eq!(
+            trace(json!({"action":"decisionTrace","after":1}))
+                .await
+                .unwrap(),
+            Some(json!({"enabled":true,"records":[]}))
+        );
         let state = ipc_bots_command(
             local.clone(),
             vec![json!({"action":"createFolder", "name":"New"})],

@@ -1,9 +1,21 @@
 import { RefreshCw } from "lucide-react";
 import { useRef, useState } from "react";
-import { z } from "zod/mini";
-import { type BotDecision, botDecisionTraceSchema, type BotDecisionTrace as Snapshot } from "../../../shared/bots";
+import {
+	type BotDecision,
+	BotDecisionTraceSchema,
+	type BotDecisionTrace as Snapshot,
+} from "../../../shared/bot-decision-trace";
 import { useT } from "../../lib/i18n";
-import { AsyncSection, Badge, Collapse, DisclosureButton, IconButton, SectionLabel } from "../common";
+import {
+	AsyncSection,
+	Badge,
+	Button,
+	Collapse,
+	DisclosureButton,
+	EmptyState,
+	IconButton,
+	SectionLabel,
+} from "../common";
 
 function DecisionResult({ row }: { row: BotDecision }) {
 	const t = useT();
@@ -57,8 +69,6 @@ function DecisionList({ records }: { records: BotDecision[] }) {
 	);
 }
 
-const schema = botDecisionTraceSchema(z);
-
 export function BotDecisionTrace() {
 	const t = useT();
 	const [open, setOpen] = useState(false);
@@ -66,13 +76,15 @@ export function BotDecisionTrace() {
 	const [snapshot, setSnapshot] = useState<Snapshot>();
 	const [loading, setLoading] = useState(false);
 	const [failed, setFailed] = useState(false);
-	async function refresh() {
+	async function load(action: "read" | "start") {
 		const current = ++revision.current;
 		setLoading(true);
 		setFailed(false);
 		try {
-			const reply = await window.omp.bots.learning("", null, { op: "decisionTrace" });
-			const parsed = schema.parse(reply);
+			const reply = await (action === "start"
+				? window.omp.bots.startDecisionTrace()
+				: window.omp.bots.decisionTrace());
+			const parsed = BotDecisionTraceSchema.parse(reply);
 			if (current === revision.current) setSnapshot(parsed);
 		} catch {
 			// Both transport errors and validation details may contain private text.
@@ -82,7 +94,7 @@ export function BotDecisionTrace() {
 		}
 	}
 	function toggle() {
-		if (!open) void refresh();
+		if (!open) void load("read");
 		setOpen(!open);
 	}
 	const title = t("bots.trace.title");
@@ -99,7 +111,7 @@ export function BotDecisionTrace() {
 						icon={<RefreshCw />}
 						label={t("common.refresh")}
 						loading={loading}
-						onClick={() => void refresh()}
+						onClick={() => void load("read")}
 					/>
 				)}
 			</div>
@@ -110,10 +122,22 @@ export function BotDecisionTrace() {
 					hasData={Boolean(snapshot?.records.length)}
 					error={failed ? t("common.loadFailed") : null}
 					errorDescription={false}
-					empty={!snapshot?.records.length}
-					emptyLabel={t(snapshot?.enabled ? "bots.trace.empty" : "bots.trace.off")}
+					empty={snapshot?.enabled && !snapshot.records.length}
+					emptyLabel={t("bots.trace.empty")}
 				>
-					{snapshot && <DecisionList records={snapshot.records} />}
+					{snapshot?.enabled ? (
+						<DecisionList records={snapshot.records} />
+					) : (
+						<EmptyState
+							size="row"
+							title={t("bots.trace.off")}
+							actions={
+								<Button size="sm" disabled={loading} onClick={() => void load("start")}>
+									{t("bots.trace.start")}
+								</Button>
+							}
+						/>
+					)}
 				</AsyncSection>
 			</Collapse>
 		</section>

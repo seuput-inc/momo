@@ -2109,24 +2109,16 @@ impl AgentControl {
         }
     }
 
+    /// Service-wide, opt-in diagnostics. Only the native owner IPC reads this snapshot.
+    /// Keep it out of bot rosters, change notifications and paired host commands.
+    pub(crate) fn decision_trace_snapshot(&self, after: u64) -> Value {
+        let records = self.decision_trace_since(after);
+        json!({"enabled": self.decisions.get().is_some(), "records": records})
+    }
+
     /// The owner's `BotsRequest` (Settings, the Bots page): the state after it. A change to a paired host's bot or item
     /// (one its copy holds, `bots_share`) goes to that host, which makes it; nothing of it is written here.
     pub async fn bots_command(&self, mut request: Value) -> R<Value> {
-        // One trace per local AgentControl. Handle only here, before device routing.
-        // Paired hosts enter via bots_from -> own_bots_command, which never serves this read.
-        if request["action"] == "learning" && request["request"]["op"] == "decisionTrace" {
-            if request["device"] != Value::Null || request["id"] != "" {
-                return fail("Decision traces are local to this computer.");
-            }
-            let after = match request["request"].get("after") {
-                None => 0,
-                Some(value) => value
-                    .as_u64()
-                    .ok_or_else(|| Fail::Tool("Invalid sequence.".into()))?,
-            };
-            let records = self.decision_trace_since(after);
-            return Ok(json!({"enabled": self.decisions.get().is_some(), "records": records}));
-        }
         if request["action"] == "createModels" {
             let Some(caller) = request["callerTabId"].as_str() else {
                 return fail("Select an open session to read the bot's models.");
@@ -2293,7 +2285,6 @@ impl AgentControl {
             _ => {}
         }
         if !FROM_DEVICE.contains(&action.as_str())
-            || (action == "learning" && request["request"]["op"] == "decisionTrace")
             || (matches!(action.as_str(), "create" | "createFolder")
                 && !allowed_create_fields(&request, &action))
             || (action == "update"

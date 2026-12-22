@@ -43,6 +43,7 @@ import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
 import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
+import { webRuntime } from "../../web/runtime";
 import {
 	Banner,
 	Button,
@@ -421,7 +422,7 @@ function BotSettingsRoot({
 				</Group>
 			)}
 			{!bot.device && <BotConnectorsSection bot={bot} />}
-			{!bot.device && <BotDecisionTrace />}
+			{!bot.device && !webRuntime() && <BotDecisionTrace />}
 
 			<Button
 				className="self-start"

@@ -66,7 +66,7 @@ it.each(["ko", "en"] as const)("reads on expansion, newest first, and refreshes 
 	await mount(lang);
 	expect(request).not.toHaveBeenCalled();
 	await click(toggle);
-	expect(request).toHaveBeenCalledWith({ action: "learning", id: "", device: null, request: { op: "decisionTrace" } });
+	expect(request).toHaveBeenCalledWith({ action: "decisionTrace", after: 0 });
 	const rows = Array.from(document.querySelectorAll("li"), item => item.textContent);
 	expect(rows).toHaveLength(records.length);
 	expect(rows[0]).toContain(records.at(-1)?.hash);
@@ -78,6 +78,27 @@ it.each(["ko", "en"] as const)("reads on expansion, newest first, and refreshes 
 	expect(document.body.textContent).toContain(lang === "ko" ? "아직 기록된 결정이 없어요" : "No decisions yet");
 	await click(toggle);
 	expect(document.querySelector(refresh)).toBeNull();
+});
+it("starts only on an explicit click, then reads without starting again", async () => {
+	request
+		.mockResolvedValueOnce({ enabled: false, records: [] })
+		.mockResolvedValueOnce({ enabled: true, records: [] })
+		.mockResolvedValueOnce({ enabled: true, records });
+	await mount();
+	await click(toggle);
+	const start = Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Start recording");
+	expect(start).toBeTruthy();
+	expect(request.mock.calls).toEqual([[{ action: "decisionTrace", after: 0 }]]);
+	await act(async () => start?.click());
+	expect(document.body.textContent).toContain("No decisions yet");
+	expect(document.body.textContent).not.toContain("Start recording");
+	await click(refresh);
+	expect(request.mock.calls).toEqual([
+		[{ action: "decisionTrace", after: 0 }],
+		[{ action: "startDecisionTrace" }],
+		[{ action: "decisionTrace", after: 0 }],
+	]);
+	expect(document.querySelectorAll("li")).toHaveLength(records.length);
 });
 it("does not enable recording or confuse an unavailable host with an empty trace", async () => {
 	request
