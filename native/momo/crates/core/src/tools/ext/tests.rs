@@ -467,7 +467,7 @@ impl Harness {
         }
     }
 
-    /// A scheduled launch: started, and its first pass ended (it armed main's 4 h timer). The pass reads PATH on the
+    /// A scheduled launch: started, and its first pass ended (it armed main's hourly timer). The pass reads PATH on the
     /// blocking pool, so it ends after the calls a test makes next.
     async fn launch(&self) {
         assert!(self.start());
@@ -1732,9 +1732,9 @@ fn uv_has_no_read_only_check_its_own_upgrade_is_the_check() {
 // ---- schedule --------------------------------------------------------------------------------------------------
 
 #[test]
-fn runs_on_the_four_hour_cadence_from_launch_and_a_failed_row_waits_out_its_own_back_off() {
-    // "runs on the 4 h cadence from launch"
-    // "keeps the 4 h timer after a row fails; that row waits out its own back-off (8 h)"
+fn runs_on_the_hourly_cadence_from_launch_and_a_failed_row_waits_out_its_own_back_off() {
+    // "runs on the hourly cadence from launch"
+    // "keeps the hourly timer after a row fails; that row waits out its own back-off (2 h)"
     run(async {
         let h = harness(true);
         h.set_inventory("marketplaces", json!([marketplace("m")]));
@@ -1757,7 +1757,7 @@ fn runs_on_the_four_hour_cadence_from_launch_and_a_failed_row_waits_out_its_own_
         assert_eq!(tally(), (1, 1, 1));
         h.fire(&h.timers(CHECK_INTERVAL_MS)[0], CHECK_INTERVAL_MS);
         until(|| h.timers(CHECK_INTERVAL_MS).len() == 2).await;
-        // The failed row waits 8 h; the healthy one is checked every time.
+        // The failed row waits 2 h; the healthy one is checked every time.
         assert_eq!(tally(), (2, 2, 1));
         Harness::answer(
             &f.plugin_checks,
@@ -1813,7 +1813,7 @@ fn each_row_backs_off_by_itself_update_now_ignores_it_and_a_cancel_does_not_coun
             )
         };
         assert_eq!(counts(), (1, 1));
-        // One failure: 4 h × 2 before the next scheduled try; the healthy row is checked every time.
+        // One failure: 1 h × 2 before the next scheduled try; the healthy row is checked every time.
         h.advance(CHECK_INTERVAL_MS);
         h.pref_changed();
         h.rescan().await.unwrap();

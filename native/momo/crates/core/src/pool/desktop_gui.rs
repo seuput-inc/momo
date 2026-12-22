@@ -571,7 +571,9 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         let book = crate::usage::book_for_dir(registry.user_data());
         crate::usage::ipc::ingest_reports(&registry, &book, &account_id, reports);
     }
-    if let Some(source) = models {
+    if let Some(source) = models
+        && data["refreshPending"] != true
+    {
         model_catalog::save(ctx, tab, &source, &data["models"]).await;
     }
     if let Some(mode) = saved_approval(command, &data)? {

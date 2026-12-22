@@ -379,7 +379,7 @@ pub struct AccountRegistry {
     state: StdMutex<RegistryState>,
     claude_backfill_started: std::sync::atomic::AtomicBool,
     catalog_timer: std::sync::Once,
-    catalog_jobs: StdMutex<HashMap<String, (CatalogJob, bool)>>,
+    catalog_jobs: StdMutex<HashMap<String, CatalogProbe>>,
     cleanup_lock: StdMutex<()>,
     pending_logins: Arc<StdMutex<HashMap<String, PendingCliLogin>>>,
     terminal_logins: Arc<StdMutex<HashMap<String, TerminalCliLogin>>>,
@@ -391,6 +391,12 @@ const CATALOG_TTL: Duration = Duration::from_secs(15 * 60);
 const CATALOG_CHANGED: &str = "Account changed during model discovery.";
 
 type CatalogJob = watch::Receiver<Option<Result<(), String>>>;
+
+struct CatalogProbe {
+    result: CatalogJob,
+    force: bool,
+    cli_updated: bool,
+}
 
 struct Reauthentication {
     registry: Arc<AccountRegistry>,
@@ -1105,17 +1111,48 @@ impl AccountRegistry {
 
     /// A detached owner finishes a shared probe even if a requesting window closes.
     pub fn start_catalog(self: &Arc<Self>, id: String, force: bool) -> CatalogJob {
+        self.request_catalog(id, force, false)
+    }
+
+    pub(super) fn refresh_updated_cli(self: &Arc<Self>, backend: BackendId) {
+        let Ok(list) = self.list_with_catalog_refresh(false) else {
+            return;
+        };
+        for account in list.accounts {
+            if account.backend == backend
+                && account.enabled
+                && account.status == AccountStatus::Ready
+            {
+                self.request_catalog(account.id, true, true);
+            }
+        }
+    }
+
+    fn request_catalog(self: &Arc<Self>, id: String, force: bool, cli_updated: bool) -> CatalogJob {
         let mut jobs = self.catalog_jobs.relock();
-        if let Some((job, forced)) = jobs.get_mut(&id) {
-            *forced |= force;
-            return job.clone();
+        if let Some(job) = jobs.get_mut(&id) {
+            job.force |= force;
+            job.cli_updated |= cli_updated;
+            return job.result.clone();
         }
         let (tx, rx) = watch::channel(None);
-        jobs.insert(id.clone(), (rx.clone(), force));
+        jobs.insert(
+            id.clone(),
+            CatalogProbe {
+                result: rx.clone(),
+                force,
+                cli_updated: false,
+            },
+        );
         let registry = self.clone();
         tokio::spawn(async move {
-            let mut force = force;
             loop {
+                let force = {
+                    let mut jobs = registry.catalog_jobs.relock();
+                    let Some(job) = jobs.get_mut(&id) else { return };
+                    job.cli_updated = false;
+                    job.force
+                };
                 // A missing CLI installs first, under its own bound: the catalog's 20 s starts once it is there.
                 let result = match registry.ensure_catalog_cli(&id).await {
                     Ok(()) => tokio::time::timeout(
@@ -1127,13 +1164,15 @@ impl AccountRegistry {
                     Err(error) => Err(error),
                 };
                 let mut jobs = registry.catalog_jobs.relock();
-                // Honor a manual request that joined a skipped or superseded background probe once.
-                if !force
-                    && jobs.get(&id).is_some_and(|(_, forced)| *forced)
-                    && (result == Ok(false)
-                        || result.as_ref().is_err_and(|err| err == CATALOG_CHANGED))
-                {
-                    force = true;
+                // A probe already running could still be answering from the old executable.
+                // Manual clicks otherwise join it, except when it skipped or was superseded.
+                if jobs.get(&id).is_some_and(|job| {
+                    job.cli_updated
+                        || (!force
+                            && job.force
+                            && (result == Ok(false)
+                                || result.as_ref().is_err_and(|err| err == CATALOG_CHANGED)))
+                }) {
                     continue;
                 }
                 tx.send_replace(Some(result.map(|_| ())));

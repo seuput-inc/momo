@@ -85,7 +85,11 @@ pub(super) fn frame(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &Valu
             super::peer::away::cancel(tab, Some(id))
         }
         Some(
-            "extension_ui_request" | "prompt_result" | "session_settled" | "session_info_update",
+            "extension_ui_request"
+            | "prompt_result"
+            | "session_settled"
+            | "session_info_update"
+            | "model_catalog_update",
         ) => {
             let (ctx, tab, lane, frame) =
                 (ctx.clone(), tab.to_owned(), lane.to_owned(), frame.clone());
@@ -108,6 +112,12 @@ async fn feed_frame(ctx: &Ctx, tab: &str, lane: &str, spawn: Option<u64>, frame:
         return Ok(());
     }
     match frame["type"].as_str() {
+        // The bridge posts the final list here if discovery outlasted get_available_models.
+        Some("model_catalog_update") if frame["refreshPending"] != true => {
+            if let Some(source) = ctx.with(|pool| super::model_catalog::source(pool.entry(tab)?)) {
+                super::model_catalog::save(ctx, tab, &source, &frame["models"]).await;
+            }
+        }
         Some("extension_ui_request") => {
             let kinds = crate::remote::devices::tabs::kinds_of(&frame);
             let payload = json!({"request":frame,"kinds":kinds,"laneSpawn":spawn});
@@ -139,6 +149,48 @@ async fn feed_frame(ctx: &Ctx, tab: &str, lane: &str, spawn: Option<u64>, frame:
         _ => {}
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn a_late_catalog_is_saved_only_for_the_answering_omp_lane() {
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    let registry = crate::accounts::registry_for_dir(profile.path());
+    let account = registry
+        .add_omp(crate::accounts::AddOmpRequest {
+            label: "work".into(),
+            mode: crate::accounts::OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let lane = "late-catalog";
+    let _requests = crate::sidecar::register_test_command_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    ctx.with(|pool| {
+        pool.accounts_override = Some(registry.clone());
+        let entry = pool.entry_mut("held").unwrap();
+        entry.backend = Some(crate::agent::BackendId::Omp);
+        entry.account_id = Some(account.id.clone());
+    });
+    let frame = |pending| {
+        json!({
+            "type": "model_catalog_update", "refreshPending": pending,
+            "models": [{"id":"just-released","provider":"google"}]
+        })
+    };
+    let saved = || registry.get_account(&account.id).unwrap().cached_models;
+    let before = saved();
+    feed_frame(&ctx, "held", "old", None, frame(false))
+        .await
+        .unwrap();
+    feed_frame(&ctx, "held", lane, None, frame(true))
+        .await
+        .unwrap();
+    assert_eq!(saved(), before);
+    feed_frame(&ctx, "held", lane, None, frame(false))
+        .await
+        .unwrap();
+    assert_eq!(saved()[0].id, "just-released");
+    crate::sidecar::unregister_test_lane(lane);
 }
 
 #[test]

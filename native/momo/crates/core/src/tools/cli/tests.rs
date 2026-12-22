@@ -284,7 +284,7 @@ impl H {
         ));
     }
 
-    /// The launch; a scheduled one until its first pass ended (it armed main's 4 h timer: a pass reads PATH on the
+    /// The launch; a scheduled one until its first pass ended (it armed main's hourly timer: a pass reads PATH on the
     /// blocking pool, so a few yields do not see it through).
     async fn start(&self) {
         assert!(self.tools.start());
@@ -364,7 +364,7 @@ impl H {
             .next_back()
     }
 
-    /// Main fires the 4 h timer `after` ms past the clock now, and the pass it starts runs until it arms the next.
+    /// Main fires the hourly timer `after` ms past the clock now, and the pass it starts runs until it arms the next.
     async fn tick(&self, after: u64) {
         until(|| self.timer(CHECK_INTERVAL_MS).is_some()).await;
         let timer = self.timer(CHECK_INTERVAL_MS).unwrap();
@@ -611,7 +611,7 @@ async fn on_windows_a_locked_file_is_only_a_recorded_failure_the_next_scheduled_
             h.tool("codex")["last"],
             json!({"kind": "failed", "failure": {"reason": "install", "detail": busy}})
         );
-        // Scheduled passes honor the back-off: 4 h × 2 after one failure.
+        // Scheduled passes honor the back-off: 1 h × 2 after one failure.
         h.start().await;
         h.rescan().await.unwrap();
         h.fake.updates.borrow_mut().clear();
@@ -828,8 +828,8 @@ async fn checks_scheduled_passes_only_while_the_pref_is_on_and_update_now_ignore
 }
 
 #[tokio::test]
-async fn runs_on_the_4_h_cadence_from_launch() {
-    // "runs on the 4 h cadence from launch"
+async fn runs_on_the_hourly_cadence_from_launch() {
+    // "runs on the hourly cadence from launch"
     local(async {
         let h = harness(true);
         *h.fake.latest.borrow_mut() = Ok("0.50.1".into());
@@ -837,6 +837,9 @@ async fn runs_on_the_4_h_cadence_from_launch() {
         until(|| h.checks() == 1).await;
         h.tick(CHECK_INTERVAL_MS).await;
         until(|| h.checks() == 2).await;
+        // A late timer after sleep runs one check and arms a fresh hour instead of replaying missed ticks.
+        h.tick(CHECK_INTERVAL_MS * 8).await;
+        assert_eq!(h.checks(), 3);
         until(|| h.timer(CHECK_INTERVAL_MS).is_some()).await;
         h.tools.close();
         settle().await;
@@ -845,7 +848,7 @@ async fn runs_on_the_4_h_cadence_from_launch() {
             None,
             "the quit clears main's timer"
         );
-        assert_eq!(h.checks(), 2);
+        assert_eq!(h.checks(), 3);
     })
     .await;
 }
@@ -867,8 +870,8 @@ async fn a_launch_that_does_not_schedule_lists_tools_but_checks_only_on_request(
 }
 
 #[tokio::test]
-async fn keeps_the_4_h_timer_after_a_failure_and_the_failed_tool_waits_out_its_own_back_off() {
-    // "keeps the 4 h timer after a failure; the failed tool waits out its own back-off (8 h)"
+async fn keeps_the_hourly_timer_after_a_failure_and_the_failed_tool_waits_out_its_own_back_off() {
+    // "keeps the hourly timer after a failure; the failed tool waits out its own back-off (2 h)"
     local(async {
         let h = harness(true);
         *h.fake.latest.borrow_mut() = Err("offline".into());

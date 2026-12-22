@@ -491,8 +491,8 @@ fn run<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
 // ---- OmpUpdater (omp-updater.test.ts) ------------------------------------------------------------------------------
 
 #[test]
-fn checks_at_launch_installs_a_newer_omp_without_a_click_then_every_few_hours() {
-    // "checks at launch, installs a newer omp without a click, then checks again every few hours"
+fn checks_at_launch_installs_a_newer_omp_without_a_click_then_every_hour() {
+    // "checks at launch, installs a newer omp without a click, then checks again every hour"
     run(|| async {
         let h = harness(Opt::default());
         h.start();
@@ -617,7 +617,7 @@ fn leaves_a_missing_omp_to_machine_setup() {
 
 #[test]
 fn keeps_the_registry_error_backs_off_to_a_day_and_resets_after_a_good_check() {
-    // "keeps the registry error as the reason, backs off 4 h → 8 h → 16 h → 24 h, and resets after a good check"
+    // "keeps the registry error as the reason, backs off to 24 h, and resets after a good check"
     run(|| async {
         let h = harness(Opt {
             installed: Some("18.9.0"),
@@ -631,21 +631,19 @@ fn keeps_the_registry_error_backs_off_to_a_day_and_resets_after_a_good_check() {
             json!({"reason": "check", "detail": "getaddrinfo ENOTFOUND registry.npmjs.org"})
         );
         assert_eq!(h.count("fetch"), 1);
-        h.advance(8 * HOUR - 1).await;
-        assert_eq!(h.count("fetch"), 1);
-        h.advance(1).await;
-        assert_eq!(h.count("fetch"), 2);
-        h.advance(16 * HOUR).await;
-        assert_eq!(h.count("fetch"), 3);
-        h.advance(MAX_CHECK_INTERVAL_MS).await;
-        assert_eq!(h.count("fetch"), 4);
+        for (index, hours) in [2, 4, 8, 16, 24].into_iter().enumerate() {
+            h.advance(hours * HOUR - 1).await;
+            assert_eq!(h.count("fetch"), index + 1);
+            h.advance(1).await;
+            assert_eq!(h.count("fetch"), index + 2);
+        }
         // The network is back: the failure clears and the next check is a normal interval away.
         h.set(|s| s.fetch_error = None);
         h.advance(MAX_CHECK_INTERVAL_MS).await;
-        assert_eq!(h.count("fetch"), 5);
+        assert_eq!(h.count("fetch"), 7);
         assert_eq!(h.state()["failure"], Value::Null);
         h.advance(CHECK_INTERVAL_MS).await;
-        assert_eq!(h.count("fetch"), 6);
+        assert_eq!(h.count("fetch"), 8);
     });
 }
 
@@ -681,7 +679,7 @@ fn a_failed_install_keeps_its_reason_brings_the_helpers_back_and_retries() {
         );
         h.clear();
         h.set(|s| s.outcome = OmpUpdateOutcome::Updated("18.9.0".into()));
-        h.advance(8 * HOUR).await;
+        h.advance(2 * HOUR).await;
         assert_eq!(
             h.calls(),
             [
@@ -885,10 +883,10 @@ fn a_skipped_install_keeps_the_back_off_before_it() {
         });
         h.start();
         h.advance(0).await;
-        h.advance(8 * HOUR).await;
+        h.advance(2 * HOUR).await;
         assert_eq!(h.calls(), ["fetch", "fetch", "update 18.9.0 exact"]);
-        h.advance(8 * HOUR - 1).await;
-        assert_eq!(h.count("fetch"), 2, "still one failure in a row: 8 h again");
+        h.advance(2 * HOUR - 1).await;
+        assert_eq!(h.count("fetch"), 2, "still one failure in a row: 2 h again");
         h.advance(1).await;
         assert_eq!(h.count("fetch"), 3);
     });
@@ -907,12 +905,12 @@ fn a_pref_change_checks_now_and_restarts_the_timer_but_not_during_a_check_or_bef
         assert_eq!(h.count("fetch"), 0);
         assert_eq!(h.states().len(), 1);
         h.start();
-        h.advance(HOUR).await;
+        h.advance(HOUR / 2).await;
         assert_eq!(h.count("fetch"), 1);
         h.pref_changed();
         h.advance(0).await;
         assert_eq!(h.count("fetch"), 2);
-        // The launch timer (due at 4 h) is gone: the next check is 4 h after the pref change.
+        // The launch timer is gone. The next check is an hour after the pref change.
         h.advance(CHECK_INTERVAL_MS - 1).await;
         assert_eq!(h.count("fetch"), 2);
         h.advance(1).await;
@@ -951,9 +949,9 @@ fn a_pass_past_its_bound_fails_and_brings_the_helpers_back() {
             (&json!("idle"), &json!("install"))
         );
         assert!(h.w.items.borrow().iter().any(|item| item["k"] == "stalled"));
-        // A failure in a row: 8 h to the next check.
+        // A failure in a row: 2 h to the next check.
         h.set(|s| s.installed = Some("18.9.0".into()));
-        h.advance(8 * HOUR - 1).await;
+        h.advance(2 * HOUR - 1).await;
         assert_eq!(h.count("fetch"), 1);
         h.advance(1).await;
         assert_eq!(h.count("fetch"), 2);

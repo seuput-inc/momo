@@ -4939,6 +4939,19 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
             "{binary} unchanged CLI"
         );
         assert_eq!(fs::read_to_string(dir.join("counter")).unwrap(), "run\n");
+        // The updater bypasses even a fresh stamp (a shim can report the same
+        // version). Duplicate updates before discovery starts share one job.
+        registry.refresh_updated_cli(account.backend);
+        registry.refresh_updated_cli(account.backend);
+        let mut joined = registry.start_catalog(id.into(), false);
+        assert_eq!(
+            *joined.wait_for(Option::is_some).await.unwrap(),
+            Some(Ok(()))
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("counter")).unwrap(),
+            "run\nrun\n"
+        );
         let script = fs::read_to_string(bin.path().join(binary))
             .unwrap()
             .replace("echo 1.5.21", "echo 1.6.0");
@@ -4953,7 +4966,7 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
         assert_eq!(account.catalog.models_cli_version.as_deref(), Some("1.6.0"));
         assert_eq!(
             fs::read_to_string(dir.join("counter")).unwrap(),
-            "run\nrun\n"
+            "run\nrun\nrun\n"
         );
         create_fake_cli_bin(bin.path(), binary, "#!/bin/sh\nexit 1\n");
         let mut rx = registry.start_catalog(id.into(), true);

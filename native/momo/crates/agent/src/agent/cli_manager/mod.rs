@@ -12,7 +12,7 @@
 //!   CLI shown as installing, and every caller gets its outcome.
 //! - **Updates.** "Keep tools up to date" (`toolsAutoUpdate`, on unless stored `false`; the one switch the
 //!   minimal-settings rule allows for every tool update) lets a timer check every CLI that is installed: a first pass
-//!   a little after launch, then every [`CHECK_INTERVAL`], each CLI at most once per interval across restarts
+//!   at launch, then every [`CHECK_INTERVAL`], each CLI at most once per interval across restarts
 //!   (`lastCheckedAt` in `state.json`). "Check for updates" and "Update now" work either way.
 //! - **Running sessions are never broken.** Every CLI child is counted while it runs ([`track_cli`], held by the
 //!   process tree of `spawn_cli_child`), and every open session holds the managed version its runtime keeps the
@@ -61,9 +61,24 @@ pub const MANAGED: [ProviderCliKind; 3] = [
 ];
 
 /// How often an installed CLI is checked for a newer version.
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-/// The first background pass waits this long after launch, so startup stays quick.
-pub const STARTUP_DELAY: Duration = Duration::from_secs(90);
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Tokio's timer can pause during system sleep. Recheck elapsed wall time locally, so a long sleep
+/// costs at most five seconds on wake. Only the existing scheduler issues checks, once per deadline.
+pub async fn wait_for_check(ms: u64, now_ms: impl Fn() -> u64) {
+    let started = tokio::time::Instant::now();
+    let wall_start = now_ms();
+    loop {
+        let elapsed = now_ms()
+            .saturating_sub(wall_start)
+            .max(started.elapsed().as_millis() as u64);
+        if elapsed >= ms {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis((ms - elapsed).min(5_000))).await;
+    }
+}
+
 /// Progress events while bytes arrive, at most this often.
 const PROGRESS_EVERY_MS: u64 = 250;
 
@@ -848,20 +863,16 @@ impl CliManager {
         force: bool,
         apply: Option<Origin>,
     ) -> Result<(), String> {
-        let now = (self.now_ms)();
-        let saved = self.saved(kind);
-        if !force
-            && saved
-                .last_checked_at
-                .is_some_and(|at| now.saturating_sub(at) < CHECK_INTERVAL.as_millis() as u64)
-        {
-            return Ok(());
-        }
         if !self.network {
             return Ok(());
         }
         let flight = self.flight(kind);
-        let _held = flight.lock().await;
+        let held = flight.lock().await;
+        // Another check may have finished while we waited.
+        let now = (self.now_ms)();
+        if !force && self.next_check_at(kind, now).is_some() {
+            return Ok(());
+        }
         self.refresh(kind).await;
         let Some(status) = self.status(kind) else {
             return Ok(());
@@ -901,7 +912,7 @@ impl CliManager {
             self.set_phase(kind, Phase::UpdateAvailable, None);
             return Ok(());
         };
-        self.update_locked(kind, status.source, origin).await
+        self.apply_update(kind, status, origin, held).await
     }
 
     /// "Update now": check (unthrottled) and apply, as the person's own request.
@@ -923,13 +934,26 @@ impl CliManager {
         );
     }
 
-    async fn update_locked(
+    async fn apply_update(
         &self,
         kind: ProviderCliKind,
-        source: Option<Source>,
+        before: CliStatus,
         origin: Origin,
+        flight: tokio::sync::MutexGuard<'_, ()>,
     ) -> Result<(), String> {
-        if source == Some(Source::System)
+        // Only our successful installs count. A deferral, or another updater
+        // winning the system lock, must not issue a second discovery request.
+        let updated = || {
+            let version = self.status(kind).and_then(|status| status.version);
+            drop(flight);
+            if let Some(version) = version
+                && is_newer(&version, before.version.as_deref())
+                && let Some(profile) = self.layout.as_ref().and_then(|layout| layout.root.parent())
+            {
+                crate::accounts::cli_updated(profile, BackendId::ProviderCli(kind));
+            }
+        };
+        if before.source == Some(Source::System)
             && let Some(system) = self.system_copy(kind)
             && let Some(args) = recipes::self_update_args(kind)
             && dir_writable(&system)
@@ -982,6 +1006,7 @@ impl CliManager {
             {
                 self.refresh(kind).await;
                 self.set_phase(kind, Phase::UpToDate, None);
+                updated();
                 return Ok(());
             }
         }
@@ -995,6 +1020,7 @@ impl CliManager {
             .await
             .map(|_| ())?;
         self.refresh(kind).await;
+        updated();
         Ok(())
     }
 
@@ -1104,7 +1130,7 @@ impl CliManager {
             return Ok(());
         }
         let flight = self.flight(kind);
-        let _held = flight.lock().await;
+        let held = flight.lock().await;
         let saved = self.saved(kind);
         if !saved.pending_update || !self.processes(kind).is_empty() {
             return Ok(());
@@ -1128,8 +1154,10 @@ impl CliManager {
             return Ok(());
         }
         self.refresh(kind).await;
-        let source = self.status(kind).and_then(|s| s.source);
-        self.update_locked(kind, source, origin).await
+        let Some(status) = self.status(kind) else {
+            return Ok(());
+        };
+        self.apply_update(kind, status, origin, held).await
     }
 
     fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
@@ -1139,7 +1167,13 @@ impl CliManager {
             .or_else(|| tokio::runtime::Handle::try_current().ok())
     }
 
-    /// The background timer: a first pass after [`STARTUP_DELAY`], then every [`CHECK_INTERVAL`]. Started once.
+    fn next_check_at(&self, kind: ProviderCliKind, now: u64) -> Option<u64> {
+        let last = self.saved(kind).last_checked_at?;
+        let due = last.saturating_add(CHECK_INTERVAL.as_millis() as u64);
+        (last <= now && now < due).then_some(due)
+    }
+
+    /// Check overdue CLIs on launch. Keep each recent check's deadline across a quick restart.
     pub fn start_scheduler(&self) {
         let mut scheduled = self.scheduler.relock();
         if scheduled.is_some() {
@@ -1149,21 +1183,33 @@ impl CliManager {
             return;
         };
         let weak = Arc::downgrade(&me);
+        let now_ms = Arc::clone(&me.now_ms);
         drop(me);
         let task = runtime.spawn(async move {
-            tokio::time::sleep(STARTUP_DELAY).await;
+            let mut deadlines = MANAGED.map(|kind| (kind, 0));
+            if let Some(me) = weak.upgrade() {
+                me.refresh_all().await;
+            }
             loop {
                 let Some(me) = weak.upgrade() else { return };
-                me.refresh_all().await;
-                let apply = me.auto_update();
-                me.check_all(false, apply).await;
-                for kind in MANAGED {
+                let mut earliest = u64::MAX;
+                for (kind, due) in &mut deadlines {
+                    let kind = *kind;
+                    if *due <= now_ms() {
+                        let _ = me.check(kind, false, me.auto_update()).await;
+                        let now = now_ms();
+                        // A missing CLI or a failed lookup has no new saved check time.
+                        *due = me.next_check_at(kind, now).unwrap_or_else(|| {
+                            now.saturating_add(CHECK_INTERVAL.as_millis() as u64)
+                        });
+                    }
+                    earliest = earliest.min(*due);
                     if me.saved(kind).pending_update && me.processes(kind).is_empty() {
                         let _ = me.run_deferred(kind).await;
                     }
                 }
                 drop(me);
-                tokio::time::sleep(CHECK_INTERVAL).await;
+                wait_for_check(earliest.saturating_sub(now_ms()), &*now_ms).await;
             }
         });
         *scheduled = Some(task.abort_handle());
@@ -1219,10 +1265,11 @@ pub fn cli_running(tool: &str) -> bool {
     let Some(manager) = shared() else {
         return false;
     };
-    MANAGED
-        .into_iter()
-        .find(|&kind| binary_of(kind) == tool)
-        .is_some_and(|kind| !manager.processes(kind).is_empty())
+    kind_for_tool(tool).is_some_and(|kind| !manager.processes(kind).is_empty())
+}
+
+pub fn kind_for_tool(tool: &str) -> Option<ProviderCliKind> {
+    MANAGED.into_iter().find(|&kind| binary_of(kind) == tool)
 }
 
 /// One lock per tool for updating the person's own copy in place, shared with the tool-CLI updater (`tools/cli`):

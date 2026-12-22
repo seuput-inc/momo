@@ -99,6 +99,15 @@ pub fn registry_for_dir(user_data: &Path) -> Arc<AccountRegistry> {
     reg
 }
 
+/// An updater only touches the registry already open for its profile. Keep the
+/// snapshot read off the updater's thread and let the usual jobs publish changes.
+pub fn cli_updated(user_data: &Path, backend: BackendId) {
+    let registry = BY_DIR.reread().get(user_data).and_then(Weak::upgrade);
+    if let Some(registry) = registry {
+        tokio::task::spawn_blocking(move || registry.refresh_updated_cli(backend));
+    }
+}
+
 /// Configures the shared process-wide [`AccountRegistry`] rooted at `<userData>`.
 pub fn configure_profile_dir(user_data: &Path) {
     let reg = registry_for_dir(user_data);
