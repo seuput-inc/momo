@@ -85,6 +85,20 @@ enum Scope {
     Other(Vec<ItemRecord>),
 }
 
+/// Keep the original records intact: rendering marks outdated evidence in a copy.
+pub(super) struct PreparedRecovery {
+    request: Recovery,
+    original: Vec<ItemRecord>,
+    text: String,
+}
+
+impl PreparedRecovery {
+    /// Recheck the live lane, assignment and evidence at the point of delivery.
+    pub(super) fn current(self) -> Option<String> {
+        (self.request.snapshot()? == self.original).then_some(self.text)
+    }
+}
+
 impl Recovery {
     pub fn prepare(
         lane: &str,
@@ -279,26 +293,27 @@ impl Recovery {
 
     /// Share recovery's live ownership, tombstone and worker checks. A
     /// bridge frame can select neither the folder nor a different bot.
-    pub fn memory(&self, bot: &str, cursor: Option<&Value>) -> Option<Value> {
+    pub(super) fn memory_folder(&self, bot: &str) -> Option<String> {
         if self.assignment.is_some() || self.bot.as_deref() != Some(bot) {
             return None;
         }
-        let authorized = || {
-            let (control, Scope::Bot { folder, .. }) = self.validated()? else {
-                return None;
-            };
-            control
-                .host
-                .state()
-                .deleted_local_id(&self.session)
-                .is_none()
-                .then_some(folder)
+        let (control, Scope::Bot { folder, .. }) = self.validated()? else {
+            return None;
         };
-        let folder = authorized()?;
+        control
+            .host
+            .state()
+            .deleted_local_id(&self.session)
+            .is_none()
+            .then_some(folder)
+    }
+
+    pub(super) fn read_memory(&self, bot: &str, cursor: Option<&Value>) -> Option<(String, Value)> {
+        let folder = self.memory_folder(bot)?;
         let memory = AgentControl::read_bot_memory(&folder)
             .ok()?
             .unwrap_or_default();
-        if authorized()? != folder {
+        if self.memory_folder(bot)? != folder {
             return None;
         }
         let scope = format!(
@@ -307,27 +322,39 @@ impl Recovery {
             self.stock_id.as_deref().unwrap_or(""),
             bot
         );
-        Some(AgentControl::memory_delta(&folder, &scope, &memory, cursor))
+        let update = AgentControl::memory_delta(&folder, &scope, &memory, cursor);
+        Some((folder, update))
     }
 
-    /// Receipt validation can walk worktrees. Keep it off the async executor
-    /// and re-read authority, generation and evidence after that work finishes.
-    pub async fn current(self) -> Option<String> {
-        let rows = self.snapshot()?;
-        let goal = self
-            .goal
-            .clone()
-            .or_else(|| self.inherited.as_ref().map(|g| g.objective.clone()));
-        if rows.is_empty() && goal.is_none() {
+    pub fn memory(&self, bot: &str, cursor: Option<&Value>) -> Option<Value> {
+        self.read_memory(bot, cursor).map(|(_, update)| update)
+    }
+
+    /// Receipt validation can walk worktrees. Prepare before acquiring the
+    /// adapter lock, then validate the original snapshot immediately before use.
+    pub(super) async fn prepare_note(self) -> Option<PreparedRecovery> {
+        let original = self.snapshot()?;
+        if original.is_empty() && self.goal.is_none() && self.inherited.is_none() {
             return None;
         }
-        let (text, original) = tokio::task::spawn_blocking(move || {
-            let text = super::bot_rules::recovery(goal.as_deref(), &mut rows.clone());
-            (text, rows)
+        tokio::task::spawn_blocking(move || {
+            let goal = self
+                .goal
+                .as_deref()
+                .or_else(|| self.inherited.as_ref().map(|g| g.objective.as_str()));
+            let text = super::bot_rules::recovery(goal, &mut original.clone());
+            (!text.is_empty()).then_some(PreparedRecovery {
+                request: self,
+                original,
+                text,
+            })
         })
         .await
-        .ok()?;
-        (self.snapshot()? == original && !text.is_empty()).then_some(text)
+        .ok()?
+    }
+
+    pub async fn current(self) -> Option<String> {
+        self.prepare_note().await?.current()
     }
 }
 

@@ -37,17 +37,22 @@ pub(super) struct Request {
 
 pub(super) struct Prepared {
     request: Request,
+    folder: String,
     update: Value,
 }
 
 impl Request {
     fn read(mut self) -> Option<Prepared> {
         let cursor = self.previous.as_ref().map(|held| &held.cursor);
-        let mut update = self.recovery.memory(&self.bot, cursor)?;
+        let (folder, mut update) = self.recovery.read_memory(&self.bot, cursor)?;
         if self.direct && update["snapshot"] == false {
             let bytes = update["note"].as_str().map_or(0, |note| note.len() + 2);
             if self.previous.as_ref()?.replay.len() + bytes > context_compiler::BUDGETS.memory {
-                update = self.recovery.memory(&self.bot, None)?;
+                let (current, full) = self.recovery.read_memory(&self.bot, None)?;
+                if current != folder {
+                    return None;
+                }
+                update = full;
             }
         }
         if !self.direct || update["snapshot"] != false {
@@ -55,26 +60,31 @@ impl Request {
         }
         Some(Prepared {
             request: self,
+            folder,
             update,
         })
     }
 }
 
 pub(super) async fn prepare(request: Option<Request>) -> Option<Prepared> {
-    tokio::task::spawn_blocking({
-        let request = request?;
-        move || request.read()
-    })
-    .await
-    .ok()?
+    let request = request?;
+    tokio::task::spawn_blocking(move || request.read())
+        .await
+        .ok()?
 }
 
 impl Prepared {
     pub(super) fn inject(self, input: &mut TurnInput) {
         let Self {
             request,
+            folder,
             mut update,
         } = self;
+        // A queued send can outlive a permission change or a bot move.
+        // Discard the replay and the receipt along with the note in that case.
+        if request.recovery.memory_folder(&request.bot).as_ref() != Some(&folder) {
+            return;
+        }
         let Request {
             previous,
             receipt,
@@ -218,7 +228,7 @@ mod tests {
         service::test_register(id, ctl.clone());
         ctl.enable_decision_trace();
         let mut seq = 0;
-        let mut publish = |backend: BackendId, deleted: Value, enabled: bool| {
+        let mut publish = |backend: BackendId, deleted: Value, enabled: bool, folder: &str| {
             seq += 1;
             let state = json!({"enabled":enabled,"deleted":deleted,"tabs":[{"status":"ready","tabId":"tab958","laneTab":"lane958","sessionPath":session,"cwd":folder,"backend":backend}]});
             apply_state(&port, seq, &state.to_string()).unwrap();
@@ -229,7 +239,7 @@ mod tests {
             BackendId::ProviderCli(Antigravity),
             BackendId::DirectApi(DirectApiProvider::Anthropic),
         ] {
-            publish(backend, json!({}), true);
+            publish(backend, json!({}), true, folder);
             let mut lane = AgentBackend::new(
                 backend,
                 None,
@@ -312,18 +322,36 @@ mod tests {
                     .unwrap()
                     .contains(&base)
             );
+            // Both records point at the new folder, so ownership checks alone
+            // would still pass. Never replay the old folder's memory or cursor.
+            let (mut input, request) = lane.prepare_input("lane958", "go".into(), false);
+            let prepared = prepare(request).await.unwrap();
+            let moved = scratch.path().join("moved");
+            let moved = moved.to_str().unwrap();
+            ctl.bots().change("b958", |bot| bot.folder = moved.into());
+            publish(backend, json!({}), true, moved);
+            prepared.inject(&mut input);
+            assert!(input.prior_memory.is_none());
+            assert!(lane.memory.pending.as_ref().unwrap().get().is_none());
+            assert!(!input.system_prompt.unwrap().contains(&base));
+            ctl.bots().change("b958", |bot| bot.folder = folder.into());
+            publish(backend, json!({}), true, folder);
             for (deleted, enabled) in [
                 (json!({"byPath":[{"path":session,"at":1}]}), true),
                 (json!({"byId":{session:1.0}}), true),
                 (json!({}), false),
             ] {
                 let (mut input, request) = lane.prepare_input("lane958", "go".into(), true);
-                publish(backend, deleted, enabled);
-                if let Some(memory) = prepare(request).await {
-                    memory.inject(&mut input);
-                }
+                let memory = prepare(request).await.unwrap();
+                let receipt = lane.memory.pending.clone().unwrap();
+                let (_, pending) = lane.prepare_input("lane958", "go".into(), true);
+                publish(backend, deleted, enabled, folder);
+                assert!(prepare(pending).await.is_none());
+                memory.inject(&mut input);
+                assert!(input.prior_memory.is_none());
+                assert!(receipt.get().is_none());
                 assert!(!input.system_prompt.unwrap().contains(&base));
-                publish(backend, json!({}), true);
+                publish(backend, json!({}), true, folder);
             }
             ctl.bots().change("b958", |bot| bot.paused = true);
             assert!(
@@ -350,7 +378,7 @@ mod tests {
                     .contains(&base)
             );
         }
-        publish(BackendId::Omp, json!({}), true);
+        publish(BackendId::Omp, json!({}), true, folder);
         let stock = Handoff::default()
             .stock_recovery("lane958", session.into(), "stock958", Some("b958".into()))
             .unwrap();
@@ -366,7 +394,12 @@ mod tests {
             false
         );
         assert!(stock.memory("wrong", None).is_none());
-        publish(BackendId::Omp, json!({"byId":{"stock958":1.0}}), true);
+        publish(
+            BackendId::Omp,
+            json!({"byId":{"stock958":1.0}}),
+            true,
+            folder,
+        );
         assert!(stock.memory("b958", None).is_none());
         service::test_unregister(id);
         port.close();
