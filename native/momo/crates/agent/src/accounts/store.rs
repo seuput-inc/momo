@@ -1388,9 +1388,21 @@ impl AccountRegistry {
                     .ok_or("Provider CLI is missing.")?;
                 let semver = probe_agy_version(&binary, discovery.is_windows, &env).await;
                 version = semver.map(|(a, b, c)| format!("{a}.{b}.{c}"));
+                // The registry stamps a successful initialize, which can itself be a cached
+                // answer. Claude Code's copy has an independent lifetime inside this account.
+                let claude = backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+                let before = if claude {
+                    self.claude_cache_in(&home, version.as_deref())
+                } else {
+                    None
+                };
                 if fresh
                     && version.is_some()
                     && version == account.catalog.models_cli_version
+                    && !before.as_ref().is_some_and(|copy| {
+                        copy.fetched_at > account.catalog.models_refreshed_at.unwrap_or_default()
+                            || copy.stale_at.is_some_and(|t| t <= now_unix_ms())
+                    })
                     && !(backend == BackendId::ProviderCli(ProviderCliKind::Codex)
                         && super::models::codex_cache_newer(
                             &self.user_data,
@@ -1418,8 +1430,21 @@ impl AccountRegistry {
                 } else {
                     None
                 };
-                let (models, from_builtin) =
-                    super::live::cli(&binary, backend, cwd, &env, discovery.is_windows).await?;
+                let probe = || super::live::cli(&binary, backend, cwd, &env, discovery.is_windows);
+                let (mut models, mut from_builtin) = probe().await?;
+                // A refresh can finish between the reply and process exit. Ask once more if
+                // an alias now points elsewhere. Only the CLI decides what the account can run.
+                if let Some(before) = before
+                    && let Some(after) = self.claude_cache_in(&home, version.as_deref())
+                    && after.fetched_at > before.fetched_at
+                    && after.alias_targets.iter().any(|(alias, target)| {
+                        models
+                            .iter()
+                            .any(|m| m.answers_to(alias) && !m.answers_to(target))
+                    })
+                {
+                    (models, from_builtin) = probe().await?;
+                }
                 builtin = from_builtin;
                 models
             }
@@ -1505,6 +1530,14 @@ impl AccountRegistry {
         let dir =
             resolve_isolated_dir_verified(&self.user_data, account.storage_spec.relative_dir()?)
                 .ok()?;
+        self.claude_cache_in(&dir, cli_version)
+    }
+
+    fn claude_cache_in(
+        &self,
+        dir: &Path,
+        cli_version: Option<&str>,
+    ) -> Option<super::models::ClaudeCatalogCopy> {
         let catalogs =
             verify_no_symlink_escape(&self.user_data, &dir.join("cache").join("model-catalog"))
                 .ok()?;

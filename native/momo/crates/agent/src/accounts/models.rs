@@ -546,6 +546,7 @@ pub(super) fn settle_stored_claude_aliases(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ClaudeCatalogCopy {
     pub fetched_at: u64,
+    pub stale_at: Option<u64>,
     pub models: Vec<AccountModelDescriptor>,
     pub alias_targets: Vec<(String, String)>,
 }
@@ -581,6 +582,7 @@ pub(super) fn claude_cache_models(
     struct Cache {
         #[serde(default)]
         fetched_at: u64,
+        stale_at: Option<u64>,
         catalog: Catalog,
     }
     #[derive(Deserialize)]
@@ -599,6 +601,8 @@ pub(super) fn claude_cache_models(
         name: String,
         #[serde(default)]
         hidden: bool,
+        #[serde(default)]
+        disabled: bool,
         min_claude_code_version: Option<String>,
         #[serde(default)]
         runtime: Runtime,
@@ -615,6 +619,7 @@ pub(super) fn claude_cache_models(
     let mut models: Vec<AccountModelDescriptor> = Vec::new();
     for m in cache.catalog.config.models {
         if m.hidden
+            || m.disabled
             || m.id.trim().is_empty()
             || m.name.trim().is_empty()
             || version_above(m.min_claude_code_version.as_deref(), cli_version)
@@ -654,6 +659,7 @@ pub(super) fn claude_cache_models(
         .collect();
     Some(ClaudeCatalogCopy {
         fetched_at: cache.fetched_at,
+        stale_at: cache.stale_at,
         models,
         alias_targets,
     })
@@ -983,6 +989,7 @@ mod tests {
                     {"id": "claude-sonnet-5", "name": "Sonnet 5", "fast_mode": false},
                     {"id": "claude-haiku-4-5", "name": "Haiku 4.5"},
                     {"id": "claude-next", "name": "Next", "hidden": true},
+                    {"id": "claude-retired", "name": "Retired", "disabled": true},
                 ],
                 "provider_alias_targets": {"opus": {"default": "claude-opus-5-5"}, "odd": {"per_provider": {}}}}}})
             .to_string(),

@@ -1312,6 +1312,99 @@ fn write_stored_claude_catalog(
     .unwrap();
 }
 
+/// A live stamp records the CLI response, not the age of Claude Code's server catalog. On Windows
+/// 2.1.355 kept returning Opus 5.5 from a copy that had expired more than a day earlier.
+#[tokio::test]
+async fn claude_rechecks_an_expired_or_replaced_copy_before_the_registry_ttl() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let home = profile.path().join("accounts/claude_code/fixture");
+    let dir = home.join("cache/model-catalog");
+    fs::create_dir_all(&dir).unwrap();
+    let refreshed = crate::agent::journal::now_unix_ms() - 5_000;
+    let old = "claude-opus-5-5";
+    let new = "claude-opus-5-6";
+    write_stored_claude_catalog(
+        &reg,
+        json!([{"id":old,"name":"Opus 5.5","provider":"anthropic","aliases":["opus"]}]),
+        Some("2.1.355"),
+        Some(refreshed),
+    );
+    let copy = |id: &str, fetched, stale| {
+        json!({
+            "fetchedAt":fetched,"staleAt":stale,"catalog":{"config":{
+                "models":[{"id":id,"name":"Opus"}],
+                "provider_alias_targets":{"opus":{"default":id}}
+            }}
+        })
+        .to_string()
+    };
+    let reply = |id: &str, name: &str| {
+        json!({"response":{"request_id":"catalog","response":{"models":[
+            {"value":"opus","resolvedModel":id,"displayName":name}
+        ]}}})
+        .to_string()
+            + "\n"
+    };
+    let cache = dir.join("org-cc.json");
+    let later = refreshed + 3_600_000;
+    fs::write(&cache, copy(old, refreshed, later)).unwrap();
+    fs::write(home.join("old.json"), reply(old, "Opus 5.5")).unwrap();
+    fs::write(home.join("new.json"), reply(new, "Opus 5.6")).unwrap();
+    // The first process answers from the old copy, then finishes the refresh on stdin EOF.
+    // Only another initialize can confirm which rows the CLI actually offers.
+    let script = if cfg!(windows) {
+        r#"@echo off
+if "%~1"=="--version" (echo 2.1.355& exit /b 0)
+set /p req=
+echo probe>>probes
+if not exist next.json (type new.json& exit /b 0)
+type old.json
+set /p eof=
+move /y next.json cache\model-catalog\org-cc.json >nul
+"#
+    } else {
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 2.1.355; exit 0; fi
+read -r req || exit 2
+echo probe >> probes
+if [ ! -f next.json ]; then cat new.json; exit 0; fi
+cat old.json
+read -r eof
+mv next.json cache/model-catalog/org-cc.json
+"#
+    };
+    create_fake_cli_bin(bin.path(), "claude", script);
+    let revalidate = || async {
+        let mut job = reg.start_catalog("claude".into(), false);
+        assert_eq!(*job.wait_for(Option::is_some).await.unwrap(), Some(Ok(())));
+        reg.get_account("claude").unwrap()
+    };
+    assert_eq!(revalidate().await.cached_models[0].id, old);
+    assert!(!home.join("probes").exists());
+    fs::write(&cache, copy(old, refreshed - 100_000, refreshed - 1)).unwrap();
+    fs::write(home.join("next.json"), copy(new, refreshed + 1, later)).unwrap();
+    let updated = revalidate().await;
+    assert_eq!(updated.cached_models[0].id, new);
+    assert!(updated.cached_models[0].answers_to("opus"));
+    let probes = || {
+        fs::read_to_string(home.join("probes"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(probes(), 2);
+    revalidate().await;
+    assert_eq!(probes(), 2);
+    let stamp = updated.catalog.models_refreshed_at.unwrap();
+    fs::write(&cache, copy(new, stamp + 1, later)).unwrap();
+    revalidate().await;
+    assert_eq!(probes(), 3);
+}
+
 fn load_claude_catalog_with_copy(
     models: serde_json::Value,
     cli_version: Option<&str>,
