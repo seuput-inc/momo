@@ -1,7 +1,13 @@
 import { BrushCleaning, Clock3, RefreshCw, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot, BotLearningRequest, BotSkill } from "../../../shared/bots";
-import { SkillLearningSchema, type SkillPatch } from "../../../shared/skills-hub";
+import {
+	type HubSkill,
+	type SkillHubCall,
+	SkillLearningSchema,
+	type SkillPatch,
+	type SkillPreview,
+} from "../../../shared/skills-hub";
 import { useT } from "../../lib/i18n";
 import { MarkdownRenderer } from "../../lib/markdown";
 import { useSkillHub } from "../../lib/skills-hub";
@@ -82,21 +88,64 @@ function PatchEvidence({ patch }: { patch: SkillPatch }) {
 	);
 }
 
-function PatchHistory({ patches }: { patches: SkillPatch[] }) {
+function PatchRow({ patch }: { patch: SkillPatch & { reason?: string | null; at?: number | null } }) {
+	return (
+		<div className="flex flex-wrap items-baseline gap-2 text-sc-xs text-(--sc-text-muted)">
+			<PatchEvidence patch={patch} />
+			{patch.reason && (
+				<span className="min-w-0 flex-1 wrap-anywhere text-(--sc-text-secondary)">{patch.reason}</span>
+			)}
+			{patch.at != null && <TimeAgo className="shrink-0" iso={new Date(patch.at).toISOString()} />}
+		</div>
+	);
+}
+
+function hasPatchDetails(result: unknown): result is Pick<SkillPreview, "patches"> {
+	return !!result && typeof result === "object" && "patches" in result && Array.isArray(result.patches);
+}
+
+function VersionedSkill({
+	skill,
+	summary,
+	hub,
+	refresh,
+}: {
+	skill: HubSkill;
+	summary: SkillPatch[];
+	hub: SkillHubCall;
+	refresh: () => Promise<void>;
+}) {
 	const t = useT();
+	const [details, setDetails] = useState<SkillPreview["patches"]>([]);
+	// Use the same preview for the annotated history and the version controls.
+	const ask = useCallback<SkillHubCall>(
+		async params => {
+			const result = await hub(params);
+			if (params.action !== "preview" || !hasPatchDetails(result)) return result;
+			setDetails(result.patches);
+			return { ...result, patches: [] };
+		},
+		[hub],
+	);
+	const patches = new Map(summary.filter(p => p.evidence || p.restoredVersion).map(p => [p.version, p]));
+	for (const patch of details) patches.set(patch.version, { ...patches.get(patch.version), ...patch });
 	const { shown, more } = useShowMore(
-		patches.filter(p => p.evidence || p.restoredVersion),
+		[...patches.values()].sort((a, b) => b.version - a.version),
 		3,
 	);
-	if (!shown.length) return null;
 	return (
-		<div className="flex flex-col gap-1.5 py-2">
-			<SectionLabel as="h4">{t("bots.learning.evidence")}</SectionLabel>
-			{shown.map(patch => (
-				<PatchEvidence key={patch.version} patch={patch} />
-			))}
-			{more}
-		</div>
+		<>
+			{shown.length > 0 && (
+				<div className="flex flex-col gap-1.5 py-2">
+					<SectionLabel as="h4">{t("bots.learning.history")}</SectionLabel>
+					{shown.map(patch => (
+						<PatchRow key={patch.version} patch={patch} />
+					))}
+					{more}
+				</div>
+			)}
+			<SkillVersions skill={skill} ask={ask} refresh={refresh} />
+		</>
 	);
 }
 
@@ -116,14 +165,7 @@ function Preview({ ask, skill: { name, digest } }: { ask: Ask; skill: BotSkill }
 						{t("bots.learning.history")}
 					</SectionLabel>
 					{data.patches.map(patch => (
-						<div
-							className="flex flex-wrap items-baseline gap-2 text-sc-xs text-(--sc-text-muted)"
-							key={patch.version}
-						>
-							<PatchEvidence patch={patch} />
-							<span className="min-w-0 flex-1 wrap-anywhere text-(--sc-text-secondary)">{patch.reason}</span>
-							{patch.at !== null && <TimeAgo className="shrink-0" iso={new Date(patch.at).toISOString()} />}
-						</div>
+						<PatchRow key={patch.version} patch={patch} />
 					))}
 				</div>
 			)}
@@ -230,9 +272,14 @@ function Skills({ ask, device }: { ask: Ask; device: string | null }) {
 									/>
 								</div>
 								<Collapse open={expanded}>
-									{learning?.patches && <PatchHistory patches={learning.patches} />}
 									{skill.version !== undefined ? (
-										<SkillVersions key={skill.digest} skill={skill} ask={hub} refresh={refresh} />
+										<VersionedSkill
+											key={skill.digest}
+											skill={skill}
+											summary={learning?.patches ?? []}
+											hub={hub}
+											refresh={refresh}
+										/>
 									) : (
 										<Preview ask={ask} key={skill.digest} skill={skill} />
 									)}

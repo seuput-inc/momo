@@ -35,7 +35,15 @@ function handle(request: BotLearningRequest) {
 		case "preview":
 			return { content: "**Verify** first", patches: [{ version: 2, reason: "Add tests", at: null }] };
 		case "skillHub":
-			return { content: "**Verify** first", versions: [], patches: [] };
+			return {
+				content: "**Verify** first",
+				versions: [{ version: 3, at: null, available: true, successes: 2, failures: 1 }],
+				patches: [
+					{ version: 4, reason: "Check mobile", at: null, fromVersion: 3, evidence: "passed" },
+					{ version: 3, reason: "Restore checks", at: null },
+					{ version: 2, reason: "Add tests", at: null },
+				],
+			};
 		case "memory":
 			return memory;
 		case "curate":
@@ -158,8 +166,13 @@ it("pairs verification with the source revision, distinguishing a proposed rollb
 	expect(text).toContain("Suggested rollback to v3");
 	expect(text).not.toContain("Restored v1");
 	await click("[data-learning-skill=review] [aria-expanded]");
-	expect(document.body.textContent).toContain("v3Checks passed→v4");
-	expect(document.body.textContent).toContain("v2Checks failed→v3Restored v1");
+	const expanded = document.querySelector("[data-learning-skill=review]")!.textContent!;
+	expect(expanded).toContain("v3Checks passed→v4Check mobile");
+	expect(expanded).toContain("v2Checks failed→v3Restored v1Restore checks");
+	expect(expanded).toContain("v2Add tests");
+	expect(expanded).not.toContain("v4 · Check mobile");
+	expect(expanded.match(/Check mobile/g)).toHaveLength(1);
+	expect([...document.querySelectorAll("button")].some(button => button.textContent === "Restore")).toBe(true);
 	expect(document.querySelector("strong")?.textContent).toBe("Verify");
 	expect(requests.at(-1)).toMatchObject({ op: "skillHub", params: { action: "preview", bot: "ada", name: "review" } });
 });
