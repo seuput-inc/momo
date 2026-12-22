@@ -45,9 +45,9 @@ marks == <<mark, asking>>
 ghosts == <<refused, lost, wavered, trouble>>
 vars == <<kind, own, hook, world, marks, pc, auto, person, ghosts>>
 
-\* "stock": a local open of a session file, "native": of a Codex or Claude conversation, "peer": a paired computer's
-\* (it asks for the folder first), "back": a paired view that returns by itself after its tab was closed here,
-\* "plain": a new tab in the folder, with no session.
+\* "stock": a local open of a session file (a click, a new window, an agent's message or reopen), "native": of a
+\* Codex or Claude conversation, "peer": a paired computer's (it asks for the folder first), "back": a paired view that
+\* returns by itself after its tab was closed here, "plain": a new tab in the folder, with no session.
 KindNames == {"stock", "native", "peer", "back", "plain"}
 
 Flying == {"read", "acquire", "admit", "waiting", "reserved", "held"}
@@ -99,7 +99,9 @@ Refuse(o) ==
 ----------------------------------------------------------------------------
 \* An open.
 
-\* @code native/momo/crates/core/src/ipc/tabs/opening.rs:125-142 opening, spawn: a local open marks the session before anything is read; a refused or failed one leaves the mark
+\* @code native/momo/crates/core/src/ipc/tabs/opening.rs:125-147 opening, settle, spawn: a local open marks the session before anything is read; a refused or failed one leaves the mark
+\* @code native/momo/crates/core/src/pool/desktop_control/callbacks.rs:575-582 spawn: an agent's message or reopen marks a closed session before the catalog is read
+\* @code native/momo/crates/core/src/ipc/tabs/opening.rs:299-321 bot: a bot's link marks its chat before it reads who launches it
 Hear(o) ==
     /\ pc[o] = "idle" /\ kind[o] \in {"stock", "native", "plain", "back"}
     /\ Go(o, "read")
@@ -134,7 +136,8 @@ ViewEnded(o) ==
     /\ mark' = (mark /\ OwnMarks)
     /\ UNCHANGED <<kind, own, hook, world, auto, person, ghosts>>
 
-\* @code native/momo/crates/core/src/ipc/tabs/opening.rs:229-268 open_tab: the folder is looked for on disk (a native handle's cwd, or the stock file's header); folder-missing opens nothing
+\* @code native/momo/crates/core/src/pool/desktop_control/callbacks.rs:664-692 spawn: an agent's reopen reads the catalog row and its folder; folderMissing opens nothing
+\* @code native/momo/crates/core/src/ipc/tabs/opening.rs:234-273 open_tab: the folder is looked for on disk (a native handle's cwd, or the stock file's header); folder-missing opens nothing
 ReadFolder(o) ==
     /\ pc[o] = "read" /\ kind[o] # "back"
     /\ IF folder = "gone" \/ (session = "gone" /\ kind[o] # "plain")

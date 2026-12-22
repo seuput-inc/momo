@@ -64,3 +64,16 @@ failures:
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1865 filtered out; finished in 0.01s
 
 error: test failed, to rerun pass `-p momo-agentctl --lib`
+
+F7, on the code of 4339e383a, before its fix.
+test ipc::tabs::tests::a_local_open_refused_on_its_way_keeps_its_session_from_retirement ... FAILED
+test pool::desktop_control::callbacks::a_worker_an_agent_opens_again_is_kept_from_its_retirement ... FAILED
+
+crates/core/src/ipc/tabs.rs:589:9: assertion failed: deleted::asked(id)
+crates/core/src/pool/desktop_control/callbacks.rs:1498:13: missing.jsonl: read before it was asked for
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 1093 filtered out; finished in 0.01s
+
+Then on the fixed code with one line broken at a time: the mark cleared on folderMissing fails
+a_worker_an_agent_opens_again_is_kept_from_its_retirement; no settle after spawn_page_tab fails
+paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab (an_open_that_finds_its_session_held_ends_the_asking).

@@ -15,7 +15,7 @@ Why tests miss it: the harm needs an open between two awaits of the retirement (
 - The claim on the folder and its compare-and-swap: `Claim::take`, `commit`, `Drop`, `Fence::want`, `way` (`pool/removing.rs`), `yields` true (a retired worker's) and false (a person's removal).
 - The retirement of a stored worker: candidate, the two re-checks, the removal with and without an archive hook, the deletion with `onlyIfClosed` (`work/retire.rs`, `pool/desktop_gui/repository.rs`, `sessions/ipc/lifecycle.rs`).
 - The marks: `Opening`, `ask`, `opened`, `asked` (`sessions/deleted.rs`).
-- Opens: of a stock file and of a Codex or Claude conversation here, of a paired computer (folder question, then `tab.open`), a paired view that returns by itself (`view_ended`), and a plain tab in the folder. Several at once, each closed and tried again without limit.
+- Opens: of a stock file and of a Codex or Claude conversation here (a click, a new window, a bot's link, and an agent that messages or reopens a closed worker, `desktop_control/callbacks.rs` `spawn`), of a paired computer (folder question, then `tab.open`), a paired view that returns by itself (`view_ended`), and a plain tab in the folder. Several at once, each closed and tried again without limit.
 - What a person does by hand meanwhile: deleting the session, removing the worktree.
 - The core ending at any step and starting again.
 
@@ -36,6 +36,8 @@ Two opens of all five kinds (safety, deadlock), three opens (safety), two opens 
 - **A hook or git that fails after the hook began, or the core ending there, still leaves a torn worktree**, and the session opens in it (`NoTornReopen` allows exactly this, `trouble`). Nothing puts back what a hook removed.
 - **An open that arrives after the deletion's last word** (`spared`, just before the file goes) is refused as being changed, and the session goes. That is the point where the retirement has won.
 - **A relaunch forgets the marks** (a documented rule): a session refused before it may retire after it.
+- **Switching sessions inside a tab that is already open** (stock's `switch_session`, `desktop_gui/session.rs`). It never passes the pool's admission, so it has no mark, no fence and no deleted check. A finished worker without a worktree of its own can be retired while a tab in the same folder switches to it. Not reproduced, and not fixed here.
+- Tabs that come back by themselves at a launch (the saved layout, `desktop_resume.rs`, `peer::revive`): they mark at `try_acquire`, and nobody's open is lost.
 - Orphan sweeps and disk care (`repository/retired.rs`, `sweep_cargo`) take the same claims as a person's removal. They skip folders that saved sessions name.
 - Removals and opens on another computer: each computer runs this protocol for its own sessions.
 - The renderer, the turn-resume and the item's own reopening (`finished()`).

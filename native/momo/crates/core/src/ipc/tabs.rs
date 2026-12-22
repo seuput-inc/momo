@@ -582,6 +582,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(fault.code, "sessions_unavailable");
         assert!(deleted::asked(id));
+        // A bot's link reads who launches the chat first.
+        let id = "0198a1b2-4444-7000-8000-00000000f7c0";
+        let link = json!({"botId":"ada","sessionPath":id});
+        assert!(
+            opening::bot(ctx(Some(17), None), &link, false)
+                .await
+                .is_err()
+        );
+        assert!(deleted::asked(id));
     }
 
     #[tokio::test]

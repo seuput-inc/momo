@@ -4,9 +4,11 @@ use super::{
     Ctx, DESKTOP, IPC, PORT, R, ToolOutcome, desktop, no_desktop, on_pool, refresh, runtime,
     service, stored,
 };
+use crate::ipc::tabs::opening::settle;
 use crate::pool::{self, PageTarget, windows::Acquire};
 use crate::remote::devices::{host_call, tab::is_item_tab};
 use crate::server::{Call, Fault, Scope};
+use crate::sessions::deleted::Opening;
 use crate::sidecar::LocalCommand;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -571,6 +573,12 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         .get("device")
         .map_or(origin.as_deref(), Value::as_str);
     let paired = device.zip(effect);
+    // An agent's message or reopen wants a closed session as a person's click does: an automatic retirement leaves it
+    // alone from here on, and after a refusal.
+    let opening = request["sessionPath"]
+        .as_str()
+        .filter(|path| device.is_none() && !path.is_empty())
+        .map(|path| Opening::begin(path, None));
     // Only the destination can resolve a worker's account and orchestration role.
     let current = match &mirror {
         Some(_) => crate::agent::BackendId::Omp,
@@ -656,7 +664,9 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         {
             let row = stored::visible(ctx, path).await?;
             if let Some(tab) = row["tabId"].as_str() {
-                return Ok(json!({"tabId":tab}));
+                let held = json!({"tabId":tab});
+                settle(opening, &held);
+                return Ok(held);
             }
             if !path.ends_with(".jsonl") {
                 return Err(unsupported("reopening this backend"));
@@ -683,6 +693,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         let reply = pool::spawn_page_tab(Some(DESKTOP), win, descriptor)
             .await?
             .ok_or_else(gone)?;
+        settle(opening, &reply);
         if reply["refusal"] == "folder-missing" {
             return Ok(json!({"folderMissing":reply}));
         }
@@ -1481,6 +1492,74 @@ async fn app_usage_and_catalog_reads_of_an_omp_tab_reach_its_bridge() {
     task.await.unwrap();
 }
 
+/// `formal/worker-reopen` F7: an agent that messages a closed worker opens it again here. An automatic retirement hears
+/// of that before the catalog is read, and still after a refusal, until a tab holds the session.
+#[tokio::test]
+async fn a_worker_an_agent_opens_again_is_kept_from_its_retirement() {
+    use crate::sessions::deleted;
+    let (dir, ctx) = pool::desktop_resume::test_desktop_without_omp();
+    ctx.with(|p| {
+        p.windows.entry(6).or_default();
+        p.entry_mut("held").unwrap().cwd = Some(dir.path().to_string_lossy().into_owned());
+    });
+    let file = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let reopen = async |file: &str, cwd: Value, tab: Value| {
+        reopen_listed(&ctx, "held", file, cwd, tab).await
+    };
+
+    // Refused: the folder is gone, or the catalog names none.
+    let missing = file("missing.jsonl");
+    let refused = reopen(&missing, json!(dir.path().join("gone")), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(refused["folderMissing"]["missing"], true, "{refused}");
+    assert!(deleted::asked(&missing));
+    let unknown = file("unknown.jsonl");
+    assert!(reopen(&unknown, Value::Null, Value::Null).await.is_err());
+    assert!(deleted::asked(&unknown));
+
+    // The catalog names the tab that holds it by now.
+    let listed = reopen(&missing, Value::Null, json!("held")).await.unwrap();
+    assert_eq!(listed["tabId"], "held");
+    assert!(!deleted::asked(&missing));
+}
+
+/// `spawn` of the stored session `file` for `caller`, over a catalog that lists just that one.
+#[cfg(test)]
+async fn reopen_listed(ctx: &Ctx, caller: &str, file: &str, cwd: Value, tab: Value) -> R<Value> {
+    let path = file.to_owned();
+    let rows = move || {
+        let asked = crate::sessions::deleted::asked(&path);
+        assert!(asked, "{path}: read before it was asked for");
+        json!([{"path":path,"hidden":false,"kind":"agent","cwd":cwd,"tabId":tab}])
+    };
+    let request = json!({"sessionPath":file,"device":null});
+    stored::LISTED
+        .scope(Box::new(rows), spawn(ctx, caller, &request))
+        .await
+}
+
+/// A tab took the session while the catalog was read: it speaks for the session, whoever was refused before.
+#[cfg(test)]
+async fn an_open_that_finds_its_session_held_ends_the_asking(ctx: &Ctx) {
+    use crate::sessions::deleted;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("worker.jsonl");
+    let file = file.to_string_lossy().into_owned();
+    let before = ctx.with(|p| p.entry("hosted-24").unwrap().session_file.clone());
+    assert!(before.is_none());
+    deleted::ask(&file, None);
+    ctx.register_session_file("hosted-24", &file).await.unwrap();
+    let here = json!(dir.path());
+    let held = reopen_listed(ctx, "hosted-24", &file, here, Value::Null).await;
+    assert!(
+        matches!(&held, Err(fault) if fault.code == "session_open_in_tab"),
+        "{held:?}"
+    );
+    assert!(!deleted::asked(&file));
+    ctx.unregister_session_file("hosted-24").await.unwrap();
+}
+
 #[cfg(test)]
 async fn mirror_caller_spawns_and_reopens_a_child_in_its_own_window() {
     use crate::server::{Events, PushCall};
@@ -1746,6 +1825,7 @@ pub(crate) async fn test_hosted_caller() {
             assert_eq!(dispatch(&ctx, "release", &args).await.unwrap(), true);
             assert_eq!(send("prompt").await.unwrap_err().code, "tab_closed");
             hosted_chat_worker_closes_in_core(&ctx).await;
+            an_open_that_finds_its_session_held_ends_the_asking(&ctx).await;
         })
     })
     .await

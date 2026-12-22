@@ -128,15 +128,20 @@ fn opening(target: &Value) -> Option<Opening> {
     Some(Opening::begin(&path, backend))
 }
 
+/// The answer of an open. Only one that names the tab holding the session, a new one or its owner's, ends the asking.
+pub(crate) fn settle(opening: Option<Opening>, reply: &Value) {
+    if let Some(opening) = opening
+        && (reply["tabId"].is_string() || reply["ownerTabId"].is_string())
+    {
+        opening.opened();
+    }
+}
+
 pub(super) fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
     Box::pin(async move {
         let opening = opening(&payload);
         let reply = open_tab(ctx, payload, home).await?;
-        if let (Some(opening), Some(reply)) = (opening, &reply)
-            && (reply["tabId"].is_string() || reply["ownerTabId"].is_string())
-        {
-            opening.opened();
-        }
+        settle(opening, reply.as_ref().unwrap_or(&Value::Null));
         Ok(reply)
     })
 }
@@ -294,19 +299,24 @@ pub(super) fn bot(ctx: IpcContext, request: &Value, home: bool) -> Handled {
         let (Some(win), Some(id), true) = (pool_window(&ctx), id, valid) else {
             return Ok(Some(Value::Null));
         };
+        let opening = path.as_deref().map(|path| Opening::begin(path, None));
         let launch = sessions::bot_launch(&id, path.as_deref()).await?;
         if launch["botId"].is_null() {
             if path.is_none() {
                 return Ok(Some(Value::Null));
             }
-            return spawn(
+            let reply = spawn(
                 ctx,
                 json!({"cwd":launch["cwd"],"kind":"agent","sessionPath":path}),
                 true,
             )
-            .await;
+            .await?;
+            settle(opening, reply.as_ref().unwrap_or(&Value::Null));
+            return Ok(reply);
         }
-        pool::open_bot(win, launch, home).await.map(Some)
+        let reply = pool::open_bot(win, launch, home).await?;
+        settle(opening, &reply);
+        Ok(Some(reply))
     })
 }
 

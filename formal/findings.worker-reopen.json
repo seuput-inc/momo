@@ -3,7 +3,7 @@
   "workflow": "W1",
   "generated_at": "2026-12-23T02:00:00.000Z",
   "repo_commit": "e23df7026",
-  "summary": "6 findings in the protocol of #979, all fixed, each reproduced first as a failing test on the unchanged code. F1: a removal asked again after its archive hook had run, so an open got the worktree the hook had taken apart. F2 to F4: three opens left no mark (a native conversation whose folder is missing, a local open still reading, a paired computer between its two requests), and the retirement deleted their session. F5: an open that saw the folder just before a removal took it once the claim was gone, and its tab ran in a deleted folder. F6: all opens shared one mark, so one that ended took away another's. With the fixes the ten frozen properties hold for two opens of five kinds (409,867 states, depth 43) and three opens (5,373,326 states, depth 50); 15 of 15 mutations are detected.",
+  "summary": "7 findings in the protocol of #979, all fixed, each reproduced first as a failing test on the unchanged code. F1: a removal asked again after its archive hook had run, so an open got the worktree the hook had taken apart. F2 to F4: three opens left no mark (a native conversation whose folder is missing, a local open still reading, a paired computer between its two requests), and the retirement deleted their session. F5: an open that saw the folder just before a removal took it once the claim was gone, and its tab ran in a deleted folder. F6: all opens shared one mark, so one that ended took away another's. F7, from an independent review: an agent's reopen of a closed worker had the gaps of F2 and F3. With the fixes the ten frozen properties hold for two opens of five kinds (409,867 states, depth 43) and three opens (5,373,326 states, depth 50); 15 of 15 mutations are detected.",
   "scope": {
     "modeled": [
       "the claim's compare-and-swap, yielding and not, and the wait for it",
@@ -18,7 +18,8 @@
     "out_of_scope": [
       "a hook or git that fails midway still leaves a torn worktree",
       "marks across a relaunch (forgotten by rule)",
-      "orphan sweeps, the renderer, the item's own reopening"
+      "orphan sweeps, the renderer, the item's own reopening",
+      "switching sessions inside an open tab (stock's switch_session): no admission, no mark; not reproduced"
     ]
   },
   "properties": [
@@ -907,6 +908,149 @@
           "violation": true
         }
       ]
+    },
+    {
+      "id": "F7",
+      "title": "An agent that messaged or reopened a closed worker left no mark, and its session could go",
+      "severity": "high",
+      "status": "fixed",
+      "property": "RefusedSurvives",
+      "story": "An agent sends a message to a closed child. The core opens the child again: it lists the catalog and looks for the folder, and answers folderMissing when it is gone. None of that left a mark, and the message only reaches the outbox after the open, so the retirement deleted the session during the read or after the refusal. A bot's link had the same gap while it read who launches the chat. The model already had both orders (F2, F3). This way in was missing from its code map, and an independent review found it.",
+      "reproduction": {
+        "test": "native/momo/crates/core/src/pool/desktop_control/callbacks.rs a_worker_an_agent_opens_again_is_kept_from_its_retirement",
+        "result_before_fix": "fails",
+        "result_after_fix": "passes"
+      },
+      "fix": {
+        "summary": "callbacks.rs spawn and opening.rs bot hold an Opening from their first step. settle ends it only for a reply that names the tab holding the session. CORRESPONDENCE.md lists every way into a session's tab.",
+        "model_recheck": "passes",
+        "mutation_check": "fails-as-expected"
+      },
+      "evidence": [
+        "formal/worker-reopen/evidence/F2-trace.json",
+        "formal/worker-reopen/evidence/F3-trace.json",
+        "formal/worker-reopen/evidence/repro-before-fix.txt"
+      ],
+      "trace": [
+        {
+          "step": 1,
+          "action": "Init",
+          "changed": {
+            "folder": "\"whole\"",
+            "trouble": "FALSE",
+            "fence": "\"none\"",
+            "auto": "\"rest\"",
+            "hook": "FALSE",
+            "mark": "FALSE",
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+            "own": "TRUE",
+            "kind": "(o1 :> \"native\" @@ o2 :> \"native\")",
+            "wavered": "FALSE",
+            "lost": "\"no\"",
+            "person": "\"rest\"",
+            "removed": "FALSE",
+            "session": "\"kept\"",
+            "mutating": "\"none\"",
+            "asking": "{}",
+            "refused": "FALSE"
+          }
+        },
+        {
+          "step": 2,
+          "action": "Hear(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+          "changed": {
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"read\" @@ o2 :> \"idle\")"
+          }
+        },
+        {
+          "step": 3,
+          "action": "Candidate",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555",
+          "changed": {
+            "auto": "\"rest\" -> \"judge\""
+          }
+        },
+        {
+          "step": 4,
+          "action": "Judge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665",
+          "changed": {
+            "auto": "\"judge\" -> \"checkout\""
+          }
+        },
+        {
+          "step": 5,
+          "action": "PersonRemoves",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:533-536",
+          "changed": {
+            "fence": "\"none\" -> \"committed\"",
+            "person": "\"rest\" -> \"git\""
+          }
+        },
+        {
+          "step": 6,
+          "action": "PersonGit",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:843-848",
+          "changed": {
+            "folder": "\"whole\" -> \"gone\"",
+            "person": "\"git\" -> \"drop\"",
+            "removed": "FALSE -> TRUE"
+          }
+        },
+        {
+          "step": 7,
+          "action": "ReadFolder(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:229-268",
+          "changed": {
+            "pc": "(o1 :> \"read\" @@ o2 :> \"idle\") -> (o1 :> \"refused\" @@ o2 :> \"idle\")",
+            "refused": "FALSE -> TRUE"
+          }
+        },
+        {
+          "step": 8,
+          "action": "Checkout",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783",
+          "changed": {
+            "auto": "\"checkout\" -> \"rejudge\""
+          }
+        },
+        {
+          "step": 9,
+          "action": "Rejudge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:666-679",
+          "changed": {
+            "auto": "\"rejudge\" -> \"begin\""
+          }
+        },
+        {
+          "step": 10,
+          "action": "Begin",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431",
+          "changed": {
+            "auto": "\"begin\" -> \"inspect\"",
+            "mutating": "\"none\" -> \"auto\""
+          }
+        },
+        {
+          "step": 11,
+          "action": "Inspect",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:142-159",
+          "changed": {
+            "auto": "\"inspect\" -> \"spare\""
+          }
+        },
+        {
+          "step": 12,
+          "action": "Spare",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:395-400",
+          "changed": {
+            "auto": "\"spare\" -> \"erase\"",
+            "lost": "\"no\" -> \"refused\""
+          },
+          "violation": true
+        }
+      ]
     }
   ],
   "trust_base": {
@@ -933,6 +1077,7 @@
     "bun <tools-dir>/scripts/verify-all.ts formal --only worker-reopen"
   ],
   "next_steps": [
-    "A hook that fails midway leaves a torn worktree that still opens: decide whether such a worktree should be refused or restored"
+    "A hook that fails midway leaves a torn worktree that still opens: decide whether such a worktree should be refused or restored",
+    "switch_session inside an open tab passes no admission at all: decide whether it should take the mark and the deleted check"
   ]
 }
