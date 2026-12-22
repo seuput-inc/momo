@@ -288,12 +288,9 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 								</span>
 							)}
 							<ModelRefreshButton
-								disabled={!api}
+								disabled={!api || offline || waiting}
 								onRefresh={() =>
-									api &&
-									refreshAccountModels(accountsStore.getState(), api).catch(err =>
-										toastError({ title: t("modelPicker.refresh"), error: err }),
-									)
+									api && refreshAccountModels(accountsStore.getState(), api, { device, tabId: effectiveTabId })
 								}
 							/>
 						</>

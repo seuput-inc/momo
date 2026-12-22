@@ -425,23 +425,87 @@ describe("CoordinatorModelPicker", () => {
 		expect(document.body.textContent).not.toContain("Claude Sonnet 4.6");
 	});
 
-	it("skips shared OMP on manual refresh while refreshing isolated accounts", async () => {
-		const shared: RegisteredAccount = {
-			...ACCOUNTS[0],
-			id: "shared",
-			kind: "omp",
-			backend: { kind: "omp" },
-			storage: { kind: "omp_profile", isolated: false },
-		};
-		const verify = vi.fn(async ({ id }: { id: string }) => ({ ok: id !== shared.id }));
-		Reflect.set(window, "omp", {
-			accounts: { list: async () => ({ accounts: [shared, ACCOUNTS[0]], revision: 1 }), verify },
+	it("joins overlapping refreshes, keeps cached rows on failure and shows the successful catalog", async () => {
+		const [personal, work] = ACCOUNTS;
+		const updated = { ...personal, cachedModels: [{ id: "new", name: "New live model", provider: "anthropic" }] };
+		const failed = Promise.withResolvers<void>();
+		const verify = vi.fn(async ({ id }: { id: string }) => {
+			if (id === work.id) await failed.promise;
+			return { ok: true, account: updated };
 		});
+		const list = vi.fn(async () => ({
+			accounts: verify.mock.calls.length ? [updated, work] : ACCOUNTS,
+			revision: verify.mock.calls.length ? 2 : 1,
+		}));
+		Reflect.set(window, "omp", { accounts: { list, verify } });
 		useUiStore.setState({ modelPickerOpen: true });
 		await mount();
-		await act(async () => document.body.querySelector<HTMLButtonElement>("[data-model-refresh]")?.click());
-		expect(verify.mock.calls).toEqual([[{ id: ACCOUNTS[0].id, modelsOnly: true }]]);
+		const button = document.body.querySelector<HTMLButtonElement>("[data-model-refresh]")!;
+		expect(button.getAttribute("aria-label")).toBe("Refresh models");
+		await act(async () => button.click());
+		expect(button.getAttribute("aria-busy")).toBe("true");
+		expect(button.disabled).toBe(true);
+		expect(button.querySelector('[role="status"] .animate-spin')).toBeTruthy();
+		expect(document.body.textContent).toContain("Claude Sonnet 4.6");
+		await act(async () => button.click());
+		const joined = expect(refreshAccountModels()).rejects.toThrow("provider offline");
+		await act(async () => {
+			failed.reject(new Error("provider offline"));
+			await joined;
+		});
+		expect(verify.mock.calls).toEqual([[{ id: personal.id, modelsOnly: true }], [{ id: work.id, modelsOnly: true }]]);
+		expect(list).toHaveBeenCalledTimes(2);
+		expect(button.hasAttribute("aria-busy")).toBe(false);
+		expect(button.disabled).toBe(false);
+		expect(document.body.textContent).toContain("New live model");
+		expect(document.body.textContent).toContain("Claude Opus 4.6");
+		useToastStore.setState({ toasts: [] });
 	});
+
+	it.each([false, true])(
+		"refreshes shared OMP through a session on the chosen host when available (%s)",
+		async live => {
+			const shared: RegisteredAccount = {
+				...ACCOUNTS[0],
+				id: "shared",
+				kind: "omp",
+				backend: { kind: "omp" },
+				storage: { kind: "omp_profile", isolated: false },
+			};
+			const tab = {
+				id: "local",
+				accountId: shared.id,
+				cwd: "/project",
+				kind: "agent" as const,
+				status: "ready" as const,
+				unreadDone: false,
+			};
+			useTabsStore.setState({
+				activeTabId: tab.id,
+				tabs: [{ ...tab, id: "paired", device: "other" }, ...(live ? [tab] : [])],
+			});
+			const commandForTab = vi.fn(async () => ({ success: true }));
+			const verify = vi.fn(async () => ({ ok: true }));
+			Reflect.set(window, "omp", {
+				accounts: { list: async () => ({ accounts: [shared, ACCOUNTS[0]], revision: 1 }), verify },
+				rpc: { commandForTab },
+			});
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount();
+			await act(async () => document.body.querySelector<HTMLButtonElement>("[data-model-refresh]")?.click());
+			expect(verify).toHaveBeenCalledWith({ id: ACCOUNTS[0].id, modelsOnly: true });
+			if (live) {
+				expect(commandForTab).toHaveBeenCalledExactlyOnceWith(tab.id, {
+					type: "get_available_models",
+					forceRefresh: true,
+				});
+				expect(verify).toHaveBeenCalledTimes(1);
+			} else {
+				expect(commandForTab).not.toHaveBeenCalled();
+				expect(verify).toHaveBeenCalledWith({ id: shared.id, modelsOnly: true });
+			}
+		},
+	);
 
 	it.each([
 		["en", "Couldn't refresh the model list"],
