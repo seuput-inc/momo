@@ -20,6 +20,7 @@ import { SessionRuntimeProvider, setFocusedSessionRuntime } from "../../stores/s
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
+import { useUiStore } from "../../stores/ui";
 import { advance, useTimeoutClock } from "../../test-support/clock";
 import { preloadFileChangeRenderers } from "../tools";
 import {
@@ -387,6 +388,34 @@ describe("a bot chat on this computer or a paired host", () => {
 		});
 		return tabId;
 	}
+
+	it.each([undefined, "paired-host"])("previews a reply image on its own tab (device %s)", async device => {
+		const tabId = botTab(device);
+		const panel = useUiStore.getState();
+		stream.served = [
+			{ role: "user", content: "Show the result.", timestamp: 1 },
+			{ role: "assistant", content: "[Result](file:///repo/result.png)", timestamp: 2 },
+		];
+		await preloadMarkdownPipeline();
+		await open(tabId);
+		const readImage = vi.fn(async () => ({
+			ok: true,
+			dataUrl: "data:image/png;base64,AAAA",
+			size: 4,
+			mime: "image/png",
+		}));
+		Object.assign(window.omp, { fs: { read: async () => ({ ok: true }), readImage } });
+		await act(async () => hydrateSession());
+		await act(async () => host.querySelector<HTMLAnchorElement>('a[href="file:///repo/result.png"]')?.click());
+		const dialog = document.querySelector('[role="dialog"]');
+		expect(dialog?.querySelector("img")?.getAttribute("alt")).toBe("result.png");
+		expect(readImage).toHaveBeenCalledWith("/repo/result.png", tabId);
+		expect(!!dialog?.querySelector('[aria-label="Open in default app"]')).toBe(!device);
+		expect(useUiStore.getState()).toMatchObject({
+			panelVisible: panel.panelVisible,
+			filePreviewPath: panel.filePreviewPath,
+		});
+	});
 
 	it.each([undefined, "paired-host"])(
 		"keeps the route and skill call together live and on reload (device %s)",
