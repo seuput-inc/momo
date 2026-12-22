@@ -186,6 +186,23 @@ describe("Modal", () => {
 		expect(second?.contains(activeElement)).toBe(true);
 	});
 
+	it("prevents a backdrop press from taking focus back from the opener", async () => {
+		const close = vi.fn();
+		await mount(
+			<Modal open onClose={close} title="Preview">
+				<input />
+			</Modal>,
+		);
+		const press = new Event("mousedown", { bubbles: true, cancelable: true });
+		document.querySelector("input")!.dispatchEvent(press);
+		expect(press.defaultPrevented).toBe(false);
+		expect(close).not.toHaveBeenCalled();
+		const backdrop = new Event("mousedown", { bubbles: true, cancelable: true });
+		document.querySelector(".omp-dialog-overlay")!.dispatchEvent(backdrop);
+		expect(close).toHaveBeenCalledOnce();
+		expect(backdrop.defaultPrevented).toBe(true);
+	});
+
 	it("focuses the dialog on open and restores the trigger on close", async () => {
 		const trigger = document.createElement("button");
 		document.body.appendChild(trigger);

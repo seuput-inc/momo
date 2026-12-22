@@ -4,13 +4,12 @@ import { lazyChunk } from "../../lib/chunk-load";
 import { basename } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
-import { IconButton, InlineNotice, Modal, PanelErrorBoundary, PinchZoomArea } from "../common";
+import { IconButton, Modal, PanelErrorBoundary, Skeleton } from "../common";
 import { viewerKind } from "../panels/viewers/file-kind";
-import { type MediaKind, useMediaSource } from "../panels/viewers/media-source";
-import { useImageFile } from "../panels/viewers/use-file-read";
-import { ViewerLoading, viewerStatusFallback } from "../panels/viewers/viewer-chrome";
 import { defaultAppAction, FileLinkContext, previewFile, useFileSurface } from "../tools/media/file-actions";
 
+// Keep the modal and its focus handling synchronous while only the selected viewer loads.
+const ChatMediaPreview = lazyChunk(() => import("./ChatMediaPreview"));
 const FileViewer = lazyChunk(() =>
 	import("../panels/viewers/FileViewer").then(module => ({ default: module.FileViewer })),
 );
@@ -21,55 +20,25 @@ interface Target {
 	line?: number;
 }
 
-type Source = { path: string; tabId: string | undefined };
-
-function Picture({ path, tabId }: Source) {
+function PreviewContent({ path, line, tabId }: Target & { tabId: string | undefined }) {
 	const t = useT();
-	const state = useImageFile(path, tabId);
-	const [failed, setFailed] = useState(false);
-	if (state.status !== "ready") return viewerStatusFallback(state, path);
-	if (failed) return <InlineNotice title={t("markdown.imageFailed")} tone="danger" />;
-	return (
-		<PinchZoomArea>
-			<img
-				alt={basename(path)}
-				className="mx-auto max-h-[72dvh] max-w-full object-contain"
-				onError={() => setFailed(true)}
-				src={state.src}
-			/>
-		</PinchZoomArea>
-	);
-}
-
-function Player({ path, tabId, kind }: Source & { kind: MediaKind }) {
-	const t = useT();
-	const state = useMediaSource(path, tabId, kind);
-	const [failed, setFailed] = useState(false);
-	if (state.status === "unavailable" || failed) {
-		return <InlineNotice title={t(failed ? "chat.media.unplayable" : "chat.media.unavailable")} tone="danger" />;
-	}
-	if (state.status !== "ready") return viewerStatusFallback(state, path);
-	const props = {
-		"aria-label": basename(path),
-		controls: true,
-		onError: () => setFailed(true),
-		src: state.url,
-		tabIndex: 0,
-	};
-	return kind === "audio" ? (
-		<audio className="m-3 w-[calc(100%-1.5rem)]" {...props} />
-	) : (
-		<video className="max-h-[72dvh] w-full object-contain" playsInline {...props} />
-	);
-}
-
-function PreviewContent({ path, line, tabId }: Target & Source) {
 	const kind = viewerKind(path);
-	if (kind === "image") return <Picture path={path} tabId={tabId} />;
-	if (kind === "video" || kind === "audio") return <Player kind={kind} path={path} tabId={tabId} />;
+	// Keep the same placeholder until both the code and the media are ready.
+	const loading = (
+		<div aria-label={t("filesPanel.reading")} className="p-4" role="status">
+			<Skeleton className="h-48" />
+		</div>
+	);
+	if (kind === "image" || kind === "video" || kind === "audio") {
+		return (
+			<Suspense fallback={loading}>
+				<ChatMediaPreview kind={kind} loading={loading} path={path} tabId={tabId} />
+			</Suspense>
+		);
+	}
 	return (
 		<div className="h-[72dvh] min-h-0">
-			<Suspense fallback={<ViewerLoading />}>
+			<Suspense fallback={loading}>
 				<FileViewer line={line} onInfo={ignoreInfo} path={path} tabId={tabId} />
 			</Suspense>
 		</div>
