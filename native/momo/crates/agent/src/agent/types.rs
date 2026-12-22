@@ -438,7 +438,8 @@ pub enum ApprovalMode {
     AutoApprove,
     /// Reads only: writes, commands that write and escalations are refused.
     ReadOnly,
-    /// No sandbox and no prompts: everything runs.
+    /// No sandbox: tools run without asking. In a Codex tab the commands Codex itself never runs
+    /// unapproved (a forced delete) still wait for an answer.
     FullAccess,
 }
 
