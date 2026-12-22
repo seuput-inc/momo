@@ -22,6 +22,7 @@ use super::auto::{SavedEnding, SavedFiles, failed_answer, same_worker_session, s
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
+use crate::sessions::deleted;
 
 /// How long a session kept for a reason that can change (an unlanded worktree, a transcript that could not be read,
 /// a row the list did not show yet) waits before it is judged again.
@@ -72,6 +73,12 @@ fn lists(listed: &str, session: &str, session_file: Option<&str>) -> bool {
                 .map(|id| crate::sessions::journal_ref(*backend, &id))
         })
         .any(|reference| reference == listed)
+}
+
+/// Whether someone is opening the local saved session `session`, or was refused while its worktree was being removed.
+/// No tab holds it then, yet it is theirs: the pass leaves it, and its worktree, until a tab opened and closed again.
+fn wanted(session: &str) -> bool {
+    deleted::asked(session, None)
 }
 
 /// Whether a live tab holds the saved session `session` on `device`.
@@ -209,7 +216,8 @@ enum Judged {
     Settled,
     /// Kept for a reason that can change.
     Later,
-    /// A tab holds it now (the tab path judges it), or its owner reopened its item meanwhile: not this pass's.
+    /// A tab holds it now (the tab path judges it), someone is opening it, or its owner reopened its item meanwhile:
+    /// not this pass's.
     Held,
 }
 
@@ -555,7 +563,7 @@ impl AgentControl {
                         device.as_deref(),
                         session,
                         file_key(session).as_deref(),
-                    )
+                    ) && !(device.is_none() && wanted(session))
                 })
                 .collect()
         };
@@ -663,14 +671,16 @@ impl AgentControl {
         {
             return Judged::Later;
         }
-        // Its owner may have reopened the item while the transcript was read, and again while git was asked.
-        if !finished() {
+        // Its owner may have reopened the item, or someone the session, while the transcript was read, and again while
+        // git was asked. An open that the removal refused leaves no tab for `held` to find.
+        let kept = || !finished() || wanted(session) || wanted(&row.path);
+        if kept() {
             return Judged::Held;
         }
-        if !self.retire_stored_checkout(session, row, finished).await {
+        if !self.retire_stored_checkout(session, row, || !kept()).await {
             return Judged::Later;
         }
-        if !finished() {
+        if kept() {
             return Judged::Held;
         }
         if held(
@@ -722,12 +732,12 @@ impl AgentControl {
     /// as git removes a landed and clean one (the tab path's `removeSafeWorktree`, never `--force`); while another
     /// open tab works in it, or git cannot read it now, it stays and so does the session. Any other folder (none, a
     /// plain one, a main checkout, the person's own linked worktree) is never touched: the session goes alone.
-    /// `finished`: whether the item is still over, asked again just before git removes anything.
+    /// `free`: whether the item is still over and nobody opens the session, asked again just before git removes anything.
     async fn retire_stored_checkout(
         &self,
         session: &str,
         row: &StoredSession,
-        finished: impl Fn() -> bool,
+        free: impl Fn() -> bool,
     ) -> bool {
         if row.cwd.is_empty() {
             return true;
@@ -778,7 +788,7 @@ impl AgentControl {
                 && (tab.worktree.as_ref().is_some_and(|own| inside(&own.path))
                     || (!tab.cwd.is_empty() && inside(&tab.cwd)))
         });
-        if in_use || !finished() {
+        if in_use || !free() {
             return false;
         }
         match self

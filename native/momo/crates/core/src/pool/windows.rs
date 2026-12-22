@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 
 use super::AutoCloseTurn;
 use super::peer::shows_tabs;
+use super::removing::{self, Way};
 use super::split::{
     SplitNode, as_split_layout, forget_split_tab, map_split_leaves, remembered_split_of,
 };
@@ -713,29 +714,24 @@ impl Ctx {
         // Admission checks main's held handle and may reenter the pool. Only the recovery seed present when the
         // check began can resume this acquire.
         let expected = self.with(|pool| pool.entry_any(tab).map(|entry| entry.seq));
-        let cwd = query["cwd"].as_str().map(str::to_owned);
-        if refusal.is_none() && self.ask("blocked", query).await?.as_bool() == Some(true) {
-            refusal = Some(AcquireRefusal::Held);
-        }
-        // Check after the asynchronous admission request, just before the
-        // entry is reserved. A removal may have started during that request.
-        if refusal.is_none()
-            && device.is_none()
-            && !hosted
-            && let Some(cwd) = cwd
-            && self.with(|p| p.desktop.as_ref().is_some_and(|d| !d.removing.is_empty()))
-        {
-            let path = momo_base::fs::disk::real(&cwd)
-                .await
-                .unwrap_or_else(|| cwd.into());
-            if self.with(|p| {
-                p.desktop.as_ref().is_some_and(|d| {
-                    d.removing.iter().any(|root| {
-                        crate::disk::cleanup_holds(&root.to_string_lossy(), &path.to_string_lossy())
-                    })
-                })
-            }) {
-                refusal = Some(AcquireRefusal::Removing);
+        let cwd = query["cwd"]
+            .as_str()
+            .filter(|_| device.is_none() && !hosted)
+            .map(str::to_owned);
+        while refusal.is_none() {
+            if self.ask("blocked", query.clone()).await?.as_bool() == Some(true) {
+                refusal = Some(AcquireRefusal::Held);
+                break;
+            }
+            // Check after the asynchronous admission request, just before the
+            // entry is reserved. A removal may have started during that request.
+            match &cwd {
+                Some(cwd) => match removing::way(self, cwd).await {
+                    Way::Clear => break,
+                    Way::Waited => {}
+                    Way::Refused => refusal = Some(AcquireRefusal::Removing),
+                },
+                None => break,
             }
         }
         let slot = self.with(|pool| {
@@ -800,10 +796,41 @@ impl Ctx {
         Ok((acquired, self.with(|pool| pool.has(&tab))))
     }
 
+    /// An automatic retirement hears of the open of a local session from here on, and keeps hearing of one that was
+    /// refused, until a tab holds the session.
     pub(super) async fn try_acquire(
+        &self,
+        args: Acquire,
+        restored: Option<&Value>,
+    ) -> R<Result<(), AcquireRefusal>> {
+        use crate::sessions::deleted;
+        let backend = args.backend.or_else(|| {
+            restored
+                .and_then(|r| r.get("backend"))
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok())
+        });
+        let session = args
+            .session_path
+            .clone()
+            .filter(|path| args.device.is_none() && !path.is_empty());
+        if let Some(path) = &session {
+            deleted::ask(path, backend);
+        }
+        let outcome = self.acquire_as(args, restored, backend).await?;
+        if let Some(path) = &session
+            && (outcome.is_ok() || self.with(|pool| pool.find_owner(None, path).is_some()))
+        {
+            deleted::opened(path, backend);
+        }
+        Ok(outcome)
+    }
+
+    async fn acquire_as(
         &self,
         mut args: Acquire,
         restored: Option<&Value>,
+        effective_backend: Option<crate::agent::BackendId>,
     ) -> R<Result<(), AcquireRefusal>> {
         if let Some(saved) = restored {
             args.worktree = saved.get("worktree").filter(|v| v.is_object()).cloned();
@@ -813,12 +840,6 @@ impl Ctx {
                     .collect()
             });
         }
-        let effective_backend = args.backend.or_else(|| {
-            restored
-                .and_then(|r| r.get("backend"))
-                .filter(|v| !v.is_null())
-                .and_then(|v| serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok())
-        });
         let slot = self
             .acquire_slot(
                 &args.tab,

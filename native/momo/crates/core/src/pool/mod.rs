@@ -70,6 +70,7 @@ mod model_wait;
 mod omap;
 mod page;
 mod persist;
+mod removing;
 pub(crate) mod rotation;
 mod routes;
 pub mod rules;
@@ -775,7 +776,7 @@ pub(crate) fn sessions_changed() {
 pub(super) struct Desktop {
     lane_runtime: tokio::runtime::Handle,
     slot: desktop_slot::Host,
-    removing: std::collections::HashSet<std::path::PathBuf>,
+    removing: removing::Fences,
     events: crate::server::Events,
     inputs: Value,
     bridge: std::path::PathBuf,

@@ -327,17 +327,23 @@ async fn setup(git: &Git, primary: &str, tree: &str, worker: bool) -> Result<Opt
     .await
 }
 
+const ARCHIVE: &str = if cfg!(windows) {
+    ".momo/worktree-archive.cmd"
+} else {
+    ".momo/worktree-archive"
+};
+
+/// Whether `archive` has a hook to run.
+pub fn archives(primary: &str, tree: &str) -> bool {
+    git::seed::find_hook(primary, tree, ARCHIVE).is_some()
+}
+
 pub async fn archive(git: &Git, primary: &str, tree: &str) -> Result<Option<Value>, Fault> {
-    let script = if cfg!(windows) {
-        ".momo/worktree-archive.cmd"
-    } else {
-        ".momo/worktree-archive"
-    };
     hook_report(
         git,
         primary,
         tree,
-        script,
+        ARCHIVE,
         "archive",
         "momo-worktree-archive.log",
     )

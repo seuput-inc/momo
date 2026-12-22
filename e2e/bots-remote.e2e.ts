@@ -377,8 +377,14 @@ test(restoreWorker, { tag: "@smoke" }, async () => {
 		const [child] = openedSessions(result.text);
 		if (!child) throw new Error("The dispatch did not return a child");
 		await untilAnswered(a, child, { after: message });
-		const worker = (await tabs()).find(tab => tab.tabId === child)?.sessionPath;
+		const childTab = (await tabs()).find(tab => tab.tabId === child);
+		const worker = childTab?.sessionPath;
 		if (!worker) throw new Error("The child has no saved journal");
+		// Momo retires a bot's worker that delivered and left nothing behind, session and row, within a sweep of its
+		// close. This one leaves unfinished work in its own worktree, so it stays to be opened again.
+		const fromProject = path.relative(profile.project, childTab.cwd);
+		expect(fromProject.startsWith("..") || path.isAbsolute(fromProject), childTab.cwd).toBe(true);
+		await fs.writeFile(path.join(childTab.cwd, "unfinished.txt"), "not committed yet\n");
 		expect(worker).not.toBe(humanFile);
 		const branch = await a.evaluate(id => window.omp.rpc.commandForTab(id, { type: "get_state" }), child);
 		expect(branch).toMatchObject({ success: true, data: { sessionFile: worker } });

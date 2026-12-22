@@ -233,6 +233,8 @@ pub(super) fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
                         sessions::restore_folder(&ctx, file, &mut info, request.restore_saved)
                             .await?;
                         if info["missing"] == true {
+                            // No tab opens, yet the session is wanted: no automatic retirement takes it now.
+                            crate::sessions::deleted::ask(file, backend);
                             let mut refusal =
                                 json!({"tabId":null,"refusal":"folder-missing","folder":folder});
                             if let Some(saved) = info.get("saved") {

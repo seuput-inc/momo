@@ -390,6 +390,16 @@ async fn cleanup_stock_file<F: Future<Output = Result<(), Fault>>>(
     Ok(())
 }
 
+/// Asked last, once `Mutation` refuses new opens: a deletion nobody asked for gives way to whoever is opening the
+/// session or was just refused (its worktree was being removed), though no tab holds it.
+fn spared(path: &str, payload: &Value) -> Result<(), Fault> {
+    let backend = serde_json::from_value(payload["backend"].clone()).ok();
+    if payload["onlyIfClosed"] == true && deleted::asked(path, backend) {
+        return Err(running());
+    }
+    Ok(())
+}
+
 // The host checks its own holders. A device cannot know about a reopen in
 // another window or on another computer between the tab close and deletion.
 fn peer_delete(path: &str, payload: &Value, bot: bool) -> (&'static str, Value) {
@@ -434,6 +444,7 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         if !journal.starts_with("momo-journal:") {
             return Err(invalid());
         }
+        spared(journal, payload)?;
         edit_journal(&ctx, journal, None).await?;
         if !bot {
             forget_deleted_bot_chats();
@@ -445,6 +456,9 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
     };
 
     let (target, mut closed) = close(ctx.clone(), path, device, payload).await?;
+    if device.is_none() {
+        spared(path, payload)?;
+    }
     let backend = if let Some(host) = device {
         let (method, params) = peer_delete(path, payload, bot);
         request(host, method, params, None).await?;
@@ -499,6 +513,7 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         let index = binding();
         let file = opening::local_file(path, cfg!(windows)).ok_or_else(invalid)?;
         cleanup_stock_file(bot, || async {
+            spared(&file, payload)?;
             let Some(index) = stock_index(index.clone(), ctx.user_data.as_deref(), &file)? else {
                 changed(vec![file.clone()]);
                 return Ok(());
@@ -1222,6 +1237,7 @@ mod tests {
             ..Default::default()
         });
         let mut results = Vec::new();
+        let mut spared = None;
         for (mode, payload) in [
             (
                 "stop",
@@ -1238,6 +1254,13 @@ mod tests {
             let mut target = payload;
             target["sessionPath"] = json!(file);
             let history = isolated_worker(file.to_str().unwrap()).await;
+            // Someone was refused while its worktree went: only a deletion a person asked for still takes it.
+            deleted::ask(file.to_str().unwrap(), None);
+            if mode == "auto" {
+                let result = super::super::tests::worker_delete(profile, target.clone()).await;
+                spared = Some((result.map_err(|f| f.code.to_string()), file.exists()));
+                deleted::opened(file.to_str().unwrap(), None);
+            }
             let result = super::super::tests::worker_delete(profile, target).await;
             results.push((file, history, result));
         }
@@ -1252,6 +1275,7 @@ mod tests {
         .unwrap();
         let refused = isolated_worker(hidden.to_str().unwrap()).await;
         *INDEX.relock() = previous;
+        assert_eq!(spared, Some((Err("session_running".into()), true)));
         assert!(refused.is_none());
         assert!(hidden.exists());
         for (file, history, result) in results {

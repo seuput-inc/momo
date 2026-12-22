@@ -836,6 +836,61 @@ async fn an_item_reopened_mid_retirement_keeps_its_workers_session_and_worktree(
     assert!(checkout.exists());
 }
 
+/// v0.18.35's `win-e2e (3)`: someone opened a closed worker while its worktree was being removed. The host refused, no
+/// tab was left to hold the session, and the pass deleted it. It stays until a tab opened it and closed again.
+#[tokio::test]
+async fn a_session_whose_reopening_the_removal_refused_is_not_deleted() {
+    use crate::sessions::deleted as marks;
+    let root = Scratch::new();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    let checkout = momo_worktree(&root, &repo, "landed");
+    let file = root.0.join("worker.jsonl").to_string_lossy().into_owned();
+    let deleted: Log = Arc::default();
+    let reply = {
+        let (deleted, checkout, file) = (deleted.clone(), checkout.clone(), file.clone());
+        let refuse = std::sync::Once::new();
+        main_of(move |method, args| match method {
+            "stored" => Some(json!([row(&file, &checkout)])),
+            "storedMessages" => Some(agent_run("Done.\nResult: ok")),
+            "removeSafeWorktree" => {
+                refuse.call_once(|| marks::ask(&file, None));
+                Some(json!({ "removal": "removed" }))
+            }
+            "deleteStored" => {
+                deleted.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            _ => None,
+        })
+    };
+    let world = json!({ "enabled": true, "tabs": [tab("main0001", json!({ "sessionPath": "/s/boss.jsonl" }))],
+                        "windowOf": { "main0001": "w" } });
+    let (control, asked) = rig_files(
+        world,
+        Caps {
+            services: super::super::super::host::Services::Desktop,
+            ..Caps::default()
+        },
+        &retire_files(&root),
+        reply,
+    );
+    finished_item(&control, "tree", "done", work(&file, "t1"));
+
+    control.retire_stored_workers().await;
+    assert_eq!(removals_of(&asked).len(), 1);
+    assert!(deletes(&deleted).is_empty(), "{:?}", deletes(&deleted));
+
+    // Nor by a later sweep, which leaves its worktree alone too.
+    control.retire_stored_workers().await;
+    assert_eq!(removals_of(&asked).len(), 1);
+    assert!(deletes(&deleted).is_empty(), "{:?}", deletes(&deleted));
+
+    marks::opened(&file, None);
+    control.retire_stored_workers().await;
+    assert_eq!(deletes(&deleted), vec![file]);
+}
+
 /// The spellings Windows gives one session file (a drive letter's case, `\` or `/`, a `\\?\` prefix) are one worker
 /// session: an open item that names it any way keeps it, and finished ones list it once.
 #[tokio::test]

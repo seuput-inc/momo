@@ -601,12 +601,21 @@ pub async fn held_elsewhere(
     Ok(git.text(cwd, &args).await?.trim().is_empty())
 }
 
+/// The caller's last word, asked once, after every check and right before git deletes the folder: false keeps it. A
+/// retiring worker's removal gives way there to someone opening its session.
+pub type Go<'a> = &'a (dyn Fn() -> bool + Sync);
+
 /// Removes one workspace; see the module's documentation.
 pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, Fault> {
-    remove(git, request, Protect::All).await
+    remove(git, request, Protect::All, &|| true).await
 }
 
-async fn remove(git: &Git, request: &Request, protect: Protect) -> Result<Removed, Fault> {
+async fn remove(
+    git: &Git,
+    request: &Request,
+    protect: Protect,
+    go: Go<'_>,
+) -> Result<Removed, Fault> {
     let expect = &request.expect;
     let now = identity(git, &expect.path).await?;
     if now != *expect {
@@ -730,6 +739,9 @@ async fn remove(git: &Git, request: &Request, protect: Protect) -> Result<Remove
             now.path
         )));
     }
+    if !go() {
+        return Err(keep(format!("{} is wanted again", now.path)));
+    }
     let flags: &[&str] = if force { &["--force"] } else { &[] };
     // Keep Git's last check even if the repository hides untracked files.
     let env: &[(&str, &str)] = &[
@@ -815,7 +827,7 @@ pub async fn remove_clean(
     expected: &Expected<'_>,
     saved_dir: Option<&str>,
 ) -> Result<Option<Removed>, Fault> {
-    remove_linked(git, path, expected, saved_dir, Protect::All).await
+    remove_linked(git, path, expected, saved_dir, Protect::All, &|| true).await
 }
 
 /// The orphan retry has no live worker to vouch for arbitrary ignored
@@ -843,6 +855,7 @@ pub async fn remove_worker_orphan(
         },
         Some(saved_dir),
         Protect::WorkerCaches,
+        &|| true,
     )
     .await
 }
@@ -853,6 +866,7 @@ pub(crate) async fn remove_linked(
     expected: &Expected<'_>,
     saved_dir: Option<&str>,
     protect: Protect,
+    go: Go<'_>,
 ) -> Result<Option<Removed>, Fault> {
     let expect = match identity(git, path).await {
         Ok(expect) => expect,
@@ -881,7 +895,7 @@ pub(crate) async fn remove_linked(
         saved_dir: saved_dir.map(str::to_owned),
         maker_token: None,
     };
-    match remove(git, &request, protect).await {
+    match remove(git, &request, protect, go).await {
         Ok(removed) => Ok(Some(removed)),
         Err(fault) if fault.code == "kept" || fault.code == "not_a_worktree" => Ok(None),
         Err(fault) => Err(fault),
@@ -1402,11 +1416,26 @@ pub mod tests {
         };
         std::fs::write(wt.join("generated"), "output").unwrap();
         // A fresh branch is already an ancestor, but has not landed work of its own.
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         commit(&wt, "feature.txt", "worker change\n");
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         run(&repo, &["merge", "-q", "--ff-only", branch]);
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             std::fs::read_to_string(wt.join("generated")).unwrap(),
             "output"
@@ -1416,7 +1445,12 @@ pub mod tests {
         write_after_judging(&tree.path, move || {
             std::fs::write(late, "new file").unwrap();
         });
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             std::fs::read_to_string(wt.join("late.txt")).unwrap(),
             "new file"
@@ -1426,14 +1460,33 @@ pub mod tests {
         write_after_judging(&tree.path, move || {
             std::fs::write(file, "new work\n").unwrap();
         });
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             std::fs::read_to_string(wt.join("a.txt")).unwrap(),
             "new work\n"
         );
         assert!(!run(&repo, &["branch", "--list", branch]).is_empty());
         run(&wt, &["restore", "a.txt"]);
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_some());
+        // Nothing to lose any more, but wanted again right before git would delete it.
+        assert!(
+            retire_worker(&git(), &tree, None, &|| false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(wt.join("feature.txt").exists());
+        assert!(!run(&repo, &["branch", "--list", branch]).is_empty());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert!(!wt.exists());
         assert!(run(&repo, &["branch", "--list", branch]).is_empty());
     }
@@ -1463,9 +1516,19 @@ pub mod tests {
             base_cwd: s(&repo),
         };
         std::fs::write(wt.join("not-ignored"), "mine").unwrap();
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         std::fs::remove_file(wt.join("not-ignored")).unwrap();
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_some());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert!(!wt.exists());
         assert!(run(&repo, &["branch", "--list", branch]).is_empty());
     }
@@ -1485,14 +1548,27 @@ pub mod tests {
         commit(&wt, "other", "second");
         commit(&repo, "unrelated", "base moved");
         commit(&repo, "feature", "first");
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         commit(&repo, "other", "second");
         run(&wt, &["config", "status.showUntrackedFiles", "no"]);
         std::fs::write(wt.join("pending"), "mine").unwrap();
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         std::fs::remove_file(wt.join("pending")).unwrap();
         let tip = run(&wt, &["rev-parse", "HEAD"]);
-        let removed = retire_worker(&git(), &tree, None).await.unwrap().unwrap();
+        let removed = retire_worker(&git(), &tree, None, &|| true)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(removed.removal, Removal::BranchKept);
         assert_eq!(run(&repo, &["rev-parse", branch]), tip);
         assert!(!wt.exists());
@@ -1514,11 +1590,21 @@ pub mod tests {
             &wt,
             &["commit", "--allow-empty", "-qm", "unmerged metadata"],
         );
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         commit(&wt, "feature", "landed");
         run(&repo, &["merge", "--ff-only", branch]);
         run(&repo, &["switch", "unrelated"]);
-        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_some());
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert!(!wt.exists());
     }
 
