@@ -272,6 +272,10 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
                 json!(info["kind"].as_str().unwrap_or("agent"))
             } else {
                 restore_folder(&ctx, path, &mut info, params["restore"] == true).await?;
+                // A device asks right before it opens the session, and stops at this answer.
+                if info["missing"] == true {
+                    deleted::ask(path, None);
+                }
                 json!({"folder":info["folder"],"missing":info["missing"],"saved":info["saved"]})
             });
         }

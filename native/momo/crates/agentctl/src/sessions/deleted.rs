@@ -529,6 +529,40 @@ impl Drop for Mutation {
     }
 }
 
+/// This computer's sessions someone is opening, or was refused, since this core started. A refused open leaves no tab
+/// behind, so nothing else tells an automatic retirement that the session it is about to delete is wanted. Only a
+/// deletion nobody asked for (`onlyIfClosed`) reads it. Never persisted: after a relaunch the usual checks decide.
+static ASKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// A native conversation is opened by its id and listed, and deleted, by its journal ref.
+fn asked_keys(path: &str, backend: Option<BackendId>) -> impl Iterator<Item = String> {
+    derived_journal_ref(path, None, backend)
+        .into_iter()
+        .chain([path.to_owned()])
+        .map(|path| mutation_key(&path, None))
+}
+
+/// Someone opens this computer's session `path`. Holds until `opened`, so also after a refusal.
+pub fn ask(path: &str, backend: Option<BackendId>) {
+    if !has_of(path, None, backend) {
+        ASKED.relock().extend(asked_keys(path, backend));
+    }
+}
+
+/// A tab holds the session now (or it is gone): the tab speaks for itself from here.
+pub fn opened(path: &str, backend: Option<BackendId>) {
+    let mut asked = ASKED.relock();
+    for key in asked_keys(path, backend) {
+        asked.remove(&key);
+    }
+}
+
+/// Whether an automatic retirement must leave this computer's session `path` and its worktree alone.
+pub fn asked(path: &str, backend: Option<BackendId>) -> bool {
+    let asked = ASKED.relock();
+    asked_keys(path, backend).any(|key| asked.contains(&key))
+}
+
 pub(super) fn begin_handoff(path: &str, id: &str, device: &str) -> Result<(), Fault> {
     let current = stores().current.clone();
     with(current.as_deref(), |store| {
@@ -776,6 +810,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_conversation_opened_by_its_id_is_asked_for_by_its_journal_ref_too() {
+        let codex = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let native = "asked-for-thread";
+        let journal = derived_journal_ref(native, None, Some(codex)).unwrap();
+        ask(native, Some(codex));
+        assert!(asked(native, None) && asked(&journal, None));
+        opened(native, Some(codex));
+        assert!(!asked(native, None) && !asked(&journal, None));
     }
 
     #[test]

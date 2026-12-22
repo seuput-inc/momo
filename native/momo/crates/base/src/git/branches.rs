@@ -1651,17 +1651,19 @@ pub async fn remove_safe(
     keep_branch: bool,
     saved_dir: Option<&str>,
 ) -> Result<Option<SafeRemoval>, Fault> {
-    remove_landed(git, worktree, keep_branch, saved_dir, false).await
+    remove_landed(git, worktree, keep_branch, saved_dir, false, &|| true).await
 }
 
 /// Called only for a retired worker, under the host's removal claim. Its
 /// managed branch must have landed before ignored output is disposable.
+/// `go` can still keep the folder until git deletes it.
 pub async fn retire_worker(
     git: &Git,
     worktree: &WorktreeRef,
     saved_dir: Option<&str>,
+    go: crate::disk::removal::Go<'_>,
 ) -> Result<Option<SafeRemoval>, Fault> {
-    remove_landed(git, worktree, false, saved_dir, true).await
+    remove_landed(git, worktree, false, saved_dir, true, go).await
 }
 
 async fn remove_landed(
@@ -1670,6 +1672,7 @@ async fn remove_landed(
     keep_branch: bool,
     saved_dir: Option<&str>,
     retiring_worker: bool,
+    go: crate::disk::removal::Go<'_>,
 ) -> Result<Option<SafeRemoval>, Fault> {
     let Some((tip, protect, squashed)) = removable_tip(git, worktree, retiring_worker).await?
     else {
@@ -1680,7 +1683,7 @@ async fn remove_landed(
         on: Some((&worktree.branch, &tip)),
     };
     let Some(removed) =
-        crate::disk::removal::remove_linked(git, &worktree.path, &expected, saved_dir, protect)
+        crate::disk::removal::remove_linked(git, &worktree.path, &expected, saved_dir, protect, go)
             .await?
     else {
         return Ok(None);

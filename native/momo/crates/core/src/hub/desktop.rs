@@ -854,6 +854,21 @@ mod peer_tests {
             assert_eq!(refused["error"]["code"], "worktree_removing", "{refused}");
             assert!(refused["error"].get("holder").is_none());
         }
+        // An open refused on its way to the worktree (here no stock storage reads the header) leaves no tab, but the
+        // session stays asked for: the device tries again.
+        let worker = bot.join("worker.jsonl").to_string_lossy().into_owned();
+        std::fs::write(&worker, "").unwrap();
+        let refused = wire
+            .request(
+                "tab.open",
+                json!({"rtab":"r4","cwd":removing,"sessionPath":worker}),
+            )
+            .await;
+        assert_eq!(
+            refused["error"]["code"], "sessions_unavailable",
+            "{refused}"
+        );
+        assert!(crate::sessions::deleted::asked(&worker, None));
         let deleted = bot.join("deleted.jsonl").to_string_lossy().into_owned();
         crate::sessions::deleted::add_of(&deleted, None, None);
         let gone = wire

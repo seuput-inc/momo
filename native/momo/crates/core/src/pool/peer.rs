@@ -756,6 +756,11 @@ async fn open(
         return Err(invalid().into());
     }
     let path = session_path(params, host)?;
+    // From here on, also while the header is read, an automatic retirement leaves the session alone. It stays so when
+    // this open is refused: the device tries again.
+    if let Some(path) = path {
+        crate::sessions::deleted::ask(path, None);
+    }
     let gate = path.map(|file| ctx.open_gate(None, file));
     let _file_gate = if let Some(gate) = &gate {
         Some(gate.lock().await)
@@ -767,6 +772,10 @@ async fn open(
         return Err(missing().into());
     }
     if TABS.with_borrow_mut(|b| b.ended.remove(key)) {
+        // The device's view coming back by itself, of a tab a window here closed: nobody asked for it.
+        if let Some(path) = path {
+            crate::sessions::deleted::opened(path, None);
+        }
         return Err(LinkError::new(
             "view_ended",
             "The host window closed this session",
@@ -776,6 +785,9 @@ async fn open(
     let mut target = path.and_then(|s| ctx.view_target(s).as_str().map(str::to_owned));
     if target.is_none() && !TABS.with_borrow(|b| b.views.contains_key(key)) {
         target = acquire_or_join(ctx, id, path, link, params, caller).await?;
+    }
+    if let Some(path) = path {
+        crate::sessions::deleted::opened(path, None);
     }
     let host_tools = params["hostToolCalls"] == true;
     let existing = TABS.with_borrow_mut(|b| -> Result<_, LinkError> {
@@ -1867,8 +1879,8 @@ pub(super) fn test_view(tab: &str, peer: &str, rtab: &str, owner: bool) {
 pub(crate) async fn test_removing(path: std::path::PathBuf) {
     on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move {
-            ctx.unwrap()
-                .with(|p| p.desktop.as_mut().unwrap().removing.insert(path))
+            // Held for the rest of the test's process.
+            std::mem::forget(super::removing::Claim::take(&ctx.unwrap(), &path, false).unwrap());
         })
     })
     .await
