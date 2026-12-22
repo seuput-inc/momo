@@ -2,7 +2,7 @@
 //! 24 MiB (`mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824`). The
 //! conversation can keep refusing every subsequent turn. ACP cannot selectively remove old images, and compaction
 //! may retain recent attachments without reporting which ones. A continuation gets the earlier messages as text,
-//! each image as a short placeholder, and the current message (with its own images) goes there again.
+//! recent images within the same prompt budget, and a placeholder for each omitted image.
 //!
 //! - Before a turn: keep the same bounded set of images through recovery. Count these and their decoded bytes
 //!   against the current conversation, continuing in text before either budget is exhausted.
@@ -12,7 +12,8 @@
 use crate::agent::attachments::{InlineImageSet, InlineMedia, decoded, decoded_len};
 use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole, excerpt};
 use crate::agent::backends::image_budget::image_reference;
-use crate::agent::types::{self, AgentError, HistoryMessage, TurnInput};
+use crate::agent::journal::{JournalStore, image_reference_len};
+use crate::agent::types::{self, AgentError, HistoryMessage, TurnAttachment, TurnInput};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io::Write;
 
@@ -205,7 +206,97 @@ fn exceeded(text: &str) -> bool {
 
 /// Only earlier turns can make opening another conversation useful.
 pub(super) fn over_budget(held: InlineMedia, incoming: InlineMedia) -> bool {
-    held.count > 0 && !held.fits_with(incoming, CONVERSATION_LIMIT)
+    // A replay may have used only part of a legacy batch. Its whole-message
+    // cursor overestimates held media, but a text turn adds none. A real
+    // provider refusal still triggers the usual one-shot recovery.
+    held.count > 0 && incoming.count > 0 && !held.fits_with(incoming, CONVERSATION_LIMIT)
+}
+
+pub(super) struct RecentImage {
+    pub message: usize,
+    slot: usize,
+    pub image: TurnAttachment,
+}
+
+/// Reserve the current prompt first. Only copy a bounded suffix of the journal,
+/// which can hold compact image references instead of inline bytes.
+pub(super) fn recent_images(
+    earlier: &[ConversationMessage],
+    input: &TurnInput,
+) -> Vec<RecentImage> {
+    let mut used = InlineMedia::images(&input.attachments);
+    let mut recent = Vec::new();
+    'history: for (message, row) in earlier.iter().enumerate().rev() {
+        if row.role != ConversationRole::User
+            || earlier.get(message + 1).is_some_and(|next| {
+                next.is_error && next.content != crate::agent::journal::INTERRUPTED_TURN_NOTICE
+            })
+        {
+            // An unsent message can still be in the transcript, followed by its error notice.
+            continue;
+        }
+        for (slot, image) in row.attachments.iter().enumerate().rev() {
+            if image.data_base64.is_none() || !crate::agent::attachments::is_image(image) {
+                continue;
+            }
+            if !used.admit(decoded_len(image), InlineMedia::TURN_LIMIT) {
+                break 'history;
+            }
+            recent.push(RecentImage {
+                message,
+                slot,
+                image: image.clone(),
+            });
+        }
+    }
+    recent
+}
+
+/// Resolve only the selected copies through the journal's verified reader. A missing
+/// or corrupt blob falls back to the same text reference as a budget omission.
+pub(super) fn restore_images(
+    recent: &mut Vec<RecentImage>,
+    store: Option<&JournalStore>,
+    input: &TurnInput,
+) {
+    if recent.is_empty() {
+        return;
+    }
+    let mut seen = InlineImageSet::default();
+    for image in &input.attachments {
+        seen.insert(image);
+    }
+    recent.retain_mut(|item| {
+        let image = &mut item.image;
+        if image
+            .data_base64
+            .as_deref()
+            .and_then(image_reference_len)
+            .is_some()
+        {
+            let Some(store) = store else { return false };
+            let mut row =
+                serde_json::json!({"content":[crate::agent::attachments::image_block(image)]});
+            if store.expand_images(&mut row).is_err() {
+                return false;
+            }
+            let Some(serde_json::Value::String(data)) = row
+                .pointer_mut("/content/0/data")
+                .map(serde_json::Value::take)
+            else {
+                return false;
+            };
+            image.data_base64 = Some(data);
+        }
+        crate::agent::attachments::validate(
+            super::BackendId::ProviderCli(super::ProviderCliKind::Antigravity),
+            std::slice::from_ref(image),
+        )
+        .is_ok()
+            && seen.insert(image)
+    });
+    // Prefer the newest occurrence of a duplicate, then restore journal order.
+    recent.reverse();
 }
 
 /// Only history may shrink. Even when a message alone exceeds the replay budget, send it as typed.
@@ -223,14 +314,14 @@ pub(super) fn account_handoff_prompt(
         .into_iter()
         .rev()
         .filter(|m| !m.content.trim().is_empty());
-    let (history, _) = history_window(messages, budget);
+    let (history, _, _) = history_window(messages.enumerate(), budget);
     types::format_history_handoff_prompt(&history, prompt)
 }
 
 fn intro(left_out: usize) -> String {
     let mut intro = String::from(
         "Continue this conversation seamlessly. It moved to a new conversation because the earlier one held more \
-         images than one request can carry: those images are not available here, each is marked where it was.",
+         images than one request can carry. Earlier images marked as attached follow the current message’s images.",
     );
     if left_out > 0 {
         intro.push_str(&format!(
@@ -245,6 +336,7 @@ fn intro(left_out: usize) -> String {
 /// `cut_off`: an attempt at this message had started (and may have acted) when agy refused it.
 pub(super) fn continuation_prompt(
     earlier: &[ConversationMessage],
+    recent: &mut Vec<RecentImage>,
     prompt: &str,
     cut_off: bool,
     limit: usize,
@@ -260,19 +352,28 @@ pub(super) fn continuation_prompt(
     // Reserve even the longest possible omission notice before selecting any messages.
     let budget = history_budget(limit, &intro(earlier.len()), &prompt);
     if budget == 0 {
+        recent.clear();
         return prompt;
     }
-    let (history, left_out) = text_history(earlier, budget);
+    let (history, left_out, first) = text_history(earlier, recent, budget);
+    // Do not send pictures detached from the messages that describe them.
+    recent.retain(|item| item.message >= first);
     types::format_history_prompt(&intro(left_out), &history, &prompt)
 }
 
 /// The newest earlier messages that fit as text, and how many with text were left out: the person's
 /// messages with a placeholder per image, the answers without an envelope agy appended, Momo's own notices and tool
 /// results left out.
-fn text_history(earlier: &[ConversationMessage], budget: usize) -> (Vec<HistoryMessage>, usize) {
+fn text_history(
+    earlier: &[ConversationMessage],
+    recent: &[RecentImage],
+    budget: usize,
+) -> (Vec<HistoryMessage>, usize, usize) {
     let window = |compact| {
         history_window(
-            earlier.iter().rev().filter_map(|m| as_text(m, compact)),
+            earlier.iter().enumerate().rev().filter_map(|(index, m)| {
+                as_text(m, compact, index, recent).map(|text| (index, text))
+            }),
             budget,
         )
     };
@@ -287,11 +388,12 @@ fn text_history(earlier: &[ConversationMessage], budget: usize) -> (Vec<HistoryM
 
 /// Take whole lines newest first. Only shorten a line to fit if even the newest one is too large.
 fn history_window(
-    mut texts: impl Iterator<Item = HistoryMessage>,
+    mut texts: impl Iterator<Item = (usize, HistoryMessage)>,
     mut remaining: usize,
-) -> (Vec<HistoryMessage>, usize) {
+) -> (Vec<HistoryMessage>, usize, usize) {
     let mut kept = Vec::new();
-    for mut message in texts.by_ref() {
+    let mut first = usize::MAX;
+    for (index, mut message) in texts.by_ref() {
         let framing = message.framing_bytes();
         let body = message.content.trim();
         let bytes = framing + body.len();
@@ -300,27 +402,40 @@ fn history_window(
             if kept.is_empty() && remaining >= framing + 64 {
                 message.content = excerpt(body, remaining - framing);
                 kept.push(message);
-                return (kept, texts.count());
+                return (kept, texts.count(), index);
             }
             kept.reverse();
-            return (kept, 1 + texts.count());
+            return (kept, 1 + texts.count(), first);
         }
+        first = index;
         remaining -= bytes;
         kept.push(message);
     }
     kept.reverse();
-    (kept, 0)
+    (kept, 0, first)
 }
 
-fn as_text(message: &ConversationMessage, compact: bool) -> Option<HistoryMessage> {
+fn as_text(
+    message: &ConversationMessage,
+    compact: bool,
+    index: usize,
+    recent: &[RecentImage],
+) -> Option<HistoryMessage> {
     let (role, mut text) = match message.role {
         ConversationRole::User => {
             let mut text = clip_user(message.content.trim(), compact);
-            for image in &message.attachments {
+            for (slot, image) in message.attachments.iter().enumerate() {
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(&image_reference(&image.name, image.path.as_deref()));
+                if recent
+                    .iter()
+                    .any(|item| (item.message, item.slot) == (index, slot))
+                {
+                    text.push_str(&format!("[earlier image attached: {}]", image.name.trim()));
+                } else {
+                    text.push_str(&image_reference(&image.name, image.path.as_deref()));
+                }
             }
             ("user", text)
         }
@@ -404,7 +519,14 @@ fn clip(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::agent::backends::direct_api::RecordedToolCall;
-    use crate::agent::types::TurnAttachment;
+    fn continuation_prompt(
+        earlier: &[ConversationMessage],
+        prompt: &str,
+        cut_off: bool,
+        limit: usize,
+    ) -> String {
+        super::continuation_prompt(earlier, &mut Vec::new(), prompt, cut_off, limit)
+    }
 
     fn image(name: &str) -> TurnAttachment {
         TurnAttachment {
@@ -562,6 +684,69 @@ mod tests {
         assert!(over_budget(1, CONVERSATION_BUDGET));
         assert!(!over_budget(1, CONVERSATION_BUDGET - 1));
         assert!(over_budget(u64::MAX, u64::MAX));
+        assert!(!super::over_budget(
+            InlineMedia {
+                count: 12,
+                bytes: CONVERSATION_BUDGET + 1
+            },
+            InlineMedia::default(),
+        ));
+    }
+
+    #[test]
+    fn replay_reserves_current_bytes_and_keeps_sources_intact() {
+        let mut current = TurnInput::text("compare");
+        let mut photo = image("current.png");
+        photo.data_base64 =
+            Some(STANDARD.encode(vec![0; InlineMedia::TURN_LIMIT.bytes as usize - 8]));
+        current.attachments.push(photo);
+        let history = [ConversationMessage::user_with_attachments(
+            "earlier",
+            vec![image("first.png"), image("second.png")],
+        )];
+        let mut recent = recent_images(&history, &current);
+        restore_images(&mut recent, None, &current);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].image.name, "second.png");
+        assert_eq!(
+            InlineMedia::images(current.attachments.iter().chain([&recent[0].image])).bytes,
+            InlineMedia::TURN_LIMIT.bytes
+        );
+        let prompt =
+            super::continuation_prompt(&history, &mut recent, "compare", false, REPLAY_BYTES);
+        assert!(prompt.contains("[image left out: first.png]"));
+        assert!(prompt.contains("[earlier image attached: second.png]"));
+        assert_eq!(
+            history[0].attachments,
+            [image("first.png"), image("second.png")]
+        );
+        assert_eq!(
+            super::continuation_prompt(&history, &mut recent, "compare", false, 1),
+            "compare"
+        );
+        assert!(recent.is_empty());
+    }
+
+    #[test]
+    fn replay_skips_unsent_duplicates_and_unavailable_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path().to_owned());
+        let mut missing = image("missing.png");
+        missing.data_base64 = Some(format!("momo-image:sha256:{}:4:1", "0".repeat(64)));
+        let mut unsent = image("unsent.png");
+        unsent.data_base64 = Some("YQ==".into());
+        let mut notice = ConversationMessage::assistant("not sent");
+        notice.is_error = true;
+        let history = [
+            ConversationMessage::user_with_attachments("prior", vec![image("copy.png"), missing]),
+            ConversationMessage::user_with_attachments("later", vec![unsent]),
+            notice,
+        ];
+        let mut input = TurnInput::text("now");
+        input.attachments.push(image("current.png"));
+        let mut recent = recent_images(&history, &input);
+        restore_images(&mut recent, Some(&store), &input);
+        assert!(recent.is_empty());
     }
 
     #[test]
@@ -746,7 +931,7 @@ mod tests {
         let earlier: Vec<_> = (0..60)
             .map(|i| ConversationMessage::user(format!("m{i} {long}")))
             .collect();
-        let (history, left_out) = text_history(&earlier, REPLAY_BYTES);
+        let (history, left_out, _) = text_history(&earlier, &[], REPLAY_BYTES);
         assert!(
             history
                 .iter()
