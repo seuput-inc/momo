@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.35] - 2026-12-22
+
+Windows에서 Claude 모델 목록이 갱신되지 않아 새 모델이 보이지 않던 문제를 해결했습니다.
+
+- **모델 목록** — Momo가 새 목록을 불러올 때 저장이 끝나도록 잠시 기다린 뒤 목록을 갱신합니다. 저장된 목록의 유효 기간이 지나면 다시 확인하고, 사용이 중지된 모델은 목록에서 제외합니다.
+- **모델 검색** — 모델 선택 창에서 Claude Opus 5.6처럼 전체 이름으로 검색하면 Opus 5.6으로 표시된 모델도 함께 나옵니다.
+
+<!-- en -->
+
+We fixed an issue on Windows that kept new Claude models from appearing in the model list.
+
+- **Model list** — Momo now waits briefly for the new list to finish saving before updating what you see. It checks the saved list again when it expires and leaves out disabled models.
+- **Model search** — In the model picker, searching for a full name like Claude Opus 5.6 now also finds models listed as Opus 5.6.
+
 ## [0.18.34] - 2026-12-22
 
 Momo를 시작할 때와 그 후 15분마다 계정별 모델 목록을 자동으로 새로 고칩니다.
