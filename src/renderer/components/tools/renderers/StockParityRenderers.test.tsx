@@ -235,6 +235,49 @@ describe("MCP tools (stock tools/mcp.ts)", () => {
 		expect(parseMcpToolName("read")).toBeNull();
 	});
 
+	it("splits Claude Code's and Momo's `mcp__server__tool` at the double underscore", () => {
+		// The owner's report, 23 Dec 2026: the row read "momo / _momo_session_read".
+		expect(getToolHeader("mcp__momo__momo_session_read", {}).labelParams).toEqual({
+			server: "momo",
+			tool: "momo_session_read",
+		});
+		// A server name of several words keeps them; a tool's own double underscore stays in the tool.
+		expect(parseMcpToolName("mcp__claude_ai_Slack__slack_send")).toEqual({
+			server: "claude_ai_Slack",
+			tool: "slack_send",
+		});
+		expect(parseMcpToolName("mcp__files__open__binary")).toEqual({ server: "files", tool: "open__binary" });
+	});
+
+	it("keeps a name omp cut at 64 characters whole, whose hash follows a double underscore", () => {
+		// Names of stock createMCPToolName: the cut fell right after an underscore, then `_` and the hash.
+		for (const tool of [
+			"aaaa_list_pull_request_review_comments_for__26aobk78",
+			"aaaa_list_pull_request_review_comments_for__2purjd36",
+		])
+			expect(parseMcpToolName(`mcp__github_${tool}`)).toEqual({ server: "github", tool });
+	});
+
+	it("still splits a 64-character `mcp__server__tool` that is no omp name", () => {
+		const words = "plugin_acme_browser_automation_for_internal_tests"; // 49 characters
+		for (const [server, tool] of [
+			[words, "navigate"],
+			[words, "tab_open"],
+			[words.replace("acme", "Acme"), "page2pdf"],
+			[words.replace("acme_", "acme-"), "page2pdf"],
+			[words.replaceAll("_", "x"), "page2pdf"],
+			["files", `${"read_".repeat(8)}ab__26aobk78`],
+		] as const) {
+			expect(`mcp__${server}__${tool}`).toHaveLength(64);
+			expect(parseMcpToolName(`mcp__${server}__${tool}`)).toEqual({ server, tool });
+		}
+		// One character shorter is under omp's cap, so it carries no hash.
+		expect(parseMcpToolName(`mcp__${words.slice(1)}__page2pdf`)).toEqual({
+			server: words.slice(1),
+			tool: "page2pdf",
+		});
+	});
+
 	it("labels the call by server and tool and renders JSON as a tree", async () => {
 		const header = getToolHeader("mcp__files_open_binary", { path: "/bin/ls" });
 		expect(header.labelKey).toBe("tools.label.mcpTool");

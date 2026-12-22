@@ -277,6 +277,15 @@ describe("one live card per session", () => {
 			runningAgents: 0,
 		});
 		expect(resolveWorkGroup({ ...tally, runningTools: 0, superseded: true }).state).toBe("complete");
+		// While the session runs, a call still running there was not cut off.
+		expect(resolveWorkGroup({ ...tally, superseded: true, sessionRuns: true })).toMatchObject({
+			state: "running",
+			interrupted: 0,
+			runningAgents: 0,
+		});
+		expect(resolveWorkGroup({ ...tally, runningTools: 0, superseded: true, sessionRuns: true }).state).toBe(
+			"complete",
+		);
 	});
 
 	it("renders no running head for a non-tail card whose agent still runs", async () => {

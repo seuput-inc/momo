@@ -131,9 +131,9 @@ export interface ToolsStore {
 	revision: number;
 	/**
 	 * Rebuild the entries from a transcript. `turnIsLive` marks the trailing
-	 * unanswered calls of the streaming turn as still running (only those
-	 * `runningCallIds` names when the host says which run: the others wait their
-	 * turn as `pending`); every other unanswered call is terminal `aborted`. `keepChangedSince` is `revision` as
+	 * unanswered calls of the streaming turn as still running (when the host says
+	 * which run, `runningCallIds`: those, in whichever step they were called, while the
+	 * trailing step's others wait their turn as `pending`); every other unanswered call is terminal `aborted`. `keepChangedSince` is `revision` as
 	 * it was when the transcript fetch began, and marks the rebuild as racing
 	 * live events: entries live events wrote after that, and in-flight calls the
 	 * transcript does not contain yet, survive the rebuild with their execution
@@ -328,6 +328,7 @@ export const createToolsStore = () => {
 	) {
 		const takeResult = transcriptResults(results);
 		const tools = new Map<string, ToolEntry>();
+		const allUnanswered: string[] = [];
 		let trailingUnanswered: string[] = [];
 		let trailingMessage: AgentMessage | null = null;
 		for (const message of messages) {
@@ -348,11 +349,12 @@ export const createToolsStore = () => {
 				tools.set(key, transcriptEntry(block, message, result, now));
 			}
 			if (unanswered) {
+				allUnanswered.push(...unanswered);
 				trailingUnanswered = unanswered;
 				trailingMessage = message;
 			}
 		}
-		return { tools, trailingMessage, trailingUnanswered };
+		return { tools, allUnanswered, trailingMessage, trailingUnanswered };
 	}
 
 	return createStore<ToolsStore>()((set, get) => ({
@@ -374,7 +376,7 @@ export const createToolsStore = () => {
 			// dead letter — unless the turn that produced it is still running and
 			// nothing but its calls' results was committed after it (parallel calls
 			// answer one by one). Only that trailing case stays live.
-			const { tools, trailingUnanswered, trailingMessage } = restoreTranscript(
+			const { tools, allUnanswered, trailingUnanswered, trailingMessage } = restoreTranscript(
 				messages,
 				resultsByCallId(messages),
 				now,
@@ -400,6 +402,15 @@ export const createToolsStore = () => {
 					tools.set(key, { ...entry, status: runs ? "running" : "pending" });
 				}
 			}
+			// Claude Code's parallel calls are a step each, so one the host still runs may sit above a later step (its
+			// sibling a guard refused at once): the host's word decides, for the latest call of that id.
+			if (options?.turnIsLive && running)
+				for (const key of allUnanswered) {
+					const callId = callIdOfEntryKey(key);
+					const entry = tools.get(key);
+					if (entry && running.includes(callId) && tracking.latestEntryKeyByCallId.get(callId) === key)
+						tools.set(key, { ...entry, status: "running" });
+				}
 			const partialResults = new Map<string, unknown>();
 			if (since !== undefined) {
 				const kept = new Set<string>();

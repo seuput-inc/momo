@@ -234,6 +234,38 @@ describe("tools store behind a snapshot", () => {
 		expect(entryOf(store, "b")).toMatchObject({ status: "running" });
 	});
 
+	it("keeps every call the host still runs when parallel calls came as steps of their own", () => {
+		// Claude Code reports each parallel call as a message of its own (2.1.356): a guard refuses one at once while its
+		// sibling, announced before or after it, runs on.
+		for (const [first, second] of [
+			["shell", "session"],
+			["session", "shell"],
+		] as const) {
+			const store = createToolsStore();
+			store.getState().hydrateMessages([call(first, 1), call(second, 2), result("shell")], {
+				turnIsLive: true,
+				runningCallIds: ["session"],
+			});
+			expect(entryOf(store, "session")).toMatchObject({ status: "running" });
+			expect(entryOf(store, "shell")).toMatchObject({ status: "done" });
+			store.getState().applyEvents([end("session")]);
+			expect(entryOf(store, "session")).toMatchObject({ status: "done" });
+		}
+		const both = createToolsStore();
+		both.getState().hydrateMessages([call("a", 1), call("b", 2)], { turnIsLive: true, runningCallIds: ["a", "b"] });
+		expect(both.getState().liveTools.size).toBe(2);
+	});
+
+	it("never revives an earlier turn's unanswered call by a reused id", () => {
+		const store = createToolsStore();
+		store.getState().hydrateMessages([call("read:0", 1), call("read:0", 2)], {
+			turnIsLive: true,
+			runningCallIds: ["read:0"],
+		});
+		expect(entryOf(store, "read:0")).toMatchObject({ status: "aborted" });
+		expect(store.getState().liveTools.size).toBe(1);
+	});
+
 	it("keeps a result reported live when the snapshot does not hold its result message yet", () => {
 		const store = createToolsStore();
 		const message = call("w", 5);

@@ -151,6 +151,7 @@ export function ExecutionGroup({
 	const setPanelTab = useUiStore(state => state.setPanelTab);
 	const liveGoal = useSessionStore(state => (live ? state.goal?.objective : undefined));
 	const cwd = useSessionStore(state => state.cwd);
+	const sessionRuns = useSessionStore(state => superseded && state.isStreaming);
 	const checkoutPeers = useSessionStore(state => state.checkoutPeers);
 	const tabs = useTabsStore(state => state.tabs);
 	const runtimeTabId = useRuntimeTabId();
@@ -273,6 +274,7 @@ export function ExecutionGroup({
 		interruptedTools,
 		agents: groupAgents,
 		superseded,
+		sessionRuns,
 		stopped: stoppedAt !== undefined,
 		turnFailed: lastOfWork && sharedScope?.failedEnd === true,
 	});
