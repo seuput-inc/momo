@@ -5,7 +5,7 @@ use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,7 @@ const REAUTH_STAGING_DIR: &str = ".reauth-login";
 const MAX_LABEL_LEN: usize = 120;
 /// How long a model refresh waits for a missing CLI to install (the install itself goes on if it gives up).
 const CATALOG_CLI_INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(20);
 const INITIAL_AUTH_URL_WAIT_MS: u64 = 1_200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,7 +380,9 @@ pub struct AccountRegistry {
     state: StdMutex<RegistryState>,
     claude_backfill_started: std::sync::atomic::AtomicBool,
     catalog_timer: std::sync::Once,
+    pub(super) desktop_events: StdMutex<Option<crate::server::Events>>,
     catalog_jobs: StdMutex<HashMap<String, CatalogProbe>>,
+    omp_sessions: StdMutex<HashMap<Option<String>, Weak<()>>>,
     cleanup_lock: StdMutex<()>,
     pending_logins: Arc<StdMutex<HashMap<String, PendingCliLogin>>>,
     terminal_logins: Arc<StdMutex<HashMap<String, TerminalCliLogin>>>,
@@ -483,7 +486,9 @@ impl AccountRegistry {
             }),
             claude_backfill_started: Default::default(),
             catalog_timer: Default::default(),
+            desktop_events: Default::default(),
             catalog_jobs: StdMutex::new(HashMap::new()),
+            omp_sessions: StdMutex::default(),
             cleanup_lock: StdMutex::new(()),
             pending_logins: Arc::new(StdMutex::new(HashMap::new())),
             terminal_logins: Arc::new(StdMutex::new(HashMap::new())),
@@ -1153,14 +1158,12 @@ impl AccountRegistry {
                     job.cli_updated = false;
                     job.force
                 };
-                // A missing CLI installs first, under its own bound: the catalog's 20 s starts once it is there.
-                let result = match registry.ensure_catalog_cli(&id).await {
-                    Ok(()) => tokio::time::timeout(
-                        Duration::from_secs(20),
-                        registry.discover_catalog(&id, force),
-                    )
-                    .await
-                    .unwrap_or_else(|_| Err("Model discovery timed out.".into())),
+                let result = match registry.prepare_catalog(&id).await {
+                    Ok(timeout) => {
+                        tokio::time::timeout(timeout, registry.discover_catalog(&id, force))
+                            .await
+                            .unwrap_or_else(|_| Err("Model discovery timed out.".into()))
+                    }
                     Err(error) => Err(error),
                 };
                 let mut jobs = registry.catalog_jobs.relock();
@@ -1203,6 +1206,20 @@ impl AccountRegistry {
         scheduled
     }
 
+    /// Native desktops have no accounts.subscribe RPC client. Start discovery without
+    /// blocking first paint on profile I/O or serializing an unused account snapshot.
+    pub fn watch_desktop_catalogs(self: &Arc<Self>, events: crate::server::Events) {
+        *self.desktop_events.relock() = Some(events);
+        self.start_catalog_timer();
+        let registry = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(list) = registry.list() {
+                registry.backfill_claude(&list);
+                registry.revalidate_catalogs(&list.accounts);
+            }
+        });
+    }
+
     /// A core subscription survives closed pickers and windows. Reconnecting shares the registry's timer.
     pub(super) fn start_catalog_timer(self: &Arc<Self>) {
         self.catalog_timer.call_once(|| {
@@ -1213,9 +1230,22 @@ impl AccountRegistry {
                     let Some(registry) = registry.upgrade() else {
                         return;
                     };
-                    if let Ok(list) = registry.list() {
-                        registry.revalidate_catalogs(&list.accounts);
-                    }
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(mut list) = registry.list() {
+                            // A probe takes time: at the next tick a catalog written a few
+                            // seconds after the previous tick still passes the freshness test.
+                            // Refresh on cadence, keeping session-owned host extensions intact.
+                            list.accounts.retain(|account| {
+                                !(account.catalog.models_from_session
+                                    && matches!(
+                                        account.storage,
+                                        AccountStorageSummary::OmpProfile { isolated: false }
+                                    ))
+                            });
+                            registry.schedule_catalogs(&list.accounts, true);
+                        }
+                    })
+                    .await;
                 }
             });
         });
@@ -1244,10 +1274,9 @@ impl AccountRegistry {
         .ok_or("Model discovery needs an account directory.")?;
         let mut discovery = self.effective_discovery_env();
         crate::agent::backends::detect::with_host_tool_env(&mut env).await;
-        if self.discovery_env_override.is_none()
-            && let Some(path) = env.get("PATH")
+        if self.discovery_env_override.is_none() && std::env::var_os("MOMO_TEST_CLI_DIRS").is_none()
         {
-            discovery.path_dirs = std::env::split_paths(path).collect();
+            discovery.use_spawn_path(&env);
         }
         Ok((env, cwd, discovery))
     }
@@ -1255,30 +1284,50 @@ impl AccountRegistry {
     /// Before a CLI account's catalog probe: its CLI, looked for where the probe looks (the login shell's `PATH`
     /// first), installed when missing. The install is the CLI manager's own task, bounded here by
     /// [`CATALOG_CLI_INSTALL_TIMEOUT`]; giving up on it never cancels it.
-    async fn ensure_catalog_cli(self: &Arc<Self>, id: &str) -> Result<(), String> {
+    /// Return the discovery budget including the CLI version check, which can itself take
+    /// 20 seconds on a busy Windows host before the first model request is sent.
+    async fn prepare_catalog(self: &Arc<Self>, id: &str) -> Result<Duration, String> {
         let Ok(session) = self.resolve_session(id) else {
             // The probe reports what is wrong with the account.
-            return Ok(());
+            return Ok(CATALOG_TIMEOUT);
         };
-        let BackendId::ProviderCli(kind) = session.backend else {
-            return Ok(());
-        };
-        if self.discovery_env_override.is_some() {
-            return Ok(());
+        if matches!(session.backend, BackendId::DirectApi(_)) {
+            return Ok(CATALOG_TIMEOUT);
         }
-        let Ok((_, _, discovery)) = self
-            .catalog_cli_env(session.backend, session.isolated_env)
+        let timeout = CATALOG_TIMEOUT + crate::agent::cli_manager::io::VERSION_TIMEOUT;
+        if let BackendId::ProviderCli(kind) = session.backend
+            && self.discovery_env_override.is_none()
+            && let Ok((_, _, discovery)) = self
+                .catalog_cli_env(session.backend, session.isolated_env)
+                .await
+        {
+            tokio::time::timeout(
+                CATALOG_CLI_INSTALL_TIMEOUT,
+                crate::agent::cli_manager::ensure_cli_available_in(kind, Some(discovery)),
+            )
             .await
-        else {
-            return Ok(());
-        };
-        tokio::time::timeout(
-            CATALOG_CLI_INSTALL_TIMEOUT,
-            crate::agent::cli_manager::ensure_cli_available_in(kind, Some(discovery)),
-        )
-        .await
-        .map_err(|_| "Installing the provider CLI took too long.".to_owned())?
-        .map(|_| ())
+            .map_err(|_| "Installing the provider CLI took too long.".to_owned())??;
+        }
+        Ok(timeout)
+    }
+
+    /// A ready local OMP lane holds this until it exits or changes accounts. Unbound
+    /// lanes supply every shared host registration, as in `sync_omp_models_for_account`.
+    pub fn hold_omp_catalog(&self, account: Option<String>) -> Arc<()> {
+        let mut sessions = self.omp_sessions.relock();
+        sessions.retain(|_, session| session.strong_count() != 0);
+        let lease = sessions.entry(account).or_default();
+        lease.upgrade().unwrap_or_else(|| {
+            let active = Arc::new(());
+            *lease = Arc::downgrade(&active);
+            active
+        })
+    }
+
+    fn omp_catalog_active(&self, id: &str) -> bool {
+        self.omp_sessions.relock().iter().any(|(account, session)| {
+            account.as_deref().is_none_or(|owner| owner == id) && session.strong_count() != 0
+        })
     }
 
     async fn discover_catalog(self: &Arc<Self>, id: &str, force: bool) -> Result<bool, String> {
@@ -1290,7 +1339,12 @@ impl AccountRegistry {
             account.storage,
             AccountStorageSummary::OmpProfile { isolated: false }
         );
-        if host_omp && account.catalog.models_from_session {
+        // A persisted session catalog can outlive its last lane, even across restarts.
+        // Preserve extension models on passive reads and while a lane still owns them.
+        if host_omp
+            && account.catalog.models_from_session
+            && (!force || self.omp_catalog_active(id))
+        {
             return Ok(false);
         }
         let fresh = !force
@@ -1385,7 +1439,10 @@ impl AccountRegistry {
             })
             .ok_or(CATALOG_CHANGED)?;
         // A host session's catalog that arrived meanwhile is the fuller one: the probe's answer is not written over it.
-        if host_omp && acct.catalog.models_from_session {
+        if host_omp
+            && acct.catalog.models_from_session
+            && (acct.catalog != account.catalog || self.omp_catalog_active(id))
+        {
             return Ok(false);
         }
         if acct.backend == BackendId::ProviderCli(ProviderCliKind::Codex)

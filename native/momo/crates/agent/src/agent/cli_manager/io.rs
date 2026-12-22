@@ -25,7 +25,7 @@ pub type ProgressFn<'a> = &'a (dyn Fn(u64, Option<u64>) + Send + Sync);
 
 const USER_AGENT: &str = "momo-cli-tools";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
-const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(300);
 const SELF_UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
 /// A download that makes no progress for this long has stalled.

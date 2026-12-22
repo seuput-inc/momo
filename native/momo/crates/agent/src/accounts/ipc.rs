@@ -38,6 +38,10 @@ pub fn notify_accounts_changed(
     disabled_account_id: Option<&str>,
     removed_account_id: Option<&str>,
 ) {
+    if let Some(events) = reg.desktop_events.relock().as_ref() {
+        // The paired link gets an invalidation only. Each viewer reads through host.accounts.
+        events.send("desktop.accountsChanged", &Value::Null);
+    }
     let events = MAIN_EVENTS.relock().clone();
     let desktop = active_profile(reg);
     if !desktop && events.is_none() {

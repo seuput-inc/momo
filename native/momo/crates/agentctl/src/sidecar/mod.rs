@@ -1173,6 +1173,15 @@ pub fn register_test_command_lane_shared(
                         "command":"get_journaled_mail","success":true,"data":{"ids":ids}}))));
                 }
                 Msg::LocalCommand { command, reply, .. }
+                    if command.0["type"] == "get_available_models"
+                        && state.as_ref().is_some_and(|s| s["models"].is_array()) =>
+                {
+                    seen.send(command.0).unwrap();
+                    let _ = reply.send(Ok(Some(serde_json::json!({
+                        "type":"response","command":"get_available_models","success":true,"data":state
+                    }))));
+                }
+                Msg::LocalCommand { command, reply, .. }
                     if command.0["type"] == "get_state" && state.is_some() =>
                 {
                     let _=reply.send(Ok(Some(serde_json::json!({"type":"response","command":"get_state","success":true,"data":state}))));

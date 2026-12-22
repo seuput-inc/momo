@@ -319,6 +319,7 @@ impl Services {
             let events = self.events.clone();
             hub::post(move || session_list::attach(key, events));
             ipc::resume_handoffs(device);
+            broadcast("remote:accounts-changed", json!({"device":device}));
         } else {
             if links.get(device).is_none_or(|(client, _)| *client != id) {
                 return;
@@ -370,6 +371,7 @@ impl Services {
                     );
                 }
             }
+            Some("accounts") => broadcast("remote:accounts-changed", json!({"device":device})),
             Some("sessionLinks") => broadcast("sessions:links-changed", json!({"device":device})),
             Some("sessionsChanged") => {
                 let change = data.clone();
@@ -496,6 +498,20 @@ mod tests {
         fn drop(&mut self) {
             hub::post(|| session_list::detach(OWNER));
         }
+    }
+
+    #[tokio::test]
+    async fn paired_accounts_announce_only_an_invalidation_from_the_watched_registry() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let dir = tempfile::tempdir().unwrap();
+        let (events, frames, rx) = Events::capture();
+        let mut wire = Loopback::open(dir.path(), events.clone(), web::peer_request).await;
+        let _owner = Fixture::new(dir.path(), events.clone(), frames, rx, wire.id);
+        let registry = crate::accounts::registry_for_dir(dir.path());
+        registry.watch_desktop_catalogs(events);
+        crate::accounts::ipc::notify_accounts_changed(&registry, None, Some("private-id"));
+        assert_eq!(wire.event(notices::ACCOUNTS_EVENT).await, Value::Null);
     }
 
     #[tokio::test]

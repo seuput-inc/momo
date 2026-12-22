@@ -30,6 +30,8 @@ pub const SESSION_LINKS_EVENT: &str = "host.sessionLinks.changed";
 pub const SUMMARIES_EVENT: &str = "host.summaries";
 pub const SUMMARIES_METHOD: &str = "sessions.summaries";
 
+/// No account data travels in this notice. The receiver identifies the host by its link.
+pub const ACCOUNTS_EVENT: &str = "host.accounts.changed";
 /// The host's sidebar project list changed (`PROJECTS_EVENT`: a `SidebarProjectsState`, checked by main).
 pub const PROJECTS_EVENT: &str = "host.projects.changed";
 /// Sessions the host deleted (`SESSIONS_DELETED_EVENT`: `{ paths, backend? }`).
@@ -60,7 +62,8 @@ pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
 pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
 
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 12] = [
+pub const NOTICES: [&str; 13] = [
+    ACCOUNTS_EVENT,
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
     PROJECTS_EVENT,
@@ -85,6 +88,7 @@ pub(super) fn schedules(frame: &[u8]) -> Option<Value> {
 pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
     match event {
         MODEL_WAIT_EVENT => model_wait(data).map(|counts| ("modelWait", json!({"counts": counts}))),
+        ACCOUNTS_EVENT if data.is_null() => Some(("accounts", Value::Null)),
         SESSION_LINKS_EVENT => Some(("sessionLinks", Value::Null)),
         PROJECTS_EVENT => data.is_object().then(|| ("projects", data.clone())),
         SESSIONS_DELETED_EVENT => sessions_deleted(data).map(|data| ("sessionsDeleted", data)),
@@ -568,6 +572,12 @@ mod tests {
 
     #[test]
     fn passes_on_a_hosts_plain_notices_and_drops_malformed_counts() {
+        assert!(NOTICES.contains(&ACCOUNTS_EVENT));
+        assert_eq!(
+            notice(ACCOUNTS_EVENT, &Value::Null),
+            Some(("accounts", Value::Null))
+        );
+        assert_eq!(notice(ACCOUNTS_EVENT, &json!({"device":"other"})), None);
         assert_eq!(
             notice(
                 MODEL_WAIT_EVENT,

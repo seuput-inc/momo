@@ -1789,6 +1789,11 @@
 			"permission": "workspace",
 			"mode": "pass"
 		},
+		"remote:accounts-changed": {
+			"dir": "push",
+			"permission": "workspace",
+			"mode": "pass"
+		},
 		"orchestration:changed": {
 			"dir": "push",
 			"permission": "workspace",

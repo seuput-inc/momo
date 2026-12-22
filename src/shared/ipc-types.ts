@@ -244,6 +244,8 @@ export const IPC_EVENTS = {
 	FS_CHANGED: "fs:changed",
 	/** Remote devices state changed (host role and paired hosts); payload is the whole RemoteState. */
 	REMOTE_STATE: "remote:state",
+	/** A paired host's account registry changed. Only its device id travels in this push. */
+	REMOTE_ACCOUNTS_CHANGED: "remote:accounts-changed",
 	/** The tailnet's computers changed while a window watches them; payload is the whole TailnetComputer[]. */
 	REMOTE_TAILNET: "remote:tailnet",
 	/** The window's open worktree-lifecycle questions changed; payload is the whole IpcWorktreePrompt[]. */
@@ -3162,6 +3164,7 @@ export interface OmpApi {
 		onSummariesChanged(callback: (change: SummariesChanged) => void): () => void;
 		/** The tabs this computer's sessions opened on paired devices changed (the whole list, `REMOTE_OPENED_TABS`). */
 		onRemoteOpenedChanged(callback: (tabs: RemoteOpenedTab[]) => void): () => void;
+		onRemoteAccountsChanged(callback: (change: { device: string }) => void): () => void;
 		/** The session files this computer's windows' tabs hold changed (the whole list, `SESSIONS_HELD`). */
 		onHeldSessionsChanged(callback: (files: string[]) => void): () => void;
 		/** A computer's session links changed (`SESSION_LINKS_CHANGED`): read that computer's again. */

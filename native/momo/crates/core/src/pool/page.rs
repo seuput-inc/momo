@@ -52,6 +52,8 @@ pub(super) struct FrameTables {
 pub(super) struct PageStream {
     /// The tab's lane, once main named it.
     pub lane: Option<String>,
+    /// Protect the live OMP catalog while this lane can serve its extension models.
+    pub omp_catalog: Option<std::sync::Arc<()>>,
     // A turn can span two lanes. Its terminal frames stay with the tab until
     // the next start supersedes them or the continuation is refused.
     quota_generation: u64,
@@ -267,6 +269,7 @@ impl PageStream {
 
     fn reset_lane(&mut self) {
         self.live = LiveOutput::default();
+        self.omp_catalog = None;
         self.clear_roster();
     }
 
@@ -460,9 +463,6 @@ pub(crate) fn lane_event(
             }
             "sidecar.status" if data["payload"]["status"] == "ready" => {
                 super::session_prefs::connected(ctx, tab, false);
-                if super::model_catalog::ready(ctx, tab) {
-                    crate::tools::omp_ready();
-                }
             }
             "sidecar.session" | "sidecar.tabSession" => {
                 let identity = &data["identity"];
@@ -1047,13 +1047,19 @@ impl Ctx {
 
     /// A tab's status: the lane's own, or main's for a tab without a lane.
     pub(super) fn page_status(&self, tab: &str, payload: &Value) {
-        if matches!(
+        // A replacement lane may already be ready when it becomes the tab's owner.
+        if payload["status"] == "ready" && super::model_catalog::ready(self, tab) {
+            crate::tools::omp_ready();
+        } else if matches!(
             payload["status"].as_str(),
-            Some("starting" | "restarting" | "error" | "exited")
+            Some("starting" | "restarting" | "error" | "exited" | "asleep")
         ) {
             self.with(|pool| {
                 if let Some(entry) = pool.entry_mut(tab) {
-                    entry.page.clear_roster();
+                    entry.page.omp_catalog = None;
+                    if payload["status"] != "asleep" {
+                        entry.page.clear_roster();
+                    }
                 }
             });
         }

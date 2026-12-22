@@ -217,8 +217,8 @@ pub struct Options {
     pub prefs_file: Option<PathBuf>,
     pub platform: Option<Platform>,
     pub io: Arc<dyn CliIo>,
-    /// The host's environment without the managed overlay.
-    pub system_env: Arc<dyn Fn() -> DiscoveryEnv + Send + Sync>,
+    /// A fixed discovery environment in tests. Production reads the current host PATH.
+    pub system_env: Option<DiscoveryEnv>,
     pub now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// Automatic installs and checks may reach the network (off in test launches unless they opt in).
     pub network: bool,
@@ -228,7 +228,7 @@ pub struct CliManager {
     layout: Option<Layout>,
     prefs_file: Option<PathBuf>,
     io: Arc<dyn CliIo>,
-    system_env: Arc<dyn Fn() -> DiscoveryEnv + Send + Sync>,
+    system_env: Option<DiscoveryEnv>,
     now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
     network: bool,
     inner: Mutex<Inner>,
@@ -411,11 +411,18 @@ impl CliManager {
     }
 
     fn save(&self, kind: ProviderCliKind, change: impl FnOnce(&mut SavedTool)) {
-        let bytes = {
-            let mut inner = self.inner();
-            change(inner.saved.tools.entry(kind).or_default());
-            serde_json::to_vec_pretty(&inner.saved).ok()
-        };
+        self.save_locked(self.inner(), kind, change);
+    }
+
+    fn save_locked(
+        &self,
+        mut inner: std::sync::MutexGuard<'_, Inner>,
+        kind: ProviderCliKind,
+        change: impl FnOnce(&mut SavedTool),
+    ) {
+        change(inner.saved.tools.entry(kind).or_default());
+        let bytes = serde_json::to_vec_pretty(&inner.saved).ok();
+        drop(inner);
         // Never through a linked data folder: the state stays in memory instead.
         if let (Some(layout), Some(bytes)) = (&self.layout, bytes)
             && layout.ensure_dir(&layout.root).is_ok()
@@ -456,17 +463,35 @@ impl CliManager {
         *self.overlay.rewrite() = next;
     }
 
+    async fn system_env(&self) -> DiscoveryEnv {
+        if let Some(env) = &self.system_env {
+            return env.clone();
+        }
+        let mut env = DiscoveryEnv::from_host_system();
+        // Account discovery uses the spawn PATH, including registry entries installed since launch.
+        // A stale process PATH alone can miss the CLI entirely or update a different copy.
+        if env.is_windows
+            && std::env::var_os("MOMO_TEST_CLI_DIRS").is_none()
+            && let Ok(host) =
+                tokio::time::timeout(Duration::from_secs(6), crate::hooks::spawn_env_map(false))
+                    .await
+        {
+            env.use_spawn_path(&host);
+        }
+        env
+    }
+
     /// Discovery as every caller sees it: the host's environment plus the overlay.
-    pub fn discovery_env(&self) -> DiscoveryEnv {
-        let mut env = (self.system_env)();
+    pub async fn discovery_env(&self) -> DiscoveryEnv {
+        let mut env = self.system_env().await;
         let overlay = self.overlay();
         env.managed_dirs.extend(overlay.managed_dirs);
         env.managed_first.extend(overlay.managed_first);
         env
     }
 
-    fn system_copy(&self, kind: ProviderCliKind) -> Option<PathBuf> {
-        detect_cli_in(BackendId::ProviderCli(kind), &(self.system_env)()).binary_path
+    async fn system_copy(&self, kind: ProviderCliKind) -> Option<PathBuf> {
+        detect_cli_in(BackendId::ProviderCli(kind), &self.system_env().await).binary_path
     }
 
     fn managed_copy(&self, kind: ProviderCliKind) -> Option<(String, PathBuf)> {
@@ -475,7 +500,7 @@ impl CliManager {
 
     /// Read managed and npm versions directly. Probe other system executables.
     pub async fn refresh(&self, kind: ProviderCliKind) {
-        let chosen = detect_cli_in(BackendId::ProviderCli(kind), &self.discovery_env());
+        let chosen = detect_cli_in(BackendId::ProviderCli(kind), &self.discovery_env().await);
         let managed = self.managed_copy(kind);
         let (installed, version, source) = match chosen.binary_path {
             Some(path) => {
@@ -554,7 +579,7 @@ impl CliManager {
                 return Ok(path);
             }
         }
-        if let Some(path) = detect_cli_in(backend, &self.discovery_env()).binary_path {
+        if let Some(path) = detect_cli_in(backend, &self.discovery_env().await).binary_path {
             return Ok(path);
         }
         let Some(mut outcome) = self.join_install(kind) else {
@@ -600,7 +625,7 @@ impl CliManager {
         let _held = flight.lock().await;
         // An update or install that just finished put it in place.
         if let Some(path) =
-            detect_cli_in(BackendId::ProviderCli(kind), &self.discovery_env()).binary_path
+            detect_cli_in(BackendId::ProviderCli(kind), &self.discovery_env().await).binary_path
         {
             return Ok(path);
         }
@@ -897,7 +922,7 @@ impl CliManager {
         if !is_newer(&latest, status.version.as_deref()) {
             // The person's copy caught up with (or passed) Momo's: theirs runs again.
             if status.source == Some(Source::Managed)
-                && let Some(system) = self.system_copy(kind)
+                && let Some(system) = self.system_copy(kind).await
                 && let Some(version) = self.io.probe_version(&system).await
                 && !is_newer(&latest, Some(&version))
             {
@@ -922,8 +947,18 @@ impl CliManager {
 
     /// The in-place update waits for the running processes. An earlier "Update now" stays the person's own request
     /// when an automatic check defers again.
-    fn defer(&self, kind: ProviderCliKind, origin: Origin) {
-        self.save(kind, |t| {
+    fn defer_if_running(&self, kind: ProviderCliKind, origin: Origin) -> bool {
+        // The last process can exit during a check. It must either see pending_update in release()
+        // or already be gone when we decide to defer, so the update never waits for another exit.
+        let inner = self.inner();
+        if inner
+            .tools
+            .get(&kind)
+            .is_none_or(|entry| entry.active.is_empty())
+        {
+            return false;
+        }
+        self.save_locked(inner, kind, |t| {
             t.pending_manual = (t.pending_update && t.pending_manual) || origin == Origin::Manual;
             t.pending_update = true;
         });
@@ -932,6 +967,7 @@ impl CliManager {
             Phase::DeferredInUse,
             Some("In use; updates when its sessions end"),
         );
+        true
     }
 
     async fn apply_update(
@@ -954,12 +990,11 @@ impl CliManager {
             }
         };
         if before.source == Some(Source::System)
-            && let Some(system) = self.system_copy(kind)
+            && let Some(system) = self.system_copy(kind).await
             && let Some(args) = recipes::self_update_args(kind)
             && dir_writable(&system)
         {
-            if !self.processes(kind).is_empty() {
-                self.defer(kind, origin);
+            if self.defer_if_running(kind, origin) {
                 return Ok(());
             }
             self.set_phase(kind, Phase::Updating, Some("Running the CLI's own updater"));
@@ -968,8 +1003,7 @@ impl CliManager {
             let one = lock.lock().await;
             // What may have changed while it waited: a session started, the other updater brought the copy up to
             // date, "Keep tools up to date" was turned off.
-            if !self.processes(kind).is_empty() {
-                self.defer(kind, origin);
+            if self.defer_if_running(kind, origin) {
                 return Ok(());
             }
             let latest = self.status(kind).and_then(|s| s.latest);
@@ -980,6 +1014,9 @@ impl CliManager {
             let turned_off = origin == Origin::Auto && !self.auto_update();
             let ran = if caught_up || turned_off {
                 None
+            } else if self.defer_if_running(kind, origin) {
+                // A catalog probe or a session started during the version probe above.
+                return Ok(());
             } else {
                 Some(self.io.run_self_update(&system, args).await)
             };
@@ -1309,7 +1346,7 @@ pub fn configure_profile_dir(user_data: &Path) {
         io: Arc::new(SystemIo {
             prefs_file: Some(prefs_file),
         }),
-        system_env: Arc::new(DiscoveryEnv::from_host_system),
+        system_env: None,
         now_ms: Arc::new(crate::clock::wall_ms),
         network: network_allowed(),
     });
