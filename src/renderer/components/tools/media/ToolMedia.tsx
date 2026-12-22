@@ -96,7 +96,7 @@ export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMedia
 				</span>
 			) : null}
 			<span className="omp-chat-media-caption">
-				<PathLink path={path} className="omp-chat-media-name font-mono">
+				<PathLink preview path={path} className="omp-chat-media-name font-mono">
 					{name}
 				</PathLink>
 				<FileActions name={name} path={path} />

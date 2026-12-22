@@ -5,8 +5,7 @@ import { PathLink } from "./PathLink";
 
 /**
  * A file the transcript names but does not draw: its icon and basename. The
- * name opens the file natively (falling back to revealing it; a remote tab's
- * file opens in the Files viewer); the whole path is the name's tooltip.
+ * name opens the transcript preview and its tooltip shows the whole path.
  */
 export function FileChip({
 	path,
@@ -26,7 +25,7 @@ export function FileChip({
 	return (
 		<span {...data} className="omp-file-chip">
 			{icon}
-			<PathLink path={path} className="omp-file-chip-name font-mono">
+			<PathLink preview path={path} className="omp-file-chip-name font-mono">
 				{name}
 			</PathLink>
 			{note ? <span className="omp-file-chip-note">{note}</span> : null}

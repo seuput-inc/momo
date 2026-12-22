@@ -44,6 +44,7 @@ import {
 	WINDOWS_DRIVE_PATH,
 } from "../components/tools/media/chat-media";
 import { FileCard } from "../components/tools/media/FileCard";
+import { useFileLink } from "../components/tools/media/file-actions";
 import { ChatMedia } from "../components/tools/media/ToolMedia";
 import { useNearViewport } from "../hooks/use-near-viewport";
 import { useRemoteStore } from "../stores/remote";
@@ -417,6 +418,7 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
 	const linkMenu = useLinkMenu(tabId);
+	const openLink = useFileLink();
 	const workspace = useWorkspaceAccess();
 	// Auto-linked paths have no href. Leave those as text before PathMentionLink tries to verify them.
 	if (!workspace && (!href || (!/^(#|mailto:)/i.test(href) && !isExternalWebUrl(href)))) return <>{children}</>;
@@ -442,7 +444,7 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 			const failed = (error: unknown) => toastError({ title: t("markdown.localLinkFailed", { url: href }), error });
 			rpc.resolveLocalUrl(href).then(response => {
 				const path = response.success ? (response.data as { path?: unknown } | undefined)?.path : undefined;
-				if (typeof path === "string") useUiStore.getState().openFilePreview(path);
+				if (typeof path === "string") openLink(path, false);
 				else failed(new Error(response.success ? "no path" : response.error));
 			}, failed);
 			return;
@@ -450,7 +452,7 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 		const filePath = localFilePath(href);
 		if (filePath) {
 			const location = pathLocation(filePath, href);
-			void openLocalPath(location.path, tabId, location.line);
+			void openLocalPath(location.path, tabId, location.line, openLink);
 			return;
 		}
 		// Settings › General › "Open links in Preview": a web link reuses the side

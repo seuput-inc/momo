@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -7,6 +7,7 @@ import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-run
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { LinkButton, Tooltip } from "../../common";
+import { FileLinkContext } from "./file-actions";
 
 /**
  * A file path rendered as an editor-open link. Reads as plain monospace text
@@ -21,10 +22,21 @@ import { LinkButton, Tooltip } from "../../common";
  * toggle when the user meant to open the file. Right-click opens the link
  * menu (viewer, default app, Finder/Explorer, copy path).
  */
-export function PathLink({ path, children, className }: { path: string; children?: ReactNode; className?: string }) {
+export function PathLink({
+	path,
+	children,
+	className,
+	preview,
+}: {
+	path: string;
+	preview?: boolean;
+	children?: ReactNode;
+	className?: string;
+}) {
 	const t = useT();
 	const tabId = useRuntimeTabId();
 	const linkMenu = useLinkMenu(tabId);
+	const openLink = useContext(FileLinkContext);
 	if (!useWorkspaceAccess() || !path) return <span className={className}>{children ?? path}</span>;
 
 	const onFailure = (code: string | undefined, error: unknown) => {
@@ -48,7 +60,8 @@ export function PathLink({ path, children, className }: { path: string; children
 					className={cx("inline-block max-w-full min-w-0 align-bottom", className)}
 					onClick={event => {
 						event.stopPropagation();
-						void open();
+						if (preview && openLink) openLink(path, false);
+						else void open();
 					}}
 					onContextMenu={event => {
 						event.stopPropagation();

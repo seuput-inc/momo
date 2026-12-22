@@ -2,8 +2,8 @@
  * Files into the composer and paths out of replies, on the fake omp. Picked
  * and dropped files appear as chips. Sending resolves the remaining chips to
  * quoted host paths or inline text. The drop overlay names files and folders. Bare path mentions in a
- * reply link only when the path exists, a file link opens the viewer and a
- * folder link the Files panel. Captures: light/dark × en/ko and a narrow window.
+ * reply link only when the path exists. A file opens at the cited line in a
+ * dialog and moves to Files on request. Captures: light/dark × en/ko and a narrow window.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -125,6 +125,10 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(page.locator(".omp-composer-toolbar[data-turn-running]")).toHaveCount(0);
 
 				// Replies: existing paths link, a missing one stays text.
+				// Below the auto-dock width the panel must stay closed until explicitly requested.
+				await page.setViewportSize({ width: 900, height: 720 });
+				const aside = page.locator("aside[data-docked]");
+				await expect(aside).toHaveCount(0);
 				await input.fill("fixture paths");
 				await input.press("Enter");
 				const reply = page.locator(".omp-transcript-content .markdown-body").filter({ hasText: "src/gone.ts" });
@@ -135,9 +139,20 @@ for (const language of variants(["en", "ko"] as const))
 				await capture(page, `${language}-${theme}-path-links`);
 
 				await reply.locator('a[data-path-link="file"]').first().click();
-				const aside = page.locator("aside[data-docked]");
-				await expect(aside).toContainText("Ship the markdown wave.", { timeout: 15_000 });
+				const preview = page.getByRole("dialog", { name: "PLAN.md", exact: true });
+				const target = '[data-line="3"][data-target-line="true"]';
+				await expect(preview.locator(target)).toContainText("Ship the markdown wave.", { timeout: 15_000 });
+				await expect(aside).toHaveCount(0);
 				await capture(page, `${language}-${theme}-path-open`);
+				await preview
+					.getByRole("button", {
+						name: language === "en" ? "Open in side panel" : "사이드 패널에서 열기",
+						exact: true,
+					})
+					.click();
+				await expect(preview).toHaveCount(0);
+				await expect(aside.locator("[data-file-preview-title]")).toContainText("PLAN.md");
+				await expect(aside.locator(target)).toContainText("Ship the markdown wave.", { timeout: 15_000 });
 
 				if (language === "en" && theme === "dark") {
 					await page.setViewportSize({ width: 720, height: 860 });

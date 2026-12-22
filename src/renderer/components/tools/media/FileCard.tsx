@@ -44,7 +44,7 @@ import { parseDelimited } from "../../panels/viewers/delimited";
 import { detailViewerKind, fileExtension, fileIconKind, viewerKind } from "../../panels/viewers/file-kind";
 import { useMediaSource } from "../../panels/viewers/media-source";
 import { lineCount } from "../diff-stats";
-import { FileActions, previewFile, useFileSurface } from "./file-actions";
+import { FileActions, useFileLink, useFileSurface } from "./file-actions";
 import { ToolImage } from "./ToolImage";
 
 export type FileCardKind =
@@ -562,6 +562,7 @@ function FileCardBody({
 	const t = useT();
 	const tabId = runtimeTabId ?? undefined;
 	const linkMenu = useLinkMenu(runtimeTabId);
+	const openLink = useFileLink();
 	const ref = useRef<HTMLDivElement>(null);
 	const near = useNearViewport(ref);
 	const pathKind = fileCardKind(path);
@@ -629,7 +630,7 @@ function FileCardBody({
 				.filter(Boolean)
 				.join(" · ");
 	const open = () => {
-		if (!missing) previewFile(path, dir);
+		if (!missing) openLink(path, dir);
 	};
 	const onContextMenu = (event: MouseEvent<HTMLElement>) => {
 		if (missing) return;

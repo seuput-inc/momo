@@ -5,7 +5,8 @@
  * bullets, header case and column alignment kept, the five alerts with color
  * only on their marks, upright quotes, an unlabeled fence left plain, a wrap
  * toggle, a zoomable mermaid diagram with its source, and a local:// link that
- * opens the session file. Captures: light/dark × en/ko and a narrow window.
+ * previews the session file in a dialog. ToolMedia.test.tsx covers the other
+ * dismissal routes. Captures: light/dark × en/ko and a narrow window.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -158,11 +159,21 @@ for (const language of variants(["en", "ko"] as const))
 				await reply.locator('a[href="#notes"]').click();
 				await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("user-content-notes");
 
-				// local:// opens the session file stock resolves (the fixture's `<cwd>/local`).
-				await reply.locator('a[href="local://PLAN.md"]').click();
+				// The session file stock resolves opens over the transcript and Escape returns to the link.
+				const link = reply.locator('a[href="local://PLAN.md"]');
 				const aside = page.locator("aside[data-docked]");
-				await expect(aside).toContainText("Ship the markdown wave.", { timeout: 15_000 });
+				const docked = await aside.count();
+				await link.click();
+				const preview = page.getByRole("dialog", { name: "PLAN.md", exact: true });
+				await expect(preview.locator("[data-markdown-rendered]")).toContainText("Ship the markdown wave.", {
+					timeout: 15_000,
+				});
+				await expect(aside).toHaveCount(docked);
+				await expect(aside.locator("[data-file-preview-title]")).toHaveCount(0);
 				await capture(page, `${language}-${theme}-local-link`);
+				await page.keyboard.press("Escape");
+				await expect(preview).toHaveCount(0);
+				await expect(link).toBeFocused();
 
 				if (language === "en" && theme === "dark") {
 					await page.setViewportSize({ width: 720, height: 860 });

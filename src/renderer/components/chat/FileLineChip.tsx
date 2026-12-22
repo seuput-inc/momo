@@ -10,8 +10,8 @@ import { useT } from "../../lib/i18n";
 import { useLinkMenu } from "../../lib/link-menu";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { toastError } from "../../stores/toast";
-import { useUiStore } from "../../stores/ui";
 import { LinkButton, Tooltip } from "../common";
+import { useFileLink } from "../tools/media/file-actions";
 
 export interface ParsedFileLineRef {
 	path: string;
@@ -66,6 +66,7 @@ export function FileLineChip({
 	const t = useT();
 	const tabId = useRuntimeTabId();
 	const linkMenu = useLinkMenu(tabId);
+	const openLink = useFileLink();
 	const parsed = parseFileLineRef(path);
 	const resolvedPath = parsed.path;
 	const line = explicitLine ?? parsed.line;
@@ -82,13 +83,13 @@ export function FileLineChip({
 		if (opensIn === "native" && typeof window !== "undefined" && window.omp?.system?.openPath) {
 			void (tabId ? window.omp.system.openPath(resolvedPath, tabId) : window.omp.system.openPath(resolvedPath)).then(
 				result => {
-					if (!result?.ok) useUiStore.getState().openFilePreview(resolvedPath, line ? { line } : undefined);
+					if (!result?.ok) openLink(resolvedPath, false, line);
 				},
 				error => toastError({ title: t("tools.path.openFailed"), error }),
 			);
 			return;
 		}
-		useUiStore.getState().openFilePreview(resolvedPath, line ? { line } : undefined);
+		openLink(resolvedPath, false, line);
 	};
 
 	return (

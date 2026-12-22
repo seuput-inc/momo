@@ -818,6 +818,7 @@ export const ko: Record<string, string> = {
 	"fileCard.kind.office": "Office",
 	"fileCard.kind.text": "텍스트",
 	"fileCard.kind.file": "파일",
+	"fileCard.openInPanel": "사이드 패널에서 열기",
 	"fileCard.preview": "미리보기",
 	"fileCard.previewName": "{name} 미리보기",
 	"fileCard.openFolder": "파일에서 {name} 보기",

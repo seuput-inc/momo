@@ -2,12 +2,12 @@
  * A path mention found in a reply (lib/markdown-paths.ts). It reads as plain
  * text until the tab's machine confirms the path exists, so a mention of a
  * file that is not there never becomes a dead link. Files open in the Files
- * viewer at the mentioned line; folders are revealed in the Files tree.
+ * viewer or chat preview at the mentioned line; folders are revealed in the Files tree.
  */
 import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
+import { previewFile, useFileLink } from "../components/tools/media/file-actions";
 import { useRuntimeTabId } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
-import { useUiStore } from "../stores/ui";
 import { useLinkMenu } from "./link-menu";
 
 export type PathKind = "file" | "dir" | "missing";
@@ -59,10 +59,14 @@ export function pathLocation(path: string, href: string): { path: string; line?:
 }
 
 /** Open a local path from a reply: a folder is revealed in the Files tree, anything else opens in the viewer. */
-export async function openLocalPath(path: string, tabId: string | null, line?: number): Promise<void> {
+export async function openLocalPath(
+	path: string,
+	tabId: string | null,
+	line?: number,
+	openLink = previewFile,
+): Promise<void> {
 	const kind = await verifyPath(path, tabId);
-	if (kind === "dir") useUiStore.getState().revealInFiles(path);
-	else useUiStore.getState().openFilePreview(path, line ? { line } : undefined);
+	openLink(path, kind === "dir", line);
 }
 
 export function PathMentionLink({
@@ -81,6 +85,7 @@ export function PathMentionLink({
 	const tabId = runtimeTabId ?? activeTabId;
 	const [kind, setKind] = useState<PathKind | undefined>(() => settled.get(`${tabId ?? ""}\0${path}`));
 	const linkMenu = useLinkMenu(tabId);
+	const openLink = useFileLink();
 	useEffect(() => {
 		let live = true;
 		void verifyPath(path, tabId).then(next => {
@@ -93,8 +98,7 @@ export function PathMentionLink({
 	if (kind !== "file" && kind !== "dir") return <>{children}</>;
 	const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
 		event.preventDefault();
-		if (kind === "dir") useUiStore.getState().revealInFiles(path);
-		else useUiStore.getState().openFilePreview(path, line ? { line } : undefined);
+		openLink(path, kind === "dir", line);
 	};
 	return (
 		<>
