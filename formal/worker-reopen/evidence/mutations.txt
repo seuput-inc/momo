@@ -1,0 +1,29 @@
+baseline: pass
+DETECTED no-fence-at-admission: failed on NeverOpenInARemoved
+DETECTED claim-ignores-open-tabs: failed on NeverOpenInARemoved
+DETECTED swap-without-compare: failed on GrantStands
+DETECTED forget-removals: failed on NeverOpenInARemoved
+DETECTED ask-again-after-commit: failed on CommitIsFinal
+DETECTED commit-after-the-hook: failed on NoTornReopen
+DETECTED deletion-never-asks: failed on RefusedSurvives
+DETECTED refusal-takes-its-mark-away: failed on RefusedSurvives
+DETECTED another-tab-takes-all-marks: failed on FlyingSurvives
+DETECTED tab-registers-during-a-deletion: failed on HeldStays
+DETECTED deletion-does-not-look-for-tabs: failed on HeldStays
+DETECTED removal-forgets-its-claim: failed on NoDeadlock
+DETECTED pool-stops-polling: failed on Answered
+DETECTED claim-outlives-the-removal: failed on LetGo
+DETECTED open-marks-late: failed on FlyingSurvives
+WAIVED   TypeOK: Shape check only: no behaviour change breaks it without also breaking a property above it.
+covered  NeverOpenInARemoved (by no-fence-at-admission, claim-ignores-open-tabs, forget-removals)
+covered  GrantStands (by swap-without-compare)
+covered  RefusedSurvives (by deletion-never-asks, refusal-takes-its-mark-away)
+covered  FlyingSurvives (by another-tab-takes-all-marks, open-marks-late)
+covered  HeldStays (by tab-registers-during-a-deletion, deletion-does-not-look-for-tabs)
+covered  CommitIsFinal (by ask-again-after-commit)
+covered  NoTornReopen (by commit-after-the-hook)
+covered  NoDeadlock (by removal-forgets-its-claim)
+covered  Answered (by pool-stops-polling)
+covered  LetGo (by claim-outlives-the-removal)
+15 of 15 mutations detected
+exit 0

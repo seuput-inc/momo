@@ -1,0 +1,31 @@
+TLC (tla2tools release 1.8.0)  java 21 (cache)  spec WorkerReopen.tla
+  TLC reports itself as version 2026.11.06.222357
+ok    safety: no violation  (409867 distinct states, 2000069 generated, depth 43, 5.9s)
+  ... safety-three-opens still running (30 s)
+  ... every-open-answered still running (30 s)
+  ... every-open-answered-beside-a-plain-tab still running (30 s)
+  [every-open-answered-beside-a-plain-tab] Progress(42) at 2026-12-23 00:58:05: 756,436 states generated, 154,781 distinct states found, 0 states left on queue.
+  [every-open-answered] Progress(43) at 2026-12-23 00:58:15: 1,221,537 states generated, 250,522 distinct states found, 0 states left on queue.
+  ... safety-three-opens still running (60 s)
+  [safety-three-opens] Progress(24) at 2026-12-23 00:58:19: 20,655,355 states generated (19,875,916 s/min), 3,772,977 distinct states found (3,547,559 ds/min), 243,162 states left on queue.
+  ... every-open-answered-beside-a-plain-tab still running (75 s)
+  ... safety-three-opens still running (95 s)
+ok    safety-three-opens: no violation  (5373326 distinct states, 31750052 generated, depth 50, 96.4s)
+ok    deadlock-free: no violation  (409867 distinct states, 2000069 generated, depth 43, 7.3s)
+ok    every-open-answered: no violation  (250522 distinct states, 1221537 generated, depth 43, 61.5s)
+  ... every-open-answered-beside-a-plain-tab still running (105 s)
+ok    every-open-answered-beside-a-plain-tab: no violation  (154781 distinct states, 756436 generated, depth 42, 116.8s)
+ok    F1-hook-then-taken-back: invariant CommitIsFinal (as expected)  (91283 distinct states, 329665 generated, depth 12, 1.2s)
+ok    F1-torn-worktree-opens: invariant NoTornReopen (as expected)  (187566 distinct states, 787618 generated, depth 16, 2.2s)
+ok    F2-native-folder-missing-unmarked: invariant RefusedSurvives (as expected)  (5459 distinct states, 19126 generated, depth 12, 0.5s)
+ok    F3-local-open-marked-late: invariant FlyingSurvives (as expected)  (1499 distinct states, 4483 generated, depth 9, 0.4s)
+ok    F4-folder-question-unmarked: invariant RefusedSurvives (as expected)  (2131 distinct states, 6775 generated, depth 9, 0.4s)
+ok    F5-opens-a-deleted-folder: invariant NeverOpenInARemoved (as expected)  (19151 distinct states, 53033 generated, depth 8, 0.7s)
+ok    F6-one-shared-mark: invariant RefusedSurvives (as expected)  (84772 distinct states, 303808 generated, depth 11, 1.2s)
+ok    F6-one-shared-mark-in-flight: invariant FlyingSurvives (as expected)  (73046 distinct states, 254612 generated, depth 11, 1.0s)
+ok    sanity-NeverRefusedByACommit: invariant NeverRefusedByACommit (as expected)  (52926 distinct states, 171366 generated, depth 10, 0.9s)
+ok    sanity-NeverRetired: invariant NeverRetired (as expected)  (19028 distinct states, 52672 generated, depth 8, 0.6s)
+ok    sanity-NeverSpared: invariant NeverSpared (as expected)  (19026 distinct states, 52663 generated, depth 8, 0.6s)
+ok    sanity-NeverTakenBack: invariant NeverTakenBack (as expected)  (47823 distinct states, 152228 generated, depth 10, 0.9s)
+ok    sanity-NeverTorn: invariant NeverTorn (as expected)  (139692 distinct states, 554804 generated, depth 14, 1.7s)
+PASS  matrix: all 18 runs ended as expected

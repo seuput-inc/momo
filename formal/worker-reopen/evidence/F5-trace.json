@@ -1,0 +1,335 @@
+{
+  "spec": "formal/worker-reopen/tla/WorkerReopen.tla",
+  "name": "MC_bug_removed.cfg",
+  "config": "MC_bug_removed.cfg",
+  "ok": false,
+  "expect": "pass",
+  "durationMs": 616,
+  "outcome": "invariant",
+  "property": "NeverOpenInARemoved",
+  "stats": {
+    "generated": 53033,
+    "distinct": 19151,
+    "queue": 8333,
+    "depth": 8
+  },
+  "trace": [
+    {
+      "step": 1,
+      "action": "Init",
+      "changed": {
+        "folder": "\"whole\"",
+        "trouble": "FALSE",
+        "fence": "\"none\"",
+        "auto": "\"rest\"",
+        "hook": "FALSE",
+        "mark": "FALSE",
+        "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+        "own": "TRUE",
+        "kind": "(o1 :> \"stock\" @@ o2 :> \"stock\")",
+        "wavered": "FALSE",
+        "lost": "\"no\"",
+        "person": "\"rest\"",
+        "removed": "FALSE",
+        "session": "\"kept\"",
+        "mutating": "\"none\"",
+        "asking": "{}",
+        "refused": "FALSE"
+      }
+    },
+    {
+      "step": 2,
+      "action": "Hear(o1)",
+      "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+      "changed": {
+        "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"read\" @@ o2 :> \"idle\")",
+        "asking": "{} -> {o1}"
+      }
+    },
+    {
+      "step": 3,
+      "action": "ReadFolder(o1)",
+      "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:229-268",
+      "changed": {
+        "pc": "(o1 :> \"read\" @@ o2 :> \"idle\") -> (o1 :> \"acquire\" @@ o2 :> \"idle\")"
+      }
+    },
+    {
+      "step": 4,
+      "action": "Acquire(o1)",
+      "code": "native/momo/crates/core/src/pool/windows.rs:802-825",
+      "changed": {
+        "pc": "(o1 :> \"acquire\" @@ o2 :> \"idle\") -> (o1 :> \"admit\" @@ o2 :> \"idle\")"
+      }
+    },
+    {
+      "step": 5,
+      "action": "PersonRemoves",
+      "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:533-536",
+      "changed": {
+        "fence": "\"none\" -> \"committed\"",
+        "person": "\"rest\" -> \"git\""
+      }
+    },
+    {
+      "step": 6,
+      "action": "PersonGit",
+      "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:843-848",
+      "changed": {
+        "folder": "\"whole\" -> \"gone\"",
+        "person": "\"git\" -> \"drop\"",
+        "removed": "FALSE -> TRUE"
+      }
+    },
+    {
+      "step": 7,
+      "action": "PersonDrops",
+      "code": "native/momo/crates/core/src/pool/removing.rs:117-131",
+      "changed": {
+        "fence": "\"committed\" -> \"none\"",
+        "person": "\"drop\" -> \"rest\""
+      }
+    },
+    {
+      "step": 8,
+      "action": "Admit(o1)",
+      "code": "native/momo/crates/core/src/pool/windows.rs:715-773, native/momo/crates/core/src/pool/removing.rs:157-195",
+      "changed": {
+        "pc": "(o1 :> \"admit\" @@ o2 :> \"idle\") -> (o1 :> \"reserved\" @@ o2 :> \"idle\")"
+      },
+      "violation": true
+    }
+  ],
+  "rows": [
+    {
+      "n": 1,
+      "step": "Init",
+      "code": [],
+      "changed": {
+        "folder": {
+          "to": "\"whole\""
+        },
+        "trouble": {
+          "to": "FALSE"
+        },
+        "fence": {
+          "to": "\"none\""
+        },
+        "auto": {
+          "to": "\"rest\""
+        },
+        "hook": {
+          "to": "FALSE"
+        },
+        "mark": {
+          "to": "FALSE"
+        },
+        "pc": {
+          "to": "(o1 :> \"idle\" @@ o2 :> \"idle\")"
+        },
+        "own": {
+          "to": "TRUE"
+        },
+        "kind": {
+          "to": "(o1 :> \"stock\" @@ o2 :> \"stock\")"
+        },
+        "wavered": {
+          "to": "FALSE"
+        },
+        "lost": {
+          "to": "\"no\""
+        },
+        "person": {
+          "to": "\"rest\""
+        },
+        "removed": {
+          "to": "FALSE"
+        },
+        "session": {
+          "to": "\"kept\""
+        },
+        "mutating": {
+          "to": "\"none\""
+        },
+        "asking": {
+          "to": "{}"
+        },
+        "refused": {
+          "to": "FALSE"
+        }
+      }
+    },
+    {
+      "n": 2,
+      "step": "Hear(o1)",
+      "action": "Hear",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 104,
+        "col": 5,
+        "endLine": 107,
+        "endCol": 65
+      },
+      "code": [
+        "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142"
+      ],
+      "changed": {
+        "pc": {
+          "from": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+          "to": "(o1 :> \"read\" @@ o2 :> \"idle\")"
+        },
+        "asking": {
+          "from": "{}",
+          "to": "{o1}"
+        }
+      }
+    },
+    {
+      "n": 3,
+      "step": "ReadFolder(o1)",
+      "action": "ReadFolder",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 139,
+        "col": 5,
+        "endLine": 150,
+        "endCol": 57
+      },
+      "code": [
+        "native/momo/crates/core/src/ipc/tabs/opening.rs:229-268"
+      ],
+      "changed": {
+        "pc": {
+          "from": "(o1 :> \"read\" @@ o2 :> \"idle\")",
+          "to": "(o1 :> \"acquire\" @@ o2 :> \"idle\")"
+        }
+      }
+    },
+    {
+      "n": 4,
+      "step": "Acquire(o1)",
+      "action": "Acquire",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 154,
+        "col": 5,
+        "endLine": 163,
+        "endCol": 57
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/windows.rs:802-825"
+      ],
+      "changed": {
+        "pc": {
+          "from": "(o1 :> \"acquire\" @@ o2 :> \"idle\")",
+          "to": "(o1 :> \"admit\" @@ o2 :> \"idle\")"
+        }
+      }
+    },
+    {
+      "n": 5,
+      "step": "PersonRemoves",
+      "action": "PersonRemoves",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 372,
+        "col": 5,
+        "endLine": 374,
+        "endCol": 69
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/desktop_gui/repository.rs:533-536"
+      ],
+      "changed": {
+        "fence": {
+          "from": "\"none\"",
+          "to": "\"committed\""
+        },
+        "person": {
+          "from": "\"rest\"",
+          "to": "\"git\""
+        }
+      }
+    },
+    {
+      "n": 6,
+      "step": "PersonGit",
+      "action": "PersonGit",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 378,
+        "col": 5,
+        "endLine": 381,
+        "endCol": 59
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/desktop_gui/repository.rs:843-848"
+      ],
+      "changed": {
+        "folder": {
+          "from": "\"whole\"",
+          "to": "\"gone\""
+        },
+        "person": {
+          "from": "\"git\"",
+          "to": "\"drop\""
+        },
+        "removed": {
+          "from": "FALSE",
+          "to": "TRUE"
+        }
+      }
+    },
+    {
+      "n": 7,
+      "step": "PersonDrops",
+      "action": "PersonDrops",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 385,
+        "col": 5,
+        "endLine": 386,
+        "endCol": 69
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/removing.rs:117-131"
+      ],
+      "changed": {
+        "fence": {
+          "from": "\"committed\"",
+          "to": "\"none\""
+        },
+        "person": {
+          "from": "\"drop\"",
+          "to": "\"rest\""
+        }
+      }
+    },
+    {
+      "n": 8,
+      "step": "Admit(o1)",
+      "action": "Admit",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 168,
+        "col": 5,
+        "endLine": 181,
+        "endCol": 86
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/windows.rs:715-773",
+        "native/momo/crates/core/src/pool/removing.rs:157-195"
+      ],
+      "changed": {
+        "pc": {
+          "from": "(o1 :> \"admit\" @@ o2 :> \"idle\")",
+          "to": "(o1 :> \"reserved\" @@ o2 :> \"idle\")"
+        }
+      },
+      "violation": true
+    }
+  ],
+  "tlcVersion": "2026.11.06.222357",
+  "message": "Invariant NeverOpenInARemoved is violated.",
+  "warnings": []
+}

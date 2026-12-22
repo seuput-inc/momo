@@ -868,7 +868,14 @@ mod peer_tests {
             refused["error"]["code"], "sessions_unavailable",
             "{refused}"
         );
-        assert!(crate::sessions::deleted::asked(&worker, None));
+        assert!(crate::sessions::deleted::asked(&worker));
+        // `formal/worker-reopen` F6: another view of it that comes back by itself takes nobody's mark away.
+        peer::test_view_ended(&wire.peer, "r6").await;
+        let ended = wire
+            .request("tab.open", json!({"rtab":"r6","sessionPath":worker}))
+            .await;
+        assert_eq!(ended["error"]["code"], "view_ended", "{ended}");
+        assert!(crate::sessions::deleted::asked(&worker));
         let deleted = bot.join("deleted.jsonl").to_string_lossy().into_owned();
         crate::sessions::deleted::add_of(&deleted, None, None);
         let gone = wire

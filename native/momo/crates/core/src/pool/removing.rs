@@ -6,7 +6,7 @@
 //!   the open, which waited for that, goes on.
 //! - `Yielding` → `Committed`: git deletes the folder now. An open is refused, as by any other removal.
 //!
-//! One compare-and-swap decides, so never both.
+//! One compare-and-swap decides, so never both, and nothing after it changes the answer. Model: `formal/worker-reopen`.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,7 +32,20 @@ pub(super) struct Fence {
     held: watch::Receiver<()>,
 }
 
-pub(super) type Fences = HashMap<PathBuf, Fence>;
+#[derive(Default)]
+pub(super) struct Fences {
+    held: HashMap<PathBuf, Fence>,
+    /// Folders a removal deleted since this core started, and which removal it was. An open that saw the folder just
+    /// before must not take its place once the claim is gone.
+    deleted: HashMap<PathBuf, u64>,
+    removals: u64,
+}
+
+impl Fences {
+    fn is_empty(&self) -> bool {
+        self.held.is_empty() && self.deleted.is_empty()
+    }
+}
 
 impl Fence {
     /// An open wants the folder: whether the removal gives it up.
@@ -68,10 +81,10 @@ impl Claim {
         };
         ctx.with(|pool| {
             let fences = &mut pool.desktop.as_mut()?.removing;
-            if fences.contains_key(path) {
+            if fences.held.contains_key(path) {
                 return None;
             }
-            fences.insert(path.into(), fence);
+            fences.held.insert(path.into(), fence);
             Some(())
         })?;
         Some(Claim {
@@ -82,22 +95,36 @@ impl Claim {
         })
     }
 
-    /// The removal's last word before it changes anything: false once an open wants the folder. From true on, opens
-    /// are refused. Shared with git's removal, which runs off the pool's thread.
-    pub(super) fn commit(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+    /// The removal's last word before it changes anything: false once an open wants the folder, or `asked` knows of
+    /// one still on its way. From true on it stays true, whoever comes, and opens are refused: an archive hook may
+    /// have taken the folder apart by the time git asks again. Shared with git's removal, which runs off the pool's
+    /// thread.
+    pub(super) fn commit(
+        &self,
+        asked: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> impl Fn() -> bool + Send + Sync + 'static {
         let state = self.state.clone();
         move || {
-            let was = state.compare_exchange(YIELDING, COMMITTED, SeqCst, SeqCst);
-            matches!(was, Ok(_) | Err(COMMITTED))
+            state.load(SeqCst) == COMMITTED
+                || !asked()
+                    && state
+                        .compare_exchange(YIELDING, COMMITTED, SeqCst, SeqCst)
+                        .is_ok()
         }
     }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
+        let deleted = self.state.load(SeqCst) == COMMITTED && !self.path.exists();
         self.ctx.with(|pool| {
             if let Some(desktop) = &mut pool.desktop {
-                desktop.removing.remove(&self.path);
+                let fences = &mut desktop.removing;
+                fences.held.remove(&self.path);
+                if deleted {
+                    fences.removals += 1;
+                    fences.deleted.insert(self.path.clone(), fences.removals);
+                }
             }
         });
     }
@@ -109,8 +136,22 @@ pub(super) enum Way {
     Clear,
     /// A removal gave the folder up: check the rest of the admission again.
     Waited,
-    /// A removal has it.
+    /// A removal has it, or has deleted it.
     Refused,
+}
+
+/// The real folder `cwd` names, also when it, or folders above it, are gone.
+async fn real(cwd: &str) -> PathBuf {
+    let cwd = Path::new(cwd);
+    for above in cwd.ancestors() {
+        if let Some(real) = momo_base::fs::disk::real(above).await {
+            return match cwd.strip_prefix(above) {
+                Ok(rest) if rest != Path::new("") => real.join(rest),
+                _ => real,
+            };
+        }
+    }
+    cwd.into()
 }
 
 pub(super) async fn way(ctx: &Ctx, cwd: &str) -> Way {
@@ -118,26 +159,97 @@ pub(super) async fn way(ctx: &Ctx, cwd: &str) -> Way {
     if none() {
         return Way::Clear;
     }
-    let path = momo_base::fs::disk::real(cwd)
-        .await
-        .unwrap_or_else(|| cwd.into());
-    let fence = ctx.with(|p| {
-        let fences = &p.desktop.as_ref()?.removing;
-        let path = path.to_string_lossy();
-        fences
-            .iter()
-            .find(|(root, _)| crate::disk::cleanup_holds(&root.to_string_lossy(), &path))
-            .map(|(_, fence)| fence.clone())
-    });
-    let Some(fence) = fence else {
-        return Way::Clear;
-    };
-    if !fence.want()
-        || tokio::time::timeout(YIELD_WAIT, fence.released())
-            .await
-            .is_err()
-    {
-        return Way::Refused;
+    let path = real(cwd).await;
+    let holds =
+        |root: &Path| crate::disk::cleanup_holds(&root.to_string_lossy(), &path.to_string_lossy());
+    // The last removal that deleted the folder when it was seen to be there again.
+    let mut seen = 0;
+    loop {
+        let (fence, deleted) = ctx.with(|p| {
+            let Some(desktop) = &p.desktop else {
+                return (None, 0);
+            };
+            let fences = &desktop.removing;
+            let held = fences.held.iter().find(|(root, _)| holds(root));
+            let deleted = fences.deleted.iter().filter(|(root, _)| holds(root));
+            (
+                held.map(|(_, fence)| fence.clone()),
+                deleted.map(|(_, removal)| *removal).max().unwrap_or(0),
+            )
+        });
+        if let Some(fence) = fence {
+            let released = fence.want()
+                && tokio::time::timeout(YIELD_WAIT, fence.released())
+                    .await
+                    .is_ok();
+            return if released { Way::Waited } else { Way::Refused };
+        }
+        if deleted <= seen {
+            return Way::Clear;
+        }
+        if !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
+            return Way::Refused;
+        }
+        seen = deleted;
     }
-    Way::Waited
+}
+
+/// Whether an open waits for the removal of `path` to give it up.
+#[cfg(test)]
+pub(super) fn wanted(ctx: &Ctx, path: &Path) -> bool {
+    ctx.with(|p| {
+        let fence = p.desktop.as_ref()?.removing.held.get(path)?;
+        Some(fence.state.load(SeqCst) == WANTED)
+    }) == Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_open_and_a_removal_never_both_get_the_folder() {
+        let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let path = momo_base::fs::disk::real(profile.path()).await.unwrap();
+        let fence =
+            |ctx: &Ctx| ctx.with(|p| p.desktop.as_ref().unwrap().removing.held[&path].clone());
+        // The open first: the removal keeps the folder, however often it asks, and a second open waits too.
+        let claim = Claim::take(&ctx, &path, true).unwrap();
+        let commit = claim.commit(|| false);
+        assert!(fence(&ctx).want() && wanted(&ctx, &path));
+        assert!(!commit() && !commit());
+        assert!(fence(&ctx).want());
+        let waiting = fence(&ctx).released();
+        drop(claim);
+        waiting.await;
+        assert!(matches!(
+            way(&ctx, &path.to_string_lossy()).await,
+            Way::Clear
+        ));
+
+        // An open still on its way to the fence: the removal gives way, but does not wait for it.
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let claim = Claim::take(&ctx, &path, true).unwrap();
+        let commit = claim.commit({
+            let asked = asked.clone();
+            move || asked.load(SeqCst)
+        });
+        assert!(!commit());
+        // The removal first: no open changes that any more, at the fence or on its way.
+        asked.store(false, SeqCst);
+        assert!(commit());
+        asked.store(true, SeqCst);
+        assert!(!fence(&ctx).want());
+        assert!(commit());
+        drop(claim);
+
+        // A removal somebody asked for yields to nobody.
+        let claim = Claim::take(&ctx, &path, false).unwrap();
+        assert!(!fence(&ctx).want());
+        assert!(claim.commit(|| true)());
+        assert!(matches!(
+            way(&ctx, &path.to_string_lossy()).await,
+            Way::Refused
+        ));
+    }
 }

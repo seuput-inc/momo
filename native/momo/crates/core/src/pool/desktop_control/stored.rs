@@ -64,7 +64,17 @@ pub(super) fn record(ctx: &Ctx, req: &Value) -> R<()> {
     Ok(())
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// The catalog's rows, in place of a stock storage that would list them.
+    pub(super) static LISTED: Box<dyn Fn() -> Value>;
+}
+
 pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {
+    #[cfg(test)]
+    if let Ok(rows) = LISTED.try_with(|rows| rows()) {
+        return Ok(rows);
+    }
     let profile = profile(ctx)?;
     let device = req["device"].as_str();
     let for_agents = req["forAgents"] == true;

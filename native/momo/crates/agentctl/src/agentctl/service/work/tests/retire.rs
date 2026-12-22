@@ -886,7 +886,7 @@ async fn a_session_whose_reopening_the_removal_refused_is_not_deleted() {
     assert_eq!(removals_of(&asked).len(), 1);
     assert!(deletes(&deleted).is_empty(), "{:?}", deletes(&deleted));
 
-    marks::opened(&file, None);
+    marks::opened(&file);
     control.retire_stored_workers().await;
     assert_eq!(deletes(&deleted), vec![file]);
 }

@@ -393,8 +393,7 @@ async fn cleanup_stock_file<F: Future<Output = Result<(), Fault>>>(
 /// Asked last, once `Mutation` refuses new opens: a deletion nobody asked for gives way to whoever is opening the
 /// session or was just refused (its worktree was being removed), though no tab holds it.
 fn spared(path: &str, payload: &Value) -> Result<(), Fault> {
-    let backend = serde_json::from_value(payload["backend"].clone()).ok();
-    if payload["onlyIfClosed"] == true && deleted::asked(path, backend) {
+    if payload["onlyIfClosed"] == true && deleted::asked(path) {
         return Err(running());
     }
     Ok(())
@@ -483,6 +482,7 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
                     .await?
             {
                 _promoted_lock = Mutation::begin(&confirmed, None)?;
+                spared(&confirmed, payload)?;
                 // Never take the promoted conversation from a tab that reopened it.
                 let payload = json!({"onlyIfClosed":true,"backend":backend,"resumeHandle":{"backend":backend,"nativeId":confirmed}});
                 let Some(Native::Journal(confirmed_owner)) =
@@ -1259,7 +1259,7 @@ mod tests {
             if mode == "auto" {
                 let result = super::super::tests::worker_delete(profile, target.clone()).await;
                 spared = Some((result.map_err(|f| f.code.to_string()), file.exists()));
-                deleted::opened(file.to_str().unwrap(), None);
+                deleted::opened(file.to_str().unwrap());
             }
             let result = super::super::tests::worker_delete(profile, target).await;
             results.push((file, history, result));

@@ -19,7 +19,6 @@ use super::super::host::canonical_local_path_key;
 use super::super::text::waits;
 use super::super::types::{ControlTab, StoredSession, TabStatus};
 use super::auto::{SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp};
-use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
 use crate::sessions::deleted;
@@ -30,19 +29,6 @@ const STORED_RECHECK_MS: f64 = 10.0 * 60_000.0;
 
 /// Who a stored retirement names in the session's fate.
 const RETIRED_BY: &str = "Momo (the worker delivered its result)";
-
-/// Every backend whose conversations the catalog lists under a `momo-journal:` ref.
-const JOURNAL_BACKENDS: [BackendId; 9] = [
-    BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
-    BackendId::ProviderCli(ProviderCliKind::Codex),
-    BackendId::ProviderCli(ProviderCliKind::Antigravity),
-    BackendId::ProviderCli(ProviderCliKind::GenericPty),
-    BackendId::DirectApi(DirectApiProvider::Anthropic),
-    BackendId::DirectApi(DirectApiProvider::OpenAi),
-    BackendId::DirectApi(DirectApiProvider::Google),
-    BackendId::DirectApi(DirectApiProvider::OpenRouter),
-    BackendId::DirectApi(DirectApiProvider::OpenAiCompatible),
-];
 
 /// A local session file's key that a Windows spelling (case, separators, a verbatim prefix) does not change.
 fn file_key(path: &str) -> Option<String> {
@@ -65,7 +51,7 @@ fn lists(listed: &str, session: &str, session_file: Option<&str>) -> bool {
     else {
         return false;
     };
-    JOURNAL_BACKENDS
+    deleted::JOURNAL_BACKENDS
         .iter()
         .filter(|backend| backend.canonical_name() == name)
         .filter_map(|backend| {
@@ -78,7 +64,7 @@ fn lists(listed: &str, session: &str, session_file: Option<&str>) -> bool {
 /// Whether someone is opening the local saved session `session`, or was refused while its worktree was being removed.
 /// No tab holds it then, yet it is theirs: the pass leaves it, and its worktree, until a tab opened and closed again.
 fn wanted(session: &str) -> bool {
-    deleted::asked(session, None)
+    deleted::asked(session)
 }
 
 /// Whether a live tab holds the saved session `session` on `device`.

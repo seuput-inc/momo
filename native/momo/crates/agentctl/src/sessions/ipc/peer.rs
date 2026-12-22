@@ -260,6 +260,11 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
             if params.get("restore").is_some_and(|v| !v.is_boolean()) {
                 return Err(invalid());
             }
+            // A device asks for the folder right before it opens the session. Its tab.open is a round trip away, or
+            // never comes when the folder is missing.
+            if method == "sessions.folder" && !native {
+                deleted::ask(path, None);
+            }
             let mut info = if native {
                 if method == "sessions.folder" {
                     return Ok(json!({"folder":null,"missing":false,"saved":null}));
@@ -272,10 +277,6 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
                 json!(info["kind"].as_str().unwrap_or("agent"))
             } else {
                 restore_folder(&ctx, path, &mut info, params["restore"] == true).await?;
-                // A device asks right before it opens the session, and stops at this answer.
-                if info["missing"] == true {
-                    deleted::ask(path, None);
-                }
                 json!({"folder":info["folder"],"missing":info["missing"],"saved":info["saved"]})
             });
         }
