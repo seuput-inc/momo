@@ -134,8 +134,13 @@ async function requestContext(
 	const ask = async (memory: boolean) => {
 		const id = randomUUID();
 		const { promise, resolve } = Promise.withResolvers<ContextReply | undefined>();
-		pending.set(id, resolve);
-		const timer = setTimeout(() => resolve(undefined), 1000);
+		const finish = (reply?: ContextReply) => {
+			pending.delete(id);
+			clearTimeout(timer);
+			resolve(reply);
+		};
+		const timer = setTimeout(finish, 1000);
+		pending.set(id, finish);
 		try {
 			env.emit({
 				type: "work_context",
@@ -146,11 +151,11 @@ async function requestContext(
 				...(memory && { memory: true }),
 				...(memory && request.cursor && { cursor: request.cursor }),
 			});
-			return { id, ...(await promise) };
-		} finally {
-			clearTimeout(timer);
-			pending.delete(id);
+		} catch (error) {
+			finish();
+			throw error;
 		}
+		return { id, ...(await promise) };
 	};
 	try {
 		const [work, memory] = await Promise.all([
@@ -189,12 +194,12 @@ export function install(pi: BotHost): void {
 	// of MEMORY.md. A new instance, a fork or a lost note starts fresh.
 	let held: { id: string; bot: string; cursor: object } | undefined;
 	let generation = 0;
-	let restoring = true;
+	let projection: "restore" | "prompt" | undefined = "restore";
 	const reset = (_event: unknown, ctx: WorkContext) => {
 		if (ctx.agent.kind !== "main") return;
 		held = undefined;
 		generation++;
-		restoring = true;
+		projection = "restore";
 		armWorkContext(ctx);
 	};
 	for (const name of ["session_compact", "session_start", "session_switch", "session_branch", "session_tree"] as const)
@@ -204,14 +209,17 @@ export function install(pi: BotHost): void {
 	// In that case include a snapshot in this projection only. It cannot
 	// establish a cursor since stock never journals this tail.
 	installContextHook(pi, WORK_CONTEXT, async (event: { messages: readonly unknown[] }, ctx: WorkContext) => {
-		if (ctx.agent.kind !== "main" || !event.messages.length) return;
+		if (ctx.agent.kind !== "main" || !event.messages.length || !projection) return;
+		// Stock may re-arm the hook at agent_start or keep it installed.
+		// Consume the request before awaiting and never replay an authorized tail.
+		const restoring = projection === "restore";
+		projection = undefined;
 		const at = generation;
 		const context = latestBot(ctx.sessionManager.getBranch());
 		const result = await requestContext(ctx, context, { work: true, memory: restoring });
 		if (at !== generation || !result) return;
 		const content = [result.live, result.memory?.note].filter(Boolean).join("\n\n");
 		if (!content) return;
-		armWorkContext(ctx);
 		return {
 			messages: [
 				...event.messages,
@@ -249,14 +257,16 @@ export function install(pi: BotHost): void {
 		// Before the turn's first tool call, whatever loaded or arrived since.
 		holdJournalScope(pi, branch, false);
 		const context = latestBot(branch);
-		const at = generation;
+		const at = ++generation;
+		projection = undefined;
 		const previous =
 			held && held.bot === context?.bot.id && latestNote(branch).memoryId === held.id ? held : undefined;
 		const result = context
 			? await requestContext(ctx, context, { memory: true, cursor: previous?.cursor })
 			: undefined;
 		if (at !== generation || (context && !result)) return;
-		restoring = false;
+		projection = "prompt";
+		armWorkContext(ctx);
 		const memory = result?.memory;
 		if (context && memory?.note) held = { id: memory.id, bot: context.bot.id, cursor: memory.cursor };
 		else held = memory ? previous : undefined;

@@ -26,7 +26,7 @@ describe("offline bot decisions", () => {
 	it("recalls every relevant memory in every ordering and rejects the old baseline", () => {
 		for (const extended of [false, true]) {
 			const scores = bridgeScores(extended);
-			const expected = extended ? 25 : 5;
+			const expected = extended ? 11 * 7 : 11;
 			expect(scores.memoryRecall).toEqual([expected, expected]);
 			expect(scores.memoryPrecision).toEqual([expected, expected]);
 			const result = report({ ...native, ...scores });

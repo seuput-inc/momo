@@ -174,11 +174,43 @@ use crate::agent::journal::{
     image_reference_len, usable_session_title,
 };
 
-async fn include_recovery(recovery: Option<super::handoff::Recovery>, input: &mut TurnInput) {
-    if let Some(recovery) = recovery
-        && let Some(note) = recovery.current().await
-    {
-        context_compiler::append_turn_context(input, &note);
+fn interrupted_turn(generation: u64, turn_gen: u64, turn_id: String) -> super::lane::Msg {
+    super::lane::Msg::AgentEvent {
+        generation,
+        turn_gen: Some(turn_gen),
+        event: Box::new(AgentEvent::TurnFinished {
+            turn_id: Some(turn_id),
+            reason: TurnFinishReason::Interrupted,
+            resume_handle: None,
+        }),
+    }
+}
+
+struct PreparedContext {
+    recovery: Option<super::handoff::PreparedRecovery>,
+    memory: Option<memory::Prepared>,
+}
+
+impl PreparedContext {
+    async fn prepare(
+        recovery: Option<super::handoff::Recovery>,
+        memory: Option<memory::Request>,
+    ) -> Self {
+        let (recovery, memory) = tokio::join!(
+            async { recovery?.prepare_note().await },
+            memory::prepare(memory)
+        );
+        Self { recovery, memory }
+    }
+
+    // Synchronous at the send boundary. Neither check reads the worktree or MEMORY.md.
+    fn inject(self, input: &mut TurnInput) {
+        if let Some(note) = self.recovery.and_then(|recovery| recovery.current()) {
+            context_compiler::append_turn_context(input, &note);
+        }
+        if let Some(memory) = self.memory {
+            memory.inject(input);
+        }
     }
 }
 
@@ -2050,12 +2082,20 @@ fn parse_turn_attachments(
 struct TurnGenState {
     turn_gen: u64,
     active_turn_in_flight: bool,
+    // An idle steer can still be preparing before its fallback has a turn id.
+    cancel_epoch: u64,
     active_turn_id: Option<String>,
     superseded_turns: u64,
     turn_id_generations: HashMap<String, u64>,
 }
 
 impl TurnGenState {
+    fn can_submit(&self, generation: u64, cancel_epoch: u64) -> bool {
+        self.turn_gen == generation
+            && self.active_turn_in_flight
+            && self.cancel_epoch == cancel_epoch
+    }
+
     fn record_turn_id_gen(&mut self, turn_id: String, turn_gen: u64) {
         if self.turn_id_generations.len() >= 64
             && let Some(oldest_key) = self
@@ -5639,6 +5679,8 @@ impl AgentBackend {
                 );
                 self.include_bot_note(&mut input);
                 let recovery = self.recovery(tab);
+                let turn_state = Arc::clone(&self.turn_state);
+                let cancel_epoch = turn_state.relock().cancel_epoch;
                 let registered_backend = self.account_id.as_ref().map(|_| self.backend);
                 let response_command = if wire_command == "steer" {
                     "steer"
@@ -5666,35 +5708,45 @@ impl AgentBackend {
                             });
                         }
                     }
+                    // Retire a stale CLI before waiting on the worktree so a newer
+                    // startup cannot overtake its shutdown. Release the gate for I/O.
+                    if let Some((_, _, Some(stale), _, _, _, gate)) = &lazy_start {
+                        let _guard = gate.lock().await;
+                        let mut session = stale.session.lock().await;
+                        let _ = stale.adapter.stop(&mut session).await;
+                    }
+                    let context = PreparedContext::prepare(recovery, memory).await;
                     let mut submitted = false;
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
-                        include_recovery(recovery, &mut input).await;
-                        if let Some(memory) = memory {
-                            memory.inject(&mut input);
+                        // Stop can reach the adapter while this prompt is still being
+                        // prepared. Do not start a turn behind its own interrupt.
+                        if turn_state.relock().can_submit(turn_gen, cancel_epoch) {
+                            context.inject(&mut input);
+                            submitted = true;
+                            adapter.send_turn(&guard, input).await
+                        } else {
+                            let _ =
+                                inbox.send(interrupted_turn(generation, turn_gen, turn_id.clone()));
+                            Ok(())
                         }
-                        submitted = true;
-                        adapter.send_turn(&guard, input).await
                     } else if let Some((
                         adapter,
                         spec,
-                        stale,
+                        _,
                         policy_shared,
                         my_epoch,
                         latest_epoch,
                         start_gate,
                     )) = lazy_start
                     {
+                        let superseded = || AgentError::Protocol {
+                            message: "Backend startup was superseded by a newer selection"
+                                .to_owned(),
+                        };
                         let _guard = start_gate.lock().await;
-                        if let Some(stale) = stale {
-                            let mut session = stale.session.lock().await;
-                            let _ = stale.adapter.stop(&mut session).await;
-                        }
                         if *latest_epoch.borrow() != my_epoch {
-                            Err(AgentError::Protocol {
-                                message: "Backend startup was superseded by a newer selection"
-                                    .to_owned(),
-                            })
+                            Err(superseded())
                         } else {
                             let mut spec = spec;
                             let (start_mode, start_allow) = *policy_shared.relock();
@@ -5704,11 +5756,7 @@ impl AgentBackend {
                                 Ok(mut session) => {
                                     if *latest_epoch.borrow() != my_epoch {
                                         let _ = adapter.stop(&mut session).await;
-                                        Err(AgentError::Protocol {
-                                            message:
-                                                "Backend startup was superseded by a newer selection"
-                                                    .to_owned(),
-                                        })
+                                        Err(superseded())
                                     } else {
                                         // Re-check approval policy before sending the first prompt (#9).
                                         let (cur_mode, cur_allow) = *policy_shared.relock();
@@ -5733,11 +5781,11 @@ impl AgentBackend {
                                                 switch_reply: None,
                                             });
                                             Err(err)
+                                        } else if *latest_epoch.borrow() != my_epoch {
+                                            let _ = adapter.stop(&mut session).await;
+                                            Err(superseded())
                                         } else {
-                                            include_recovery(recovery, &mut input).await;
-                                            if let Some(memory) = memory {
-                                                memory.inject(&mut input);
-                                            }
+                                            context.inject(&mut input);
                                             submitted = true;
                                             let res = adapter.send_turn(&session, input).await;
                                             let history = adapter.session_messages(&session).await;
@@ -5899,7 +5947,10 @@ impl AgentBackend {
                 input.attachments = attachments;
                 self.choose_turn_options(parsed, &mut input);
                 let turn_state = Arc::clone(&self.turn_state);
-                let expected_turn_gen = self.current_turn_gen();
+                let (expected_turn_gen, cancel_epoch) = {
+                    let state = turn_state.relock();
+                    (state.turn_gen, state.cancel_epoch)
+                };
                 let preallocated_fallback = if !supports_mid_turn_steer {
                     let (new_gen, new_id) = self.begin_turn(requested_turn_id.clone());
                     streaming.store(true, Ordering::Relaxed);
@@ -5964,13 +6015,32 @@ impl AgentBackend {
                         Superseded,
                         Failed(AgentError),
                     }
+                    let memory = memory::prepare(memory).await;
                     let guard = session.lock().await;
-                    if let Some(memory) = memory {
+                    // An idle steer may open a new turn directly or fall back
+                    // after trying the transport. Fence both paths after I/O.
+                    let cancelled = !running && {
+                        let state = turn_state.relock();
+                        match &preallocated_fallback {
+                            Some((turn_gen, _)) => !state.can_submit(*turn_gen, cancel_epoch),
+                            None => {
+                                state.cancel_epoch != cancel_epoch
+                                    || state.turn_gen != expected_turn_gen
+                            }
+                        }
+                    };
+                    if !cancelled && let Some(memory) = memory {
                         memory.inject(&mut input);
                     }
                     let mut effective_turn_gen = input.turn_gen;
                     let mut effective_turn_id = input.turn_id.clone();
-                    let outcome = if preallocated_fallback.is_some() {
+                    let outcome = if cancelled {
+                        drop_prompt();
+                        if let Some((turn_gen, turn_id)) = preallocated_fallback {
+                            let _ = inbox.send(interrupted_turn(generation, turn_gen, turn_id));
+                        }
+                        SteerOutcome::Superseded
+                    } else if preallocated_fallback.is_some() {
                         match adapter.send_turn(&guard, input).await {
                             Ok(()) => SteerOutcome::Sent,
                             Err(error) => SteerOutcome::Failed(error),
@@ -5999,7 +6069,9 @@ impl AgentBackend {
                                 }
                                 let fallback_turn = {
                                     let mut state = turn_state.relock();
-                                    if state.turn_gen == expected_turn_gen {
+                                    if state.turn_gen == expected_turn_gen
+                                        && state.cancel_epoch == cancel_epoch
+                                    {
                                         Some(state.begin_turn(requested_turn_id))
                                     } else {
                                         None
@@ -6168,15 +6240,8 @@ impl AgentBackend {
                     (command == "abort_and_restore_queue").then(|| self.withdraw_queue());
                 if self.judge.cancel() {
                     if let Some((turn_gen, turn_id)) = &self.judge.admitted {
-                        let _ = inbox.send(super::lane::Msg::AgentEvent {
-                            generation,
-                            turn_gen: Some(*turn_gen),
-                            event: Box::new(AgentEvent::TurnFinished {
-                                turn_id: Some(turn_id.clone()),
-                                reason: TurnFinishReason::Interrupted,
-                                resume_handle: None,
-                            }),
-                        });
+                        let _ =
+                            inbox.send(interrupted_turn(generation, *turn_gen, turn_id.clone()));
                         return Ok(DispatchOutcome::Immediate(
                             json!({"id":req_id,"type":"response","command":command,"success":true,"data":restored}),
                         ));
@@ -6201,6 +6266,7 @@ impl AgentBackend {
                 let a2ui_cancels = self.withdraw_a2ui_forms();
                 self.outbox.extend(a2ui_cancels);
                 self.turn_observer.request_cancel();
+                self.turn_state.relock().cancel_epoch += 1;
                 tokio::spawn(async move {
                     let guard = session.lock().await;
                     for (request_id, decision) in denials {
@@ -7310,6 +7376,7 @@ impl AgentBackend {
         self.start_in_flight = false;
         {
             let mut state = self.turn_state.relock();
+            state.cancel_epoch += 1;
             state.active_turn_in_flight = false;
             state.superseded_turns = 0;
         }
@@ -8959,6 +9026,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn abort_during_prompt_preparation_prevents_late_submission() {
+        use super::super::lane::Msg;
+        for kind in ["prompt", "steer"] {
+            let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+            let (mut lane, inbox, mut rx) = started_lane(&adapter, None).await;
+            let session = Arc::clone(&lane.active.as_ref().unwrap().session);
+            let guard = session.lock().await;
+            let request = json!({"type":kind,"message":"continue"}).to_string();
+            for (seq, command) in [request.as_str(), r#"{"type":"abort"}"#]
+                .into_iter()
+                .enumerate()
+            {
+                lane.dispatch_command(
+                    command,
+                    "tab-bot",
+                    "/repo",
+                    seq as u64 + 1,
+                    1,
+                    0,
+                    inbox.clone(),
+                    &mut None,
+                )
+                .unwrap();
+            }
+            drop(inbox);
+            drop(guard);
+            let mut interrupted = false;
+            let mut replies = 0;
+            while replies < 2 {
+                match next_lane_msg(&mut rx).await.unwrap() {
+                    Msg::AgentCommandDone { result, seq, .. } => {
+                        if kind == "steer" && seq == 1 {
+                            assert_eq!(&*result.unwrap_err().code, "busy");
+                        } else {
+                            result.unwrap();
+                        }
+                        replies += 1;
+                    }
+                    Msg::AgentEvent { event, .. } => {
+                        interrupted |= matches!(
+                            *event,
+                            AgentEvent::TurnFinished {
+                                reason: TurnFinishReason::Interrupted,
+                                ..
+                            }
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            assert!(adapter.turns.lock().unwrap().is_empty());
+            assert!(interrupted);
+        }
+    }
+
+    #[tokio::test]
     async fn recovery_after_compaction_uses_only_current_owned_work() {
         use crate::agent::ProviderCliKind::{Antigravity, ClaudeCode, Codex};
         use crate::agentctl::journal::{
@@ -9067,7 +9190,9 @@ mod tests {
                 123,
             );
             let mut input = lane.turn_input("continue".into());
-            include_recovery(lane.recovery(tab), &mut input).await;
+            PreparedContext::prepare(lane.recovery(tab), None)
+                .await
+                .inject(&mut input);
             let text = input.system_prompt.unwrap();
             for expected in [
                 "목표 🚀",
@@ -9097,9 +9222,11 @@ mod tests {
             .unwrap();
             assert!(wrong.current().await.is_none());
             let pending = lane.recovery(tab).unwrap();
+            let prepared = lane.recovery(tab).unwrap().prepare_note().await.unwrap();
             state["deleted"] = json!({"byPath":[{"path":session,"at":1}]});
             apply_state(&port, seq + 1, &state.to_string()).unwrap();
             assert!(pending.current().await.is_none());
+            assert!(prepared.current().is_none());
             state["deleted"] = json!({});
             state["enabled"] = false.into();
             apply_state(&port, seq + 2, &state.to_string()).unwrap();
@@ -9259,15 +9386,24 @@ mod tests {
         };
         assign(1);
         let old = prepare();
+        let prepared = prepare().prepare_note().await.unwrap();
         assign(2);
         assert!(old.current().await.is_none());
+        assert!(prepared.current().is_none());
         let now = prepare().current().await.unwrap();
         assert!(
             now.contains("승인 기준") && now.contains("Stale") && !now.contains("Worker Passed")
         );
-        let pending = prepare();
+        let changed = prepare().prepare_note().await.unwrap();
+        control
+            .items()
+            .change("i952", |row| row.evidence.clear())
+            .unwrap()
+            .unwrap();
+        assert!(changed.current().is_none());
+        let pending = prepare().prepare_note().await.unwrap();
         control.bots().change("ada952", |bot| bot.paused = true);
-        assert!(pending.current().await.is_none());
+        assert!(pending.current().is_none());
         service::test_unregister(id);
         port.close();
     }

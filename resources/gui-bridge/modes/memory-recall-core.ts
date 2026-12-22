@@ -42,34 +42,41 @@ export function shouldRecall(prompt: string, agentKind: string | undefined): boo
 // Terms
 // ---------------------------------------------------------------------------------------------
 
-// Only whole, stemmed tokens share a concept. Expanding substrings would turn e.g. 캐시미어 into "cache".
-const ALIASES = new Map<string, string[]>();
-for (const group of [
-	["cache", "캐시", "caches", "cached", "caching"],
-	["invalidation", "무효화", "invalidate", "invalidated"],
-	["session", "세션", "sessions"],
-	["recovery", "복구", "recover"],
-	["memory", "메모리"],
-	["database", "데이터베이스", "db"],
-	["backup", "백업", "backups"],
-	["server", "서버", "servers"],
-	["network", "네트워크"],
-	["timeout", "타임아웃", "timeouts"],
-	["retry", "재시도", "retries"],
-	["error", "오류", "에러", "errors"],
-	["log", "로그", "logs"],
-	["permission", "권한", "permissions"],
-	["authentication", "인증"],
-	["build", "빌드", "builds"],
-	["test", "테스트", "tests", "testing"],
-	["release", "릴리스", "릴리즈", "releases"],
-	["deployment", "배포", "deploy", "deployments"],
-	["rollback", "롤백"],
-	["update", "업데이트", "updates"],
-	["signing", "서명"],
-]) {
-	for (const term of group) ALIASES.set(term, group);
+// List inflections as whole tokens so query expansion, concept counting and existing IDF keys agree.
+// Stripping suffixes or searching English prefixes would also match unrelated words like "cachet".
+const ALIASES = new Map<string, { names: string[]; forms: string[] }>();
+function registerAliases(names: string[], ...forms: string[]) {
+	const group = { names, forms };
+	for (const term of [...names, ...forms]) ALIASES.set(term, group);
 }
+registerAliases(["cache", "캐시"], "caches", "cached", "caching");
+registerAliases(
+	["invalidation", "무효화", "invalidate"],
+	"invalidated",
+	"invalidating",
+	"invalidates",
+	"invalidations",
+);
+registerAliases(["session", "세션"], "sessions");
+registerAliases(["recovery", "복구", "recover"], "recovering", "recovered", "recovers", "recoveries");
+registerAliases(["memory", "메모리"], "memories");
+registerAliases(["database", "데이터베이스", "db"], "databases");
+registerAliases(["backup", "백업"], "backups");
+registerAliases(["server", "서버"], "servers");
+registerAliases(["network", "네트워크"], "networks", "networking", "networked");
+registerAliases(["timeout", "타임아웃"], "timeouts");
+registerAliases(["retry", "재시도"], "retries", "retrying", "retried");
+registerAliases(["error", "오류", "에러"], "errors");
+registerAliases(["log", "로그"], "logs"); // Exclude ambiguous logging in and logged into.
+registerAliases(["permission", "권한"], "permissions");
+registerAliases(["authentication", "인증"]);
+registerAliases(["build", "빌드"], "builds", "building", "built");
+registerAliases(["test", "테스트"], "tests", "testing", "tested");
+registerAliases(["release", "릴리스", "릴리즈"], "releases", "releasing", "released");
+registerAliases(["deployment", "배포", "deploy"], "deployments", "deploying", "deployed", "deploys");
+registerAliases(["rollback", "롤백"], "rollbacks");
+registerAliases(["update", "업데이트"], "updates", "updating", "updated");
+registerAliases(["signing", "서명"]);
 
 /**
  * Korean particles and copula endings a noun carries in a prompt (`메모리도`, `테일스케일로`, `검토가`), longest first so
@@ -204,27 +211,33 @@ const QUERY_MAX_WORDS = 24;
 
 /**
  * The `memory_query` text for a prompt: each content word as typed (the server adds its own prefix stem since C4) and
- * its Korean stem (`koreanStem`), OR-joined by the server. Use remaining slots for aliases so translations cannot
- * displace literal terms. A Hangul prefix also retrieves a noun with an attached particle in the index.
+ * its Korean stem (`koreanStem`), OR-joined by the server. Prioritize literal terms, then the English and Korean
+ * names of each concept before other variants. Only a known Hangul alias gets an FTS5 particle-matching prefix.
  */
 export function recallQuery(prompt: string): string {
 	const words = new Set<string>();
 	const aliases = new Set<string>();
+	const variants = new Set<string>();
 	for (const { word, stem } of recallTokens(prompt.slice(0, QUERY_PROMPT_CHARS))) {
 		words.add(word);
 		words.add(stem);
-		for (const alias of ALIASES.get(stem) ?? []) {
+		const group = ALIASES.get(stem);
+		for (const alias of group?.names ?? []) {
 			if (alias !== stem) aliases.add(HANGUL_ONLY.test(alias) ? `${alias}*` : alias);
 		}
+		for (const form of group?.forms ?? []) variants.add(form);
 		if (words.size >= QUERY_MAX_WORDS) break;
 	}
 	for (const alias of aliases) words.add(alias);
+	for (const variant of variants) words.add(variant);
 	return [...words].slice(0, QUERY_MAX_WORDS).join(" ");
 }
 
 /** Match known stems as whole concepts. A shared prefix alone would conflate 로그 and 로그인. */
 function termsMatch(a: string, b: string): boolean {
-	if (a === b || ALIASES.get(a)?.includes(b)) return true;
+	if (a === b) return true;
+	const group = ALIASES.get(a);
+	if (group && group === ALIASES.get(b)) return true;
 	const [short, long] = a.length <= b.length ? [a, b] : [b, a];
 	const minimum = HANGUL_ONLY.test(short) ? MIN_STEM_SYLLABLES : 4;
 	return !ALIASES.has(short) && short.length >= minimum && long.startsWith(short);
@@ -501,7 +514,7 @@ export function codeRuleSelect(
 ): RecallCandidate[] {
 	// Count a concept only once toward the two-term minimum and IDF coverage. Keep corpus keys in the original
 	// language so the existing incremental counts and new conclusions use the same vocabulary.
-	const query = [...new Map(contentTerms(prompt).map(term => [ALIASES.get(term)?.[0] ?? term, term])).values()];
+	const query = [...new Map(contentTerms(prompt).map(term => [ALIASES.get(term) ?? term, term])).values()];
 	const needed = requiredTerms(query.length);
 	const seen =
 		stats && stats.n > 0

@@ -2,8 +2,37 @@ import { existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 import { BOT_METHOD } from "../../resources/gui-bridge/modes/bots-contracts";
-import { fakeAgent, sse, startOmp, startProvider } from "./bridge-todo-stock-rig";
+import { fakeAgent, sse, startOmp, startProvider, toolCall } from "./bridge-todo-stock-rig";
 import { INSTALLED_OMP as omp } from "./test-bridge-probe";
+
+it.skipIf(!existsSync(omp))(
+	"stock asks once and projects the authorized work only on the first request of a multi-step turn",
+	async () => {
+		const provider = await startProvider(step =>
+			step === 2 ? sse(toolCall("bash", { command: "echo ok" }), "tool_calls") : sse([{ content: "Done." }], "stop"),
+		);
+		const session = await startOmp({
+			...fakeAgent(provider.url),
+			model: "fake/m1",
+			bridge: resolve("resources/gui-bridge/index.ts"),
+		});
+		const replies: Promise<unknown>[] = [];
+		const note = "active-goal-968";
+		session.bridge.onEvent(event => {
+			if (event.type === "work_context")
+				replies.push(session.bridge.request("work_context.resolve", { id: event.id, note }));
+		});
+		await session.turn("Start");
+		const before = replies.length;
+		await session.turn("Run one tool");
+		await Promise.all(replies);
+		expect(replies).toHaveLength(before + 1);
+		expect(provider.bodies).toHaveLength(3);
+		expect(provider.bodies[1]).toContain(note);
+		expect(provider.bodies[2]).not.toContain(note);
+	},
+	180_000,
+);
 
 it.skipIf(!existsSync(omp))(
 	"stock projects the authorized tail after compaction without saving or replaying it",

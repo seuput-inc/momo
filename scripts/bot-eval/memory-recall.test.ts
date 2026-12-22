@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import corpus from "../../native/momo/crates/services/src/memsync/recall-corpus.json";
 import {
@@ -24,6 +25,41 @@ describe("bilingual memory recall", () => {
 		expect(await selectRecall(prompt, [hit, conclusion("오늘 날씨")])).toEqual({ items: [hit], judged: false });
 	});
 
+	it.each([
+		["retry", "재시도", "retrying", "retried", "retries"],
+		["recover", "복구", "recovering", "recovered", "recovers"],
+		["invalidate", "무효화", "invalidating", "invalidated", "invalidates"],
+		["build", "빌드", "building", "built", "builds"],
+		["deploy", "배포", "deploying", "deployed", "deploys"],
+		["update", "업데이트", "updating", "updated", "updates"],
+	])("retrieves and compares inflections of %s in either language", (base, korean, ...forms) => {
+		expect(recallQuery(korean).split(" ")).toEqual(expect.arrayContaining(forms));
+		for (const form of forms) {
+			expect(recallQuery(form).split(" ")).toEqual(expect.arrayContaining([form, base, `${korean}*`]));
+			const hit = conclusion(`server ${form}`);
+			expect(codeRuleSelect(`서버 ${korean}`, [hit])).toEqual([hit]);
+			expect(codeRuleSelect(`server ${form}`, [conclusion(`서버 ${base}`)])).toHaveLength(1);
+			expect(codeRuleSelect(`${form} ${base} ${korean}`, [hit])).toEqual([]);
+		}
+	});
+
+	it("only adds FTS5 prefix syntax to known Hangul aliases, even with operator-like input", () => {
+		const db = new DatabaseSync(":memory:");
+		try {
+			db.exec("CREATE VIRTUAL TABLE notes USING fts5(body)");
+			db.exec("INSERT INTO notes VALUES ('세션에서도'), ('복구를'), ('임의로')");
+			const query = recallQuery("＂session＊＂ OR (title:recovering**) AND NOT NEAR(임의*, 4) -^{}+");
+			const tokens = query.split(" ");
+			expect(tokens.filter(token => token.endsWith("*"))).toEqual(["세션*", "복구*"]);
+			for (const token of tokens) expect(token).toMatch(/^(?:[a-z]+|[가-힣]+\*?)$/);
+			// ai-memory-store joins bare terms with OR. Exercise the actual FTS5 parser and prefix matching.
+			const hits = db.prepare("SELECT body FROM notes WHERE notes MATCH ? ORDER BY rowid").all(tokens.join(" OR "));
+			expect(hits).toEqual([{ body: "세션에서도" }, { body: "복구를" }]);
+		} finally {
+			db.close();
+		}
+	});
+
 	it("searches for the other language within the server word budget", () => {
 		expect(recallQuery("캐시에서만 무효화를").split(" ")).toEqual(
 			expect.arrayContaining(["캐시에서만", "캐시", "cache", "invalidation"]),
@@ -31,6 +67,10 @@ describe("bilingual memory recall", () => {
 		expect(recallQuery("session recovery").split(" ")).toEqual(
 			expect.arrayContaining(["session", "recovery", "세션*", "복구*"]),
 		);
+		const expanded = recallQuery("retrying recovering invalidating building deploying updating").split(" ");
+		expect(expanded).toHaveLength(24);
+		expect(expanded).toEqual(expect.arrayContaining(["retry", "recover", "invalidate", "build", "deploy", "update"]));
+		expect(expanded).toEqual(expect.arrayContaining(["재시도*", "복구*", "무효화*", "빌드*", "배포*", "업데이트*"]));
 		const long = Array.from({ length: 23 }, (_, n) => `word${n}`);
 		expect(recallQuery(["cache", ...long].join(" ")).split(" ")).toEqual(["cache", ...long]);
 	});
@@ -46,6 +86,11 @@ describe("bilingual memory recall", () => {
 		["로그 복구", "로그인 recovery"],
 		["session recovery", "sessional 복구"],
 		["캐시 무효화", "cachet invalidation"],
+		["retrying deployment", "retryable 배포"],
+		["로그 복구", "login recovering"],
+		["logging in to the server", "서버 재시도 로그"],
+		["logged into the server", "서버 재시도 로그"],
+		["building server", "buildings 서버"],
 		["weather report", "서버 배포"],
 		["고마워 다시 해줘", "session recovery"],
 	])("rejects unrelated or single-concept matches for %s", (prompt, text) => {
