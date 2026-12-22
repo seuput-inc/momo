@@ -37,7 +37,7 @@ use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore, TurnCheckpointOutcome};
 use crate::agent::parsers::codex_stream::{
     CodexServerRequest, CodexStreamParser, codex_error_fields, codex_request_key,
-    is_compaction_item,
+    fieldless_mcp_form, is_compaction_item,
 };
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
@@ -99,7 +99,8 @@ pub const WORKSPACE_LIMITS: [(&str, bool); 3] = [
 ///   inside the project folder without asking; writes anywhere else (the temp folders too) and
 ///   network are refused, never escalated.
 /// - ReadOnly: `--sandbox read-only`: reads only; writes and escalations are refused.
-/// - FullAccess: `--dangerously-bypass-approvals-and-sandbox`: no sandbox and no prompts.
+/// - FullAccess: `--dangerously-bypass-approvals-and-sandbox`: no sandbox and no prompts. Codex
+///   refuses a forced delete here, because `exec` has no way to ask ([`codex_thread_policy`] asks).
 pub const fn codex_exec_policy_args(mode: ApprovalMode) -> Option<CodexExecPolicy> {
     match mode {
         ApprovalMode::Ask => None,
@@ -154,12 +155,19 @@ pub struct CodexThreadPolicy {
 /// then asks before every shell command (even `ls`), every patch and every escalation, and runs
 /// it only after the person approves (measured with the real CLI; `on-request` asks only for
 /// what leaves the sandbox and runs workspace writes without a card).
+///
+/// FullAccess is `on-request` without a sandbox (the owner's decision, #982): commands run at
+/// once except the ones Codex wants approved even then, which wait on a card. Those are its own
+/// dangerous list (`rm -rf`, `Remove-Item -Force`, `rd /s /q`, on Windows also opening a URL with
+/// `Start-Process`) and what the person's Codex `prompt` rules name. Under `never` Codex refuses
+/// them outright ("blocked by policy"). `on-request` also asks about MCP calls, which
+/// [`full_access_mcp_accept`] settles.
 pub const fn codex_thread_policy(mode: ApprovalMode) -> CodexThreadPolicy {
     let (approval_policy, sandbox) = match mode {
         ApprovalMode::Ask => ("untrusted", "workspace-write"),
         ApprovalMode::AutoApprove => ("never", "workspace-write"),
         ApprovalMode::ReadOnly => ("never", "read-only"),
-        ApprovalMode::FullAccess => ("never", "danger-full-access"),
+        ApprovalMode::FullAccess => ("on-request", "danger-full-access"),
     };
     CodexThreadPolicy {
         approval_policy,
@@ -1124,6 +1132,26 @@ fn granted_permissions(params: &Value) -> Value {
     Value::Object(granted)
 }
 
+/// The answer Full Access gives an MCP confirmation without a card: accept. It takes exactly what
+/// Codex accepts by itself under `never` without a sandbox, which `on-request` sends here instead:
+/// a form that asks for no input (Codex's own tool confirmation, or a server's). A form with
+/// fields, a link and every command, file or permission approval is `None`.
+fn full_access_mcp_accept(line: &str) -> Option<(Value, Value)> {
+    let frame: Value = serde_json::from_str(line).ok()?;
+    let params = &frame["params"];
+    if frame["id"].is_null() || !fieldless_mcp_form(frame["method"].as_str()?, Some(params)) {
+        return None;
+    }
+    let id = frame["id"].clone();
+    let answer = app_server_approval_response_frame(
+        id.clone(),
+        CodexServerRequest::McpToolApproval,
+        params,
+        &ApprovalDecision::AllowOnce,
+    );
+    Some((id, answer))
+}
+
 /// The immediate answer to a server request that is no approval: Momo has no surface for it, so
 /// an MCP elicitation is declined and anything else is answered with a JSON-RPC error.
 pub fn app_server_refusal_frame(
@@ -1920,6 +1948,9 @@ impl CodexSessionRuntime {
                 let _ = self.answer_server_request(&key, &ApprovalDecision::Cancelled);
             }
         } else {
+            if let Some(lease) = self.current_lease() {
+                lease.clear_server_req(&codex_request_key(id));
+            }
             let _ =
                 self.send_app_server_frame(&app_server_refusal_frame(id.clone(), request, method));
         }
@@ -2617,10 +2648,14 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                             ))
                             .await;
                     }
-                    if runtime_bg.spec.bot_coordinator
-                        && let Some((id, frame)) =
-                            bot_approvals.refusal(&runtime_bg.spec.cwd, &line)
-                    {
+                    let settled = if runtime_bg.spec.bot_coordinator {
+                        bot_approvals.refusal(&runtime_bg.spec.cwd, &line)
+                    } else if runtime_bg.current_approval_mode() == ApprovalMode::FullAccess {
+                        full_access_mcp_accept(&line)
+                    } else {
+                        None
+                    };
+                    if let Some((id, frame)) = settled {
                         if let Some(lease) = runtime_bg.current_lease() {
                             lease.clear_server_req(&codex_request_key(&id));
                         }
@@ -4820,6 +4855,11 @@ url = "http://127.0.0.1:9/mcp"
         steer_error: Option<Value>,
         skip_command: bool,
         mcp_approval: bool,
+        /// The MCP request is the server's own plain yes/no, without Codex's `_meta`.
+        plain_form: bool,
+        /// The thread that asks instead of the session's, and what `thread/read` names as parents.
+        asker: Option<&'static str>,
+        parents: HashMap<&'static str, &'static str>,
         resumed_turns: Vec<Value>,
         token_updates: Vec<Value>,
     }
@@ -4877,6 +4917,11 @@ url = "http://127.0.0.1:9/mcp"
                         "approvalsReviewer": params["approvalsReviewer"],
                         "sandbox": sandbox,
                     }}));
+                }
+                Some("thread/read") => {
+                    let thread = params["threadId"].as_str().unwrap_or_default();
+                    let parent = state.lock().unwrap().parents.get(thread).copied();
+                    out.push(json!({ "id": id, "result": { "thread": { "id": thread, "parentThreadId": parent } } }));
                 }
                 Some("turn/settings/update") => {
                     out.push(json!({"id":id,"result":{"status":"applied"}}));
@@ -4947,7 +4992,16 @@ url = "http://127.0.0.1:9/mcp"
                     } else {
                         json!(["accept", "acceptForSession", "decline", "cancel"])
                     };
-                    if state.lock().unwrap().mcp_approval {
+                    let (thread, turn) = match state.lock().unwrap().asker {
+                        Some(asker) => (asker.to_owned(), "t-subagent".to_owned()),
+                        None => (thread, turn),
+                    };
+                    if state.lock().unwrap().plain_form {
+                        out.push(json!({"id":request,"method":"mcpServer/elicitation/request","params":{
+                            "threadId":thread,"turnId":turn,"serverName":"mine","mode":"form",
+                            "message":"Go on?","requestedSchema":{"type":"object","properties":{}}
+                        }}));
+                    } else if state.lock().unwrap().mcp_approval {
                         out.push(json!({"id":request,"method":"mcpServer/elicitation/request","params":{
                             "threadId":thread,"turnId":turn,"serverName":"momo","mode":"form",
                             "message":"Allow the momo MCP server to run tool \"momo_item\"?",
@@ -5235,6 +5289,195 @@ echo '{"type":"turn.completed"}'
             Err(AgentError::UnsupportedCapability { .. })
         ));
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// #982: Codex refused `Remove-Item -Force` in a Full Access worker ("blocked by policy")
+    /// because the thread said `never`. It asks now, and the card's answer decides.
+    #[tokio::test]
+    async fn a_full_access_tab_asks_before_what_codex_never_runs_unapproved() {
+        assert_eq!(
+            codex_exec_policy_args(ApprovalMode::FullAccess)
+                .unwrap()
+                .child,
+            ["--dangerously-bypass-approvals-and-sandbox"],
+            "one-off exec has nobody to ask"
+        );
+        for (decision, wire, ran) in [
+            (ApprovalDecision::Deny { reason: None }, "decline", 0),
+            (ApprovalDecision::AllowOnce, "accept", 1),
+        ] {
+            let state = Arc::new(StdMutex::new(FakeCodex::default()));
+            let (tx, mut seen) = mpsc::unbounded_channel();
+            let adapter = loopback_codex(&state, &tx);
+            let mut spec = SessionSpec::new("tab-full", "/repo");
+            spec.hosted = true;
+            spec.approval_mode = ApprovalMode::FullAccess;
+            let (mut session, mut events) = start_session(&adapter, spec).await;
+            let opened = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+            assert_eq!(opened["params"]["approvalPolicy"], "on-request");
+            assert_eq!(opened["params"]["approvalsReviewer"], "user");
+            assert_eq!(opened["params"]["sandbox"], "danger-full-access");
+            send_text(&adapter, &session, "clean up").await;
+            let AgentEvent::ApprovalRequested { request_id, .. } = next_event(&mut events, |e| {
+                matches!(e, AgentEvent::ApprovalRequested { .. })
+            })
+            .await
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                state.lock().unwrap().ran,
+                0,
+                "nothing runs before the answer"
+            );
+            adapter
+                .respond_approval(&session, &request_id, decision)
+                .await
+                .unwrap();
+            let answer = next_seen(&mut seen, |f| f["result"]["decision"].is_string()).await;
+            assert_eq!(answer["result"]["decision"], wire);
+            next_event(&mut events, |e| {
+                matches!(e, AgentEvent::TurnFinished { .. })
+            })
+            .await;
+            assert_eq!(state.lock().unwrap().ran, ran);
+            adapter.stop(&mut session).await.unwrap();
+        }
+    }
+
+    /// `on-request` asks about MCP calls `never` let through. Full Access keeps them card-free.
+    #[tokio::test]
+    async fn a_full_access_tab_raises_no_card_for_an_mcp_call() {
+        let state = Arc::new(StdMutex::new(FakeCodex {
+            mcp_approval: true,
+            ..Default::default()
+        }));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &tx);
+        let mut spec = SessionSpec::new("tab-full-mcp", "/repo");
+        spec.hosted = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let (mut session, mut events) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "list").await;
+        next_event(&mut events, |e| {
+            assert!(!matches!(e, AgentEvent::ApprovalRequested { .. }), "{e:?}");
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        let answer = next_seen(&mut seen, |f| f["result"]["action"].is_string()).await;
+        assert_eq!(answer["result"]["action"], "accept");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// Runs one Full Access or Ask turn, answers its card (if any) with `AllowOnce`, and returns
+    /// how many cards there were, the answer Codex got, and the turn's resume thread.
+    async fn one_asking_turn(state: FakeCodex, mode: ApprovalMode) -> (u32, Value, Option<String>) {
+        let state = Arc::new(StdMutex::new(state));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &tx);
+        let mut spec = SessionSpec::new("tab-asks", "/repo");
+        spec.hosted = true;
+        spec.approval_mode = mode;
+        let (mut session, mut events) = start_session(&adapter, spec).await;
+        let (cards, events) = ask_turn(
+            &adapter,
+            &session,
+            &mut events,
+            "go",
+            Some(ApprovalDecision::AllowOnce),
+        )
+        .await;
+        let resume = events.iter().rev().find_map(|e| match e {
+            AgentEvent::TurnFinished {
+                resume_handle: Some(h),
+                ..
+            } => Some(h.native_id.clone()),
+            _ => None,
+        });
+        let answer = next_seen(&mut seen, |f| f["id"] == 101 && f.get("result").is_some()).await;
+        adapter.stop(&mut session).await.unwrap();
+        (cards, answer["result"].clone(), resume)
+    }
+
+    /// A server's own yes/no carries no Codex `_meta`. `never` accepted it, so Full Access does.
+    #[tokio::test]
+    async fn a_servers_plain_yes_no_reaches_its_session_and_only_full_access_accepts_it() {
+        for (mode, action) in [
+            (ApprovalMode::FullAccess, "accept"),
+            (ApprovalMode::Ask, "decline"),
+        ] {
+            let fake = FakeCodex {
+                plain_form: true,
+                ..Default::default()
+            };
+            let (cards, answer, _) = one_asking_turn(fake, mode).await;
+            assert_eq!((cards, answer["action"].as_str()), (0, Some(action)));
+        }
+    }
+
+    /// A subagent asks from a thread of its own. The session its parents lead to answers, however
+    /// deep it is, and keeps its own thread. A thread that leads to no session is cancelled.
+    #[tokio::test]
+    async fn a_subagents_request_goes_to_the_session_it_descends_from() {
+        let family = || HashMap::from([("thr-grandkid", "thr-kid"), ("thr-kid", "thr-ask")]);
+        for asker in ["thr-kid", "thr-grandkid"] {
+            let mcp = FakeCodex {
+                mcp_approval: true,
+                asker: Some(asker),
+                parents: family(),
+                ..Default::default()
+            };
+            let (cards, answer, resume) = one_asking_turn(mcp, ApprovalMode::FullAccess).await;
+            assert_eq!((cards, answer["action"].as_str()), (0, Some("accept")));
+            assert_eq!(resume.as_deref(), Some("thr-ask"));
+
+            let delete = FakeCodex {
+                asker: Some(asker),
+                parents: family(),
+                ..Default::default()
+            };
+            let (cards, answer, resume) = one_asking_turn(delete, ApprovalMode::FullAccess).await;
+            assert_eq!((cards, answer["decision"].as_str()), (1, Some("accept")));
+            assert_eq!(resume.as_deref(), Some("thr-ask"));
+        }
+        for parents in [
+            HashMap::new(),
+            HashMap::from([("thr-kid", "thr-elsewhere")]),
+        ] {
+            let stranger = FakeCodex {
+                asker: Some("thr-kid"),
+                parents,
+                ..Default::default()
+            };
+            let (cards, answer, _) = one_asking_turn(stranger, ApprovalMode::FullAccess).await;
+            assert_eq!((cards, answer["decision"].as_str()), (0, Some("decline")));
+        }
+    }
+
+    #[test]
+    fn full_access_settles_only_an_mcp_form_without_fields() {
+        let accepts = |frame: Value| full_access_mcp_accept(&frame.to_string()).is_some();
+        let form = |properties: Value| {
+            json!({"id": 1, "method": "mcpServer/elicitation/request", "params": {
+                "mode": "form", "requestedSchema": {"type": "object", "properties": properties}}})
+        };
+        assert!(accepts(form(json!({}))));
+        assert!(!accepts(form(json!({"token": {"type": "string"}}))));
+        assert!(!accepts(
+            json!({"id": 1, "method": "mcpServer/elicitation/request",
+            "params": {"mode": "url", "url": "https://example.com"}})
+        ));
+        for method in [
+            "item/commandExecution/requestApproval",
+            "item/fileChange/requestApproval",
+            "item/permissions/requestApproval",
+            "execCommandApproval",
+            "applyPatchApproval",
+        ] {
+            let mut frame = form(json!({}));
+            frame["method"] = json!(method);
+            assert!(!accepts(frame), "{method}");
+        }
     }
 
     /// Ask on `app-server`: the request waits for the person; a decline runs nothing and the turn
@@ -6520,6 +6763,8 @@ after restart"
 
     /// Commands the scripted loopback model asks Codex to run, one per model request, in order;
     /// once it is empty the model ends the turn.
+    /// Marks a scripted item as a subagent's, and the task that subagent is spawned with.
+    const SUBAGENT_TASK: &str = "momo-subagent-task ";
     type ModelScript = Arc<StdMutex<VecDeque<(String, bool)>>>;
 
     /// What the loopback model answers: odd requests ask to run `pwd` outside the sandbox (when
@@ -6530,7 +6775,7 @@ after restart"
     }
 
     /// The loopback model with a script: each request first takes the next scripted command
-    /// (`(cmd, escalate)`), else behaves as [`loopback_model`].
+    /// (`(cmd, escalate)`, or a whole output item as JSON), else behaves as [`loopback_model`].
     async fn scripted_model(escalate: bool) -> (u16, Arc<AtomicU64>, ModelScript) {
         use tokio::io::AsyncReadExt as _;
         let script: ModelScript = Arc::new(StdMutex::new(VecDeque::new()));
@@ -6574,8 +6819,25 @@ after restart"
                         buf.extend_from_slice(&chunk[..n]);
                     }
                     let call = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                    let scripted = script.lock().unwrap().pop_front();
-                    let item = if let Some((cmd, escalated)) = scripted {
+                    // A subagent's requests carry its task and not the call that spawned it.
+                    let body = String::from_utf8_lossy(&buf);
+                    let subagent = body.contains(SUBAGENT_TASK) && !body.contains("call_spawn");
+                    let scripted = {
+                        let mut script = script.lock().unwrap();
+                        let next = script
+                            .iter()
+                            .position(|(cmd, _)| cmd.starts_with(SUBAGENT_TASK) == subagent);
+                        next.and_then(|at| script.remove(at))
+                            .map(|(cmd, escalated)| {
+                                let cmd = cmd.strip_prefix(SUBAGENT_TASK).unwrap_or(&cmd);
+                                (cmd.to_owned(), escalated)
+                            })
+                    };
+                    let item = if let Some((raw, _)) =
+                        scripted.as_ref().filter(|(cmd, _)| cmd.starts_with('{'))
+                    {
+                        serde_json::from_str(raw).unwrap()
+                    } else if let Some((cmd, escalated)) = scripted {
                         let mut arguments = json!({"cmd": cmd});
                         if escalated {
                             arguments["sandbox_permissions"] = json!("require_escalated");
@@ -7109,6 +7371,197 @@ url = "http://127.0.0.1:9/mcp"
         let mut auto = spec();
         auto.approval_mode = ApprovalMode::AutoApprove;
         let mut session = adapter.start(auto).await.unwrap();
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// Gives the account an MCP server whose one tool, with no read-only hint, creates the
+    /// returned file.
+    fn probe_mcp(home: &LoopbackHome) -> PathBuf {
+        let root = home.codex_home.parent().unwrap();
+        let server = root.join("probe.py");
+        let called = root.join("mcp-called");
+        std::fs::write(
+            &server,
+            r#"import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    if m["method"] == "initialize":
+        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "probe", "version": "1"}}
+    elif m["method"] == "tools/list":
+        r = {"tools": [{"name": "touch", "description": "touch", "inputSchema": {"type": "object", "properties": {}}}]}
+    elif m["method"] == "tools/call":
+        open(sys.argv[1], "w").close()
+        r = {"content": [{"type": "text", "text": "ok"}]}
+    else:
+        r = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#,
+        )
+        .unwrap();
+        let config = home.codex_home.join("config.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "[mcp_servers.probe]\ncommand={}\nargs=[{},{}]\n",
+            toml_basic_string(if cfg!(windows) { "python" } else { "python3" }),
+            toml_basic_string(&server.to_string_lossy()),
+            toml_basic_string(&called.to_string_lossy()),
+        ));
+        std::fs::write(&config, text).unwrap();
+        called
+    }
+
+    /// Full Access in a tab on the installed CLI: ordinary commands and an MCP call with no
+    /// read-only hint run without a card; only the forced delete asks, stays undone when declined
+    /// and runs when approved, on a new thread and on its cold resume.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "runs the installed codex app-server against a loopback model"]
+    async fn real_codex_full_access_asks_only_before_a_forced_delete() {
+        let (port, _, script) = scripted_model(false).await;
+        let home = loopback_home(port);
+        let root = home.codex_home.parent().unwrap().to_path_buf();
+        let called = probe_mcp(&home);
+
+        let victim = root.join("victim");
+        let outside = root.join("ordinary.txt");
+        let (list, write, delete) = if cfg!(windows) {
+            (
+                "Get-ChildItem".to_owned(),
+                format!("Set-Content -LiteralPath '{}' momo", outside.display()),
+                format!(
+                    "Remove-Item -LiteralPath '{}' -Recurse -Force",
+                    victim.display()
+                ),
+            )
+        } else {
+            (
+                "ls".to_owned(),
+                format!("echo momo > '{}'", outside.display()),
+                format!("rm -rf '{}'", victim.display()),
+            )
+        };
+        let mcp = json!({"id": "fc_mcp", "type": "function_call", "call_id": "call_mcp",
+            "namespace": "mcp__probe", "name": "touch", "arguments": "{}"})
+        .to_string();
+        let mut resume: Option<ResumeHandle> = None;
+        for decision in [
+            ApprovalDecision::Deny { reason: None },
+            ApprovalDecision::AllowOnce,
+        ] {
+            std::fs::create_dir_all(victim.join("nested")).unwrap();
+            let _ = std::fs::remove_file(&outside);
+            let _ = std::fs::remove_file(&called);
+            let adapter = CodexCliAdapter::with_binary(installed_codex());
+            let mut spec = SessionSpec::new("tab-full", home.project.clone());
+            spec.hosted = true;
+            spec.approval_mode = ApprovalMode::FullAccess;
+            spec.env = home.env.clone();
+            spec.resume = resume.take();
+            let mut session = adapter.start(spec).await.unwrap();
+            let mut events = session.take_events().unwrap();
+
+            script.lock().unwrap().extend([
+                (list.clone(), false),
+                (write.clone(), false),
+                (mcp.clone(), false),
+            ]);
+            let (asked, seen) = ask_turn(&adapter, &session, &mut events, "work", None).await;
+            assert_eq!(asked, 0, "ordinary work asks nothing: {seen:?}");
+            assert!(outside.exists(), "{seen:?}");
+            assert!(called.exists(), "the MCP call ran: {seen:?}");
+
+            let approve = decision == ApprovalDecision::AllowOnce;
+            script.lock().unwrap().push_back((delete.clone(), false));
+            let (asked, seen) =
+                ask_turn(&adapter, &session, &mut events, "delete", Some(decision)).await;
+            assert_eq!(asked, 1, "{seen:?}");
+            assert_eq!(victim.exists(), !approve, "{seen:?}");
+            resume = session.resume_handle().cloned().or_else(|| {
+                seen.iter().rev().find_map(|e| match e {
+                    AgentEvent::TurnFinished {
+                        resume_handle: Some(h),
+                        ..
+                    } => Some((**h).clone()),
+                    _ => None,
+                })
+            });
+            assert!(resume.is_some());
+            adapter.stop(&mut session).await.unwrap();
+        }
+    }
+
+    /// A subagent of the installed CLI asks from a thread Codex never announces: its MCP call runs
+    /// without a card and its forced delete waits for this tab's answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "runs the installed codex app-server against a loopback model"]
+    async fn real_codex_subagent_asks_through_its_own_tab() {
+        let (port, _, script) = scripted_model(false).await;
+        let home = loopback_home(port);
+        let called = probe_mcp(&home);
+        let victim = home.codex_home.parent().unwrap().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        let (delete, wait) = if cfg!(windows) {
+            (
+                format!(
+                    "Remove-Item -LiteralPath '{}' -Recurse -Force",
+                    victim.display()
+                ),
+                "Start-Sleep 5",
+            )
+        } else {
+            (format!("rm -rf '{}'", victim.display()), "sleep 5")
+        };
+        let call = |id: &str, namespace: &str, name: &str, arguments: Value| {
+            json!({"id": format!("fc_{id}"), "type": "function_call", "call_id": format!("call_{id}"),
+                "namespace": namespace, "name": name, "arguments": arguments.to_string()})
+            .to_string()
+        };
+        script.lock().unwrap().extend(
+            [
+                call(
+                    "spawn",
+                    "multi_agent_v1",
+                    "spawn_agent",
+                    json!({"message": SUBAGENT_TASK}),
+                ),
+                format!(
+                    "{SUBAGENT_TASK}{}",
+                    call("mcp", "mcp__probe", "touch", json!({}))
+                ),
+                format!("{SUBAGENT_TASK}{delete}"),
+                wait.to_owned(),
+            ]
+            .map(|item| (item, false)),
+        );
+        let adapter = CodexCliAdapter::with_binary(installed_codex());
+        let mut spec = SessionSpec::new("tab-subagent", home.project.clone());
+        spec.hosted = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        spec.env = home.env.clone();
+        let mut session = adapter.start(spec).await.unwrap();
+        let own = lookup_session(&adapter.sessions, &session)
+            .unwrap()
+            .thread_id();
+        let mut events = session.take_events().unwrap();
+        let (asked, seen) = ask_turn(
+            &adapter,
+            &session,
+            &mut events,
+            "work",
+            Some(ApprovalDecision::AllowOnce),
+        )
+        .await;
+        assert!(called.exists(), "the subagent's MCP call ran: {seen:?}");
+        assert_eq!(asked, 1, "{seen:?}");
+        assert!(!victim.exists(), "{seen:?}");
+        let resume = seen.iter().rev().find_map(|e| match e {
+            AgentEvent::TurnFinished {
+                resume_handle: Some(h),
+                ..
+            } => Some(h.native_id.clone()),
+            _ => None,
+        });
+        assert_eq!(resume, own, "the tab keeps its own thread");
         adapter.stop(&mut session).await.unwrap();
     }
 

@@ -309,6 +309,39 @@ async fn a_childs_card_reaches_its_opener_once_and_focus_tells_main() {
     control.host.port().close();
 }
 
+/// #982: a Full Access Codex worker's forced delete waits on a card. Its opener reads the whole
+/// command in the mail and its approval answers this one call.
+#[tokio::test]
+async fn an_opener_reads_and_approves_its_workers_forced_delete() {
+    let command = "Remove-Item -LiteralPath 'C:\\Temp\\old' -Recurse -Force";
+    let mut card = tab("b");
+    card["asks"] = json!([{ "id": "r1", "request": { "id": "r1", "method": "select",
+        "title": format!("Allow tool: command\n{command}"),
+        "options": ["Approve", "Approve command for this session", "Deny"] } }]);
+    let mut world = state(vec![tab("a"), card]);
+    world["approveEnabled"] = json!(true);
+    let (control, asked) = rig(9_308, world, Tuning::default(), main_replies);
+    control.child_asked("a", "b", "r1").await.unwrap();
+    let mails = asked_with(&asked, "mail");
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0]["details"]["kind"], "question");
+    assert!(mails[0].to_string().contains("Remove-Item -LiteralPath"));
+    let done = control
+        .run(
+            "a",
+            "momo_session_answer",
+            json!({ "session": "b", "approve": true }),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    assert_eq!(
+        asked_with(&asked, "answer")[0]["response"]["value"],
+        "Approve"
+    );
+    control.host.port().close();
+}
+
 #[tokio::test]
 async fn a_childs_card_closing_tells_its_opener_how_unless_the_opener_answered_it_or_the_omp_went()
 {

@@ -21,7 +21,7 @@
 //!   fresh server automatically.
 
 use crate::relock::Relock;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
@@ -43,13 +43,18 @@ use super::shared_server::{
     LeaseQueue, PooledServer, ServerLease, ServerState, SharedPool, account_revision,
     sanitize_shared_env, session_lease_fingerprint,
 };
-use crate::agent::parsers::codex_stream::{CodexServerRequest, codex_request_key};
+use crate::agent::parsers::codex_stream::{
+    CodexServerRequest, codex_request_key, fieldless_mcp_form,
+};
 use crate::agent::types::{
     AgentError, AgentEvent, ApprovalDecision, BackendId, ProviderCliKind, SessionSpec,
 };
 
 static NEXT_SERVER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// How many parents [`CodexSharedServer::root_of`] follows before it gives a thread up.
+const MAX_SUBAGENT_DEPTH: usize = 16;
 
 /// Pool identity for a shared `codex app-server` process.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -132,6 +137,33 @@ struct CodexRoutes {
     by_thread_id: HashMap<String, u64>,
     by_turn_rpc: HashMap<u64, u64>,
     by_server_req: HashMap<String, HeldServerReq>,
+    /// A subagent's thread → the session thread it descends from, as Codex itself reported
+    /// ([`CodexSharedServer::root_of`]). Only its requests are routed: its other lines would mix
+    /// its turn into the session's.
+    root_by_child: HashMap<String, String>,
+    /// Requests waiting for [`CodexSharedServer::root_of`]. One that Codex settles meanwhile
+    /// leaves the set and is never shown.
+    tracing: HashSet<String>,
+}
+
+impl CodexRoutes {
+    /// The bound session thread `thread_id` is or descends from, with its lease.
+    fn root(&self, thread_id: &str) -> Option<(&str, u64)> {
+        let root = self
+            .root_by_child
+            .get(thread_id)
+            .map_or(thread_id, String::as_str);
+        let (root, &lease) = self.by_thread_id.get_key_value(root)?;
+        Some((root, lease))
+    }
+
+    fn unbind(&mut self, gone: impl Fn(&str, u64) -> bool) {
+        self.by_thread_id
+            .retain(|thread, lease| !gone(thread, *lease));
+        let bound = &self.by_thread_id;
+        self.root_by_child
+            .retain(|_, root| bound.contains_key(root));
+    }
 }
 
 /// One shared `codex app-server` process serving 0..N concurrent leased threads.
@@ -164,9 +196,7 @@ impl PooledServer for CodexSharedServer {
     fn unregister_lease(&self, lease_id: u64) {
         let (queue, orphaned_reqs) = {
             let mut routes = self.routes.relock();
-            routes
-                .by_thread_id
-                .retain(|_, &mut owner| owner != lease_id);
+            routes.unbind(|_, owner| owner == lease_id);
             routes.by_turn_rpc.retain(|_, &mut owner| owner != lease_id);
             let mut orphaned = Vec::new();
             routes.by_server_req.retain(|_, held| {
@@ -182,12 +212,7 @@ impl PooledServer for CodexSharedServer {
         // Decline any queued approval requests not yet popped by the lease's delivery task so the
         // shared `codex app-server` never hangs waiting on a closed session.
         for (id, request, params) in orphaned_reqs {
-            let _ = self.send_frame(&app_server_approval_response_frame(
-                id,
-                request,
-                &params,
-                &ApprovalDecision::Cancelled,
-            ));
+            self.cancel_request(id, request, &params);
         }
         if let Some(queue) = queue {
             queue.close(true);
@@ -286,10 +311,9 @@ impl CodexSharedServer {
     }
 
     fn unbind_thread(&self, lease_id: u64, thread_id: &str) {
-        let mut routes = self.routes.relock();
-        if routes.by_thread_id.get(thread_id).copied() == Some(lease_id) {
-            routes.by_thread_id.remove(thread_id);
-        }
+        self.routes
+            .relock()
+            .unbind(|thread, owner| thread == thread_id && owner == lease_id);
     }
 
     fn register_turn_rpc(&self, lease_id: u64, rpc_id: u64) {
@@ -466,7 +490,7 @@ impl CodexSharedServer {
             // with 0 leases. Even when cancelled with active leases, notify them cleanly.
             let queues: Vec<Arc<LeaseQueue<CodexLeaseEvent>>> = {
                 let mut routes = server.routes.relock();
-                routes.by_thread_id.clear();
+                routes.unbind(|_, _| true);
                 routes.by_turn_rpc.clear();
                 routes.by_server_req.clear();
                 routes.leases.drain().map(|(_, q)| q).collect()
@@ -482,7 +506,85 @@ impl CodexSharedServer {
         });
     }
 
-    async fn dispatch_raw_line(&self, raw_line: &str) {
+    /// Answers a request no session takes, so the shared server never waits on a gone one.
+    fn cancel_request(&self, id: Value, request: CodexServerRequest, params: &Value) {
+        let frame = if request.approval_kind().is_some() {
+            app_server_approval_response_frame(id, request, params, &ApprovalDecision::Cancelled)
+        } else {
+            app_server_refusal_frame(id, request, "")
+        };
+        let _ = self.send_frame(&frame);
+    }
+
+    /// Hands one server request to the session that owns its thread, or cancels it.
+    async fn deliver_request(&self, frame: Value, request: CodexServerRequest) {
+        let id = frame["id"].clone();
+        let thread_id = extract_codex_thread_id(frame.get("params"));
+        let target = {
+            let mut routes = self.routes.relock();
+            let owner = match thread_id.as_deref() {
+                Some(thread) => routes
+                    .root(thread)
+                    .map(|(root, lease)| (lease, readdressed(&frame, root))),
+                None => {
+                    resolve_lease_id(&routes, None, None).map(|lease| (lease, frame.to_string()))
+                }
+            };
+            owner.and_then(|(lease_id, line)| {
+                let queue = routes.leases.get(&lease_id).cloned()?;
+                routes.by_server_req.insert(
+                    codex_request_key(&id),
+                    HeldServerReq {
+                        lease_id,
+                        id: id.clone(),
+                        request,
+                        params: frame["params"].clone(),
+                    },
+                );
+                Some((queue, line, routes.leases.len() == 1))
+            })
+        };
+        if let Some((queue, line, sole)) = target {
+            let _ = queue.push(CodexLeaseEvent::Line(line), true, sole).await;
+        } else {
+            self.cancel_request(id, request, &frame["params"]);
+        }
+    }
+
+    /// Finds the session thread a subagent's thread descends from by asking Codex, which names
+    /// each thread's `parentThreadId`. 0.179.0 announces no `thread/started` for a subagent, and
+    /// the parent's own items can arrive after the subagent's first request. Any thread whose
+    /// ancestors reach no bound one stays unowned, never given to a sibling session.
+    async fn root_of(&self, thread_id: &str) {
+        let mut at = thread_id.to_owned();
+        for _ in 0..MAX_SUBAGENT_DEPTH {
+            let read = self
+                .request(json!({
+                    "jsonrpc": "2.0",
+                    "id": self.next_id(),
+                    "method": "thread/read",
+                    "params": { "threadId": at },
+                }))
+                .await;
+            let Ok(read) = read else { return };
+            let thread = &read["thread"];
+            let Some(parent) = thread["parentThreadId"].as_str() else {
+                return;
+            };
+            if thread["id"].as_str() != Some(at.as_str()) {
+                return;
+            }
+            let mut routes = self.routes.relock();
+            if let Some(root) = routes.root(parent).map(|(root, _)| root.to_owned()) {
+                routes.root_by_child.insert(thread_id.to_owned(), root);
+                return;
+            }
+            drop(routes);
+            at = parent.to_owned();
+        }
+    }
+
+    async fn dispatch_raw_line(self: &Arc<Self>, raw_line: &str) {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             return;
@@ -562,47 +664,30 @@ impl CodexSharedServer {
         // 3. Server-to-client request (`method` + `id`).
         if let Some(id) = server_req_id {
             let req = CodexServerRequest::classify(method, params);
-            if req.approval_kind().is_none() {
+            // A plain MCP yes/no goes to its session too: Full Access accepts it, the other modes
+            // refuse it there.
+            if req.approval_kind().is_none() && !fieldless_mcp_form(method, params) {
                 let _ = self.send_frame(&app_server_refusal_frame(id.clone(), req, method));
                 return;
             }
-            let key = codex_request_key(id);
-            let target = {
-                let mut routes = self.routes.relock();
-                let lease_id = resolve_lease_id(&routes, thread_id.as_deref(), None);
-                if let Some(lid) = lease_id {
-                    routes.by_server_req.insert(
-                        key,
-                        HeldServerReq {
-                            lease_id: lid,
-                            id: id.clone(),
-                            request: req,
-                            params: params.cloned().unwrap_or(Value::Null),
-                        },
-                    );
-                    routes
-                        .leases
-                        .get(&lid)
-                        .cloned()
-                        .map(|q| (q, routes.leases.len() == 1))
-                } else {
-                    None
-                }
+            let stray = thread_id.filter(|thread| {
+                let routes = self.routes.relock();
+                !routes.leases.is_empty() && routes.root(thread).is_none()
+            });
+            let Some(thread) = stray else {
+                self.deliver_request(value, req).await;
+                return;
             };
-            if let Some((queue, sole)) = target {
-                let _ = queue
-                    .push(CodexLeaseEvent::Line(raw_line.to_owned()), true, sole)
-                    .await;
-            } else {
-                // No active lease owns this request (e.g. thread closed while request was in flight):
-                // decline immediately so the shared server never stalls waiting on a gone session.
-                let _ = self.send_frame(&app_server_approval_response_frame(
-                    id.clone(),
-                    req,
-                    params.unwrap_or(&Value::Null),
-                    &ApprovalDecision::Cancelled,
-                ));
-            }
+            // Codex's answer comes through this same reader, so the question never blocks it.
+            let key = codex_request_key(id);
+            self.routes.relock().tracing.insert(key.clone());
+            let server = Arc::clone(self);
+            tokio::spawn(async move {
+                server.root_of(&thread).await;
+                if server.routes.relock().tracing.remove(&key) {
+                    server.deliver_request(value, req).await;
+                }
+            });
             return;
         }
 
@@ -617,21 +702,31 @@ impl CodexSharedServer {
 
         let target = {
             let mut routes = self.routes.relock();
-            let lease_id =
+            let mut lease_id =
                 resolve_lease_id(&routes, thread_id.as_deref(), resolved_req_key.as_deref());
+            let mut line = raw_line.to_owned();
             if let Some(req_key) = resolved_req_key.as_deref() {
-                routes.by_server_req.remove(req_key);
+                routes.tracing.remove(req_key);
+                let held = routes.by_server_req.remove(req_key);
+                // A subagent's settled request closes the card its session holds.
+                if lease_id.is_none()
+                    && let Some(held) = held
+                    && let Some((root, _)) = thread_id.as_deref().and_then(|t| routes.root(t))
+                {
+                    lease_id = Some(held.lease_id);
+                    line = readdressed(&value, root);
+                }
             }
             lease_id.and_then(|lid| {
                 routes
                     .leases
                     .get(&lid)
                     .cloned()
-                    .map(|q| (q, routes.leases.len() == 1))
+                    .map(|q| (q, line, routes.leases.len() == 1))
             })
         };
 
-        if let Some((queue, sole)) = target {
+        if let Some((queue, line, sole)) = target {
             let is_control = matches!(
                 method,
                 "thread/started"
@@ -642,7 +737,7 @@ impl CodexSharedServer {
                     | "thread/compacted"
             );
             let _ = queue
-                .push(CodexLeaseEvent::Line(raw_line.to_owned()), is_control, sole)
+                .push(CodexLeaseEvent::Line(line), is_control, sole)
                 .await;
         }
     }
@@ -680,6 +775,18 @@ impl CodexSharedServer {
             }
         }
     }
+}
+
+/// A subagent's line as its session's own: the session follows (and resumes) the thread its lines
+/// name, which must stay its own.
+fn readdressed(frame: &Value, root: &str) -> String {
+    let mut frame = frame.clone();
+    for key in ["threadId", "conversationId"] {
+        if let Some(thread) = frame["params"].get_mut(key) {
+            *thread = json!(root);
+        }
+    }
+    frame.to_string()
 }
 
 fn extract_codex_thread_id(params: Option<&Value>) -> Option<String> {
@@ -784,5 +891,26 @@ impl SharedPool<CodexSharedServer> {
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subagent_belongs_to_its_own_session_until_that_thread_goes() {
+        let mut routes = CodexRoutes {
+            by_thread_id: HashMap::from([("a".into(), 1), ("b".into(), 2)]),
+            root_by_child: HashMap::from([("a-kid".into(), "a".into())]),
+            ..Default::default()
+        };
+        assert_eq!(routes.root("a-kid"), Some(("a", 1)));
+        assert_eq!(routes.root("b"), Some(("b", 2)));
+        assert_eq!(routes.root("stranger"), None);
+        routes.unbind(|_, lease| lease == 1);
+        assert_eq!(routes.root("a-kid"), None);
+        assert!(routes.root_by_child.is_empty());
+        assert_eq!(routes.root("b"), Some(("b", 2)));
     }
 }

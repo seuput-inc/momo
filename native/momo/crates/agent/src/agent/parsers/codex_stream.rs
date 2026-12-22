@@ -707,14 +707,25 @@ pub enum CodexServerRequest {
     Unknown,
 }
 
+/// Whether an MCP request is a form that asks for no input: Codex's own tool confirmation or a
+/// server's plain yes/no. Codex accepts exactly these by itself under `never` without a sandbox.
+pub fn fieldless_mcp_form(method: &str, params: Option<&Value>) -> bool {
+    method == "mcpServer/elicitation/request"
+        && params.is_some_and(|params| {
+            params["mode"] == "form"
+                && params["requestedSchema"]["properties"]
+                    .as_object()
+                    .is_some_and(Map::is_empty)
+        })
+}
+
 impl CodexServerRequest {
     /// Both the router and the card parser must recognize the same subset. An MCP
     /// server's ordinary form, auth link or question cannot be answered by a yes/no card.
     pub fn classify(method: &str, params: Option<&Value>) -> Self {
         let request = Self::from_method(method);
-        if request == Self::McpElicitation
+        if fieldless_mcp_form(method, params)
             && let Some(params) = params
-            && params["mode"] == "form"
             && params["_meta"]["codex_approval_kind"] == "mcp_tool_call"
             && params["_meta"]["tool_name"]
                 .as_str()
@@ -722,9 +733,6 @@ impl CodexServerRequest {
             && params["serverName"]
                 .as_str()
                 .is_some_and(|name| !name.is_empty())
-            && params["requestedSchema"]["properties"]
-                .as_object()
-                .is_some_and(Map::is_empty)
         {
             Self::McpToolApproval
         } else {

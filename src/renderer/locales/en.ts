@@ -903,9 +903,11 @@ export const en: Record<string, string> = {
 	"input.chooseModel": "Choose model",
 	"input.approval.title": "Tool approval: {mode}",
 	"input.approval.yolo": "Full access",
-	"input.approval.yolo.desc": "Auto-approve every tool, no prompts. Stays on for new sessions.",
+	"input.approval.yolo.desc":
+		"Auto-approve tools without asking. Codex may still ask before a risky command, such as a forced delete. Stays on for new sessions.",
 	"input.approval.yoloConfirmTitle": "Switch to full access?",
-	"input.approval.yoloConfirmBody": "Every tool call — file writes, commands, network — will run without asking.",
+	"input.approval.yoloConfirmBody":
+		"Tool calls — file writes, commands, network — will run without asking. Codex may still ask before a risky command, such as a forced delete.",
 	"input.approval.yoloConfirmWarning": "This is a saved setting: new sessions start in full access too.",
 	"input.approval.yoloConfirmAction": "Turn on full access",
 	"input.approval.write": "Auto-edit",

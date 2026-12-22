@@ -897,9 +897,11 @@ export const ko: Record<string, string> = {
 	"input.chooseModel": "모델 선택",
 	"input.approval.title": "도구 승인: {mode}",
 	"input.approval.yolo": "전체 접근",
-	"input.approval.yolo.desc": "묻지 않고 모든 도구를 자동 승인해요. 새 세션에도 계속 적용돼요.",
+	"input.approval.yolo.desc":
+		"묻지 않고 도구를 자동 승인해요. Codex는 강제 삭제 같은 위험한 명령을 먼저 물어볼 수 있어요. 새 세션에도 계속 적용돼요.",
 	"input.approval.yoloConfirmTitle": "전체 접근으로 전환할까요?",
-	"input.approval.yoloConfirmBody": "파일 쓰기, 명령, 네트워크 등 모든 도구 호출이 묻지 않고 실행돼요.",
+	"input.approval.yoloConfirmBody":
+		"파일 쓰기, 명령, 네트워크 등 도구 호출이 묻지 않고 실행돼요. Codex는 강제 삭제 같은 위험한 명령을 먼저 물어볼 수 있어요.",
 	"input.approval.yoloConfirmWarning": "저장되는 설정이에요. 새 세션도 전체 접근으로 시작해요.",
 	"input.approval.yoloConfirmAction": "전체 접근 켜기",
 	"input.approval.write": "자동 편집",
