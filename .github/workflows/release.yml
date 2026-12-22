@@ -91,6 +91,7 @@ jobs:
       ci_verified: ${{ steps.meta.outputs.ci_verified }}
       # Which green ci.yml run stood for the commit when `ci_verified` is true: `exact` (its own) or `parent`.
       ci_verified_via: ${{ steps.meta.outputs.ci_verified_via }}
+      windows_run: ${{ steps.meta.outputs.windows_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -464,6 +465,8 @@ jobs:
           packages: "false"
           native: "true"
           policy: "true"
+          # Only intermediate CLI/core bytes. Build and check the installer and both updates in this run.
+          windows-run: ${{ needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'exact' && needs.prepare.outputs.windows_run || '' }}
       - if: matrix.kind == 'release' || matrix.kind == 'test-automation'
         uses: ./.github/actions/tauri-shell
         with:

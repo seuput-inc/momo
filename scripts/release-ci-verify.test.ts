@@ -73,6 +73,75 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 }
 
 describe("release-ci-verify", () => {
+	it("accepts Windows binaries only from the exact dev dispatch with a green Windows job and full gate", async () => {
+		async function verify(overrides = {}, conclusion = "success") {
+			const run = makeRun({ head_branch: "dev", run_attempt: 1, ...overrides });
+			const jobs = makeGreenJobs();
+			jobs.jobs.push({ name: "win-e2e / win-e2e (1)", status: "completed", conclusion });
+			jobs.total_count++;
+			const fetchImpl = (async (url: string) =>
+				Response.json(url.includes("/jobs?") ? jobs : { total_count: 1, workflow_runs: [run] })) as typeof fetch;
+			return verifyReleaseCi({ repository: REPO, sha: SHA, token: "tok", fetchImpl });
+		}
+		expect(await verify()).toMatchObject({ verified: true, via: "exact", windowsRunId: makeRun().id });
+		for (const result of [
+			await verify({ head_branch: "probe/branch" }),
+			await verify({ event: "push" }),
+			await verify({ run_attempt: 2 }),
+			await verify({ run_attempt: undefined }),
+			await verify({}, "skipped"),
+			await verify({}, "neutral"),
+		]) {
+			expect(result.verified).toBe(true);
+			expect(result).not.toHaveProperty("windowsRunId");
+		}
+		expect(await verify({}, "failure")).toMatchObject({ verified: false });
+	});
+
+	it("transfers only checked Windows core bytes and rebuilds locally when the download fails", () => {
+		const { jobs } = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8"));
+		const core = jobs["bins-win"].steps.find(
+			(step: { name?: string }) => step.name === "Stage checked native binaries",
+		);
+		expect(core.if).toBe("matrix.kind == 'core'");
+		expect(core.uses).toBe("./.github/actions/install");
+		expect(core.with["windows-run"]).toContain("needs.prepare.outputs.ci_verified_via == 'exact'");
+		expect(core.with["windows-run"]).toContain("needs.prepare.outputs.windows_run");
+		expect(jobs.prepare.outputs.windows_run).toContain("steps.meta.outputs.windows_run");
+		const steps = parse(fs.readFileSync(path.join(ROOT, ".github/actions/install/action.yml"), "utf8")).runs.steps;
+		const find = (id: string) => steps.find((step: { id?: string }) => step.id === id);
+		const download = find("windows-download");
+		const stage = find("windows-stage");
+		const build = find("native-build");
+		const check = steps.find((step: { run?: string }) => step.run?.includes("build-native.ts --check"));
+		const save = steps.find((step: { with?: { key?: string } }) =>
+			step.with?.key?.includes("native-cache.outputs.cache-primary-key"),
+		);
+		const upload = steps.find((step: { uses?: string }) => step.uses?.startsWith("actions/upload-artifact@"));
+		expect(upload.if).toContain("steps.native-build.outcome == 'success'");
+		expect(upload.if).toContain("github.ref == 'refs/heads/dev'");
+		expect(upload.if).toContain("github.job == 'win-e2e'");
+		expect(upload.with.path).toBe(".cache/momo-bin/win32-x64");
+		expect(download.with.name).toBe(upload.with.name);
+		expect(download.with.name).toContain("github.sha");
+		expect(download.with.name).toContain("steps.native-inputs.outputs.digest");
+		expect(download.with["run-id"]).toContain("inputs.windows-run");
+		expect(download.with["github-token"]).toContain("github.token");
+		expect(download.with["digest-mismatch"]).toBe("error");
+		expect(download["continue-on-error"]).toBe(true);
+		expect(download.with.path).toContain("runner.temp");
+		expect(stage.if).toBe("steps.windows-download.outcome == 'success'");
+		expect(stage.run).toContain("{momo.build.json,momo.exe,momo-core.exe}");
+		expect(build.if).toContain("steps.windows-stage.outcome != 'success'");
+		expect(build.run).toContain("scripts/measure-native-build.ps1");
+		expect(check.if).toBe("inputs.native == 'true'");
+		expect(check["continue-on-error"]).toBeUndefined();
+		expect(steps.indexOf(check)).toBeGreaterThan(steps.indexOf(stage));
+		expect(steps.indexOf(check)).toBeGreaterThan(steps.indexOf(build));
+		expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(check));
+		expect(steps.indexOf(upload)).toBeGreaterThan(steps.indexOf(check));
+	});
+
 	it("runs all tooling alongside the renderer and requires it for publication", () => {
 		for (const file of ["ci", "release"]) {
 			const source = fs.readFileSync(path.join(ROOT, ".github/workflows", `${file}.yml`), "utf8");
