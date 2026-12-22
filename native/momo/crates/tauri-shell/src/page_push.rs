@@ -32,6 +32,7 @@ const CORE_BROADCASTS: &[&str] = &[
     // The desktop hub publishes both local and paired session changes through this path.
     "sessions:changed",
     "accounts:changed",
+    "remote:accounts-changed",
     "sessions:summaries-changed",
     "sessions:remote-opened-changed",
     "sessions:held-changed",
@@ -712,6 +713,7 @@ mod tests {
             "remote:state",
             "remote:tailnet",
             "accounts:changed",
+            "remote:accounts-changed",
             "orchestration:changed",
             "github-auth:state",
             "profiles:changed",

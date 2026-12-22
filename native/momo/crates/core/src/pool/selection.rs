@@ -775,13 +775,20 @@ struct Change<'a> {
 
 impl Drop for Change<'_> {
     fn drop(&mut self) {
-        self.ctx.with(|pool| {
-            if let Some(entry) = pool.entry_mut(self.tab).filter(|entry| self.owns(entry)) {
-                entry.switching_backend = false;
-                entry.switch_target = None;
-                entry.mail.switched.notify_waiters();
-            }
+        let ready_omp = self.ctx.with(|pool| {
+            let Some(entry) = pool.entry_mut(self.tab).filter(|entry| self.owns(entry)) else {
+                return false;
+            };
+            entry.switching_backend = false;
+            entry.switch_target = None;
+            entry.mail.switched.notify_waiters();
+            entry.page.omp_catalog.is_some()
         });
+        // A candidate can already be ready when installed. Only now can its
+        // catalog be attributed to the committed account and generation.
+        if ready_omp && super::model_catalog::ready(self.ctx, self.tab) {
+            crate::tools::omp_ready();
+        }
     }
 }
 
@@ -3314,6 +3321,56 @@ pub(super) mod tests {
         assert_eq!(kept[38].role, "user");
         assert_eq!(kept[38].content, "question");
         assert_eq!(kept[39].content, "one\ntwo");
+    }
+
+    #[tokio::test]
+    async fn a_ready_replacement_owns_the_catalog_until_sleep_or_detach() {
+        let (profile, ctx) = super::super::desktop_resume::test_desktop();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let name = "model-catalog-replacement";
+        let mut requests =
+            crate::sidecar::register_test_command_lane_with_state(name, Some(json!({"models":[]})));
+        let owners =
+            || std::sync::Arc::strong_count(&registry.hold_omp_catalog(Some("work".into()))) - 1;
+        // A newly installed lane and a wake-up on the same lane both reach
+        // ready before the switch reservation has been released.
+        for waking in [false, true] {
+            let change = Change::reserve(
+                &ctx,
+                6,
+                "held",
+                Choice::new(BackendId::Omp, "work".into(), None, None),
+                None,
+            )
+            .unwrap();
+            if !waking {
+                ctx.name_lane("held", Some(name.into()));
+            }
+            ctx.with(|pool| {
+                pool.accounts_override = Some(registry.clone());
+                let entry = pool.entry_mut("held").unwrap();
+                entry.backend = Some(crate::agent::BackendId::Omp);
+                entry.account_id = Some("work".into());
+            });
+            assert_eq!(owners(), 0);
+            ctx.page_status("held", &json!({"status":"ready"}));
+            assert_eq!(owners(), 1);
+            drop(change);
+            crate::hub::run_here();
+            let command = tokio::time::timeout(std::time::Duration::from_secs(5), requests.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(command["type"], "get_available_models");
+            crate::hub::run_here();
+            if waking {
+                ctx.name_lane("held", None);
+            } else {
+                ctx.page_status("held", &json!({"status":"asleep"}));
+            }
+            assert_eq!(owners(), 0);
+        }
+        crate::sidecar::unregister_test_lane(name);
     }
 
     #[tokio::test]

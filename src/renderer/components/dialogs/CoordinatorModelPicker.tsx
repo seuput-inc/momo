@@ -77,9 +77,8 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 		return status === "ready" || status === "running";
 	});
 	const rpc = useTabRpc();
-	const { accountsStore, orchestrationStore, api } = useAccountTarget(device);
-
 	const open = useUiStore(s => s.modelPickerOpen);
+	const { accountsStore, orchestrationStore, api } = useAccountTarget(device, open && !offline);
 	const close = useUiStore(s => s.closeModelPicker);
 	const openAccounts = useUiStore(s => s.openAccounts);
 	const accounts = accountsStore(s => s.accounts);

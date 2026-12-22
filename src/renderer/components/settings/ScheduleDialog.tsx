@@ -398,12 +398,12 @@ export function ScheduleDialog({
 	onSave: (draft: ScheduleDraft) => Promise<void>;
 }) {
 	const t = useT();
-	const { accountsStore: useScheduleAccounts, api } = useAccountTarget(device);
+	const { accountsStore: useScheduleAccounts, api } = useAccountTarget(device, open);
 	const accounts = useScheduleAccounts(state => state.accounts);
 	const loadAccounts = useScheduleAccounts(state => state.load);
 	useEffect(() => {
-		if (open && api) void loadAccounts();
-	}, [open, api, loadAccounts]);
+		if (open && api) void loadAccounts(device !== undefined);
+	}, [open, api, device, loadAccounts]);
 	const usage = useUsageOverviewStore(state =>
 		open && state.device === device ? state.overview?.entries : undefined,
 	);

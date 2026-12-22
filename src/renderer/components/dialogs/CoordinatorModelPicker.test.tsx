@@ -3,6 +3,7 @@ import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountModelDescriptor, RegisteredAccount } from "../../../shared/accounts";
+import { createOmpApi } from "../../../shared/omp-api";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
 import { hydrateTabSession } from "../../hooks/session-hydration";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../lib/i18n";
@@ -1156,6 +1157,69 @@ describe("CoordinatorModelPicker", () => {
 			expect(Boolean(document.querySelector("[data-model-picker-speed]"))).toBe(!oldFast);
 		} finally {
 			setFocusedSessionRuntime(null);
+		}
+	});
+
+	it("follows only the open picker's host as discovery finishes, without probing again", async () => {
+		const device = "desktop";
+		const tab = "paired-catalog";
+		const opening = Promise.withResolvers<unknown>();
+		const reading = Promise.withResolvers<unknown>();
+		const list = vi
+			.fn()
+			.mockReturnValueOnce(opening.promise)
+			.mockReturnValueOnce(reading.promise)
+			.mockResolvedValue({ accounts: [ACCOUNTS[1]], revision: 3 });
+		const listeners = new Set<(data: unknown) => void>();
+		const api = createOmpApi({
+			on(channel, listener) {
+				if (channel === "remote:accounts-changed") listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+			send() {},
+			invoke: list,
+		});
+		const notify = (host: string) => {
+			for (const listener of listeners) listener({ device: host });
+		};
+		Reflect.set(window, "omp", { events: api.events, accountTarget: api.accountTarget });
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: device, name: "Desktop", state: "online" }] } as ReturnType<
+				typeof useRemoteStore.getState
+			>["state"],
+		});
+		useTabsStore.setState({
+			activeTabId: tab,
+			tabs: [{ id: tab, device, cwd: "/repo", kind: "agent", status: "starting", unreadDone: false }],
+		});
+		try {
+			await mount(tab);
+			expect(listeners.size).toBe(0);
+			await act(async () => useUiStore.setState({ modelPickerOpen: true }));
+			await act(async () => notify("other"));
+			expect(list).toHaveBeenCalledTimes(1);
+			await act(async () => {
+				notify(device);
+				notify(device);
+			});
+			expect(list).toHaveBeenCalledTimes(2);
+			await act(async () => {
+				notify(device);
+				notify(device);
+				reading.resolve({ accounts: [ACCOUNTS[0]], revision: 2 });
+			});
+			await act(async () => opening.resolve({ accounts: [ACCOUNTS[0]], revision: 1 }));
+			expect(list.mock.calls).toEqual(
+				[[true], [], []].map(args => ["remote:accounts", { device, channel: "accounts:list", args }]),
+			);
+			expect(document.body.textContent).toContain("Claude Opus 4.6");
+			expect(document.body.textContent).not.toContain("Claude Sonnet 4.6");
+			expect(useAccountsStore.getState().loaded).toBe(false);
+			await act(async () => useUiStore.setState({ modelPickerOpen: false }));
+			expect(listeners.size).toBe(0);
+		} finally {
+			await unmountPicker();
+			useRemoteStore.getState().reset();
 		}
 	});
 

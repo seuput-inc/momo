@@ -124,9 +124,20 @@ it("relays each desktop frame and the private checkout wait over the paired tab 
 	for (const name of ["worktreeWait", "pageForward"]) expect(listener).toContain(`"${name}" =>`);
 });
 
+it("starts the native catalog watch and scopes remote changes to the connected device", () => {
+	const desktop = source("core/src/hub/desktop.rs");
+	expect(desktop.split("async fn open(self: &Arc<Self>)")[1].split("fn links(")[0]).toContain(
+		".watch_desktop_catalogs(",
+	);
+	expect(source("core/src/hub/desktop/sessions.rs")).toMatch(
+		/Some\("accounts"\) => broadcast\("remote:accounts-changed", json!\(\{"device":device\}\)\)/,
+	);
+});
+
 it("requires the relevant device grants for shared account, file, settings and schedule pushes", () => {
 	for (const [event, permission] of Object.entries({
 		"accounts:changed": "workspace",
+		"remote:accounts-changed": "workspace",
 		"github-auth:state": "accounts-admin",
 		"ssh-tools:state": "extensions-admin",
 		"ssh-tools:prompt": "workspace",

@@ -119,6 +119,20 @@ impl DiscoveryEnv {
         env
     }
 
+    /// Match the CLI used by account probes and the updater, preserving the managed overlay.
+    pub(crate) fn use_spawn_path(&mut self, host: &BTreeMap<String, String>) {
+        let path = host.get("PATH").or_else(|| {
+            if self.is_windows {
+                host.get("Path")
+            } else {
+                None
+            }
+        });
+        if let Some(path) = path.filter(|s| !s.is_empty()) {
+            self.path_dirs = std::env::split_paths(path).collect();
+        }
+    }
+
     /// The live host environment alone (`PATH`, `PATHEXT`, and well-known user bin locations).
     ///
     /// `MOMO_TEST_CLI_DIRS` (a PATH-style list, empty for none), which a test launch sets, replaces both, so the
@@ -1966,6 +1980,9 @@ fn default_extra_dirs(
         }
         if let Some(local) = local_app_data {
             dirs.push(local.join("Programs"));
+            // Antigravity's Windows installer adds this folder to the user PATH.
+            // An already running desktop may still have the old PATH.
+            dirs.push(local.join("agy").join("bin"));
         }
     } else {
         if let Some(home_dir) = home {
@@ -2452,6 +2469,30 @@ mod tests {
         let mut unset = BTreeMap::from([("CODEX_HOME".to_owned(), "/iso".to_owned())]);
         with_host_tool_env(&mut unset).await;
         assert_eq!(unset.get("PATH"), std::env::var("PATH").ok().as_ref());
+    }
+
+    #[test]
+    fn windows_finds_antigravity_before_a_path_refresh_without_overriding_path() {
+        let local = tempfile::tempdir().unwrap();
+        let vendor = local.path().join("agy").join("bin");
+        std::fs::create_dir_all(&vendor).unwrap();
+        let installed = make_file(&vendor, "agy.exe", false);
+        let mut env = DiscoveryEnv {
+            path_dirs: Vec::new(),
+            extra_dirs: default_extra_dirs(true, None, None, None, Some(local.path())),
+            managed_dirs: Vec::new(),
+            managed_first: Vec::new(),
+            pathext: vec![".exe".to_owned()],
+            is_windows: true,
+        };
+        let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        assert_eq!(detect_cli_in(agy, &env).binary_path, Some(installed));
+        let explicit = make_file(local.path(), "agy.exe", false);
+        env.use_spawn_path(&BTreeMap::from([(
+            "Path".into(),
+            local.path().to_string_lossy().into_owned(),
+        )]));
+        assert_eq!(detect_cli_in(agy, &env).binary_path, Some(explicit));
     }
 
     #[test]

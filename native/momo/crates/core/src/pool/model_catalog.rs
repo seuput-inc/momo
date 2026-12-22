@@ -1,7 +1,7 @@
 //! The models a running omp offers, kept on its account (was `maybeSyncOmpCatalog` and the models observer of
 //! `src/main`). Every place that lists models without a session (the picker of a tab not started yet, the role editor,
 //! a switch to another account) reads the account's saved list, so an omp tab saves what stock reports: once when the
-//! account's first omp of this launch is ready, and again with each list a page asks for.
+//! account's first omp is ready, and again with each list a page asks for.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -31,18 +31,22 @@ pub(super) struct Source {
     lane: LocalLane,
 }
 
+fn local_omp(entry: &Entry) -> bool {
+    entry.device.is_none()
+        && !entry.hosted_view
+        && entry.local_lane.is_some()
+        && entry
+            .backend
+            .as_ref()
+            .is_none_or(|backend| backend.kind() == crate::agent::BackendKind::Omp)
+}
+
 pub(super) fn source(entry: &Entry) -> Option<Source> {
-    let omp = entry
-        .backend
-        .as_ref()
-        .is_none_or(|backend| backend.kind() == crate::agent::BackendKind::Omp);
-    (omp && entry.device.is_none() && !entry.hosted_view && !entry.switching_backend).then_some(
-        Source {
-            account: entry.account_id.clone(),
-            generation: entry.switch_gen,
-            lane: entry.local_lane.clone()?,
-        },
-    )
+    (local_omp(entry) && !entry.switching_backend).then_some(Source {
+        account: entry.account_id.clone(),
+        generation: entry.switch_gen,
+        lane: entry.local_lane.clone()?,
+    })
 }
 
 /// Stock's model rows as an account keeps them. Stock carries a model's effort list in `thinking.efforts`.
@@ -122,7 +126,19 @@ pub(super) async fn save(ctx: &Ctx, tab: &str, source: &Source, models: &Value) 
 pub(super) fn ready(ctx: &Ctx, tab: &str) -> bool {
     let Some(source) = ctx.with(|pool| {
         pool.desktop.as_ref()?;
-        source(pool.entry(tab)?)
+        let registry = pool.accounts_override.clone();
+        let entry = pool.entry_mut(tab).filter(|entry| local_omp(entry))?;
+        if entry.page.omp_catalog.is_none() {
+            let lease = registry
+                .unwrap_or_else(crate::accounts::shared_registry)
+                .hold_omp_catalog(entry.account_id.clone());
+            // A refresh may have replaced the previous session's list after its last tab closed.
+            if std::sync::Arc::strong_count(&lease) == 1 {
+                SAVED.with_borrow_mut(|saved| saved.remove(&entry.account_id));
+            }
+            entry.page.omp_catalog = Some(lease);
+        }
+        source(entry)
     }) else {
         return false;
     };

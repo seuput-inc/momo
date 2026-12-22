@@ -264,6 +264,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				update: targetCall(ACCOUNTS_UPDATE),
 				verify: targetCall(ACCOUNTS_VERIFY),
 				remove: targetCall(ACCOUNTS_REMOVE),
+				// Paired hosts send only a device id via events.onRemoteAccountsChanged.
 				onChanged: device ? undefined : on(ACCOUNTS_CHANGED),
 			},
 			orchestration: {
@@ -452,6 +453,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				subscribe<IpcSessionsChanged | undefined>(IPC_EVENTS.SESSIONS_CHANGED, change => callback(change ?? {})),
 			onSummariesChanged: on(IPC_EVENTS.SESSION_SUMMARIES_CHANGED),
 			onRemoteOpenedChanged: on(IPC_EVENTS.REMOTE_OPENED_TABS_CHANGED),
+			onRemoteAccountsChanged: on(IPC_EVENTS.REMOTE_ACCOUNTS_CHANGED),
 			onHeldSessionsChanged: on(IPC_EVENTS.SESSIONS_HELD_CHANGED),
 			onSessionLinksChanged: callback =>
 				subscribe<IpcSessionLinksChanged | undefined>(IPC_EVENTS.SESSION_LINKS_CHANGED, change =>

@@ -41,6 +41,7 @@ struct FakeIo {
     fetches: AtomicUsize,
     downloads: AtomicUsize,
     self_updates: AtomicUsize,
+    on_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     offline: Mutex<bool>,
     /// When set, a download waits here (concurrent callers pile up on the install).
     gate: Mutex<Option<Arc<Notify>>>,
@@ -165,6 +166,10 @@ impl CliIo for FakeIo {
 
     fn probe_version<'a>(&'a self, exe: &'a Path) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
+            let on_probe = self.on_probe.lock().unwrap().take();
+            if let Some(on_probe) = on_probe {
+                on_probe();
+            }
             std::fs::read_to_string(exe)
                 .ok()?
                 .strip_prefix("version:")
@@ -234,7 +239,7 @@ impl Harness {
             prefs_file: Some(self.prefs.clone()),
             platform: Platform::host(),
             io: self.io.clone(),
-            system_env: Arc::new(move || env.clone()),
+            system_env: Some(env),
             now_ms: Arc::new(move || clock.load(Ordering::SeqCst)),
             network: true,
         })
@@ -304,7 +309,7 @@ async fn a_missing_cli_is_installed_verified_and_found_without_a_restart() {
     let kind = ProviderCliKind::ClaudeCode;
     let backend = BackendId::ProviderCli(kind);
     assert!(
-        detect_cli_in(backend, &m.discovery_env())
+        detect_cli_in(backend, &m.discovery_env().await)
             .binary_path
             .is_none()
     );
@@ -312,7 +317,7 @@ async fn a_missing_cli_is_installed_verified_and_found_without_a_restart() {
     let path = m.ensure_cli_available(kind).await.unwrap();
     assert!(path.starts_with(h.root.join("claude").join("versions").join("2.1.335")));
     // The caller's next lookup (a sign-in, a session) finds it through ordinary discovery.
-    let found = detect_cli_in(backend, &m.discovery_env());
+    let found = detect_cli_in(backend, &m.discovery_env().await);
     assert_eq!(found.binary_path.as_deref(), Some(path.as_path()));
     assert_eq!(found.source, Some(DiscoverySource::ManagedCopy));
     let status = m.status(kind).unwrap();
@@ -494,7 +499,7 @@ async fn a_running_session_keeps_its_version_while_new_spawns_get_the_update() {
     m.update_now(ProviderCliKind::ClaudeCode).await.unwrap();
     let next = detect_cli_in(
         BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
-        &m.discovery_env(),
+        &m.discovery_env().await,
     )
     .binary_path
     .unwrap();
@@ -555,6 +560,40 @@ async fn an_in_place_update_waits_for_sessions_and_runs_when_they_end() {
 }
 
 #[tokio::test]
+async fn a_catalog_process_started_during_agys_version_probe_defers_then_releases_the_update() {
+    let h = Harness::new();
+    let kind = ProviderCliKind::Antigravity;
+    let system = h.system_exe("agy", "1.6.1");
+    h.io.set_latest("agy", "1.6.2");
+    let m = h.manager();
+    m.check(kind, true, false).await.unwrap();
+    let before = m.status(kind).unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let manager = m.clone();
+    *h.io.on_probe.lock().unwrap() = Some(Box::new(move || {
+        tx.send(manager.acquire(kind, system)).unwrap();
+    }));
+    let flight = m.flight(kind);
+    m.apply_update(kind, before, Origin::Auto, flight.lock().await)
+        .await
+        .unwrap();
+    let process = rx.await.unwrap();
+    assert_eq!(m.status(kind).unwrap().phase, Phase::DeferredInUse);
+    assert!(m.saved(kind).pending_update);
+    assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 0);
+
+    let mut states = listen(&m);
+    drop(process);
+    wait_for(&mut states, |state| {
+        let row = status_of(state, kind);
+        row.phase == Phase::UpToDate && row.version.as_deref() == Some("1.6.2")
+    })
+    .await;
+    assert_eq!(h.io.self_updates.load(Ordering::SeqCst), 1);
+    assert!(!m.saved(kind).pending_update);
+}
+
+#[tokio::test]
 async fn an_outdated_copy_without_its_own_updater_gets_a_preferred_managed_copy() {
     let h = Harness::new();
     let system = h.system_exe("codex", "0.160.0");
@@ -562,11 +601,11 @@ async fn an_outdated_copy_without_its_own_updater_gets_a_preferred_managed_copy(
     let m = h.manager();
     let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
     assert_eq!(
-        detect_cli_in(backend, &m.discovery_env()).binary_path,
+        detect_cli_in(backend, &m.discovery_env().await).binary_path,
         Some(system.clone())
     );
     m.update_now(ProviderCliKind::Codex).await.unwrap();
-    let found = detect_cli_in(backend, &m.discovery_env());
+    let found = detect_cli_in(backend, &m.discovery_env().await);
     assert_eq!(found.source, Some(DiscoverySource::ManagedCopy));
     assert!(found.binary_path.unwrap().starts_with(h.root.join("codex")));
     let status = m.status(ProviderCliKind::Codex).unwrap();
@@ -580,13 +619,13 @@ async fn an_outdated_copy_without_its_own_updater_gets_a_preferred_managed_copy(
     drop(m);
     let m = h.manager();
     assert_eq!(
-        detect_cli_in(backend, &m.discovery_env()).source,
+        detect_cli_in(backend, &m.discovery_env().await).source,
         Some(DiscoverySource::ManagedCopy)
     );
     write_exe(&system, "0.173.0");
     m.check(ProviderCliKind::Codex, true, true).await.unwrap();
     assert_eq!(
-        detect_cli_in(backend, &m.discovery_env()).binary_path,
+        detect_cli_in(backend, &m.discovery_env().await).binary_path,
         Some(system)
     );
 }
@@ -660,7 +699,7 @@ async fn installs_stay_off_where_the_network_is_not_allowed() {
         prefs_file: None,
         platform: Platform::host(),
         io: h.io.clone(),
-        system_env: Arc::new(move || env.clone()),
+        system_env: Some(env),
         now_ms: Arc::new(|| 0),
         network: false,
     });
@@ -891,7 +930,7 @@ async fn installs_each_cli_from_its_vendor() {
         prefs_file: None,
         platform: Platform::host(),
         io: Arc::new(io::SystemIo { prefs_file: None }),
-        system_env: Arc::new(move || env.clone()),
+        system_env: Some(env),
         now_ms: Arc::new(crate::clock::wall_ms),
         network: true,
     });
@@ -981,7 +1020,7 @@ async fn a_linked_data_folder_is_never_written_run_or_pruned() {
     let m = h.manager();
     h.io.set_latest("claude", "2.1.0");
     assert!(
-        detect_cli_in(BackendId::ProviderCli(kind), &m.discovery_env())
+        detect_cli_in(BackendId::ProviderCli(kind), &m.discovery_env().await)
             .binary_path
             .is_none(),
         "nothing behind the link is run"

@@ -5029,28 +5029,33 @@ read -r notice && read -r req && echo '{"id":2,"result":{"data":[{"id":"gpt-6.3-
         "previous"
     );
 
-    // Advance only Tokio's timer. The successful live probe is still fresh on the wall clock.
-    tokio::time::pause();
-    reg.start_catalog_timer();
-    tokio::task::yield_now().await;
+    // Native startup must probe without a picker or a legacy accounts.subscribe client.
+    let (events, _frames, mut rx) = crate::server::Events::capture();
     set_modified(refreshed + 1000);
+    reg.watch_desktop_catalogs(events);
+    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("startup model discovery")
+        .expect("desktop invalidation");
+    let first = reg.get_account("fixture").unwrap();
+    assert_eq!(first.cached_models[0].id, "gpt-6.3-astra");
+    assert!(first.catalog.models_refreshed_at.unwrap() > refreshed);
+    let revision = reg.list().unwrap().revision;
+
+    // Advance only Tokio's timer. With the same CLI and an unchanged cache,
+    // the fresh startup timestamp must not postpone this tick to 30 minutes.
+    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(15 * 60)).await;
     tokio::time::resume();
-    let account = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let account = reg.get_account("fixture").unwrap();
-            if account.catalog.models_refreshed_at != Some(refreshed) {
-                break account;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("background model discovery");
+    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("background model discovery")
+        .expect("desktop invalidation");
+    let account = reg.get_account("fixture").unwrap();
     assert_eq!(account.cached_models.len(), 1);
     assert_eq!(account.cached_models[0].id, "gpt-6.3-astra");
     assert_eq!(account.cached_models[0].context_window, Some(200_000));
-    assert!(account.catalog.models_refreshed_at.unwrap() > refreshed);
+    assert!(reg.list().unwrap().revision > revision);
     assert_eq!(
         isolated_registry(profile.path()).get_account("fixture"),
         Some(account)
@@ -5117,7 +5122,8 @@ async fn catalog_shared_omp_refresh_preserves_session_models() {
         })
         .account
         .unwrap();
-    // A running host session read its catalog: from then on that session supplies it.
+    // An unbound host session supplies the shared account's catalog.
+    let _session = registry.hold_omp_catalog(None);
     assert!(
         registry
             .sync_omp_models_for_account(
@@ -5152,7 +5158,7 @@ async fn catalog_shared_omp_refresh_preserves_session_models() {
 /// Deleting every account and adding the host OMP account again left it on its one fallback model: no tab binds to it
 /// by itself (each had an account before), so no host session ever read its catalog. The host's omp is asked instead,
 /// a Refresh (`accounts.verify({modelsOnly: true})`, a forced catalog job) asks it again, and once a running session
-/// supplies the catalog no probe replaces it.
+/// supplies the catalog no probe replaces it until the last such session leaves.
 #[cfg(unix)]
 #[tokio::test]
 async fn catalog_shared_omp_without_a_session_asks_the_host_omp_in_the_host_home() {
@@ -5235,6 +5241,8 @@ async fn catalog_shared_omp_without_a_session_asks_the_host_omp_in_the_host_home
     assert_eq!(probes(), 2);
 
     // A running session reads its catalog (its extensions' models too): no probe, forced or not, replaces it.
+    let first = registry.hold_omp_catalog(Some(added.id.clone()));
+    let second = registry.hold_omp_catalog(Some(added.id.clone()));
     assert!(
         registry
             .sync_omp_models_for_account(
@@ -5264,6 +5272,31 @@ async fn catalog_shared_omp_without_a_session_asks_the_host_omp_in_the_host_home
     assert_eq!(run(true).await, Ok(()));
     assert_eq!(ids(), ["ext-model"]);
     assert_eq!(probes(), 2);
+    drop(first);
+    assert_eq!(run(true).await, Ok(()));
+    assert_eq!(probes(), 2);
+    drop(second);
+    let _other = registry.hold_omp_catalog(Some("other".into()));
+    assert_eq!(run(false).await, Ok(()));
+    assert_eq!(probes(), 2);
+
+    // A manual refresh after the last session closed really asks stock. If it fails,
+    // the earlier session's catalog and its provenance are still intact for the retry.
+    set_answer(&[]);
+    assert!(run(true).await.is_err());
+    assert_eq!(ids(), ["ext-model"]);
+    assert_eq!(probes(), 3);
+    set_answer(&[("new-gemini", "google")]);
+    assert_eq!(run(true).await, Ok(()));
+    assert_eq!(probes(), 4);
+    assert_eq!(ids(), ["new-gemini"]);
+    assert!(
+        !registry
+            .get_account(&added.id)
+            .unwrap()
+            .catalog
+            .models_from_session
+    );
 }
 
 #[tokio::test]
