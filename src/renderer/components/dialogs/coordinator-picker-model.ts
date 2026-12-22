@@ -132,6 +132,10 @@ export function pickerRows(
 						label,
 						model.id,
 						model.name,
+						// Claude Code calls the same family "Opus 5.6" that other catalogs prefix with "Claude".
+						model.id.startsWith("claude-") && !model.name.toLowerCase().startsWith("claude ")
+							? `Claude ${model.name}`
+							: undefined,
 						model.provider,
 						model.subProvider,
 						...aliases,

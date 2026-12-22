@@ -2095,6 +2095,22 @@ describe("CoordinatorModelPicker", () => {
 			expect(rowNames()).toEqual(["GPT-6.2 Sol"]);
 		});
 
+		it("finds newer Claude Code models by full name alongside older Antigravity models", async () => {
+			const older = { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "google" };
+			const newer = { id: "claude-opus-5-6", name: "Opus 5.6", provider: "anthropic" };
+			await open(
+				[
+					{ ...agy, cachedModels: [older] },
+					{ ...ACCOUNTS[0], cachedModels: [newer, { ...older, name: "Opus 5.5", provider: "anthropic" }] },
+				],
+				{ accountId: agy.id, modelId: older.id },
+			);
+			await typeQuery("Claude Opus");
+			expect(rowNames()).toEqual([newer.name, older.name]);
+			await typeQuery("claude opus 5.6");
+			expect(rowNames()).toEqual(["Opus 5.6"]);
+		});
+
 		it("shows no tab strip, key hint or id line for one provider", async () => {
 			await open([ACCOUNTS[0]], { accountId: "acct_personal", modelId: "claude-sonnet-4-6" });
 			expect(document.body.querySelector("[data-model-provider-tabs]")).toBeNull();
