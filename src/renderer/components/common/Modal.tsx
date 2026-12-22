@@ -263,8 +263,10 @@ export function Modal({
 			}
 			inert={closing}
 			onMouseDown={event => {
-				if (closing) return;
-				if (event.target === event.currentTarget) onClose?.();
+				if (closing || event.target !== event.currentTarget || !onClose) return;
+				// Native mousedown focus runs after onClose restores the opener and would blur it again.
+				event.preventDefault();
+				onClose();
 			}}
 			role="presentation"
 		>
