@@ -325,6 +325,31 @@ describe("files a reply names", () => {
 		expect(script).not.toContain("data-chat-media");
 	});
 
+	it("keeps the same dialog and loading placeholder while a first preview loads and closes on Escape", async () => {
+		const pending = Promise.withResolvers<IpcFsReadImageResult>();
+		install({ readImage: vi.fn<ReadImage>(() => pending.promise) });
+		await mount(
+			<ChatFilePreview>
+				<MarkdownRenderer content="[pic](out/pic.png)" />
+			</ChatFilePreview>,
+		);
+		await act(async () => container.querySelector("a")?.click());
+		const dialog = document.querySelector('[role="dialog"]');
+		expect(dialog?.getAttribute("aria-label")).toBe("pic.png");
+		expect(dialog?.querySelector("[data-dialog-close]")).not.toBeNull();
+		const loading = dialog?.querySelector('[role="status"]');
+		expect(loading).toBeTruthy();
+		await act(async () => vi.dynamicImportSettled());
+		expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+		expect(dialog?.querySelector('[role="status"]')?.innerHTML).toBe(loading?.innerHTML);
+		await act(async () =>
+			document.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key: "Escape" })),
+		);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		await act(async () => pending.resolve({ ok: true, dataUrl: PNG, mime: "image/png", size: 8 }));
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+	});
+
 	it("keeps links and quoted paths inline and opens the linked file on click", async () => {
 		install();
 		const text = [
@@ -349,6 +374,7 @@ describe("files a reply names", () => {
 		const link = container.querySelector('a[href="file:///other/my%20shot.png"]');
 		expect(link?.textContent).toBe("shot.png");
 		await act(async () => link?.dispatchEvent(new Event("click", { bubbles: true })));
+		await act(async () => vi.dynamicImportSettled());
 		expect(fs.readImage).toHaveBeenCalledWith("/other/my shot.png");
 		expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe(PNG);
 		expect(useUiStore.getState().filePreviewPath).toBeNull();
@@ -367,6 +393,7 @@ describe("files a reply names", () => {
 			</SessionRuntimeProvider>,
 		);
 		await act(async () => container.querySelector("a")?.click());
+		await act(async () => vi.dynamicImportSettled());
 		expect(fs.mediaStream).toHaveBeenCalledWith("/work/demo.mp4", "video-tab");
 		expect(document.querySelector('[role="dialog"] video[controls]')?.getAttribute("src")).toMatch(/^momo-media:/);
 		expect(useUiStore.getState()).toMatchObject({ panelVisible: false, filePreviewPath: null });
@@ -388,6 +415,7 @@ describe("files a reply names", () => {
 			</ChatFilePreview>,
 		);
 		await act(async () => container.querySelector<HTMLElement>(".omp-chat-media-name")?.click());
+		await act(async () => vi.dynamicImportSettled());
 		expect(document.querySelector('[role="dialog"] audio[controls]')).not.toBeNull();
 		expect(openPath).not.toHaveBeenCalled();
 		await act(async () => document.querySelector<HTMLElement>('[aria-label="Open in default app"]')?.click());
@@ -407,7 +435,7 @@ describe("files a reply names", () => {
 		expect(openExternal).toHaveBeenCalledWith("https://example.com/a.png");
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
 		await act(async () => pic?.click());
-		expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+		expect(document.querySelector('[role="dialog"] [data-dialog-close]')).not.toBeNull();
 		await act(async () =>
 			document.querySelector(".omp-dialog-overlay")?.dispatchEvent(new Event("mousedown", { bubbles: true })),
 		);
