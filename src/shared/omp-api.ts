@@ -303,6 +303,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			},
 		},
 		bots: {
+			decisionTrace: (after = 0) => transport.invoke(BOTS_COMMAND, { action: "decisionTrace", after }),
+			startDecisionTrace: () => transport.invoke(BOTS_COMMAND, { action: "startDecisionTrace" }),
 			itemsV2: call(ITEMS_V2_QUERY),
 			itemChange: call(ITEMS_V2_CHANGE),
 			onItemsV2Changed: on(ITEMS_V2_CHANGED),

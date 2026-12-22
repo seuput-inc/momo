@@ -10,6 +10,7 @@
  * Dependency-free (types aside).
  */
 import type { BotAppearance } from "./bot-avatar";
+import type { BotDecisionTrace } from "./bot-decision-trace";
 import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
 import type { ModelRolesResult } from "./rpc-types";
@@ -705,7 +706,9 @@ export type BotHomeChat = {
 export type BotCreateFolder = { action: "createFolder"; name: string; device?: string };
 export type BotCreateModels = { action: "createModels"; device?: string; callerTabId: string };
 type BotFolderPreview = { folder: string; peerCreate?: true };
+type DecisionTraceRequest = { action: "decisionTrace"; after?: number } | { action: "startDecisionTrace" };
 export type BotsCall =
+	| DecisionTraceRequest
 	| BotsRequest
 	| { action: "deletePreview"; id: string }
 	| BotFileRequest
@@ -735,11 +738,16 @@ export type BotsAnswer<C extends BotsCall> = C extends {
 							? BotFolderPreview
 							: C extends BotCreateModels
 								? ModelRolesResult
-								: C extends { action: "deletePreview" }
-									? BotDeletePreview
-									: BotsState;
+								: C extends DecisionTraceRequest
+									? BotDecisionTrace
+									: C extends { action: "deletePreview" }
+										? BotDeletePreview
+										: BotsState;
 
 export interface BotsApi {
+	/** Native owner only. Reads never opt in. Starting is idempotent for the life of this profile's service. */
+	decisionTrace(after?: number): Promise<BotDecisionTrace>;
+	startDecisionTrace(): Promise<BotDecisionTrace>;
 	itemsV2<R extends ItemsV2Request>(device: string | null, request: R): Promise<ItemsV2Reply<R>>;
 	itemChange(device: string | null, request: ItemChangeRequest): Promise<ItemChangeResult>;
 	onItemsV2Changed(callback: (change: ItemsV2Change) => void): () => void;

@@ -2109,6 +2109,13 @@ impl AgentControl {
         }
     }
 
+    /// Service-wide, opt-in diagnostics. Only the native owner IPC reads this snapshot.
+    /// Keep it out of bot rosters, change notifications and paired host commands.
+    pub(crate) fn decision_trace_snapshot(&self, after: u64) -> Value {
+        let records = self.decision_trace_since(after);
+        json!({"enabled": self.decisions.get().is_some(), "records": records})
+    }
+
     /// The owner's `BotsRequest` (Settings, the Bots page): the state after it. A change to a paired host's bot or item
     /// (one its copy holds, `bots_share`) goes to that host, which makes it; nothing of it is written here.
     pub async fn bots_command(&self, mut request: Value) -> R<Value> {

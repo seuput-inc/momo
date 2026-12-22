@@ -29,3 +29,40 @@ fn only_a_digest_survives_serialization() {
     );
     assert!(!format!("{row:?}").contains("synthetic-private-marker"));
 }
+
+/// The renderer tests parse this same fixture with the IPC schema.
+#[test]
+fn wire_records_only_contain_sequence_and_closed_decisions() {
+    let mut trace = DecisionTrace::default();
+    trace.record(Decision::ToolSearch { hit: true });
+    trace.record(Decision::CompletionEvidence { accepted: true });
+    trace.record(Decision::Turn { resume: false });
+    trace.record(Decision::Continuation {
+        phase: Continuation::Checking,
+    });
+    trace.record(Decision::FinishCheck { accepted: false });
+    for phase in [
+        Continuation::Replan,
+        Continuation::Continuing,
+        Continuation::Halted,
+    ] {
+        trace.record(Decision::Continuation { phase });
+    }
+    for outcome in [
+        Schedule::Duplicate,
+        Schedule::Expired,
+        Schedule::Deleted,
+        Schedule::RevalidationFailed,
+        Schedule::Fired,
+    ] {
+        trace.record(Decision::Schedule { outcome });
+    }
+    trace.record(Decision::Memory { distilled: true });
+    trace.record(Decision::CachePrefix {
+        hash: PrefixHash::of(b"synthetic-private-marker"),
+    });
+    assert_eq!(
+        serde_json::to_value(trace.since(0).collect::<Vec<_>>()).unwrap(),
+        serde_json::from_str::<serde_json::Value>(include_str!("records.json")).unwrap()
+    );
+}

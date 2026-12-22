@@ -1,0 +1,17 @@
+[
+	{ "sequence": 1, "event": "toolSearch", "hit": true },
+	{ "sequence": 2, "event": "completionEvidence", "accepted": true },
+	{ "sequence": 3, "event": "turn", "resume": false },
+	{ "sequence": 4, "event": "continuation", "phase": "checking" },
+	{ "sequence": 5, "event": "finishCheck", "accepted": false },
+	{ "sequence": 6, "event": "continuation", "phase": "replan" },
+	{ "sequence": 7, "event": "continuation", "phase": "continuing" },
+	{ "sequence": 8, "event": "continuation", "phase": "halted" },
+	{ "sequence": 9, "event": "schedule", "outcome": "duplicate" },
+	{ "sequence": 10, "event": "schedule", "outcome": "expired" },
+	{ "sequence": 11, "event": "schedule", "outcome": "deleted" },
+	{ "sequence": 12, "event": "schedule", "outcome": "revalidationFailed" },
+	{ "sequence": 13, "event": "schedule", "outcome": "fired" },
+	{ "sequence": 14, "event": "memory", "distilled": true },
+	{ "sequence": 15, "event": "cachePrefix", "hash": "ea4eb4e08ceb919ff3525411ddc9acf9ba0c0acca47167b2fe6af952c8ec8f59" }
+]
