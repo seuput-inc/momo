@@ -45,19 +45,24 @@ pub(in crate::disk) fn directory(dir: &Path) -> io::Result<File> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Deny write and delete sharing so a checked directory cannot become a junction or be replaced.
-        let file = File::options()
-            .access_mode(0x80)
-            .share_mode(1)
-            .custom_flags(0x0200_0000 | 0x0020_0000)
-            .open(dir)?;
-        let meta = file.metadata()?;
-        if !meta.is_dir() || crate::fs::disk::linked(&meta) {
-            return Err(unsafe_path());
-        }
-        Ok(file)
+        windows_directory(dir, 0x80)
     }
+}
+
+#[cfg(windows)]
+fn windows_directory(dir: &Path, access: u32) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Deny write and delete sharing so a checked directory cannot become a junction or be replaced.
+    let file = File::options()
+        .access_mode(access)
+        .share_mode(1)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(dir)?;
+    let meta = file.metadata()?;
+    if !meta.is_dir() || crate::fs::disk::linked(&meta) {
+        return Err(unsafe_path());
+    }
+    Ok(file)
 }
 
 pub(in crate::disk) fn identity(file: &File) -> io::Result<RootId> {
@@ -300,14 +305,8 @@ impl<'a> Entry<'a> {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            let path = self.parent.join(self.name);
-            // A cwd or another handle denying delete sharing keeps the tree.
-            File::options()
-                .access_mode(0x10000)
-                .custom_flags(0x0200_0000 | 0x0020_0000)
-                .open(&path)?;
-            directory(&path)
+            // Hold DELETE and FILE_READ_ATTRIBUTES together. A cwd denying delete sharing keeps the tree.
+            windows_directory(&self.parent.join(self.name), 0x10080)
         }
     }
 

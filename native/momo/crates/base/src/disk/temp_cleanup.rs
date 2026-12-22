@@ -20,14 +20,13 @@ const INCOMING: &str = "handoff-in";
 
 // remote/src/remote/handoff.rs retains terminal decisions permanently. Staged
 // and committing transfers can still be resumed, even after a long absence.
-fn finished(profile: &Path, cutoff: SystemTime) -> Option<BTreeMap<String, serde_json::Value>> {
+// Records have no completion time. Use each transfer tree's own mtimes:
+// saving an unrelated transfer rewrites the entire decision file.
+fn finished(profile: &Path) -> Option<BTreeMap<String, serde_json::Value>> {
     let file = Entry::at(profile, Path::new("session-handoffs-in.json"), false)
         .ok()?
         .file(false)
         .ok()?;
-    if file.metadata().ok()?.modified().ok()? > cutoff {
-        return None;
-    }
     serde_json::from_reader(file).ok()
 }
 
@@ -79,6 +78,7 @@ pub struct Candidate {
     parent_id: RootId,
     id: RootId,
     cutoff: SystemTime,
+    decision: Option<serde_json::Value>,
 }
 
 impl Candidate {
@@ -92,18 +92,23 @@ impl Candidate {
             .is_none_or(|path| folders.iter().any(|cwd| super::cleanup_holds(path, cwd)))
     }
 
-    fn discover(profile: &Path, parent: &File, path: PathBuf, cutoff: SystemTime) -> Option<Self> {
+    fn discover(
+        profile: &Path,
+        parent: &File,
+        path: PathBuf,
+        cutoff: SystemTime,
+        decision: Option<serde_json::Value>,
+    ) -> Option<Self> {
         let name = Path::new(path.file_name()?);
         let dir = Entry::in_dir(parent.try_clone().ok()?, name, false)
             .ok()?
             .open_directory()
             .ok()?;
-        if dir.metadata().ok()?.modified().ok()? > cutoff {
-            return None;
-        }
         let parent_id = entry::identity(parent).ok()?;
         let id = entry::identity(&dir).ok()?;
-        if parent_id[..2] != id[..2] {
+        if parent_id[..2] != id[..2]
+            || !plan::old_directory(parent_id, id, dir.metadata().ok()?.modified().ok()?, cutoff)
+        {
             return None;
         }
         Some(Self {
@@ -112,6 +117,7 @@ impl Candidate {
             parent_id,
             id,
             cutoff,
+            decision,
         })
     }
 
@@ -126,8 +132,7 @@ impl Candidate {
         if entry::identity(&dir).ok()? != self.parent_id {
             return None;
         }
-        let worker = parent.file_name().is_some_and(|base| base == worker::ROOT);
-        let layout = if worker {
+        let layout = if self.decision.is_none() {
             plan::Layout::Slot
         } else {
             plan::Layout::Transfer
@@ -136,11 +141,11 @@ impl Candidate {
         if tree.id != self.id || !enabled(&self.profile) {
             return None;
         }
-        if worker {
-            if !worker::private_root(parent) || !worker::abandoned(&self.path) {
+        if let Some(decision) = &self.decision {
+            if finished(&self.profile)?.get(name.to_str()?)? != decision {
                 return None;
             }
-        } else if !terminal(&finished(&self.profile, self.cutoff)?, name.to_str()?) {
+        } else if !worker::private_root(parent) || !worker::abandoned(&self.path) {
             return None;
         }
         tree.remove(&dir)
@@ -148,6 +153,7 @@ impl Candidate {
 }
 
 pub fn candidates(profile: &Path) -> Vec<Candidate> {
+    plan::expire_retries();
     scan(profile, &std::env::temp_dir(), SystemTime::now())
 }
 
@@ -171,7 +177,7 @@ fn scan(profile: &Path, temp: &Path, now: SystemTime) -> Vec<Candidate> {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if worker::abandoned(&path)
-                    && let Some(item) = Candidate::discover(&profile, &parent, path, cutoff)
+                    && let Some(item) = Candidate::discover(&profile, &parent, path, cutoff, None)
                 {
                     found.push(item);
                 }
@@ -180,15 +186,20 @@ fn scan(profile: &Path, temp: &Path, now: SystemTime) -> Vec<Candidate> {
     }
     let incoming = profile.join(INCOMING);
     if let Ok(parent) = entry::directory(&incoming)
-        && let Some(rows) = finished(&profile, cutoff)
+        && let Some(rows) = finished(&profile)
         && let Ok(entries) = fs::read_dir(&incoming)
     {
         for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|id| terminal(&rows, id))
-                && let Some(item) = Candidate::discover(&profile, &parent, entry.path(), cutoff)
+            let name = entry.file_name();
+            if let Some(id) = name.to_str()
+                && terminal(&rows, id)
+                && let Some(item) = Candidate::discover(
+                    &profile,
+                    &parent,
+                    entry.path(),
+                    cutoff,
+                    Some(rows[id].clone()),
+                )
             {
                 found.push(item);
             }
