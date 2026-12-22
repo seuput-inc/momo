@@ -1,0 +1,160 @@
+{
+	"checker": {
+		"kind": "tlc",
+		"config": "MC.cfg",
+		"timeoutSec": 600
+	},
+	"properties": [
+		"TypeOK",
+		"NeverOpenInARemoved",
+		"GrantStands",
+		"RefusedSurvives",
+		"FlyingSurvives",
+		"HeldStays",
+		"CommitIsFinal",
+		"NoTornReopen",
+		"NoDeadlock",
+		"Answered",
+		"LetGo"
+	],
+	"waive": {
+		"TypeOK": "Shape check only: no behaviour change breaks it without also breaking a property above it."
+	},
+	"mutations": [
+		{
+			"name": "no-fence-at-admission",
+			"why": "An open never looks at the claim: it opens in a folder git is deleting.",
+			"file": "WorkerReopen.tla",
+			"search": "IF \\/ fence = \"committed\"",
+			"replace": "IF \\/ FALSE",
+			"breaks": "NeverOpenInARemoved"
+		},
+		{
+			"name": "claim-ignores-open-tabs",
+			"why": "The removal claims the folder without looking at the tabs that work in it.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ IF fence # \"none\" \\/ Tabs # {} \\/ folder = \"gone\"",
+			"replace": "    /\\ IF fence # \"none\" \\/ folder = \"gone\"",
+			"breaks": "NeverOpenInARemoved"
+		},
+		{
+			"name": "swap-without-compare",
+			"why": "The removal commits though an open has the folder: a store instead of a compare-and-swap.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ IF fence = \"wanted\" THEN GiveWay /\\ UNCHANGED fence",
+			"replace": "    /\\ IF FALSE THEN GiveWay /\\ UNCHANGED fence",
+			"breaks": "GrantStands",
+			"config": "MC_live_quick.cfg",
+			"isolate": true
+		},
+		{
+			"name": "forget-removals",
+			"why": "An open does not know the folders this core deleted.",
+			"file": "WorkerReopen.tla",
+			"search": "KnowRemoved /\\ removed /\\ folder = \"gone\"",
+			"replace": "FALSE",
+			"breaks": "NeverOpenInARemoved"
+		},
+		{
+			"name": "ask-again-after-commit",
+			"why": "git's last word asks for the mark again after the hook.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ IF Final /\\ fence = \"committed\" THEN",
+			"replace": "    /\\ IF FALSE THEN",
+			"breaks": "CommitIsFinal",
+			"isolate": true
+		},
+		{
+			"name": "commit-after-the-hook",
+			"why": "The hook runs before the claim is committed.",
+			"file": "WorkerReopen.tla",
+			"search": "Auto(IF hook THEN \"ask1\" ELSE \"ask2\")",
+			"replace": "Auto(IF hook THEN \"hook\" ELSE \"ask2\")",
+			"breaks": "NoTornReopen",
+			"isolate": true
+		},
+		{
+			"name": "deletion-never-asks",
+			"why": "An onlyIfClosed deletion does not ask for the marks at its last word.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ IF Asked THEN Auto(\"rest\") /\\ mutating' = \"none\" /\\ UNCHANGED ghosts",
+			"replace": "    /\\ IF FALSE THEN Auto(\"rest\") /\\ mutating' = \"none\" /\\ UNCHANGED ghosts",
+			"breaks": "RefusedSurvives",
+			"isolate": true
+		},
+		{
+			"name": "refusal-takes-its-mark-away",
+			"why": "A refused open leaves nothing.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ mark' = (mark \\/ o \\in asking)\n",
+			"replace": "    /\\ mark' = mark\n",
+			"breaks": "RefusedSurvives",
+			"isolate": true
+		},
+		{
+			"name": "another-tab-takes-all-marks",
+			"why": "An open that got its tab takes the marks of those under way too.",
+			"file": "WorkerReopen.tla",
+			"search": "       ELSE /\\ asking' = asking \\ {o} /\\ mark' = FALSE",
+			"replace": "       ELSE /\\ asking' = {} /\\ mark' = FALSE",
+			"breaks": "FlyingSurvives",
+			"isolate": true
+		},
+		{
+			"name": "tab-registers-during-a-deletion",
+			"why": "A reserved tab takes the session though a deletion holds it.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ pc[o] = \"reserved\"\n    /\\ IF kind[o] # \"plain\" /\\ (session = \"gone\" \\/ mutating # \"none\")",
+			"replace": "    /\\ pc[o] = \"reserved\"\n    /\\ IF FALSE",
+			"breaks": "HeldStays",
+			"isolate": true
+		},
+		{
+			"name": "deletion-does-not-look-for-tabs",
+			"why": "onlyIfClosed does not look at the pool.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ IF Registered # {} THEN Auto(\"rest\") /\\ mutating' = \"none\"",
+			"replace": "    /\\ IF FALSE THEN Auto(\"rest\") /\\ mutating' = \"none\"",
+			"breaks": "HeldStays",
+			"isolate": true
+		},
+		{
+			"name": "removal-forgets-its-claim",
+			"why": "A removal that git refused never lets go of its claim.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ auto \\in {\"drop\", \"keep\"} /\\ Auto(IF auto",
+			"replace": "    /\\ auto \\in {\"drop\"} /\\ Auto(IF auto",
+			"breaks": "NoDeadlock",
+			"config": "MC_deadlock.cfg"
+		},
+		{
+			"name": "pool-stops-polling",
+			"why": "Nothing makes an open go on.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ \\A o \\in Opens : WF_vars(OpenStep(o))\n",
+			"replace": "",
+			"breaks": "Answered",
+			"config": "MC_live_quick.cfg",
+			"isolate": true
+		},
+		{
+			"name": "claim-outlives-the-removal",
+			"why": "Nothing makes a removal end, so its claim stays.",
+			"file": "WorkerReopen.tla",
+			"search": "    /\\ WF_vars(AutoStep) /\\ WF_vars(PersonStep)\n",
+			"replace": "    /\\ WF_vars(PersonStep)\n",
+			"breaks": "LetGo",
+			"config": "MC_live_quick.cfg",
+			"isolate": true
+		},
+		{
+			"name": "open-marks-late",
+			"why": "A local open marks the session only at the pool, after it read the header.",
+			"file": "WorkerReopen.tla",
+			"search": "IF AskFirst \\/ kind[o] = \"back\" THEN Mark(o)",
+			"replace": "IF kind[o] = \"back\" THEN Mark(o)",
+			"breaks": "FlyingSurvives",
+			"isolate": true
+		}
+	]
+}

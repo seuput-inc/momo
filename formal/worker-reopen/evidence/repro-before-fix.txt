@@ -1,0 +1,66 @@
+The reproductions on the code of 1d38179e7 (dev e23df7026), before any fix.
+    Finished `test` profile [unoptimized] target(s) in 1m 04s
+     Running unittests src/lib.rs (target/debug/build/momo-core/7eddc46536d05941/out/momo_core-7eddc46536d05941)
+
+running 4 tests
+test hub::desktop::peer_tests::paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab ... FAILED
+test ipc::tabs::tests::a_local_open_refused_on_its_way_keeps_its_session_from_retirement ... FAILED
+test pool::desktop_gui::repository::tests::a_removal_whose_archive_hook_began_is_never_taken_back ... FAILED
+test pool::desktop_gui::repository::tests::an_open_that_comes_after_the_removal_opens_no_tab_in_the_folder_it_deleted ... FAILED
+
+failures:
+
+---- hub::desktop::peer_tests::paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab stdout ----
+
+thread 'hub::desktop::peer_tests::paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab' (5784085) panicked at crates/core/src/hub/desktop.rs:878:9:
+assertion failed: crate::sessions::deleted::asked(&worker, None)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- ipc::tabs::tests::a_local_open_refused_on_its_way_keeps_its_session_from_retirement stdout ----
+
+thread 'ipc::tabs::tests::a_local_open_refused_on_its_way_keeps_its_session_from_retirement' (5784096) panicked at crates/core/src/ipc/tabs.rs:575:13:
+codex
+
+---- pool::desktop_gui::repository::tests::a_removal_whose_archive_hook_began_is_never_taken_back stdout ----
+
+thread 'pool::desktop_gui::repository::tests::a_removal_whose_archive_hook_began_is_never_taken_back' (5784099) panicked at crates/core/src/pool/desktop_gui/repository.rs:1066:9:
+after the hook
+
+---- pool::desktop_gui::repository::tests::an_open_that_comes_after_the_removal_opens_no_tab_in_the_folder_it_deleted stdout ----
+
+thread 'pool::desktop_gui::repository::tests::an_open_that_comes_after_the_removal_opens_no_tab_in_the_folder_it_deleted' (5784338) panicked at crates/core/src/pool/desktop_gui/repository.rs:1076:9:
+assertion `left == right` failed
+  left: Ok(())
+ right: Err("worktree_removing")
+
+
+failures:
+    hub::desktop::peer_tests::paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab
+    ipc::tabs::tests::a_local_open_refused_on_its_way_keeps_its_session_from_retirement
+    pool::desktop_gui::repository::tests::a_removal_whose_archive_hook_began_is_never_taken_back
+    pool::desktop_gui::repository::tests::an_open_that_comes_after_the_removal_opens_no_tab_in_the_folder_it_deleted
+
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 1089 filtered out; finished in 0.90s
+
+error: test failed, to rerun pass `-p momo-core --lib`
+    Finished `test` profile [unoptimized] target(s) in 1m 29s
+     Running unittests src/lib.rs (target/debug/build/momo-agentctl/96b0350d0fac91ea/out/momo_agentctl-96b0350d0fac91ea)
+
+running 1 test
+test sessions::ipc::tests::paired_tab_opens_stock_chats_in_the_owners_omp_account ... FAILED
+
+failures:
+
+---- sessions::ipc::tests::paired_tab_opens_stock_chats_in_the_owners_omp_account stdout ----
+
+thread 'sessions::ipc::tests::paired_tab_opens_stock_chats_in_the_owners_omp_account' (5787107) panicked at crates/agentctl/src/sessions/ipc.rs:1193:9:
+no retirement takes it between the two requests
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sessions::ipc::tests::paired_tab_opens_stock_chats_in_the_owners_omp_account
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1865 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p momo-agentctl --lib`

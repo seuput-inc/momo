@@ -1,0 +1,348 @@
+{
+  "spec": "formal/worker-reopen/tla/WorkerReopen.tla",
+  "name": "MC_bug_late.cfg",
+  "config": "MC_bug_late.cfg",
+  "ok": false,
+  "expect": "pass",
+  "durationMs": 380,
+  "outcome": "invariant",
+  "property": "FlyingSurvives",
+  "stats": {
+    "generated": 4483,
+    "distinct": 1499,
+    "queue": 573,
+    "depth": 9
+  },
+  "trace": [
+    {
+      "step": 1,
+      "action": "Init",
+      "changed": {
+        "folder": "\"whole\"",
+        "trouble": "FALSE",
+        "fence": "\"none\"",
+        "auto": "\"rest\"",
+        "hook": "FALSE",
+        "mark": "FALSE",
+        "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+        "own": "FALSE",
+        "kind": "(o1 :> \"stock\" @@ o2 :> \"stock\")",
+        "wavered": "FALSE",
+        "lost": "\"no\"",
+        "person": "\"rest\"",
+        "removed": "FALSE",
+        "session": "\"kept\"",
+        "mutating": "\"none\"",
+        "asking": "{}",
+        "refused": "FALSE"
+      }
+    },
+    {
+      "step": 2,
+      "action": "Hear(o1)",
+      "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+      "changed": {
+        "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"read\" @@ o2 :> \"idle\")"
+      }
+    },
+    {
+      "step": 3,
+      "action": "Candidate",
+      "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555",
+      "changed": {
+        "auto": "\"rest\" -> \"judge\""
+      }
+    },
+    {
+      "step": 4,
+      "action": "Judge",
+      "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665",
+      "changed": {
+        "auto": "\"judge\" -> \"checkout\""
+      }
+    },
+    {
+      "step": 5,
+      "action": "Checkout",
+      "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783",
+      "changed": {
+        "auto": "\"checkout\" -> \"rejudge\""
+      }
+    },
+    {
+      "step": 6,
+      "action": "Rejudge",
+      "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:666-679",
+      "changed": {
+        "auto": "\"rejudge\" -> \"begin\""
+      }
+    },
+    {
+      "step": 7,
+      "action": "Begin",
+      "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431",
+      "changed": {
+        "auto": "\"begin\" -> \"inspect\"",
+        "mutating": "\"none\" -> \"auto\""
+      }
+    },
+    {
+      "step": 8,
+      "action": "Inspect",
+      "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:142-159",
+      "changed": {
+        "auto": "\"inspect\" -> \"spare\""
+      }
+    },
+    {
+      "step": 9,
+      "action": "Spare",
+      "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:395-400",
+      "changed": {
+        "auto": "\"spare\" -> \"erase\"",
+        "lost": "\"no\" -> \"flying\""
+      },
+      "violation": true
+    }
+  ],
+  "rows": [
+    {
+      "n": 1,
+      "step": "Init",
+      "code": [],
+      "changed": {
+        "folder": {
+          "to": "\"whole\""
+        },
+        "trouble": {
+          "to": "FALSE"
+        },
+        "fence": {
+          "to": "\"none\""
+        },
+        "auto": {
+          "to": "\"rest\""
+        },
+        "hook": {
+          "to": "FALSE"
+        },
+        "mark": {
+          "to": "FALSE"
+        },
+        "pc": {
+          "to": "(o1 :> \"idle\" @@ o2 :> \"idle\")"
+        },
+        "own": {
+          "to": "FALSE"
+        },
+        "kind": {
+          "to": "(o1 :> \"stock\" @@ o2 :> \"stock\")"
+        },
+        "wavered": {
+          "to": "FALSE"
+        },
+        "lost": {
+          "to": "\"no\""
+        },
+        "person": {
+          "to": "\"rest\""
+        },
+        "removed": {
+          "to": "FALSE"
+        },
+        "session": {
+          "to": "\"kept\""
+        },
+        "mutating": {
+          "to": "\"none\""
+        },
+        "asking": {
+          "to": "{}"
+        },
+        "refused": {
+          "to": "FALSE"
+        }
+      }
+    },
+    {
+      "n": 2,
+      "step": "Hear(o1)",
+      "action": "Hear",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 104,
+        "col": 5,
+        "endLine": 107,
+        "endCol": 65
+      },
+      "code": [
+        "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142"
+      ],
+      "changed": {
+        "pc": {
+          "from": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+          "to": "(o1 :> \"read\" @@ o2 :> \"idle\")"
+        }
+      }
+    },
+    {
+      "n": 3,
+      "step": "Candidate",
+      "action": "Candidate",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 228,
+        "col": 5,
+        "endLine": 229,
+        "endCol": 61
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"rest\"",
+          "to": "\"judge\""
+        }
+      }
+    },
+    {
+      "n": 4,
+      "step": "Judge",
+      "action": "Judge",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 233,
+        "col": 5,
+        "endLine": 234,
+        "endCol": 44
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"judge\"",
+          "to": "\"checkout\""
+        }
+      }
+    },
+    {
+      "n": 5,
+      "step": "Checkout",
+      "action": "Checkout",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 238,
+        "col": 5,
+        "endLine": 240,
+        "endCol": 44
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"checkout\"",
+          "to": "\"rejudge\""
+        }
+      }
+    },
+    {
+      "n": 6,
+      "step": "Rejudge",
+      "action": "Rejudge",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 313,
+        "col": 5,
+        "endLine": 314,
+        "endCol": 44
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:666-679"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"rejudge\"",
+          "to": "\"begin\""
+        }
+      }
+    },
+    {
+      "n": 7,
+      "step": "Begin",
+      "action": "Begin",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 318,
+        "col": 5,
+        "endLine": 321,
+        "endCol": 70
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"begin\"",
+          "to": "\"inspect\""
+        },
+        "mutating": {
+          "from": "\"none\"",
+          "to": "\"auto\""
+        }
+      }
+    },
+    {
+      "n": 8,
+      "step": "Inspect",
+      "action": "Inspect",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 325,
+        "col": 5,
+        "endLine": 328,
+        "endCol": 70
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:142-159"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"inspect\"",
+          "to": "\"spare\""
+        }
+      }
+    },
+    {
+      "n": 9,
+      "step": "Spare",
+      "action": "Spare",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 333,
+        "col": 5,
+        "endLine": 340,
+        "endCol": 62
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:395-400"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"spare\"",
+          "to": "\"erase\""
+        },
+        "lost": {
+          "from": "\"no\"",
+          "to": "\"flying\""
+        }
+      },
+      "violation": true
+    }
+  ],
+  "tlcVersion": "2026.11.06.222357",
+  "message": "Invariant FlyingSurvives is violated.",
+  "warnings": []
+}

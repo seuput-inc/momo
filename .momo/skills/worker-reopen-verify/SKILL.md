@@ -1,0 +1,51 @@
+---
+name: worker-reopen-verify
+description: "Checks that opening a finished worker again beats its automatic retirement: an open gets the worktree or is refused by a removal that committed, a refused or running open never costs the session, no tab works in a folder a removal deletes, and every open is answered. Use when changing pool/removing.rs, last_word, claim or remove_worker in pool/desktop_gui/repository.rs, retire_stored in agentctl work/retire.rs, Opening, ask or asked in sessions/deleted.rs, spared in sessions/ipc/lifecycle.rs, acquire_slot in pool/windows.rs or a tab's open path; or when asked whether a reopened worker can lose its session or worktree."
+---
+
+# Worker reopen verification
+
+## The promise and the harm
+
+Whoever opens a finished worker goes before its automatic retirement. If it breaks, a worker the person just clicked is deleted (v0.18.35, `win-e2e (3)`), or its tab runs in a folder that is gone or was taken apart by the archive hook.
+
+## Coverage
+
+| Check | Tool | Covers | Model |
+|---|---|---|---|
+| `worker-reopen` | TLC 1.8.0 | the claim (`removing.rs`), the retirement (`work/retire.rs`, `repository.rs`, `lifecycle.rs`), the marks (`deleted.rs`), local and paired opens | `formal/worker-reopen/tla/WorkerReopen.tla`, `@code` tag on each action |
+| regression tests | cargo | F1 to F6 on the real code | names in `formal/findings.worker-reopen.json` |
+
+Sync commit: the `syncCommit` of `worker-reopen` in `formal/manifest.json`.
+
+## Bounds and assumptions
+
+One worker, one folder, one pool thread; two opens of five kinds (three for safety). Retries, retirements and restarts are not bounded. Not covered: a hook or git that fails midway, marks across a relaunch, orphan sweeps (`formal/worker-reopen/SCOPE.md`). Assumptions A1 to A4: `CORRESPONDENCE.md`.
+
+## Run it
+
+`<tools-dir>` is the folder of the SKILL.md you see when you read `skill://momo-formal-verify`.
+
+```bash
+bun <tools-dir>/scripts/verify-all.ts formal --only worker-reopen     # matrix, mutations, @code tags, drift
+gh workflow run formal.yml --ref <branch> -f only=worker-reopen       # the same on the runners
+```
+
+- `PASS`, exit 0: no counterexample within the bounds. Not a proof the code is correct.
+- `FAIL`, exit 1: a property was violated, a mutation was MISSED, or an `@code` tag no longer resolves.
+- `DRIFT`: covered code changed since the sync commit. Look at the model again.
+- `NOT CHECKED`, exit 3: TLC could not be prepared. Never report it as a pass.
+
+## Does my change touch this?
+
+It does when it changes who marks a session and when, what clears a mark, when a claim commits or is dropped, what an open does between its last check and its registered tab (**a new await there breaks assumption A1**), or what the retirement looks at before it deletes.
+
+## A failure: real bug or modeling error?
+
+Replay the trace against the code by its `@code` tags. A step the code cannot take is a modeling error: fix the model and say what was wrong. Otherwise write it as a failing Rust test on the unchanged code first, then fix. Never weaken a property, add a state constraint or fairness to make a run pass.
+
+## Updating the verification
+
+1. Change the model from the code first: one step per stretch between two awaits, each with an `@code` tag.
+2. Every new guard gets a mutation in `mutations.json` that breaks a property.
+3. Stamp only after the checks passed on the committed code: `verify-all.ts formal --only worker-reopen --stamp`.

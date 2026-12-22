@@ -758,9 +758,7 @@ async fn open(
     let path = session_path(params, host)?;
     // From here on, also while the header is read, an automatic retirement leaves the session alone. It stays so when
     // this open is refused: the device tries again.
-    if let Some(path) = path {
-        crate::sessions::deleted::ask(path, None);
-    }
+    let opening = path.map(|path| crate::sessions::deleted::Opening::begin(path, None));
     let gate = path.map(|file| ctx.open_gate(None, file));
     let _file_gate = if let Some(gate) = &gate {
         Some(gate.lock().await)
@@ -773,8 +771,8 @@ async fn open(
     }
     if TABS.with_borrow_mut(|b| b.ended.remove(key)) {
         // The device's view coming back by itself, of a tab a window here closed: nobody asked for it.
-        if let Some(path) = path {
-            crate::sessions::deleted::opened(path, None);
+        if let Some(opening) = opening {
+            opening.unasked();
         }
         return Err(LinkError::new(
             "view_ended",
@@ -786,8 +784,8 @@ async fn open(
     if target.is_none() && !TABS.with_borrow(|b| b.views.contains_key(key)) {
         target = acquire_or_join(ctx, id, path, link, params, caller).await?;
     }
-    if let Some(path) = path {
-        crate::sessions::deleted::opened(path, None);
+    if let Some(opening) = opening {
+        opening.opened();
     }
     let host_tools = params["hostToolCalls"] == true;
     let existing = TABS.with_borrow_mut(|b| -> Result<_, LinkError> {
@@ -1873,6 +1871,19 @@ pub(crate) async fn test_owner(
 pub(super) fn test_view(tab: &str, peer: &str, rtab: &str, owner: bool) {
     let view = View::new(tab, remote::next_id(), None, owner);
     TABS.with_borrow_mut(|b| b.views.insert((peer.into(), rtab.into()), view));
+}
+
+/// A window here closed the tab `rtab` of `peer` only watched, while the device was away.
+#[cfg(test)]
+pub(crate) async fn test_view_ended(peer: &str, rtab: &str) {
+    let key = (peer.to_owned(), rtab.to_owned());
+    on_pool(Some(DESKTOP), move |_| {
+        Box::pin(async move {
+            TABS.with_borrow_mut(|b| b.ended.insert(key));
+        })
+    })
+    .await
+    .unwrap();
 }
 
 #[cfg(test)]

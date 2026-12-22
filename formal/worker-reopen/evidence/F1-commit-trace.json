@@ -1,0 +1,436 @@
+{
+  "spec": "formal/worker-reopen/tla/WorkerReopen.tla",
+  "name": "MC_bug_final.cfg",
+  "config": "MC_bug_final.cfg",
+  "ok": false,
+  "expect": "pass",
+  "durationMs": 1198,
+  "outcome": "invariant",
+  "property": "CommitIsFinal",
+  "stats": {
+    "generated": 329665,
+    "distinct": 91283,
+    "queue": 22797,
+    "depth": 12
+  },
+  "trace": [
+    {
+      "step": 1,
+      "action": "Init",
+      "changed": {
+        "folder": "\"whole\"",
+        "trouble": "FALSE",
+        "fence": "\"none\"",
+        "auto": "\"rest\"",
+        "hook": "TRUE",
+        "mark": "FALSE",
+        "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+        "own": "TRUE",
+        "kind": "(o1 :> \"stock\" @@ o2 :> \"stock\")",
+        "wavered": "FALSE",
+        "lost": "\"no\"",
+        "person": "\"rest\"",
+        "removed": "FALSE",
+        "session": "\"kept\"",
+        "mutating": "\"none\"",
+        "asking": "{}",
+        "refused": "FALSE"
+      }
+    },
+    {
+      "step": 2,
+      "action": "Candidate",
+      "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555",
+      "changed": {
+        "auto": "\"rest\" -> \"judge\""
+      }
+    },
+    {
+      "step": 3,
+      "action": "Judge",
+      "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665",
+      "changed": {
+        "auto": "\"judge\" -> \"checkout\""
+      }
+    },
+    {
+      "step": 4,
+      "action": "Checkout",
+      "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783",
+      "changed": {
+        "auto": "\"checkout\" -> \"claim\""
+      }
+    },
+    {
+      "step": 5,
+      "action": "Claim",
+      "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:561-572",
+      "changed": {
+        "fence": "\"none\" -> \"yielding\"",
+        "auto": "\"claim\" -> \"landing\""
+      }
+    },
+    {
+      "step": 6,
+      "action": "Landing",
+      "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:676-685",
+      "changed": {
+        "auto": "\"landing\" -> \"ask1\""
+      }
+    },
+    {
+      "step": 7,
+      "action": "AskStep(\"ask1\",\"swap1\",\"hook\")",
+      "changed": {
+        "auto": "\"ask1\" -> \"swap1\""
+      }
+    },
+    {
+      "step": 8,
+      "action": "Hear(o1)",
+      "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+      "changed": {
+        "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"read\" @@ o2 :> \"idle\")",
+        "asking": "{} -> {o1}"
+      }
+    },
+    {
+      "step": 9,
+      "action": "SwapStep(\"swap1\",\"hook\")",
+      "changed": {
+        "fence": "\"yielding\" -> \"committed\"",
+        "auto": "\"swap1\" -> \"hook\""
+      }
+    },
+    {
+      "step": 10,
+      "action": "HookStarts",
+      "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:686-691",
+      "changed": {
+        "folder": "\"whole\" -> \"part\""
+      }
+    },
+    {
+      "step": 11,
+      "action": "HookEnds",
+      "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:686-691",
+      "changed": {
+        "auto": "\"hook\" -> \"ask2\""
+      }
+    },
+    {
+      "step": 12,
+      "action": "AskStep(\"ask2\",\"swap2\",\"git\")",
+      "changed": {
+        "auto": "\"ask2\" -> \"keep\"",
+        "wavered": "FALSE -> TRUE"
+      },
+      "violation": true
+    }
+  ],
+  "rows": [
+    {
+      "n": 1,
+      "step": "Init",
+      "code": [],
+      "changed": {
+        "folder": {
+          "to": "\"whole\""
+        },
+        "trouble": {
+          "to": "FALSE"
+        },
+        "fence": {
+          "to": "\"none\""
+        },
+        "auto": {
+          "to": "\"rest\""
+        },
+        "hook": {
+          "to": "TRUE"
+        },
+        "mark": {
+          "to": "FALSE"
+        },
+        "pc": {
+          "to": "(o1 :> \"idle\" @@ o2 :> \"idle\")"
+        },
+        "own": {
+          "to": "TRUE"
+        },
+        "kind": {
+          "to": "(o1 :> \"stock\" @@ o2 :> \"stock\")"
+        },
+        "wavered": {
+          "to": "FALSE"
+        },
+        "lost": {
+          "to": "\"no\""
+        },
+        "person": {
+          "to": "\"rest\""
+        },
+        "removed": {
+          "to": "FALSE"
+        },
+        "session": {
+          "to": "\"kept\""
+        },
+        "mutating": {
+          "to": "\"none\""
+        },
+        "asking": {
+          "to": "{}"
+        },
+        "refused": {
+          "to": "FALSE"
+        }
+      }
+    },
+    {
+      "n": 2,
+      "step": "Candidate",
+      "action": "Candidate",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 228,
+        "col": 5,
+        "endLine": 229,
+        "endCol": 61
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"rest\"",
+          "to": "\"judge\""
+        }
+      }
+    },
+    {
+      "n": 3,
+      "step": "Judge",
+      "action": "Judge",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 233,
+        "col": 5,
+        "endLine": 234,
+        "endCol": 44
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"judge\"",
+          "to": "\"checkout\""
+        }
+      }
+    },
+    {
+      "n": 4,
+      "step": "Checkout",
+      "action": "Checkout",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 238,
+        "col": 5,
+        "endLine": 240,
+        "endCol": 44
+      },
+      "code": [
+        "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"checkout\"",
+          "to": "\"claim\""
+        }
+      }
+    },
+    {
+      "n": 5,
+      "step": "Claim",
+      "action": "Claim",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 244,
+        "col": 5,
+        "endLine": 248,
+        "endCol": 73
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/desktop_gui/repository.rs:561-572"
+      ],
+      "changed": {
+        "fence": {
+          "from": "\"none\"",
+          "to": "\"yielding\""
+        },
+        "auto": {
+          "from": "\"claim\"",
+          "to": "\"landing\""
+        }
+      }
+    },
+    {
+      "n": 6,
+      "step": "Landing",
+      "action": "Landing",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 252,
+        "col": 5,
+        "endLine": 255,
+        "endCol": 44
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/desktop_gui/repository.rs:676-685"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"landing\"",
+          "to": "\"ask1\""
+        }
+      }
+    },
+    {
+      "n": 7,
+      "step": "AskStep(\"ask1\",\"swap1\",\"hook\")",
+      "action": "AskStep",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 261,
+        "col": 5,
+        "endLine": 265,
+        "endCol": 32
+      },
+      "code": [],
+      "changed": {
+        "auto": {
+          "from": "\"ask1\"",
+          "to": "\"swap1\""
+        }
+      }
+    },
+    {
+      "n": 8,
+      "step": "Hear(o1)",
+      "action": "Hear",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 104,
+        "col": 5,
+        "endLine": 107,
+        "endCol": 65
+      },
+      "code": [
+        "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142"
+      ],
+      "changed": {
+        "pc": {
+          "from": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+          "to": "(o1 :> \"read\" @@ o2 :> \"idle\")"
+        },
+        "asking": {
+          "from": "{}",
+          "to": "{o1}"
+        }
+      }
+    },
+    {
+      "n": 9,
+      "step": "SwapStep(\"swap1\",\"hook\")",
+      "action": "SwapStep",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 268,
+        "col": 5,
+        "endLine": 271,
+        "endCol": 65
+      },
+      "code": [],
+      "changed": {
+        "fence": {
+          "from": "\"yielding\"",
+          "to": "\"committed\""
+        },
+        "auto": {
+          "from": "\"swap1\"",
+          "to": "\"hook\""
+        }
+      }
+    },
+    {
+      "n": 10,
+      "step": "HookStarts",
+      "action": "HookStarts",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 284,
+        "col": 5,
+        "endLine": 285,
+        "endCol": 78
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/desktop_gui/repository.rs:686-691"
+      ],
+      "changed": {
+        "folder": {
+          "from": "\"whole\"",
+          "to": "\"part\""
+        }
+      }
+    },
+    {
+      "n": 11,
+      "step": "HookEnds",
+      "action": "HookEnds",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 289,
+        "col": 5,
+        "endLine": 292,
+        "endCol": 32
+      },
+      "code": [
+        "native/momo/crates/core/src/pool/desktop_gui/repository.rs:686-691"
+      ],
+      "changed": {
+        "auto": {
+          "from": "\"hook\"",
+          "to": "\"ask2\""
+        }
+      }
+    },
+    {
+      "n": 12,
+      "step": "AskStep(\"ask2\",\"swap2\",\"git\")",
+      "action": "AskStep",
+      "location": {
+        "module": "WorkerReopen",
+        "line": 261,
+        "col": 5,
+        "endLine": 265,
+        "endCol": 32
+      },
+      "code": [],
+      "changed": {
+        "auto": {
+          "from": "\"ask2\"",
+          "to": "\"keep\""
+        },
+        "wavered": {
+          "from": "FALSE",
+          "to": "TRUE"
+        }
+      },
+      "violation": true
+    }
+  ],
+  "tlcVersion": "2026.11.06.222357",
+  "message": "Invariant CommitIsFinal is violated.",
+  "warnings": []
+}

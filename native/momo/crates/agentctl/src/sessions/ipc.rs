@@ -1171,7 +1171,10 @@ pub(super) mod tests {
             )
         };
         let kind = probe("sessions.kindFor", &file).await;
+        assert!(!crate::sessions::deleted::asked(file.to_str().unwrap()));
         let folder = probe("sessions.folder", &file).await;
+        // `formal/worker-reopen` F4: the folder is there, and the device's tab.open is still on its way.
+        let asked = crate::sessions::deleted::asked(file.to_str().unwrap());
         let local = stored_folder(&owner, file.to_str().unwrap()).await;
         let lease = stock_lease_params(file.to_str().unwrap(), true).await;
         let missing = profile.join("accounts/omp/acc_missing/sessions/p/chat.jsonl");
@@ -1187,6 +1190,7 @@ pub(super) mod tests {
         *INDEX.relock() = previous;
 
         assert_eq!(kind.unwrap(), "agent");
+        assert!(asked, "no retirement takes it between the two requests");
         assert_eq!(
             folder.unwrap(),
             json!({"folder":cwd,"missing":false,"saved":null})

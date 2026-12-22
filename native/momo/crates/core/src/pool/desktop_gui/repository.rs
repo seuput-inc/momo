@@ -614,17 +614,20 @@ pub(in crate::pool) async fn worker_worktree(
     // Whoever opens the worker again goes first until git deletes the folder: an open already at the fence, or one
     // still on its way there.
     let claim = claim(ctx, path, true).await?;
-    let commit = claim.commit();
-    let go = move || {
-        !session
-            .as_deref()
-            .is_some_and(|path| crate::sessions::deleted::asked(path, None))
-            && commit()
-    };
+    let go = last_word(&claim, session);
     let saved = dir
         .to_str()
         .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
     remove_worker(&git, &tree, Some(saved), &go).await
+}
+
+/// The claim's last word for the removal of `session`'s own worktree.
+fn last_word(claim: &Claim, session: Option<String>) -> impl Fn() -> bool + Send + Sync + 'static {
+    claim.commit(move || {
+        session
+            .as_deref()
+            .is_some_and(crate::sessions::deleted::asked)
+    })
 }
 
 async fn merge_worker(git: &Git, tree: &branches::WorktreeRef, label: &str) -> R<Value> {
@@ -982,7 +985,7 @@ mod tests {
         }
 
         fn asked(&self) -> bool {
-            crate::sessions::deleted::asked(&self.file, None)
+            crate::sessions::deleted::asked(&self.file)
         }
     }
 
@@ -999,11 +1002,19 @@ mod tests {
             .push((worker.tree.clone(), reached, resume));
         let (removed, opened) = tokio::join!(worker.remove(), async {
             at.await.unwrap();
-            let mut open = Box::pin(worker.reopen());
             // The open runs until it waits for the removal. One that does not wait has its answer here.
-            let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut open)
-                .await
-                .ok();
+            let path = disk::real(&*worker.tree).await.unwrap();
+            let waits = async {
+                while !crate::pool::removing::wanted(&worker.ctx, &path) {
+                    tokio::task::yield_now().await;
+                }
+            };
+            let mut open = Box::pin(worker.reopen());
+            let early = tokio::select! {
+                biased;
+                answer = &mut open => Some(answer),
+                () = waits => None,
+            };
             go.send(()).unwrap();
             match early {
                 Some(answer) => answer,
@@ -1023,7 +1034,7 @@ mod tests {
         crate::sessions::deleted::ask(&worker.file, None);
         assert!(worker.remove().await.is_null());
         assert!(Path::new(&worker.tree).join(".git").exists());
-        crate::sessions::deleted::opened(&worker.file, None);
+        crate::sessions::deleted::opened(&worker.file);
         assert_eq!(worker.remove().await["removal"], "removed");
         assert!(!Path::new(&worker.tree).exists());
     }
@@ -1035,7 +1046,7 @@ mod tests {
         let path = disk::real(&*worker.tree).await.unwrap();
         let claim = Claim::take(&worker.ctx, &path, true).unwrap();
         assert!(Claim::take(&worker.ctx, &path, true).is_none());
-        let commit = claim.commit();
+        let commit = claim.commit(|| false);
         assert!(commit() && commit());
         assert_eq!(worker.reopen().await, Err("worktree_removing"));
         assert!(commit(), "a refused open changes nothing for git");
@@ -1043,6 +1054,37 @@ mod tests {
         drop(claim);
         assert_eq!(worker.reopen().await, Ok(()));
         assert!(!worker.asked());
+    }
+
+    /// `formal/worker-reopen` F1: the archive hook has taken the worktree apart when somebody opens the session. The
+    /// open is refused, and git's own last word does not give the half worktree back.
+    #[tokio::test]
+    async fn a_removal_whose_archive_hook_began_is_never_taken_back() {
+        let worker = retired();
+        let path = disk::real(&*worker.tree).await.unwrap();
+        let claim = Claim::take(&worker.ctx, &path, true).unwrap();
+        let go = last_word(&claim, Some(worker.file.clone()));
+        assert!(go(), "before the hook");
+        assert_eq!(worker.reopen().await, Err("worktree_removing"));
+        assert!(worker.asked());
+        let git = Git::new(default_git_runner().await.unwrap(), Scope::detached());
+        let tree = serde_json::from_value(worker.args["worktree"].clone()).unwrap();
+        let removed = branches::retire_worker(&git, &tree, None, &go).await;
+        assert!(removed.unwrap().is_some(), "after the hook");
+        assert!(!Path::new(&worker.tree).exists());
+    }
+
+    /// `formal/worker-reopen` F5: this open saw the folder just before git deleted it, and comes to the worktree once
+    /// the removal has let go of it.
+    #[tokio::test]
+    async fn an_open_that_comes_after_the_removal_opens_no_tab_in_the_folder_it_deleted() {
+        let worker = retired();
+        assert_eq!(worker.remove().await["removal"], "removed");
+        assert_eq!(worker.reopen().await, Err("worktree_removing"));
+        assert!(worker.asked());
+        // Somebody made the folder again: it is not the one that went.
+        std::fs::create_dir(&worker.tree).unwrap();
+        assert_eq!(worker.reopen().await, Ok(()));
     }
 
     #[tokio::test]

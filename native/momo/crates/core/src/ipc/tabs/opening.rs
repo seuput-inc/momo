@@ -5,7 +5,10 @@ use crate::agent::{BackendId, ResumeHandle};
 use crate::pool::{self, PageTab};
 use crate::schedules::rules::native_session_id;
 use crate::server::Fault;
-use crate::sessions::ipc as sessions;
+use crate::sessions::{
+    deleted::{self, Opening},
+    ipc as sessions,
+};
 
 fn invalid() -> Fault {
     Fault::new(
@@ -117,7 +120,28 @@ fn text(v: &Value, field: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// From here on, also while the session's header is read, an automatic retirement leaves a local session alone. It
+/// stays so when no tab opens: a refused open leaves nothing else that says the session is wanted.
+fn opening(target: &Value) -> Option<Opening> {
+    let path = text(target, "sessionPath").filter(|_| text(target, "device").is_none())?;
+    let backend = serde_json::from_value(target["backend"].clone()).ok();
+    Some(Opening::begin(&path, backend))
+}
+
 pub(super) fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
+    Box::pin(async move {
+        let opening = opening(&payload);
+        let reply = open_tab(ctx, payload, home).await?;
+        if let (Some(opening), Some(reply)) = (opening, &reply)
+            && (reply["tabId"].is_string() || reply["ownerTabId"].is_string())
+        {
+            opening.opened();
+        }
+        Ok(reply)
+    })
+}
+
+fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
     Box::pin(async move {
         let Some(win) = pool_window(&ctx) else {
             return Ok(Some(Value::Null));
@@ -233,8 +257,6 @@ pub(super) fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
                         sessions::restore_folder(&ctx, file, &mut info, request.restore_saved)
                             .await?;
                         if info["missing"] == true {
-                            // No tab opens, yet the session is wanted: no automatic retirement takes it now.
-                            crate::sessions::deleted::ask(file, backend);
                             let mut refusal =
                                 json!({"tabId":null,"refusal":"folder-missing","folder":folder});
                             if let Some(saved) = info.get("saved") {
@@ -316,6 +338,10 @@ pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value,
     if focus_owner(&target["ownerWindow"]).await? {
         return Ok(json!(true));
     }
+    // The new window opens the tab itself, once it is there. Marked first: it can be faster than this answer.
+    if let Some(path) = text(target, "sessionPath").filter(|_| text(target, "device").is_none()) {
+        deleted::ask(&path, None);
+    }
     let mut request = json!({});
     if target["page"] == "board" {
         request["page"] = json!("board");
@@ -333,6 +359,7 @@ pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value,
                     let held =
                         pool::ipc_session_owner(None, handle.native_id.clone(), None).await?;
                     if focus_owner(&held["winId"]).await? {
+                        deleted::opened(&path);
                         return Ok(json!(true));
                     }
                 }

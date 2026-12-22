@@ -374,6 +374,46 @@
 				"native/momo/crates/agentctl/src/sessions/deleted.rs"
 			],
 			"syncCommit": "8101704afaef5d721b2007215805d53b9b0132a9"
+		},
+		{
+			"id": "worker-reopen",
+			"title": "Opening a finished worker again against its automatic retirement: the worktree's claim, the archive hook and the session's deletion",
+			"kind": "tla",
+			"dir": "worker-reopen/tla",
+			"spec": "WorkerReopen.tla",
+			"matrix": "matrix.json",
+			"mutations": "mutations.json",
+			"covers": [
+				"native/momo/crates/core/src/pool/removing.rs",
+				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#claim",
+				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#claim_removal",
+				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#worker_worktree",
+				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#last_word",
+				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#remove_worker",
+				"native/momo/crates/core/src/pool/windows.rs#acquire_slot",
+				"native/momo/crates/core/src/pool/windows.rs#try_acquire",
+				"native/momo/crates/core/src/pool/windows.rs#acquire_as",
+				"native/momo/crates/core/src/pool/peer.rs#open",
+				"native/momo/crates/core/src/ipc/tabs/opening.rs#opening",
+				"native/momo/crates/core/src/ipc/tabs/opening.rs#spawn",
+				"native/momo/crates/core/src/ipc/tabs/opening.rs#open_tab",
+				"native/momo/crates/core/src/ipc/tabs/opening.rs#new_window",
+				"native/momo/crates/agentctl/src/agentctl/service/work/retire.rs#retire_stored_pass",
+				"native/momo/crates/agentctl/src/agentctl/service/work/retire.rs#retire_stored",
+				"native/momo/crates/agentctl/src/agentctl/service/work/retire.rs#retire_stored_checkout",
+				"native/momo/crates/agentctl/src/sessions/deleted.rs#asked_keys",
+				"native/momo/crates/agentctl/src/sessions/deleted.rs#note",
+				"native/momo/crates/agentctl/src/sessions/deleted.rs#begin",
+				"native/momo/crates/agentctl/src/sessions/deleted.rs#ask",
+				"native/momo/crates/agentctl/src/sessions/deleted.rs#opened",
+				"native/momo/crates/agentctl/src/sessions/deleted.rs#asked",
+				"native/momo/crates/agentctl/src/sessions/deleted.rs#drop",
+				"native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs#spared",
+				"native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs#close",
+				"native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs#remove",
+				"native/momo/crates/agentctl/src/sessions/ipc/peer.rs:259-282"
+			],
+			"verifySkill": ".momo/skills/worker-reopen-verify/SKILL.md"
 		}
 	]
 }

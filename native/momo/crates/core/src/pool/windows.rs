@@ -11,6 +11,7 @@ use super::split::{
 };
 use super::state::{Closer, Ctx, Entry, P, Pool, R, Window};
 use crate::server::Fault;
+use crate::sessions::deleted::Opening;
 use crate::web::router;
 
 /// The paired page an agent's release must not take a dirty tab from (`tabs.agentClose`'s `unlessDirty`): the router
@@ -803,7 +804,6 @@ impl Ctx {
         args: Acquire,
         restored: Option<&Value>,
     ) -> R<Result<(), AcquireRefusal>> {
-        use crate::sessions::deleted;
         let backend = args.backend.or_else(|| {
             restored
                 .and_then(|r| r.get("backend"))
@@ -814,14 +814,12 @@ impl Ctx {
             .session_path
             .clone()
             .filter(|path| args.device.is_none() && !path.is_empty());
-        if let Some(path) = &session {
-            deleted::ask(path, backend);
-        }
+        let opening = session.as_deref().map(|path| Opening::begin(path, backend));
         let outcome = self.acquire_as(args, restored, backend).await?;
-        if let Some(path) = &session
+        if let (Some(path), Some(opening)) = (&session, opening)
             && (outcome.is_ok() || self.with(|pool| pool.find_owner(None, path).is_some()))
         {
-            deleted::opened(path, backend);
+            opening.opened();
         }
         Ok(outcome)
     }

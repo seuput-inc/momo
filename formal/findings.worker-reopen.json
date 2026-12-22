@@ -1,0 +1,938 @@
+{
+  "concern": "worker-reopen",
+  "workflow": "W1",
+  "generated_at": "2026-12-23T02:00:00.000Z",
+  "repo_commit": "e23df7026",
+  "summary": "6 findings in the protocol of #979, all fixed, each reproduced first as a failing test on the unchanged code. F1: a removal asked again after its archive hook had run, so an open got the worktree the hook had taken apart. F2 to F4: three opens left no mark (a native conversation whose folder is missing, a local open still reading, a paired computer between its two requests), and the retirement deleted their session. F5: an open that saw the folder just before a removal took it once the claim was gone, and its tab ran in a deleted folder. F6: all opens shared one mark, so one that ended took away another's. With the fixes the ten frozen properties hold for two opens of five kinds (409,867 states, depth 43) and three opens (5,373,326 states, depth 50); 15 of 15 mutations are detected.",
+  "scope": {
+    "modeled": [
+      "the claim's compare-and-swap, yielding and not, and the wait for it",
+      "the retirement from candidate to deletion, with and without an archive hook",
+      "the marks of local, native and paired opens, a returning view and a plain tab",
+      "a person's removal and deletion; a restart at any step"
+    ],
+    "abstracted": [
+      "one worker, one folder, one pool thread; a stretch between two awaits is one step",
+      "git's judgement, the hook's exit and YIELD_WAIT are nondeterministic"
+    ],
+    "out_of_scope": [
+      "a hook or git that fails midway still leaves a torn worktree",
+      "marks across a relaunch (forgotten by rule)",
+      "orphan sweeps, the renderer, the item's own reopening"
+    ]
+  },
+  "properties": [
+    {
+      "name": "NeverOpenInARemoved",
+      "kind": "invariant",
+      "meaning": "No tab holds a worktree a removal has committed to, or has deleted.",
+      "source": "panels-sidebar.md 'Removal and opening a tab exclude each other per folder'",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}, all five kinds; three opens in MC_three.cfg"
+    },
+    {
+      "name": "GrantStands",
+      "kind": "action-property",
+      "meaning": "An open that a removal gave way to keeps the folder.",
+      "source": "control-tools.md 'Opening a worker again beats its retirement'",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}: stock, peer, back; and one session open beside a plain tab"
+    },
+    {
+      "name": "RefusedSurvives",
+      "kind": "invariant",
+      "meaning": "The retirement never deletes a session whose open was refused, until a tab held it.",
+      "source": "control-tools.md 'Opening a worker again beats its retirement'",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}, all five kinds; three opens in MC_three.cfg"
+    },
+    {
+      "name": "FlyingSurvives",
+      "kind": "invariant",
+      "meaning": "The retirement never deletes a session while somebody's open of it is under way.",
+      "source": "control-tools.md 'Opening a worker again beats its retirement'",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}, all five kinds; three opens in MC_three.cfg"
+    },
+    {
+      "name": "HeldStays",
+      "kind": "invariant",
+      "meaning": "No tab holds a session that is deleted.",
+      "source": "AGENTS.md 'Stock integration and sessions'",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}, all five kinds; three opens in MC_three.cfg"
+    },
+    {
+      "name": "CommitIsFinal",
+      "kind": "invariant",
+      "meaning": "A removal that has committed never gives way to an open.",
+      "source": "control-tools.md 'Opening a worker again beats its retirement'",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}, all five kinds; three opens in MC_three.cfg"
+    },
+    {
+      "name": "NoTornReopen",
+      "kind": "invariant",
+      "meaning": "A tab is in a worktree the archive hook took apart only if the hook or git failed, or the core ended.",
+      "source": "control-tools.md 'Opening a worker again beats its retirement'",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}, all five kinds; three opens in MC_three.cfg"
+    },
+    {
+      "name": "NoDeadlock",
+      "kind": "invariant",
+      "meaning": "Whatever has begun can go on.",
+      "source": "the task (22 Dec 2026)",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}, all five kinds"
+    },
+    {
+      "name": "Answered",
+      "kind": "liveness",
+      "meaning": "Every open ends in a tab or an answer.",
+      "source": "the task (22 Dec 2026)",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}: stock, peer, back; and one session open beside a plain tab"
+    },
+    {
+      "name": "LetGo",
+      "kind": "liveness",
+      "meaning": "Every claim is let go.",
+      "source": "Claim's Drop",
+      "frozen": true,
+      "result": "holds",
+      "tool": "TLC 1.8.0",
+      "bounds": "Opens={o1,o2}: stock, peer, back; and one session open beside a plain tab"
+    }
+  ],
+  "findings": [
+    {
+      "id": "F1",
+      "title": "An open took back a worktree its archive hook had already taken apart",
+      "severity": "high",
+      "status": "fixed",
+      "property": "NoTornReopen",
+      "story": "The removal commits and runs the archive hook, which takes the worktree apart. The person opens the worker, which marks its session. Before git, the removal asks again whether it may go on, reads the mark and gives way. The open gets the folder the hook took apart.",
+      "reproduction": {
+        "test": "native/momo/crates/core/src/pool/desktop_gui/repository.rs a_removal_whose_archive_hook_began_is_never_taken_back",
+        "result_before_fix": "fails",
+        "result_after_fix": "passes"
+      },
+      "fix": {
+        "summary": "Claim::commit is final: once committed it answers yes without reading the mark. Opens are refused and the session stays asked for.",
+        "model_recheck": "passes",
+        "mutation_check": "fails-as-expected"
+      },
+      "evidence": [
+        "formal/worker-reopen/evidence/F1-trace.json",
+        "formal/worker-reopen/evidence/F1-commit-trace.json",
+        "formal/worker-reopen/evidence/repro-before-fix.txt"
+      ],
+      "trace": [
+        {
+          "step": 1,
+          "action": "Init",
+          "changed": {
+            "folder": "\"whole\"",
+            "trouble": "FALSE",
+            "fence": "\"none\"",
+            "auto": "\"rest\"",
+            "hook": "TRUE",
+            "mark": "FALSE",
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+            "own": "TRUE",
+            "kind": "(o1 :> \"stock\" @@ o2 :> \"stock\")",
+            "wavered": "FALSE",
+            "lost": "\"no\"",
+            "person": "\"rest\"",
+            "removed": "FALSE",
+            "session": "\"kept\"",
+            "mutating": "\"none\"",
+            "asking": "{}",
+            "refused": "FALSE"
+          }
+        },
+        {
+          "step": 2,
+          "action": "Candidate",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555",
+          "changed": {
+            "auto": "\"rest\" -> \"judge\""
+          }
+        },
+        {
+          "step": 3,
+          "action": "Judge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665",
+          "changed": {
+            "auto": "\"judge\" -> \"checkout\""
+          }
+        },
+        {
+          "step": 4,
+          "action": "Checkout",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783",
+          "changed": {
+            "auto": "\"checkout\" -> \"claim\""
+          }
+        },
+        {
+          "step": 5,
+          "action": "Claim",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:561-572",
+          "changed": {
+            "fence": "\"none\" -> \"yielding\"",
+            "auto": "\"claim\" -> \"landing\""
+          }
+        },
+        {
+          "step": 6,
+          "action": "Landing",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:676-685",
+          "changed": {
+            "auto": "\"landing\" -> \"ask1\""
+          }
+        },
+        {
+          "step": 7,
+          "action": "AskStep(\"ask1\",\"swap1\",\"hook\")",
+          "changed": {
+            "auto": "\"ask1\" -> \"swap1\""
+          }
+        },
+        {
+          "step": 8,
+          "action": "Hear(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+          "changed": {
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"read\" @@ o2 :> \"idle\")",
+            "asking": "{} -> {o1}"
+          }
+        },
+        {
+          "step": 9,
+          "action": "ReadFolder(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:229-268",
+          "changed": {
+            "pc": "(o1 :> \"read\" @@ o2 :> \"idle\") -> (o1 :> \"acquire\" @@ o2 :> \"idle\")"
+          }
+        },
+        {
+          "step": 10,
+          "action": "Acquire(o1)",
+          "code": "native/momo/crates/core/src/pool/windows.rs:802-825",
+          "changed": {
+            "pc": "(o1 :> \"acquire\" @@ o2 :> \"idle\") -> (o1 :> \"admit\" @@ o2 :> \"idle\")"
+          }
+        },
+        {
+          "step": 11,
+          "action": "SwapStep(\"swap1\",\"hook\")",
+          "changed": {
+            "fence": "\"yielding\" -> \"committed\"",
+            "auto": "\"swap1\" -> \"hook\""
+          }
+        },
+        {
+          "step": 12,
+          "action": "HookStarts",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:686-691",
+          "changed": {
+            "folder": "\"whole\" -> \"part\""
+          }
+        },
+        {
+          "step": 13,
+          "action": "HookEnds",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:686-691",
+          "changed": {
+            "auto": "\"hook\" -> \"ask2\""
+          }
+        },
+        {
+          "step": 14,
+          "action": "AskStep(\"ask2\",\"swap2\",\"git\")",
+          "changed": {
+            "auto": "\"ask2\" -> \"keep\"",
+            "wavered": "FALSE -> TRUE"
+          }
+        },
+        {
+          "step": 15,
+          "action": "DropClaim",
+          "code": "native/momo/crates/core/src/pool/removing.rs:117-131",
+          "changed": {
+            "fence": "\"committed\" -> \"none\"",
+            "auto": "\"keep\" -> \"rest\""
+          }
+        },
+        {
+          "step": 16,
+          "action": "Admit(o1)",
+          "code": "native/momo/crates/core/src/pool/windows.rs:715-773, native/momo/crates/core/src/pool/removing.rs:157-195",
+          "changed": {
+            "pc": "(o1 :> \"admit\" @@ o2 :> \"idle\") -> (o1 :> \"reserved\" @@ o2 :> \"idle\")"
+          },
+          "violation": true
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "title": "A Codex or Claude worker whose folder is missing lost its session after a refused open",
+      "severity": "high",
+      "status": "fixed",
+      "property": "RefusedSurvives",
+      "story": "The worktree is gone but the session is still there. The person opens it and gets folder-missing. That path returned without a mark for a native conversation, so the retirement deleted the session the person had just asked for.",
+      "reproduction": {
+        "test": "native/momo/crates/core/src/ipc/tabs.rs a_local_open_refused_on_its_way_keeps_its_session_from_retirement",
+        "result_before_fix": "fails",
+        "result_after_fix": "passes"
+      },
+      "fix": {
+        "summary": "The open holds a mark from its first step, and one that opens no tab leaves it. A native id stands for every journal ref it can have.",
+        "model_recheck": "passes",
+        "mutation_check": "fails-as-expected"
+      },
+      "evidence": [
+        "formal/worker-reopen/evidence/F2-trace.json",
+        "formal/worker-reopen/evidence/repro-before-fix.txt"
+      ],
+      "trace": [
+        {
+          "step": 1,
+          "action": "Init",
+          "changed": {
+            "folder": "\"whole\"",
+            "trouble": "FALSE",
+            "fence": "\"none\"",
+            "auto": "\"rest\"",
+            "hook": "FALSE",
+            "mark": "FALSE",
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+            "own": "TRUE",
+            "kind": "(o1 :> \"native\" @@ o2 :> \"native\")",
+            "wavered": "FALSE",
+            "lost": "\"no\"",
+            "person": "\"rest\"",
+            "removed": "FALSE",
+            "session": "\"kept\"",
+            "mutating": "\"none\"",
+            "asking": "{}",
+            "refused": "FALSE"
+          }
+        },
+        {
+          "step": 2,
+          "action": "Hear(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+          "changed": {
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"read\" @@ o2 :> \"idle\")"
+          }
+        },
+        {
+          "step": 3,
+          "action": "Candidate",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555",
+          "changed": {
+            "auto": "\"rest\" -> \"judge\""
+          }
+        },
+        {
+          "step": 4,
+          "action": "Judge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665",
+          "changed": {
+            "auto": "\"judge\" -> \"checkout\""
+          }
+        },
+        {
+          "step": 5,
+          "action": "PersonRemoves",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:533-536",
+          "changed": {
+            "fence": "\"none\" -> \"committed\"",
+            "person": "\"rest\" -> \"git\""
+          }
+        },
+        {
+          "step": 6,
+          "action": "PersonGit",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:843-848",
+          "changed": {
+            "folder": "\"whole\" -> \"gone\"",
+            "person": "\"git\" -> \"drop\"",
+            "removed": "FALSE -> TRUE"
+          }
+        },
+        {
+          "step": 7,
+          "action": "ReadFolder(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:229-268",
+          "changed": {
+            "pc": "(o1 :> \"read\" @@ o2 :> \"idle\") -> (o1 :> \"refused\" @@ o2 :> \"idle\")",
+            "refused": "FALSE -> TRUE"
+          }
+        },
+        {
+          "step": 8,
+          "action": "Checkout",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783",
+          "changed": {
+            "auto": "\"checkout\" -> \"rejudge\""
+          }
+        },
+        {
+          "step": 9,
+          "action": "Rejudge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:666-679",
+          "changed": {
+            "auto": "\"rejudge\" -> \"begin\""
+          }
+        },
+        {
+          "step": 10,
+          "action": "Begin",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431",
+          "changed": {
+            "auto": "\"begin\" -> \"inspect\"",
+            "mutating": "\"none\" -> \"auto\""
+          }
+        },
+        {
+          "step": 11,
+          "action": "Inspect",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:142-159",
+          "changed": {
+            "auto": "\"inspect\" -> \"spare\""
+          }
+        },
+        {
+          "step": 12,
+          "action": "Spare",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:395-400",
+          "changed": {
+            "auto": "\"spare\" -> \"erase\"",
+            "lost": "\"no\" -> \"refused\""
+          },
+          "violation": true
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "title": "A local open was unknown to the retirement while it read the session",
+      "severity": "high",
+      "status": "fixed",
+      "property": "FlyingSurvives",
+      "story": "The person opens a worker. While the open reads its header and folder, the retirement asks who wants the session, hears of nobody and deletes it.",
+      "reproduction": {
+        "test": "native/momo/crates/core/src/ipc/tabs.rs a_local_open_refused_on_its_way_keeps_its_session_from_retirement",
+        "result_before_fix": "fails",
+        "result_after_fix": "passes"
+      },
+      "fix": {
+        "summary": "spawn marks the session before it reads anything, new_window before the window opens.",
+        "model_recheck": "passes",
+        "mutation_check": "fails-as-expected"
+      },
+      "evidence": [
+        "formal/worker-reopen/evidence/F3-trace.json",
+        "formal/worker-reopen/evidence/repro-before-fix.txt"
+      ],
+      "trace": [
+        {
+          "step": 1,
+          "action": "Init",
+          "changed": {
+            "folder": "\"whole\"",
+            "trouble": "FALSE",
+            "fence": "\"none\"",
+            "auto": "\"rest\"",
+            "hook": "FALSE",
+            "mark": "FALSE",
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+            "own": "FALSE",
+            "kind": "(o1 :> \"stock\" @@ o2 :> \"stock\")",
+            "wavered": "FALSE",
+            "lost": "\"no\"",
+            "person": "\"rest\"",
+            "removed": "FALSE",
+            "session": "\"kept\"",
+            "mutating": "\"none\"",
+            "asking": "{}",
+            "refused": "FALSE"
+          }
+        },
+        {
+          "step": 2,
+          "action": "Hear(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+          "changed": {
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"read\" @@ o2 :> \"idle\")"
+          }
+        },
+        {
+          "step": 3,
+          "action": "Candidate",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555",
+          "changed": {
+            "auto": "\"rest\" -> \"judge\""
+          }
+        },
+        {
+          "step": 4,
+          "action": "Judge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665",
+          "changed": {
+            "auto": "\"judge\" -> \"checkout\""
+          }
+        },
+        {
+          "step": 5,
+          "action": "Checkout",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783",
+          "changed": {
+            "auto": "\"checkout\" -> \"rejudge\""
+          }
+        },
+        {
+          "step": 6,
+          "action": "Rejudge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:666-679",
+          "changed": {
+            "auto": "\"rejudge\" -> \"begin\""
+          }
+        },
+        {
+          "step": 7,
+          "action": "Begin",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431",
+          "changed": {
+            "auto": "\"begin\" -> \"inspect\"",
+            "mutating": "\"none\" -> \"auto\""
+          }
+        },
+        {
+          "step": 8,
+          "action": "Inspect",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:142-159",
+          "changed": {
+            "auto": "\"inspect\" -> \"spare\""
+          }
+        },
+        {
+          "step": 9,
+          "action": "Spare",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:395-400",
+          "changed": {
+            "auto": "\"spare\" -> \"erase\"",
+            "lost": "\"no\" -> \"flying\""
+          },
+          "violation": true
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "title": "A paired computer's session went between its two requests",
+      "severity": "high",
+      "status": "fixed",
+      "property": "RefusedSurvives",
+      "story": "A paired computer asks for the folder, which is there, and sends tab.open next. The folder question left a mark only when the folder was missing, so a retirement in between deleted the session.",
+      "reproduction": {
+        "test": "native/momo/crates/agentctl/src/sessions/ipc.rs paired_tab_opens_stock_chats_in_the_owners_omp_account",
+        "result_before_fix": "fails",
+        "result_after_fix": "passes"
+      },
+      "fix": {
+        "summary": "sessions.folder marks the session whatever its answer is.",
+        "model_recheck": "passes",
+        "mutation_check": "fails-as-expected"
+      },
+      "evidence": [
+        "formal/worker-reopen/evidence/F4-trace.json",
+        "formal/worker-reopen/evidence/repro-before-fix.txt"
+      ],
+      "trace": [
+        {
+          "step": 1,
+          "action": "Init",
+          "changed": {
+            "folder": "\"whole\"",
+            "trouble": "FALSE",
+            "fence": "\"none\"",
+            "auto": "\"rest\"",
+            "hook": "FALSE",
+            "mark": "FALSE",
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+            "own": "FALSE",
+            "kind": "(o1 :> \"peer\" @@ o2 :> \"peer\")",
+            "wavered": "FALSE",
+            "lost": "\"no\"",
+            "person": "\"rest\"",
+            "removed": "FALSE",
+            "session": "\"kept\"",
+            "mutating": "\"none\"",
+            "asking": "{}",
+            "refused": "FALSE"
+          }
+        },
+        {
+          "step": 2,
+          "action": "Probe(o1)",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/peer.rs:259-282",
+          "changed": {
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"net\" @@ o2 :> \"idle\")",
+            "refused": "FALSE -> TRUE"
+          }
+        },
+        {
+          "step": 3,
+          "action": "Candidate",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555",
+          "changed": {
+            "auto": "\"rest\" -> \"judge\""
+          }
+        },
+        {
+          "step": 4,
+          "action": "Judge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665",
+          "changed": {
+            "auto": "\"judge\" -> \"checkout\""
+          }
+        },
+        {
+          "step": 5,
+          "action": "Checkout",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783",
+          "changed": {
+            "auto": "\"checkout\" -> \"rejudge\""
+          }
+        },
+        {
+          "step": 6,
+          "action": "Rejudge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:666-679",
+          "changed": {
+            "auto": "\"rejudge\" -> \"begin\""
+          }
+        },
+        {
+          "step": 7,
+          "action": "Begin",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431",
+          "changed": {
+            "auto": "\"begin\" -> \"inspect\"",
+            "mutating": "\"none\" -> \"auto\""
+          }
+        },
+        {
+          "step": 8,
+          "action": "Inspect",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:142-159",
+          "changed": {
+            "auto": "\"inspect\" -> \"spare\""
+          }
+        },
+        {
+          "step": 9,
+          "action": "Spare",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:395-400",
+          "changed": {
+            "auto": "\"spare\" -> \"erase\"",
+            "lost": "\"no\" -> \"refused\""
+          },
+          "violation": true
+        }
+      ]
+    },
+    {
+      "id": "F5",
+      "title": "A tab opened in a folder a removal had just deleted",
+      "severity": "high",
+      "status": "fixed",
+      "property": "NeverOpenInARemoved",
+      "story": "An open sees the folder and goes on to the pool. A removal claims, deletes and lets go before the open reaches the fence. No claim is left, so the tab opens in a folder that is gone.",
+      "reproduction": {
+        "test": "native/momo/crates/core/src/pool/desktop_gui/repository.rs an_open_that_comes_after_the_removal_opens_no_tab_in_the_folder_it_deleted",
+        "result_before_fix": "fails",
+        "result_after_fix": "passes"
+      },
+      "fix": {
+        "summary": "A committed removal records the folder it deleted. An open there is refused unless the folder exists again.",
+        "model_recheck": "passes",
+        "mutation_check": "fails-as-expected"
+      },
+      "evidence": [
+        "formal/worker-reopen/evidence/F5-trace.json",
+        "formal/worker-reopen/evidence/repro-before-fix.txt"
+      ],
+      "trace": [
+        {
+          "step": 1,
+          "action": "Init",
+          "changed": {
+            "folder": "\"whole\"",
+            "trouble": "FALSE",
+            "fence": "\"none\"",
+            "auto": "\"rest\"",
+            "hook": "FALSE",
+            "mark": "FALSE",
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+            "own": "TRUE",
+            "kind": "(o1 :> \"stock\" @@ o2 :> \"stock\")",
+            "wavered": "FALSE",
+            "lost": "\"no\"",
+            "person": "\"rest\"",
+            "removed": "FALSE",
+            "session": "\"kept\"",
+            "mutating": "\"none\"",
+            "asking": "{}",
+            "refused": "FALSE"
+          }
+        },
+        {
+          "step": 2,
+          "action": "Hear(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+          "changed": {
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"read\" @@ o2 :> \"idle\")",
+            "asking": "{} -> {o1}"
+          }
+        },
+        {
+          "step": 3,
+          "action": "ReadFolder(o1)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:229-268",
+          "changed": {
+            "pc": "(o1 :> \"read\" @@ o2 :> \"idle\") -> (o1 :> \"acquire\" @@ o2 :> \"idle\")"
+          }
+        },
+        {
+          "step": 4,
+          "action": "Acquire(o1)",
+          "code": "native/momo/crates/core/src/pool/windows.rs:802-825",
+          "changed": {
+            "pc": "(o1 :> \"acquire\" @@ o2 :> \"idle\") -> (o1 :> \"admit\" @@ o2 :> \"idle\")"
+          }
+        },
+        {
+          "step": 5,
+          "action": "PersonRemoves",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:533-536",
+          "changed": {
+            "fence": "\"none\" -> \"committed\"",
+            "person": "\"rest\" -> \"git\""
+          }
+        },
+        {
+          "step": 6,
+          "action": "PersonGit",
+          "code": "native/momo/crates/core/src/pool/desktop_gui/repository.rs:843-848",
+          "changed": {
+            "folder": "\"whole\" -> \"gone\"",
+            "person": "\"git\" -> \"drop\"",
+            "removed": "FALSE -> TRUE"
+          }
+        },
+        {
+          "step": 7,
+          "action": "PersonDrops",
+          "code": "native/momo/crates/core/src/pool/removing.rs:117-131",
+          "changed": {
+            "fence": "\"committed\" -> \"none\"",
+            "person": "\"drop\" -> \"rest\""
+          }
+        },
+        {
+          "step": 8,
+          "action": "Admit(o1)",
+          "code": "native/momo/crates/core/src/pool/windows.rs:715-773, native/momo/crates/core/src/pool/removing.rs:157-195",
+          "changed": {
+            "pc": "(o1 :> \"admit\" @@ o2 :> \"idle\") -> (o1 :> \"reserved\" @@ o2 :> \"idle\")"
+          },
+          "violation": true
+        }
+      ]
+    },
+    {
+      "id": "F6",
+      "title": "One open took away another's mark",
+      "severity": "medium",
+      "status": "fixed",
+      "property": "RefusedSurvives",
+      "story": "A paired computer's open left its mark. A view of a tab closed here comes back by itself, is told view_ended and clears the one mark all opens shared. The retirement deletes the session.",
+      "reproduction": {
+        "test": "native/momo/crates/core/src/hub/desktop.rs check_tab_refusals",
+        "result_before_fix": "fails",
+        "result_after_fix": "passes"
+      },
+      "fix": {
+        "summary": "Each open holds its own mark (Opening) and takes away only that. A refusal's mark goes only once a tab holds the session.",
+        "model_recheck": "passes",
+        "mutation_check": "fails-as-expected"
+      },
+      "evidence": [
+        "formal/worker-reopen/evidence/F6-trace.json",
+        "formal/worker-reopen/evidence/repro-before-fix.txt"
+      ],
+      "trace": [
+        {
+          "step": 1,
+          "action": "Init",
+          "changed": {
+            "folder": "\"whole\"",
+            "trouble": "FALSE",
+            "fence": "\"none\"",
+            "auto": "\"rest\"",
+            "hook": "FALSE",
+            "mark": "FALSE",
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\")",
+            "own": "FALSE",
+            "kind": "(o1 :> \"peer\" @@ o2 :> \"back\")",
+            "wavered": "FALSE",
+            "lost": "\"no\"",
+            "person": "\"rest\"",
+            "removed": "FALSE",
+            "session": "\"kept\"",
+            "mutating": "\"none\"",
+            "asking": "{}",
+            "refused": "FALSE"
+          }
+        },
+        {
+          "step": 2,
+          "action": "Probe(o1)",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/peer.rs:259-282",
+          "changed": {
+            "mark": "FALSE -> TRUE",
+            "pc": "(o1 :> \"idle\" @@ o2 :> \"idle\") -> (o1 :> \"net\" @@ o2 :> \"idle\")",
+            "refused": "FALSE -> TRUE"
+          }
+        },
+        {
+          "step": 3,
+          "action": "Hear(o2)",
+          "code": "native/momo/crates/core/src/ipc/tabs/opening.rs:125-142",
+          "changed": {
+            "pc": "(o1 :> \"net\" @@ o2 :> \"idle\") -> (o1 :> \"net\" @@ o2 :> \"read\")"
+          }
+        },
+        {
+          "step": 4,
+          "action": "ViewEnded(o2)",
+          "code": "native/momo/crates/core/src/pool/peer.rs:772-781",
+          "changed": {
+            "mark": "TRUE -> FALSE",
+            "pc": "(o1 :> \"net\" @@ o2 :> \"read\") -> (o1 :> \"net\" @@ o2 :> \"refused\")"
+          }
+        },
+        {
+          "step": 5,
+          "action": "Candidate",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:541-555",
+          "changed": {
+            "auto": "\"rest\" -> \"judge\""
+          }
+        },
+        {
+          "step": 6,
+          "action": "Judge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:660-665",
+          "changed": {
+            "auto": "\"judge\" -> \"checkout\""
+          }
+        },
+        {
+          "step": 7,
+          "action": "Checkout",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:722-783",
+          "changed": {
+            "auto": "\"checkout\" -> \"rejudge\""
+          }
+        },
+        {
+          "step": 8,
+          "action": "Rejudge",
+          "code": "native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:666-679",
+          "changed": {
+            "auto": "\"rejudge\" -> \"begin\""
+          }
+        },
+        {
+          "step": 9,
+          "action": "Begin",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431",
+          "changed": {
+            "auto": "\"begin\" -> \"inspect\"",
+            "mutating": "\"none\" -> \"auto\""
+          }
+        },
+        {
+          "step": 10,
+          "action": "Inspect",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:142-159",
+          "changed": {
+            "auto": "\"inspect\" -> \"spare\""
+          }
+        },
+        {
+          "step": 11,
+          "action": "Spare",
+          "code": "native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:395-400",
+          "changed": {
+            "auto": "\"spare\" -> \"erase\"",
+            "lost": "\"no\" -> \"refused\""
+          },
+          "violation": true
+        }
+      ]
+    }
+  ],
+  "trust_base": {
+    "tla": {
+      "tool_version": "TLC 1.8.0 (2026.11.06.222357), java 21",
+      "runs": [
+        "MC.cfg: 409,867 distinct states, depth 43, 5.9 s",
+        "MC_three.cfg (three opens): 5,373,326 distinct states, depth 50, 96.4 s",
+        "MC_deadlock.cfg: 409,867 distinct states, depth 43, 7.3 s",
+        "MC_live.cfg: 250,522 distinct states, depth 43, 61.5 s",
+        "MC_live_plain.cfg: 154,781 distinct states, depth 42, 116.8 s"
+      ],
+      "sanity_checks": [
+        "five states the model must reach are reached",
+        "the eight runs with a rule switched off fail as they must",
+        "mutate.ts: 15 of 15 DETECTED, every property covered"
+      ]
+    },
+    "tests": [
+      "removing.rs an_open_and_a_removal_never_both_get_the_folder: the claim's three answers and commit() == false after an open"
+    ]
+  },
+  "rerun": [
+    "bun <tools-dir>/scripts/verify-all.ts formal --only worker-reopen"
+  ],
+  "next_steps": [
+    "A hook that fails midway leaves a torn worktree that still opens: decide whether such a worktree should be refused or restored"
+  ]
+}

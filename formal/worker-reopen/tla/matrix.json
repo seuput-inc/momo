@@ -1,0 +1,110 @@
+{
+	"runs": [
+		{
+			"name": "safety",
+			"config": "MC.cfg",
+			"expect": "pass"
+		},
+		{
+			"name": "safety-three-opens",
+			"config": "MC_three.cfg",
+			"expect": "pass",
+			"timeoutSec": 600
+		},
+		{
+			"name": "deadlock-free",
+			"config": "MC_deadlock.cfg",
+			"expect": "pass"
+		},
+		{
+			"name": "every-open-answered",
+			"config": "MC_live.cfg",
+			"expect": "pass",
+			"timeoutSec": 600
+		},
+		{
+			"name": "every-open-answered-beside-a-plain-tab",
+			"config": "MC_live_plain.cfg",
+			"expect": "pass",
+			"timeoutSec": 600
+		},
+		{
+			"name": "F1-hook-then-taken-back",
+			"config": "MC_bug_final.cfg",
+			"expect": "invariant",
+			"property": "CommitIsFinal"
+		},
+		{
+			"name": "F1-torn-worktree-opens",
+			"config": "MC_bug_final_torn.cfg",
+			"expect": "invariant",
+			"property": "NoTornReopen"
+		},
+		{
+			"name": "F2-native-folder-missing-unmarked",
+			"config": "MC_bug_missing.cfg",
+			"expect": "invariant",
+			"property": "RefusedSurvives"
+		},
+		{
+			"name": "F3-local-open-marked-late",
+			"config": "MC_bug_late.cfg",
+			"expect": "invariant",
+			"property": "FlyingSurvives"
+		},
+		{
+			"name": "F4-folder-question-unmarked",
+			"config": "MC_bug_probe.cfg",
+			"expect": "invariant",
+			"property": "RefusedSurvives"
+		},
+		{
+			"name": "F5-opens-a-deleted-folder",
+			"config": "MC_bug_removed.cfg",
+			"expect": "invariant",
+			"property": "NeverOpenInARemoved"
+		},
+		{
+			"name": "F6-one-shared-mark",
+			"config": "MC_bug_shared.cfg",
+			"expect": "invariant",
+			"property": "RefusedSurvives"
+		},
+		{
+			"name": "F6-one-shared-mark-in-flight",
+			"config": "MC_bug_shared_flying.cfg",
+			"expect": "invariant",
+			"property": "FlyingSurvives"
+		},
+		{
+			"name": "sanity-NeverRefusedByACommit",
+			"config": "MC_sanity_NeverRefusedByACommit.cfg",
+			"expect": "invariant",
+			"property": "NeverRefusedByACommit"
+		},
+		{
+			"name": "sanity-NeverRetired",
+			"config": "MC_sanity_NeverRetired.cfg",
+			"expect": "invariant",
+			"property": "NeverRetired"
+		},
+		{
+			"name": "sanity-NeverSpared",
+			"config": "MC_sanity_NeverSpared.cfg",
+			"expect": "invariant",
+			"property": "NeverSpared"
+		},
+		{
+			"name": "sanity-NeverTakenBack",
+			"config": "MC_sanity_NeverTakenBack.cfg",
+			"expect": "invariant",
+			"property": "NeverTakenBack"
+		},
+		{
+			"name": "sanity-NeverTorn",
+			"config": "MC_sanity_NeverTorn.cfg",
+			"expect": "invariant",
+			"property": "NeverTorn"
+		}
+	]
+}

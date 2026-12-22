@@ -548,6 +548,42 @@ mod tests {
         }
     }
 
+    /// `formal/worker-reopen` F2 and F3: a local open refused before it reaches the pool, whatever refused it, leaves
+    /// the session asked for under every name an automatic retirement knows it by.
+    #[tokio::test]
+    async fn a_local_open_refused_on_its_way_keeps_its_session_from_retirement() {
+        use crate::sessions::{deleted, journal_ref};
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let gone = tempfile::tempdir().unwrap().path().join("gone");
+        let provider = |name| json!({"kind":"provider_cli","provider":name});
+        for (name, id) in [
+            ("codex", "0198a1b2-1111-7000-8000-00000000f2c0"),
+            ("claude_code", "0198a1b2-2222-7000-8000-00000000f2c1"),
+        ] {
+            let backend = provider(name);
+            let refused = ipc_spawn(
+                ctx(Some(17), None),
+                vec![json!({"sessionPath":id,"backend":backend,
+                    "resumeHandle":{"backend":backend,"nativeId":id,"cwd":gone}})],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(refused["refusal"], "folder-missing", "{refused}");
+            let backend = serde_json::from_value(backend).unwrap();
+            let journal = crate::agent::registry::AdapterRegistry::journal_id(backend, id).unwrap();
+            assert!(deleted::asked(id), "{name}");
+            assert!(deleted::asked(&journal_ref(backend, &journal)), "{name}");
+        }
+        // Not even its backend is known yet.
+        let id = "0198a1b2-3333-7000-8000-00000000f3c0";
+        let fault = ipc_spawn(ctx(Some(17), None), vec![json!({"sessionPath":id})])
+            .await
+            .unwrap_err();
+        assert_eq!(fault.code, "sessions_unavailable");
+        assert!(deleted::asked(id));
+    }
+
     #[tokio::test]
     async fn fresh_tabs_reject_an_unknown_backend_before_opening_a_lane() {
         let fault = ipc_spawn(

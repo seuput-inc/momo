@@ -31,8 +31,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::agent::BackendId;
 use crate::agent::registry::AdapterRegistry;
+use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
 use crate::agentctl::service::host::{canonical_local_path_key, node_resolve};
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::hub::{Kind, Out, Outcome, params};
@@ -529,38 +529,115 @@ impl Drop for Mutation {
     }
 }
 
+/// Every backend whose conversations the catalog lists under a `momo-journal:` ref.
+pub(crate) const JOURNAL_BACKENDS: [BackendId; 9] = [
+    BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+    BackendId::ProviderCli(ProviderCliKind::Codex),
+    BackendId::ProviderCli(ProviderCliKind::Antigravity),
+    BackendId::ProviderCli(ProviderCliKind::GenericPty),
+    BackendId::DirectApi(DirectApiProvider::Anthropic),
+    BackendId::DirectApi(DirectApiProvider::OpenAi),
+    BackendId::DirectApi(DirectApiProvider::Google),
+    BackendId::DirectApi(DirectApiProvider::OpenRouter),
+    BackendId::DirectApi(DirectApiProvider::OpenAiCompatible),
+];
+
+#[derive(Default)]
+struct Asked {
+    /// Opens under way. Each takes only its own away.
+    opening: usize,
+    /// One was refused, or failed, and no tab held the session since.
+    refused: bool,
+}
+
 /// This computer's sessions someone is opening, or was refused, since this core started. A refused open leaves no tab
 /// behind, so nothing else tells an automatic retirement that the session it is about to delete is wanted. Only a
 /// deletion nobody asked for (`onlyIfClosed`) reads it. Never persisted: after a relaunch the usual checks decide.
-static ASKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Model: `formal/worker-reopen`.
+static ASKED: LazyLock<Mutex<HashMap<String, Asked>>> = LazyLock::new(Default::default);
 
-/// A native conversation is opened by its id and listed, and deleted, by its journal ref.
-fn asked_keys(path: &str, backend: Option<BackendId>) -> impl Iterator<Item = String> {
-    derived_journal_ref(path, None, backend)
-        .into_iter()
+/// A native conversation is opened by its id and listed, and deleted, by its journal ref. Not every caller knows its
+/// backend, so the id stands for every ref it can have.
+fn asked_keys(path: &str) -> HashSet<String> {
+    let backends: &[BackendId] = if crate::schedules::rules::native_session_id(path) {
+        &JOURNAL_BACKENDS
+    } else {
+        &[]
+    };
+    backends
+        .iter()
+        .filter_map(|backend| derived_journal_ref(path, None, Some(*backend)))
         .chain([path.to_owned()])
         .map(|path| mutation_key(&path, None))
+        .collect()
 }
 
-/// Someone opens this computer's session `path`. Holds until `opened`, so also after a refusal.
+fn note(path: &str, mut change: impl FnMut(&mut Asked)) {
+    let keys = asked_keys(path);
+    let mut asked = ASKED.relock();
+    for key in keys {
+        change(asked.entry(key).or_default());
+    }
+    asked.retain(|_, asked| asked.refused || asked.opening > 0);
+}
+
+/// Someone opens this computer's session `path`. Dropped without an `opened`, the open was refused, failed or was cut
+/// off, and the session stays asked for.
+pub struct Opening {
+    path: String,
+    backend: Option<BackendId>,
+    wanted: bool,
+}
+
+impl Opening {
+    pub fn begin(path: &str, backend: Option<BackendId>) -> Self {
+        note(path, |asked| asked.opening += 1);
+        Self {
+            path: path.to_owned(),
+            backend,
+            wanted: true,
+        }
+    }
+
+    /// A tab holds the session now: it speaks for itself from here.
+    pub fn opened(mut self) {
+        self.wanted = false;
+        opened(&self.path);
+    }
+
+    /// Nobody asked for this one after all.
+    pub fn unasked(mut self) {
+        self.wanted = false;
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let refused = self.wanted && !has_of(&self.path, None, self.backend);
+        note(&self.path, |asked| {
+            asked.opening = asked.opening.saturating_sub(1);
+            asked.refused |= refused;
+        });
+    }
+}
+
+/// Someone wants this computer's session `path`, though nothing opens it yet, or any more. Holds until `opened`.
 pub fn ask(path: &str, backend: Option<BackendId>) {
     if !has_of(path, None, backend) {
-        ASKED.relock().extend(asked_keys(path, backend));
+        note(path, |asked| asked.refused = true);
     }
 }
 
-/// A tab holds the session now (or it is gone): the tab speaks for itself from here.
-pub fn opened(path: &str, backend: Option<BackendId>) {
-    let mut asked = ASKED.relock();
-    for key in asked_keys(path, backend) {
-        asked.remove(&key);
-    }
+/// A tab holds the session: whoever was refused can have it. Opens still under way keep theirs.
+pub fn opened(path: &str) {
+    note(path, |asked| asked.refused = false);
 }
 
 /// Whether an automatic retirement must leave this computer's session `path` and its worktree alone.
-pub fn asked(path: &str, backend: Option<BackendId>) -> bool {
+pub fn asked(path: &str) -> bool {
+    let keys = asked_keys(path);
     let asked = ASKED.relock();
-    asked_keys(path, backend).any(|key| asked.contains(&key))
+    keys.iter().any(|key| asked.contains_key(key))
 }
 
 pub(super) fn begin_handoff(path: &str, id: &str, device: &str) -> Result<(), Fault> {
@@ -818,9 +895,39 @@ mod tests {
         let native = "asked-for-thread";
         let journal = derived_journal_ref(native, None, Some(codex)).unwrap();
         ask(native, Some(codex));
-        assert!(asked(native, None) && asked(&journal, None));
-        opened(native, Some(codex));
-        assert!(!asked(native, None) && !asked(&journal, None));
+        assert!(asked(native) && asked(&journal));
+        opened(native);
+        assert!(!asked(native) && !asked(&journal));
+    }
+
+    #[test]
+    fn an_open_takes_only_its_own_mark_away() {
+        let path = "/sessions/asked-for-by-many.jsonl";
+        let refused = Opening::begin(path, None);
+        let slow = Opening::begin(path, None);
+        drop(refused);
+        // A paired view that came back by itself, of a tab closed here.
+        Opening::begin(path, None).unasked();
+        assert!(asked(path));
+        // One got its tab, which may close again while the slow one still reads.
+        Opening::begin(path, None).opened();
+        assert!(asked(path));
+        slow.opened();
+        assert!(!asked(path));
+        Opening::begin(path, None).unasked();
+        assert!(!asked(path));
+    }
+
+    #[test]
+    fn an_open_that_does_not_know_its_backend_is_asked_for_by_every_journal_ref() {
+        let id = "0198a1b2-4444-7000-8000-00000000f2c2";
+        let opening = Opening::begin(id, None);
+        for backend in JOURNAL_BACKENDS {
+            let journal = derived_journal_ref(id, None, Some(backend)).unwrap();
+            assert!(asked(&journal), "{journal}");
+        }
+        opening.opened();
+        assert!(ASKED.relock().keys().all(|key| !key.contains(id)));
     }
 
     #[test]
