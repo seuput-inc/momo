@@ -118,7 +118,7 @@ bun run dev
 ## Docs
 
 - [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows development](docs/windows-dev.md)
-- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [A2UI](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.32](CHANGELOG.md#01832---2026-12-22)
+- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [A2UI](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.33](CHANGELOG.md#01833---2026-12-22)
 
 ## Contributing · Security · License
 
