@@ -11,6 +11,7 @@
  *   computer (the host actions of shim.ts), copy the path.
  */
 import { Copy, Download, ExternalLink, Eye, FolderOpen, type LucideIcon, MoreHorizontal } from "lucide-react";
+import { createContext, useContext } from "react";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { PLATFORM } from "../../../lib/keymap";
@@ -91,9 +92,32 @@ export function previewFile(path: string, dir: boolean, line?: number): void {
 	else useUiStore.getState().openFilePreview(path, line ? { line } : undefined);
 }
 
+/** A transcript owns its preview. Explicit menu commands and other surfaces keep the Files panel. */
+export const FileLinkContext = createContext<typeof previewFile | null>(null);
+
+export function useFileLink() {
+	return useContext(FileLinkContext) ?? previewFile;
+}
+
 function revealLabel(surface: FileSurface): string {
 	if (surface === "web") return "fileCard.revealOnComputer";
 	return PLATFORM === "windows" ? "markdown.path.revealExplorer" : "markdown.path.revealFinder";
+}
+
+/** Native open is available only where the system can reach this tab's file. */
+export function defaultAppAction({
+	path,
+	surface,
+	tabId,
+	t,
+}: Pick<FileActionContext, "path" | "surface" | "tabId" | "t">) {
+	if (surface === "remote") return null;
+	return {
+		id: "default-app",
+		label: t(surface === "web" ? "fileCard.openOnComputer" : "markdown.path.openDefault"),
+		icon: ExternalLink,
+		onSelect: () => void runNative(t, () => window.omp.system.openPath(path, tabId ?? undefined)),
+	};
 }
 
 /** The menu of a file: what the person here can do with it, in one order everywhere. */
@@ -108,14 +132,9 @@ export function fileActionItems(context: FileActionContext): ContextMenuItem[] {
 			onSelect: () => previewFile(path, dir, line),
 		},
 	];
+	const external = !dir && defaultAppAction(context);
+	if (external) items.push(external);
 	if (surface !== "remote") {
-		if (!dir)
-			items.push({
-				id: "default-app",
-				label: t(surface === "web" ? "fileCard.openOnComputer" : "markdown.path.openDefault"),
-				icon: ExternalLink,
-				onSelect: () => void runNative(t, () => window.omp.system.openPath(path, tab)),
-			});
 		items.push({
 			id: "reveal",
 			label: t(revealLabel(surface)),

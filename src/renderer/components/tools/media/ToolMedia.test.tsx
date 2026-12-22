@@ -19,8 +19,11 @@ import type {
 } from "../../../../shared/ipc-types";
 import { I18nProvider } from "../../../lib/i18n";
 import { MarkdownRenderer, preloadMarkdownPipeline } from "../../../lib/markdown";
+import { motionMs } from "../../../lib/motion";
 import { SessionRuntimeProvider } from "../../../stores/session-runtime-context";
 import { useUiStore } from "../../../stores/ui";
+import { advance, useTimeoutClock } from "../../../test-support/clock";
+import { ChatFilePreview } from "../../chat/ChatFilePreview";
 import { MessageBubble } from "../../chat/MessageBubble";
 import { FileCard } from "./FileCard";
 import { ChatMedia, ToolResultMedia } from "./ToolMedia";
@@ -50,6 +53,8 @@ interface FsMock {
 	stat: Mock<() => Promise<{ ok: boolean; mtimeMs?: number; size?: number; error?: string; code?: string }>>;
 }
 
+const openExternal = vi.fn(async () => {});
+const openPath = vi.fn(async () => ({ ok: true }));
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 
 function streams(files: Record<string, { mime: string; size: number }>) {
@@ -97,7 +102,7 @@ function install(overrides: Partial<FsMock> = {}): FsMock {
 	};
 	(window as unknown as Record<string, unknown>).omp = {
 		fs,
-		system: { openPath: vi.fn(async () => ({ ok: true })) },
+		system: { openPath, openExternal },
 	};
 	return fs;
 }
@@ -130,7 +135,15 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(async () => root?.unmount());
 	container?.remove();
-	useUiStore.setState({ filePreviewPath: null });
+	useUiStore.setState({
+		filePreviewPath: null,
+		fileTabs: [],
+		filePreviewLine: null,
+		panelVisible: false,
+		linkPreview: false,
+	});
+	vi.useRealTimers();
+	vi.clearAllMocks();
 	vi.restoreAllMocks();
 	Reflect.deleteProperty(globalThis, "IntersectionObserver");
 });
@@ -321,7 +334,11 @@ describe("files a reply names", () => {
 			"",
 			"[site]: site/index.html",
 		].join("\n");
-		await mount(<MessageBubble message={{ role: "assistant", content: text }} />);
+		await mount(
+			<ChatFilePreview>
+				<MessageBubble message={{ role: "assistant", content: text }} />
+			</ChatFilePreview>,
+		);
 		expect(container.querySelector("[data-reply-files], [data-file-card], [data-chat-media], img")).toBeNull();
 		expect(fs.readImage).not.toHaveBeenCalled();
 		expect(fs.mediaStream).not.toHaveBeenCalled();
@@ -332,7 +349,91 @@ describe("files a reply names", () => {
 		const link = container.querySelector('a[href="file:///other/my%20shot.png"]');
 		expect(link?.textContent).toBe("shot.png");
 		await act(async () => link?.dispatchEvent(new Event("click", { bubbles: true })));
-		expect(useUiStore.getState().filePreviewPath).toBe("/other/my shot.png");
+		expect(fs.readImage).toHaveBeenCalledWith("/other/my shot.png");
+		expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe(PNG);
+		expect(useUiStore.getState().filePreviewPath).toBeNull();
+		await act(async () => document.querySelector<HTMLElement>("[data-dialog-close]")?.click());
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+	});
+
+	it("plays a file URL in the originating tab and releases its stream on Escape", async () => {
+		install({ mediaStream: streams({ "/work/demo.mp4": { mime: "video/mp4", size: 100 } }) });
+		const runtime = { tabId: "video-tab", command: vi.fn(), stores: new Map() };
+		await mount(
+			<SessionRuntimeProvider runtime={runtime}>
+				<ChatFilePreview>
+					<MarkdownRenderer content="[demo](file:///work/demo.mp4)" />
+				</ChatFilePreview>
+			</SessionRuntimeProvider>,
+		);
+		await act(async () => container.querySelector("a")?.click());
+		expect(fs.mediaStream).toHaveBeenCalledWith("/work/demo.mp4", "video-tab");
+		expect(document.querySelector('[role="dialog"] video[controls]')?.getAttribute("src")).toMatch(/^momo-media:/);
+		expect(useUiStore.getState()).toMatchObject({ panelVisible: false, filePreviewPath: null });
+		expect(openPath).not.toHaveBeenCalled();
+		useTimeoutClock();
+		await act(async () =>
+			document.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key: "Escape" })),
+		);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		await advance(motionMs("fast"));
+		expect(fs.releaseMediaStream).toHaveBeenCalledOnce();
+	});
+
+	it("previews the inline audio caption and only opens natively on request", async () => {
+		install({ mediaStream: streams({ "out/sample.mp3": { mime: "audio/mpeg", size: 80 } }) });
+		await mount(
+			<ChatFilePreview>
+				<ChatMedia path="out/sample.mp3" kind="audio" />
+			</ChatFilePreview>,
+		);
+		await act(async () => container.querySelector<HTMLElement>(".omp-chat-media-name")?.click());
+		expect(document.querySelector('[role="dialog"] audio[controls]')).not.toBeNull();
+		expect(openPath).not.toHaveBeenCalled();
+		await act(async () => document.querySelector<HTMLElement>('[aria-label="Open in default app"]')?.click());
+		expect(openPath).toHaveBeenCalledWith("out/sample.mp3", undefined);
+		expect(useUiStore.getState().filePreviewPath).toBeNull();
+	});
+
+	it("keeps HTTPS external and dismisses a local preview on backdrop press", async () => {
+		install();
+		await mount(
+			<ChatFilePreview>
+				<MarkdownRenderer content="[web](https://example.com/a.png) [pic](out/pic.png)" />
+			</ChatFilePreview>,
+		);
+		const [web, pic] = container.querySelectorAll("a");
+		await act(async () => web?.click());
+		expect(openExternal).toHaveBeenCalledWith("https://example.com/a.png");
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		await act(async () => pic?.click());
+		expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+		await act(async () =>
+			document.querySelector(".omp-dialog-overlay")?.dispatchEvent(new Event("mousedown", { bubbles: true })),
+		);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+	});
+
+	it("opens a source link at its line in Files only on explicit request", async () => {
+		install();
+		await mount(
+			<ChatFilePreview>
+				<MarkdownRenderer content="[code](src/app.ts#L3)" />
+			</ChatFilePreview>,
+		);
+		await act(async () => container.querySelector("a")?.click());
+		await act(async () => vi.dynamicImportSettled());
+		expect(document.querySelector('[role="dialog"] [data-viewer-scroll]')?.textContent).toContain("<script>");
+		expect(document.querySelector('[role="dialog"] script')).toBeNull();
+		expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe("app.ts");
+		expect(useUiStore.getState()).toMatchObject({ panelVisible: false, filePreviewPath: null });
+		await act(async () => document.querySelector<HTMLElement>('[aria-label="Open in side panel"]')?.click());
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(useUiStore.getState()).toMatchObject({
+			panelVisible: true,
+			filePreviewPath: "src/app.ts",
+			filePreviewLine: 3,
+		});
 	});
 
 	it("shows a picture it cannot read as a compact file chip, never a broken image", async () => {

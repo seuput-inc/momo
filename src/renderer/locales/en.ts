@@ -823,6 +823,7 @@ export const en: Record<string, string> = {
 	"fileCard.kind.office": "Office",
 	"fileCard.kind.text": "Text",
 	"fileCard.kind.file": "File",
+	"fileCard.openInPanel": "Open in side panel",
 	"fileCard.preview": "Preview",
 	"fileCard.previewName": "Preview {name}",
 	"fileCard.openFolder": "Show {name} in Files",

@@ -60,6 +60,7 @@ import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
 import { compactBotHistory, hasStreamingReply, quietMarker, withoutBareNoReply } from "./bots/quiet-turns";
+import { ChatFilePreview } from "./ChatFilePreview";
 import {
 	buildTranscriptHistory,
 	claimRowEntrances,
@@ -177,7 +178,11 @@ export function ChatStream() {
 	const [transcript, setTranscript] = useState({ sessionId, generation: 0 });
 	const next = nextTranscriptIdentity(transcript, sessionId);
 	if (next !== transcript) setTranscript(next);
-	return <SessionTranscript key={`${tabId ?? ""}:${next.generation}`} />;
+	return (
+		<ChatFilePreview key={`${tabId ?? ""}:${next.generation}`}>
+			<SessionTranscript />
+		</ChatFilePreview>
+	);
 }
 
 function SessionTranscript() {
