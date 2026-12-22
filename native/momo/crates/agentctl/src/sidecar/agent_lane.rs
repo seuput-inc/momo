@@ -2050,12 +2050,17 @@ fn parse_turn_attachments(
 struct TurnGenState {
     turn_gen: u64,
     active_turn_in_flight: bool,
+    cancel_requested: bool,
     active_turn_id: Option<String>,
     superseded_turns: u64,
     turn_id_generations: HashMap<String, u64>,
 }
 
 impl TurnGenState {
+    fn can_submit(&self, generation: u64) -> bool {
+        self.turn_gen == generation && self.active_turn_in_flight && !self.cancel_requested
+    }
+
     fn record_turn_id_gen(&mut self, turn_id: String, turn_gen: u64) {
         if self.turn_id_generations.len() >= 64
             && let Some(oldest_key) = self
@@ -2077,6 +2082,7 @@ impl TurnGenState {
         let turn_gen = self.turn_gen;
         let turn_id = requested_turn_id.unwrap_or_else(|| format!("turn-{turn_gen}"));
         self.active_turn_in_flight = true;
+        self.cancel_requested = false;
         self.active_turn_id = Some(turn_id.clone());
         self.record_turn_id_gen(turn_id.clone(), turn_gen);
         (turn_gen, turn_id)
@@ -5639,6 +5645,7 @@ impl AgentBackend {
                 );
                 self.include_bot_note(&mut input);
                 let recovery = self.recovery(tab);
+                let turn_state = Arc::clone(&self.turn_state);
                 let registered_backend = self.account_id.as_ref().map(|_| self.backend);
                 let response_command = if wire_command == "steer" {
                     "steer"
@@ -5669,12 +5676,27 @@ impl AgentBackend {
                     let mut submitted = false;
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
-                        include_recovery(recovery, &mut input).await;
-                        if let Some(memory) = memory {
-                            memory.inject(&mut input);
+                        // Stop can reach the adapter while this prompt is still being
+                        // prepared. Do not start a turn behind its own interrupt.
+                        if turn_state.relock().can_submit(turn_gen) {
+                            include_recovery(recovery, &mut input).await;
+                            if let Some(memory) = memory {
+                                memory.inject(&mut input);
+                            }
+                            submitted = true;
+                            adapter.send_turn(&guard, input).await
+                        } else {
+                            let _ = inbox.send(super::lane::Msg::AgentEvent {
+                                generation,
+                                turn_gen: Some(turn_gen),
+                                event: Box::new(AgentEvent::TurnFinished {
+                                    turn_id: Some(turn_id.clone()),
+                                    reason: TurnFinishReason::Interrupted,
+                                    resume_handle: None,
+                                }),
+                            });
+                            Ok(())
                         }
-                        submitted = true;
-                        adapter.send_turn(&guard, input).await
                     } else if let Some((
                         adapter,
                         spec,
@@ -6201,6 +6223,7 @@ impl AgentBackend {
                 let a2ui_cancels = self.withdraw_a2ui_forms();
                 self.outbox.extend(a2ui_cancels);
                 self.turn_observer.request_cancel();
+                self.turn_state.relock().cancel_requested = true;
                 tokio::spawn(async move {
                     let guard = session.lock().await;
                     for (request_id, decision) in denials {
@@ -8956,6 +8979,57 @@ mod tests {
             assert!(text[tail..].contains(&format!("MCP for {id}")));
             assert_eq!(text.matches("<momo-bot>").count(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn abort_during_prompt_preparation_prevents_late_submission() {
+        use super::super::lane::Msg;
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut lane, inbox, mut rx) = started_lane(&adapter, None).await;
+        let session = Arc::clone(&lane.active.as_ref().unwrap().session);
+        let guard = session.lock().await;
+        for (seq, command) in [
+            r#"{"type":"prompt","message":"continue"}"#,
+            r#"{"type":"abort"}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            lane.dispatch_command(
+                command,
+                "tab-bot",
+                "/repo",
+                seq as u64 + 1,
+                1,
+                0,
+                inbox.clone(),
+                &mut None,
+            )
+            .unwrap();
+        }
+        drop(guard);
+        let mut interrupted = false;
+        let mut replies = 0;
+        while replies < 2 {
+            match next_lane_msg(&mut rx).await.unwrap() {
+                Msg::AgentCommandDone { result, .. } => {
+                    result.unwrap();
+                    replies += 1;
+                }
+                Msg::AgentEvent { event, .. } => {
+                    interrupted |= matches!(
+                        *event,
+                        AgentEvent::TurnFinished {
+                            reason: TurnFinishReason::Interrupted,
+                            ..
+                        }
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert!(adapter.turns.lock().unwrap().is_empty());
+        assert!(interrupted);
     }
 
     #[tokio::test]
