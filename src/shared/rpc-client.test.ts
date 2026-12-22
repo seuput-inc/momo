@@ -3,6 +3,17 @@ import { createSessionRpcClient } from "./rpc-client";
 import type { RpcResponse } from "./rpc-types";
 
 describe("model RPC timeouts", () => {
+	it("allows a forced catalog read to outlast discovery while normal reads keep the default", async () => {
+		const calls: Array<number | undefined> = [];
+		const rpc = createSessionRpcClient(async (command, timeoutMs) => {
+			calls.push(timeoutMs);
+			return { type: "response", command: command.type, success: true };
+		});
+		await rpc.getAvailableModels();
+		await rpc.getAvailableModels(true);
+		expect(calls).toEqual([undefined, 30_000]);
+	});
+
 	it("keeps a legacy host's internal backend restriction out of model role errors", async () => {
 		const rpc = createSessionRpcClient(async command => ({
 			type: "response",

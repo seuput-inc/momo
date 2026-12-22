@@ -397,6 +397,8 @@ const RPC_COMMAND_TIMEOUTS: Record<string, number> = {
 };
 
 export function timeoutForCommand(cmd: RpcCommand): number | undefined {
+	// A manual session refresh waits up to 20s for discovery and then saves the account catalog.
+	if (cmd.type === "get_available_models" && cmd.forceRefresh) return 30_000;
 	return RPC_COMMAND_TIMEOUTS[cmd.type];
 }
 

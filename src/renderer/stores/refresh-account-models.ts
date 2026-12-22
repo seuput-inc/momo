@@ -1,4 +1,5 @@
 import { accountDisplayIdentity, type RegisteredAccount } from "../../shared/accounts";
+import type { AvailableModelsResult } from "../../shared/rpc-types";
 import { translate } from "../lib/i18n";
 import { type AccountsStoreState, useAccountsStore } from "./accounts";
 import { useTabsStore } from "./tabs";
@@ -36,7 +37,10 @@ export function refreshAccountModels(
 					type: "get_available_models",
 					forceRefresh: true,
 				});
-				return reply.success ? { ok: true } : { ok: false, error: reply.error };
+				if (!reply.success) return { ok: false, error: reply.error };
+				// A timed-out discovery only returned the old snapshot.
+				const data = reply.data as Partial<AvailableModelsResult> | undefined;
+				return { ok: !data?.refreshPending };
 			}
 		}
 		return api.verify({ id: account.id, modelsOnly: true });

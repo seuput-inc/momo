@@ -1,6 +1,6 @@
 /**
  * Extensions kept current (the core's `crates/core/src/tools/ext.rs`): the marketplaces, plugins, skills and MCP servers of this
- * computer's omp. The schedule is the tool CLIs' (launch after machine setup, then every 4 h, a per-item
+ * computer's omp. The schedule is the tool CLIs' (launch after machine setup, then hourly, a per-item
  * back-off, failures recorded, deferred items retried), the work is stock's own (marketplace refresh,
  * `PluginManager.upgrade`, `MarketplaceManager.upgradePlugin`, `updateSkillPackages`) run in the stock helper's
  * `extensions` worker, or the owner's own command for an MCP server's global binary (run as
