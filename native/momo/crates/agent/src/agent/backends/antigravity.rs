@@ -40,6 +40,7 @@ use super::detect::{
 };
 use super::{CliJournal, Sessions, lookup_session};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
+use crate::agent::cli_manager::io::VERSION_TIMEOUT;
 use crate::agent::journal::{
     JournalStore, TurnCheckpointOutcome, is_pending_native_id, new_pending_handle,
 };
@@ -362,7 +363,7 @@ pub async fn probe_agy_version(
     is_windows: bool,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Option<(u32, u32, u32)> {
-    probe_agy_version_within(binary, is_windows, env, AGY_VERSION_PROBE_TIMEOUT).await
+    probe_agy_version_within(binary, is_windows, env, VERSION_TIMEOUT).await
 }
 
 /// [`probe_agy_version`] bounded by `bound`.
@@ -380,33 +381,42 @@ async fn probe_agy_version_within(
     let mut cmd = build_tokio_command(&spec, None, env, &[]);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    // A managed tree, as the model catalog's own probe: a wrapper that leaves a child holding stdout open past the
-    // timeout is ended with that child, never left running under PID 1.
+        .stderr(std::process::Stdio::piped());
+    // Drain both pipes concurrently under one deadline, including process exit. A wrapper
+    // can leave either pipe open in a descendant, so always reap its whole managed tree.
     let (mut child, mut tree) = spawn_managed_child(&mut cmd, "version probe").ok()?;
-    let mut text = String::new();
-    let read = match child.stdout.take() {
-        Some(stdout) => tokio::time::timeout(
-            bound,
-            tokio::io::AsyncReadExt::read_to_string(
-                &mut tokio::io::AsyncReadExt::take(stdout, AGY_VERSION_PROBE_LIMIT),
-                &mut text,
-            ),
+    let result = tokio::time::timeout(bound, async {
+        let stdout = child.stdout.take()?;
+        let stderr = child.stderr.take()?;
+        let (status, out, err) = tokio::try_join!(
+            child.wait(),
+            read_version_pipe(stdout),
+            read_version_pipe(stderr),
         )
-        .await
-        .ok()
-        .and_then(Result::ok),
-        None => None,
-    };
+        .ok()?;
+        if !status.success() {
+            return None;
+        }
+        out.or(err)
+    })
+    .await;
     tree.terminate_and_wait(&mut child).await;
-    read?;
-    parse_agy_version(&text)
+    result.ok().flatten()
 }
 
-/// The most `--version` output read: a version line, never a stream.
-const AGY_VERSION_PROBE_LIMIT: u64 = 64 * 1024;
+async fn read_version_pipe(
+    pipe: impl tokio::io::AsyncRead + Unpin,
+) -> std::io::Result<Option<(u32, u32, u32)>> {
+    use tokio::io::AsyncReadExt;
+    // Never accept a truncated version or wait on a writer blocked by a full pipe.
+    const LIMIT: u64 = 64 * 1024;
+    let mut bytes = Vec::new();
+    if pipe.take(LIMIT + 1).read_to_end(&mut bytes).await? as u64 > LIMIT {
+        return Err(std::io::Error::other("Excessive CLI version output"));
+    }
+    Ok(parse_agy_version(&String::from_utf8_lossy(&bytes)))
+}
 
-const AGY_VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long an ACP handshake (`initialize`, `session/new`, `session/resume`, `session/set_mode`) may take.
 pub(super) const AGY_ACP_HANDSHAKE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(60);
@@ -8575,6 +8585,75 @@ done"#,
             probe_agy_version(&path, false, &BTreeMap::new()).await,
             Some((1, 5, 21))
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_agy_can_report_its_version_after_five_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        momo_base::test_script::write_script(
+            dir.path(),
+            "agy",
+            "#!/bin/sh\nwhile [ ! -f \"$0.ready\" ]; do /bin/sleep 0.01; done\necho 1.6.2\n",
+        );
+        let path = dir.path().join("agy");
+        let env = BTreeMap::new();
+        let probe = probe_agy_version(&path, false, &env);
+        tokio::pin!(probe);
+        // Poll once to start the deadline, then let the child answer only after 10 virtual seconds.
+        tokio::select! {
+            biased;
+            result = &mut probe => panic!("probe finished before the signal: {result:?}"),
+            () = tokio::time::advance(Duration::from_secs(10)) => {}
+        }
+        tokio::time::resume();
+        std::fs::write(dir.path().join("agy.ready"), []).unwrap();
+        assert_eq!(probe.await, Some((1, 6, 2)));
+    }
+
+    #[tokio::test]
+    async fn isolated_agy_accepts_stderr_only_on_success_and_prefers_stdout() {
+        for (stdout, exit, expected) in [
+            ("starting", 0, Some((1, 6, 2))),
+            ("1.5.20", 0, Some((1, 5, 20))),
+            ("starting", 1, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            #[cfg(unix)]
+            let path = {
+                momo_base::test_script::write_script(
+                    dir.path(),
+                    "agy",
+                    &format!("#!/bin/sh\necho {stdout}\necho 'agy v1.6.2' >&2\nexit {exit}\n"),
+                );
+                dir.path().join("agy")
+            };
+            #[cfg(windows)]
+            let path = {
+                let path = dir.path().join("agy.cmd");
+                std::fs::write(
+                    &path,
+                    format!(
+                        "@echo off\r\necho {stdout}\r\n>&2 echo agy v1.6.2\r\nexit /b {exit}\r\n"
+                    ),
+                )
+                .unwrap();
+                path
+            };
+            let version = probe_agy_version(&path, cfg!(windows), &BTreeMap::new()).await;
+            assert_eq!(version, expected);
+            assert_eq!(
+                require_file_storage(version).is_ok(),
+                expected == Some((1, 6, 2))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_truncated_version_cannot_authorize_an_isolated_account() {
+        let mut bytes = vec![b' '; 64 * 1024];
+        bytes.extend_from_slice(b"1.6.2");
+        assert!(read_version_pipe(bytes.as_slice()).await.is_err());
     }
 
     #[cfg(unix)]

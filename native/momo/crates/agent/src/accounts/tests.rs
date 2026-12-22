@@ -4875,11 +4875,17 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
     for (binary, provider, var, script, _) in fixtures {
         let rel = format!("{provider}/fixture");
         fs::create_dir_all(profile.path().join("accounts").join(&rel)).unwrap();
+        // agy can write its version to stderr even when the probe succeeds.
+        let version = if binary == "agy" {
+            "echo 1.5.21 >&2"
+        } else {
+            "echo 1.5.21"
+        };
         create_fake_cli_bin(
             bin.path(),
             binary,
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.21; exit 0; fi\nif [ \"$1\" = acp ]; then echo run >> ../counter; else echo run >> counter; fi\n{script}\n"
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then {version}; exit 0; fi\nif [ \"$1\" = acp ]; then echo run >> ../counter; else echo run >> counter; fi\n{script}\n"
             ),
         );
         records.push(json!({"id":provider,"kind":"provider_cli","backend":{"kind":"provider_cli","provider":provider},"label":provider,"enabled":true,"storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":rel,"env_var":var,"secret_ref":provider},"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,"cachedModels":[{"id":"retired","name":"Retired","provider":provider}]}));

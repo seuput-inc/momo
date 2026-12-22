@@ -55,6 +55,7 @@ const REAUTH_STAGING_DIR: &str = ".reauth-login";
 const MAX_LABEL_LEN: usize = 120;
 /// How long a model refresh waits for a missing CLI to install (the install itself goes on if it gives up).
 const CATALOG_CLI_INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(20);
 const INITIAL_AUTH_URL_WAIT_MS: u64 = 1_200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1157,14 +1158,12 @@ impl AccountRegistry {
                     job.cli_updated = false;
                     job.force
                 };
-                // A missing CLI installs first, under its own bound: the catalog's 20 s starts once it is there.
-                let result = match registry.ensure_catalog_cli(&id).await {
-                    Ok(()) => tokio::time::timeout(
-                        Duration::from_secs(20),
-                        registry.discover_catalog(&id, force),
-                    )
-                    .await
-                    .unwrap_or_else(|_| Err("Model discovery timed out.".into())),
+                let result = match registry.prepare_catalog(&id).await {
+                    Ok(timeout) => {
+                        tokio::time::timeout(timeout, registry.discover_catalog(&id, force))
+                            .await
+                            .unwrap_or_else(|_| Err("Model discovery timed out.".into()))
+                    }
                     Err(error) => Err(error),
                 };
                 let mut jobs = registry.catalog_jobs.relock();
@@ -1285,30 +1284,31 @@ impl AccountRegistry {
     /// Before a CLI account's catalog probe: its CLI, looked for where the probe looks (the login shell's `PATH`
     /// first), installed when missing. The install is the CLI manager's own task, bounded here by
     /// [`CATALOG_CLI_INSTALL_TIMEOUT`]; giving up on it never cancels it.
-    async fn ensure_catalog_cli(self: &Arc<Self>, id: &str) -> Result<(), String> {
+    /// Return the discovery budget including the CLI version check, which can itself take
+    /// 20 seconds on a busy Windows host before the first model request is sent.
+    async fn prepare_catalog(self: &Arc<Self>, id: &str) -> Result<Duration, String> {
         let Ok(session) = self.resolve_session(id) else {
             // The probe reports what is wrong with the account.
-            return Ok(());
+            return Ok(CATALOG_TIMEOUT);
         };
-        let BackendId::ProviderCli(kind) = session.backend else {
-            return Ok(());
-        };
-        if self.discovery_env_override.is_some() {
-            return Ok(());
+        if matches!(session.backend, BackendId::DirectApi(_)) {
+            return Ok(CATALOG_TIMEOUT);
         }
-        let Ok((_, _, discovery)) = self
-            .catalog_cli_env(session.backend, session.isolated_env)
+        let timeout = CATALOG_TIMEOUT + crate::agent::cli_manager::io::VERSION_TIMEOUT;
+        if let BackendId::ProviderCli(kind) = session.backend
+            && self.discovery_env_override.is_none()
+            && let Ok((_, _, discovery)) = self
+                .catalog_cli_env(session.backend, session.isolated_env)
+                .await
+        {
+            tokio::time::timeout(
+                CATALOG_CLI_INSTALL_TIMEOUT,
+                crate::agent::cli_manager::ensure_cli_available_in(kind, Some(discovery)),
+            )
             .await
-        else {
-            return Ok(());
-        };
-        tokio::time::timeout(
-            CATALOG_CLI_INSTALL_TIMEOUT,
-            crate::agent::cli_manager::ensure_cli_available_in(kind, Some(discovery)),
-        )
-        .await
-        .map_err(|_| "Installing the provider CLI took too long.".to_owned())?
-        .map(|_| ())
+            .map_err(|_| "Installing the provider CLI took too long.".to_owned())??;
+        }
+        Ok(timeout)
     }
 
     /// A ready local OMP lane holds this until it exits or changes accounts. Unbound
