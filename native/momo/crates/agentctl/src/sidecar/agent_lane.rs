@@ -5680,7 +5680,7 @@ impl AgentBackend {
                         // prepared. Do not start a turn behind its own interrupt.
                         if turn_state.relock().can_submit(turn_gen) {
                             include_recovery(recovery, &mut input).await;
-                            if let Some(memory) = memory {
+                            if let Some(memory) = memory::prepare(memory).await {
                                 memory.inject(&mut input);
                             }
                             submitted = true;
@@ -5757,7 +5757,7 @@ impl AgentBackend {
                                             Err(err)
                                         } else {
                                             include_recovery(recovery, &mut input).await;
-                                            if let Some(memory) = memory {
+                                            if let Some(memory) = memory::prepare(memory).await {
                                                 memory.inject(&mut input);
                                             }
                                             submitted = true;
@@ -5987,7 +5987,7 @@ impl AgentBackend {
                         Failed(AgentError),
                     }
                     let guard = session.lock().await;
-                    if let Some(memory) = memory {
+                    if let Some(memory) = memory::prepare(memory).await {
                         memory.inject(&mut input);
                     }
                     let mut effective_turn_gen = input.turn_gen;

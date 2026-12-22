@@ -35,34 +35,54 @@ pub(super) struct Request {
     direct: bool,
 }
 
+pub(super) struct Prepared {
+    request: Request,
+    update: Value,
+}
+
 impl Request {
+    fn read(mut self) -> Option<Prepared> {
+        let cursor = self.previous.as_ref().map(|held| &held.cursor);
+        let mut update = self.recovery.memory(&self.bot, cursor)?;
+        if self.direct && update["snapshot"] == false {
+            let bytes = update["note"].as_str().map_or(0, |note| note.len() + 2);
+            if self.previous.as_ref()?.replay.len() + bytes > context_compiler::BUDGETS.memory {
+                update = self.recovery.memory(&self.bot, None)?;
+            }
+        }
+        if !self.direct || update["snapshot"] != false {
+            self.previous = None;
+        }
+        Some(Prepared {
+            request: self,
+            update,
+        })
+    }
+}
+
+pub(super) async fn prepare(request: Option<Request>) -> Option<Prepared> {
+    tokio::task::spawn_blocking({
+        let request = request?;
+        move || request.read()
+    })
+    .await
+    .ok()?
+}
+
+impl Prepared {
     pub(super) fn inject(self, input: &mut TurnInput) {
         let Self {
-            recovery,
-            bot,
+            request,
+            mut update,
+        } = self;
+        let Request {
             previous,
             receipt,
             direct,
-        } = self;
-        let Some(mut update) = recovery.memory(&bot, previous.as_ref().map(|h| &h.cursor)) else {
-            return;
-        };
-        let mut replay = String::new();
-        if direct
-            && update["snapshot"] == false
-            && let Some(held) = previous
-        {
-            let bytes = update["note"].as_str().map_or(0, |note| note.len() + 2);
-            if held.replay.len() + bytes > context_compiler::BUDGETS.memory {
-                let Some(snapshot) = recovery.memory(&bot, None) else {
-                    return;
-                };
-                update = snapshot;
-            } else {
-                replay = held.replay;
-                input.prior_memory = Some(replay.clone());
-            }
-        }
+            ..
+        } = request;
+        input.prior_memory = previous.map(|held| held.replay);
+        let mut replay = input.prior_memory.clone().unwrap_or_default();
         if let Some(note) = update["note"].as_str() {
             context_compiler::append_turn_context(input, note);
             if direct {
@@ -152,10 +172,12 @@ mod tests {
     use crate::ports::{Port, apply_state};
     use crate::sidecar::{bot_rules, handoff::Handoff};
 
-    fn turn(lane: &mut AgentBackend, fresh: bool, delivered: bool) -> TurnInput {
+    async fn turn(lane: &mut AgentBackend, fresh: bool, delivered: bool) -> TurnInput {
         let (mut input, request) = lane.prepare_input("lane958", "private prompt".into(), fresh);
         context_compiler::route(&mut input, "untrusted inventory", "warning");
-        request.unwrap().inject(&mut input);
+        if let Some(memory) = prepare(request).await {
+            memory.inject(&mut input);
+        }
         lane.settle_turn(&AgentEvent::TurnFinished {
             turn_id: None,
             reason: if delivered {
@@ -223,11 +245,11 @@ mod tests {
             let cursor = ctl.decision_trace_since(0).last().map_or(0, |r| r.sequence);
             let base = "private 메모 🚀 ".repeat(32);
             std::fs::write(&path, format!("{base}\nold\ntoken=hidden_key")).unwrap();
-            let first = turn(&mut lane, true, true);
+            let first = turn(&mut lane, true, true).await;
             let (system, end) = context_compiler::direct_system(&first).unwrap();
             assert!(system.contains(&base) && !system.contains("hidden_key"));
             std::fs::write(&path, format!("{base}\nnew\ntoken=hidden_key")).unwrap();
-            let second = turn(&mut lane, false, true);
+            let second = turn(&mut lane, false, true).await;
             let delta = second.system_prompt.as_deref().unwrap();
             assert!(
                 delta.contains("\"removed\":[1]")
@@ -258,7 +280,7 @@ mod tests {
                 );
                 assert!(!json!(record).to_string().contains("private"));
             }
-            let same = turn(&mut lane, false, true);
+            let same = turn(&mut lane, false, true).await;
             assert!(!same.system_prompt.unwrap().contains("MEMORY.md, as notes"));
             lane.begin_turn(None);
             lane.translate_current(
@@ -271,18 +293,21 @@ mod tests {
             );
             assert!(
                 turn(&mut lane, false, false)
+                    .await
                     .system_prompt
                     .unwrap()
                     .contains(&base)
             );
             assert!(
                 turn(&mut lane, false, true)
+                    .await
                     .system_prompt
                     .unwrap()
                     .contains(&base)
             );
             assert!(
                 turn(&mut lane, true, true)
+                    .await
                     .system_prompt
                     .unwrap()
                     .contains(&base)
@@ -294,13 +319,16 @@ mod tests {
             ] {
                 let (mut input, request) = lane.prepare_input("lane958", "go".into(), true);
                 publish(backend, deleted, enabled);
-                request.unwrap().inject(&mut input);
+                if let Some(memory) = prepare(request).await {
+                    memory.inject(&mut input);
+                }
                 assert!(!input.system_prompt.unwrap().contains(&base));
                 publish(backend, json!({}), true);
             }
             ctl.bots().change("b958", |bot| bot.paused = true);
             assert!(
                 !turn(&mut lane, false, true)
+                    .await
                     .system_prompt
                     .unwrap()
                     .contains(&base)
@@ -308,6 +336,7 @@ mod tests {
             ctl.bots().change("b958", |bot| bot.paused = false);
             assert!(
                 turn(&mut lane, false, true)
+                    .await
                     .system_prompt
                     .unwrap()
                     .contains(&base)
@@ -315,6 +344,7 @@ mod tests {
             lane.bot.as_mut().unwrap().id = "wrong".into();
             assert!(
                 !turn(&mut lane, true, true)
+                    .await
                     .system_prompt
                     .unwrap()
                     .contains(&base)
