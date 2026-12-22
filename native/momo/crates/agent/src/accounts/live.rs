@@ -437,7 +437,16 @@ pub(super) async fn cli(
                     }
                     if !codex {
                         let list = &reply["response"]["response"]["models"];
-                        return Ok((rows(list, backend)?, claude_list_is_builtin(list)));
+                        let models = rows(list, backend)?;
+                        // Claude Code can finish writing its server catalog after initialize.
+                        // Give it EOF before terminating the job (an immediate kill on Windows).
+                        drop(stdin);
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            tokio::io::copy(&mut stdout, &mut tokio::io::sink()),
+                        )
+                        .await;
+                        return Ok((models, claude_list_is_builtin(list)));
                     }
                     let result = reply.get("result").ok_or(INVALID)?;
                     if page_id == 1 {
@@ -894,6 +903,7 @@ mod tests {
             live,
             &super::super::models::ClaudeCatalogCopy {
                 fetched_at: 1,
+                stale_at: None,
                 models: vec![Model {
                     id: "claude-opus-5".into(),
                     name: "Opus 5".into(),
@@ -1000,6 +1010,7 @@ mod tests {
             live,
             &super::super::models::ClaudeCatalogCopy {
                 fetched_at: 1,
+                stale_at: None,
                 models: vec![
                     copy("claude-opus-5-5", "Opus 5.5"),
                     copy("claude-sonnet-5-5", "Sonnet 5.5"),
