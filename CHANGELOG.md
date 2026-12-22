@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.33] - 2026-12-22
+
+채팅에서 파일 링크를 누르면 대화 위에 미리보기가 열립니다.
+
+- **채팅 미리보기** — 영상, 이미지, 코드 등 파일을 컴퓨터에서는 팝업으로, 휴대폰에서는 화면 아래에서 올라오는 창으로 볼 수 있습니다. 필요하면 옆 패널이나 사용 가능한 외부 앱에서 열 수 있습니다.
+- **도구와 모델** — 도구와 확장 기능의 업데이트를 한 시간마다 확인합니다. 도구 업데이트가 끝나면 관련 모델 목록을 바로 갱신합니다. 모델 선택 창에서도 한 번에 여러 계정의 모델 목록을 새로 고칠 수 있습니다.
+- **긴 대화** — 이미지를 지원하는 모델은 긴 대화를 이어갈 때도 최근 이미지를 참고할 수 있습니다. 이미 전달한 내용을 덜 반복해 보내므로 답변을 더 빨리 받을 수 있습니다.
+- **봇 기록** — 봇 설정에서 ‘기록 시작’을 누르면 이 기기에서 봇이 내린 판단을 확인할 수 있습니다. 대화 원문이나 비밀값은 기록하지 않습니다. 봇 학습 이력에서는 같은 근거와 이유가 한 번만 표시됩니다.
+- **기억 검색** — 한국어와 영어를 섞어 쓰거나 영어 동사의 시제나 명사의 단수·복수 형태가 달라져도 관련 기억을 더 잘 찾습니다.
+- **임시 파일 정리** — 전송이 끝난 임시 폴더마다 보관 기간을 따로 계산해 새 전송이 있어도 오래된 폴더를 제때 정리합니다.
+
+<!-- en -->
+
+Click a file link in chat to preview it over the conversation.
+
+- **File previews** — Videos, images, code and other files open in a pop-up on your computer or a panel that slides up from the bottom of your phone screen. You can also open the file in the side panel or an external app when available.
+- **Tools and models** — Momo checks for tool and extension updates every hour and refreshes the relevant model lists as soon as a tool finishes updating. You can also refresh model lists across accounts with one click in the model picker.
+- **Long chats** — Models that support images can refer back to recent images when you continue a long chat. Momo sends less repeated information so you spend less time waiting for replies.
+- **Bot history** — Choose “Start recording” in bot settings to see decisions bots make on this device. The log excludes chat text and secrets. Bot learning history now shows each reason and its supporting evidence only once.
+- **Memory search** — Momo finds related memories more reliably when you mix Korean and English or use different English verb tenses or plural forms.
+- **Temporary files** — Each temporary transfer folder has its own retention period once the transfer finishes, so new transfers no longer delay cleanup of older folders.
+
 ## [0.18.32] - 2026-12-22
 
 작업별로 어떤 완료 기준을 충족했는지 확인할 수 있고, 봇은 대화가 길어지거나 계정을 바꿔도 원래 목표를 기억합니다.
