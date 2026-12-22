@@ -53,7 +53,10 @@ function bridge() {
 				handler({}, ctx);
 			}),
 		start: () =>
-			handlers.get("before_agent_start")?.at(-1)?.({ prompt: "go", systemPrompt: [] }, ctx) as Promise<
+			handlers
+				.get("before_agent_start")
+				?.map(handler => handler({ prompt: "go", systemPrompt: [] }, ctx))
+				.at(-1) as Promise<
 				{ message: { customType: string; content: string; details?: Record<string, unknown> } } | undefined
 			>,
 		memory: (note: string | null, cursor?: object) => resolve(emit.mock.lastCall?.[0].id, note, cursor),
@@ -84,11 +87,45 @@ it("restores live goals and evidence after stock compaction in the request tail 
 	expect(b.messages).toHaveLength(1);
 	expect(b.journal).toHaveLength(1);
 	expect(b.prefix()).toBe(before);
+	expect(await b.request()).toBeUndefined();
+	expect(b.emit).toHaveBeenCalledTimes(4);
+	b.move("session_switch");
 	const revoked = b.request();
 	expect(b.emit).toHaveBeenCalledTimes(6);
 	await b.reply(null);
 	expect(await revoked).toBeUndefined();
 	expect(await b.reply(note)).toBe(false);
+});
+
+it("accepts only one reply even when two resolutions arrive in the same tick", async () => {
+	const b = bridge();
+	const initial = b.start();
+	const first = b.memory("first", {});
+	const duplicate = b.memory("second", {});
+	expect(await first).toBe(true);
+	expect(await duplicate).toBe(false);
+	expect((await initial)?.message.content).toContain("first");
+});
+
+it("projects work once per prompt even if stock re-arms the hook while a reply is pending", async () => {
+	const b = bridge();
+	for (const live of ["active", null]) {
+		const start = b.start();
+		await b.memory(null);
+		await start;
+		const answer = b.request();
+		expect(b.emit.mock.lastCall?.[0]).not.toHaveProperty("memory");
+		b.move("agent_start");
+		const concurrent = b.request();
+		expect(b.emit).toHaveBeenCalledTimes(2);
+		await b.memory(live);
+		expect(await concurrent).toBeUndefined();
+		if (live) expect(await answer).toMatchObject({ messages: [...b.messages, { content: live }] });
+		else expect(await answer).toBeUndefined();
+		expect(await b.request()).toBeUndefined();
+		expect(b.emit).toHaveBeenCalledTimes(2);
+		b.emit.mockClear();
+	}
 });
 
 it.each(["file", "id", "bot"])("discards a late reply after the %s changes", async key => {
