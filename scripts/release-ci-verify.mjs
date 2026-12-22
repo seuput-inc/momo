@@ -110,7 +110,7 @@ function malformedRun(run) {
  *
  * @param {unknown} runsPayload
  * @param {{ sha: string; repository: string; maxCandidates?: number; workflowPath?: string; allowedEvents?: readonly string[] }} options
- * @returns {{ ok: true; runs: Array<{ id: number; created_at: string }> } | { ok: false; reason: string }}
+ * @returns {{ ok: true; runs: Array<{ id: number; created_at: string; event: string; head_branch?: string; run_attempt?: number }> } | { ok: false; reason: string }}
  */
 export function selectCandidateRuns(
 	runsPayload,
@@ -299,7 +299,7 @@ async function verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBas
  *   apiBase?: string;
  *   maxCandidates?: number;
  * }} options
- * @returns {Promise<{ verified: true; runId: number; macRunId?: number; reason: string } | { verified: false; reason: string; noQualifyingRun?: true }>}
+ * @returns {Promise<{ verified: true; runId: number; macRunId?: number; windowsRunId?: number; reason: string } | { verified: false; reason: string; noQualifyingRun?: true }>}
  */
 export async function verifyCiForSha({
 	repository,
@@ -351,9 +351,17 @@ export async function verifyCiForSha({
 			const jobsPayload = await jobsRes.json();
 			const verdict = verifyRunJobs(jobsPayload, REQUIRED_CI_JOBS);
 			if (verdict.ok) {
+				// Only the trusted dev dispatch that passed the entire gate in one attempt can supply
+				// intermediate binaries. A skipped Windows app job still permits ordinary CI deduplication.
+				const windows =
+					run.event === "workflow_dispatch" &&
+					run.head_branch === "dev" &&
+					run.run_attempt === 1 &&
+					verifyRunJobs(jobsPayload, ["win-e2e / win-e2e (1)"]).ok;
 				return {
 					verified: true,
 					runId: run.id,
+					...(windows ? { windowsRunId: run.id } : {}),
 					reason: `verified all ${REQUIRED_CI_JOBS.length} required jobs in ci.yml run ${run.id}`,
 				};
 			}
@@ -459,7 +467,7 @@ export function releaseOnlyParent({ sha, git = runGit }) {
  * (`noQualifyingRun`); an API or payload error fails closed there. Strictly fail-closed: never throws.
  *
  * @param {Parameters<typeof verifyCiForSha>[0] & { git?: (args: string[]) => string }} options
- * @returns {Promise<{ verified: true; runId: number; sha: string; via: "exact" | "parent"; reason: string } | { verified: false; reason: string }>}
+ * @returns {Promise<{ verified: true; runId: number; windowsRunId?: number; sha: string; via: "exact" | "parent"; reason: string } | { verified: false; reason: string }>}
  */
 export async function verifyReleaseCi({ git = runGit, ...options }) {
 	try {
@@ -512,6 +520,9 @@ async function main() {
 		fs.writeFileSync(viaFile, `${result.verified ? result.via : ""}\n`, "utf8");
 	}
 	if (result.verified) {
+		if (result.via === "exact" && result.windowsRunId && process.env.GITHUB_OUTPUT) {
+			fs.appendFileSync(process.env.GITHUB_OUTPUT, `windows_run=${result.windowsRunId}\n`);
+		}
 		const which = result.via === "exact" ? `${sha}` : `parent ${result.sha} of ${sha}`;
 		console.log(
 			`::notice::ci.yml run ${result.runId} verified all ${REQUIRED_CI_JOBS.length} required jobs for ${which} (${result.reason}); skipping duplicate test jobs in release.yml.`,
