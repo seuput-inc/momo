@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.34] - 2026-12-22
+
+Momo를 시작할 때와 그 후 15분마다 계정별 모델 목록을 자동으로 새로 고칩니다.
+
+- **연결된 기기** — 다른 기기에서 사용할 수 있는 모델이 바뀌면 열어 둔 모델 선택 창과 설정 화면에 바로 반영됩니다.
+- **도구 업데이트** — Windows에서 도구를 사용 중이라 대기하던 업데이트는 도구가 종료되면 자동으로 이어집니다.
+- **모델 새로고침** — Windows에서 설치된 도구를 더 잘 찾고, 컴퓨터가 바쁠 때 최신 도구를 구버전으로 잘못 판단하는 일이 줄었습니다. 열어 둔 대화가 없어도 새로고침을 누르면 최신 모델 목록을 다시 불러옵니다.
+
+<!-- en -->
+
+Momo automatically refreshes each account’s model list at startup and every 15 minutes while the app is open.
+
+- **Connected devices** — When the available models change on another device, the model picker and Settings update right away, even if they’re already open.
+- **Tool updates** — On Windows, if an update has to wait because a tool is in use, Momo automatically resumes the update when the tool closes.
+- **Refreshing models** — Momo finds installed tools more reliably on Windows and is less likely to mistake an up-to-date tool for an older version when your computer is busy. You can refresh the model list even when no chats are open.
+
 ## [0.18.33] - 2026-12-22
 
 채팅에서 파일 링크를 누르면 대화 위에 미리보기가 열립니다.
