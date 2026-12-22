@@ -1468,6 +1468,31 @@ export const SURFACES: readonly Surface[] = [
 		parity: { session: "reply" },
 	},
 	{
+		id: "reply-video-preview",
+		area: "A",
+		title: "Video preview opened from the filename under a reply's player",
+		open: async page => {
+			await showTurn(page, "fixture reply media");
+			await page.locator('.markdown-body [data-chat-media="video"] .omp-chat-media-name').first().click();
+		},
+		ready: '[role="dialog"][aria-label="clip.webm"] video[controls]',
+		// Only the parity session has the files written by the fake agent.
+		when: () => false,
+		parity: { session: "reply", after: closeOverlay },
+	},
+	{
+		id: "reply-file-preview",
+		area: "A",
+		title: "Table preview opened from a reply's CSV file card",
+		open: async page => {
+			await showTurn(page, "fixture reply media");
+			await page.locator('.markdown-body [data-file-path$="results.csv"] .omp-file-card-name').click();
+		},
+		ready: '[role="dialog"][aria-label="results.csv"] [data-table-view]',
+		when: () => false,
+		parity: { session: "reply", after: closeOverlay },
+	},
+	{
 		id: "reply-media-zoom",
 		area: "A",
 		title: "The reply's svg figure enlarged from its header",
