@@ -1387,6 +1387,11 @@ impl AccountRegistry {
                     .binary_path
                     .ok_or("Provider CLI is missing.")?;
                 let semver = probe_agy_version(&binary, discovery.is_windows, &env).await;
+                let semver = if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+                    Some(require_file_storage(semver).map_err(|e| e.to_string())?)
+                } else {
+                    semver.ok()
+                };
                 version = semver.map(|(a, b, c)| format!("{a}.{b}.{c}"));
                 // The registry stamps a successful initialize, which can itself be a cached
                 // answer. Claude Code's copy has an independent lifetime inside this account.
@@ -1415,7 +1420,6 @@ impl AccountRegistry {
                 let scratch;
                 let mut cwd = Path::new(&home);
                 let _lease = if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
-                    require_file_storage(semver).map_err(|e| e.to_string())?;
                     // session/new writes an empty conversation. Keep it and its refreshed token in
                     // this account’s private scratch directory until the probe process exits.
                     scratch = tempfile::tempdir_in(cwd)
@@ -3577,12 +3581,9 @@ impl AccountRegistry {
                             Err(error) => return AccountMutationResponse::refused(error),
                         };
                         let version = probe_agy_version(bin, env.is_windows, &isolated).await;
-                        if version.is_none() {
-                            CliIdentityProbe::Transient(
-                                "Antigravity CLI version check timed out.".to_owned(),
-                            )
-                        } else if require_file_storage(version).is_err() {
-                            CliIdentityProbe::SignedOut
+                        // A version check says nothing about the account's credentials.
+                        if let Err(error) = require_file_storage(version) {
+                            CliIdentityProbe::Transient(error.to_string())
                         } else {
                             match materialize_antigravity_auth(Arc::clone(self), id, &isolated) {
                                 Ok(_lease) => {

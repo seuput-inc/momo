@@ -349,12 +349,18 @@ pub fn pin_acp_profile(command: &mut CliCommandSpec, env: &BTreeMap<String, Stri
 }
 
 // 1.5.21 exposes AGY_CLI_FORCE_FILE_TOKEN_STORAGE. An unknown or older binary may use the system keyring.
-pub fn require_file_storage(version: Option<(u32, u32, u32)>) -> Result<(), AgentError> {
-    if version.is_some_and(|v| v >= (1, 5, 21)) {
-        return Ok(());
+pub fn require_file_storage(
+    version: Result<(u32, u32, u32), AgentError>,
+) -> Result<(u32, u32, u32), AgentError> {
+    let version = version?;
+    if version >= (1, 5, 21) {
+        return Ok(version);
     }
+    let (major, minor, patch) = version;
     Err(AgentError::InvalidSpec {
-        message: "Isolated Antigravity accounts require agy 1.5.21 or later.".into(),
+        message: format!(
+            "Isolated Antigravity accounts require agy 1.5.21 or later. Found {major}.{minor}.{patch}."
+        ),
     })
 }
 
@@ -362,7 +368,7 @@ pub async fn probe_agy_version(
     binary: &std::path::Path,
     is_windows: bool,
     env: &std::collections::BTreeMap<String, String>,
-) -> Option<(u32, u32, u32)> {
+) -> Result<(u32, u32, u32), AgentError> {
     probe_agy_version_within(binary, is_windows, env, VERSION_TIMEOUT).await
 }
 
@@ -372,36 +378,47 @@ async fn probe_agy_version_within(
     is_windows: bool,
     env: &std::collections::BTreeMap<String, String>,
     bound: Duration,
-) -> Option<(u32, u32, u32)> {
+) -> Result<(u32, u32, u32), AgentError> {
     let spec = CliCommandSpec::new(
         binary.to_path_buf(),
         vec!["--version".to_owned()],
         is_windows,
     );
     let mut cmd = build_tokio_command(&spec, None, env, &[]);
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    // Match the CLI manager even before the catalog or login has built its ACP environment.
+    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .stdin(std::process::Stdio::null());
     // Drain both pipes concurrently under one deadline, including process exit. A wrapper
     // can leave either pipe open in a descendant, so always reap its whole managed tree.
-    let (mut child, mut tree) = spawn_managed_child(&mut cmd, "version probe").ok()?;
+    let (mut child, mut tree) = spawn_managed_child(&mut cmd, "agy --version")?;
     let result = tokio::time::timeout(bound, async {
-        let stdout = child.stdout.take()?;
-        let stderr = child.stderr.take()?;
+        let missing_pipe = || AgentError::Transport {
+            message: "agy --version output pipe unavailable.".into(),
+        };
+        let stdout = child.stdout.take().ok_or_else(missing_pipe)?;
+        let stderr = child.stderr.take().ok_or_else(missing_pipe)?;
         let (status, out, err) = tokio::try_join!(
             child.wait(),
             read_version_pipe(stdout),
             read_version_pipe(stderr),
         )
-        .ok()?;
+        .map_err(|error| AgentError::Transport {
+            message: format!("Could not read agy --version ({error})."),
+        })?;
         if !status.success() {
-            return None;
+            return Err(AgentError::Transport {
+                message: format!("agy --version failed ({status})."),
+            });
         }
-        out.or(err)
+        out.or(err).ok_or_else(|| AgentError::Protocol {
+            message: "agy --version did not report a recognizable version.".into(),
+        })
     })
     .await;
     tree.terminate_and_wait(&mut child).await;
-    result.ok().flatten()
+    result.map_err(|_| AgentError::Timeout {
+        operation: format!("agy --version ({bound:?})"),
+    })?
 }
 
 async fn read_version_pipe(
@@ -412,7 +429,7 @@ async fn read_version_pipe(
     const LIMIT: u64 = 64 * 1024;
     let mut bytes = Vec::new();
     if pipe.take(LIMIT + 1).read_to_end(&mut bytes).await? as u64 > LIMIT {
-        return Err(std::io::Error::other("Excessive CLI version output"));
+        return Err(std::io::Error::other("output exceeded 64 KiB"));
     }
     Ok(parse_agy_version(&String::from_utf8_lossy(&bytes)))
 }
@@ -4096,9 +4113,11 @@ impl AgentAdapter for AntigravityCliAdapter {
             // Fail closed on invalid isolated_env / unisolated account_id before accepting the session.
             let effective_env = resolve_effective_cli_env(backend, &spec)?;
             let version = probe_agy_version(&binary, is_windows, &effective_env).await;
-            if spec.account_id.is_some() {
-                require_file_storage(version)?;
-            }
+            let version = if spec.account_id.is_some() {
+                Some(require_file_storage(version)?)
+            } else {
+                version.ok()
+            };
             check_agy_version(version, spec.approval_mode, is_windows)?;
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
             let initial_resume = spec
@@ -8547,10 +8566,10 @@ done"#,
         // Long enough for the wrapper to start its child and write its pid on a loaded machine.
         let bound = std::time::Duration::from_secs(1);
         let started = std::time::Instant::now();
-        assert_eq!(
+        assert!(matches!(
             probe_agy_version_within(&path, false, &BTreeMap::new(), bound).await,
-            None
-        );
+            Err(AgentError::Timeout { .. })
+        ));
         assert!(started.elapsed() < bound + std::time::Duration::from_secs(3));
         let pid = std::fs::read_to_string(&pid_file)
             .unwrap()
@@ -8583,7 +8602,7 @@ done"#,
         let path = fake_agy(dir.path(), "1.5.21", "exit 0");
         assert_eq!(
             probe_agy_version(&path, false, &BTreeMap::new()).await,
-            Some((1, 5, 21))
+            Ok((1, 5, 21))
         );
     }
 
@@ -8608,7 +8627,7 @@ done"#,
         }
         tokio::time::resume();
         std::fs::write(dir.path().join("agy.ready"), []).unwrap();
-        assert_eq!(probe.await, Some((1, 6, 2)));
+        assert_eq!(probe.await, Ok((1, 6, 2)));
     }
 
     #[tokio::test]
@@ -8641,12 +8660,42 @@ done"#,
                 path
             };
             let version = probe_agy_version(&path, cfg!(windows), &BTreeMap::new()).await;
-            assert_eq!(version, expected);
-            assert_eq!(
-                require_file_storage(version).is_ok(),
-                expected == Some((1, 6, 2))
-            );
+            assert_eq!(version.as_ref().ok().copied(), expected);
+            let result = require_file_storage(version);
+            if exit != 0 {
+                assert!(matches!(result, Err(AgentError::Transport { .. })));
+                assert!(result.unwrap_err().to_string().contains("--version failed"));
+            } else if stdout == "1.5.20" {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("1.5.21 or later") && error.contains("1.5.20"));
+            } else {
+                assert_eq!(result.unwrap(), (1, 6, 2));
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn unknown_agy_version_never_authorizes_or_reports_an_old_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let probe = probe_agy_version(&missing, cfg!(windows), &BTreeMap::new()).await;
+        assert!(matches!(
+            require_file_storage(probe),
+            Err(AgentError::SpawnFailed { .. })
+        ));
+
+        #[cfg(unix)]
+        let path = fake_agy(dir.path(), "private-output", "exit 0");
+        #[cfg(windows)]
+        let path = {
+            let path = dir.path().join("agy.cmd");
+            std::fs::write(&path, "@echo off\r\necho private-output\r\n").unwrap();
+            path
+        };
+        let probe = probe_agy_version(&path, cfg!(windows), &BTreeMap::new()).await;
+        let error = require_file_storage(probe).unwrap_err();
+        assert!(matches!(error, AgentError::Protocol { .. }));
+        assert!(!error.to_string().contains("private-output"));
     }
 
     #[tokio::test]
