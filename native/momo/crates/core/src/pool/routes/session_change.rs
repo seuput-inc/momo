@@ -184,6 +184,8 @@ impl Ctx {
         let backend = self.with(|pool| pool.entry(tab).and_then(|e| e.backend));
         // From its first step on, an automatic retirement leaves the session alone.
         let opening = target.map(|path| Opening::begin(path, backend));
+        // Read once, after the mark: a deletion that has not seen it is still under way here, or recorded.
+        let refusal = target.and_then(|path| AcquireRefusal::for_file(path, None, backend));
         let claimed = self.with(|pool| {
             let entry = pool
                 .entry(tab)
@@ -207,10 +209,10 @@ impl Ctx {
             {
                 return Err(AcquireRefusal::Mutating.fault());
             }
+            if let Some(refusal) = refusal {
+                return Err(refusal.fault());
+            }
             if let Some(path) = target {
-                if let Some(refusal) = AcquireRefusal::for_file(path, None, backend) {
-                    return Err(refusal.fault());
-                }
                 match pool.find_owner(None, path) {
                     Some((_, owner)) if owner.tab_id != tab => {
                         return Err(Fault::new(
@@ -241,8 +243,11 @@ impl Ctx {
         let (seq, token, from, generation) = match claimed {
             Ok(claimed) => claimed,
             Err(error) => {
-                // Nothing was opened, so the session goes back to whoever looks after it.
-                if let Some(opening) = opening {
+                // Nothing was opened, so the session goes back to whoever looks after it. One being deleted right now
+                // stays asked for (`Opening::drop`): an automatic retirement gives way to the person who chose it.
+                if refusal != Some(AcquireRefusal::Mutating)
+                    && let Some(opening) = opening
+                {
                     opening.unasked();
                 }
                 return Err(error);

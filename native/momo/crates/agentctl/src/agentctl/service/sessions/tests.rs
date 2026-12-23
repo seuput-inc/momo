@@ -3616,3 +3616,69 @@ async fn a_cancelled_app_command_closes_its_background_session_and_leaves_no_mar
         control.host.port().close();
     }
 }
+
+/// The last action of a caller takes the background sessions along in the step that says it was the last: an action
+/// that starts right after it opens its own, and never works in one about to be deleted.
+#[tokio::test]
+async fn an_app_command_right_after_a_cancelled_one_opens_its_own_background_session() {
+    let utility = |id: &str| {
+        let mut utility = tab(id, &format!("/s/{id}.jsonl"));
+        utility["device"] = json!("dev-studio");
+        utility["hidden"] = json!(true);
+        utility
+    };
+    let (spawned, sent) = (Mutex::new(0), Mutex::new(0));
+    let next = |count: &Mutex<i32>| {
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        *count
+    };
+    let (control, asked) = rig(
+        73_215,
+        vec![
+            tab("a", "/s/x_1.jsonl"),
+            utility("util0001"),
+            utility("util0002"),
+        ],
+        json!({ "devices": [{ "id": "dev-studio", "name": "Studio", "state": "online" }] }),
+        move |method, args| match method {
+            "spawn" => Ok(json!({ "tabId": format!("util000{}", next(&spawned)) })),
+            "command" if next(&sent) == 1 => Err(NO_ANSWER.into()),
+            "command" => Ok(json!({ "success": true, "data": { "by": args["tabId"] } })),
+            "deleteSession" => Ok(Value::Null),
+            other => main_of(other, args),
+        },
+    );
+    let command = json!({ "type": "get_state" });
+    {
+        let call = control.rpc_on("a", "Studio", &command);
+        tokio::pin!(call);
+        let reached = async {
+            while names(&asked, "command").is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            _ = &mut call => panic!("main never answered"),
+            () = reached => {}
+        }
+    }
+    let answer = control.rpc_on("a", "Studio", &command).await.unwrap();
+    assert_eq!(answer.data, Some(json!({ "by": "util0002" })));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while names(&asked, "deleteSession").len() < 2 || !control.mem().closing.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("both background sessions are closed");
+    let mut closed: Vec<_> = names(&asked, "deleteSession")
+        .iter()
+        .map(|args| args["tabId"].clone())
+        .collect();
+    closed.sort_by_key(Value::to_string);
+    assert_eq!(closed, ["util0001", "util0002"]);
+    assert!(control.mem().utility_tabs.is_empty());
+    assert!(control.mem().app_runs.is_empty());
+    control.host.port().close();
+}

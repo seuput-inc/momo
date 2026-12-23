@@ -2,6 +2,7 @@
 //! action's command to another computer (`#rpcOn`) with the background session it may open (`#utilityTab`,
 //! `#closeUtilityTabs`, `#discardUtility`), and the `T.app`, `T.appList` arms.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use serde_json::{Map, Value, json};
@@ -13,7 +14,7 @@ use super::super::types::{
     AppArgs, AppListArgs, ControlDevice, ControlTab, RpcCommand, RpcResponse, SpawnRequest,
 };
 use super::super::util::{Flight, join};
-use super::super::{AgentControl, Inner, TAB_GONE};
+use super::super::{AgentControl, Inner, Shared, TAB_GONE};
 use super::ClosingMark;
 use crate::agent::BackendId;
 use crate::agentctl::app::control::is_refusal;
@@ -290,6 +291,9 @@ pub struct UtilityTab {
     mark: Option<u64>,
 }
 
+/// The background sessions of one caller, by computer (`Mem::utility_tabs`).
+pub type UtilityTabs = HashMap<String, Shared<UtilityTab>>;
+
 /// A background session until its start is answered. Dropped before that (the call was cancelled), it is closed on a
 /// task of its own: nobody else knows of it yet.
 struct OpenedUtility<'a> {
@@ -335,31 +339,34 @@ impl AppRun {
         }
     }
 
-    /// Whether it was the caller's last one.
-    fn leave(&mut self) -> bool {
+    /// What to close when it was the caller's last one: taken out in the same step, so an action that starts from here
+    /// on opens its own.
+    fn leave(&mut self) -> Option<UtilityTabs> {
         self.open = false;
         let mut mem = self.control.mem();
         let running = mem.app_runs.get(&self.caller).copied().unwrap_or(1) - 1;
         if running > 0 {
             mem.app_runs.insert(self.caller.clone(), running);
-            return false;
+            return None;
         }
         mem.app_runs.remove(&self.caller);
-        true
+        mem.utility_tabs.remove(&self.caller)
     }
 
     async fn end(mut self) {
-        if self.leave() {
-            self.control.close_utility_tabs(&self.caller).await;
+        if let Some(opened) = self.leave() {
+            self.control.close_utility_tabs(&self.caller, opened).await;
         }
     }
 }
 
 impl Drop for AppRun {
     fn drop(&mut self) {
-        if self.open && self.leave() {
+        if self.open
+            && let Some(opened) = self.leave()
+        {
             let (control, caller) = (self.control.clone(), self.caller.clone());
-            on_its_own(async move { control.close_utility_tabs(&caller).await });
+            on_its_own(async move { control.close_utility_tabs(&caller, opened).await });
         }
     }
 }
@@ -584,10 +591,7 @@ impl AgentControl {
     }
 
     /// `#closeUtilityTabs`.
-    async fn close_utility_tabs(&self, caller_tab_id: &str) {
-        let Some(opened) = self.mem().utility_tabs.remove(caller_tab_id) else {
-            return;
-        };
+    async fn close_utility_tabs(&self, caller_tab_id: &str, opened: UtilityTabs) {
         join::all(
             opened
                 .into_values()

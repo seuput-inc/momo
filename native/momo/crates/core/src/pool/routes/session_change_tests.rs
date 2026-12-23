@@ -283,6 +283,39 @@ async fn a_switch_that_opened_nothing_leaves_no_mark_on_its_target() {
     ctx.name_lane("held", None);
 }
 
+/// `formal/worker-reopen`: a switch refused because its target is being deleted leaves the target asked for, whatever
+/// else would have refused it too. An automatic retirement asks for the mark after it refuses new opens, and would
+/// delete the session the person just chose.
+#[tokio::test]
+async fn a_switch_refused_by_a_retirement_keeps_its_target_asked_for() {
+    use crate::sessions::{deleted::asked, test_mutating};
+    let rig = rig("switch-retiring").await;
+    let ctx = rig.ctx.clone();
+    let own = "/work/retiring-own.jsonl";
+    ctx.register_session_file("held", own).await.unwrap();
+    for (target, own_too) in [
+        ("/work/retiring.jsonl", false),
+        ("/work/retiring-both.jsonl", true),
+    ] {
+        let retirement = test_mutating(target);
+        let own_deletion = own_too.then(|| test_mutating(own));
+        let refused = page(&ctx, "held", &switch(target, 1000)).await.unwrap();
+        assert_eq!(refused["code"], "session_mutating", "{refused}");
+        assert_eq!(owner(&ctx, target), Value::Null);
+        assert!(asked(target), "{target}: the retirement goes on");
+        drop((retirement, own_deletion));
+        assert!(asked(target), "{target}: the next retirement takes it");
+        crate::sessions::deleted::opened(target);
+    }
+    // Only the tab's own session is being deleted: nothing threatens the target, so no mark stays.
+    let target = "/work/retiring-not.jsonl";
+    let _own = test_mutating(own);
+    let refused = page(&ctx, "held", &switch(target, 1000)).await.unwrap();
+    assert_eq!(refused["code"], "session_mutating", "{refused}");
+    assert!(!asked(target));
+    ctx.name_lane("held", None);
+}
+
 /// A switch that names no file claims none: nothing is held under an empty path.
 #[tokio::test]
 async fn a_switch_with_an_empty_path_claims_no_target() {
