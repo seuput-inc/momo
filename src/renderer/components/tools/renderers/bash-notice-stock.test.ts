@@ -27,14 +27,10 @@ describe.skipIf(!fs.existsSync(stockRoot))("background notice against stock", ()
 			fs.symlinkSync(stockModules, path.join(dir, "node_modules"), "junction");
 			const script = `
 import assert from "node:assert/strict";
-import {
-	formatBackgroundNotice,
-	formatExitCodeNotice,
-	formatTimeoutClampNotice,
-	formatWallTimeNotice,
-} from "@oh-my-pi/pi-coding-agent/tools/details/bash";
+import * as bash from "@oh-my-pi/pi-coding-agent/tools/details/bash";
 import { formatRawOutputNotice, stripTrailingNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
 import { parseBashResult, stripBackgroundNotice } from ${JSON.stringify(renderer)};
+const { formatBackgroundNotice, formatExitCodeNotice, formatWallTimeNotice } = bash;
 const bodies = ["", "server ready", "a\\nb\\n", "started\\n\\n", "  indented"];
 for (const id of ["bg_1", "bg-7", "ev_2"]) {
 	for (const timeout of [undefined, 1, 30, 300]) {
@@ -55,8 +51,12 @@ for (const text of [
 // The notices stock's bash tool appends (tools/bash.ts \`#buildCompletedResult\`), in its order, and the byte cap's
 // raw-output footer, around a body: the card shows the body and says the rest from \`details\`.
 const details = { exitCode: 2, wallTimeMs: 1234, timeoutSeconds: 5, requestedTimeoutSeconds: 999, artifactId: "42" };
-const notices = [formatWallTimeNotice(1234), formatTimeoutClampNotice(999, 5)].join("\\n");
 const exit = formatExitCodeNotice(2);
+// Before the bracketed notices, tools/bash.ts kept formatTimeoutClampNotice private.
+const clamp = exit === "Command exited with code 2"
+	? "Timeout clamped to 5s (requested 999s; global tools.maxTimeout ceiling 5s)."
+	: bash.formatTimeoutClampNotice(999, 5);
+const notices = [formatWallTimeNotice(1234), clamp].join("\\n");
 const raw = formatRawOutputNotice("42");
 for (const body of ["server ready", "a\\nb"]) {
 	for (const text of [

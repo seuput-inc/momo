@@ -24,7 +24,7 @@ describe.skipIf(!fs.existsSync(stockRoot))("task review assembly against stock",
 			fs.symlinkSync(stockModules, path.join(dir, "node_modules"), "junction");
 			const script = `
 import assert from "node:assert/strict";
-import { assembleYieldResult } from "@oh-my-pi/pi-coding-agent/task/yield-sections";
+import * as sections from "@oh-my-pi/pi-coding-agent/task/yield-sections";
 import { parseFindingDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
 import { assembleReviewYield, parseFinding } from ${JSON.stringify(utils)};
 
@@ -38,6 +38,11 @@ const finding = (title, extra = {}) => ({
 	title, body: "why", priority: "P1", confidence: 0.8, file_path: "src/a.ts", line_start: 3, line_end: 4, ...extra,
 });
 const verdict = { overall_correctness: "incorrect", explanation: "broken", confidence: 0.7 };
+// omp 18.22.1 dropped the second parameter, \`lastAssistantText\`.
+const { assembleYieldResult } = sections;
+const stockData = items => (assembleYieldResult.length >= 3
+	? assembleYieldResult(items, undefined, shapes)
+	: assembleYieldResult(items, shapes))?.data;
 const sequences = [
 	[],
 	[{ data: { ...verdict, findings: [finding("t")] } }],
@@ -52,7 +57,6 @@ const sequences = [
 	[{ type: ["findings"], data: finding("a") }, { type: "result" }],
 	[{ type: ["findings"], data: finding("a") }, { data: verdict }],
 	[{ data: verdict, status: "aborted" }],
-	[{ data: verdict }, { type: [] }],
 	[{ data: verdict }, { data: { ...verdict, overall_correctness: "correct" } }],
 	[{ type: [" findings ", ""], data: finding("trim") }],
 	[{ type: "result" }],
@@ -60,10 +64,18 @@ const sequences = [
 for (const items of sequences) {
 	// Ours first: stock appends into the caller's own section arrays.
 	const ours = assembleReviewYield(items);
-	// omp 18.22.1 dropped the second parameter, \`lastAssistantText\` (18.22.0: \`(items, lastAssistantText, shapes)\`).
-	const stock = assembleYieldResult.length >= 3 ? assembleYieldResult(items, undefined, shapes) : assembleYieldResult(items, shapes);
-	assert.deepEqual(ours, stock?.data, JSON.stringify(items));
+	assert.deepEqual(ours, stockData(items), JSON.stringify(items));
 }
+
+// Before lastCompleteResultIndex, an empty final marker discarded a complete verdict and
+// incremental sections sent after it could not replace it. Momo uses today's rules on old transcripts too.
+const finalized = [{ data: verdict }, { type: [] }];
+const reopened = [{ data: verdict }, { type: ["explanation"], data: "updated" }];
+const replacement = { explanation: "updated" };
+assert.deepEqual(assembleReviewYield(finalized), verdict);
+assert.deepEqual(assembleReviewYield(reopened), replacement);
+assert.deepEqual(stockData(finalized), sections.lastCompleteResultIndex ? verdict : undefined);
+assert.deepEqual(stockData(reopened), sections.lastCompleteResultIndex ? replacement : verdict);
 
 const findings = [
 	finding("ok"),

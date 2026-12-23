@@ -22,8 +22,9 @@ describe.skipIf(!fs.existsSync(stockRoot))("todo phase numerals against stock", 
 			fs.symlinkSync(stockModules, path.join(dir, "node_modules"), "junction");
 			const script = `
 import assert from "node:assert/strict";
-import { romanNumeral as stock } from "@oh-my-pi/pi-utils";
+import * as utils from "@oh-my-pi/pi-utils";
 import { phaseRomanNumeral } from ${JSON.stringify(renderer)};
+const stock = utils.romanNumeral ?? (await import("@oh-my-pi/pi-coding-agent/tools/details/todo")).phaseRomanNumeral;
 for (let index = -2; index <= 4000; index++) assert.equal(phaseRomanNumeral(index), stock(index), String(index));
 console.log("stock todo assertions passed");
 `;
