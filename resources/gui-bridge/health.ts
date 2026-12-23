@@ -62,6 +62,7 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-coding-agent/config/all-settings": () => import("@oh-my-pi/pi-coding-agent/config/all-settings"),
 	"@oh-my-pi/pi-coding-agent/config/compaction-threshold": () =>
 		import("@oh-my-pi/pi-coding-agent/config/compaction-threshold"),
+	"@oh-my-pi/pi-coding-agent/config/model-presets": () => import("@oh-my-pi/pi-coding-agent/config/model-presets"),
 	"@oh-my-pi/pi-coding-agent/config/model-resolver": () => import("@oh-my-pi/pi-coding-agent/config/model-resolver"),
 	"@oh-my-pi/pi-coding-agent/config/model-roles": () => import("@oh-my-pi/pi-coding-agent/config/model-roles"),
 	"@oh-my-pi/pi-coding-agent/config/models-config": () => import("@oh-my-pi/pi-coding-agent/config/models-config"),

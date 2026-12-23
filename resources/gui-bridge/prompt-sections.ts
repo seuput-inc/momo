@@ -160,7 +160,11 @@ interface RestoringSession extends SectionSession {
 	readonly baseSystemPrompt: string[];
 	/** The prompt the agent holds now (stock's getter over `agent.state.systemPrompt`). */
 	readonly systemPrompt: string[];
-	readonly agent: { setSystemPrompt(prompt: string[]): void };
+	readonly agent: {
+		setSystemPrompt(prompt: string[]): void;
+		addBeforeModelCallHook(hook: () => void): () => void;
+		subscribe(listener: (event: { type: string }) => void): () => void;
+	};
 }
 
 const RESTORE_WRAPPED = Symbol.for("momo.prompt-sections.restoreInterruptedTurn");
@@ -189,9 +193,31 @@ export function keepSectionsOnRestore(proto: object): void {
 		const parts = withTurnSections(base, sectionContext(this));
 		if (parts === base) return restore.apply(this, args);
 		const held = this.systemPrompt;
-		this.agent.setSystemPrompt([...parts]);
-		const continued: boolean = await restore.apply(this, args);
-		if (!continued) this.agent.setSystemPrompt(held);
-		return continued;
+		// Stock can re-pin its base prompt immediately before a model call (reconcileHead).
+		// Register after that hook and keep only this turn's additions across such rebuilds.
+		const instructions = parts.slice(base.length);
+		const removeHook = this.agent.addBeforeModelCallHook(() => {
+			const current = this.systemPrompt;
+			const next = appendIfMissing(current, ...instructions);
+			if (next !== current) this.agent.setSystemPrompt([...next]);
+		});
+		const unsubscribe = this.agent.subscribe(event => {
+			if (event.type === "agent_end") detach();
+		});
+		function detach() {
+			removeHook();
+			unsubscribe();
+		}
+		let continued = false;
+		try {
+			this.agent.setSystemPrompt([...parts]);
+			continued = await restore.apply(this, args);
+			return continued;
+		} finally {
+			if (!continued) {
+				detach();
+				this.agent.setSystemPrompt(held);
+			}
+		}
 	};
 }

@@ -323,8 +323,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"State, model and thinking commands: get_state, get_available_commands/models, set_model, cycle_model, set_thinking_level, cycle_thinking_level, fast/slow, queue modes. Backward cycling, ultrafast and chosenModel are bridge additions, not stock fields.",
-		files: ["src/shared/rpc-types.ts"],
+		files: ["native/momo/crates/agentctl/src/sidecar/tab_commands.rs", "src/shared/rpc-types.ts"],
 		stock: [
+			"/reload-plugins or /reload keep",
 			"omp://rpc.md#get_state",
 			"get_state",
 			"get_available_commands",
@@ -335,7 +336,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"get_available_thinking_levels",
 			"cycle_thinking_level",
 		],
-		tests: [],
+		tests: ["native/momo/crates/agentctl/src/sidecar/tab_commands.rs"],
 	},
 	{
 		id: "Q05",
@@ -532,6 +533,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"AgentSession.prototype.restoreInterruptedTurn",
 			"baseSystemPrompt",
 			"agent.setSystemPrompt",
+			"agent.addBeforeModelCallHook",
+			"agent.subscribe",
 			"extensionRunner.createContext",
 		],
 		tests: [
@@ -752,6 +755,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"native/momo/crates/services/src/aimemory/service/native.rs",
 		],
 		stock: [
+			"after_provider_response.credentialId (optional)",
 			"@oh-my-pi/pi-ai",
 			"@oh-my-pi/pi-ai/utils/retry-after",
 			"@oh-my-pi/pi-ai/auth/usage-report",
@@ -762,7 +766,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"omp --mode rpc -e <extension>",
 			"omp commit --dry-run",
 		],
-		tests: ["native/momo/crates/agentctl/src/sidecar/launch.rs"],
+		tests: ["scripts/tooling/bridge-credit-spend-stock.test.ts", "native/momo/crates/agentctl/src/sidecar/launch.rs"],
 	},
 	{
 		id: "B18",
@@ -1059,6 +1063,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: [
+			"@oh-my-pi/pi-coding-agent/config/model-presets",
+			"@oh-my-pi/pi-coding-agent/modes/model-browser-source",
+			"editSessionModelRole and AgentSession.setModelPreset for session-scoped edits",
 			"@oh-my-pi/pi-coding-agent/config/model-roles",
 			"@oh-my-pi/pi-coding-agent/config/model-resolver",
 			"@oh-my-pi/pi-catalog/types",
@@ -1069,7 +1076,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"modelPresets",
 			"retry.fallbackChains",
 		],
-		tests: ["src/renderer/components/settings/model-setup/model-setup-logic.test.ts"],
+		tests: [
+			"scripts/tooling/bridge-model-roles-stock.test.ts",
+			"src/renderer/components/settings/model-setup/model-setup-logic.test.ts",
+		],
 	},
 	{
 		id: "B31",

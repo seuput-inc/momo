@@ -565,6 +565,8 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			// A turn stock's restore continues gets the prompt sections set on its agent (prompt-sections.ts
 			// `keepSectionsOnRestore`, wrapped on the AgentSession prototype).
 			"agent.setSystemPrompt()",
+			"agent.addBeforeModelCallHook()",
+			"agent.subscribe()",
 			"baseSystemPrompt",
 			"systemPrompt",
 			"extensionRunner.createContext()",
@@ -1546,10 +1548,16 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		},
 	}),
 	modelRoleMetadata: ROLE_METADATA,
-	/** model_role_set: a stock role into config.yml, an Momo role into the picks file and the runtime layer. */
+	/** model_role_set: a stock role into the selected scope, a Momo role into the picks file and the runtime layer. */
 	modelRoleSet: union(ROLE_SETTLE, {
 		session: ["model", "thinkingLevel", "modelRegistry.getAll()", "settings.setModelRole()", "settings.flush()"],
-		modules: { [`${AGENT}/config/model-resolver`]: ["extractExplicitThinkingSelector()"] },
+		modules: {
+			[`${AGENT}/config/model-resolver`]: ["extractExplicitThinkingSelector()"],
+			[`${AGENT}/modes/model-browser-source`]: ["createModelBrowserSource()"],
+			// Only the session scope needs editSessionModelRole and session.setModelPreset.
+			// settings.ts checks both on use because older stock has no such scope.
+			[`${AGENT}/config/model-presets`]: [],
+		},
 	}),
 	/**
 	 * momo-roles.ts hooks, no bridge method: the held roles settle before each turn and when `modelRoles` changes,
