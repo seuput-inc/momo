@@ -3,8 +3,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
+import { lanes } from "./fixture/steer";
 import { dragTabToPane, exitApp, launchApp } from "./harness";
-import { freePort, remoteTailscale } from "./remote-harness";
+import { freePort, openHostFolder, remoteTailscale } from "./remote-harness";
 
 // Opt-in audit of the work card through whole flows on the fake omp's `fixture flow` run:
 // steers and queue changes, stop and resume, plan approval, a question, a mid-run compaction,
@@ -192,20 +193,20 @@ const head = (page: Page, index = -1) =>
 	cards(page).nth(index).locator(":scope > .omp-live-step > .omp-work-head [data-incoming] > .omp-work-narrative");
 
 async function startFlow(page: Page, count = 1) {
-	const input = page.locator("textarea").first();
+	const input = page.locator('.omp-session-pane[data-active="true"] textarea[data-composer-input]');
 	await input.fill("fixture flow");
 	await input.press("Enter");
 	await expect(cards(page)).toHaveCount(count, { timeout: 15_000 });
 }
 
-/** Focus a tab the way a person does: its sidebar row. */
-async function focusTab(page: Page, tabId: string) {
-	const row = page.locator(`[data-session-path="tab:${tabId}"] button[data-roving-item]`);
-	await ((await row.count())
-		? row.first()
-		: page.locator("[data-device-session] button[data-roving-item]").first()
-	).click();
-	await expect.poll(async () => await activeTab(page)).toBe(tabId);
+// An unstarted session has no sidebar row. A tab opened through the UI is already on the strip.
+const stripTab = (page: Page, tabId: string) => page.locator(`[role="tab"][data-session-tab="${tabId}"]`);
+
+async function expectSelected(page: Page, tabId: string) {
+	await expect(stripTab(page, tabId)).toBeVisible();
+	await expect(stripTab(page, tabId)).toHaveAttribute("aria-selected", "true");
+	await expect.poll(() => activeTab(page)).toBe(tabId);
+	await expect(page.locator(`.omp-session-pane[data-tab-id="${tabId}"]`)).toHaveAttribute("data-active", "true");
 }
 
 async function profileDir(name: string): Promise<string> {
@@ -223,7 +224,6 @@ test("steers, a removed steer and a follow-up during a long multi-agent run", as
 	try {
 		await startFlow(page);
 		const run = driver(page, await activeTab(page));
-		const input = page.locator("textarea").first();
 		await run.op({
 			op: "call",
 			id: "b1",
@@ -245,17 +245,29 @@ test("steers, a removed steer and a follow-up during a long multi-agent run", as
 			agents: ["Scout", "Review"],
 		});
 		await expect(page.locator(".omp-work-card-button")).toHaveCount(2);
-		await input.fill("Also check the docs");
-		await input.press("Enter");
-		await input.fill("And the changelog");
-		await input.press("Enter");
-		await page.evaluate(() => window.omp.rpc.followUp("Then summarize the run"));
-		const tray = page.getByRole("region", { name: "Queued", exact: true });
+		// Like steer-send, seed pending steers from outside this composer. It hides its own chat echoes.
+		const steering = ["Also check the docs", "And the changelog"];
+		for (const message of steering) {
+			const reply = await page.evaluate(text => window.omp.rpc.command({ type: "steer", message: text }), message);
+			expect(reply.success).toBe(true);
+		}
+		const followUp = ["Then summarize the run"] as const;
+		const reply = await page.evaluate(message => window.omp.rpc.followUp(message), followUp[0]);
+		expect(reply.success).toBe(true);
+		await expect.poll(() => lanes(page)).toEqual({ steering, followUp });
+		const tray = page.getByRole("region", { name: "Queued messages", exact: true });
 		await expect(tray.locator("li")).toHaveCount(3);
 		await capture(page, "steer-1-queued");
-		await tray.locator("li", { hasText: "And the changelog" }).getByRole("button", { name: "Remove" }).click();
+		await tray
+			.locator("li", { hasText: "And the changelog" })
+			.getByRole("button", { name: "Remove: And the changelog", exact: true })
+			.click();
 		await expect(tray.locator("li")).toHaveCount(2);
+		await expect.poll(() => lanes(page)).toEqual({ steering: ["Also check the docs"], followUp });
 		await run.op({ op: "steer" });
+		await expect.poll(() => lanes(page)).toEqual({ steering: [], followUp });
+		await expect(page.locator(".omp-user-bubble").filter({ hasText: "Also check the docs" })).toBeVisible();
+		await expect(page.locator(".omp-user-bubble").filter({ hasText: "And the changelog" })).toHaveCount(0);
 		await capture(page, "steer-2-delivered");
 		await page.waitForTimeout(2500);
 		await run.op({ op: "end", id: "t1", text: "Both agents finished" });
@@ -265,6 +277,7 @@ test("steers, a removed steer and a follow-up during a long multi-agent run", as
 		await run.op({ op: "end", id: "b2", text: "12 pass\n0 fail" });
 		await run.op({ op: "reply", text: "Checked types, docs and tests." });
 		await expect(tray).toHaveCount(0);
+		await expect(page.locator(".omp-user-bubble").filter({ hasText: "Then summarize the run" })).toBeVisible();
 		await run.op({ op: "call", id: "r1", name: "read", args: { path: "CHANGELOG.md" } });
 		await capture(page, "steer-4-follow-up-running");
 		await run.op({ op: "end", id: "r1", text: "# Changelog" });
@@ -478,9 +491,10 @@ test("switching tabs away and back mid-run", async () => {
 		await run.op({ op: "call", id: "b1", name: "bash", args: { command: "bun run build", intent: "Building" } });
 		await page.waitForTimeout(1500);
 		await capture(page, "tabs-1-before");
-		const spawned = await page.evaluate(() => window.omp.tabs.spawn({ kind: "agent" }));
-		if (!spawned?.tabId) throw new Error("No spawned tab");
-		await focusTab(page, spawned.tabId);
+		await page.keyboard.press("ControlOrMeta+t");
+		await expect.poll(() => activeTab(page)).not.toBe(first);
+		const away = await activeTab(page);
+		await expectSelected(page, away);
 		await run.op({ op: "end", id: "b1", text: "built" });
 		await run.op({
 			op: "call",
@@ -492,8 +506,9 @@ test("switching tabs away and back mid-run", async () => {
 		await run.op({ op: "end", id: "t1", text: "Scout finished" });
 		await run.op({ op: "call", id: "b2", name: "bash", args: { command: "bun test", intent: "Testing" } });
 		await page.waitForTimeout(4000);
-		await focusTab(page, first);
-		await expect.poll(async () => await activeTab(page)).toBe(first);
+		await expectSelected(page, away);
+		await stripTab(page, first).click();
+		await expectSelected(page, first);
 		const back = Date.now();
 		await page.waitForTimeout(150);
 		await capture(page, "tabs-2-back");
@@ -729,24 +744,12 @@ test("a remote tab on a paired host", async () => {
 		await expect(hostRow).toContainText("Online");
 		const deviceId = (await hostRow.getAttribute("data-remote-host")) ?? "";
 		await a.keyboard.press("Escape");
+		await expect(a.locator("[data-settings-page]")).toHaveCount(0);
 		const hostProject = await fs.realpath(path.join(root, "b", "project"));
-		const tab = await a.evaluate(([device, cwd]) => window.omp.tabs.spawn({ kind: "agent", device, cwd }), [
-			deviceId,
-			hostProject,
-		] as const);
-		if (!tab?.tabId) throw new Error("No remote tab");
-		await expect
-			.poll(
-				async () =>
-					(await a.evaluate(() => window.omp.tabs.list())).find(entry => entry.tabId === tab.tabId)?.status,
-				{
-					timeout: 60_000,
-				},
-			)
-			.toBe("ready");
-		await focusTab(a, tab.tabId);
+		const tabId = await openHostFolder(a, deviceId, hostProject);
+		await expectSelected(a, tabId);
 		await startFlow(a);
-		const run = driver(a, tab.tabId);
+		const run = driver(a, tabId);
 		await run.op({
 			op: "call",
 			id: "b1",
