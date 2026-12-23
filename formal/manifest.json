@@ -385,7 +385,7 @@
 				"native/momo/crates/remote/src/remote/handoff.rs",
 				"native/momo/crates/agentctl/src/sessions/deleted.rs"
 			],
-			"syncCommit": "8101704afaef5d721b2007215805d53b9b0132a9"
+			"syncCommit": "0b861d45a148612c4420797feee06799edd0ddd4"
 		},
 		{
 			"id": "worker-reopen",
