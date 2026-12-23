@@ -202,7 +202,7 @@ Register(o) ==
        ELSE Go(o, "held") /\ UNCHANGED <<marks, ghosts>>
     /\ UNCHANGED <<kind, own, hook, world, auto, person>>
 
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:652-656 Opening::opened: a tab holds the session, so whoever was refused can have it; opens under way keep their own marks
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:667-671 Opening::opened: a tab holds the session, so whoever was refused can have it; opens under way keep their own marks
 Opened(o) ==
     /\ pc[o] = "held" /\ Go(o, "open")
     /\ IF kind[o] = "plain" THEN UNCHANGED <<marks, ghosts>>

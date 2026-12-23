@@ -257,6 +257,31 @@ async fn a_session_moved_back_to_a_path_it_once_left_is_listed_again() {
     assert!(!hidden, "the old tombstone would hide the moved session");
 }
 
+/// The tombstone of the path it once left would be back after a restart: it goes from the disk before the file comes.
+#[tokio::test]
+async fn a_session_moves_back_only_once_the_disk_forgot_that_it_left() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let path = world.write("two");
+    let left = world.file("one");
+    let record = world.profile.join("deleted.json");
+    let previous = deleted::use_file(Some(record.clone()));
+    settle_moved(&left, "/mini/a.jsonl");
+    // A folder in the record's place refuses the save, as a full disk would.
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    let refused = world.move_to(&path, "one").await;
+    let stayed = Path::new(&path).exists() && !Path::new(&left).exists();
+    fs::remove_dir(&record).unwrap();
+    let moved = world.move_to(&path, "one").await;
+    let saved = fs::read_to_string(&record);
+    deleted::use_file(previous);
+    assert!(refused.is_err(), "the disk still says the session left");
+    assert!(stayed);
+    assert_eq!(moved.unwrap(), Some(json!(left)));
+    assert_eq!(saved.unwrap(), "[]");
+}
+
 /// B landed the session but stopped before it recorded so. Its own person moves or deletes the file before the
 /// sender hears an answer: the sender must still hear that the session went to B, or both run it.
 #[tokio::test]

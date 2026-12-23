@@ -182,6 +182,8 @@ struct Store {
     entries: HashMap<String, Tombstone>,
     /// Derived `momo-journal:<backend>:<journal_id>` -> tombstone key in `entries` for local native tombstones.
     journal_refs: HashMap<String, String>,
+    /// The last save failed: the disk holds an older list than this one.
+    unsaved: std::cell::Cell<bool>,
 }
 
 impl Store {
@@ -432,13 +434,24 @@ impl Store {
             .collect()
     }
 
-    /// Forgets the tombstone of `path`: a session handed to this computer back at a path it once left from.
     fn remove(&mut self, path: &str, device: Option<&str>) {
-        let key = key(path, device);
-        if self.entries.remove(&key).is_some() {
-            self.order.retain(|known| *known != key);
-            self.save();
+        if let Err(fault) = self.forget(path, device) {
+            eprintln!("[deleted-sessions] not saved: {}", fault.message);
         }
+    }
+
+    /// Forgets the tombstone of `path`: a session handed to this computer back at a path it once left from. Fails
+    /// while the disk may still hold it, also when an earlier save that forgot it is the one that failed.
+    fn forget(&mut self, path: &str, device: Option<&str>) -> Result<(), Fault> {
+        let key = key(path, device);
+        let known = self.entries.remove(&key).is_some();
+        if known {
+            self.order.retain(|known| *known != key);
+        }
+        if known || self.unsaved.get() {
+            self.save_checked()?;
+        }
+        Ok(())
     }
 
     fn list(&self) -> Vec<Value> {
@@ -460,7 +473,9 @@ impl Store {
             return Ok(());
         };
         let bytes = Value::Array(self.list()).to_string();
-        write_kept(file, bytes.as_bytes(), Some(0o600), 0o700).map(|_| ())
+        let saved = write_kept(file, bytes.as_bytes(), Some(0o600), 0o700).map(|_| ());
+        self.unsaved.set(saved.is_err());
+        saved
     }
 }
 
@@ -795,6 +810,18 @@ pub fn clear(path: &str) {
     with(current.as_deref(), |store| store.remove(path, None));
 }
 
+/// Makes `file` the profile's record for a test; the one before comes back.
+#[cfg(test)]
+pub(super) fn use_file(file: Option<PathBuf>) -> Option<PathBuf> {
+    std::mem::replace(&mut stores().current, file)
+}
+
+/// `clear` that says whether the disk forgot the tombstone too (`Store::forget`).
+pub fn forget(path: &str) -> Result<(), Fault> {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| store.forget(path, None))
+}
+
 // ---- the hub kind -------------------------------------------------------------------------------------------------
 
 pub const KIND: Kind = Kind {
@@ -1095,6 +1122,26 @@ mod tests {
                 json!({ "path": path, "at": 9, "handoff": { "id": "t3", "device": "mini", "to": "/m/a.jsonl" } })
             ]
         );
+    }
+
+    /// The first save that forgets the tombstone fails. Asked again, this list no longer has it, but the disk does.
+    #[test]
+    fn a_tombstone_counts_as_forgotten_once_the_disk_forgot_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("deleted.json");
+        let mut store = Store::load(Some(file.clone()));
+        store.add("/s/a.jsonl", None, 1.0, None);
+        let old = std::fs::read(&file).unwrap();
+        // A folder in the file's place refuses the save, as a full disk would.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(store.forget("/s/a.jsonl", None).is_err());
+        assert!(store.get("/s/a.jsonl", None).is_none());
+        assert!(store.forget("/s/a.jsonl", None).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, old).unwrap();
+        store.forget("/s/a.jsonl", None).unwrap();
+        assert!(Store::load(Some(file)).get("/s/a.jsonl", None).is_none());
     }
 
     /// The computer that took the session told this one that its earlier copy was deleted there. That notice's

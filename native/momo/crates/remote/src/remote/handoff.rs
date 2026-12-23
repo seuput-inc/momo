@@ -96,6 +96,16 @@ impl Record {
         );
     }
 
+    /// Records the journal in place at `path` as landed, after this computer's old tombstone of the path (it handed
+    /// the session away from there once) is gone from the disk too. Until both are saved the record says `committing`,
+    /// so the next start forgets the tombstone again: with `done`, one that came back would hide the session, and the
+    /// file would pass for the copy it once left.
+    fn land(&mut self, id: &str, from: &str, path: &str) -> Result<(), Fault> {
+        crate::hooks::clear_deleted(path)?;
+        self.set(id, from, State::Done { path: path.into() });
+        self.save()
+    }
+
     /// Keep every terminal decision: a sender can reconnect after arbitrarily many other transfers.
     fn save(&self) -> Result<(), Fault> {
         let bytes = serde_json::to_vec(&self.transfers).map_err(Fault::internal)?;
@@ -394,17 +404,8 @@ fn resolve(
     keep: bool,
 ) -> Result<Option<String>, Fault> {
     if Path::new(target).is_file() {
-        // A crash between the rename and the commit's own clear left this computer's old tombstone of the path.
-        crate::hooks::clear_deleted(target);
-        record.set(
-            &of.id,
-            &of.from,
-            State::Done {
-                path: target.to_owned(),
-            },
-        );
-        // The journal in place is what decides; a record not saved now says `committing` and resolves the same.
-        let _ = record.save();
+        // The journal in place is what decides; a landing not recorded now says `committing` and resolves the same.
+        let _ = record.land(&of.id, &of.from, target);
         return Ok(Some(target.to_owned()));
     }
     unwind(
@@ -419,8 +420,9 @@ fn resolve(
 }
 
 /// Records every transfer whose journal is in place as landed. The file alone says so while the record still reads
-/// `committing`, so this runs before the file may move or go: at the start, before a tab opens, and before this
-/// computer moves, deletes or hands on a session.
+/// `committing`, so this runs before the file may move or go: once at the app's start, and before this
+/// computer moves, deletes or hands on a session. An error leaves such a transfer `committing`: the caller must then
+/// leave the file where it is.
 pub fn recover(user_data: &Path) -> Result<(), Fault> {
     let _lock = lock();
     let mut record = match Record::load(user_data) {
@@ -438,14 +440,12 @@ pub fn recover(user_data: &Path) -> Result<(), Fault> {
             _ => None,
         })
         .collect();
-    if landed.is_empty() {
-        return Ok(());
-    }
+    // Each is tried: the caller waits for all of them, and a tab may open the ones that are listed again.
+    let mut settled = Ok(());
     for (id, from, path) in landed {
-        crate::hooks::clear_deleted(&path);
-        record.set(&id, &from, State::Done { path });
+        settled = settled.and(record.land(&id, &from, &path));
     }
-    record.save()
+    settled
 }
 
 fn landed(path: &str) -> Value {
@@ -469,8 +469,8 @@ fn landed_at(record: &mut Record, of: &Of) -> Result<Option<String>, Fault> {
 }
 
 /// Asked before a file at the target may go to make room: the answer of a transfer that landed already, whose file
-/// that is, or `None` when this one may land now. This computer's tombstone of the path cannot tell the two apart
-/// once a save of it failed.
+/// that is, or `None` when this one may land now. `recover` comes first, for every transfer: a tombstone that came
+/// back after a failed save would make another landing's file look like room to make.
 pub fn answered(commit: &Commit) -> Result<Option<Value>, Fault> {
     commit.of.check()?;
     recover(&commit.of.user_data)?;
@@ -556,16 +556,7 @@ pub fn commit(commit: &Commit) -> Result<Value, Fault> {
         let _ = resolve(&mut record, of, &target_text, &temp_text, true);
         return Err(fault);
     }
-    // A session handed back to a path this computer once left from is listed again.
-    crate::hooks::clear_deleted(&target_text);
-    record.set(
-        &of.id,
-        &of.from,
-        State::Done {
-            path: target_text.clone(),
-        },
-    );
-    let _ = record.save();
+    let _ = record.land(&of.id, &of.from, &target_text);
     let _ = fs::remove_dir_all(&staged);
     Ok(landed(&target_text))
 }

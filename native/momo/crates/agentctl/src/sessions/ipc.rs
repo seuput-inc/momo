@@ -724,11 +724,14 @@ pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
         if let Some(claim) = &mut claim {
             claim.extend(planned, None)?;
         }
+        // The session may have left this path before, handed away or moved. The disk forgets that first: a tombstone
+        // that came back after a restart would hide the session, or let a landing take its file for a leftover.
+        super::deleted::forget(planned)?;
         let answer = stock(&index, "sessions.move", &source, Some(&target)).await?;
         let moved = answer["sessionPath"]
             .as_str()
             .ok_or_else(|| Fault::new("port_error", "Expected a moved session path"))?;
-        // The session may have left this path before, handed away or moved.
+        // The same path, unless stock changed how it names a project's folder.
         super::deleted::clear(moved);
         super::forget_text(super::ChangedPaths {
             index: name.clone(),

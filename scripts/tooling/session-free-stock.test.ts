@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -69,6 +70,28 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 			cwd: from,
 		});
 		expect(await fs.realpath(restored.sessionPath)).toBe(await fs.realpath(sessionPath));
+
+		// Names earlier omp versions gave a project's folder. Stock's move empties such a folder into today's and lands
+		// there, so the plan, which looks for none of them, still names the file.
+		const olderNames = {
+			hashed: (cwd: string) =>
+				`tmp-${path.basename(cwd)}-${createHash("sha256").update(cwd.replaceAll("\\", "/")).digest("hex")}`,
+			absolute: (cwd: string) => `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`,
+		};
+		let source = restored.sessionPath;
+		for (const [kind, olderName] of Object.entries(olderNames)) {
+			const cwd = path.join(await fs.realpath(dir), kind);
+			await fs.mkdir(cwd);
+			const older = path.join(sessionsRoot, olderName(cwd));
+			await fs.mkdir(older);
+			await fs.writeFile(path.join(older, "other.jsonl"), "{}\n");
+			const planned = await ask<string>("sessions.planMove", { sessionsRoot, sessionPath: source, cwd });
+			source = (await ask<{ sessionPath: string }>("sessions.move", { sessionsRoot, sessionPath: source, cwd }))
+				.sessionPath;
+			expect(await fs.realpath(source), kind).toBe(await fs.realpath(planned));
+			await expect(fs.stat(path.join(path.dirname(planned), "other.jsonl")), kind).resolves.toBeDefined();
+			await expect(fs.stat(older), kind).rejects.toMatchObject({ code: "ENOENT" });
+		}
 	});
 
 	it("says a session is owned while another process holds its lease, and free once that process is gone", async () => {
