@@ -341,6 +341,12 @@ test("live work follows tool kinds and streams output", async () => {
 				await expect(content.locator(".omp-bash-output")).toContainText("Checking workspace state");
 				await expect(content.locator(".omp-bash-output")).toContainText("All types are valid");
 			} else if (kind === "write" || kind === "read") {
+				if (kind === "write") {
+					const file = content.getByRole("button", { name: "File content", exact: true });
+					await expect(file).toHaveAttribute("aria-expanded", "false");
+					await file.press("Enter");
+					await expect(file).toHaveAttribute("aria-expanded", "true");
+				}
 				await expect(content).toContainText("title: 'Live work'");
 			} else if (kind === "task") {
 				// The agent lanes remain available above the tool rows.

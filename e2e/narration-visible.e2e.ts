@@ -132,14 +132,13 @@ test("the text shows once after coming back to a run that went on with a reply t
 		await expect(page.getByRole("listbox", { name: "Open tabs, most recent first" })).toBeVisible();
 		await page.keyboard.up("Control");
 		await expect(pane).toHaveAttribute("data-active", "true");
-		await expect(
-			pane
-				.locator(".omp-execution-group[data-live-steps] .omp-tool-header")
-				.filter({ hasText: "Reviewing the diff" })
-				.locator('[data-step-state="running"]'),
-		).toBeVisible({
-			timeout: 30_000,
-		});
+		// The fixture completed the diff while this tab was away and started the next reply.
+		const live = pane.locator(".omp-execution-group[data-live-steps]");
+		const diff = live.locator(".omp-tool-header").filter({ hasText: "Reviewing the diff" });
+		await expect(diff.locator('[data-step-state="done"]')).toBeVisible({ timeout: 30_000 });
+		await expect(live.locator('.omp-thinking-block--pulse [data-step-state="running"]')).toBeVisible();
+		await expect(live.locator(".omp-process-group > [data-flip-key]")).toHaveCount(2);
+		await expect(live.locator(".omp-work-head, .omp-execution-group-header")).toHaveCount(0);
 		await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
 		await capture(page, "then-work-back");
 		await expect(narration).toHaveCount(1);
