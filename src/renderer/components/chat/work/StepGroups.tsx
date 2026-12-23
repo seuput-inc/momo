@@ -8,7 +8,7 @@ import { useT } from "../../../lib/i18n";
 import { isRenderableMessageText } from "../../../lib/messages";
 import { awaitedInput, useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
-import { selectToolEntry, useToolsStore } from "../../../stores/tools";
+import { selectToolEntry, type ToolEntry, useToolsStore } from "../../../stores/tools";
 import { Collapse, DisclosureButton } from "../../common";
 import { ReadGroupCard } from "../../tools/renderers/ReadGroupCard";
 import {
@@ -24,7 +24,7 @@ import { MessageBubble } from "../MessageBubble";
 import { ReasoningRow, reasoningDisclosureKey } from "../reasoning/ReasoningRow";
 import { UsageRow } from "../UsageRow";
 import { type StepReveal, StepRevealContext } from "./reveal-step";
-import { groupSteps, type StepGroup, type StepItem, type StepRow } from "./work-steps";
+import { groupSteps, itemCallKeys, type StepGroup, type StepItem, type StepRow } from "./work-steps";
 
 /** Messages an open card mounts per task (about 7 ms of render, style and layout). */
 const MOUNT_SLICE = 60;
@@ -305,6 +305,36 @@ export type LiveCard = { id: string; name: string; args: Record<string, unknown>
 // Count whole grouped rows, including the streaming tail.
 const PREVIEW_ROWS = 3;
 
+/** Keep running rows (including grouped calls) first, then fill with recent results.
+ * Select by priority but render in the original order. Streaming cards already have their slots. */
+function previewRows(grouped: StepRow[], live: ReadonlyMap<string, ToolEntry>, approval: boolean, slots: number) {
+	if (slots <= 0) return [];
+	if (!live.size) return grouped.filter(row => row.kind !== "message" || !row.thinkingOnly).slice(-slots);
+	const active: number[] = [];
+	const finished: number[] = [];
+	let pending: number | undefined;
+	for (const [index, row] of grouped.entries()) {
+		if (row.kind === "message" && row.thinkingOnly) continue;
+		const keys = row.kind === "intent" ? row.callKeys : itemCallKeys(row);
+		let running = false;
+		let queued = 0;
+		for (const key of keys) {
+			const status = live.get(key)?.status;
+			if (status === "running") running = true;
+			if (status === "pending") queued++;
+		}
+		if (queued) pending ??= index;
+		// An approval can block the next call even while another tool is running.
+		if (running || (approval && index === pending)) active.push(index);
+		else if (!queued || queued < keys.length) finished.push(index);
+	}
+	// Before tool_execution_start, keep the first queued call even after a message or error.
+	if (pending !== undefined && !active.length && slots === PREVIEW_ROWS) active.push(pending);
+	const selected = new Set(active.slice(-slots));
+	for (let i = finished.length - 1; i >= 0 && selected.size < slots; i--) selected.add(finished[i]!);
+	return [...selected].sort((a, b) => a - b).map(index => grouped[index]!);
+}
+
 /**
  * A card's steps, grouped by intent (`groupSteps`). The call the live stage shows running is left off the end, so it
  * is not said twice, unless it is the only step; it joins the list where it stands once it ends. Memoized: a running
@@ -333,38 +363,30 @@ export const StepGroups = memo(function StepGroups({
 	useListMotion(list, { selector: ":scope > [data-flip-key]", enter: true });
 	const readTargets = useMessagesStore(state => state.readTargets);
 	const grouped = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
-	// A hydrated parallel batch can include calls waiting their turn. Keep the active call
-	// in view until they start. In-flight argument deltas are separate, in liveCards.
 	const live = useToolsStore(state => (preview ? state.liveTools : null));
-	const approval = useExtensionUiStore(state => preview && appendOnly && awaitedInput(state) === "approval");
+	const approval = useExtensionUiStore(state => preview && awaitedInput(state) === "approval");
 	const previewTools = preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message"));
-	const rows = useMemo(() => {
-		if (!previewTools) return grouped;
-		// Once there are tools, saved reasoning is available in the full list. Keep errors in view.
-		const tools = grouped.filter(row => row.kind !== "message" || !row.thinkingOnly);
-		if (!live?.size) return tools;
-		// An approval can stop the first queued call before tool_execution_start.
-		const waiting = approval && tools.find(row => row.kind === "call" && live.get(row.key)?.status === "pending");
-		const started = tools.filter(
-			row => row === waiting || row.kind !== "call" || live.get(row.key)?.status !== "pending",
-		);
-		return started.length ? started : tools.slice(0, 1);
-	}, [grouped, live, previewTools, approval]);
+	const rows = useMemo(
+		() => (previewTools && live ? previewRows(grouped, live, approval, PREVIEW_ROWS - liveCards.length) : grouped),
+		[grouped, live, previewTools, approval, liveCards.length],
+	);
 	const stageCall = useStageCall();
 	const last = rows.at(-1);
-	const leaveLast = rows.length > 1 && last?.kind === "call" && last.key === stageCall;
+	// A note or an earlier thought cannot stand in for the only tool row beside the disclosure.
+	const firstTool = rows.findIndex(row => row.kind !== "message");
+	const leaveLast =
+		!preview && firstTool >= 0 && firstTool < rows.length - 1 && last?.kind === "call" && last.key === stageCall;
 	const count = leaveLast ? rows.length - 1 : rows.length;
-	const staged = (count > 0 || liveCards.length > 1) && liveCards.at(-1)?.id === stageCall;
+	const staged = !preview && (firstTool >= 0 || liveCards.length > 1) && liveCards.at(-1)?.id === stageCall;
 	const streaming = staged ? liveCards.slice(0, -1) : liveCards;
-	// Reserve space for the in-flight rows before taking the tail of the saved steps.
+	// Only a thinking-only preview still needs a limit here. Tool previews were selected above.
 	const showThinking = liveThinking && !previewTools;
-	const remaining = PREVIEW_ROWS - streaming.length - Number(showThinking);
-	const start = preview ? Math.max(0, count - remaining) : 0;
+	const start = preview && !previewTools ? Math.max(0, count + Number(showThinking) - PREVIEW_ROWS) : 0;
 	const mounted = useMountedCount(count, preview);
 	const shown: ReactNode[] = [];
-	function add(key: string, body: ReactNode) {
+	function add(key: string, body: ReactNode, beforeTool = false) {
 		shown.push(
-			<div key={key} data-flip-key={key}>
+			<div key={key} data-flip-key={key} data-before-tool={beforeTool || undefined}>
 				{body}
 			</div>,
 		);
@@ -381,10 +403,11 @@ export const StepGroups = memo(function StepGroups({
 			) : (
 				<StepItemView hidden={hidden} item={row} />
 			),
+			firstTool < 0 || index < firstTool,
 		);
 	}
 	if (showThinking) {
-		add("live:thinking", <ReasoningRow live liveLabel={t("chat.thinking.live")} />);
+		add("live:thinking", <ReasoningRow live liveLabel={t("chat.thinking.live")} />, firstTool < 0);
 	}
 	for (const card of preview ? streaming.slice(-PREVIEW_ROWS) : streaming) {
 		add(card.id, <ToolCard args={card.args} runningIndicator="dot" toolCallId={card.id} toolName={card.name} />);

@@ -1,5 +1,14 @@
 import { BookOpen, Brain, ChevronRight, type LucideIcon } from "lucide-react";
-import { type ComponentPropsWithRef, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+	type ComponentPropsWithRef,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { checkKind, commandProgram } from "../../../../resources/gui-bridge/command-verdict-core";
 import { formatChatDuration } from "../../../shared/chat/duration";
 import { toolRunSentence } from "../../../shared/chat/tool-run-sentence";
@@ -464,6 +473,18 @@ export function ExecutionGroup({
 	const counts = shownParts.map(part => part.label).join(" · ");
 	const stepsId = useId();
 	const inlineSteps = state === "running" && toolCallIds.length > skipped;
+	// React detaches the old disclosure before removing it. Transfer only its own focus,
+	// never focus belonging to the composer or an individual tool.
+	const restoreToggleFocus = useRef(false);
+	const toggleRef = useCallback((button: HTMLButtonElement | null) => {
+		if (!button) return;
+		const doc = button.ownerDocument;
+		if (restoreToggleFocus.current && doc.activeElement === doc.body) button.focus({ preventScroll: true });
+		restoreToggleFocus.current = false;
+		return () => {
+			restoreToggleFocus.current = doc.activeElement === button;
+		};
+	}, []);
 	const toggle = () => {
 		if (expanded) setReveal(null);
 		onExpandedChange(!expanded);
@@ -471,6 +492,7 @@ export function ExecutionGroup({
 	const label = `${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`;
 	const header = inlineSteps ? (
 		<DisclosureButton
+			ref={toggleRef}
 			aria-label={label}
 			aria-controls={stepsId}
 			className="omp-execution-group-header omp-work-steps-toggle"
@@ -484,6 +506,7 @@ export function ExecutionGroup({
 	) : (
 		// controls-ok: the omp-execution-group-header class draws the whole control
 		<button
+			ref={toggleRef}
 			aria-expanded={expanded}
 			data-row-hit
 			className={cx(
@@ -877,12 +900,12 @@ export function ExecutionGroup({
 			ref={sectionRef}
 		>
 			<LiveStepPeek
-				liveSummary={inlineSteps ? summary : undefined}
+				inlineSteps={inlineSteps}
 				compact={!expanded && (state === "running" || (state === "complete" && !mark))}
 				mark={mark}
 				compactCounts={toolCount ? counts : undefined}
 				summaryRow={
-					canCopy ? (
+					inlineSteps ? null : canCopy ? (
 						<>
 							{copyButton}
 							{header}
@@ -919,7 +942,10 @@ export function ExecutionGroup({
 								))}
 							</Collapse>
 						) : null}
-						{children}
+						<div className={inlineSteps ? "omp-work-timeline" : undefined}>
+							{inlineSteps ? header : null}
+							{children}
+						</div>
 					</div>
 				</StepRevealContext.Provider>
 			)}

@@ -122,6 +122,52 @@ async function toggleWork() {
 }
 
 describe("ExecutionGroup", () => {
+	for (const focused of [true, false]) {
+		it(`keeps focus on the ${focused ? "disclosure" : "other control"} across the first tool and completion`, async () => {
+			await mount([], true);
+			const disclosure = () => container.querySelector<HTMLButtonElement>(".omp-execution-group-header");
+			const other = document.createElement("button");
+			document.body.appendChild(other);
+			let active: HTMLElement | null = focused ? disclosure() : other;
+			Object.defineProperty(document, "activeElement", {
+				configurable: true,
+				get: () => (active?.isConnected ? active : document.body),
+			});
+			const focus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+				active = this;
+			});
+			const render = async (live: boolean) => {
+				await act(async () => {
+					useToolsStore.setState(
+						toolEntriesState([["call", { ...toolEntry("running"), status: live ? "running" : "done" }]]),
+					);
+					root.render(
+						<I18nProvider>
+							<StatefulExecutionGroup failureCount={0} live={live} toolCallIds={["call"]}>
+								<ToolCard toolCallId="call" toolName="bash" args={{}} />
+							</StatefulExecutionGroup>
+						</I18nProvider>,
+					);
+				});
+				expect(document.activeElement).toBe(focused ? disclosure() : other);
+			};
+			try {
+				expect(disclosure()).not.toBeNull();
+				await render(true);
+				expect(disclosure()?.classList.contains("omp-work-steps-toggle")).toBe(true);
+				expect(container.querySelector(".omp-live-step > [role=status]")?.textContent).toBe("");
+				expect(disclosure()?.getAttribute("aria-label")).toContain("1 running");
+				await render(false);
+				expect(disclosure()?.classList.contains("omp-work-steps-toggle")).toBe(false);
+				if (!focused) expect(focus).not.toHaveBeenCalled();
+			} finally {
+				focus.mockRestore();
+				Reflect.deleteProperty(document, "activeElement");
+				other.remove();
+			}
+		});
+	}
+
 	it("previews a running replacement with line counts and mounts the diff only on request", async () => {
 		const args = { Path: "/repo/MEMORY.md", Target: "first\nsecond", Replacement: "one\ntwo\nthree" };
 		useToolsStore.setState(toolEntriesState([["change", { ...toolEntry("running"), toolName: "edit_file", args }]]));

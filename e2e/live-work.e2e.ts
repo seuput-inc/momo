@@ -1,8 +1,29 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { dragTabToPane, exitApp, launchApp } from "./harness";
+
+async function expectAlignedDisclosure(disclosure: Locator): Promise<void> {
+	await expect
+		.poll(() =>
+			disclosure.evaluate(toggle => {
+				const group = toggle.closest(".omp-execution-group")?.getBoundingClientRect();
+				const row = toggle.parentElement
+					?.querySelector(".omp-tool-header, .omp-step-group-header, .omp-read-group-header")
+					?.getBoundingClientRect();
+				const box = toggle.getBoundingClientRect();
+				return (
+					!!group &&
+					!!row &&
+					box.left >= group.left &&
+					box.right <= row.left &&
+					Math.abs(box.y + box.height / 2 - (row.y + row.height / 2)) < 1
+				);
+			}),
+		)
+		.toBe(true);
+}
 
 async function withLiveWorkApp(
 	history: number,
@@ -200,7 +221,7 @@ test("live work follows tool kinds and streams output", async () => {
 						at: performance.now(),
 						card: cards.get(card) ?? -1,
 						head: card.querySelector<HTMLElement>(":scope > .omp-work-head")?.offsetHeight ?? 0,
-						toggle: card.querySelector<HTMLElement>(":scope > .omp-work-steps-toggle")?.offsetHeight ?? 0,
+						toggle: card.parentElement?.querySelector<HTMLElement>(".omp-work-steps-toggle")?.offsetHeight ?? 0,
 						shell: card.querySelector<HTMLElement>(":scope > .omp-work-stage-shell")?.offsetHeight ?? 0,
 						stage: shell?.querySelector<HTMLElement>(".omp-work-stage")?.offsetHeight ?? 0,
 						narrative,
@@ -268,7 +289,10 @@ test("live work follows tool kinds and streams output", async () => {
 		for (const [index, kind] of kinds.entries()) {
 			await control("fixture:work-next");
 			await expect(surface).toHaveAttribute("data-surface", kind);
-			if (index === 0) await surface.locator(".omp-work-steps-toggle").click();
+			if (index === 0) {
+				await page.locator(".omp-work-steps-toggle").click();
+				await expectAlignedDisclosure(page.locator(".omp-work-steps-toggle"));
+			}
 			const height = await surface.locator(".omp-work-stage").evaluate(element => element.clientHeight);
 			// 10rem: the stage is 160 px for every kind of step.
 			if (index === 0) {
@@ -436,22 +460,7 @@ test("live work follows tool kinds and streams output", async () => {
 			expect(await pane.locator(".omp-work-stage").evaluate(element => element.clientHeight)).toBeGreaterThanOrEqual(
 				96,
 			);
-			const group = await pane.locator(".omp-execution-group").boundingBox();
-			if (!group) throw new Error("Missing live group");
-			for (const toggle of [pane.locator(".omp-live-step .omp-work-steps-toggle")]) {
-				await expect
-					.poll(async () => {
-						const bounds = await toggle.boundingBox();
-						return (
-							bounds !== null &&
-							bounds.x >= group.x &&
-							bounds.x + bounds.width <= group.x + group.width &&
-							bounds.y >= work.y &&
-							bounds.y + bounds.height <= work.y + work.height
-						);
-					})
-					.toBe(true);
-			}
+			await expectAlignedDisclosure(pane.locator(".omp-work-steps-toggle"));
 			await page.screenshot({
 				path: path.join(directory, "split-2x2-dark.png"),
 				scale: "css",
@@ -464,7 +473,7 @@ test("live work follows tool kinds and streams output", async () => {
 				first,
 			);
 		} else {
-			await surface.locator(".omp-work-steps-toggle").click();
+			await page.locator(".omp-work-steps-toggle").click();
 			await control("fixture:work-next");
 		}
 		await expect(page.locator('.omp-live-step[data-following="true"]')).toHaveCount(0);

@@ -111,8 +111,8 @@ async function installProbe(page: Page): Promise<void> {
 				const sig = [
 					group.dataset.state,
 					narrative,
-					head ? text(head, ".omp-work-sub") : "",
-					card.querySelector(".omp-execution-group-header")?.getAttribute("aria-label") ?? "",
+					text(card, ".omp-work-sub"),
+					group.querySelector(".omp-execution-group-header")?.getAttribute("aria-label") ?? "",
 					`h${head?.offsetHeight ?? 0}`,
 					`lanes:${[...card.querySelectorAll(".omp-work-card-button")].map(lane => lane.textContent?.trim()).join(" | ")}`,
 				].join(" ¦ ");

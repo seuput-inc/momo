@@ -176,7 +176,7 @@ export function LiveStepPeek({
 	state = "running",
 	stoppedAt,
 	summaryRow,
-	liveSummary,
+	inlineSteps = false,
 	compact = false,
 	compactCounts,
 	findings,
@@ -197,8 +197,8 @@ export function LiveStepPeek({
 	stoppedAt?: number;
 	/** The group's summary row (counts, output meter, step-list toggle), carried in this card's head. */
 	summaryRow?: ReactNode;
-	/** A live timeline carries its own labels. Only the list disclosure and exceptional waits remain. */
-	liveSummary?: string;
+	/** The live timeline carries its own labels and disclosure. Keep exceptional waits here. */
+	inlineSteps?: boolean;
 	/** Keep the live head, without mounting the full output stage or showing extra rows. */
 	compact?: boolean;
 	compactCounts?: string;
@@ -216,7 +216,6 @@ export function LiveStepPeek({
 	headline?: string;
 }) {
 	const turnIsLive = state === "running";
-	const inlineSteps = liveSummary !== undefined;
 	const cwd = useSessionStore(s => s.cwd);
 	const t = useT();
 	// The main card's thinking head says a long unanswered request as that wait; an agent lane keeps its own words.
@@ -683,14 +682,11 @@ export function LiveStepPeek({
 			data-state={nested ? undefined : headState}
 		>
 			{inlineSteps ? (
-				<>
-					{summaryRow}
-					{coordinating && entry ? (
-						<CoordinationSub entry={entry} />
-					) : modelWait || (kind === "ask" && running) || (compact && stalled) || (calmWait && live) ? (
-						<div className="omp-work-sub">{modelWait || stallWarning || liveSub}</div>
-					) : null}
-				</>
+				coordinating && entry ? (
+					<CoordinationSub entry={entry} />
+				) : modelWait || (kind === "ask" && running) || (compact && stalled) || (calmWait && live) ? (
+					<div className="omp-work-sub">{modelWait || stallWarning || liveSub}</div>
+				) : null
 			) : !nested ? (
 				<div className="omp-work-head">
 					<WorkStatus
@@ -756,11 +752,9 @@ export function LiveStepPeek({
 			<span className="sr-only" role="status">
 				{stalled
 					? t("chat.work.stalled", { seconds: 10 })
-					: inlineSteps
-						? liveSummary
-						: !nested && wasLive.current && !turnIsLive
-							? narrative
-							: ""}
+					: !nested && wasLive.current && !turnIsLive
+						? narrative
+						: ""}
 			</span>
 			{!nested && !turnIsLive ? <WorkTodoSnapshot snapshot={todoSnapshots?.at(-1)} /> : null}
 			{!nested && notes?.length ? <WorkNotes messages={notes} live={turnIsLive} /> : null}
