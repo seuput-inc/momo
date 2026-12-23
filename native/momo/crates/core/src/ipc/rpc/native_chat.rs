@@ -3,7 +3,7 @@
 use crate::ipc::{Caller, IpcContext};
 use crate::server::{Call, Events, Scope};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
+use std::{fs, path::Path, process::Command, time::Duration};
 
 mod stock;
 
@@ -76,8 +76,11 @@ fn desktop_runs_stock_omp_without_main() {
 fn isolated(stock: bool) {
     let home = tempfile::tempdir().unwrap();
     let fake = home.path().join("omp");
-    fs::write(&fake, if stock { stock::LAUNCH } else { OMP }).unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    momo_base::test_script::write_script(
+        home.path(),
+        "omp",
+        if stock { stock::LAUNCH } else { OMP },
+    );
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([
         "--exact",

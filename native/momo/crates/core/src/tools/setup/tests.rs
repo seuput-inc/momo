@@ -2778,7 +2778,6 @@ fn checking_omp(dir: &Path, lines: &[&str], code: i32) -> (String, PathBuf) {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let omp = dir.join("omp");
         let mut text =
             String::from("#!/bin/sh\necho \"$*|${PATH%%:*}|$NO_COLOR\" >> \"$CHECK_LOG\"\n");
@@ -2789,8 +2788,7 @@ fn checking_omp(dir: &Path, lines: &[&str], code: i32) -> (String, PathBuf) {
             }
         }
         text.push_str(&format!("exit {code}\n"));
-        std::fs::write(&omp, text).unwrap();
-        std::fs::set_permissions(&omp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        momo_base::test_script::write_script(dir, "omp", &text);
         (omp.to_string_lossy().into_owned(), log)
     }
 }
@@ -3899,15 +3897,18 @@ fn reads_the_apple_developer_directory() {
 #[test]
 fn detects_the_managed_agent_desktop_and_the_bundle() {
     use super::detect::detect_agent_desktop;
-    use std::os::unix::fs::PermissionsExt;
     local(|dir| async move {
         let tools = dir.join("tools").to_string_lossy().into_owned();
         let env: Env = std::env::vars().collect();
         let exe = paths::managed_agent_desktop(false, &tools);
         let install = |body: &str| {
-            std::fs::create_dir_all(Path::new(&exe).parent().unwrap()).unwrap();
-            std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let bin = Path::new(&exe).parent().unwrap();
+            std::fs::create_dir_all(bin).unwrap();
+            momo_base::test_script::write_script(
+                bin,
+                "agent-desktop",
+                &format!("#!/bin/sh\n{body}\n"),
+            );
         };
         assert_eq!(
             detect_agent_desktop("darwin", &tools, &env, None).await,

@@ -249,12 +249,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn reads_machine_then_user_and_binds_names_in_the_given_environment() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("momo-reg-path-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let reg = dir.join("reg.exe");
-        std::fs::write(
-            &reg,
+        momo_base::test_script::write_script(
+            &dir,
+            "reg.exe",
             r#"#!/bin/sh
 [ "$1" = query ] && [ "$3" = /v ] && [ "$4" = Path ] || exit 1
 case "$2" in
@@ -266,9 +265,7 @@ case "$2" in
 *) exit 1 ;;
 esac
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&reg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let cwd = dir.to_string_lossy().into_owned();
         let env = |path: &str, result: &str| -> BTreeMap<String, String> {
             [
