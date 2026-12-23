@@ -1,6 +1,6 @@
 Momo's shell library and launcher: statically linked Rust crates
 
-Cargo.lock SHA-256: 4d635f73e60f66cf01cd1eadcb7c1b9b009ed4569bd736c1ff495707a8d08160
+Cargo.lock SHA-256: 47ce95fe5eb5967f5b5f8930e4043052c2b2d838463d3d8739a47552d564a2c5
 
 The library (`shell_core`) and the macOS rollback launcher (`momo-launcher`) Momo builds from its own Rust
 source in native/momo/crates/shell link the crates below; the Tauri shell links the library too.
@@ -42,7 +42,7 @@ dispatch2 0.3.1 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2 [no
 errno 0.2.8 (MIT/Apache-2.0) https://github.com/lambda-fairy/rust-errno [5,22]
 fs2 0.4.3 (MIT/Apache-2.0) https://github.com/danburkert/fs2-rs [5,23]
 getrandom 0.2.17 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom [24,25]
-getrandom 0.4.3 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom [24,26]
+getrandom 0.4.4 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom [24,26]
 ghash 0.6.0 (Apache-2.0 OR MIT) https://github.com/RustCrypto/universal-hashes [1,4]
 hmac 0.13.0 (MIT OR Apache-2.0) https://github.com/RustCrypto/MACs [1,27]
 hybrid-array 0.4.15 (MIT OR Apache-2.0) https://github.com/RustCrypto/hybrid-array [1,14]
@@ -67,10 +67,10 @@ rand_core 0.6.4 (MIT OR Apache-2.0) https://github.com/rust-random/rand [41,40]
 rusty-leveldb 4.0.2 (MIT) https://github.com/dermesser/leveldb-rs [43]
 security-framework 3.7.0 (MIT OR Apache-2.0) https://github.com/kornelski/rust-security-framework [5,44]
 security-framework-sys 2.17.0 (MIT OR Apache-2.0) https://github.com/kornelski/rust-security-framework [5,44]
-serde_core 1.0.229 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [30,31]
-serde_json 1.0.154 (MIT OR Apache-2.0) https://github.com/serde-rs/json [30,31]
+serde_core 1.0.230 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [30,31]
+serde_json 1.0.157 (MIT OR Apache-2.0) https://github.com/serde-rs/json [30,31]
 sha1 0.11.0 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes [1,45]
-sha2 0.11.1 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes [1,45]
+sha2 0.11.3 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes [1,45]
 snap 1.1.2 (BSD-3-Clause) https://github.com/BurntSushi/rust-snappy [46]
 syn 2.0.119 (MIT OR Apache-2.0) https://github.com/dtolnay/syn [30,31]
 typenum 1.20.1 (MIT OR Apache-2.0) https://github.com/paholg/typenum [47,48,49]
