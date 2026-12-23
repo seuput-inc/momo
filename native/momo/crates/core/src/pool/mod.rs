@@ -440,7 +440,9 @@ async fn remove_exited_tree(
         serde_json::from_value(tree.clone()).map_err(Fault::invalid_params)?;
     let path = tree["path"].as_str().expect("owned path");
     let source = tree["sourceCwd"].as_str().expect("owned source");
-    let _lock = checkout::lock(&read::primary_root(git, source).await?).await;
+    // A source folder that is gone is for the checks below to answer, as before there was a lock.
+    let primary = read::primary_root(git, source).await;
+    let _lock = checkout::lock(primary.as_deref().unwrap_or(source)).await;
     let _claim = match momo_base::fs::disk::real(path).await {
         Some(real) => Some(desktop_gui::repository::claim_folder(ctx, &real).await?),
         // It has vanished: git's list is all there is to clean up.

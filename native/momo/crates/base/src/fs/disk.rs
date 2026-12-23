@@ -51,6 +51,19 @@ pub async fn real(path: impl AsRef<Path>) -> Option<PathBuf> {
     Some(PathBuf::from(spelled(&path)))
 }
 
+/// The real folder `path` names, also when it, or folders above it, are gone: from the nearest one that exists.
+pub async fn nearest_real(path: &Path) -> PathBuf {
+    for above in path.ancestors() {
+        if let Some(real) = real(above).await {
+            return match path.strip_prefix(above) {
+                Ok(rest) if rest != Path::new("") => real.join(rest),
+                _ => real,
+            };
+        }
+    }
+    PathBuf::from(spelled(path))
+}
+
 /// Fills `buffer` from the file's current position; fewer bytes only at the end of the file.
 pub fn read_into(file: &mut File, buffer: &mut [u8]) -> Result<usize, NodeError> {
     let mut filled = 0;

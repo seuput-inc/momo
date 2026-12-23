@@ -8,8 +8,8 @@
 //!
 //! One compare-and-swap decides, so never both, and nothing after it changes the answer. Model: `formal/worker-reopen`.
 //!
-//! A saved worktree being put back (`disk::SavedRestore`) is fenced too: an open waits for its end, and no removal
-//! claims the folder.
+//! A saved worktree being put back (`disk::SavedRestore`) is fenced too: an open waits for its end, no removal
+//! claims the folder, and none is put back in a folder a removal has (`disk::Removing`).
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -85,11 +85,14 @@ pub(super) struct Claim {
     /// Folders inside go, the checkout stays.
     inside: bool,
     _held: watch::Sender<()>,
+    /// No restore begins in the folder.
+    _removing: disk::Removing,
 }
 
 impl Claim {
     /// None while another removal holds `path` or a restore fills it. `yields`: opens win until `commit`.
     pub(super) fn take(ctx: &Ctx, path: &Path, yields: bool) -> Option<Claim> {
+        let removing = disk::Removing::begin(path)?;
         let state = Arc::new(AtomicU8::new(if yields { YIELDING } else { COMMITTED }));
         let (sender, held) = watch::channel(());
         let fence = Fence {
@@ -98,7 +101,7 @@ impl Claim {
         };
         ctx.with(|pool| {
             let fences = &mut pool.desktop.as_mut()?.removing;
-            if fences.held.contains_key(path) || disk::restoring(path).is_some() {
+            if fences.held.contains_key(path) {
                 return None;
             }
             fences.held.insert(path.into(), fence);
@@ -111,6 +114,7 @@ impl Claim {
             checkout: path.join(".git").exists(),
             inside: false,
             _held: sender,
+            _removing: removing,
         })
     }
 
@@ -170,34 +174,11 @@ pub(super) enum Way {
     Refused,
 }
 
-/// The real folder `cwd` names, also when it, or folders above it, are gone.
-pub(super) async fn real(cwd: &str) -> PathBuf {
-    let cwd = Path::new(cwd);
-    for above in cwd.ancestors() {
-        if let Some(real) = momo_base::fs::disk::real(above).await {
-            return match cwd.strip_prefix(above) {
-                Ok(rest) if rest != Path::new("") => real.join(rest),
-                _ => real,
-            };
-        }
-    }
-    cwd.into()
-}
-
 /// Whether `path` is an empty folder a removal left behind, now or before a relaunch (`file` keeps them).
 fn left_empty(left: &[left_behind::Entry], path: &Path) -> bool {
     left.iter()
         .any(|entry| momo_base::paths::same_folder(Path::new(&entry.path), path))
         && left_behind::is_empty_folder(path)
-}
-
-/// Whether a removal holds `path` itself.
-pub(super) fn held(ctx: &Ctx, path: &Path) -> bool {
-    ctx.with(|p| {
-        p.desktop
-            .as_ref()
-            .is_some_and(|d| d.removing.held.contains_key(path))
-    })
 }
 
 pub(super) async fn way(ctx: &Ctx, cwd: &str) -> Way {
@@ -214,12 +195,11 @@ pub(super) async fn way(ctx: &Ctx, cwd: &str) -> Way {
     if left.is_empty() && none() {
         return Way::Clear;
     }
-    let path = real(cwd).await;
+    let path = momo_base::fs::disk::nearest_real(Path::new(cwd)).await;
     if left_empty(&left, &path) {
         return Way::Refused;
     }
-    let holds =
-        |root: &Path| crate::disk::cleanup_holds(&root.to_string_lossy(), &path.to_string_lossy());
+    let holds = |root: &Path| momo_base::paths::holds(root, &path);
     // The last removal that deleted the folder when it was seen to be there again.
     let mut seen = 0;
     loop {

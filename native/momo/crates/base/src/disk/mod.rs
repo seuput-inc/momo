@@ -19,7 +19,9 @@ pub mod full;
 use crate::relock::Relock;
 pub use cleanup::holds as cleanup_holds;
 mod facts;
+mod fence;
 pub use facts::drop_idle_cargo_targets;
+pub use fence::{Removing, restoring, restoring_any};
 pub mod history_usage;
 pub mod local_files;
 mod provenance;
@@ -33,9 +35,7 @@ pub mod rules;
 mod run_state;
 mod saved;
 mod saved_records;
-pub use saved_records::{
-    SavedRestore, restoring, restoring_any, saved_folder, setup_worktree_hook,
-};
+pub use saved_records::{SavedRestore, saved_folder, setup_worktree_hook};
 pub mod saves;
 mod scratch;
 pub use scratch::owners::KIND as SCRATCH_OWNERS;

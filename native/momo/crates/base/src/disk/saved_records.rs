@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::watch;
 
+use super::fence::Restoring;
 use super::saved::{entry, recovery::Replaced};
 use super::{saved, tree};
 use crate::fs::disk::{linked, spelled};
@@ -186,70 +186,6 @@ fn find(p: Find, scope: &Scope) -> Result<Option<Value>, Fault> {
     }
 }
 
-/// The folders a restore is filling now (checkout, seeding, the setup hook, the archived files). A tab that opened in
-/// one would work on files the restore still replaces, a removal would take it apart, and a second restore would redo
-/// it: each asks here first. Process-wide, because sessions open their folder in another crate than the pool's.
-static RESTORING: Mutex<Vec<(PathBuf, watch::Receiver<()>)>> = Mutex::new(Vec::new());
-
-/// Holds `RESTORING` for one folder.
-struct Restoring {
-    path: PathBuf,
-    _held: watch::Sender<()>,
-}
-
-impl Restoring {
-    /// Waits for an earlier restore of the same folder.
-    async fn begin(path: PathBuf) -> Restoring {
-        loop {
-            let earlier = {
-                let mut held = RESTORING.relock();
-                match held.iter().find(|(root, _)| *root == path) {
-                    Some((_, ended)) => ended.clone(),
-                    None => {
-                        let (sender, ended) = watch::channel(());
-                        held.push((path.clone(), ended));
-                        return Restoring {
-                            path,
-                            _held: sender,
-                        };
-                    }
-                }
-            };
-            RestoreEnd(earlier).wait().await;
-        }
-    }
-}
-
-impl Drop for Restoring {
-    fn drop(&mut self) {
-        RESTORING.relock().retain(|(root, _)| *root != self.path);
-    }
-}
-
-/// A restore under way.
-pub struct RestoreEnd(watch::Receiver<()>);
-
-impl RestoreEnd {
-    pub async fn wait(mut self) {
-        while self.0.changed().await.is_ok() {}
-    }
-}
-
-/// Whether any restore runs.
-pub fn restoring_any() -> bool {
-    !RESTORING.relock().is_empty()
-}
-
-/// The restore filling `folder` or a folder it is in.
-pub fn restoring(folder: &Path) -> Option<RestoreEnd> {
-    let folder = folder.to_string_lossy();
-    RESTORING
-        .relock()
-        .iter()
-        .find(|(root, _)| super::cleanup_holds(&root.to_string_lossy(), &folder))
-        .map(|(_, ended)| RestoreEnd(ended.clone()))
-}
-
 #[derive(Deserialize)]
 struct Restore {
     dir: PathBuf,
@@ -298,46 +234,76 @@ fn finish_restore(
     Ok(Restored { restored, skipped })
 }
 
-/// Deletes each replaced file that still is, byte for byte as git stores it, what the checkout wrote. One that somebody
-/// edited, or that git cannot answer for, stays beside the archive's copy.
-async fn drop_untouched(git: &Git, record: &Record, root: entry::RootId, replaced: Vec<Replaced>) {
+/// Deletes each replaced file that still is, byte for byte, what the checkout wrote. One that somebody edited, or that
+/// git cannot answer for, stays beside the archive's copy.
+///
+/// What the checkout wrote is asked from git with its filters applied (line endings, a smudge filter). Comparing the
+/// file's blob instead would call an edit untouched that the filters clean away on the way in.
+async fn drop_untouched(
+    git: &Git,
+    record: &Record,
+    root: entry::RootId,
+    replaced: Vec<Replaced>,
+    held: &Arc<Restoring>,
+) {
     for Replaced { file, aside } in replaced {
-        let now = [
-            "hash-object",
-            "--path",
-            &file,
-            "--",
-            &aside.to_string_lossy(),
-        ]
-        .map(str::to_owned);
-        let Ok(now) = git
-            .text(&record.path, &now.each_ref().map(String::as_str))
-            .await
-        else {
-            continue;
-        };
-        let commits = [Some("HEAD"), record.saved_branch.as_deref()];
-        let mut untouched = false;
-        for commit in commits.into_iter().flatten() {
+        let mut written = Vec::new();
+        for commit in [Some("HEAD"), record.saved_branch.as_deref()]
+            .into_iter()
+            .flatten()
+        {
             let blob = format!("{commit}:{file}");
-            let args = ["rev-parse", "--verify", "--quiet", &blob];
-            untouched |= git
-                .raw(&record.path, &args)
-                .await
-                .is_ok_and(|out| out.code == 0 && out.text().trim() == now.trim());
+            let args = ["cat-file", "--filters", &blob];
+            if let Ok(out) = git.raw(&record.path, &args).await
+                && out.code == 0
+                && !out.truncated
+            {
+                written.push(out.stdout);
+            }
         }
-        if !untouched {
+        if written.is_empty() {
             continue;
         }
-        let worktree = PathBuf::from(&record.path);
-        let _ = blocking(move || {
-            let held = entry::verified_directory(&worktree, root).ok()?;
-            let aside = entry::Entry::in_dir(held, &aside, false).ok()?;
-            // git hashed what a link points to, not the link.
-            (aside.kind().ok()? == entry::Kind::File).then(|| aside.remove().ok())?
-        })
-        .await;
+        let (worktree, held) = (PathBuf::from(&record.path), held.clone());
+        let dropped = blocking(move || {
+            let _held = held;
+            remove_untouched(&worktree, root, &aside, &written)
+        });
+        if let Err(error) | Ok(Err(error)) = dropped.await {
+            eprintln!("[disk-care] kept a replaced {file}: {}", error.message);
+        }
     }
+}
+
+/// Read through one handle, and looked at again right before it goes: a file written to or replaced meanwhile stays.
+fn remove_untouched(
+    worktree: &Path,
+    root: entry::RootId,
+    aside: &Path,
+    written: &[Vec<u8>],
+) -> Result<(), Fault> {
+    let held = entry::verified_directory(worktree, root)?;
+    let aside = entry::Entry::in_dir(held, aside, false).map_err(Fault::io)?;
+    let mut file = aside.file(false).map_err(Fault::io)?;
+    let before = file.metadata().map_err(Fault::io)?;
+    if !written.iter().any(|w| w.len() as u64 == before.len()) {
+        return Ok(());
+    }
+    let mut now = Vec::new();
+    io::Read::read_to_end(&mut file, &mut now).map_err(Fault::io)?;
+    #[cfg(test)]
+    tests::at("compared", &worktree.to_string_lossy());
+    let after = file.metadata().map_err(Fault::io)?;
+    if !written.contains(&now)
+        || after.len() != before.len()
+        || after.modified().map_err(Fault::io)? != before.modified().map_err(Fault::io)?
+        || !aside.still_names(&file).map_err(Fault::io)?
+    {
+        return Ok(());
+    }
+    // On Windows the handle denies deletion.
+    drop(file);
+    aside.remove().map_err(Fault::io)
 }
 
 /// A stored session opens only in the folder its header names. A missing one can
@@ -407,7 +373,7 @@ impl SavedRestore {
         let path = row["path"]
             .as_str()
             .ok_or_else(|| Fault::invalid_params("Missing saved path"))?;
-        let held = Restoring::begin(path.into()).await;
+        let held = Restoring::begin(Path::new(path)).await?;
         let file = dir.join("saved.json");
         let rows = blocking(move || records(&file)).await??;
         Ok(rows
@@ -416,8 +382,9 @@ impl SavedRestore {
             .then_some(SavedRestore { dir, row, held }))
     }
 
+    /// The real folder, also while it is missing.
     pub fn path(&self) -> &Path {
-        &self.held.path
+        self.held.path()
     }
 
     pub async fn run(self) -> Result<Value, Fault> {
@@ -486,17 +453,20 @@ async fn restore_record(dir: PathBuf, row: Value, held: Arc<Restoring>) -> Resul
         eprintln!("momo-core: worktree setup failed: {error}");
     }
     #[cfg(test)]
-    tests::before_archive(&record.path);
+    tests::at("hook ended", &record.path);
     let mut answer = json!({"path":record.path,"branch":if checked["onBranch"]==true{record.branch.clone()}else{None}});
+    let filling = held.clone();
     let (restore, replaced, restored) = blocking(move || {
         // Kept to the last write, also when nobody waits for the answer any more.
-        let _held = held.clone();
+        let _held = filling;
         let (restore, mut replaced) = (Restore { dir, record, root }, Vec::new());
         let restored = finish_restore(&restore, &mut replaced, &scope);
         (restore, replaced, restored)
     })
     .await?;
-    drop_untouched(&git, &restore.record, restore.root, replaced).await;
+    // Also when the archive failed halfway: only copies of what git holds go, the record and the archive stay, and no
+    // later restore would know of them. Under the fence to the end, for no tab may write to them meanwhile.
+    drop_untouched(&git, &restore.record, restore.root, replaced, &held).await;
     answer["archive"] = serde_json::to_value(restored?).map_err(Fault::internal)?;
     Ok(answer)
 }
@@ -560,6 +530,7 @@ pub(super) fn register(registry: &mut Registry) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fence::restoring;
     use super::*;
 
     fn save_session(dir: &Path, repo: &Path, folder: &Path, scope: &Scope) -> Record {
@@ -628,14 +599,14 @@ mod tests {
     }
 
     type Write = Box<dyn FnOnce() + Send>;
-    static BEFORE_ARCHIVE: Mutex<Vec<(String, Write)>> = Mutex::new(Vec::new());
+    static HOOKS: Mutex<Vec<(&str, String, Write)>> = Mutex::new(Vec::new());
 
-    /// Stands in for what happens while the setup hook runs.
-    pub(super) fn before_archive(path: &str) {
+    /// Stands in for what happens as the restore of `path` comes to `step`.
+    pub(super) fn at(step: &str, path: &str) {
         let hook = {
-            let mut hooks = BEFORE_ARCHIVE.relock();
-            let at = hooks.iter().position(|(at, _)| at == path);
-            at.map(|at| hooks.remove(at).1)
+            let mut hooks = HOOKS.relock();
+            let at = hooks.iter().position(|(s, p, _)| *s == step && p == path);
+            at.map(|at| hooks.remove(at).2)
         };
         if let Some(hook) = hook {
             hook();
@@ -688,7 +659,8 @@ mod tests {
     async fn an_edit_made_while_the_worktree_is_restored_is_kept_beside_the_saved_file() {
         let (dir, folder, record) = secret_saved("momo-restore-edited-");
         let file = folder.join("secret.env");
-        BEFORE_ARCHIVE.relock().push((
+        HOOKS.relock().push((
+            "hook ended",
             record.path.clone(),
             Box::new({
                 let file = file.clone();
@@ -714,6 +686,73 @@ mod tests {
         );
         assert!(!folder.join("secret.env.momo-before-restore").exists());
         assert!(records(&dir.join("saved.json")).unwrap().is_empty());
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+    }
+
+    /// The next restore of `record` does `write` to `file` once it has compared the replaced copy of it.
+    fn once_compared(record: &Record, write: impl FnOnce() + Send + 'static) {
+        let hook = ("compared", record.path.clone(), Box::new(write) as Write);
+        HOOKS.relock().push(hook);
+    }
+
+    /// F16: a tab that waited for the restore must not come in while it still deletes copies.
+    #[tokio::test]
+    async fn a_restore_keeps_its_folder_until_the_last_copy_is_gone() {
+        let (dir, folder, record) = secret_saved("momo-restore-fence-");
+        let (seen, at) = std::sync::mpsc::channel();
+        once_compared(&record, {
+            let folder = folder.clone();
+            move || seen.send(restoring(&folder).is_some()).unwrap()
+        });
+        saved_folder(dir.clone(), record.path, true).await.unwrap();
+        assert!(at.try_recv().unwrap(), "the fence was gone");
+        assert!(!folder.join("secret.env.momo-before-restore").exists());
+        assert!(restoring(&folder).is_none());
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+    }
+
+    /// F16: somebody writes to the copy after it was read and before it goes.
+    #[tokio::test]
+    async fn a_replaced_file_written_to_after_it_was_compared_stays() {
+        let (dir, folder, record) = secret_saved("momo-restore-late-edit-");
+        let aside = folder.join("secret.env.momo-before-restore");
+        once_compared(&record, {
+            let aside = aside.clone();
+            move || fs::write(aside, "KEY=typed late\n").unwrap()
+        });
+        saved_folder(dir.clone(), record.path, true).await.unwrap();
+        assert_eq!(fs::read_to_string(aside).unwrap(), "KEY=typed late\n");
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+    }
+
+    /// F16: an edit git's filters clean away on the way in (line endings here) is still an edit.
+    #[tokio::test]
+    async fn an_edit_the_filters_hide_from_git_is_kept() {
+        let (dir, folder, record) = secret_saved("momo-restore-filtered-");
+        let repo = Path::new(&record.repo);
+        crate::git::sh(repo, &["config", "core.autocrlf", "input"]);
+        let file = folder.join("secret.env");
+        HOOKS.relock().push((
+            "hook ended",
+            record.path.clone(),
+            Box::new(move || fs::write(file, "KEY=example\r\n").unwrap()),
+        ));
+        saved_folder(dir.clone(), record.path, true).await.unwrap();
+        let aside = fs::read_to_string(folder.join("secret.env.momo-before-restore"));
+        assert_eq!(aside.unwrap(), "KEY=example\r\n");
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+    }
+
+    /// As on Windows, where the checkout writes other bytes than the blob's.
+    #[tokio::test]
+    async fn a_file_the_checkout_wrote_through_a_filter_leaves_no_copy() {
+        let (dir, folder, record) = secret_saved("momo-restore-crlf-");
+        let repo = Path::new(&record.repo);
+        crate::git::sh(repo, &["config", "core.autocrlf", "true"]);
+        saved_folder(dir.clone(), record.path, true).await.unwrap();
+        let readme = fs::read_to_string(folder.join("README.md")).unwrap();
+        assert_eq!(readme, "hello\r\n");
+        assert!(!folder.join("secret.env.momo-before-restore").exists());
         tree::remove(&dir, false, &Scope::detached()).unwrap();
     }
 

@@ -497,8 +497,14 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             return desktop_launch::probe(method,json!({"cwd":folder()?,"bin":bin,"env":crate::stock::desktop_env(),"action":if kind=="clear_agent_worktrees"{"clear"}else{"list"}})).await;
         }
         _ if git_method(kind).is_some() => {
-            let data =
-                repository::run(&events()?, git_method(kind).unwrap(), folder()?, command).await?;
+            let data = repository::run(
+                &events()?,
+                git_method(kind).unwrap(),
+                tab,
+                folder()?,
+                command,
+            )
+            .await?;
             match kind {
                 "pr_checkout" => {
                     params = json!({"number":command["number"],"repo":data["repo"]});

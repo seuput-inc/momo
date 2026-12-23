@@ -584,7 +584,11 @@ fn drop_set_aside(worktree: &Path, scope: &Scope) {
         let Some(checkout) = name.to_str().and_then(set_aside_of) else {
             continue;
         };
-        let due = own == checkout || std::fs::symlink_metadata(parent.join(checkout)).is_err();
+        let gone = || {
+            let found = std::fs::symlink_metadata(parent.join(checkout));
+            found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
+        let due = own == checkout || gone();
         if !due || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
