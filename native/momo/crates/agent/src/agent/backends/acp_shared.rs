@@ -128,8 +128,8 @@ pub enum AcpLeaseEvent {
     StderrWarning(String),
     /// The underlying shared ACP process exited or crashed.
     ServerExited,
-    /// Synchronization barrier ensuring all prior queued notifications have been processed.
-    Barrier(oneshot::Sender<()>),
+    /// Drain preceding updates and return any terminal provider warning for this prompt.
+    Barrier(oneshot::Sender<Option<String>>),
 }
 
 struct HeldAcpPermReq {
@@ -651,11 +651,12 @@ pub type AcpServerLease = ServerLease<AcpSharedServer>;
 
 impl ServerLease<AcpSharedServer> {
     /// Waits until this lease's delivery task has processed every event queued before this call.
-    pub async fn flush_delivery(&self) {
+    pub async fn flush_delivery(&self) -> Option<String> {
         let (tx, rx) = oneshot::channel();
         if self.queue.push_control_now(AcpLeaseEvent::Barrier(tx)) {
-            let _ = rx.await;
+            return rx.await.ok().flatten();
         }
+        None
     }
 
     pub fn caps(&self) -> AcpServerCaps {
