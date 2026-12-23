@@ -524,7 +524,12 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             }
         }
         _ => bridge_method(kind).ok_or_else(|| {
-            Fault::new("unsupported", format!("Unsupported desktop command {kind}"))
+            if omp && crate::sidecar::LocalCommand::from_page(command).is_some() {
+                // The lane's own command (a transcript page, a queue change), which it declined for now.
+                session::command_declined()
+            } else {
+                Fault::new("unsupported", format!("Unsupported desktop command {kind}"))
+            }
         })?,
     };
     // A non-OMP lane has no bridge: it answers these itself. `read_image_blob` reads a picture its transcript page
@@ -784,6 +789,29 @@ async fn model_roles_use_only_a_supported_bridge_and_review_stays_available() {
     );
     ctx.name_lane("held", None);
     task.await.unwrap();
+}
+
+/// What only the lane can run is "not now" when an omp lane declined it, never "unsupported" (#996).
+#[tokio::test]
+async fn a_declined_lane_command_is_a_passing_refusal_on_omp_only() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    let read = async |command: Value| page(&ctx, "held", &json!({"command":command})).await;
+    let backend = |backend| ctx.with(|pool| pool.entry_mut("held").unwrap().backend = backend);
+    let transcript = json!({"type":"get_transcript_page","fromEnd":true,"limit":50});
+    let removed = json!({"type":"queue_remove","queueId":"q"});
+    backend(Some(crate::agent::BackendId::Omp));
+    for command in [&transcript, &removed] {
+        let answer = read(command.clone()).await.unwrap();
+        assert_eq!(answer["success"], false, "{answer}");
+        assert_eq!(answer["code"], "sidecar_not_ready", "{answer}");
+    }
+    let unknown = read(json!({"type":"no_such_command"})).await.unwrap();
+    assert_eq!(unknown["code"], "unsupported", "{unknown}");
+    backend(Some(crate::agent::BackendId::ProviderCli(
+        crate::agent::ProviderCliKind::Codex,
+    )));
+    let schema = read(json!({"type":"get_settings_schema"})).await.unwrap();
+    assert_eq!(schema["code"], "unsupported", "{schema}");
 }
 
 #[tokio::test]

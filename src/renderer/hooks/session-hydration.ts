@@ -723,7 +723,13 @@ function commitHydration({
 		const prevCursor =
 			!restored && retained.length > merged.length ? messages?.getState().prevCursor : page?.prevCursor;
 		messages?.getState().reconcileFetched(retained, !!prevCursor);
-		messages?.setState({ prevCursor, pageError: null, restoredAt: null, tailVersion: page?.version ?? null });
+		messages?.setState({
+			prevCursor,
+			pageError: null,
+			restoredAt: null,
+			tailVersion: page?.version ?? null,
+			historyRead: true,
+		});
 	}
 	if (eventsUnchanged && stateIsIdle && messages?.getState().liveMessages === before.liveMessages) {
 		messages.getState().clearDeliveredLiveMessages();
@@ -1031,7 +1037,12 @@ async function loadTabSession(
 		!!pageData &&
 		typeof pageData === "object" &&
 		((pageData as MessagesPage).unchanged === true || Array.isArray((pageData as MessagesPage).messages));
-	if (readOnly && !coreOk) {
+	// A failed recovery leaves what the pane shows as it is. A pane that shows neither rows nor a failure has nothing to
+	// keep, and this read may have overtaken its first one: it lands like any first read, so a failure comes with Retry
+	// instead of a skeleton that stays (#996).
+	const held = stores.messages?.getState();
+	const neverRead = !!held && !held.historyRead && held.pageError === null && held.messages.length === 0;
+	if (readOnly && !coreOk && !neverRead) {
 		await subagentsResult;
 		await secondaryResult;
 		return false;

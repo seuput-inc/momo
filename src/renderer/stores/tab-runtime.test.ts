@@ -202,6 +202,34 @@ it("preserves a committed session change acknowledgement when its metadata arriv
 	expect(sessionRuntimeStore<SessionStore>("tab-a", "session")?.getState().sessionId).toBe("committed-session");
 });
 
+it.each([
+	["new_session", {}, true],
+	["new_session", { cancelled: true }, false],
+	["switch_session", {}, false],
+] as const)("knows whether the session %s brought (%o) has a history to wait for (#996)", async (type, data, read) => {
+	const runtime = createTabRuntime("tab-a");
+	const answer = Promise.withResolvers<void>();
+	vi.spyOn(window.omp.rpc, "commandForTab").mockImplementation(async (_tabId, command) => {
+		await answer.promise;
+		return { type: "response", command: command.type, success: true, data };
+	});
+	const sent = runtime.command(type === "new_session" ? { type } : { type, sessionPath: "/s/b.jsonl" });
+	const historyRead = () => sessionRuntimeStore<MessagesStore>("tab-a", "messages")?.getState().historyRead;
+	// A cancelled one keeps its session, so whatever replaces the runtime comes later (a restart). The others' new
+	// session is named by a status push before the answer.
+	if ("cancelled" in data) {
+		answer.resolve();
+		await sent;
+		replaceTabRuntime("tab-a");
+	} else {
+		await Promise.resolve();
+		replaceTabRuntime("tab-a");
+		answer.resolve();
+		await sent;
+	}
+	expect(historyRead()).toBe(read);
+});
+
 it("bounds the whole model handoff and never dispatches a timed-out turn", async () => {
 	vi.useFakeTimers();
 	const runtime = createTabRuntime("tab-a");

@@ -2,11 +2,15 @@
 // the connectivity monitor, the sidecar lane) to the line ranges the functions they name have now. The tool resolves a
 // Rust location by lines only, so a tag names its function after the range (`path:a-b Inst::judge: note`) and this
 // script finds the function again by that name. Run from the repository root after editing one of those files:
-//   bun formal/retag-core.ts
+//   bun formal/retag-core.ts [source file]
+// With a source file only the tags that point into it move; the other tags stay for whoever checks those models again.
 // A label that no longer finds its function stops the run (the step moved or was renamed: read the model's row).
 import * as fs from "node:fs";
 
-const CORE = "native/momo/crates/core/src/";
+const CRATES = "native/momo/crates/";
+const CORE = `${CRATES}core/src/`;
+const RESUME = `${CRATES}agent/src/resume/`;
+const SIDECAR = `${CRATES}agentctl/src/sidecar/`;
 const SPECS = [
 	"formal/turn-resume/tla/TurnResume.tla",
 	"formal/session-listing/tla/SessionListing.tla",
@@ -19,9 +23,9 @@ type Find =
 	| { file: string; after: string; block: string } // the block opened by the first line (after `after`'s fn) that starts so
 	| { file: string; arm: string; to?: string }; // match arms of ends.rs `applies`
 
-const M = `${CORE}resume/machine.rs`;
-const E = `${CORE}resume/ends.rs`;
-const C = `${CORE}resume/connectivity.rs`;
+const M = `${RESUME}machine.rs`;
+const E = `${RESUME}ends.rs`;
+const C = `${RESUME}connectivity.rs`;
 const R = `${CORE}pool/run.rs`;
 const LABELS: Record<string, Find> = {
 	"Inst::launch": { file: M, fn: "launch" },
@@ -51,7 +55,7 @@ const LABELS: Record<string, Find> = {
 	"Inst::fire": { file: M, fn: "fire" },
 	"Inst::drop_wait": { file: M, fn: "drop_wait" },
 	"Inst::cancel_wait": { file: M, fn: "cancel_wait" },
-	"facts::derive_markers": { file: `${CORE}resume/facts.rs`, fn: "derive_markers" },
+	"facts::derive_markers": { file: `${RESUME}facts.rs`, fn: "derive_markers" },
 	"ends::persons_run": { file: E, fn: "persons_run" },
 	"ends::moved_since": { file: E, fn: "moved_since" },
 	"ends::hold_end": { file: E, fn: "hold_end" },
@@ -86,17 +90,17 @@ const LABELS: Record<string, Find> = {
 	"Monitor::reprobe": { file: C, fn: "reprobe" },
 	"Monitor::start_attempt": { file: C, fn: "start_attempt" },
 	"Monitor::attempt": { file: C, fn: "attempt" },
-	"launch::session_open": { file: `${CORE}sidecar/launch.rs`, fn: "session_open" },
-	"Lane::launch": { file: `${CORE}sidecar/lane.rs`, fn: "launch" },
-	"Lane::start_process": { file: `${CORE}sidecar/lane.rs`, fn: "start_process" },
-	"Lane::handle_ready": { file: `${CORE}sidecar/lane.rs`, fn: "handle_ready" },
-	"Lane::observe": { file: `${CORE}sidecar/lane.rs`, fn: "observe" },
-	"Lane::on_child_exit": { file: `${CORE}sidecar/lane.rs`, fn: "on_child_exit" },
-	"Lane::attempt_restart": { file: `${CORE}sidecar/lane.rs`, fn: "attempt_restart" },
-	"Lane::restart": { file: `${CORE}sidecar/lane.rs`, fn: "restart" },
-	"Lane::on_gated": { file: `${CORE}sidecar/lane.rs`, fn: "on_gated" },
-	"Lane::dispose": { file: `${CORE}sidecar/lane.rs`, fn: "dispose" },
-	"Lane::when_all_exited": { file: `${CORE}sidecar/lane.rs`, fn: "when_all_exited" },
+	"launch::session_open": { file: `${SIDECAR}launch.rs`, fn: "session_open" },
+	"Lane::launch": { file: `${SIDECAR}lane.rs`, fn: "launch" },
+	"Lane::start_process": { file: `${SIDECAR}lane.rs`, fn: "start_process" },
+	"Lane::handle_ready": { file: `${SIDECAR}lane.rs`, fn: "handle_ready" },
+	"Lane::observe": { file: `${SIDECAR}lane.rs`, fn: "observe" },
+	"Lane::on_child_exit": { file: `${SIDECAR}lane.rs`, fn: "on_child_exit" },
+	"Lane::attempt_restart": { file: `${SIDECAR}lane.rs`, fn: "attempt_restart" },
+	"Lane::restart": { file: `${SIDECAR}lane.rs`, fn: "restart" },
+	"Lane::on_gated": { file: `${SIDECAR}lane.rs`, fn: "on_gated" },
+	"Lane::dispose": { file: `${SIDECAR}lane.rs`, fn: "dispose" },
+	"Lane::when_all_exited": { file: `${SIDECAR}lane.rs`, fn: "when_all_exited" },
 };
 
 const files = new Map<string, string[]>();
@@ -144,11 +148,13 @@ function resolve(label: string): string {
 	return `${find.file}:${start + 1}-${end + 1}`;
 }
 
+const only = process.argv[2];
+if (only && !Object.values(LABELS).some(find => find.file === only)) throw new Error(`no label points into ${only}`);
 let count = 0;
 for (const spec of SPECS) {
 	const out = fs.readFileSync(spec, "utf8").split("\n").map(line => {
 		const tag = /^(\\\* @code )(native\/\S+?):\d+(?:-\d+)? (\S+?)(:?)( .*)?$/.exec(line);
-		if (!tag || !(tag[3]! in LABELS)) return line;
+		if (!tag || !(tag[3]! in LABELS) || (only && LABELS[tag[3]!]!.file !== only)) return line;
 		count++;
 		return `${tag[1]}${resolve(tag[3]!)} ${tag[3]}${tag[4]}${tag[5] ?? ""}`;
 	});

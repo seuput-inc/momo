@@ -6,7 +6,9 @@ use serde_json::{Map, Value, json, value::RawValue};
 use tokio::sync::oneshot;
 
 use super::super::{GuiBridgeCommand, LocalResult, read_transcript};
-use super::{Command, Lane, Msg, disconnected};
+use super::{
+    Command, Decoded, Identity, Instant, Lane, Msg, SESSION_CHANGING_COMMANDS, Waiter, disconnected,
+};
 use crate::server::Fault;
 
 pub(super) type LocalReply = oneshot::Sender<LocalResult>;
@@ -101,12 +103,120 @@ fn response(kind: Value, id: Option<Value>, data: Data) -> Value {
     frame
 }
 
+/// A page command that came while the session's identity was unknown.
+pub(super) struct UnnamedPage {
+    /// The session omp had named last, the one the page showed when it sent this.
+    session: Option<Identity>,
+    gui: PageGui,
+    command: Value,
+    pub(super) reply: LocalReply,
+}
+
 pub(super) enum Barrier {
     Main(u64, oneshot::Sender<()>),
     Page(LocalReply, Value),
 }
 
 impl Lane {
+    /// A title change or a session change leaves the identity unknown until the next `get_state`. A page command never
+    /// touches a session nobody named (its transcript, its held queue): it waits here while the lane asks omp. Nobody
+    /// else would: the page that reads a transcript sends its own `get_state` beside it, or none at all (#996). It runs
+    /// only when omp then names the session it was sent for (`take_response`), so a title change delays it and a session
+    /// change declines it.
+    pub(super) fn gui_when_named(
+        &mut self,
+        spawn: u64,
+        gui: PageGui,
+        command: Value,
+        reply: LocalReply,
+    ) {
+        if self.session.is_some() {
+            return self.gui_command(spawn, gui, command, reply);
+        }
+        let running = self.running.as_mut().expect("admitted spawn");
+        if running.proc.stdin.is_closed() {
+            // This omp is ending and will name nothing.
+            let _ = reply.send(Ok(None));
+            return;
+        }
+        running.unnamed.push(UnnamedPage {
+            session: self.last_session.clone(),
+            gui,
+            command,
+            reply,
+        });
+        if !self.asking_identity() {
+            self.ask_identity();
+        }
+    }
+
+    /// Whether the lane's own `get_state` (`ask_identity`) is still on its way.
+    fn asking_identity(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| {
+            running.pending.iter().any(|pending| {
+                pending.command.ty == "get_state"
+                    && matches!(pending.waiter, Waiter::Ignore)
+                    && pending.deadline.is_none_or(|at| Instant::now() < at)
+            })
+        })
+    }
+
+    /// Whether omp still has a session change to answer.
+    fn changing_session(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| {
+            let mut pending = running.pending.iter();
+            pending.any(|p| SESSION_CHANGING_COMMANDS.contains(&p.command.ty.as_str()))
+        })
+    }
+
+    /// `on_response`, then the page commands that waited for the identity it may have brought.
+    pub(super) fn take_response(&mut self, frame: &Decoded) -> bool {
+        let was_changing = self.changing_session();
+        let claimed = self.on_response(frame);
+        // omp takes its commands in order: whatever was sent to it now would run behind a session change it has yet to
+        // answer, on the next session. The name it gave meanwhile is the old one's.
+        if self.running.as_ref().is_none_or(|r| r.unnamed.is_empty()) || self.changing_session() {
+            return claimed;
+        }
+        if self.session.is_none() {
+            // A cancelled change leaves the identity unknown as well, and `on_response` asks only behind one that ran.
+            if was_changing && !self.asking_identity() {
+                self.ask_identity();
+            }
+            if self.asking_identity() {
+                return claimed;
+            }
+        }
+        let spawn = self.local_command_spawn();
+        let waiting = self
+            .running
+            .as_mut()
+            .map(|running| std::mem::take(&mut running.unnamed))
+            .unwrap_or_default();
+        for page in waiting {
+            match spawn {
+                _ if page.reply.is_closed() => {}
+                Some(spawn) if self.on_session(page.session.as_ref()) => {
+                    self.gui_command(spawn, page.gui, page.command, page.reply);
+                }
+                // omp is on another session, or could not name one: refused before anything was sent, as a lane that is
+                // not ready does. The page reads the other session anew once it hears of it.
+                _ => {
+                    let _ = page.reply.send(Ok(None));
+                }
+            }
+        }
+        claimed
+    }
+
+    /// Whether omp named `session` as the one it is on.
+    fn on_session(&self, session: Option<&Identity>) -> bool {
+        self.session
+            .as_ref()
+            .zip(session)
+            .is_some_and(|(now, then)| now.same_session(then))
+    }
+
     /// Runs on the lane immediately after local_command_spawn, before any
     /// replacement can take the place of this spawn.
     pub(super) fn gui_command(
