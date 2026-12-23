@@ -151,6 +151,8 @@ test("a conversation opened right after its title changed shows its history, not
 		expect(refused.map(error => error.line)).toEqual([]);
 		expect(errors).toEqual([]);
 	} finally {
+		// A failure above may have left omp silent: it answers again before the app closes.
+		await fs.writeFile(startFile, "{}").catch(() => undefined);
 		await exitApp(app);
 		await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	}
