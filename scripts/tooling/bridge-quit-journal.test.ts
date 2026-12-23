@@ -125,6 +125,13 @@ const never = () => false;
 
 /** A relaunch's restore reopens a card the quit cut (quit-journal.ts `replayCutCardsOnRestore`). */
 describe("the branch a relaunch's restore reads", () => {
+	it("leaves cleared cards alone and keeps their history when reopening a newer card", () => {
+		const cleared = [user, batch({ id: "a", name: "ask" }), started("a"), { type: "reset_boundary" }];
+		expect(replayableBranch(cleared, never)).toBeUndefined();
+		const branch = [...cleared, user, batch({ id: "b", name: "ask" }), started("b")];
+		expect(replayableBranch(branch, never)).toEqual(branch.slice(0, -1));
+	});
+
 	it("hides the start of an ask, so stock replays its batch", () => {
 		const branch = [user, batch({ id: "a", name: "ask" }), started("a"), cut("a")];
 		expect(replayableBranch(branch, never)).toEqual([branch[0], branch[1], branch[3]]);
