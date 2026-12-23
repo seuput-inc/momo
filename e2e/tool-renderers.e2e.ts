@@ -7,9 +7,9 @@ import { exitApp, launchApp } from "./harness";
 // The stock-parity tool renderers (generic card, MCP, think, yield, LSP diagnostics, cfg://,
 // read metadata, ast_grep, eval cells, search limits, lsp failures, wait details, prose devices)
 // fed stock's result `details` through the fake omp's `fixture flow`: each step must render in
-// the live work-card stage and again as its card once the run is over. The default run checks
+// its live row and again as its card once the run is over. The default run checks
 // English on a light window; MOMO_TOOL_CAPTURES=<dir> adds dark and Korean windows and a narrow
-// one, and saves every stage and card there.
+// one, and saves every row and card there.
 const OUT = process.env.MOMO_TOOL_CAPTURES ?? "";
 
 interface Shown {
@@ -26,11 +26,8 @@ interface Step {
 	error?: boolean;
 	/** Language-neutral evidence the renderer drew this step's details. */
 	shows: Shown;
-	/**
-	 * What the live stage shows instead, when it differs: `calm` for a tool the stage keeps a calm
-	 * line for; edits and writes show their change there and leave diagnostics to the card.
-	 */
-	stage?: Shown | "calm";
+	/** Check the actual change or file contents live, then metadata in the finished summary. */
+	live?: Shown;
 }
 
 // Shapes from stock's `omp gallery` fixtures, as StockParityRenderers.test.tsx uses them.
@@ -89,7 +86,7 @@ const STEPS: Step[] = [
 		text: "Updated src/auth.ts",
 		details: { diff: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;", diagnostics },
 		shows: { selector: "[data-tool-diagnostics]", text: "Cannot find name 'Session'" },
-		stage: { text: "const a = 2;" },
+		live: { text: "const a = 2;" },
 	},
 	{
 		id: "r1",
@@ -105,8 +102,7 @@ const STEPS: Step[] = [
 			truncated: true,
 		},
 		shows: { selector: "[data-read-meta]", text: "example.com" },
-		// The stage shows what was read; the card heads it with the URL's metadata.
-		stage: { text: "# Docs" },
+		live: { text: "# Docs" },
 	},
 	{
 		id: "w1",
@@ -115,7 +111,7 @@ const STEPS: Step[] = [
 		text: "Wrote bin/run.sh",
 		details: { madeExecutable: true, diagnostics },
 		shows: { selector: "[data-tool-diagnostics]", text: "Cannot find name 'Session'" },
-		stage: { text: "echo hi" },
+		live: { text: "echo hi" },
 	},
 	{
 		id: "c1",
@@ -164,7 +160,7 @@ const STEPS: Step[] = [
 		text: "advisor:\n  enabled: true\n  model: smol",
 		details: { cfg: { path: "advisor", count: 2, modified: 1 } },
 		shows: { selector: "[data-read-meta]", text: "2" },
-		stage: { text: "smol" },
+		live: { text: "smol" },
 	},
 	{
 		id: "v1",
@@ -255,7 +251,6 @@ const STEPS: Step[] = [
 			agents: [{ id: "Scout", parentId: "Main", ageMs: 3_000, live: true }],
 		},
 		shows: { selector: '[role="progressbar"]', text: "" },
-		stage: "calm",
 	},
 	{
 		id: "p1",
@@ -303,7 +298,7 @@ async function capture(target: Page | Locator, name: string): Promise<void> {
 }
 
 for (const variant of VARIANTS)
-	test(`tool renderers in the work stage and their cards (${variant.name})`, async () => {
+	test(`tool renderers in live rows and finished cards (${variant.name})`, async () => {
 		test.setTimeout(180_000);
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), `momo-tools-${variant.name}-`));
 		const project = path.join(root, "project");
@@ -343,7 +338,7 @@ for (const variant of VARIANTS)
 			await input.press("Enter");
 			const card = page.locator(".omp-execution-group");
 			await expect(card).toHaveCount(1, { timeout: 15_000 });
-			const stage = card.locator(".omp-work-stage");
+			const live = page.locator(".omp-execution-group[data-live-steps]");
 			for (const [index, step] of STEPS.entries()) {
 				await op({ op: "call", id: step.id, name: step.name, args: step.args });
 				await op({
@@ -353,11 +348,26 @@ for (const variant of VARIANTS)
 					details: step.details,
 					error: step.error === true,
 				});
-				if (step.stage !== "calm") {
-					// The stage keeps the step it just finished until the next one starts.
-					await expectShown(stage, step.stage ?? step.shows, step);
-					await capture(stage, `${variant.name}-stage-${String(index).padStart(2, "0")}-${step.id}-${step.name}`);
+				const row = live.locator(`[data-tool-call-id="${step.id}"]`);
+				const header = row.locator(".omp-tool-header");
+				await expect(header.locator(`[data-step-state="${step.error ? "error" : "done"}"]`)).toBeVisible();
+				await expect(live.locator(".omp-work-head, .omp-execution-group-header")).toHaveCount(0);
+				await expect(live.locator('.omp-thinking-block--pulse [data-step-state="running"]')).toBeVisible();
+				await header.press("Enter");
+				await expect(header).toHaveAttribute("aria-expanded", "true");
+				if (step.id === "w1") {
+					const file = row.getByRole("button", {
+						name: variant.language === "ko" ? "파일 내용" : "File content",
+						exact: true,
+					});
+					await expect(file).toHaveAttribute("aria-expanded", "false");
+					await file.press("Enter");
+					await expect(file).toHaveAttribute("aria-expanded", "true");
 				}
+				await expectShown(row, step.live ?? step.shows, step);
+				await capture(row, `${variant.name}-stage-${String(index).padStart(2, "0")}-${step.id}-${step.name}`);
+				await header.press("Enter");
+				await expect(header).toHaveAttribute("aria-expanded", "false");
 			}
 			await op({ op: "reply", text: "Every renderer ran." });
 			await expect(card).toHaveAttribute("data-state", "complete");
