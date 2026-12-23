@@ -9,7 +9,7 @@ import { isRenderableMessageText } from "../../../lib/messages";
 import { awaitedInput, useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
 import { selectToolEntry, type ToolEntry, useToolsStore } from "../../../stores/tools";
-import { Collapse, DisclosureButton, LiveText } from "../../common";
+import { Collapse, DisclosureButton } from "../../common";
 import { ReadGroupCard } from "../../tools/renderers/ReadGroupCard";
 import {
 	ROW_VERB_CLASS,
@@ -19,7 +19,7 @@ import {
 	ToolCard,
 	ToolStatusIcon,
 } from "../../tools/ToolCard";
-import { LivePreviewContext, useStageCall } from "../LiveStepPeek";
+import { LivePreviewContext, useStageCall, WorkProgress } from "../LiveStepPeek";
 import { MessageBubble } from "../MessageBubble";
 import { ReasoningRow, reasoningDisclosureKey } from "../reasoning/ReasoningRow";
 import { UsageRow } from "../UsageRow";
@@ -374,15 +374,18 @@ export const StepGroups = memo(function StepGroups({
 	const t = useT();
 	const mode = useContext(LivePreviewContext);
 	const preview = folded || mode !== null;
-	const limit = mode === "wait" ? PREVIEW_ROWS - 1 : PREVIEW_ROWS;
+	const limit = mode === "wait" || mode === "thinking" ? PREVIEW_ROWS - 1 : PREVIEW_ROWS;
 	const list = useRef<HTMLDivElement>(null);
 	useListMotion(list, { selector: ":scope > [data-flip-key]", enter: true });
 	const readTargets = useMessagesStore(state => state.readTargets);
 	const grouped = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
 	const live = useToolsStore(state => (preview ? state.liveTools : null));
 	const approval = useExtensionUiStore(state => preview && awaitedInput(state) === "approval");
+	// A reply takes over the progress cue, but without tools the reasoning row is still
+	// the whole preview. Keep its disclosure mounted through the first reply token.
 	const previewTools =
-		mode !== null || (preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message")));
+		(mode !== null && mode !== "progress") ||
+		(preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message")));
 	const { rows, between } = useMemo(
 		() =>
 			previewTools && live
@@ -400,7 +403,7 @@ export const StepGroups = memo(function StepGroups({
 	const staged = !preview && (firstTool >= 0 || liveCards.length > 1) && liveCards.at(-1)?.id === stageCall;
 	const streaming = staged ? liveCards.slice(0, -1) : liveCards;
 	// Only a thinking-only preview still needs a limit here. Tool previews were selected above.
-	const showThinking = liveThinking && !previewTools;
+	const showThinking = liveThinking && (!previewTools || mode === "thinking");
 	const start = preview && !previewTools ? Math.max(0, count + Number(showThinking) - limit) : 0;
 	const mounted = useMountedCount(count, preview);
 	const shown: ReactNode[] = [];
@@ -431,15 +434,7 @@ export const StepGroups = memo(function StepGroups({
 	for (const card of preview ? streaming.slice(-limit) : streaming) {
 		add(card.id, <ToolCard args={card.args} runningIndicator="dot" toolCallId={card.id} toolName={card.name} />);
 	}
-	if (between) {
-		add(
-			"live:thinking",
-			<div className="omp-thinking-block omp-thinking-block--pulse flex items-center text-sc-sm text-(--sc-text-subtle)">
-				<ToolStatusIcon kindIcon={null} runningIndicator="dot" state="running" />
-				<LiveText className="omp-thinking-state" state="turn" text={t("chat.thinking.live")} />
-			</div>,
-		);
-	}
+	if (between) add("live:thinking", <WorkProgress />);
 	return shown.length || (!mode && quietUsage) ? (
 		<div className="omp-process-group" ref={appendOnly && preview ? list : undefined}>
 			{shown}

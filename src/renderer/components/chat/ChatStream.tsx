@@ -1674,7 +1674,8 @@ export const ProcessGroup = memo(function ProcessGroup({
 		liveCards.length === 0
 			? row.toolCallIds
 			: [...row.toolCallIds, ...liveCards.map(card => card.id).filter(id => !known.has(id))];
-	const hasWork = row.messages.length > 0 || liveCards.length > 0 || hasThinking || !!row.routedSkills?.length;
+	const liveThinking = hasThinking && (!hideThinking || !hasText);
+	const hasWork = row.messages.length > 0 || liveCards.length > 0 || liveThinking || !!row.routedSkills?.length;
 	return (
 		<>
 			{streaming && answerFirst && hasText ? <StreamingReply /> : null}
@@ -1710,7 +1711,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 									appendOnly={live}
 									messages={row.messages}
 									liveCards={liveCards}
-									liveThinking={hasThinking && (!hideThinking || !hasText)}
+									liveThinking={liveThinking}
 									quietUsage={quietUsage}
 								/>
 							</ExecutionGroup>
@@ -2018,8 +2019,7 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
 			.join(" ");
 	} else if (awaitingModelSince != null) {
 		if (attached) return null;
-		// The card's own head in the exact frame the work card mounts in (the work row's
-		// turn and group wrappers), so the run fills it in place.
+		// Keep the pending line in the same frame as the first live step.
 		return (
 			<div className={WORK_TURN_CLASS} data-awaiting-card>
 				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">

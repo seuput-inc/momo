@@ -29,6 +29,7 @@ Object.assign(HTMLElement.prototype, { focus() {} });
 // React DOM must initialize only after the linkedom browser globals exist.
 const { createRoot } = await import("react-dom/client");
 const { LiveStepPeek, WorkCardPending } = await import("./LiveStepPeek");
+const { StepGroups } = await import("./work/StepGroups");
 const stylesheet = readStyles("components");
 const rule = (selector: string) =>
 	stylesheet.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]+)\\}`))?.[1] ?? "";
@@ -202,25 +203,14 @@ it("#4 reserves the head's sub line for the whole run and folds it with the stag
 	);
 });
 
-it("#16 counts the whole run in the head and the step on its heading", async () => {
+it("keeps the step clock on the tool while the summary clock is hidden", async () => {
 	await tools([
 		["one", bash("echo one", { startTime: 1_000, status: "done", endTime: 7_000 })],
 		["two", bash("echo two", { startTime: 8_000 })],
 	]);
 	await show(<LiveStepPeek thinkingLive={false} toolCallIds={["one", "two"]} summaryRow={<span>2 steps</span>} />);
-	expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("Working for 9s");
-	expect(container.querySelector(".omp-work-head .omp-work-clock")).toBeNull();
+	expect(container.querySelector(".omp-work-head-clock, .omp-work-head .omp-work-clock")).toBeNull();
 	expect(container.querySelector(".omp-work-surface .omp-work-clock")?.textContent).toBe("2s");
-	await show(
-		<LiveStepPeek
-			thinkingLive={false}
-			toolCallIds={["one", "two"]}
-			runStartedAt={0}
-			summaryRow={<span>2 steps</span>}
-		/>,
-	);
-	expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("Working for 10s");
-	expect(rule(".omp-work-head-clock")).toContain("font-size: var(--sc-font-xs)");
 	expect(rule(".omp-execution-group-header--embedded")).toContain("font-size: var(--sc-font-xs)");
 });
 
@@ -469,12 +459,12 @@ it("#22 #24 insets the lane placeholder and aligns the card with the reply text"
 	expect(stylesheet).not.toMatch(/\.omp-live-step \{\s*margin-inline-start/);
 });
 
-it("#38 the pending frame is the card's own head, not a bare spinner", async () => {
+it("renders one pending line before the first event without the work header", async () => {
 	await show(<WorkCardPending />);
 	const card = container.querySelector(".omp-live-step[data-pending]");
 	expect(card?.getAttribute("data-state")).toBe("running");
-	expect(card?.querySelector(".omp-work-head .omp-work-narrative")?.textContent).toBe("Thinking…");
-	expect(card?.querySelector(".omp-work-sub-shell")).not.toBeNull();
+	expect(card?.querySelector(".omp-thinking-state")?.textContent).toBe("Thinking…");
+	expect(card?.querySelector(".omp-work-head, .omp-work-sub-shell")).toBeNull();
 	expect(container.querySelector(".animate-spin")).toBeNull();
 });
 
@@ -483,27 +473,29 @@ it("says a request the model has not answered for a while as that wait, and thin
 		await act(async () => useMessagesStore.setState({ turnMeter: { ...EMPTY_TURN_METER, modelWaitSince: since } }));
 		await flush();
 	};
-	const head = () => container.querySelector(".omp-work-head .omp-work-narrative")?.textContent;
+	const pending = () => container.querySelector("[data-pending]")?.textContent;
 	try {
-		// Sent, not answered for 2 min 30 s: the pending frame (before the model's first event) says the wait.
 		await wait(Date.now() - 150_000);
 		await show(<WorkCardPending />);
-		expect(head()).toBe("Waiting for the model's response · 2m");
-		// A request out for a few seconds is the normal case: no words flash, the head stays "Thinking…".
+		expect(pending()).toBe("Waiting for the model's response · 2m");
+		expect(container.querySelector(".omp-work-head, .omp-thinking-state")).toBeNull();
 		await wait(Date.now() - 5_000);
-		expect(head()).toBe("Thinking…");
-		// Answered (or never sent): thinking.
+		expect(pending()).toBe("Thinking…");
 		await wait(null);
-		expect(head()).toBe("Thinking…");
-		// The running card between steps (the next call's request out for 40 s) says the same wait, with no thinking line.
+		expect(pending()).toBe("Thinking…");
 		await wait(Date.now() - 40_000);
-		await show(<LiveStepPeek thinkingLive toolCallIds={[]} />);
-		expect(head()).toBe("Waiting for the model's response · 40s");
-		expect(container.querySelector(".omp-work-sub")?.textContent ?? "").not.toContain("Thinking");
+		await show(
+			<LiveStepPeek thinkingLive inlineSteps="tools" toolCallIds={[]}>
+				<StepGroups messages={[]} />
+			</LiveStepPeek>,
+		);
+		expect(container.querySelector(".omp-work-sub")?.textContent).toBe("Waiting for the model's response · 40s");
+		expect(container.querySelector(".omp-work-head, .omp-thinking-state")).toBeNull();
 		await wait(null);
-		expect(head()).toBe("Thinking…");
+		expect(container.querySelector(".omp-work-sub")).toBeNull();
+		expect(container.querySelectorAll(".omp-thinking-state")).toHaveLength(1);
 	} finally {
-		useMessagesStore.setState({ turnMeter: EMPTY_TURN_METER });
+		await act(async () => useMessagesStore.setState({ turnMeter: EMPTY_TURN_METER }));
 	}
 });
 

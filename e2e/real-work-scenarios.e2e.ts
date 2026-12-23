@@ -105,10 +105,9 @@ async function capture(page: Page, name: string): Promise<void> {
 }
 
 interface CardProbe {
-	/** Distinct running card elements (the pending head excluded) seen since the last reset. */
+	/** Distinct running card elements (the pending row excluded) seen since the last reset. */
 	mounts: number;
-	/** The thinnest the running head's narrative got: the incoming layer over the outgoing one. */
-	minNarrative: number;
+	liveHeaders: number;
 	missingProgress: number;
 	frames: number;
 }
@@ -116,7 +115,7 @@ interface CardProbe {
 /** Per-frame probe of the running work card, read and reset once per scenario. */
 async function installCardProbe(page: Page): Promise<void> {
 	await page.evaluate(() => {
-		const probe = { mounts: 0, minNarrative: 1, missingProgress: 0, frames: 0 };
+		const probe = { mounts: 0, liveHeaders: 0, missingProgress: 0, frames: 0 };
 		Reflect.set(window, "__ompCardProbe", probe);
 		const seen = new WeakSet<Element>();
 		const tick = () => {
@@ -128,37 +127,24 @@ async function installCardProbe(page: Page): Promise<void> {
 					seen.add(card);
 					probe.mounts++;
 				}
-				const group = card.parentElement;
-				if (group?.hasAttribute("data-live-steps")) {
-					const marks = [
-						...group.querySelectorAll(
-							'.omp-work-status[data-state="running"], .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
-						),
-					];
-					const reply = group
-						.closest(".omp-transcript-scroll")
-						?.querySelector(".omp-streaming-turn .omp-streaming");
-					if (reply?.textContent?.trim()) marks.push(reply);
-					if (
-						!marks.some(
-							mark =>
-								mark.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
-								mark.getBoundingClientRect().width &&
-								mark.getBoundingClientRect().height,
-						)
+				const group = card.parentElement!;
+				if (group.querySelector(".omp-work-head, .omp-execution-group-header")) probe.liveHeaders++;
+				const marks = [
+					...group.querySelectorAll(
+						'.omp-thinking-state, .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
+					),
+				];
+				const reply = group.closest(".omp-transcript-scroll")?.querySelector(".omp-streaming-turn .omp-streaming");
+				if (reply?.textContent?.trim()) marks.push(reply);
+				if (
+					!marks.some(
+						mark =>
+							mark.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+							mark.getBoundingClientRect().width &&
+							mark.getBoundingClientRect().height,
 					)
-						probe.missingProgress++;
-				} else {
-					const opacity = (selector: string) => {
-						const layer = card.querySelector<HTMLElement>(`.omp-work-head .omp-work-frame${selector}`);
-						return layer ? Number(getComputedStyle(layer).opacity) : 0;
-					};
-					const incoming = opacity("[data-incoming]");
-					probe.minNarrative = Math.min(
-						probe.minNarrative,
-						incoming + opacity("[data-outgoing]") * (1 - incoming),
-					);
-				}
+				)
+					probe.missingProgress++;
 				probe.frames++;
 			}
 			requestAnimationFrame(tick);
@@ -171,7 +157,7 @@ async function takeCardProbe(page: Page): Promise<CardProbe> {
 	return page.evaluate(() => {
 		const probe = Reflect.get(window, "__ompCardProbe") as CardProbe;
 		const taken = { ...probe };
-		Object.assign(probe, { mounts: 0, minNarrative: 1, missingProgress: 0, frames: 0 });
+		Object.assign(probe, { mounts: 0, liveHeaders: 0, missingProgress: 0, frames: 0 });
 		return taken;
 	});
 }
@@ -271,9 +257,9 @@ test("real omp work scenarios on the small model", async () => {
 		}
 		Object.assign(liveRows, await transcriptRows(page));
 		await fs.writeFile(path.join(evidence, "card-probes.json"), JSON.stringify(probes, null, 2));
-		// Whatever the model does, the thinking head or live disclosure stays visible.
+		// Progress stays visible without a summary header throughout the run.
 		for (const [name, probe] of Object.entries(probes)) {
-			expect.soft(probe.minNarrative, `${name} narrative visibility`).toBeGreaterThanOrEqual(0.999);
+			expect.soft(probe.liveHeaders, `${name} frames with a live summary header`).toBe(0);
 			expect.soft(probe.missingProgress, `${name} frames without visible progress`).toBe(0);
 		}
 		const tabs = await page.evaluate(() => window.omp.tabs.list());

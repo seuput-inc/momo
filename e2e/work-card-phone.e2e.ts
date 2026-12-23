@@ -75,7 +75,9 @@ for (const fail of shots ? [false, true] : []) {
 			await phone.keyboard.type("fixture work view");
 			// A phone's Enter is a newline: the Send button sends.
 			await phone.getByRole("button", { name: /^(Send|보내기)$/ }).click();
-			await expect(phone.locator(".omp-work-sub")).toBeVisible({ timeout: 30_000 });
+			await expect(
+				phone.locator('.omp-execution-group[data-state="running"] .omp-process-group .omp-thinking-state'),
+			).toBeVisible({ timeout: 30_000 });
 			const tab = (await phone.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
 			if (!tab) throw new Error("Missing work tab");
 			for (let index = 0; index < 14; index++)

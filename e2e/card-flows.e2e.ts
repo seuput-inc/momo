@@ -51,9 +51,8 @@ async function launch(root: string, extraEnv: Record<string, string> = {}): Prom
 }
 
 /**
- * Every frame: each top-level card's state, head narrative, sub line, summary, head height and
- * narrative visibility; a change is one transition. Clocks are sampled once a second. Frame gaps
- * over 50 ms and long animation frames are kept with their times.
+ * Track each top-level card's state, progress line and finished summary on every frame.
+ * Record each transition, frame gap over 50 ms and long animation frame with its time.
  */
 async function installProbe(page: Page): Promise<void> {
 	await page.evaluate(() => {
@@ -62,8 +61,8 @@ async function installProbe(page: Page): Promise<void> {
 			gaps: [] as { at: number; gap: number }[],
 			longFrames: [] as { at: number; duration: number; blocking: number }[],
 			transitions: [] as { at: number; card: number; pane: string; sig: string }[],
-			clocks: [] as { at: number; card: number; clock: string }[],
 			minNarrative: {} as Record<number, number>,
+			liveHeaders: 0,
 			missingProgress: 0,
 			mounts: 0,
 		};
@@ -81,15 +80,12 @@ async function installProbe(page: Page): Promise<void> {
 		const ids = new WeakMap<Element, number>();
 		const signatures = new Map<number, string>();
 		let last = performance.now();
-		let lastClock = 0;
 		const text = (root: Element, selector: string) => root.querySelector(selector)?.textContent?.trim() ?? "";
 		const tick = (now: number) => {
 			const gap = now - last;
 			last = now;
 			probe.frames++;
 			if (gap > 50) probe.gaps.push({ at: Math.round(now), gap: Math.round(gap) });
-			const sampleClock = now - lastClock > 1000;
-			if (sampleClock) lastClock = now;
 			for (const group of document.querySelectorAll<HTMLElement>(".omp-execution-group")) {
 				const card = group.querySelector<HTMLElement>(":scope > .omp-live-step");
 				if (!card) continue;
@@ -101,9 +97,10 @@ async function installProbe(page: Page): Promise<void> {
 				const pane = group.closest<HTMLElement>("[data-tab-id]")?.dataset.tabId ?? "";
 				const head = card.querySelector<HTMLElement>(":scope > .omp-work-head");
 				if (group.dataset.state === "running" && group.checkVisibility({ checkVisibilityCSS: true })) {
+					if (head || group.querySelector(".omp-execution-group-header")) probe.liveHeaders++;
 					const marks = [
 						...group.querySelectorAll(
-							'.omp-work-status[data-state="running"], .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
+							'.omp-thinking-state, .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
 						),
 					];
 					const reply = group
@@ -131,7 +128,7 @@ async function installProbe(page: Page): Promise<void> {
 				const sig = [
 					group.dataset.state,
 					narrative,
-					text(card, ".omp-work-sub"),
+					text(group, ".omp-thinking-state, .omp-live-step > .omp-work-sub"),
 					group.querySelector(".omp-execution-group-header")?.getAttribute("aria-label") ?? "",
 					`h${head?.offsetHeight ?? 0}`,
 					`lanes:${[...card.querySelectorAll(".omp-work-card-button")].map(lane => lane.textContent?.trim()).join(" | ")}`,
@@ -139,10 +136,6 @@ async function installProbe(page: Page): Promise<void> {
 				if (signatures.get(id) !== sig) {
 					signatures.set(id, sig);
 					probe.transitions.push({ at: Math.round(now), card: id, pane, sig });
-				}
-				if (sampleClock) {
-					const clock = head ? text(head, ".omp-work-head-clock") : "";
-					if (clock) probe.clocks.push({ at: Math.round(now), card: id, clock });
 				}
 			}
 			requestAnimationFrame(tick);
@@ -154,6 +147,7 @@ async function installProbe(page: Page): Promise<void> {
 async function saveProbe(page: Page, name: string): Promise<void> {
 	const probe = await page.evaluate(() => Reflect.get(window, "__cardProbe"));
 	await fs.writeFile(path.join(OUT, `${name}-probe.json`), JSON.stringify(probe, null, 1));
+	expect(probe.liveHeaders, "frames with a live summary header").toBe(0);
 	expect(probe.missingProgress, "frames without visible progress").toBe(0);
 }
 
@@ -639,7 +633,6 @@ test("relaunching the app mid-run", async () => {
 			groups.map(group => ({
 				state: (group as HTMLElement).dataset.state,
 				head: group.querySelector(".omp-work-head .omp-work-narrative")?.textContent,
-				clock: group.querySelector(".omp-work-head-clock")?.textContent ?? null,
 				summary: group.querySelector(".omp-execution-group-header")?.getAttribute("aria-label"),
 				lanes: [...group.querySelectorAll(".omp-work-card-button")].map(lane => lane.textContent),
 			})),

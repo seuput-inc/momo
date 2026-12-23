@@ -51,7 +51,7 @@ async function withLiveWorkApp(
 }
 
 // A multi-step turn must keep one running work group and one work card: the
-// pending head, then the run's card, which its streaming row hands to its history row intact.
+// pending row, then the run's card, which its streaming row hands to its history row intact.
 test("a multi-step turn keeps one live work group and work surface", async () => {
 	await withLiveWorkApp(0, async page => {
 		await page.evaluate(() => {
@@ -86,13 +86,13 @@ test("a multi-step turn keeps one live work group and work surface", async () =>
 			const w = window as unknown as { __probe: string[]; __panels: number };
 			return { probe: w.__probe, panelMounts: w.__panels };
 		});
-		// Never two work groups; the pending head and one card, never a remount.
+		// Never two work groups; the pending row and one card, never a remount.
 		expect(result.probe.filter(state => !state.startsWith("groups=0") && !state.startsWith("groups=1"))).toEqual([]);
 		expect(result.panelMounts).toBeLessThanOrEqual(2);
 	});
 });
 
-test("opening the thinking header still leads to three rows and a focused tool", async () => {
+test("opening the thinking row still leads to three rows and a focused tool", async () => {
 	await withLiveWorkApp(
 		0,
 		async page => {
@@ -100,9 +100,11 @@ test("opening the thinking header still leads to three rows and a focused tool",
 			await input.fill("fixture work view");
 			await input.press("Enter");
 			const group = page.locator(".omp-execution-group").last();
-			const header = group.locator(".omp-execution-group-header");
-			await header.press("Enter");
-			await expect(header).toHaveAttribute("aria-expanded", "true");
+			const thought = group.locator(".omp-thinking-header");
+			await thought.press("Enter");
+			await expect(thought).toHaveAttribute("aria-expanded", "true");
+			await expect(group.locator(".omp-thinking-body")).toContainText("Preparing the workspace");
+			await expect(thought).toBeFocused();
 			const next = () => page.evaluate(() => window.omp.rpc.command({ type: "bash", command: "fixture:work-next" }));
 			for (const [index, kind] of [
 				"bash",
@@ -193,24 +195,23 @@ test("the live work surface never stretches the transcript below its rows", asyn
 	});
 });
 
+interface LiveFrame {
+	at: number;
+	card: number;
+	header: boolean;
+	progress: boolean;
+	rows: number;
+	pending: boolean;
+	step: string;
+}
+
 test("live work follows tool kinds and streams output", async () => {
 	test.setTimeout(process.env.MOMO_WORK_SCREENSHOTS ? 300_000 : 120_000);
 	await withLiveWorkApp(0, async page => {
 		const directory = process.env.MOMO_WORK_SCREENSHOTS;
-		// Every painted frame records progress, the number of rows, the head's
-		// height and how much of the head's narrative shows (the opaque incoming layer over the
-		// outgoing one: in + out × (1 − in)).
+		// Catch even a single frame with a summary header or a gap in progress.
 		await page.evaluate(() => {
-			const samples: {
-				at: number;
-				card: number;
-				head: number;
-				progress: boolean;
-				rows: number;
-				narrative: number;
-				pending: boolean;
-				step: string;
-			}[] = [];
+			const samples: LiveFrame[] = [];
 			const sampler = { samples, running: true };
 			Reflect.set(window, "__ompCardFrames", sampler);
 			// Which card element a frame saw: a remount shows up as a new number.
@@ -224,7 +225,7 @@ test("live work follows tool kinds and streams output", async () => {
 					const group = card.parentElement!;
 					const marks = [
 						...group.querySelectorAll(
-							'.omp-work-status[data-state="running"], .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
+							'.omp-thinking-state, .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
 						),
 					];
 					const reply = group
@@ -234,22 +235,13 @@ test("live work follows tool kinds and streams output", async () => {
 					const progress = marks.some(
 						mark => mark.checkVisibility({ checkVisibilityCSS: true }) && mark.getBoundingClientRect().height > 0,
 					);
-					const opacity = (selector: string) => {
-						const layer = card.querySelector<HTMLElement>(`.omp-work-head .omp-work-frame${selector}`);
-						return layer ? Number(getComputedStyle(layer).opacity) : 0;
-					};
-					const incoming = opacity("[data-incoming]");
-					const narrative = card.hasAttribute("data-pending")
-						? Number(!!card.querySelector(".omp-work-narrative")?.checkVisibility({ checkOpacity: true }))
-						: incoming + opacity("[data-outgoing]") * (1 - incoming);
 					samples.push({
 						at: performance.now(),
 						card: cards.get(card) ?? -1,
-						head: card.querySelector<HTMLElement>(":scope > .omp-work-head")?.offsetHeight ?? 0,
+						header: !!group.querySelector(".omp-work-head, .omp-execution-group-header"),
 						progress,
 						rows: group.querySelectorAll(".omp-process-group > [data-flip-key], .omp-live-step > .omp-work-sub")
 							.length,
-						narrative,
 						pending: card.hasAttribute("data-pending"),
 						step: card.dataset.surface ?? "",
 					});
@@ -292,7 +284,8 @@ test("live work follows tool kinds and streams output", async () => {
 			}
 		};
 		await expect(surface).toHaveAttribute("data-surface", "thinking");
-		await expect(surface.locator(".omp-work-sub")).toContainText("Preparing the workspace");
+		await expect(group.locator(".omp-process-group .omp-thinking-state")).toBeVisible();
+		await expect(group.locator(".omp-work-head, .omp-execution-group-header")).toHaveCount(0);
 		await expect(surface.locator(".omp-work-stage")).toHaveCount(0);
 		await capture("thinking");
 		const kinds = [
@@ -384,16 +377,7 @@ test("live work follows tool kinds and streams output", async () => {
 		const frames = await page.evaluate(() => {
 			const sampler = Reflect.get(window, "__ompCardFrames") as {
 				running: boolean;
-				samples: {
-					at: number;
-					card: number;
-					head: number;
-					progress: boolean;
-					rows: number;
-					narrative: number;
-					pending: boolean;
-					step: string;
-				}[];
+				samples: LiveFrame[];
 			};
 			sampler.running = false;
 			return sampler.samples;
@@ -404,24 +388,24 @@ test("live work follows tool kinds and streams output", async () => {
 		console.log(
 			`[live-work] frames=${frames.length} span=${Math.round(spanMs)}ms fps=${spanMs > 0 ? ((frames.length - 1) / (spanMs / 1000)).toFixed(1) : "n/a"}`,
 		);
-		// One sample per animation frame: enough of them to judge the heights below, not a frame rate. A hosted
+		// One sample per animation frame: enough of them to judge the transitions below, not a frame rate. A hosted
 		// runner's virtual GPU paints 40 to 75 in this run; a busy Mac 67 to 83 (21 Oct 2026, it once read over 100).
 		expect(frames.length).toBeGreaterThan(40);
-		// The thinking head gives way to the tool rows with no gap in progress.
-		const firstTool = frames.findIndex(frame => frame.head === 0);
-		expect(firstTool).toBeGreaterThan(0);
-		const thinking = frames.slice(0, firstTool);
-		expect(new Set(thinking.map(frame => frame.head)).size, "thinking head heights").toBe(1);
+		expect(
+			frames.filter(frame => frame.header),
+			"frames with a live summary header",
+		).toEqual([]);
 		expect(
 			frames.filter(frame => !frame.progress),
 			"frames missing progress",
 		).toEqual([]);
-		expect(frames.slice(firstTool).every(frame => frame.head === 0 && frame.rows >= 1 && frame.rows <= 3)).toBe(true);
-		// One card for the whole run: the streaming row finalizes into its history row under the
-		// same element (the pending head before it is a separate placeholder in the same frame).
-		expect(new Set(frames.filter(frame => !frame.pending).map(frame => frame.card)).size, "card mounts").toBe(1);
-		// The pending and thinking heads keep the whole narrative visible.
-		expect(Math.min(...thinking.map(frame => frame.narrative)), "narrative visibility").toBeGreaterThanOrEqual(0.999);
+		// The first event replaces the pending row. The same card then carries the
+		// thinking row and the tool list through the handoff to history.
+		const live = frames.filter(frame => !frame.pending);
+		expect(live.some(frame => frame.step === "thinking" && frame.rows === 1)).toBe(true);
+		expect(live.some(frame => frame.step === "bash")).toBe(true);
+		expect(live.every(frame => frame.rows >= 1 && frame.rows <= 3)).toBe(true);
+		expect(new Set(live.map(frame => frame.card)).size, "card mounts").toBe(1);
 		// Exercise the exact drag-to-split path, including a 2×2 pane layout.
 		if (directory) {
 			const tabs = await page.evaluate(() => window.omp.tabs.list());

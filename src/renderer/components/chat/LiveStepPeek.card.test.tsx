@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useMessagesStore } from "../../stores/messages";
+import { useSettingsStore } from "../../stores/settings";
 import { type SubagentNode, useSubagentsStore } from "../../stores/subagents";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
 
@@ -213,16 +214,52 @@ describe("stop between steps", () => {
 });
 
 describe("streaming row to history row", () => {
-	it("keeps one card element when the in-flight reply finalizes into its work row", async () => {
+	const props = { expanded: false, live: true, onExpandedChange: () => {}, rowKey: "message-live" };
+	async function startThinking() {
 		const reply: AgentMessage = { role: "assistant", content: [], timestamp: Date.now() };
-		const props = { expanded: false, live: true, onExpandedChange: () => {}, rowKey: "message-live" };
-		await act(async () => useMessagesStore.setState({ streamingMessage: reply, streamingThinking: "Planning." }));
+		useMessagesStore.setState({ streamingMessage: reply, streamingThinking: "Planning." });
 		await show(<ProcessGroup {...props} row={STREAMING_WORK_ROW} streaming />);
+		return reply;
+	}
+
+	it("keeps the open reasoning control mounted when a reply starts without a tool", async () => {
+		await startThinking();
+		const thought = container.querySelector<HTMLButtonElement>(".omp-thinking-header");
+		if (!thought) throw new Error("Missing reasoning control");
+		thought.focus();
+		await act(async () => thought.click());
+		expect(thought.getAttribute("aria-expanded")).toBe("true");
+
+		await act(async () => useMessagesStore.setState({ streamingText: "Here is the answer." }));
+		await flush();
+		expect(container.querySelector(".omp-streaming")?.textContent).toContain("Here is the answer.");
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();
+		// Recreating even an open disclosure would drop keyboard focus.
+		expect(container.querySelector(".omp-thinking-header")).toBe(thought);
+		expect(thought.getAttribute("aria-expanded")).toBe("true");
+		expect(container.querySelector(".omp-thinking-body")?.textContent).toContain("Planning.");
+	});
+
+	it("removes the pulse without leaving an empty frame when reasoning is hidden", async () => {
+		useSettingsStore.setState({ hideThinkingBlock: true });
+		try {
+			await startThinking();
+			expect(container.querySelector(".omp-thinking-block--pulse")).not.toBeNull();
+			await act(async () => useMessagesStore.setState({ streamingText: "Here is the answer." }));
+			expect(container.querySelector(".omp-streaming")?.textContent).toContain("Here is the answer.");
+			expect(container.querySelector(".omp-execution-group")).toBeNull();
+		} finally {
+			useSettingsStore.setState({ hideThinkingBlock: false });
+		}
+	});
+
+	it("keeps one card element when the in-flight reply finalizes into its work row", async () => {
+		const reply = await startThinking();
 		const card = container.querySelector(".omp-live-step");
 		expect(card).not.toBeNull();
-		expect(narrative()).toBe("Thinking…");
-		expect(card?.querySelector('.omp-work-status[data-state="running"]')).not.toBeNull();
-		expect(card?.querySelector(".omp-execution-group-header")).not.toBeNull();
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();
+		expect(container.querySelectorAll(".omp-thinking-state")).toHaveLength(1);
+		expect(container.querySelector(".omp-thinking-header")?.textContent).toContain("Thinking");
 		// message_end, in one commit: the reply leaves the stream and its call lands in the row
 		// the transcript renders at the same key.
 		const args = { command: "ls", intent: "Listing files" };
@@ -242,13 +279,13 @@ describe("streaming row to history row", () => {
 		});
 		await flush();
 		expect(container.querySelector(".omp-live-step")).toBe(card);
-		expect(narrative()).toBeUndefined();
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header, .omp-thinking-state")).toBeNull();
 		expect(container.querySelector(".omp-tool-header")?.textContent).toContain("Listing files");
 	});
 });
 
-describe("run clock", () => {
-	it("counts a run that is still only thinking from the reply streaming now", async () => {
+describe("live work summary", () => {
+	it("hides the work clock and disclosure even before the first tool", async () => {
 		const streaming: AgentMessage = { role: "assistant", content: [], timestamp: 4_000 };
 		await act(async () => useMessagesStore.setState({ streamingMessage: streaming, streamingThinking: "Planning." }));
 		await show(
@@ -256,8 +293,7 @@ describe("run clock", () => {
 				<div />
 			</ExecutionGroup>,
 		);
-		// The clock no longer pops in with the first call: it counts from the same message.
-		expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("Working for 6s");
+		expect(container.querySelector(".omp-work-head, .omp-work-head-clock, .omp-execution-group-header")).toBeNull();
 	});
 });
 
@@ -279,7 +315,7 @@ describe("screen reader outcome", () => {
 	});
 });
 
-describe("the live card after opening the thinking header", () => {
+describe("the live card with a saved expanded state", () => {
 	const said = (id: string, command: string, intent?: string): AgentMessage[] => [
 		{
 			role: "assistant",
@@ -308,7 +344,7 @@ describe("the live card after opening the thinking header", () => {
 			card.getAttribute("data-tool-call-id"),
 		);
 
-	it("lists the running call once even if the reader expanded the thinking header", async () => {
+	it("lists the running call once even with a saved expanded state", async () => {
 		await tools([
 			["ls", call("bash", { command: "ls" }, { status: "done", endTime: 2 })],
 			["run", call("bash", { command: "sleep 60" }, { startTime: 3 })],

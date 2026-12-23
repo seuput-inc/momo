@@ -2,7 +2,6 @@ import {
 	Ban,
 	BookOpen,
 	Check,
-	CircleAlert,
 	CircleX,
 	FileDiff,
 	GitPullRequest,
@@ -22,7 +21,7 @@ export interface WorkFact {
 	/** The `data-work-finding` value the tests and captures look for; `error` for every failed fact. */
 	finding: string;
 	tone: WorkFactTone;
-	icon: "files" | "check" | "error" | "note" | "preview" | "stopped" | "skill" | "peers" | "protected" | "pr";
+	icon: "files" | "check" | "error" | "preview" | "stopped" | "skill" | "peers" | "protected" | "pr";
 	label: string;
 	figure?: ReactNode;
 	/** A verdict block's cause: the first line of output that says what failed. */
@@ -41,7 +40,6 @@ const ICONS: Record<WorkFact["icon"], LucideIcon> = {
 	files: FileDiff,
 	check: Check,
 	error: CircleX,
-	note: CircleAlert,
 	preview: Globe,
 	stopped: Ban,
 	skill: BookOpen,

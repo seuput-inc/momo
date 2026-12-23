@@ -1,19 +1,22 @@
 # Work card — timeline, findings and checks
 
-A live card (#995) starts with a thinking header. The first tool replaces that header with
-up to three rows aligned with the finished timeline. Each tool keeps its own time, status
-and trailing disclosure. Running calls and approvals take priority. Recent results fill
-the remaining places and the rows stay in chronological order. Between calls the same
+A live card (#995, #999) has no summary header. A single line shows the initial wait and then
+the reasoning. Readers can open that row to inspect the thought. If a reply starts without a tool,
+the row keeps its focus and open state. With reasoning hidden, the progress line disappears when
+the reply starts.
+
+The first tool takes the place of the reasoning row. Up to three rows align with the finished
+timeline. Each tool keeps its own time, status and disclosure. Running calls and approvals take
+priority. Recent results fill the remaining places in chronological order. Between calls the same
 limit includes one wait or thinking row. Only the finished summary opens the full list.
-If the reader opened the thinking header, that choice takes effect again on completion.
 See [ChatStream.live-work.test.tsx](../src/renderer/components/chat/ChatStream.live-work.test.tsx).
 
 A folded finished group shows activity, findings and recorded [usage](../src/renderer/lib/turn-meter.ts)
 (tokens and known cost). It mounts the timeline only when opened. The folded verdict keeps its cause
 accessible. Opening reveals the cause and exit detail. Copy is available for every settled group.
 
-> **Version history** — v0.18.30 kept four tool rows in the folded result. After that release,
-> `cd5a2ee7b` removed the outer frame. The sections below describe the v0.18.30 release tag.
+> **Version history** — v0.18.30 kept four tool rows in the folded result (#937). After that release,
+> `cd5a2ee7b` removed the outer frame.
 
 ## One list, live and finished
 
@@ -29,21 +32,14 @@ preview and the open list. Full transcript detail retains separate messages and 
   follow the run, or its mail row when embedded. See [history rows](../src/renderer/components/chat/chat-stream-utils.ts)
   and [bot cards](../src/renderer/components/chat/bots/BotCards.tsx).
 - **#935** gives the Manus-style timeline a vertical line and a separate status mark per step. The
-  tool action is a single-line pill. The head toggles the card across its width, including its title.
+  tool action is a single-line pill. The finished head toggles the card across its width, including its title.
   Copy has a separate hit target. Touch uses the 44 px minimum target.
-- **#937** replaced the summary-only folded result with the same **3.5-row preview** during and after
-  work. Up to three rows fit naturally. For four or more, the list keeps the latest four grouped rows.
-  The oldest of those tucks under the head and fades in from the top. The name describes the visual
-  effect. [The CSS](../src/renderer/styles/components.css) crops 40% of one standard row height
-  (`--sc-control-lg`, or `--sc-touch-target` on touch) and fades over the remaining 60%. Focusing a
-  control by keyboard or expanding a disclosure in that first row removes both effects. Open details
-  grow in the flow of the transcript. There is no separate preview scrollbar.
 
 The preview reserves places for streaming thought and tool rows before taking the tail of saved steps.
 Pending individual calls in a hydrated live batch wait for their turn so the active call stays visible.
 A thought still arriving can supply a live cue before the reply text even with saved thinking hidden.
 The list uses stable keys and `useListMotion` for arrivals while the live preview advances. Expanding
-restores the full list in rendering slices and includes routed skills. Folding returns to the latest rows.
+restores the full list in rendering slices and includes routed skills. Folding hides the list.
 
 A running list closes a grouping batch at each previous message boundary it has already shown.
 New arrivals cannot regroup those rows. Batching survives completion for that mounted list. A fresh
@@ -76,27 +72,25 @@ A [ToolCard](../src/renderer/components/tools/ToolCard.tsx) row is one disclosur
 
 ## Live output
 
-The folded live card shows the current activity, detail and clock without mounting the full output
-stage. Opening it lets [LiveStepPeek](../src/renderer/components/chat/LiveStepPeek.tsx) show the
-current tool or agent in a shared stage. Its height is 10rem, reduced to 6rem in short split panes
-([work-card.css](../src/renderer/styles/work-card.css)). It follows new output until the reader moves
-away. A silent command keeps its prompt. Coordination calls get a description in words. A todo or
-coordination call can leave the last real output dimmed. The editable plan stays outside the card.
-A finished run can retain its own read-only todo snapshot.
-
-When the stage already shows the last running call, the list omits that call until it ends, except
-when the list would be empty. A group keeps its count and omits the call inside. The reader can follow
-overlapping calls or open an agent lane with its own step strip. A parent waiting for workers can show
-their activity, subject to the [work board](work-board-design.md) rules for avoiding duplicate rows.
+During a run, open an individual tool row to read its output. The group has no clock, counts,
+Copy button or disclosure. [LiveStepPeek](../src/renderer/components/chat/LiveStepPeek.tsx) shows
+coordination details and warnings for silent commands on a wait line. Selecting an agent lane
+opens its output stage. A parent waiting for workers can show their activity, subject to the
+[work board](work-board-design.md) rules for avoiding duplicate rows. The editable plan stays
+outside the card. A finished run can retain its own read-only todo snapshot.
 
 ## Head and findings
 
-The head condenses repeated information. A run with skill or memory activity, or several live tools,
-uses counts. Otherwise the toggle can describe what ran. A visible reasoning step can add Thinking.
-Routed skills, reads and named skill operations count once per name. Skill management alone does not
-create a Skills used finding. On narrow screens the clock and disclosure remain available, with counts
-in the accessible name. A settled head fits one line. A goal or todo phase can name a clean run.
-An error, interruption or unfinished todo list takes precedence over a success title.
+The summary header appears only when the group ends. It shows elapsed time and activity.
+Skill or memory activity uses counts. Otherwise the toggle can describe what ran. A visible
+reasoning step can add Thinking. Routed skills, reads and named skill operations count once
+per name. Skill management alone does not create a Skills used finding. On narrow screens the
+disclosure stays available and the accessible name includes the activity counts. A goal or todo
+phase can name a clean run. An error, interruption or unfinished todo list takes precedence
+over a success title.
+
+Intermediate errors have no chip or count in the visible or accessible summary, folded or open.
+Open the list to see each failed tool's status and error details.
 
 [ExecutionGroup](../src/renderer/components/chat/ExecutionGroup.tsx) builds finished findings from the
 recorded outcomes. [WorkMetrics](../src/renderer/components/chat/work/WorkFacts.tsx) renders verdicts
@@ -113,9 +107,8 @@ on the open timeline.
 | Protected steps | Reveals a shared-checkout refusal. The guard prevented an operation, so this carries no failure verdict. |
 | Preview or a pull request | Opens the detected development server in Preview, or the PR in the appropriate repository view or browser. Read-only journals omit Preview. |
 | Skills | Opens the steps and reveals the first identifiable read. Prompts and subagent reads can also supply names. |
-| Errors along the way | Shows the first intermediate error. The tooltip distinguishes retries that succeeded from errors the turn went past. |
 
-When findings or recorded skills make Copy available, it copies a plain-text summary with the facts,
+Copy is available for every finished group. The plain-text summary includes the facts,
 time, cause, files, checks, intermediate errors and preview address that exist. A step link can wait
 for a long list to mount in slices. See [reveal-step](../src/renderer/components/chat/work/reveal-step.ts)
 and the [chip tests](../src/renderer/components/chat/ExecutionGroup.chips.test.tsx).
@@ -143,7 +136,7 @@ can remain visible as a failed step after its card has recovered.
    While the turn runs its failures are provisional. At the end, a standing failure matters if it was
    the final step with no subsequent answer or stop, its check kind's last run, or on the card right
    before an error ending. A later main-agent success can repair an earlier card. Other failures
-   appear as neutral intermediate errors. Copy lists recovered and passed-over calls separately.
+   stay on their individual steps. Copy lists recovered and passed-over calls separately.
 
 The [verdict replay](../src/renderer/components/chat/work/work-verdict-replay.test.tsx),
 [property tests](../src/renderer/components/chat/work/work-verdict.property.test.ts) and

@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { I18nProvider } from "../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 
@@ -32,6 +32,7 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	container?.remove();
 	root = undefined;
+	setLanguageOverride(null);
 	useToolsStore.getState().reset();
 	useUiStore.setState({ panelVisible: false, panelTab: "terminal" });
 	writeText.mockClear();
@@ -214,8 +215,7 @@ describe("work card failures", () => {
 		expect(blocks[0]?.textContent).toContain("type check failed");
 		const more = container.querySelector('[data-work-finding="more-failed"]') as unknown as HTMLElement;
 		expect(more.textContent).toBe("+1 more failed");
-		// The push the work went on past is no verdict: a note.
-		expect(finding("intermediate").getAttribute("title")).toBe("✕ git push origin main: fatal: denied");
+		expect(finding("intermediate")).toBeNull();
 		await click(more);
 		expect(expanded).toBe(true);
 	});
@@ -229,7 +229,7 @@ describe("work card failures", () => {
 		expect(block.querySelector(".omp-work-verdict-label")?.textContent).toBe("git push failed");
 		expect(block.querySelector(".omp-work-verdict-cause")?.textContent).toBe("fatal: denied");
 		expect(container.querySelector('[data-work-finding="more-failed"]')).toBeNull();
-		expect(finding("intermediate").textContent).toBe("Errors along the way1");
+		expect(finding("intermediate")).toBeNull();
 	});
 
 	it("never blames the first step of a chain whose exit code any step could have set", async () => {
@@ -308,21 +308,19 @@ describe("work card recovery", () => {
 		expect(step("edit-2")?.getAttribute("data-tool-error")).toBeNull();
 	});
 
-	it("is no error for a rejected edit the work went past to edit another file: a note", async () => {
+	it("keeps a rejected edit in the copied summary when the next edit changes a different file", async () => {
 		await mount([
 			["edit-1", rejected],
 			["edit-2", { ...redone, args: { path: "src/b.ts" } }],
 		]);
 		expect(mark()?.getAttribute("data-state")).toBe("complete");
 		expect(container.querySelector('[data-work-finding="error"]')).toBeNull();
-		expect(finding("intermediate").getAttribute("title")).toBe(
-			"✕ edit src/a.ts: Edit rejected: old text not found in src/a.ts",
-		);
+		expect(finding("intermediate")).toBeNull();
 		await click(container.querySelector(".omp-work-copy") as unknown as HTMLElement);
 		expect(writeText.mock.calls[0]?.[0]).toContain("Failed along the way, not rerun\n- ✕ edit src/a.ts");
 	});
 
-	it("reads a check kind by its last run: a later passing test run leaves a failure in packages/a a note", async () => {
+	it("shows the latest passing test run even when an earlier run failed in another package", async () => {
 		let expanded = false;
 		await mount(
 			[
@@ -349,9 +347,8 @@ describe("work card recovery", () => {
 		expect(mark()?.getAttribute("data-state")).toBe("complete");
 		expect(container.querySelector('[data-work-finding="error"]')).toBeNull();
 		expect(finding("tests").getAttribute("aria-label")).toBe("4 tests passed");
-		const note = finding("intermediate");
-		expect(note.getAttribute("title")).toBe("✕ bunx vitest run: FAIL packages/a/src/x.test.ts > adds");
-		await click(note);
+		expect(finding("intermediate")).toBeNull();
+		await click(finding("tests"));
 		expect(expanded).toBe(true);
 	});
 
@@ -364,13 +361,31 @@ describe("work card recovery", () => {
 		expect(finding("error").querySelector(".omp-work-verdict-label")?.textContent).toBe("1 test failed");
 	});
 
-	it("is no error for a failed push the work went on past with a git status", async () => {
-		await mount([
-			["push-1", bash("git push origin main", "fatal: denied", 128, 0)],
-			["status-1", bash("git status", "nothing to commit", 0, 2_000)],
-		]);
-		expect(container.querySelector('[data-work-finding="error"]')).toBeNull();
-		expect(finding("intermediate")).not.toBeNull();
+	it.each([
+		["en", false],
+		["en", true],
+		["ko", false],
+		["ko", true],
+	] as const)("keeps an earlier failed push on its step only (%s, expanded=%s)", async (lang, expanded) => {
+		await loadLocale(lang);
+		setLanguageOverride(lang);
+		await mount(
+			[
+				["push-1", bash("git push origin main", "fatal: denied", 128, 0)],
+				["status-1", bash("git status", "nothing to commit", 0, 2_000)],
+			],
+			undefined,
+			expanded,
+		);
+		const head = container.querySelector(".omp-execution-group-header");
+		expect(head?.getAttribute("aria-expanded")).toBe(String(expanded));
+		const intermediate = /중간 오류|errors? along the way/i;
+		expect(head?.getAttribute("aria-label")).not.toMatch(intermediate);
+		expect(container.textContent).not.toMatch(intermediate);
+		expect(container.querySelector(".omp-work-facts")).toBeNull();
+		const row = container.querySelector('[data-tool-call-id="push-1"] .omp-tool-state');
+		if (expanded) expect(row?.textContent).toBe(lang === "ko" ? "실패" : "Failed");
+		else expect(row).toBeNull();
 	});
 
 	it("goes green once the same push is retried and passes", async () => {
@@ -467,14 +482,12 @@ describe("work card in its turn", () => {
 		);
 	}
 
-	it("is no error on the card whose failed test a later card's rerun fixed: a note, copied as fixed", async () => {
+	it("copies a failed test as fixed when a later card reran it successfully", async () => {
 		await mountTurn([[["test-a", failing]], [["test-b", bash("bunx vitest run", " Tests  4 passed (4)", 0, 5_000)]]]);
 		const [first, second] = cards();
 		expect(markOf(first)?.getAttribute("data-state")).toBe("complete");
 		expect(first?.querySelector('[data-work-finding="error"]')).toBeNull();
-		expect(first?.querySelector('[data-work-finding="intermediate"]')?.getAttribute("title")).toBe(
-			"✕ → ✓ bunx vitest run",
-		);
+		expect(first?.querySelector('[data-work-finding="intermediate"]')).toBeNull();
 		expect(second?.querySelector('[data-work-finding="tests"]')?.getAttribute("aria-label")).toBe("4 tests passed");
 		await click(first?.querySelector(".omp-work-copy") as unknown as HTMLElement);
 		expect(writeText.mock.calls[0]?.[0]).toContain("Failed, then fixed by a rerun\n- ✕ → ✓ bunx vitest run");
@@ -486,7 +499,7 @@ describe("work card in its turn", () => {
 		const [first] = cards();
 		expect(markOf(first)?.getAttribute("data-state")).toBe("complete");
 		expect(first?.querySelector('[data-work-finding="error"]')).toBeNull();
-		expect(first?.querySelector('[data-work-finding="intermediate"]')?.textContent).toBe("Errors along the way1");
+		expect(first?.querySelector('[data-work-finding="intermediate"]')).toBeNull();
 	});
 
 	it("is no error on a card whose failure the work went on past to its end", async () => {
@@ -497,7 +510,7 @@ describe("work card in its turn", () => {
 		const [first] = cards();
 		expect(markOf(first)?.getAttribute("data-state")).toBe("complete");
 		expect(first?.querySelector('[data-work-finding="error"]')).toBeNull();
-		expect(first?.querySelector('[data-work-finding="intermediate"]')).not.toBeNull();
+		expect(first?.querySelector('[data-work-finding="intermediate"]')).toBeNull();
 	});
 
 	it("stays red on the card whose failed test run is the turn's last test run", async () => {

@@ -43,11 +43,17 @@ test("a card is red only for the failure the turn ended on, never for one the ag
 		const cards = page.locator(".omp-execution-group");
 		const bubble = (text: string) => page.locator(".omp-user-bubble").getByText(text, { exact: true }).last();
 		const red = (card: Locator) => card.locator('[data-work-finding="error"]');
-		const note = (card: Locator) => card.locator('[data-work-finding="intermediate"]');
+		const checkSummary = async (card: Locator) => {
+			const header = card.locator(".omp-execution-group-header");
+			await expect(header).toBeVisible();
+			await expect(header).not.toHaveAccessibleName(/중간 오류/);
+			await expect(card.locator('[data-work-finding="intermediate"]')).toHaveCount(0);
+			await expect(card).not.toContainText("중간 오류");
+		};
 		// The head's mark: ✕ is `failed`, whether the card's state or its verdict says it.
 		const mark = (card: Locator) => card.locator(".omp-work-head > .omp-work-status").first();
 
-		// Ended on a failed test run nothing reran: card A stays red; card B's pathspec error is a note.
+		// Ended on a failed test run nothing reran: card A stays red; card B keeps the pathspec error on its step.
 		await input.fill("fixture turn unfixed");
 		await input.press("Enter");
 		await expect(page.getByText("One test still fails.", { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -57,9 +63,20 @@ test("a card is red only for the failure the turn ended on, never for one the ag
 		await expect.soft(red(cards.nth(0))).toContainText("테스트 1개 실패");
 		await expect.soft(mark(cards.nth(1))).not.toHaveAttribute("data-state", "failed");
 		await expect.soft(red(cards.nth(1))).toHaveCount(0);
-		await expect.soft(note(cards.nth(1))).toBeVisible();
+		const second = cards.nth(1);
+		await checkSummary(second);
+		const toggle = second.locator(".omp-execution-group-header");
+		await expect(toggle).toHaveAttribute("aria-expanded", "false");
+		await toggle.click();
+		await expect(toggle).toHaveAttribute("aria-expanded", "true");
+		await checkSummary(second);
+		const failed = second.locator('.omp-tool-card[data-tool-error="true"]');
+		await expect(failed.locator(".omp-tool-state")).toHaveText("실패");
+		await failed.locator(".omp-tool-header").click();
+		await expect(failed).toContainText("error: pathspec");
+		await toggle.click();
 
-		// The rerun on card B passes: card A is no error, only a note.
+		// The rerun on card B passes: card A keeps its successful summary.
 		await input.fill("fixture turn recovered");
 		await input.press("Enter");
 		await expect(page.getByText("The tests pass now.", { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -67,7 +84,7 @@ test("a card is red only for the failure the turn ended on, never for one the ag
 		await capture(page, bubble("fixture turn recovered"), "recovered");
 		await expect.soft(mark(cards.nth(2))).toHaveAttribute("data-state", "complete");
 		await expect.soft(red(cards.nth(2))).toHaveCount(0);
-		await expect.soft(note(cards.nth(2))).toBeVisible();
+		await checkSummary(cards.nth(2));
 		await expect.soft(cards.nth(3).locator('[data-work-finding="tests"]')).toBeVisible();
 
 		// Card B's rerun still runs: card A's failure is no verdict yet.
@@ -75,10 +92,12 @@ test("a card is red only for the failure the turn ended on, never for one the ag
 		await input.press("Enter");
 		await expect(cards).toHaveCount(6, { timeout: 30_000 });
 		await expect(cards.nth(5)).toHaveAttribute("data-state", "running");
+		await expect(cards.nth(5).locator('.omp-tool-card[data-tool-status="running"]')).toBeVisible();
+		await expect(cards.nth(5).locator(".omp-work-head, .omp-execution-group-header")).toHaveCount(0);
 		await capture(page, bubble("fixture turn recovered live"), "live");
 		await expect.soft(mark(cards.nth(4))).toHaveAttribute("data-state", "complete");
 		await expect.soft(red(cards.nth(4))).toHaveCount(0);
-		await expect.soft(note(cards.nth(4))).toBeVisible();
+		await checkSummary(cards.nth(4));
 	} finally {
 		await exitApp(app);
 		await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

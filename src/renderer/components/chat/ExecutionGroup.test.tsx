@@ -40,6 +40,7 @@ async function flushFrame() {
 const { createRoot } = await import("react-dom/client");
 const { ExecutionGroup } = await import("./ExecutionGroup");
 const { LiveStepPeek } = await import("./LiveStepPeek");
+const { ReasoningRow } = await import("./reasoning/ReasoningRow");
 const { ToolCard } = await import("../tools/ToolCard");
 // The edit and write bodies are their own chunk (tools/index.tsx); the app loads them in its first idle moment.
 await (await import("../tools")).preloadFileChangeRenderers();
@@ -139,11 +140,12 @@ async function toggleWork() {
 describe("ExecutionGroup", () => {
 	for (const focused of [true, false]) {
 		it(`keeps focus on the ${focused ? "card" : "other control"} across the first tool and completion`, async () => {
-			await mount([], true);
+			useMessagesStore.setState({ streamingThinking: "Planning." });
+			await mount([], true, <ReasoningRow live />);
 			const disclosure = () => container.querySelector<HTMLButtonElement>(".omp-execution-group-header");
 			const other = document.createElement("button");
 			document.body.appendChild(other);
-			let active: HTMLElement | null = focused ? disclosure() : other;
+			let active: HTMLElement | null = focused ? container.querySelector(".omp-thinking-header") : other;
 			Object.defineProperty(document, "activeElement", {
 				configurable: true,
 				get: () => (active?.isConnected ? active : document.body),
@@ -169,7 +171,7 @@ describe("ExecutionGroup", () => {
 				expect(document.activeElement).toBe(focused ? target : other);
 			};
 			try {
-				expect(disclosure()).not.toBeNull();
+				expect(disclosure()).toBeNull();
 				await render(true);
 				expect(disclosure()).toBeNull();
 				expect(container.querySelector(".omp-live-step > [role=status]")?.textContent).toBe("");
@@ -204,10 +206,10 @@ describe("ExecutionGroup", () => {
 	it("leaves the body empty until a step arrives", async () => {
 		await mount([], true, null);
 		expect(container.querySelector(".omp-execution-group-body:empty")).not.toBeNull();
-		expect(container.querySelector(".omp-work-head")).not.toBeNull();
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();
 	});
 
-	it("counts the command a user stop cut short as interrupted, and an earlier failure the work went on past as a note", async () => {
+	it("shows the interruption and omits the earlier failure from the header", async () => {
 		Object.assign(window, { omp: { rpc: { command: async () => ({ success: true, data: { messages: [] } }) } } });
 		const failure = (command: string, endTime: number, details: Record<string, unknown> = {}): ToolEntry => ({
 			...toolEntry("error", true),
@@ -237,13 +239,11 @@ describe("ExecutionGroup", () => {
 				</I18nProvider>,
 			);
 		});
-		// One run model: the head's label counts the run once; the failure the work went past is a note, the cut one a chip.
-		expect(headLabel()).toMatch(/1 error along the way · 2 commands/);
+		expect(headLabel()).toContain("2 commands");
+		expect(headLabel()).not.toContain("along the way");
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("Ran 2 commands");
 		expect(container.querySelector('[data-work-finding="error"]')).toBeNull();
-		expect(container.querySelector('[data-work-finding="intermediate"]')?.getAttribute("title")).toBe(
-			"✕ exit 3: failed",
-		);
+		expect(container.querySelector('[data-work-finding="intermediate"]')).toBeNull();
 		expect(container.querySelector('[data-work-finding="stopped"]')?.textContent).toContain("1 interrupted");
 		expect(container.querySelector(".omp-work-outcome")).toBeNull();
 	});

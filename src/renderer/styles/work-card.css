@@ -1,8 +1,6 @@
-/* Work card: a running (or agent) group's head line and its steps on one hairline spine (no frame, #48).
-   Head (status, what is happening now, the step toggle) → agent lanes → the current
-   step's own surface in a fixed 160 px stage. Content
-   stays colorless; only state marks (status, failures, diff counts) carry
-   color. Tool renderers keep their own code/diff paint. */
+/* Live work uses a short list of steps. A settled group adds the summary and disclosure.
+   Agent lanes can open a fixed-height stage. Status, failures and diff counts carry color.
+   Tool renderers keep their own code/diff paint. */
 
 .omp-live-step {
 	position: relative;
@@ -90,15 +88,6 @@
 	min-height: var(--sc-control-sm);
 	margin-block-start: calc((var(--sc-work-head-line) - var(--sc-control-sm)) / 2);
 	white-space: nowrap;
-}
-
-/* The whole run's clock, in the summary row's own size. */
-
-.omp-work-head-clock {
-	flex-shrink: 0;
-	color: var(--sc-text-muted);
-	font-size: var(--sc-font-xs);
-	font-variant-numeric: tabular-nums;
 }
 
 /* The sessions this one opened still at work (chat/work/ChildrenAtWork.tsx): one line each, title, what it does now,
@@ -198,11 +187,7 @@ button.omp-children-at-work-row:hover {
 	font-size: var(--sc-font-xs);
 }
 
-/* One line of whole parts: the run's time, the facts, the token meter. A part that no longer
-   fits wraps onto a second line the one-line box clips, so a narrow card drops the meter, then
-   the last facts, each whole, and never shows a figure cut mid-word ("2 age… · avg 46 …").
-   The parts align to the end, so the room a dropped part leaves stays on the narrative's side. */
-
+/* The completed summary drops whole parts when they do not fit. */
 .omp-summary-line {
 	display: flex;
 	flex-wrap: wrap;
@@ -213,19 +198,13 @@ button.omp-children-at-work-row:hover {
 	overflow: hidden;
 }
 
-/* Keep duration and sentence on the first line even in the settled one-line head.
-   Only complete meter figures can wrap below the clipping edge. */
-.omp-execution-group:not([data-state="running"]) .omp-execution-group-header .omp-summary-line {
-	flex-wrap: wrap;
-}
-
 .omp-summary-facts {
 	display: flex;
 	min-width: 0;
 	column-gap: inherit;
 }
 
-.omp-summary-line :is(.omp-execution-group-summary, .omp-output-meter) {
+.omp-summary-line .omp-execution-group-summary {
 	display: contents;
 }
 
@@ -240,12 +219,7 @@ button.omp-children-at-work-row:hover {
 	white-space: nowrap;
 }
 
-.omp-output-meter > .omp-summary-part {
-	flex: none;
-}
-
-/* The time keeps the live clock's distance from the counts, and its whole figure: on a one-line head too narrow for
-   the sentence only the sentence gives way (a phone drew "51s" as "5"). */
+/* Keep the time visible when the sentence needs to shrink. */
 
 .omp-summary-line .omp-execution-group-duration {
 	flex: none;
