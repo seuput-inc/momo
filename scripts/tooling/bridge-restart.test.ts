@@ -27,6 +27,7 @@ import {
 } from "../../resources/gui-bridge/restart-core";
 
 const exit: JournalEntry = { type: "custom", customType: "session_exit" };
+const clear: JournalEntry = { type: "reset_boundary" };
 
 function bashCall(id: string, command: string, intent?: string): JournalEntry {
 	return {
@@ -78,6 +79,19 @@ describe("interruptedJobs", () => {
 			exit,
 		);
 		expect(interruptedJobs(branch, startedAt)).toEqual([{ id: "bg_1", command: "sleep 40; echo a" }]);
+	});
+
+	it("only names or reattaches jobs started after the last /clear", () => {
+		const branch = replaced(
+			clear,
+			bashCall("old", "old command"),
+			started("old", "bg_1"),
+			clear,
+			bashCall("new", "new command"),
+			started("new", "bg_2"),
+		);
+		expect(interruptedJobs(branch, startedAt)).toEqual([{ id: "bg_2", command: "new command" }]);
+		expect(unsettledJobs(branch)).toEqual([{ id: "bg_2", command: "new command", toolCallId: "new" }]);
 	});
 
 	it("treats a job a wait report settled as finished", () => {
@@ -215,6 +229,11 @@ describe("stoppedSubagents", () => {
 		{ id: "SelectedRow", status: "pending" },
 		{ id: "PerfShip", status: "running" },
 	]);
+
+	it("does not suggest restarting tasks cancelled by /clear", () => {
+		expect(stoppedSubagents([spawn, result, earlier(clear)], startedAt, [])).toEqual([]);
+		expect(revivedSubagents([spawn, clear], ["CalStoreFix"])).toEqual([{ id: "CalStoreFix" }]);
+	});
 
 	it("names the background subagents the dead process left running that the restore did not revive", () => {
 		const branch = [spawn, result, earlier(delivered("PerfShip"))];
@@ -419,6 +438,12 @@ describe("turnCutBehindNotes", () => {
 		expect(turnCutBehindNotes([...cut, mail, typed], startedAt)).toBe(false);
 		const late: JournalEntry = { ...aborted, timestamp: at("05:32:00.000") };
 		expect(turnCutBehindNotes([wait, abortedResult, late, mail], startedAt)).toBe(false);
+	});
+
+	it("never sends a restart follow-up for a turn cleared before the quit", () => {
+		expect(turnCutBehindNotes([...cut, mail, clear, evalState], startedAt)).toBe(false);
+		expect(turnCutBehindNotes([...cut, clear, mail], startedAt)).toBe(false);
+		expect(turnCutBehindNotes([clear, ...cut, mail], startedAt)).toBe(true);
 	});
 
 	it("counts a failed reply like an aborted one", () => {
@@ -713,6 +738,14 @@ describe("requestCutAtExit", () => {
 			timestamp: at("11:05:23.000"),
 		};
 		expect(requestCutAtExit([user, call, result, exitRecord, digest], startedAt)).toEqual({ exit: exitRecord });
+	});
+
+	it("judges a clean exit only against messages since /clear", () => {
+		const record = cleanExit();
+		expect(requestCutAtExit([user, clear, record], startedAt)).toBeUndefined();
+		expect(requestCutAtExit([user, record, clear], startedAt)).toBeUndefined();
+		expect(requestCutAtExit([clear, user, record], startedAt)).toEqual({ exit: record });
+		expect(journalEnd([user, clear, record])).toBe("no message, exit normal");
 	});
 
 	it("finds a prompt the model never answered before a clean exit record", () => {

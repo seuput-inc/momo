@@ -195,9 +195,10 @@ interface BatchCall {
 	arguments: Record<string, unknown>;
 }
 
-/** The branch's last tool batch since its last user prompt, as stock's restore finds it (`lastToolBatch`). */
+/** The last tool batch since the last user prompt or /clear, as stock's restore finds it (`lastToolBatch`). */
 function lastToolBatch(branch: readonly BatchEntry[]): { index: number; calls: BatchCall[] } | undefined {
 	for (let index = branch.length - 1; index >= 0; index--) {
+		if (branch[index]?.type === "reset_boundary") break;
 		const message = branch[index]?.type === "message" ? branch[index]?.message : undefined;
 		if (message?.role === "user") return undefined;
 		if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;

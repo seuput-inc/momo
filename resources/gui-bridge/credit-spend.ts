@@ -348,14 +348,19 @@ export function install(pi: ExtensionAPI): void {
 	pi.on("after_provider_response", (event, ctx) => {
 		const model = ctx.model;
 		if (creditSpendEnabled() || model?.provider !== "anthropic") return;
-		const auth = ctx.modelRegistry.authStorage;
-		const sessionId = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session?.sessionId;
 		const now = Date.now();
 		const until = overageUntil(event.headers, now);
 		if (until === undefined) return;
-		const active = auth.oauth.accounts(model.provider, sessionId).find(entry => entry.active);
-		if (!active) return;
-		const account = `${model.provider}\0${active.credentialId}`;
+		// The session may have rotated since the request. Only older runners omit the
+		// key entirely. An explicit undefined means stock couldn't identify the signer.
+		let credentialId = event.credentialId;
+		if (!("credentialId" in event)) {
+			const auth = ctx.modelRegistry.authStorage;
+			const sessionId = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session?.sessionId;
+			credentialId = auth.oauth.accounts(model.provider, sessionId).find(entry => entry.active)?.credentialId;
+		}
+		if (credentialId === undefined) return;
+		const account = `${model.provider}\0${credentialId}`;
 		remember(overageCoversAccount(event.headers) ? account : `${account}\0${model.id}`, until, now);
 	});
 }

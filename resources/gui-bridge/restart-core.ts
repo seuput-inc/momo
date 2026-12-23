@@ -135,6 +135,12 @@ function isExit(entry: JournalEntry): boolean {
 	return entry.type === "custom" && entry.customType === SESSION_EXIT;
 }
 
+/** getBranch retains history across /clear. Like stock's exit-diagnostics, restore only the current transcript. */
+function afterClear(branch: readonly JournalEntry[]): readonly JournalEntry[] {
+	const boundary = branch.findLastIndex(entry => entry.type === "reset_boundary");
+	return boundary < 0 ? branch : branch.slice(boundary + 1);
+}
+
 /** `details.async` of a stock bash result: `{state, jobId, type}`. */
 function asyncState(details: unknown): { state: string; jobId: string; type: string } | undefined {
 	if (!isObject(details) || !isObject(details.async)) return undefined;
@@ -194,7 +200,8 @@ export function interruptedJobs(branch: readonly JournalEntry[], startedAt: numb
  * it: the ones a kept runner (`kept-jobs.ts`) may still run, also across several relaunches.
  */
 export function unsettledJobs(branch: readonly JournalEntry[]): Array<InterruptedJob & { toolCallId: string }> {
-	return runningJobs(branch, branch);
+	const current = afterClear(branch);
+	return runningJobs(current, current);
 }
 
 /** The jobs `entries` (part of `branch`) started that no later entry of `branch` settles. */
@@ -226,7 +233,7 @@ function runningJobs(
  * start (epoch ms), after the second-to-last `session_exit` among them (see {@link interruptedJobs}).
  */
 function replacedLife(branch: readonly JournalEntry[], startedAt: number): JournalEntry[] {
-	const earlier = branch.filter(entry => journaledBefore(entry, startedAt));
+	const earlier = afterClear(branch).filter(entry => journaledBefore(entry, startedAt));
 	const exits = earlier.flatMap((entry, index) => (isExit(entry) ? [index] : []));
 	return earlier.slice((exits.at(-2) ?? -1) + 1);
 }
@@ -304,9 +311,10 @@ function journaledBefore(entry: JournalEntry, at: number): boolean {
  * after the exit with no reply, or any message that is not the dying abort, is left to stock.
  */
 export function requestCutAtExit(
-	branch: readonly JournalEntry[],
+	entries: readonly JournalEntry[],
 	startedAt: number,
 ): { exit: JournalEntry; abort?: JournalEntry } | undefined {
+	const branch = afterClear(entries);
 	const exitAt = branch.findLastIndex(isExit);
 	const exit = branch[exitAt];
 	if (!exit || !journaledBefore(exit, startedAt) || !isObject(exit.data)) return undefined;
@@ -353,7 +361,8 @@ function isDyingAbort(entry: JournalEntry, startedAt: number): boolean {
  * The journal's end a restore judged, for the host's log (`restored: nothing` says why): the last message's role and
  * stop reason, and the last process exit after it (`exit normal`, `+pending` with tool calls in flight) or `no exit`.
  */
-export function journalEnd(branch: readonly JournalEntry[]): string {
+export function journalEnd(entries: readonly JournalEntry[]): string {
+	const branch = afterClear(entries);
 	const tailAt = branch.findLastIndex(entry => entry.type === "message");
 	const tail = branch[tailAt]?.message;
 	const exit = branch.slice(tailAt + 1).findLast(isExit)?.data;
@@ -374,7 +383,8 @@ export function journalEnd(branch: readonly JournalEntry[]): string {
  * abort with its old timestamp. With only eval snapshots after the reply stock's retry continues it, so this is false.
  * The caller (a relaunch the host makes for a turn it saw running) continues it with one follow-up instead.
  */
-export function turnCutBehindNotes(branch: readonly JournalEntry[], startedAt: number): boolean {
+export function turnCutBehindNotes(entries: readonly JournalEntry[], startedAt: number): boolean {
+	const branch = afterClear(entries);
 	const tailAt = branch.findLastIndex(entry => entry.type === "message");
 	const tail = branch[tailAt];
 	const message = tail?.message;
@@ -504,6 +514,7 @@ const INTENT_MAX_CHARS = 120;
 /** The assignment of the latest `task` call that spawned `id` (stock names a spawned agent after its `name`). */
 function assignmentOf(branch: readonly JournalEntry[], id: string): string | undefined {
 	for (let index = branch.length - 1; index >= 0; index--) {
+		if (branch[index]?.type === "reset_boundary") break;
 		const content = branch[index]?.message?.role === "assistant" ? branch[index]?.message?.content : undefined;
 		if (!Array.isArray(content)) continue;
 		for (const block of content) {

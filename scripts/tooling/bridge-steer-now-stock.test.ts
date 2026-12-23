@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 import { wrapAgentMessage } from "../../src/shared/agent-control";
 import {
@@ -14,7 +14,7 @@ import {
 	startProvider,
 	TOOL,
 } from "./bridge-agent-mail-stock-harness";
-import { INSTALLED_OMP as omp } from "./test-bridge-probe";
+import { INSTALLED_OMP as omp, stockSource } from "./test-bridge-probe";
 
 afterAll(runCleanups, CLEANUP_MS);
 
@@ -31,15 +31,11 @@ afterAll(runCleanups, CLEANUP_MS);
  * omp 19.5; "Backgrounded early to handle an incoming message" before) marks a shell its cooperative steering signal
  * moved to the background; one the 60 s window moved carries no reason.
  */
-const EARLY = " (incoming message), ";
+const legacyReason = "Backgrounded early to handle an incoming message; the command keeps running.";
+const bash = stockSource("pi-coding-agent", "tools/bash.ts");
+const EARLY = bash && readFileSync(bash, "utf8").includes(legacyReason) ? legacyReason : " (incoming message), ";
 
 const ended = (frames: readonly Frame[]) => frames.filter(frame => frame.type === "agent_end").length;
-
-/** The result text of tool call `id`, once it ended. */
-function resultOf(frames: readonly Frame[], id: string): string | undefined {
-	const end = frames.find(frame => frame.type === "tool_execution_end" && frame.toolCallId === id);
-	return end ? JSON.stringify(end.result) : undefined;
-}
 
 async function started(): Promise<{ provider: Provider; session: Omp }> {
 	const provider = await startProvider();
@@ -74,10 +70,17 @@ async function inShell(): Promise<{ provider: Provider; session: Omp }> {
  */
 async function readWith(provider: Provider, session: Omp, text: string, id: string): Promise<void> {
 	await expect.poll(() => provider.bodies.some(body => body.includes(text)), { timeout: 30_000 }).toBe(true);
-	await expect.poll(() => resultOf(session.frames, id), { timeout: 30_000 }).toContain(EARLY);
-	expect(session.frames.find(frame => frame.type === "tool_execution_end" && frame.toolCallId === id)?.isError).toBe(
-		false,
-	);
+	await expect
+		.poll(() => session.frames.find(frame => frame.type === "tool_execution_end" && frame.toolCallId === id), {
+			timeout: 30_000,
+		})
+		.toMatchObject({
+			isError: false,
+			result: {
+				content: [{ type: "text", text: expect.stringContaining(EARLY) }],
+				details: { async: { state: "running", type: "bash" } },
+			},
+		});
 	await session.stop();
 }
 

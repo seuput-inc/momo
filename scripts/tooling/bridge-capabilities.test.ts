@@ -288,7 +288,7 @@ describe("missingFor", () => {
 	});
 
 	it("accepts either stock spelling and reports both when neither is usable", () => {
-		const session = { hasBuiltInTool() {}, agent: { state: {} } };
+		const session = { hasBuiltInTool() {}, getToolByName() {}, agent: { state: {} } };
 		for (const name of ["getToolCommandEntries", "getXdevToolEntries"]) {
 			const tools = sources({ session: { ...session, [name]: () => [] } });
 			expect(missingFor(REQUIREMENTS.toolExtras, tools)).toEqual([]);
@@ -390,6 +390,10 @@ describe("one capability per action", () => {
 	}
 
 	it("turns off only the action that uses a missing internal, never its whole area", () => {
+		expect(turnedOffBy("AgentSession.forceHeadFold or AgentSession.refreshBaseSystemPrompt")).toEqual([
+			"contextFileToggle",
+			"workspaceEdit",
+		]);
 		expect(turnedOffBy("AgentSession.navigateTree")).toEqual(["switchLeaf"]);
 		expect(turnedOffBy("AgentSession.sessionManager.appendLabelChange")).toEqual(["entryLabel"]);
 		expect(turnedOffBy("AgentSession.goalRuntime.onBudgetMutated")).toEqual(["goalBudget"]);

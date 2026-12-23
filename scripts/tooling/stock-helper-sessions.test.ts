@@ -7,6 +7,8 @@ import { createInterface, type Interface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { isStrictlyInsideRoot } from "../../resources/gui-bridge/stock-helper/session-path";
+import { ompPackageRoot } from "./omp-runtime";
+import { INSTALLED_OMP } from "./test-bridge-probe";
 
 it("compares Windows realpaths with different drive, separator and verbatim spellings", () => {
 	const root = "C:\\Users\\admin\\.omp\\agent\\sessions";
@@ -85,6 +87,29 @@ async function request(helper: Interface, id: number, sessionsRoot: string): Pro
 }
 
 describe("stock helper first-prompt fill", () => {
+	const stock = ompPackageRoot(INSTALLED_OMP);
+	it.skipIf(!stock)("keeps a settings-only session empty when stock records a model preset or sampling", async () => {
+		const sessionsRoot = await fs.mkdtemp(path.join(os.tmpdir(), "momo-empty-"));
+		tempDirs.push(sessionsRoot);
+		const folder = path.join(sessionsRoot, "-project");
+		await fs.mkdir(folder);
+		const timestamp = "2026-12-22T00:00:00.000Z";
+		for (const type of ["model_preset", "sampling_change"]) {
+			const entries = [
+				{ type: "session", id: type, cwd: folder, version: 3, timestamp },
+				{ type, id: "setting", parentId: null, timestamp, preset: "work", sampling: {} },
+			];
+			await fs.writeFile(
+				path.join(folder, `2026-12-22T00-00-00-000Z_${type}.jsonl`),
+				`${entries.map(entry => JSON.stringify(entry)).join("\n")}\n`,
+			);
+		}
+		const { input } = startHelper(stock!);
+		expect(await request(input, 1, sessionsRoot)).toMatchObject({
+			result: [{ firstMessage: "" }, { firstMessage: "" }],
+		});
+	});
+
 	it("never imports the fill's stock modules when no row needs it", async () => {
 		const { root, marker, sessionsRoot } = await listingOnlyInstall([
 			{ path: "/s/a.jsonl", firstMessage: "Create the file notes.txt" },

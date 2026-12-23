@@ -27,13 +27,14 @@ export interface ToolStep {
 }
 
 export type Step = { text: string } | ToolStep;
-type Reply = { text: string } | (ToolStep & { callId: string });
+type Reply = { text: string } | (ToolStep & { callId: string }) | { error: { type: string; message: string } };
 
 function sse(chunks: unknown[]): string {
 	return `${chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`;
 }
 
 function completion(step: Reply, tools: string[]): string {
+	if ("error" in step) return sse([step]);
 	const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: "m1" };
 	const usage = { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 };
 	if ("text" in step) {
@@ -68,7 +69,7 @@ interface Message {
 
 /** A script can leave a completion unanswered by returning undefined, keeping the turn in flight until the cut. */
 export async function serveCompletions(
-	script: (messages: Message[], tools: string[]) => Reply | undefined,
+	script: (messages: Message[], tools: string[]) => Reply | Promise<Reply> | undefined,
 	requests?: string[],
 ) {
 	const server = http.createServer((req, res) => {
@@ -89,7 +90,11 @@ export async function serveCompletions(
 			const tools = (parsed.tools ?? []).map(tool => tool.function?.name ?? "");
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
 			const reply = script(parsed.messages, tools);
-			if (reply) res.end(completion(reply, tools));
+			if (reply)
+				void Promise.resolve(reply).then(
+					step => res.end(completion(step, tools)),
+					() => res.destroy(),
+				);
 		});
 	});
 	await new Promise<void>(done => server.listen(0, "127.0.0.1", done));

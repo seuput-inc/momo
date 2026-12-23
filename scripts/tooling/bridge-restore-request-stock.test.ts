@@ -15,7 +15,7 @@ import {
 	textOf,
 } from "./bridge-restore-fixture";
 import { nativeBinPath } from "./native-bin";
-import { INSTALLED_OMP as omp, stockSource } from "./test-bridge-probe";
+import { INSTALLED_OMP as omp, runStock, stockSource } from "./test-bridge-probe";
 
 /**
  * A relaunch continues a turn that Momo's quit cut while omp was preparing its next model request (bridge
@@ -39,8 +39,17 @@ import { INSTALLED_OMP as omp, stockSource } from "./test-bridge-probe";
 const FIRST = "FIRST-MARK say hello";
 const SECOND = "SECOND-MARK go on";
 
+const failures = {
+	overloaded_error: "Server overloaded, please retry",
+	context_length_exceeded:
+		"This model's maximum context length is 8192 tokens. However, your messages resulted in 16000 tokens.",
+};
+
 interface Provider {
 	url: string;
+	holdReply?: Promise<void>;
+	failure?: () => { type: string; message: string } | undefined;
+	systems: string[];
 	/** Second-turn requests past `secondTurn`'s steps, answered `CONTINUED`: the continued turn. */
 	continued: number;
 	/** Every request body, in order. */
@@ -49,17 +58,26 @@ interface Provider {
 
 /** The first prompt is answered in text; the second runs `secondTurn` (one step per tool result since it), then `CONTINUED`. */
 async function startProvider(t: T, secondTurn: readonly Step[]): Promise<Provider> {
-	const provider: Provider = { url: "", continued: 0, requests: [] };
+	const provider: Provider = { url: "", continued: 0, requests: [], systems: [] };
 	const server = await serveCompletions((messages, tools) => {
 		// Side requests (the next-prompt suggestion, a title) offer no bash tool.
 		if (!tools.some(tool => tool.endsWith("bash"))) return { text: "side" };
 		const second = messages.findIndex(message => message.role === "user" && textOf(message.content).includes(SECOND));
 		if (second === -1) return { text: "FIRST-DONE" };
+		provider.systems.push(
+			messages
+				.filter(message => message.role === "system" || message.role === "developer")
+				.map(message => textOf(message.content))
+				.join("\n"),
+		);
+		const error = provider.failure?.();
+		if (error) return { error };
 		const step = messages.slice(second).filter(message => message.role === "tool").length;
 		const scripted = secondTurn[step];
 		if (scripted) return { ...scripted, callId: `call_${step}` };
 		provider.continued++;
-		return { text: "CONTINUED" };
+		const reply = { text: "CONTINUED" };
+		return provider.holdReply ? provider.holdReply.then(() => reply) : reply;
 	}, provider.requests);
 	provider.url = server.url;
 	t.onTestFinished(() => server.close());
@@ -126,14 +144,16 @@ async function quitBeforeRequest(
 	t: T,
 	secondTurn: readonly Step[],
 	holdAfter: "user" | "toolResult",
-	options: { lostAfterExit?: boolean } = {},
+	options: { lostAfterExit?: boolean; failure?: keyof typeof failures; holdReply?: Promise<void> } = {},
 ) {
 	const { expect } = t;
 	const { isolated, root } = testFolders(t, "request");
 	const provider = await startProvider(t, secondTurn);
 	const { hold, held } = writeHoldExtension(isolated, holdAfter);
 	const first = await startOmp(t, provider, isolated, root, false);
-	await first.send({ type: "prompt", message: FIRST });
+	// Leave enough old history to compact. Stock skips a rewrite when it would save nothing.
+	const history = options.failure === "context_length_exceeded" ? " history".repeat(24_000) : "";
+	await first.send({ type: "prompt", message: FIRST + history });
 	await expect.poll(() => first.frames.some(frame => frame.type === "agent_end"), { timeout: 60_000 }).toBe(true);
 	await first.send({ type: "prompt", message: SECOND });
 	await expect.poll(() => existsSync(held), { timeout: 60_000 }).toBe(true);
@@ -154,11 +174,65 @@ async function quitBeforeRequest(
 	const before = journal(isolated);
 	rmSync(hold);
 	const second = await startOmp(t, provider, isolated, root, true);
+	if (options.holdReply) {
+		provider.holdReply = options.holdReply;
+		await second.bridge.request("user_profile_set", { name: "OLDPROFILE", experience: null });
+	}
+	const failure = options.failure;
+	if (failure) {
+		// Fail transport-level retries too. Only session recovery starts a new agent loop.
+		const recovery = failure === "overloaded_error" ? "auto_retry_start" : "auto_compaction_start";
+		provider.failure = () =>
+			second.frames.some(frame => frame.type === recovery)
+				? undefined
+				: { type: failure, message: failures[failure] };
+	}
 	const outcome = await second.bridge.request<{ turn: boolean }>("composer.restore_interrupted", {});
-	return { provider, isolated, outcome, before };
+	return { provider, isolated, outcome, before, second };
 }
 
 describe.skipIf(!existsSync(omp))("a quit while omp prepares the next model request, on stock omp", () => {
+	it("keeps a queued message separate from the restored prompt", async t => {
+		const { expect } = t;
+		const release = Promise.withResolvers<void>();
+		const { provider, second } = await quitBeforeRequest(t, [], "user", { holdReply: release.promise });
+		try {
+			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBe(1);
+			await second.bridge.request("user_profile_set", { name: "NEWPROFILE", experience: null });
+			expect(
+				(await second.send({ type: "prompt", message: "QUEUED-MESSAGE", streamingBehavior: "followUp" })).success,
+			).toBe(true);
+		} finally {
+			release.resolve();
+		}
+		await expect.poll(() => provider.continued, { timeout: 60_000 }).toBe(2);
+		expect(provider.requests.some(body => body.includes("QUEUED-MESSAGE"))).toBe(true);
+		expect(provider.systems.map(prompt => prompt.includes("OLDPROFILE"))).toEqual([true, false]);
+		expect(provider.systems.map(prompt => prompt.includes("NEWPROFILE"))).toEqual([false, true]);
+		expect(provider.systems[1]?.includes("<background-checks>")).toBe(true);
+	}, 240_000);
+
+	it.for(["overloaded_error", "context_length_exceeded"] as const)(
+		"keeps restored instructions through %s",
+		async (failure, t) => {
+			const { expect } = t;
+			const { provider, outcome, second } = await quitBeforeRequest(t, [], "user", { failure });
+			expect(outcome.turn).toBe(true);
+			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBe(1);
+			const recovery =
+				failure === "overloaded_error"
+					? { type: "auto_retry_start" }
+					: { type: "auto_compaction_end", willRetry: true };
+			await expect
+				.poll(() => second.frames.filter(frame => frame.type === "agent_start"), { timeout: 30_000 })
+				.toHaveLength(2);
+			expect(second.frames).toContainEqual(expect.objectContaining(recovery));
+			expect(provider.systems.length).toBeGreaterThan(1);
+			for (const prompt of provider.systems) expect(prompt.match(/<background-checks>/g)).toHaveLength(1);
+		},
+		240_000,
+	);
+
 	it("continues the turn whose bash result the model had not answered yet, without running bash again", async t => {
 		const { expect } = t;
 		const { provider, isolated, outcome } = await quitBeforeRequest(
@@ -272,6 +346,15 @@ describe.skipIf(!existsSync(omp))(
  * file, so the counter says how often it ran.
  */
 describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock omp", () => {
+	function checkFailedBatch(t: T, results: Entry[]) {
+		const diagnostics = stockSource("pi-coding-agent", "session/exit-diagnostics.ts");
+		const replay = !runStock<boolean>(
+			`console.log(typeof (await import(${JSON.stringify(diagnostics)})).lastBatchStarted === "function");`,
+		);
+		t.expect(results).toHaveLength(replay ? 2 : 1);
+		if (replay) t.expect(textOf(results[1]?.message?.content)).toContain("Not run again: this bash call");
+	}
+
 	async function cutCommand(t: T, script: (counter: string) => string, end: "quit" | "kill") {
 		const { expect } = t;
 		const { isolated, root } = testFolders(t, "once");
@@ -311,8 +394,12 @@ describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock om
 	it("never runs a command again that failed while the stop waited for it", async t => {
 		const { expect } = t;
 		const { results, runs } = await cutCommand(t, counter => `echo ran >> "${counter}"; sleep 2; exit 3`, "quit");
-		expect(results()).toHaveLength(1);
-		expect(textOf(results()[0]?.message?.content)).toContain("[exit code 3]");
+		checkFailedBatch(t, results());
+		const bash = stockSource("pi-coding-agent", "tools/details/bash.ts");
+		const notice = runStock<string>(
+			`console.log(JSON.stringify((await import(${JSON.stringify(bash)})).formatExitCodeNotice(3)));`,
+		);
+		expect(textOf(results()[0]?.message?.content)).toContain(notice);
 		expect(runs()).toBe(1);
 	}, 240_000);
 
@@ -320,7 +407,7 @@ describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock om
 		const { expect } = t;
 		// The killed omp leaves its command running on Windows: a short one, so it lets the test's folders go.
 		const { results, runs } = await cutCommand(t, counter => `echo ran >> "${counter}"; sleep 8`, "kill");
-		expect(results()).toHaveLength(1);
+		checkFailedBatch(t, results());
 		expect(textOf(results()[0]?.message?.content)).toContain("its outcome is unknown");
 		expect(runs()).toBe(1);
 	}, 240_000);

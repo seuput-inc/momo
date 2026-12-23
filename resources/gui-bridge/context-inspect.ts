@@ -21,11 +21,10 @@ import {
 	snippet,
 	splitBlock,
 	TOOL_CATEGORY,
-	type ToolSource,
 } from "./context-inspect-core";
 import { guard } from "./health";
 import { sectionContext, withTurnSections } from "./prompt-sections";
-import { mountedToolEntries } from "./tool-presentation";
+import { mountedToolEntries, toolSource } from "./tool-presentation";
 import type { BridgeMethods } from "./types";
 
 interface Entry {
@@ -38,10 +37,6 @@ interface Entry {
 	tokens: number;
 	/** A mounted tool listed without a top-level schema. */
 	deferred?: true;
-}
-
-function toolSource(session: AgentSession, name: string): ToolSource {
-	return name.startsWith("mcp__") ? "mcp" : session.hasBuiltInTool(name) ? "builtin" : "extension";
 }
 
 function messageTimestamp(message: object): number {

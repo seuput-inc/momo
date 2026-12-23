@@ -152,6 +152,8 @@ const HEADER_ENTRY_TYPES = new Set([
 	"thinking_level_change",
 	"service_tier_change",
 	"model_change",
+	"model_preset",
+	"sampling_change",
 	"custom",
 	"custom_message",
 ]);
