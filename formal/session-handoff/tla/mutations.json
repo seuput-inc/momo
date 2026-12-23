@@ -8,7 +8,8 @@
 		"TypeOK",
 		"AtMostOneRunnable",
 		"NoCommitAfterAbort",
-		"ExactlyOneRunnable"
+		"ExactlyOneRunnable",
+		"LandedWhole"
 	],
 	"waive": {
 		"TypeOK": "Shape check only: no behaviour change breaks it without also breaking a property above it."
@@ -16,7 +17,7 @@
 	"mutations": [
 		{
 			"name": "abort-answers-without-record",
-			"why": "B answers `aborted` without saving it (handoff.rs:577-578 dropped): A takes the session back and a commit still on the wire lands.",
+			"why": "B answers `aborted` without saving it (`abort` in handoff.rs, the save dropped): A takes the session back and a commit still on the wire lands.",
 			"file": "SessionHandoff.tla",
 			"search": "IF AbortRecords THEN \"aborted\" ELSE Unwound",
 			"replace": "Unwound",
@@ -34,7 +35,7 @@
 		},
 		{
 			"name": "commit-error-gives-back",
-			"why": "A takes the session back on a commit error instead of asking B (session-mutations.ts:311-312 skipped): a duplicate of the commit lands later.",
+			"why": "A takes the session back on a commit error instead of asking B (`hand_off` in lifecycle.rs, reconcile skipped): a duplicate of the commit lands later.",
 			"file": "SessionHandoff.tla",
 			"search": "IF r = \"err\" THEN AskWhoOwns",
 			"replace": "IF r = \"err\" THEN (aState' = \"reclaimed\" /\\ aPc' = \"idle\" /\\ UNCHANGED toB)",
@@ -52,7 +53,7 @@
 		},
 		{
 			"name": "commit-ignores-aborted",
-			"why": "commit no longer refuses an aborted id (handoff.rs:459 dropped): a commit held past the abort lands.",
+			"why": "commit no longer refuses an aborted id (the `State::Aborted` arm of `commit` in handoff.rs dropped): a commit held past the abort lands.",
 			"file": "SessionHandoff.tla",
 			"search": "FenceAborted -> CommitRefused",
 			"replace": "FALSE -> CommitRefused",
@@ -61,7 +62,7 @@
 		},
 		{
 			"name": "no-reconcile-on-link-up",
-			"why": "Nothing asks B again when its link comes up (ipc.ts onHostOnline dropped): a transfer left pending stays pending.",
+			"why": "Nothing asks B again when its link comes up (`resume_handoffs` in hub/desktop/sessions.rs dropped): a transfer left pending stays pending.",
 			"file": "SessionHandoff.tla",
 			"config": "MC_live.cfg",
 			"deadlock": false,
@@ -72,7 +73,7 @@
 		},
 		{
 			"name": "resolve-keeps-tombstone",
-			"why": "F1 fix removed: resolve (handoff.rs:401-403) marks a landed transfer done without clearing B's old tombstone of the path; after a crash between the rename and the clear nobody runs the session.",
+			"why": "F1 fix removed: `resolve` and `recover` (handoff.rs) mark a landed transfer done without clearing B's old tombstone of the path; after a crash between the rename and the clear nobody runs the session.",
 			"file": "SessionHandoff.tla",
 			"config": "MC_back.cfg",
 			"deadlock": false,
@@ -83,12 +84,61 @@
 		},
 		{
 			"name": "no-retry-after-timeout",
-			"why": "F2 fix removed: an abort that failed while the link stayed up schedules no retry (session-mutations.ts:245-253); the transfer stays pending until the link drops.",
+			"why": "F2 fix removed: an abort that failed while the link stayed up schedules no retry (`reconcile` in lifecycle.rs); the transfer stays pending until the link drops.",
 			"file": "SessionHandoff.tla",
 			"config": "MC_timeout.cfg",
 			"deadlock": false,
 			"search": "aAsk \\/ RetryAbort",
 			"replace": "aAsk",
+			"breaks": "ExactlyOneRunnable",
+			"isolate": true
+		},
+		{
+			"name": "move-reads-no-tombstone",
+			"why": "F11: a move on A takes the claim but does not read the tombstone (`ipc_sessions_move`, the `deleted::has` check dropped): a pending session moves to a path nothing blocks.",
+			"file": "SessionHandoff.tla",
+			"search": "AFree /\\ aState \\in {\"none\", \"reclaimed\", \"lost\"})",
+			"replace": "AFree)",
+			"breaks": "AtMostOneRunnable",
+			"isolate": true
+		},
+		{
+			"name": "move-takes-no-claim",
+			"why": "F11: a move on A reads the tombstone without the claim, so one that is under way when the transfer ends runs beside it.",
+			"file": "SessionHandoff.tla",
+			"search": "MoveClaims => (AFree /\\ aState \\in {\"none\", \"reclaimed\", \"lost\"})",
+			"replace": "TRUE",
+			"breaks": "AtMostOneRunnable",
+			"isolate": true
+		},
+		{
+			"name": "landed-file-moves-unsettled",
+			"why": "F11 on B: a move or a deletion no longer records the landing first (`settle_landed` dropped): B answers `aborted` for a session it runs in another project.",
+			"file": "SessionHandoff.tla",
+			"search": "IF SettleFirst /\\ bRec = \"committing\" THEN \"done\" ELSE bRec",
+			"replace": "bRec",
+			"breaks": "AtMostOneRunnable",
+			"isolate": true
+		},
+		{
+			"name": "commit-takes-no-claim",
+			"why": "F12: B's commit no longer claims its target (`receive` in lifecycle.rs): the deletion of the copy B once left takes the landed session's companions.",
+			"file": "SessionHandoff.tla",
+			"config": "MC_back.cfg",
+			"deadlock": false,
+			"search": "CASE ClaimTarget /\\ ~BFree -> CommitRefused",
+			"replace": "CASE FALSE -> CommitRefused",
+			"breaks": "LandedWhole",
+			"isolate": true
+		},
+		{
+			"name": "question-dropped-on-claim",
+			"why": "F27: a question due while the session is claimed is dropped (`ask` in lifecycle.rs, `Mutation::wait` replaced by `begin`): the transfer stays pending until the next link.",
+			"file": "SessionHandoff.tla",
+			"config": "MC_live.cfg",
+			"deadlock": false,
+			"search": "AskWaits => AFree",
+			"replace": "TRUE",
 			"breaks": "ExactlyOneRunnable",
 			"isolate": true
 		}

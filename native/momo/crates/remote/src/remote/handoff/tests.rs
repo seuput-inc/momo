@@ -283,6 +283,122 @@ fn a_crash_after_the_rename_reads_as_moved() {
 }
 
 #[test]
+fn a_landed_session_is_settled_before_its_file_moves_on() {
+    let world = world("recover");
+    recover(&world.user_data).unwrap();
+    assert!(!world.user_data.join(RECORD).exists(), "nothing to settle");
+    send_all(&world);
+    fs::create_dir_all(&world.sessions).unwrap();
+    fs::write(target(&world), journal()).unwrap();
+    let path = target(&world).to_string_lossy().into_owned();
+    let committing = |target: String| State::Committing {
+        target,
+        temp: "/gone".into(),
+    };
+    let mut record = Record::load(&world.user_data).unwrap();
+    record.set(ID, "macbook", committing(path.clone()));
+    let unlanded = committing(world.sessions.join("other").to_string_lossy().into_owned());
+    record.set("not-landed", "macbook", unlanded.clone());
+    record.save().unwrap();
+    crate::hooks::deleted::add(&path);
+    recover(&world.user_data).unwrap();
+    assert!(!crate::hooks::deleted::has(&path));
+    fs::rename(target(&world), world.root.join("elsewhere.jsonl")).unwrap();
+    assert_eq!(
+        abort(&of(&world, "macbook")).unwrap(),
+        json!({ "state": "moved", "sessionPath": path })
+    );
+    // One that did not land is still the sender's to settle.
+    let record = Record::load(&world.user_data).unwrap();
+    assert_eq!(record.transfers["not-landed"].state, unlanded);
+    fs::write(world.user_data.join(RECORD), b"{not json").unwrap();
+    recover(&world.user_data).unwrap();
+    let _ = fs::remove_dir_all(&world.root);
+}
+
+/// The receiver removes an earlier hand-over's leftover for a transfer that may land now, never for another one.
+#[test]
+fn only_a_staged_transfer_may_make_room_at_its_target() {
+    let world = world("answered");
+    let refusal = |from: &str| answered(&landing(&world, from)).unwrap_err().code;
+    assert_eq!(refusal("macbook"), "handoff_unknown", "never sent");
+    send_all(&world);
+    assert_eq!(refusal("studio"), "handoff_unknown", "another sender's");
+    assert_eq!(answered(&landing(&world, "macbook")).unwrap(), None);
+    let landed = commit(&landing(&world, "macbook")).unwrap();
+    // The save that forgot this computer's old tombstone failed, and the app started again.
+    crate::hooks::deleted::add(&target(&world).to_string_lossy());
+    assert_eq!(
+        answered(&landing(&world, "macbook")).unwrap(),
+        Some(landed),
+        "its file is the session"
+    );
+    let mut record = Record::load(&world.user_data).unwrap();
+    record.set(ID, "macbook", State::Aborted);
+    record.save().unwrap();
+    assert_eq!(refusal("macbook"), "handoff_aborted");
+    fs::write(world.user_data.join(RECORD), b"{not json").unwrap();
+    assert_eq!(refusal("macbook"), "handoff_record");
+    let _ = fs::remove_dir_all(&world.root);
+}
+
+/// The landed session's old tombstone stays on a full disk and is back after a restart. The record says `committing`
+/// until the disk forgot it, so the start forgets it again and no other transfer takes the file for a leftover.
+#[test]
+fn a_landing_is_not_done_before_the_disk_forgot_its_tombstone() {
+    use crate::hooks::deleted;
+    let world = world("unsaved-tombstone");
+    let path = target(&world).to_string_lossy().into_owned();
+    let other = "0f6c1d2e-bbbb-4bbb-8ccc-123456789abc";
+    let rival = || {
+        let mut rival = landing(&world, "studio");
+        rival.of.id = other.into();
+        rival
+    };
+    let stage_rival = Put {
+        of: rival().of,
+        rel: "session.jsonl".into(),
+        offset: 0,
+    };
+    let session = || fs::read(target(&world)).unwrap();
+
+    deleted::add(&path);
+    deleted::disk_full(&path, true);
+    send_all(&world);
+    put(&stage_rival, b"not a session").unwrap();
+    let answer = commit(&landing(&world, "macbook")).unwrap();
+    assert_eq!(answer, json!({ "sessionPath": path }));
+    let landed = session();
+    assert!(matches!(state(&world), State::Committing { .. }));
+
+    // Restarted, the disk still full: listed again, and nobody else's commit gets as far as making room.
+    deleted::add(&path);
+    assert!(recover(&world.user_data).is_err());
+    assert!(!deleted::has(&path));
+    assert!(matches!(state(&world), State::Committing { .. }));
+    assert!(answered(&rival()).is_err());
+    let moved = json!({ "state": "moved", "sessionPath": path });
+    assert_eq!(abort(&of(&world, "macbook")).unwrap(), moved);
+    assert!(matches!(state(&world), State::Committing { .. }));
+
+    // Restarted with room: done, and the rival finds a session of this computer.
+    deleted::add(&path);
+    deleted::disk_full(&path, false);
+    recover(&world.user_data).unwrap();
+    assert!(!deleted::has(&path));
+    assert!(matches!(state(&world), State::Done { .. }));
+    assert_eq!(answered(&rival()).unwrap(), None);
+    assert_eq!(commit(&rival()).unwrap_err().code, "session_exists");
+    assert_eq!(session(), landed);
+
+    // Handed away once more: that tombstone is the new hand-over's, and the old landing leaves it alone.
+    deleted::add(&path);
+    recover(&world.user_data).unwrap();
+    assert!(deleted::has(&path));
+    let _ = fs::remove_dir_all(&world.root);
+}
+
+#[test]
 fn another_device_can_neither_land_nor_call_off_a_transfer() {
     let world = world("other");
     send_all(&world);

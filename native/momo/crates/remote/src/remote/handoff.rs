@@ -1,5 +1,5 @@
-//! A session a paired computer hands to this one (the receiving side of `handOffSession` in
-//! `src/main/session-mutations.ts`; the sending side's record is `sessions::deleted`). One transfer per id the sender
+//! A session a paired computer hands to this one (the receiving side of `hand_off` in
+//! `agentctl/src/sessions/ipc/lifecycle.rs`; the sending side's record is `sessions::deleted`). One transfer per id the sender
 //! made, kept in `<userData>/session-handoffs-in.json` (0600) so that every step answers the same after a crash:
 //!
 //! - `remote.handoff.put` stores one part of the journal, of a file of its artifacts folder, or of a picture blob it
@@ -13,7 +13,8 @@
 //!   refused, so a commit that was still on its way can never land after the sender took the session back.
 //!
 //! Every step of every transfer runs under one lock, so a commit and an abort of the same id never interleave. A
-//! `committing` transfer a crash left behind is resolved by whether its target exists. Orca has no counterpart: its
+//! `committing` transfer a crash left behind is resolved by whether its target exists, at the next start and before
+//! this computer moves or deletes a session file (`recover`). Orca has no counterpart: its
 //! hand-over (`bots-take-over.ts:62-68`) only removes the chat it opened when the bot refuses, which is the rule kept
 //! here: a refused transfer leaves nothing behind on either side.
 
@@ -93,6 +94,16 @@ impl Record {
                 state,
             },
         );
+    }
+
+    /// Records the journal in place at `path` as landed, after this computer's old tombstone of the path (it handed
+    /// the session away from there once) is gone from the disk too. Until both are saved the record says `committing`,
+    /// so the next start forgets the tombstone again: with `done`, one that came back would hide the session, and the
+    /// file would pass for the copy it once left.
+    fn land(&mut self, id: &str, from: &str, path: &str) -> Result<(), Fault> {
+        crate::hooks::clear_deleted(path)?;
+        self.set(id, from, State::Done { path: path.into() });
+        self.save()
     }
 
     /// Keep every terminal decision: a sender can reconnect after arbitrarily many other transfers.
@@ -272,6 +283,27 @@ pub struct Commit {
     pub blobs_dir: PathBuf,
 }
 
+impl Commit {
+    /// Where the journal lands. Refused when the names the sender gave are not ones stock would use.
+    pub fn target(&self) -> Result<PathBuf, Fault> {
+        let name = &self.file_name;
+        let plain_name = name.ends_with(".jsonl")
+            && !name.starts_with('.')
+            && !name.contains(['/', '\\', ':', '\0']);
+        if !plain_name
+            || !self.session_dir.is_absolute()
+            || !self.blobs_dir.is_absolute()
+            || !Path::new(&self.cwd).is_absolute()
+        {
+            return Err(Fault::new(
+                "invalid_params",
+                "A hand-over needs a session file name and absolute folders",
+            ));
+        }
+        Ok(self.session_dir.join(name))
+    }
+}
+
 /// The artifacts folder stock keeps beside a journal: its path without `.jsonl` (`deleteSessionWithArtifacts`).
 fn artifacts_of(target: &Path) -> PathBuf {
     target.with_extension("")
@@ -372,17 +404,8 @@ fn resolve(
     keep: bool,
 ) -> Result<Option<String>, Fault> {
     if Path::new(target).is_file() {
-        // A crash between the rename and the commit's own clear left this computer's old tombstone of the path.
-        crate::hooks::clear_deleted(target);
-        record.set(
-            &of.id,
-            &of.from,
-            State::Done {
-                path: target.to_owned(),
-            },
-        );
-        // The journal in place is what decides; a record not saved now says `committing` and resolves the same.
-        let _ = record.save();
+        // The journal in place is what decides; a landing not recorded now says `committing` and resolves the same.
+        let _ = record.land(&of.id, &of.from, target);
         return Ok(Some(target.to_owned()));
     }
     unwind(
@@ -396,8 +419,64 @@ fn resolve(
     Ok(None)
 }
 
+/// Records every transfer whose journal is in place as landed. The file alone says so while the record still reads
+/// `committing`, so this runs before the file may move or go: once at the app's start, and before this
+/// computer moves, deletes or hands on a session. An error leaves such a transfer `committing`: the caller must then
+/// leave the file where it is.
+pub fn recover(user_data: &Path) -> Result<(), Fault> {
+    let _lock = lock();
+    let mut record = match Record::load(user_data) {
+        // A damaged record answers no sender, so none takes its session back.
+        Err(fault) if fault.code == "handoff_record" => return Ok(()),
+        record => record?,
+    };
+    let landed: Vec<(String, String, String)> = record
+        .transfers
+        .iter()
+        .filter_map(|(id, transfer)| match &transfer.state {
+            State::Committing { target, .. } if Path::new(target).is_file() => {
+                Some((id.clone(), transfer.from.clone(), target.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    // Each is tried: the caller waits for all of them, and a tab may open the ones that are listed again.
+    let mut settled = Ok(());
+    for (id, from, path) in landed {
+        settled = settled.and(record.land(&id, &from, &path));
+    }
+    settled
+}
+
 fn landed(path: &str) -> Value {
     json!({ "sessionPath": path })
+}
+
+/// Where the transfer landed already, or `None` when it is staged and may land now. Any other transfer is refused.
+fn landed_at(record: &mut Record, of: &Of) -> Result<Option<String>, Fault> {
+    let Some(transfer) = record.transfers.get(&of.id).cloned() else {
+        return Err(unknown());
+    };
+    if transfer.from != of.from {
+        return Err(unknown());
+    }
+    match transfer.state {
+        State::Aborted => Err(aborted()),
+        State::Done { path } => Ok(Some(path)),
+        State::Committing { target, temp } => resolve(record, of, &target, &temp, true),
+        State::Staged => Ok(None),
+    }
+}
+
+/// Asked before a file at the target may go to make room: the answer of a transfer that landed already, whose file
+/// that is, or `None` when this one may land now. `recover` comes first, for every transfer: a tombstone that came
+/// back after a failed save would make another landing's file look like room to make.
+pub fn answered(commit: &Commit) -> Result<Option<Value>, Fault> {
+    commit.of.check()?;
+    recover(&commit.of.user_data)?;
+    let _lock = lock();
+    let mut record = Record::load(&commit.of.user_data)?;
+    Ok(landed_at(&mut record, &commit.of)?.map(|path| landed(&path)))
 }
 
 pub fn commit(commit: &Commit) -> Result<Value, Fault> {
@@ -409,39 +488,13 @@ pub fn commit(commit: &Commit) -> Result<Value, Fault> {
         blobs_dir,
     } = commit;
     of.check()?;
-    let plain_name = file_name.ends_with(".jsonl")
-        && !file_name.starts_with('.')
-        && !file_name.contains(['/', '\\', ':', '\0']);
-    if !plain_name
-        || !session_dir.is_absolute()
-        || !blobs_dir.is_absolute()
-        || !Path::new(cwd).is_absolute()
-    {
-        return Err(Fault::new(
-            "invalid_params",
-            "A hand-over needs a session file name and absolute folders",
-        ));
-    }
+    let target = commit.target()?;
     let _lock = lock();
     let mut record = Record::load(&of.user_data)?;
-    let Some(transfer) = record.transfers.get(&of.id).cloned() else {
-        return Err(unknown());
-    };
-    if transfer.from != of.from {
-        return Err(unknown());
-    }
-    match transfer.state {
-        State::Aborted => return Err(aborted()),
-        State::Done { path } => return Ok(landed(&path)),
-        State::Committing { target, temp } => {
-            if let Some(path) = resolve(&mut record, of, &target, &temp, true)? {
-                return Ok(landed(&path));
-            }
-        }
-        State::Staged => {}
+    if let Some(path) = landed_at(&mut record, of)? {
+        return Ok(landed(&path));
     }
     let staged = staging(&of.user_data, &of.id);
-    let target = session_dir.join(file_name);
     let artifacts = artifacts_of(&target);
     if target.exists() || artifacts.exists() {
         return Err(Fault::new(
@@ -503,16 +556,7 @@ pub fn commit(commit: &Commit) -> Result<Value, Fault> {
         let _ = resolve(&mut record, of, &target_text, &temp_text, true);
         return Err(fault);
     }
-    // A session handed back to a path this computer once left from is listed again.
-    crate::hooks::clear_deleted(&target_text);
-    record.set(
-        &of.id,
-        &of.from,
-        State::Done {
-            path: target_text.clone(),
-        },
-    );
-    let _ = record.save();
+    let _ = record.land(&of.id, &of.from, &target_text);
     let _ = fs::remove_dir_all(&staged);
     Ok(landed(&target_text))
 }

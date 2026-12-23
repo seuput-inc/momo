@@ -27,8 +27,9 @@ pub struct Hooks {
     pub device_session_files: fn(device: &str) -> Value,
     /// Whether main reads the tab's whole stream (`pool::main_reads_whole`).
     pub main_reads_whole: fn(pool: u64, tab: &str) -> bool,
-    /// A session handed back to a path this computer once left from is listed again (`sessions::deleted::clear`).
-    pub clear_deleted: fn(path: &str),
+    /// A session handed back to a path this computer once left from is listed again (`sessions::deleted::forget`).
+    /// Fails when the disk still holds the tombstone, which is back after a restart.
+    pub clear_deleted: fn(path: &str) -> Result<(), Fault>,
     /// The value at `key` in the preference file `file` (`prefs::get`).
     pub pref: fn(file: &str, key: &str) -> Option<Value>,
     /// Writes `value` at `key` in `file`, main's copy told (`prefs::update`).
@@ -69,11 +70,12 @@ pub fn main_reads_whole(pool: u64, tab: &str) -> bool {
 }
 
 /// [`Hooks::clear_deleted`]; this crate's own tests keep the tombstones in [`deleted`].
-pub fn clear_deleted(path: &str) {
+pub fn clear_deleted(path: &str) -> Result<(), Fault> {
     #[cfg(test)]
-    deleted::clear(path);
-    if let Some(hooks) = HOOKS.get() {
-        (hooks.clear_deleted)(path);
+    deleted::clear(path)?;
+    match HOOKS.get() {
+        Some(hooks) => (hooks.clear_deleted)(path),
+        None => Ok(()),
     }
 }
 
@@ -150,7 +152,23 @@ pub mod deleted {
         PATHS.lock().unwrap().contains(path)
     }
 
-    pub(super) fn clear(path: &str) {
+    /// Paths whose tombstone the disk keeps: a full disk refuses the save that forgets them.
+    static KEPT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+    pub fn disk_full(path: &str, full: bool) {
+        let mut kept = KEPT.lock().unwrap();
+        if full {
+            kept.insert(path.to_owned());
+        } else {
+            kept.remove(path);
+        }
+    }
+
+    pub(super) fn clear(path: &str) -> Result<(), super::Fault> {
         PATHS.lock().unwrap().remove(path);
+        if KEPT.lock().unwrap().contains(path) {
+            return Err(super::Fault::new("io", "ENOSPC: no space left on device"));
+        }
+        Ok(())
     }
 }

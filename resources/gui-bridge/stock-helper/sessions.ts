@@ -352,6 +352,7 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 		}
 		return null;
 	},
+	/** Where `sessions.move` will put the session, for the core to claim first; the same path when it is already there. */
 	"sessions.planMove": async params => {
 		const { sessionPath, sessionsRoot } = paths(params);
 		const cwd = typeof params === "object" && params !== null && "cwd" in params ? params.cwd : undefined;
@@ -362,6 +363,7 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 			"sessionDirForCwd",
 		);
 		const file = join(sessionDirForCwd(canonicalLocalPath(cwd), sessionsRoot), basename(sessionPath));
+		if (canonicalLocalPath(file) === canonicalLocalPath(sessionPath)) return sessionPath;
 		if (!resolveSessionPathWithinRoot(file, sessionsRoot) || (await Bun.file(file).exists()))
 			throw new Error("The destination session path is unavailable.");
 		return file;
@@ -462,7 +464,7 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 			: messages;
 	},
 	/**
-	 * Where stock keeps a handed-over session on this computer (`session-mutations.ts` `handOffSession`): the blob store
+	 * Where stock keeps a handed-over session on this computer (`sessions/ipc/lifecycle.rs` `hand_off`): the blob store
 	 * (`getBlobsDir`) and, for `cwd`, the session folder stock would open there (`SessionManager.getDefaultSessionDir`,
 	 * the folder `moveTo` relocates into).
 	 */

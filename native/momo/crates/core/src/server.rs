@@ -53,7 +53,7 @@ pub fn registry() -> Registry {
         feed_remote: crate::pool::feed_remote_hook,
         device_session_files: crate::pool::device_session_files,
         main_reads_whole: crate::pool::main_reads_whole,
-        clear_deleted: crate::sessions::deleted::clear,
+        clear_deleted: crate::sessions::deleted::forget,
         pref: |file, key| crate::prefs::get(file, key).ok().flatten(),
         set_pref: |file, key, value| crate::prefs::update(file, key, |_| Some(value)).map(|_| ()),
         flush_prefs: || crate::prefs::flush(std::time::Duration::from_secs(2)),

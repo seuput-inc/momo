@@ -47,7 +47,7 @@ struct Tombstone {
     device: Option<String>,
     /// When it was deleted, epoch milliseconds.
     at: f64,
-    /// The session was handed to a paired computer (`session-mutations.ts` `handOffSession`), not deleted.
+    /// The session was handed to a paired computer (`ipc::lifecycle` `hand_off`), not deleted.
     handoff: Option<Handoff>,
     /// The Provider CLI / Direct API backend whose native session this was; `None`: any (a stock `.jsonl` file).
     backend: Option<BackendId>,
@@ -182,6 +182,8 @@ struct Store {
     entries: HashMap<String, Tombstone>,
     /// Derived `momo-journal:<backend>:<journal_id>` -> tombstone key in `entries` for local native tombstones.
     journal_refs: HashMap<String, String>,
+    /// The last save failed: the disk holds an older list than this one.
+    unsaved: std::cell::Cell<bool>,
 }
 
 impl Store {
@@ -195,7 +197,9 @@ impl Store {
         };
         // No record yet, or a damaged one: nothing was deleted as far as this core knows.
         // What waits for room on a full disk is newer than the file.
-        let Some(items) = waiting_content(file)
+        let waiting = waiting_content(file);
+        store.unsaved.set(waiting.is_some());
+        let Some(items) = waiting
             .or_else(|| std::fs::read(file).ok())
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|value| value.as_array().cloned())
@@ -367,6 +371,11 @@ impl Store {
         match to {
             Some(to) => {
                 handoff.to = Some(to.to_owned());
+                // A session handed back to a path that computer once told this one it deleted: its tab opens again.
+                let returned = key(to, Some(&handoff.device));
+                if self.entries.remove(&returned).is_some() {
+                    self.order.retain(|known| *known != returned);
+                }
                 self.save();
             }
             None => self.remove(path, None),
@@ -427,13 +436,24 @@ impl Store {
             .collect()
     }
 
-    /// Forgets the tombstone of `path`: a session handed to this computer back at a path it once left from.
     fn remove(&mut self, path: &str, device: Option<&str>) {
-        let key = key(path, device);
-        if self.entries.remove(&key).is_some() {
-            self.order.retain(|known| *known != key);
-            self.save();
+        if let Err(fault) = self.forget(path, device) {
+            eprintln!("[deleted-sessions] not saved: {}", fault.message);
         }
+    }
+
+    /// Forgets the tombstone of `path`: a session handed to this computer back at a path it once left from. Fails
+    /// while the disk may still hold it, also when an earlier save that forgot it is the one that failed.
+    fn forget(&mut self, path: &str, device: Option<&str>) -> Result<(), Fault> {
+        let key = key(path, device);
+        let known = self.entries.remove(&key).is_some();
+        if known {
+            self.order.retain(|known| *known != key);
+        }
+        if known || self.unsaved.get() {
+            self.save_checked()?;
+        }
+        Ok(())
     }
 
     fn list(&self) -> Vec<Value> {
@@ -455,7 +475,9 @@ impl Store {
             return Ok(());
         };
         let bytes = Value::Array(self.list()).to_string();
-        write_kept(file, bytes.as_bytes(), Some(0o600), 0o700).map(|_| ())
+        let saved = write_kept(file, bytes.as_bytes(), Some(0o600), 0o700).map(|_| ());
+        self.unsaved.set(saved.is_err());
+        saved
     }
 }
 
@@ -495,6 +517,9 @@ fn now_ms() -> f64 {
 /// checking the holder and committing its tombstone. Never persist a refused delete.
 static MUTATIONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
+/// Told each time a claim ends, for `Mutation::wait`.
+static RELEASED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 fn mutation_key(path: &str, device: Option<&str>) -> String {
     match device {
         Some(device) => key(path, Some(device)),
@@ -503,29 +528,71 @@ fn mutation_key(path: &str, device: Option<&str>) -> String {
     }
 }
 
-pub fn mutating(path: &str, device: Option<&str>) -> bool {
-    let key = mutation_key(path, device);
-    MUTATIONS.relock().contains(&key)
+/// Every name of the session at `path` a claim covers. A paired computer resolves the names of its own sessions.
+fn mutation_keys(path: &str, device: Option<&str>) -> HashSet<String> {
+    match device {
+        Some(_) => HashSet::from([mutation_key(path, device)]),
+        None => asked_keys(path),
+    }
 }
 
-pub(super) struct Mutation(String);
+pub fn mutating(path: &str, device: Option<&str>) -> bool {
+    if MUTATIONS.relock().is_empty() {
+        return false;
+    }
+    let keys = mutation_keys(path, device);
+    !MUTATIONS.relock().is_disjoint(&keys)
+}
+
+/// The one change of a session under way: a deletion, a rename, a move, a hand-over or a landing. An open of the
+/// session is refused meanwhile, whichever of its names it uses.
+pub(super) struct Mutation(HashSet<String>);
 
 impl Mutation {
     pub(super) fn begin(path: &str, device: Option<&str>) -> Result<Self, Fault> {
-        let key = mutation_key(path, device);
-        if !MUTATIONS.relock().insert(key.clone()) {
+        let mut claim = Self(HashSet::new());
+        claim.extend(path, device)?;
+        Ok(claim)
+    }
+
+    /// Claims `path` too, another name of the same session or the other end of a move. Refused as a whole when anyone
+    /// else holds it; what this claim already holds stays.
+    pub(super) fn extend(&mut self, path: &str, device: Option<&str>) -> Result<(), Fault> {
+        let mut keys = mutation_keys(path, device);
+        keys.retain(|key| !self.0.contains(key));
+        let mut held = MUTATIONS.relock();
+        if !held.is_disjoint(&keys) {
             return Err(Fault::new(
                 "session_running",
                 "Session is currently being changed",
             ));
         }
-        Ok(Self(key))
+        held.extend(keys.iter().cloned());
+        self.0.extend(keys);
+        Ok(())
+    }
+
+    /// Claims this computer's session `path` once whoever holds it is done.
+    pub(super) async fn wait(path: &str) -> Self {
+        loop {
+            let mut released = std::pin::pin!(RELEASED.notified());
+            released.as_mut().enable();
+            if let Ok(claim) = Self::begin(path, None) {
+                return claim;
+            }
+            released.await;
+        }
     }
 }
 
 impl Drop for Mutation {
     fn drop(&mut self) {
-        MUTATIONS.relock().remove(&self.0);
+        // A claim that was refused holds nothing. Telling of it would wake `wait`, which made it, for ever.
+        if self.0.is_empty() {
+            return;
+        }
+        MUTATIONS.relock().retain(|key| !self.0.contains(key));
+        RELEASED.notify_waiters();
     }
 }
 
@@ -662,6 +729,18 @@ pub(super) fn pending(path: &str, id: Option<&str>) -> bool {
     })
 }
 
+/// Whether another computer took this computer's session at `path`: a file still there is a copy its hand-over could
+/// not remove.
+pub(super) fn handed_away(path: &str) -> bool {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| {
+        store
+            .get(path, None)
+            .and_then(|item| item.handoff.as_ref())
+            .is_some_and(|handoff| handoff.to.is_some())
+    })
+}
+
 pub(super) fn settle_reply(
     path: &str,
     id: &str,
@@ -731,6 +810,18 @@ fn add_at(
 pub fn clear(path: &str) {
     let current = stores().current.clone();
     with(current.as_deref(), |store| store.remove(path, None));
+}
+
+/// Makes `file` the profile's record for a test; the one before comes back.
+#[cfg(test)]
+pub(super) fn use_file(file: Option<PathBuf>) -> Option<PathBuf> {
+    std::mem::replace(&mut stores().current, file)
+}
+
+/// `clear` that says whether the disk forgot the tombstone too (`Store::forget`).
+pub fn forget(path: &str) -> Result<(), Fault> {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| store.forget(path, None))
 }
 
 // ---- the hub kind -------------------------------------------------------------------------------------------------
@@ -901,6 +992,24 @@ mod tests {
     }
 
     #[test]
+    fn a_store_read_from_a_waiting_save_still_owes_it_to_the_disk() {
+        let file = folder("waiting").join("deleted-sessions.json");
+        // The disk still holds the tombstone; the save that forgot it found no room.
+        std::fs::write(&file, r#"[{"path":"/sessions/back.jsonl","at":1}]"#).unwrap();
+        let full = crate::disk::saves::write_kept_with(&file, b"[]", |_, _| {
+            Err(Fault::new("io", "ENOSPC: no space left on device"))
+        });
+        assert!(full.is_err());
+
+        let mut store = Store::load(Some(file.clone()));
+        assert!(store.get("/sessions/back.jsonl", None).is_none());
+        store.forget("/sessions/back.jsonl", None).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+        assert!(waiting_content(&file).is_none());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn an_open_takes_only_its_own_mark_away() {
         let path = "/sessions/asked-for-by-many.jsonl";
         let refused = Opening::begin(path, None);
@@ -1033,6 +1142,41 @@ mod tests {
                 json!({ "path": path, "at": 9, "handoff": { "id": "t3", "device": "mini", "to": "/m/a.jsonl" } })
             ]
         );
+    }
+
+    /// The first save that forgets the tombstone fails. Asked again, this list no longer has it, but the disk does.
+    #[test]
+    fn a_tombstone_counts_as_forgotten_once_the_disk_forgot_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("deleted.json");
+        let mut store = Store::load(Some(file.clone()));
+        store.add("/s/a.jsonl", None, 1.0, None);
+        let old = std::fs::read(&file).unwrap();
+        // A folder in the file's place refuses the save, as a full disk would.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(store.forget("/s/a.jsonl", None).is_err());
+        assert!(store.get("/s/a.jsonl", None).is_none());
+        assert!(store.forget("/s/a.jsonl", None).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, old).unwrap();
+        store.forget("/s/a.jsonl", None).unwrap();
+        assert!(Store::load(Some(file)).get("/s/a.jsonl", None).is_none());
+    }
+
+    /// The computer that took the session told this one that its earlier copy was deleted there. That notice's
+    /// tombstone would keep the tab of the session it holds again from opening here.
+    #[test]
+    fn a_session_handed_back_to_a_host_opens_there_again() {
+        let mut store = Store::load(None);
+        store.add("/m/a.jsonl", Some("mini"), 1.0, None);
+        store.add("/m/a.jsonl", Some("studio"), 1.0, None);
+        store.begin_handoff("/s/a.jsonl", "t", "mini", 2.0).unwrap();
+        assert!(store.get("/m/a.jsonl", Some("mini")).is_some());
+        assert!(store.settle_handoff("/s/a.jsonl", "t", Some("/m/a.jsonl")));
+        assert!(store.get("/m/a.jsonl", Some("mini")).is_none());
+        assert!(store.get("/m/a.jsonl", Some("studio")).is_some());
+        assert!(store.get("/s/a.jsonl", None).is_some());
     }
 
     #[test]

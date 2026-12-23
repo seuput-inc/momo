@@ -202,7 +202,7 @@ Register(o) ==
        ELSE Go(o, "held") /\ UNCHANGED <<marks, ghosts>>
     /\ UNCHANGED <<kind, own, hook, world, auto, person>>
 
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:602-606 Opening::opened: a tab holds the session, so whoever was refused can have it; opens under way keep their own marks
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:669-673 Opening::opened: a tab holds the session, so whoever was refused can have it; opens under way keep their own marks
 Opened(o) ==
     /\ pc[o] = "held" /\ Go(o, "open")
     /\ IF kind[o] = "plain" THEN UNCHANGED <<marks, ghosts>>
@@ -316,14 +316,14 @@ Rejudge ==
     /\ auto = "rejudge" /\ Auto(IF Asked \/ Registered # {} THEN "rest" ELSE "begin")
     /\ Others /\ UNCHANGED <<world, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431 remove: Mutation::begin, from here on opens of the session are refused
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:451-461 remove: Mutation::begin, from here on opens of the session are refused
 Begin ==
     /\ auto = "begin"
     /\ IF mutating # "none" \/ session = "gone" THEN Auto("rest") /\ UNCHANGED mutating
        ELSE Auto("inspect") /\ mutating' = "auto"
     /\ Others /\ UNCHANGED <<folder, session, fence, removed, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:142-159 close: a deletion with onlyIfClosed stops when a tab holds the session
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:144-159 close: a deletion with onlyIfClosed stops when a tab holds the session
 Inspect ==
     /\ auto = "inspect"
     /\ IF Registered # {} THEN Auto("rest") /\ mutating' = "none"
@@ -331,7 +331,7 @@ Inspect ==
     /\ Others /\ UNCHANGED <<folder, session, fence, removed, ghosts>>
 
 \* The deletion's last word. Who is passed over here is lost.
-\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:395-400 spared: the last word of a deletion nobody asked for, just before it deletes
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:424-429 spared: the last word of a deletion nobody asked for, just before it deletes
 Spare ==
     /\ auto = "spare"
     /\ IF Asked THEN Auto("rest") /\ mutating' = "none" /\ UNCHANGED ghosts
@@ -342,7 +342,7 @@ Spare ==
             /\ UNCHANGED <<refused, wavered, trouble>>
     /\ Others /\ UNCHANGED <<folder, session, fence, removed>>
 
-\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:513-534 remove: the file goes, then the tombstone; the claim on the session ends after both
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:543-564 remove: the file goes, then the tombstone; the claim on the session ends after both
 Erase ==
     /\ auto = "erase" /\ Auto("rest") /\ session' = "gone" /\ mutating' = "none"
     /\ Others /\ UNCHANGED <<folder, fence, removed, ghosts>>
@@ -352,20 +352,20 @@ Erase ==
 
 ByHand == UNCHANGED <<kind, own, hook, marks, auto, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:422-431 remove: Mutation::begin, from here on opens of the session are refused
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:451-461 remove: Mutation::begin, from here on opens of the session are refused
 PersonDeletes ==
     /\ person = "rest" /\ session = "kept" /\ mutating = "none"
     /\ person' = "close" /\ mutating' = "person"
     /\ ByHand /\ UNCHANGED <<folder, session, fence, removed, pc>>
 
-\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:190-204 close: a deletion somebody asked for closes the tab first
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:192-205 close: a deletion somebody asked for closes the tab first
 PersonCloses ==
     /\ person = "close" /\ person' = "erase"
     /\ pc' = [o \in Opens |-> IF o \in Registered THEN "closed" ELSE pc[o]]
     /\ asking' = asking \ Registered /\ mark' = (mark \/ asking \cap Registered # {})
     /\ UNCHANGED <<kind, own, hook, world, auto, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:513-534 remove: the file goes, then the tombstone; the claim on the session ends after both
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:543-564 remove: the file goes, then the tombstone; the claim on the session ends after both
 PersonErases ==
     /\ person = "erase" /\ person' = "rest" /\ session' = "gone" /\ mutating' = "none"
     /\ ByHand /\ UNCHANGED <<folder, fence, removed, pc>>

@@ -266,10 +266,16 @@ impl Services {
             }
             "sessions.deleted" if data["device"].is_null() => {
                 self.sessions.projects_dirty.store(true, Ordering::Release);
-                self.announce_sessions(
-                    notices::SESSIONS_DELETED_EVENT,
-                    json!({"paths":[data["sessionPath"]],"backend":data["backend"]}),
-                );
+                // A session handed back meanwhile is here again. Its old deletion would close its tabs elsewhere.
+                if data["sessionPath"]
+                    .as_str()
+                    .is_some_and(|path| crate::sessions::deleted::has(path, None))
+                {
+                    self.announce_sessions(
+                        notices::SESSIONS_DELETED_EVENT,
+                        json!({"paths":[data["sessionPath"]],"backend":data["backend"]}),
+                    );
+                }
                 self.changed(pending, true);
             }
             "sessions.hostStale" => {
@@ -579,10 +585,15 @@ mod tests {
         let removed = wire
             .request("sessions.deleted", json!({"paths":[deleted, "child"]}))
             .await;
-        crate::sessions::deleted::clear(&deleted);
         assert_eq!(removed["result"]["paths"], json!([deleted]));
+        // A session handed back before its deletion was announced is here again: only the one still gone is told.
+        events.send(
+            "sessions.deleted",
+            &json!({"sessionPath":"/s/handed-back.jsonl"}),
+        );
         events.send("sessions.deleted", &json!({"sessionPath":deleted}));
         let notice = wire.event(notices::SESSIONS_DELETED_EVENT).await;
+        crate::sessions::deleted::clear(&deleted);
         assert_eq!(notice["paths"], removed["result"]["paths"]);
     }
 

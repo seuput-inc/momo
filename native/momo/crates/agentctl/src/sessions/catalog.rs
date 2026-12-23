@@ -735,6 +735,20 @@ fn referenced_header(store: &JournalStore, reference: &str) -> Option<JournalHea
         .filter(|h| h.version == JOURNAL_FORMAT_VERSION && h.backend.canonical_name() == backend)
 }
 
+/// The conversation ids a tab may open the journal `reference` by: its own, and the provisional one it was promoted
+/// from. A deletion or a rename by the journal's ref claims them all.
+pub(super) fn journal_names(profile: &Path, reference: &str) -> Vec<String> {
+    let store = JournalStore::new(profile.join("agent-journals"));
+    let Some(header) = referenced_header(&store, reference) else {
+        return Vec::new();
+    };
+    let pending = verified_pending_alias(&store, &header).map(|(pending, _, _)| pending.to_owned());
+    journal_native_id(&header)
+        .into_iter()
+        .chain(pending)
+        .collect()
+}
+
 /// Only the bot service can match a bot journal to its registered conversation.
 /// Ordinary tab, search and history requests still exclude bot journals.
 pub(crate) fn bot_journal_resume(profile: &Path, reference: &str) -> Option<ResumeHandle> {

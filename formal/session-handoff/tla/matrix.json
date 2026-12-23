@@ -66,6 +66,42 @@
 			"config": "MC_sanity_reclaimed.cfg",
 			"expect": "invariant",
 			"property": "NeverReclaimed"
+		},
+		{
+			"name": "bug-F11-move-without-claim",
+			"config": "MC_bug_move_unclaimed.cfg",
+			"expect": "invariant",
+			"property": "AtMostOneRunnable"
+		},
+		{
+			"name": "bug-F11-landed-file-moves-unsettled",
+			"config": "MC_bug_move_unsettled.cfg",
+			"expect": "invariant",
+			"property": "AtMostOneRunnable"
+		},
+		{
+			"name": "bug-F12-commit-inside-old-deletion",
+			"config": "MC_bug_old_delete.cfg",
+			"expect": "invariant",
+			"property": "LandedWhole"
+		},
+		{
+			"name": "bug-F27-question-dropped-on-claim",
+			"config": "MC_bug_ask_dropped.cfg",
+			"expect": "temporal",
+			"property": "ExactlyOneRunnable"
+		},
+		{
+			"name": "moved-on-is-reachable",
+			"config": "MC_sanity_moved_on.cfg",
+			"expect": "invariant",
+			"property": "NeverMovedOn"
+		},
+		{
+			"name": "elsewhere-is-reachable",
+			"config": "MC_sanity_elsewhere.cfg",
+			"expect": "invariant",
+			"property": "NeverElsewhere"
 		}
 	]
 }
