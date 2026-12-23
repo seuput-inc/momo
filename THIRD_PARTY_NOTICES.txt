@@ -3653,7 +3653,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-highlight.js 11.12.0 (BSD-3-Clause)
+highlight.js 11.13.0 (BSD-3-Clause)
 
 BSD 3-Clause License
 
