@@ -156,7 +156,9 @@ fn fake_omp(mode: &str) {
     // The session's own transcript, as stock's `get_messages` answers it: what each prompt that ran added, cleared by a
     // session change.
     let mut transcript: Vec<Value> = Vec::new();
-    let mut queue = (mode == "queue").then(|| {
+    // `switch-queue`: a session change puts omp on `s2`, whose own queue holds some of the same texts.
+    let mut session = "s1";
+    let mut queue = matches!(mode, "queue" | "switch-queue").then(|| {
         [
             Vec::from(["repeat", "repeat", "edit"].map(String::from)),
             Vec::from(["[Image]", "last"].map(String::from)),
@@ -182,6 +184,28 @@ fn fake_omp(mode: &str) {
         let reply = |data: Value| {
             say(&json!({ "type": "response", "id": id, "command": ty, "success": true, "data": data }).to_string());
         };
+        if mode == "switch-queue"
+            && let Some(lanes) = &mut queue
+        {
+            if ty == "get_state" {
+                hold_state();
+                // The folder as the test spells it, not as the OS resolves it.
+                let log = PathBuf::from(std::env::var_os("MOMO_FAKE_LOG").unwrap());
+                reply(json!({
+                    "sessionId": session, "sessionFile": session_file(log.parent().unwrap(), session),
+                    "queuedMessages": {"steering": lanes[0], "followUp": lanes[1]}
+                }));
+                continue;
+            }
+            let cancelled = command["sessionPath"]
+                .as_str()
+                .is_some_and(|p| p.contains("CANCEL"));
+            if matches!(ty, "new_session" | "switch_session") && !cancelled {
+                session = "s2";
+                *lanes = [["theirs", "edit"], ["their next", "last"]]
+                    .map(|lane| Vec::from(lane.map(String::from)));
+            }
+        }
         if let Some(lanes) = &mut queue
             && let Some(data) = stock_queue(lanes, &command, ty)
         {
@@ -196,13 +220,7 @@ fn fake_omp(mode: &str) {
                     {
                         say(r#"{"type":"host_tool_call","id":"before-state"}"#);
                     }
-                    let gate = PathBuf::from("hold-state");
-                    if gate.exists() {
-                        say(r#"{"type":"waiting_on_state"}"#);
-                        while gate.exists() {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                    }
+                    hold_state();
                 }
                 let file = std::env::var("FAKE_SESSION_FILE").ok();
                 let stock_id = if mode == "wrong-id" {
@@ -359,6 +377,23 @@ fn fake_omp(mode: &str) {
         }
     }
     note("eof");
+}
+
+/// An omp slow to name its session: `get_state` waits while the test keeps `hold-state` in its folder.
+fn hold_state() {
+    let gate = PathBuf::from("hold-state");
+    if gate.exists() {
+        say(r#"{"type":"waiting_on_state"}"#);
+        while gate.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn session_file(dir: &std::path::Path, session: &str) -> String {
+    dir.join(format!("{session}.jsonl"))
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn stock_queue(lanes: &mut [Vec<String>; 2], command: &Value, ty: &str) -> Option<Value> {
@@ -2326,7 +2361,7 @@ async fn a_rename_is_delivered_as_a_session_info_update_frame() {
 /// A page's read right behind a title change (#996): the identity is unknown then, and nobody but the lane can ask
 /// for it again. The older page behind a scroll and a queue edit come with no `get_state` beside them.
 #[tokio::test]
-async fn page_commands_behind_a_rename_or_a_switch_wait_for_the_session_to_be_named() {
+async fn page_commands_behind_a_rename_wait_for_the_session_to_be_named() {
     let mut rig = Rig::new("page-behind-rename", "page-gui+bridge").await;
     let _open = rig.open(no_queue());
     rig.tab_call("sidecar.start", json!({})).await.unwrap();
@@ -2339,31 +2374,197 @@ async fn page_commands_behind_a_rename_or_a_switch_wait_for_the_session_to_be_na
         )
     };
     let page = || json!({"type":"get_transcript_page","fromEnd":true,"limit":1});
-    for change in [
-        json!({"type":"set_session_name","name":"Renamed"}),
-        json!({"type":"new_session"}),
-    ] {
-        rig.tab_call("sidecar.command", json!({ "command": change }))
-            .await
-            .unwrap();
+    for name in ["Renamed", "Renamed again"] {
+        rig.tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"set_session_name","name":name}}),
+        )
+        .await
+        .unwrap();
         let before = log(&rig).len();
         // The split pane's first read, twice at once, and a queue pop.
         let (first, second, popped) =
             tokio::join!(send(page()), send(page()), send(json!({"type":"dequeue"})));
         for answer in [first, second] {
             let answer = answer.unwrap().expect("the page read was declined");
-            assert_eq!(answer["data"]["totalMessages"], 2, "{change}: {answer}");
+            assert_eq!(answer["data"]["totalMessages"], 2, "{answer}");
         }
         let popped = popped.unwrap().expect("the queue command was declined");
         assert_eq!(popped["success"], true, "{popped}");
         // The bridge is read only once stock has named the session, never on the unknown one.
         let log = log(&rig)[before..].to_owned();
-        let named = log.find("\"get_state\"");
+        let named = log.find("\"get_state\"").expect("nobody asked");
         let read = log.find("bridge sessions.transcript").unwrap();
-        assert!(named.is_none_or(|at| at < read), "{change}: {log}");
-        assert!(log.matches("\"get_state\"").count() <= 1, "{change}: {log}");
+        assert!(named < read, "{log}");
+        assert_eq!(log.matches("\"get_state\"").count(), 1, "{log}");
     }
     finish(rig).await;
+}
+
+/// What a page sends while the session has no name: every way to change the queue, and a transcript read.
+fn held_commands() -> [Value; 5] {
+    [
+        json!({"type":"dequeue"}),
+        json!({"type":"queue_clear"}),
+        json!({"type":"queue_take_held"}),
+        json!({"type":"queue_hold","lane":"steering","text":"mine","token":"t"}),
+        json!({"type":"get_transcript_page","fromEnd":true,"limit":1}),
+    ]
+}
+
+async fn send_page(lane: &super::LocalLane, request: Value) -> super::LocalResult {
+    lane.command(
+        super::LocalCommand::from_page(&request).unwrap(),
+        super::COMMAND_TIMEOUT,
+    )
+    .await
+}
+
+/// A tab on `s1` whose omp moves to `s2` on a session change; each session has messages kept from an earlier omp.
+async fn two_sessions(name: &str) -> (Rig, super::LocalLane) {
+    let mut rig = Rig::new(name, "switch-queue").await;
+    let file = rig.dir.join("held-queue.json");
+    let kept = ["s1", "s2"].map(|session| {
+        json!({"session":session_file(&rig.dir, session),"owner":format!("gone-{session}"),
+            "steering":[format!("kept for {session}")],"followUp":[],"at":crate::clock::wall_ms(),"until":0})
+    });
+    std::fs::write(&file, json!(kept).to_string()).unwrap();
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["heldQueueFile"] = json!(file.to_string_lossy());
+    params["sessionPath"] = json!(session_file(&rig.dir, "s1"));
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    (rig, lane)
+}
+
+async fn change(rig: &mut Rig, command: Value) {
+    rig.tab_call("sidecar.command", json!({ "command": command }))
+        .await
+        .unwrap();
+}
+
+/// Sends `held_commands` while omp cannot name its session, runs `meanwhile`, then lets omp answer.
+async fn held_while<T>(
+    rig: &mut Rig,
+    lane: &super::LocalLane,
+    meanwhile: Option<Value>,
+    then: impl FnOnce(Vec<super::LocalResult>) -> T,
+) -> T {
+    let mut held = Box::pin(futures_util::future::join_all(
+        held_commands().map(|request| send_page(lane, request)),
+    ));
+    // The first poll sends them all; the lane answers `local_spawn` only behind them.
+    tokio::select! {
+        biased;
+        _ = &mut held => panic!("answered before omp named the session"),
+        spawn = lane.local_spawn() => assert!(spawn.is_some()),
+    }
+    if let Some(command) = meanwhile {
+        rig.until("omp holding the lane's own get_state", |e| {
+            e.bin.as_slice() == br#"{"type":"waiting_on_state"}"#
+        })
+        .await;
+        let seq = rig.seq();
+        let _changing = rig.post(
+            "sidecar.command",
+            json!({"tab":rig.tab,"seq":seq,"command":command}),
+        );
+        rig.tab_call("sidecar.barrier", json!({})).await.unwrap();
+    }
+    std::fs::remove_file(rig.dir.join("hold-state")).unwrap();
+    then(held.await)
+}
+
+/// None of them ran, and the other session's queues are as they were.
+async fn untouched_after_a_switch(mut rig: Rig, lane: super::LocalLane, meanwhile: Option<Value>) {
+    let before = log(&rig).len();
+    held_while(&mut rig, &lane, meanwhile, |answers| {
+        for (request, answer) in held_commands().iter().zip(answers) {
+            assert_eq!(answer.unwrap(), None, "{request} ran on another session");
+        }
+    })
+    .await;
+    let queue = send_page(&lane, json!({"type":"get_queue"})).await;
+    let queue = queue.unwrap().expect("the session has its name")["data"].take();
+    let texts = |lane: &str| {
+        let chips = queue[lane].as_array().unwrap().iter();
+        chips.map(|chip| chip["text"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(texts("steering"), ["theirs", "edit"]);
+    assert_eq!(texts("followUp"), ["their next", "last"]);
+    let kept = send_page(&lane, json!({"type":"queue_take_held"})).await;
+    assert_eq!(
+        kept.unwrap().unwrap()["data"],
+        json!({"steering":[{"text":"kept for s2"}],"followUp":[]})
+    );
+    let log = log(&rig)[before..].to_owned();
+    assert!(!log.contains("queued_message"), "{log}");
+    finish(rig).await;
+}
+
+fn hold(rig: &Rig) {
+    std::fs::write(rig.dir.join("hold-state"), "").unwrap();
+}
+
+#[tokio::test]
+async fn a_page_command_behind_a_session_switch_is_declined() {
+    let (mut rig, lane) = two_sessions("held-after-switch").await;
+    hold(&rig);
+    change(&mut rig, json!({"type":"new_session"})).await;
+    untouched_after_a_switch(rig, lane, None).await;
+}
+
+#[tokio::test]
+async fn a_page_command_held_by_a_rename_is_declined_once_the_session_switches() {
+    let (mut rig, lane) = two_sessions("held-then-switch").await;
+    change(&mut rig, json!({"type":"set_session_name","name":"New"})).await;
+    hold(&rig);
+    untouched_after_a_switch(rig, lane, Some(json!({"type":"new_session"}))).await;
+}
+
+#[tokio::test]
+async fn a_rename_beside_a_session_switch_counts_as_the_switch() {
+    let (mut rig, lane) = two_sessions("rename-and-switch").await;
+    change(&mut rig, json!({"type":"set_session_name","name":"New"})).await;
+    hold(&rig);
+    change(&mut rig, json!({"type":"new_session"})).await;
+    untouched_after_a_switch(rig, lane, None).await;
+}
+
+/// The session stays the same one: a title change alone, or one beside a session change an extension cancels.
+#[tokio::test]
+async fn a_page_command_held_by_a_rename_runs_on_the_same_session() {
+    for (name, meanwhile) in [
+        ("held-rename", None),
+        (
+            "held-cancelled-switch",
+            Some(json!({"type":"switch_session","sessionPath":"/CANCEL/other.jsonl"})),
+        ),
+    ] {
+        let (mut rig, lane) = two_sessions(name).await;
+        change(&mut rig, json!({"type":"set_session_name","name":"New"})).await;
+        hold(&rig);
+        held_while(&mut rig, &lane, meanwhile, |answers| {
+            let data: Vec<Value> = answers
+                .into_iter()
+                .map(|answer| answer.unwrap().expect("declined on its own session"))
+                .collect();
+            assert_eq!(data[0]["data"], json!({"messages":[{"text":"edit"}]}));
+            assert_eq!(data[1]["success"], true, "{}", data[1]);
+            assert_eq!(
+                data[2]["data"],
+                json!({"steering":[{"text":"kept for s1"}],"followUp":[]})
+            );
+            assert_eq!(data[3]["data"], json!({"held":true}));
+            // It reached the bridge step; this omp serves none.
+            assert_eq!(data[4]["code"], "bridge_unavailable");
+        })
+        .await;
+        finish(rig).await;
+    }
 }
 
 #[tokio::test]

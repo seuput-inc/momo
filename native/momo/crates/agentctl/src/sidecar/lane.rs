@@ -998,6 +998,19 @@ struct Identity {
     guest_project: Option<(String, Option<String>)>,
 }
 
+impl Identity {
+    /// Whether both name one conversation: the same id, and never two different files. A title says nothing.
+    fn same_session(&self, other: &Identity) -> bool {
+        self.session_id.is_some()
+            && self.session_id == other.session_id
+            && self
+                .session_file
+                .as_ref()
+                .zip(other.session_file.as_ref())
+                .is_none_or(|(a, b)| a == b)
+    }
+}
+
 /// What became of a WSL guest prompt that owns the handoff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestOutcome {
@@ -1264,6 +1277,8 @@ pub struct Lane {
     /// The GUI-executed tools this spawn registers once the protocol is negotiated (main's launch answer).
     host_tools: Option<Value>,
     session: Option<Identity>,
+    /// The session omp named last, kept while `session` is unknown: the one a page still shows (`gui_when_named`).
+    last_session: Option<Identity>,
     last_stderr: Vec<String>,
     slow: bool,
     slow_log: Vec<String>,
@@ -1577,6 +1592,7 @@ impl Lane {
             no_model_boot: None,
             host_tools: None,
             session: None,
+            last_session: None,
             last_stderr: Vec::new(),
             slow: false,
             slow_log: Vec::new(),
@@ -1929,6 +1945,9 @@ impl Lane {
             (Some(a), Some(b)) => a.session_id != b.session_id || a.session_file != b.session_file,
             _ => true,
         };
+        if next.is_some() {
+            self.last_session.clone_from(&next);
+        }
         self.session = next;
         if changed {
             let identity = self.session.as_ref().map(|identity| {
@@ -2864,7 +2883,12 @@ impl Lane {
                     .retain(|_, reply| !reply.is_closed());
                 if let Some(running) = self.running.as_mut() {
                     running.unnamed.retain(|page| !page.reply.is_closed());
+                    // A session change still moves the tab when omp answers it, whoever stopped waiting (`on_response`):
+                    // until then nothing may take the session omp named before it for the one it is on.
                     running.pending.retain(|pending| match &pending.waiter {
+                        _ if SESSION_CHANGING_COMMANDS.contains(&pending.command.ty.as_str()) => {
+                            true
+                        }
                         Waiter::Caller(StockCaller::Local(reply, _)) => !reply.is_closed(),
                         Waiter::Caller(StockCaller::Main(seq, reply))
                             if seq & PAGE_SEQUENCE != 0 =>
@@ -7726,6 +7750,7 @@ mod codex_r10_lane_tests {
             no_model_boot: None,
             host_tools: None,
             session: None,
+            last_session: None,
             last_stderr: Vec::new(),
             slow: false,
             slow_log: Vec::new(),
@@ -8481,7 +8506,7 @@ mod codex_r10_lane_tests {
 
     #[tokio::test]
     async fn page_commands_wait_for_one_identity_read_and_never_run_on_an_unnamed_session() {
-        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("unnamed-page");
+        let (mut lane, mut inbox, _keep, _frames) = omp_handoff_lane("unnamed-page");
         let (_exit, exited) = watch::channel(false);
         let (stdin, mut written) = mpsc::channel(8);
         let proc = Proc::new(
@@ -8526,40 +8551,80 @@ mod codex_r10_lane_tests {
             };
             Some(serde_json::from_slice::<Value>(&line).unwrap())
         };
-        let answer = |lane: &mut Lane, id: &Value, success: bool| {
-            let frame = json!({"type":"response","command":"get_state","id":id,"success":success,
-                "data":{"sessionId":"s1"}});
+        let answer = |lane: &mut Lane, id: &Value, session: &str| {
+            let frame = json!({"type":"response","command":"get_state","id":id,
+                "success":!session.is_empty(),"data":{"sessionId":session}});
             lane.route_frame(
                 Decoded::from_value(frame.clone(), frame.to_string().into_bytes()),
                 None,
             );
         };
 
+        lane.set_session(Some(Identity {
+            session_id: Some("s1".into()),
+            session_file: None,
+            session_name: None,
+            guest_project: None,
+        }));
+        lane.set_session(None);
         let (mut first, mut second) = (page(&mut lane), page(&mut lane));
         let state = asked().expect("the lane asks for the identity");
         assert_eq!(state["type"], "get_state");
         assert!(asked().is_none(), "one read serves both");
         assert!(first.try_recv().is_err() && second.try_recv().is_err());
         // omp could not say which session it is on: nothing ran, and both callers hear it at once.
-        answer(&mut lane, &state["id"], false);
+        answer(&mut lane, &state["id"], "");
         assert_eq!(first.await.unwrap().unwrap(), None);
         assert_eq!(second.await.unwrap().unwrap(), None);
 
-        // The next one asks again, and a caller that left is forgotten.
+        // The next one asks again, a caller that left is forgotten, and the one that waits runs on its own session.
         let (gone, kept) = (page(&mut lane), page(&mut lane));
         drop(gone);
         lane.handle(Msg::ForgetClosedCommands);
         assert_eq!(lane.running.as_ref().unwrap().unnamed.len(), 1);
         let state = asked().expect("the lane asks again");
-        answer(&mut lane, &state["id"], true);
-        assert!(lane.session.is_some());
+        answer(&mut lane, &state["id"], "s1");
         assert!(lane.running.as_ref().unwrap().unnamed.is_empty());
+        let ran = inbox.recv().await.unwrap();
+        lane.handle(ran);
+        let kept = kept.await.unwrap().unwrap().expect("it ran");
+        assert_eq!(kept["data"], json!({"steering":[],"followUp":[]}));
+        // Another session under the same wait: declined, whatever it is called.
+        lane.set_session(None);
+        let other = page(&mut lane);
+        let state = asked().unwrap();
+        answer(&mut lane, &state["id"], "s2");
+        assert_eq!(other.await.unwrap().unwrap(), None);
+        // A session change whose caller gave up still counts: the name omp gives before its answer is the old one's.
+        lane.set_session(None);
+        let behind = page(&mut lane);
+        let state = asked().unwrap();
+        let (caller, gave_up) = oneshot::channel();
+        lane.handle(Msg::LocalCommand {
+            spawn: None,
+            command: crate::sidecar::LocalCommand::internal(json!({"type":"new_session"})),
+            timeout: COMMAND_TIMEOUT,
+            reply: caller,
+        });
+        let change = asked().expect("the session change was sent");
+        drop(gave_up);
+        lane.handle(Msg::ForgetClosedCommands);
+        answer(&mut lane, &state["id"], "s2");
+        assert_eq!(lane.running.as_ref().unwrap().unnamed.len(), 1);
+        let frame = json!({"type":"response","command":"new_session","id":change["id"],
+            "success":true,"data":{"cancelled":false}});
+        lane.route_frame(
+            Decoded::from_value(frame.clone(), frame.to_string().into_bytes()),
+            None,
+        );
+        let state = asked().expect("the lane asks where the change led");
+        answer(&mut lane, &state["id"], "s3");
+        assert_eq!(behind.await.unwrap().unwrap(), None);
         // The replacement of this omp never answers for it: a waiting command ends with its own omp.
         lane.set_session(None);
         let orphan = page(&mut lane);
         drop(lane.cleanup());
         assert!(orphan.await.is_err());
-        drop(kept);
     }
 
     #[tokio::test]
