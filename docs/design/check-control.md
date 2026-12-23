@@ -64,7 +64,7 @@ The local pool uses OS file locks, tickets, memory pressure and free-space check
 
 A push to `dev` starts no CI. Use [the dispatch helper](../../scripts/ci-run.ts) for authorized checks. The [queue gate](../../.github/workflows/queue-gate.yml) checks for an earlier green run of the requested workflow on the same commit with matching inputs. One session watches the returned run ID once using [watch-run](../../scripts/watch-run.ts).
 
-Before promotion, verify the exact candidate on Linux, Windows and macOS. For [CI](../../.github/workflows/ci.yml), use `bun scripts/ci-run.ts ci --ref <candidate> -f batch=true -f mac=true`. The Windows smoke dispatch uses `win_e2e=true`. Check the release commit itself with `--ref dev`, because the release reuses only that run's Windows core build. Full Playwright is separate. The [release workflow](../../.github/workflows/release.yml) targets ten minutes. Its [CI verifier](../../scripts/release-ci-verify.mjs) decides whether prior evidence qualifies. Publication still requires the current artifacts and the Windows app set.
+Before promotion, verify the exact candidate on Linux, Windows and macOS. For [CI](../../.github/workflows/ci.yml), use `bun scripts/ci-run.ts ci --ref <candidate> -f batch=true -f mac=true`. The Windows smoke dispatch uses `win_e2e=true`. Check the release commit itself with `--ref dev` and all three inputs in one dispatch, because the release reuses only that run's Windows core build. Full Playwright is separate. The [release workflow](../../.github/workflows/release.yml) targets ten minutes. Its [CI verifier](../../scripts/release-ci-verify.mjs) decides whether prior evidence qualifies. Publication still requires the current artifacts and the Windows app set.
 
 ## 11. Limits
 
