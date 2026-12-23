@@ -15,6 +15,7 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-sessi
 import type { AccountCredits, ModelInfo } from "../../src/shared/rpc-types";
 import { accountCredits, creditKind, creditLimitId, creditsInRaw, rawCredits } from "./account-credits";
 import { matchReportAccount, type StoredAccount } from "./accounts-core";
+import { requireFn } from "./capabilities";
 import {
 	discoverClaudeKeys,
 	keyAdditionsSaved,
@@ -1091,8 +1092,19 @@ export const methods: BridgeMethods = {
 				writeRolePick(role, value);
 				await settleMomoRoles(session.settings as unknown as RoleSettings);
 			} else {
-				session.settings.setModelRole(role, value);
-				await session.settings.flush();
+				const [{ createModelBrowserSource }, presets] = await Promise.all([
+					import("./omp/pi-coding-agent/modes/model-browser-source"),
+					import("./omp/pi-coding-agent/config/model-presets"),
+				]);
+				// Stock keeps edits on a session with a preset even when the configured scope is global or project.
+				if (createModelBrowserSource(session.settings).modelRoleStorage === "session") {
+					requireFn(presets, "editSessionModelRole", "modelRoleSet", "model-presets");
+					requireFn(session, "setModelPreset", "modelRoleSet");
+					presets.editSessionModelRole(session.settings, session, role, value);
+				} else {
+					session.settings.setModelRole(role, value);
+					await session.settings.flush();
+				}
 			}
 			env.emit({ type: "config_update", model: session.model, thinkingLevel: session.thinkingLevel });
 			return { role, modelId: typeof modelId === "string" ? modelId : null };
