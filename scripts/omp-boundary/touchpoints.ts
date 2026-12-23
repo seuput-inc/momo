@@ -535,6 +535,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"agent.setSystemPrompt",
 			"agent.addBeforeModelCallHook",
 			"agent.subscribe",
+			"AgentSession.waitForIdle",
 			"extensionRunner.createContext",
 		],
 		tests: [

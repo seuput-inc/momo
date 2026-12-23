@@ -13,6 +13,7 @@
  *
  * No omp imports (not even types): the GUI's vitest installs it on a fake `pi`.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { noteSlowSpot } from "./turn-stages-core";
 
 /** One journal entry as a section reads it. */
@@ -158,6 +159,7 @@ export function sectionContext(session: SectionSession): PromptSectionContext {
 /** The slice of a stock `AgentSession` a turn its restore continues gets the sections through. */
 interface RestoringSession extends SectionSession {
 	readonly baseSystemPrompt: string[];
+	waitForIdle(): Promise<void>;
 	/** The prompt the agent holds now (stock's getter over `agent.state.systemPrompt`). */
 	readonly systemPrompt: string[];
 	readonly agent: {
@@ -167,6 +169,8 @@ interface RestoringSession extends SectionSession {
 	};
 }
 
+// A scheduled continue inherits the restore's async context. An unrelated prompt on the same agent does not.
+const restoring = new AsyncLocalStorage<symbol>();
 const RESTORE_WRAPPED = Symbol.for("momo.prompt-sections.restoreInterruptedTurn");
 
 /**
@@ -174,8 +178,8 @@ const RESTORE_WRAPPED = Symbol.for("momo.prompt-sections.restoreInterruptedTurn"
  * restore revives share the class), so the turn it continues sends the sections a prompt of that session would.
  * Stock runs `before_agent_start` for a prompt only: its restore goes on with `agent.continue()` over the base prompt
  * (a revived subagent's replay of the hook, `reason: "revive"`, is discarded), so on 27 Oct 2026 every revived
- * subagent's first request lacked them and its prompt prefix changed. The prompt is set on the agent before the
- * continue, from the session's own extension context; a restore that continues nothing keeps the prompt it had.
+ * subagent's first request lacked them and its prompt prefix changed. The prompt is set only at the restored turn's model
+ * calls, from the session's own extension context; a restore that continues nothing keeps the prompt it had.
  * Stock's arguments pass through as given: omp 19.6's restore takes the subagents that go on as background jobs
  * (`continuing`, absent from 19.2), and without them it would neither tell the agent so nor hold back their batch's
  * replay.
@@ -192,32 +196,40 @@ export function keepSectionsOnRestore(proto: object): void {
 		const base = this.baseSystemPrompt;
 		const parts = withTurnSections(base, sectionContext(this));
 		if (parts === base) return restore.apply(this, args);
-		const held = this.systemPrompt;
-		// Stock can re-pin its base prompt immediately before a model call (reconcileHead).
-		// Register after that hook and keep only this turn's additions across such rebuilds.
+		const turn = Symbol();
 		const instructions = parts.slice(base.length);
-		const removeHook = this.agent.addBeforeModelCallHook(() => {
-			const current = this.systemPrompt;
-			const next = appendIfMissing(current, ...instructions);
-			if (next !== current) this.agent.setSystemPrompt([...next]);
-		});
-		const unsubscribe = this.agent.subscribe(event => {
-			if (event.type === "agent_end") detach();
-		});
-		function detach() {
+		let applied: { previous: string[]; prompt: string[] } | undefined;
+		let unsubscribe: (() => void) | undefined;
+		let detached = false;
+		const detach = () => {
+			if (detached) return;
+			detached = true;
 			removeHook();
-			unsubscribe();
-		}
-		let continued = false;
+			unsubscribe?.();
+			// Stock may have replaced the prompt again during agent_end.
+			if (applied && this.systemPrompt === applied.prompt) this.agent.setSystemPrompt(applied.previous);
+		};
+		// Apply after stock's reconcileHead, never while a continuation is only scheduled.
+		const removeHook = this.agent.addBeforeModelCallHook(() => {
+			if (restoring.getStore() !== turn) return detach();
+			const previous = this.systemPrompt;
+			const next = appendIfMissing(previous, ...instructions);
+			if (next === previous) return;
+			applied = { previous, prompt: [...next] };
+			this.agent.setSystemPrompt(applied.prompt);
+		});
 		try {
-			this.agent.setSystemPrompt([...parts]);
-			continued = await restore.apply(this, args);
+			unsubscribe = this.agent.subscribe(event => {
+				if (event.type === "agent_end" || (event.type === "agent_start" && restoring.getStore() !== turn)) detach();
+			});
+			const continued: boolean = await restoring.run(turn, () => restore.apply(this, args));
+			// A skipped post-prompt task emits no agent_end. Session idle drains these tasks too.
+			if (continued) void this.waitForIdle().then(detach, detach);
+			else detach();
 			return continued;
-		} finally {
-			if (!continued) {
-				detach();
-				this.agent.setSystemPrompt(held);
-			}
+		} catch (error) {
+			detach();
+			throw error;
 		}
 	};
 }

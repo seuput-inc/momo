@@ -8,6 +8,52 @@ import {
 	withTurnSections,
 } from "../../resources/gui-bridge/prompt-sections";
 
+class Session {
+	sessionManager = { getBranch: () => [] };
+	baseSystemPrompt = ["base"];
+	systemPrompt = this.baseSystemPrompt;
+	beforeCall = new Set<() => void>();
+	listeners = new Set<(event: { type: string }) => void>();
+	canRestore = true;
+	scheduled = Promise.withResolvers<(() => void) | undefined>();
+	idle = Promise.resolve();
+	waitForIdle() {
+		return this.idle;
+	}
+	emit(type: string) {
+		for (const listener of this.listeners) listener({ type });
+	}
+	callModel() {
+		for (const hook of this.beforeCall) hook();
+	}
+	agent = {
+		addBeforeModelCallHook: (hook: () => void) => {
+			this.beforeCall.add(hook);
+			return () => this.beforeCall.delete(hook);
+		},
+		subscribe: (listener: (event: { type: string }) => void) => {
+			this.listeners.add(listener);
+			return () => this.listeners.delete(listener);
+		},
+		setSystemPrompt: (parts: string[]) => {
+			this.systemPrompt = parts;
+		},
+	};
+	restoredWith: unknown[] = [];
+	async restoreInterruptedTurn(...args: unknown[]) {
+		this.restoredWith = args;
+		if (!this.canRestore) return false;
+		// As in stock, the scheduled task may never start an agent loop.
+		this.idle = this.scheduled.promise.then(run => {
+			if (!run) return;
+			this.emit("agent_start");
+			run();
+			this.emit("agent_end");
+		});
+		return true;
+	}
+}
+
 describe("prompt assembly", () => {
 	it("keeps stock bytes, line boundaries and the first spelling of an instruction", () => {
 		const stock = Object.freeze(["# base\r\n- Visuals\r\nhere\r\nmore", "Never send mail."]);
@@ -31,32 +77,6 @@ describe("prompt assembly", () => {
 		let current = "profile";
 		registerPromptSection(host, "dynamic", () => current);
 		expect(hooks).toHaveLength(1);
-		class Session {
-			sessionManager = { getBranch: () => [] };
-			baseSystemPrompt = ["base"];
-			systemPrompt = this.baseSystemPrompt;
-			beforeCall = new Set<() => void>();
-			listeners = new Set<(event: { type: string }) => void>();
-			canRestore = true;
-			agent = {
-				addBeforeModelCallHook: (hook: () => void) => {
-					this.beforeCall.add(hook);
-					return () => this.beforeCall.delete(hook);
-				},
-				subscribe: (listener: (event: { type: string }) => void) => {
-					this.listeners.add(listener);
-					return () => this.listeners.delete(listener);
-				},
-				setSystemPrompt: (parts: string[]) => {
-					this.systemPrompt = parts;
-				},
-			};
-			restoredWith: unknown[] = [];
-			async restoreInterruptedTurn(...args: unknown[]) {
-				this.restoredWith = args;
-				return this.canRestore;
-			}
-		}
 		const session = new Session();
 		const ctx = sectionContext(session);
 		const expected = ["base", "one", "two", "profile"];
@@ -73,15 +93,17 @@ describe("prompt assembly", () => {
 		// omp 19.6 passes the subagents that go on as background jobs; the wrapper hands them on.
 		const continuing = { call_task: ["Worker"] };
 		await (session.restoreInterruptedTurn as (continuing: unknown) => Promise<boolean>)(continuing);
-		expect(session.systemPrompt).toEqual(expected);
 		expect(session.restoredWith).toEqual([continuing]);
-		// Newer stock reconciles the base after scheduling a restore, just before each model call.
-		for (const base of ["base", "rebuilt"]) {
-			session.systemPrompt = session.baseSystemPrompt = [base];
-			for (const hook of session.beforeCall) hook();
-			expect(session.systemPrompt).toEqual([base, "one", "two", "profile"]);
-		}
-		for (const listener of session.listeners) listener({ type: "agent_end" });
+		session.scheduled.resolve(() => {
+			session.callModel();
+			expect(session.systemPrompt).toEqual(expected);
+			// Stock can rebuild the prompt immediately before a later model call.
+			session.systemPrompt = session.baseSystemPrompt = ["rebuilt"];
+			session.callModel();
+			expect(session.systemPrompt).toEqual(["rebuilt", "one", "two", "profile"]);
+		});
+		await session.waitForIdle();
+		expect(session.systemPrompt).toBe(session.baseSystemPrompt);
 		expect(session.beforeCall.size).toBe(0);
 		expect(session.listeners.size).toBe(0);
 		session.canRestore = false;
@@ -93,5 +115,45 @@ describe("prompt assembly", () => {
 		session.baseSystemPrompt = ["base"];
 		current = "changed";
 		expect(withTurnSections(session.baseSystemPrompt, ctx)).toEqual(["base", "one", "two", "changed"]);
+	});
+
+	it.each(["skipped", "superseded"])("drops the %s continuation before the next turn", async outcome => {
+		const host: PromptSectionHost = { on: () => {} };
+		let instruction = "old profile";
+		registerPromptSection(host, "dynamic", () => instruction);
+		keepSectionsOnRestore(Session.prototype);
+		const session = new Session();
+		session.systemPrompt = ["held"];
+		expect(await session.restoreInterruptedTurn()).toBe(true);
+		expect(session.systemPrompt).toEqual(["held"]);
+		if (outcome === "skipped") {
+			session.scheduled.resolve(undefined);
+			await session.waitForIdle();
+			expect.soft(session.systemPrompt).toEqual(["held"]);
+		}
+		instruction = "new profile";
+		const next = [...withTurnSections(session.baseSystemPrompt, sectionContext(session))];
+		session.systemPrompt = next;
+		session.emit("agent_start");
+		session.callModel();
+		expect.soft(session.systemPrompt).toBe(next);
+		expect.soft(session.beforeCall.size).toBe(0);
+		expect.soft(session.listeners.size).toBe(0);
+		session.scheduled.resolve(undefined);
+		await session.waitForIdle();
+		expect(session.systemPrompt).toBe(next);
+	});
+
+	it("rolls back the model hook when subscription throws", async () => {
+		registerPromptSection({ on: () => {} }, "dynamic", () => "profile");
+		keepSectionsOnRestore(Session.prototype);
+		const session = new Session();
+		session.agent.subscribe = () => {
+			throw new Error("cannot subscribe");
+		};
+		await expect(session.restoreInterruptedTurn()).rejects.toThrow("cannot subscribe");
+		expect(session.beforeCall.size).toBe(0);
+		expect(session.listeners.size).toBe(0);
+		expect(session.systemPrompt).toBe(session.baseSystemPrompt);
 	});
 });

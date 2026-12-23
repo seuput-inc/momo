@@ -567,6 +567,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			"agent.setSystemPrompt()",
 			"agent.addBeforeModelCallHook()",
 			"agent.subscribe()",
+			"waitForIdle()",
 			"baseSystemPrompt",
 			"systemPrompt",
 			"extensionRunner.createContext()",
