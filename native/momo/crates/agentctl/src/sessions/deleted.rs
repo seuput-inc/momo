@@ -197,7 +197,9 @@ impl Store {
         };
         // No record yet, or a damaged one: nothing was deleted as far as this core knows.
         // What waits for room on a full disk is newer than the file.
-        let Some(items) = waiting_content(file)
+        let waiting = waiting_content(file);
+        store.unsaved.set(waiting.is_some());
+        let Some(items) = waiting
             .or_else(|| std::fs::read(file).ok())
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|value| value.as_array().cloned())
@@ -987,6 +989,24 @@ mod tests {
         assert!(asked(native) && asked(&journal));
         opened(native);
         assert!(!asked(native) && !asked(&journal));
+    }
+
+    #[test]
+    fn a_store_read_from_a_waiting_save_still_owes_it_to_the_disk() {
+        let file = folder("waiting").join("deleted-sessions.json");
+        // The disk still holds the tombstone; the save that forgot it found no room.
+        std::fs::write(&file, r#"[{"path":"/sessions/back.jsonl","at":1}]"#).unwrap();
+        let full = crate::disk::saves::write_kept_with(&file, b"[]", |_, _| {
+            Err(Fault::new("io", "ENOSPC: no space left on device"))
+        });
+        assert!(full.is_err());
+
+        let mut store = Store::load(Some(file.clone()));
+        assert!(store.get("/sessions/back.jsonl", None).is_none());
+        store.forget("/sessions/back.jsonl", None).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+        assert!(waiting_content(&file).is_none());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]
