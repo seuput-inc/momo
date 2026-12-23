@@ -385,7 +385,7 @@
 				"native/momo/crates/remote/src/remote/handoff.rs",
 				"native/momo/crates/agentctl/src/sessions/deleted.rs"
 			],
-			"syncCommit": "8101704afaef5d721b2007215805d53b9b0132a9"
+			"syncCommit": "0b861d45a148612c4420797feee06799edd0ddd4"
 		},
 		{
 			"id": "worker-reopen",
@@ -430,7 +430,7 @@
 				"native/momo/crates/agentctl/src/sessions/ipc/peer.rs:259-282"
 			],
 			"verifySkill": ".momo/skills/worker-reopen-verify/SKILL.md",
-			"syncCommit": "c0dad55cb31fbac0d516ef8bd7bd47605a6ae33f"
+			"syncCommit": "0b861d45a148612c4420797feee06799edd0ddd4"
 		}
 	]
 }
