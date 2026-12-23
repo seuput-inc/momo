@@ -848,6 +848,16 @@ fn is_interrupted_notice(message: &ConversationMessage) -> bool {
         && message.content == INTERRUPTED_TURN_NOTICE
 }
 
+/// Only local notices from record_not_sent mean the previous prompt never
+/// reached the provider. A failed provider reply still has reply metadata.
+pub(super) fn is_unsent_notice(message: &ConversationMessage) -> bool {
+    message.role == ConversationRole::Assistant
+        && message.is_error
+        && message.reply.is_none()
+        && message.tool_calls.is_empty()
+        && message.content != INTERRUPTED_TURN_NOTICE
+}
+
 /// Fixed lock count, regardless of how many journals the process has ever opened.
 /// Each stripe keeps handles only for its currently dirty journals.
 const JOURNAL_LOCK_STRIPES: usize = 128;
@@ -2504,8 +2514,7 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
                     }
                     user
                 }
-                // A notice the adapter recorded in place of an answer (a message Momo did not send): shown as the
-                // turn's error, never as model text.
+                // Local notices and provider failures belong in the error field, never in handoff text.
                 ConversationRole::Assistant if msg.is_error && msg.tool_calls.is_empty() => json!({
                     "role": "assistant",
                     "content": [],
@@ -3219,6 +3228,18 @@ impl CliTranscriptJournal {
         Ok(())
     }
 
+    /// Keep a provider rejection as its own step after any successful calls.
+    /// TurnFinished commits it together with the actual turn outcome.
+    pub(super) fn record_provider_error(&mut self, detail: &str, turn_gen: Option<u64>) {
+        if self.is_stale(turn_gen) || !self.turn_open {
+            return;
+        }
+        let mut message = ConversationMessage::assistant(detail);
+        message.is_error = true;
+        message.reply = Some(Box::new(self.next_reply.clone()));
+        self.pending.push(PendingCliItem::Message(message));
+    }
+
     /// Records that the last user message of generation `turn_gen` was not sent to the CLI (or the CLI could not start
     /// it), with `notice` saying why, so a reopened tab shows the message and the notice (the message is never
     /// replayed). The turn it opened ends as `outcome`: stopped by the person is aborted, a failure is an error. A
@@ -3601,16 +3622,9 @@ impl CliTranscriptJournal {
         )
     }
 
-    /// Whether message `at` never reached the provider: [`Self::record_not_sent`]'s notice follows it. A CLI journal's
-    /// only other error reply is the notice of a turn a crash cut off ([`INTERRUPTED_TURN_NOTICE`]), whose message may
-    /// have gone out.
+    /// Whether message `at` never reached the provider.
     fn not_sent(&self, at: usize) -> bool {
-        self.history.get(at + 1).is_some_and(|next| {
-            next.role == ConversationRole::Assistant
-                && next.is_error
-                && next.tool_calls.is_empty()
-                && next.content != INTERRUPTED_TURN_NOTICE
-        })
+        self.history.get(at + 1).is_some_and(is_unsent_notice)
     }
 
     /// The open turn has steps already (text, a tool call or its result).

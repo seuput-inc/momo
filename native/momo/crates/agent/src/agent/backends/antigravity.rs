@@ -1425,11 +1425,19 @@ impl AntigravityStreamParser {
             });
         };
 
+        Ok(self.parse_object(obj, None))
+    }
+
+    fn parse_object(
+        &mut self,
+        obj: &Map<String, Value>,
+        reply: Option<&mut AcpReply>,
+    ) -> Vec<AgentEvent> {
         self.capture_session_id(obj);
 
         let mut events = Vec::new();
         if let Some(method) = non_empty_str(obj, "method") {
-            self.handle_acp_method(method, obj, &mut events);
+            self.handle_acp_method(method, obj, &mut events, reply);
         } else if let Some(kind) = non_empty_str(obj, "type") {
             self.handle_stream_event(kind, obj, &mut events);
         } else if let Some(event) = non_empty_str(obj, "event") {
@@ -1439,7 +1447,7 @@ impl AntigravityStreamParser {
         if matches!(events.last(), Some(AgentEvent::TurnFinished { .. })) {
             self.reset_turn();
         }
-        Ok(events)
+        events
     }
 
     /// agy's own stream-json schema (1.1.8+, verified with 1.5.20): `{"event": "init" | "step_update" | "result",
@@ -1936,6 +1944,7 @@ impl AntigravityStreamParser {
         method: &str,
         obj: &Map<String, Value>,
         events: &mut Vec<AgentEvent>,
+        reply: Option<&mut AcpReply>,
     ) {
         let Some(params) = obj.get("params").and_then(Value::as_object) else {
             return;
@@ -2000,6 +2009,9 @@ impl AntigravityStreamParser {
                         }
                     }
                     _ => {}
+                }
+                if let Some(reply) = reply {
+                    reply.filter(non_empty_str(update, "messageId"), events);
                 }
             }
             "session/request_permission" => {
@@ -2212,6 +2224,49 @@ fn map_antigravity_finish_reason(reason: Option<&str>) -> TurnFinishReason {
     }
 }
 
+/// Prefer an explicit rejection in a successful RPC response over the warning agy printed for it.
+fn acp_prompt_result(
+    result: &Value,
+    warning: Option<String>,
+) -> Result<TurnFinishReason, (String, String)> {
+    let stop = result
+        .get("stopReason")
+        .or_else(|| result.get("stop_reason"))
+        .and_then(Value::as_str);
+    let reason = map_antigravity_finish_reason(stop);
+    if reason == TurnFinishReason::Interrupted {
+        return Ok(reason);
+    }
+    let (code, detail) = error_fields(result.get("error"));
+    let detail = detail.or_else(|| {
+        result["errorMessage"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+    });
+    if reason == TurnFinishReason::Error
+        || result["isError"] == true
+        || detail.is_some()
+        || code.is_some()
+    {
+        let message = detail
+            .or_else(|| result["message"].as_str().filter(|s| !s.trim().is_empty()))
+            .or(code)
+            .or(warning.as_deref())
+            .unwrap_or("Antigravity CLI turn failed");
+        return Err(normalize_antigravity_error(
+            "antigravity_error",
+            None,
+            message,
+            result.get("error"),
+        ));
+    }
+    if let Some(message) = warning {
+        // Keep the warning verbatim. In particular a 400 must not start media recovery.
+        return Err(("antigravity_error".into(), message));
+    }
+    Ok(reason)
+}
+
 /// Pumps NDJSON / ACP lines from `reader` through [`AntigravityStreamParser`] into `tx`, returning
 /// the observed [`ResumeHandle`] if `agy` reported a session ID.
 pub async fn pump_antigravity_stream<R: AsyncBufRead + Unpin>(
@@ -2226,15 +2281,110 @@ pub async fn pump_antigravity_stream<R: AsyncBufRead + Unpin>(
     Ok(parser.resume_handle())
 }
 
+/// agy 1.6.2 sends a failed step as a separate agent message ("\n⚠ %s\n")
+/// and can still answer session/prompt with end_turn. Hold only a possible
+/// warning, never a whole ordinary reply. A chunk is not a message boundary.
+#[derive(Default)]
+struct AcpReply {
+    message_id: Option<String>,
+    pending: String,
+    streaming: bool,
+}
+
+impl AcpReply {
+    fn filter(&mut self, id: Option<&str>, events: &mut Vec<AgentEvent>) {
+        let tool = events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ToolCallStarted { .. }));
+        let new_message = matches!(events.last(), Some(AgentEvent::TextDelta { .. }))
+            && id
+                .zip(self.message_id.as_deref())
+                .is_some_and(|(a, b)| a != b);
+        let previous = (tool || new_message).then(|| std::mem::take(self).pending);
+        if let Some(AgentEvent::TextDelta { text, .. }) = events.last_mut() {
+            if self.message_id.is_none() {
+                self.message_id = id.map(str::to_owned);
+            }
+            if !self.streaming {
+                if !self.pending.is_empty() {
+                    self.pending.push_str(text);
+                    *text = std::mem::take(&mut self.pending);
+                }
+                let line = text.trim();
+                if text.len() <= 8192
+                    && !line.contains(['\r', '\n'])
+                    && ("⚠ ".starts_with(line) || line.starts_with("⚠ "))
+                {
+                    self.pending = std::mem::take(text);
+                    events.pop();
+                } else {
+                    self.streaming = true;
+                }
+            }
+        }
+        if let Some(text) = previous.filter(|s| !s.is_empty()) {
+            events.insert(
+                0,
+                AgentEvent::TextDelta {
+                    text,
+                    block_index: None,
+                },
+            );
+        }
+    }
+
+    fn take_warning(&mut self) -> Option<String> {
+        // Require the CLI's exact framing for free-form details. The observed
+        // 400 is also recognizable if a transport stripped the outer newlines.
+        if self.pending == "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+        {
+            return Some(std::mem::take(self).pending);
+        }
+        let line = self.pending.strip_prefix("\n⚠ ")?.strip_suffix('\n')?;
+        let (status, rest) = line.split_once(" (code ")?;
+        let (code, detail) = rest.split_once("): ")?;
+        // An ordinary warning, a quoted example or a mismatched status is prose.
+        if !matches!(
+            (status, code),
+            (
+                "INVALID_ARGUMENT" | "FAILED_PRECONDITION" | "OUT_OF_RANGE",
+                "400"
+            ) | ("UNAUTHENTICATED", "401")
+                | ("PERMISSION_DENIED", "403")
+                | ("NOT_FOUND", "404")
+                | ("ABORTED" | "ALREADY_EXISTS", "409")
+                | ("RESOURCE_EXHAUSTED", "429")
+                | ("INTERNAL" | "UNKNOWN" | "DATA_LOSS", "500")
+                | ("UNIMPLEMENTED", "501")
+                | ("UNAVAILABLE", "503")
+                | ("DEADLINE_EXCEEDED", "504")
+        ) || detail.trim().is_empty()
+        {
+            return None;
+        }
+        Some(std::mem::take(self).pending)
+    }
+}
+
 /// Synthetic tool failures and ACP prompt/lease ends bypass the stream parser.
 /// Deliver the preceding text before recording a refusal or closing the prompt.
 async fn flush_acp_output(
     parser: &mut AntigravityStreamParser,
+    reply: &mut AcpReply,
     runtime: &AntigravitySessionRuntime,
     child_gen: u64,
     turn_gen: Option<u64>,
 ) {
-    for event in parser.output.finish() {
+    let text = std::mem::take(reply).pending;
+    let mut tail = Vec::new();
+    if !text.is_empty() {
+        tail.push(AgentEvent::TextDelta {
+            text,
+            block_index: None,
+        });
+        parser.output.filter(&mut tail);
+    }
+    for event in tail.into_iter().chain(parser.output.finish()) {
         if *runtime.active_turn_child.relock() == Some(child_gen) {
             send_tagged(&runtime.event_tx, turn_gen, runtime, event).await;
         }
@@ -3493,6 +3643,7 @@ async fn ensure_acp_session(
         let delivery_task = tokio::spawn(async move {
             let mut parser = AntigravityStreamParser::new();
             let mut parser_gen = None;
+            let mut reply = AcpReply::default();
             while let Some(item) = queue.recv().await {
                 match item {
                     AcpLeaseEvent::Line(trimmed) => {
@@ -3521,6 +3672,7 @@ async fn ensure_acp_session(
                         // on the next prompt must still open a new tool in the lane.
                         if parser_gen != my_gen {
                             parser.reset_turn();
+                            reply = AcpReply::default();
                             // The prompt task already announced this turn on submission.
                             parser.turn_open = true;
                             parser_gen = my_gen;
@@ -3563,6 +3715,7 @@ async fn ensure_acp_session(
                                 {
                                     flush_acp_output(
                                         &mut parser,
+                                        &mut reply,
                                         &runtime_sup,
                                         child_gen,
                                         parser_gen,
@@ -3724,21 +3877,19 @@ async fn ensure_acp_session(
                         {
                             continue;
                         }
-                        if let Ok(events) = parser.parse_line(&trimmed) {
-                            for event in events {
-                                if matches!(&event, AgentEvent::Usage { usage } if usage.cost_usd.is_some())
-                                {
-                                    // A streamed charge already reached the journal and the live ledger.
-                                    let mut cache = runtime_sup.live_cache.relock();
-                                    if cache.child_gen == child_gen {
-                                        cache.turn_start_usd = None;
-                                    }
+                        for event in parser.parse_object(obj, Some(&mut reply)) {
+                            if matches!(&event, AgentEvent::Usage { usage } if usage.cost_usd.is_some())
+                            {
+                                // A streamed charge already reached the journal and the live ledger.
+                                let mut cache = runtime_sup.live_cache.relock();
+                                if cache.child_gen == child_gen {
+                                    cache.turn_start_usd = None;
                                 }
-                                if !send_tagged(&runtime_sup.event_tx, my_gen, &runtime_sup, event)
-                                    .await
-                                {
-                                    break;
-                                }
+                            }
+                            if !send_tagged(&runtime_sup.event_tx, my_gen, &runtime_sup, event)
+                                .await
+                            {
+                                break;
                             }
                         }
                     }
@@ -3766,12 +3917,27 @@ async fn ensure_acp_session(
                     AcpLeaseEvent::ServerExited => {
                         // The server closes this queue after the exit event. Also
                         // acknowledge any barrier queued before the close.
-                        flush_acp_output(&mut parser, &runtime_sup, child_gen, parser_gen).await;
+                        flush_acp_output(
+                            &mut parser,
+                            &mut reply,
+                            &runtime_sup,
+                            child_gen,
+                            parser_gen,
+                        )
+                        .await;
                     }
                     AcpLeaseEvent::Barrier(ack) => {
                         // ACP closes prompts with RPC responses, not a parsed TurnFinished.
-                        flush_acp_output(&mut parser, &runtime_sup, child_gen, parser_gen).await;
-                        let _ = ack.send(());
+                        let warning = reply.take_warning();
+                        flush_acp_output(
+                            &mut parser,
+                            &mut reply,
+                            &runtime_sup,
+                            child_gen,
+                            parser_gen,
+                        )
+                        .await;
+                        let _ = ack.send(warning);
                     }
                 }
             }
@@ -4597,8 +4763,9 @@ impl AgentAdapter for AntigravityCliAdapter {
                         answer = &mut prompt_rx => {
                             // A prompt reply can overtake both the permission callback and the
                             // last text chunk in the delivery queue, even on a JSON-RPC error.
+                            let mut warning = None;
                             if matches!(answer, Ok(Ok(_) | Err(AcpRpcFailure::JsonRpc { .. }))) {
-                                lease.flush_delivery().await;
+                                warning = lease.flush_delivery().await;
                             } else if !lease.is_alive() {
                                 // On server exit the RPC waiter wakes before ServerExited is
                                 // delivered, and a closed queue cannot accept a new barrier.
@@ -4663,11 +4830,13 @@ impl AgentAdapter for AntigravityCliAdapter {
                                     if !usage.is_empty() {
                                         closing.push(AgentEvent::Usage { usage });
                                     }
-                                    let stop_reason = result
-                                        .get("stopReason")
-                                        .or_else(|| result.get("stop_reason"))
-                                        .and_then(Value::as_str);
-                                    let reason = map_antigravity_finish_reason(stop_reason);
+                                    let reason = match acp_prompt_result(&result, warning) {
+                                        Ok(reason) => reason,
+                                        Err((code, message)) => {
+                                            closing.push(failure(&code, message));
+                                            TurnFinishReason::Error
+                                        }
+                                    };
                                     if !matches!(reason, TurnFinishReason::Interrupted | TurnFinishReason::Error) {
                                         // The conversation answered: it holds the earlier messages it was given. A
                                         // failed write leaves the mark to the next one (a new conversation at worst).
@@ -4751,6 +4920,13 @@ impl AgentAdapter for AntigravityCliAdapter {
 
                 *runtime_bg.active_turn_child.relock() = None;
                 for event in closing {
+                    if let AgentEvent::Error { message, .. } = &event {
+                        runtime_bg
+                            .journal
+                            .transcript
+                            .relock()
+                            .record_provider_error(message, my_gen);
+                    }
                     if !send_tagged(&tx, my_gen, &runtime_bg, event).await {
                         break;
                     }
@@ -9628,6 +9804,202 @@ done"#;
             crate::agent::turn_state::resets_at_ms(&msg429),
             Some(1_800_000_000_000)
         );
+    }
+
+    const BAD_ARGUMENT: &str =
+        "\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n";
+
+    #[test]
+    fn acp_provider_warning_needs_a_complete_standalone_message() {
+        for text in [
+            format!("{} This is an example.", BAD_ARGUMENT.trim()),
+            format!("    {}", BAD_ARGUMENT.trim()),
+            "\n⚠ NOTICE (code 400): Example.\n".into(),
+            "\n⚠ INVALID_ARGUMENT (code 200): Example.\n".into(),
+        ] {
+            let mut reply = AcpReply {
+                pending: text,
+                ..AcpReply::default()
+            };
+            assert!(reply.take_warning().is_none());
+        }
+        let mut reply = AcpReply {
+            pending: BAD_ARGUMENT.trim().into(),
+            ..AcpReply::default()
+        };
+        assert_eq!(reply.take_warning().as_deref(), Some(BAD_ARGUMENT.trim()));
+        assert_eq!(
+            acp_prompt_result(
+                &json!({"stopReason":"cancelled"}),
+                Some(BAD_ARGUMENT.into())
+            ),
+            Ok(TurnFinishReason::Interrupted)
+        );
+    }
+
+    #[cfg(unix)]
+    async fn acp_warning_turn(
+        updates: &[Value],
+        response: Value,
+    ) -> (
+        Vec<AgentEvent>,
+        Vec<Value>,
+        crate::agent::journal::JournalSnapshot,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_acp_script(dir.path(), "edit");
+        let (setup, _) = script
+            .split_once(r#"*'"method":"session/prompt"'*)"#)
+            .unwrap();
+        let mut script = format!("{setup}*'\"method\":\"session/prompt\"'*)\n");
+        for update in updates {
+            let frame = json!({"jsonrpc":"2.0", "method":"session/update",
+                "params":{"sessionId":"conv-acp-1","update":update}});
+            script.push_str(&format!("printf '%s\\n' '{frame}'\n"));
+        }
+        script.push_str(&format!(
+            "printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,%s\\n' \"$id\" '{}'\n;;\nesac\ndone",
+            &response.to_string()[1..]
+        ));
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.6.2", &script))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), None).await;
+        adapter
+            .send_turn(&session, media_turn("request", 1, vec![]))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        let messages = adapter.session_messages(&session).await;
+        adapter.stop(&mut session).await.unwrap();
+        assert_eq!(rpc_calls(dir.path(), "session/prompt"), 1);
+        assert_eq!(rpc_calls(dir.path(), "session/new"), 1);
+        let id = crate::agent::journal::cli_journal_id(adapter.id(), "conv-acp-1");
+        if updates.iter().any(|u| u["sessionUpdate"] == "tool_call") {
+            assert!(store.recovery_input(&id, true).unwrap().1.is_none());
+        }
+        (seen, messages, store.load(&id).unwrap())
+    }
+
+    #[cfg(unix)]
+    fn chunk(id: &str, text: &str) -> Value {
+        json!({"sessionUpdate":"agent_message_chunk","messageId":id,
+               "content":{"type":"text","text":text}})
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_provider_warning_ends_as_an_error_and_stays_out_of_handoff_text() {
+        let (head, tail) = BAD_ARGUMENT.split_at(BAD_ARGUMENT.find("ARGUMENT").unwrap());
+        let (seen, messages, saved) = acp_warning_turn(
+            &[chunk("step-1", head), chunk("step-1", tail)],
+            json!({"result":{"stopReason":"end_turn"}}),
+        )
+        .await;
+        assert_eq!(saved.last_turn_outcome, Some(TurnCheckpointOutcome::Error));
+        assert_eq!(reply_text(&seen), "");
+        assert!(seen.iter().any(|e| matches!(e, AgentEvent::Error {message, retryable:false,..} if message == BAD_ARGUMENT)));
+        assert!(matches!(
+            seen.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            })
+        ));
+        let last = saved.messages.last().unwrap();
+        assert!(last.is_error);
+        assert!(!crate::agent::journal::is_unsent_notice(last));
+        assert_eq!(last.content, BAD_ARGUMENT);
+        assert!(!crate::usage::rotation::explicit_reason(
+            "antigravity_error",
+            &last.content,
+            saved.backend.unwrap()
+        ));
+        assert!(!crate::resume::is_limit_error(Some(&last.content)));
+        let displayed = messages.last().unwrap();
+        assert_eq!(displayed["stopReason"], "error");
+        assert_eq!(displayed["errorMessage"], BAD_ARGUMENT);
+        assert_eq!(displayed["content"], json!([]));
+        let handoff = media::continuation_prompt(&saved.messages, &mut vec![], "next", false, 4096);
+        assert!(handoff.contains("request") && !handoff.contains("INVALID_ARGUMENT"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_provider_warning_after_successful_tool_keeps_work_without_replaying_it() {
+        let (seen, _, saved) = acp_warning_turn(&[
+            chunk("step-1", "Starting"),
+            json!({"sessionUpdate":"tool_call","toolCallId":"write","title":"edit_file","kind":"edit"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"write","status":"completed","rawOutput":"ok"}),
+            chunk("step-3", "Written"),
+            chunk("step-4", BAD_ARGUMENT),
+        ], json!({"result":{"stopReason":"end_turn"}})).await;
+        assert_eq!(saved.last_turn_outcome, Some(TurnCheckpointOutcome::Error));
+        assert_eq!(reply_text(&seen), "StartingWritten");
+        assert_eq!(
+            saved
+                .messages
+                .iter()
+                .filter(|m| m.tool_call_id.as_deref() == Some("write") && !m.is_error)
+                .count(),
+            1
+        );
+        assert!(saved.messages.last().unwrap().is_error);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_provider_warning_in_an_explanation_is_an_answer() {
+        for (before, after) in [
+            ("Example:", ""),
+            ("", "This is a rejected request."),
+            ("```", "```"),
+        ] {
+            let (seen, _, saved) = acp_warning_turn(
+                &[
+                    chunk("step-1", before),
+                    chunk("step-1", BAD_ARGUMENT),
+                    chunk("step-1", after),
+                ],
+                json!({"result":{"stopReason":"end_turn"}}),
+            )
+            .await;
+            assert_eq!(reply_text(&seen), format!("{before}{BAD_ARGUMENT}{after}"));
+            assert!(error_codes(&seen).is_empty());
+            assert_eq!(
+                saved.last_turn_outcome,
+                Some(TurnCheckpointOutcome::Completed)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_provider_warning_defers_to_rpc_error() {
+        let (seen, _, saved) = acp_warning_turn(
+            &[chunk("step-1", BAD_ARGUMENT)],
+            json!({"error":{"code":-32602,"message":"Invalid params"}}),
+        )
+        .await;
+        assert_eq!(reply_text(&seen), "");
+        assert_eq!(error_codes(&seen), ["antigravity_error"]);
+        assert_eq!(
+            saved.messages.last().unwrap().content,
+            "Invalid params (-32602)"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_provider_warning_defers_to_structured_prompt_failure() {
+        let (seen, _, saved) = acp_warning_turn(
+            &[chunk("step-1", BAD_ARGUMENT)],
+            json!({"result":{"stopReason":"error","error":{"message":"Unsupported input"}}}),
+        )
+        .await;
+        assert_eq!(reply_text(&seen), "");
+        assert_eq!(error_codes(&seen), ["antigravity_error"]);
+        assert_eq!(saved.messages.last().unwrap().content, "Unsupported input");
     }
 
     /// agy's refusal of a conversation's images, word for word as the owner's bot chat showed it (#693).

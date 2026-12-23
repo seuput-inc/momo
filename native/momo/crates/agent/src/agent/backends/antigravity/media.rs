@@ -228,9 +228,9 @@ pub(super) fn recent_images(
     let mut recent = Vec::new();
     'history: for (message, row) in earlier.iter().enumerate().rev() {
         if row.role != ConversationRole::User
-            || earlier.get(message + 1).is_some_and(|next| {
-                next.is_error && next.content != crate::agent::journal::INTERRUPTED_TURN_NOTICE
-            })
+            || earlier
+                .get(message + 1)
+                .is_some_and(crate::agent::journal::is_unsent_notice)
         {
             // An unsent message can still be in the transcript, followed by its error notice.
             continue;
