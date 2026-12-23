@@ -47,7 +47,7 @@ struct Tombstone {
     device: Option<String>,
     /// When it was deleted, epoch milliseconds.
     at: f64,
-    /// The session was handed to a paired computer (`session-mutations.ts` `handOffSession`), not deleted.
+    /// The session was handed to a paired computer (`ipc::lifecycle` `hand_off`), not deleted.
     handoff: Option<Handoff>,
     /// The Provider CLI / Direct API backend whose native session this was; `None`: any (a stock `.jsonl` file).
     backend: Option<BackendId>,
@@ -367,6 +367,11 @@ impl Store {
         match to {
             Some(to) => {
                 handoff.to = Some(to.to_owned());
+                // A session handed back to a path that computer once told this one it deleted: its tab opens again.
+                let returned = key(to, Some(&handoff.device));
+                if self.entries.remove(&returned).is_some() {
+                    self.order.retain(|known| *known != returned);
+                }
                 self.save();
             }
             None => self.remove(path, None),
@@ -495,6 +500,9 @@ fn now_ms() -> f64 {
 /// checking the holder and committing its tombstone. Never persist a refused delete.
 static MUTATIONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
+/// Told each time a claim ends, for `Mutation::wait`.
+static RELEASED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 fn mutation_key(path: &str, device: Option<&str>) -> String {
     match device {
         Some(device) => key(path, Some(device)),
@@ -503,29 +511,71 @@ fn mutation_key(path: &str, device: Option<&str>) -> String {
     }
 }
 
-pub fn mutating(path: &str, device: Option<&str>) -> bool {
-    let key = mutation_key(path, device);
-    MUTATIONS.relock().contains(&key)
+/// Every name of the session at `path` a claim covers. A paired computer resolves the names of its own sessions.
+fn mutation_keys(path: &str, device: Option<&str>) -> HashSet<String> {
+    match device {
+        Some(_) => HashSet::from([mutation_key(path, device)]),
+        None => asked_keys(path),
+    }
 }
 
-pub(super) struct Mutation(String);
+pub fn mutating(path: &str, device: Option<&str>) -> bool {
+    if MUTATIONS.relock().is_empty() {
+        return false;
+    }
+    let keys = mutation_keys(path, device);
+    !MUTATIONS.relock().is_disjoint(&keys)
+}
+
+/// The one change of a session under way: a deletion, a rename, a move, a hand-over or a landing. An open of the
+/// session is refused meanwhile, whichever of its names it uses.
+pub(super) struct Mutation(HashSet<String>);
 
 impl Mutation {
     pub(super) fn begin(path: &str, device: Option<&str>) -> Result<Self, Fault> {
-        let key = mutation_key(path, device);
-        if !MUTATIONS.relock().insert(key.clone()) {
+        let mut claim = Self(HashSet::new());
+        claim.extend(path, device)?;
+        Ok(claim)
+    }
+
+    /// Claims `path` too, another name of the same session or the other end of a move. Refused as a whole when anyone
+    /// else holds it; what this claim already holds stays.
+    pub(super) fn extend(&mut self, path: &str, device: Option<&str>) -> Result<(), Fault> {
+        let mut keys = mutation_keys(path, device);
+        keys.retain(|key| !self.0.contains(key));
+        let mut held = MUTATIONS.relock();
+        if !held.is_disjoint(&keys) {
             return Err(Fault::new(
                 "session_running",
                 "Session is currently being changed",
             ));
         }
-        Ok(Self(key))
+        held.extend(keys.iter().cloned());
+        self.0.extend(keys);
+        Ok(())
+    }
+
+    /// Claims this computer's session `path` once whoever holds it is done.
+    pub(super) async fn wait(path: &str) -> Self {
+        loop {
+            let mut released = std::pin::pin!(RELEASED.notified());
+            released.as_mut().enable();
+            if let Ok(claim) = Self::begin(path, None) {
+                return claim;
+            }
+            released.await;
+        }
     }
 }
 
 impl Drop for Mutation {
     fn drop(&mut self) {
-        MUTATIONS.relock().remove(&self.0);
+        // A claim that was refused holds nothing. Telling of it would wake `wait`, which made it, for ever.
+        if self.0.is_empty() {
+            return;
+        }
+        MUTATIONS.relock().retain(|key| !self.0.contains(key));
+        RELEASED.notify_waiters();
     }
 }
 
@@ -659,6 +709,18 @@ pub(super) fn pending(path: &str, id: Option<&str>) -> bool {
             .get(path, None)
             .and_then(|item| item.handoff.as_ref())
             .is_some_and(|h| id.is_none_or(|id| h.id == id) && h.to.is_none())
+    })
+}
+
+/// Whether another computer took this computer's session at `path`: a file still there is a copy its hand-over could
+/// not remove.
+pub(super) fn handed_away(path: &str) -> bool {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| {
+        store
+            .get(path, None)
+            .and_then(|item| item.handoff.as_ref())
+            .is_some_and(|handoff| handoff.to.is_some())
     })
 }
 
@@ -1033,6 +1095,21 @@ mod tests {
                 json!({ "path": path, "at": 9, "handoff": { "id": "t3", "device": "mini", "to": "/m/a.jsonl" } })
             ]
         );
+    }
+
+    /// The computer that took the session told this one that its earlier copy was deleted there. That notice's
+    /// tombstone would keep the tab of the session it holds again from opening here.
+    #[test]
+    fn a_session_handed_back_to_a_host_opens_there_again() {
+        let mut store = Store::load(None);
+        store.add("/m/a.jsonl", Some("mini"), 1.0, None);
+        store.add("/m/a.jsonl", Some("studio"), 1.0, None);
+        store.begin_handoff("/s/a.jsonl", "t", "mini", 2.0).unwrap();
+        assert!(store.get("/m/a.jsonl", Some("mini")).is_some());
+        assert!(store.settle_handoff("/s/a.jsonl", "t", Some("/m/a.jsonl")));
+        assert!(store.get("/m/a.jsonl", Some("mini")).is_none());
+        assert!(store.get("/m/a.jsonl", Some("studio")).is_some());
+        assert!(store.get("/s/a.jsonl", None).is_some());
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! A session a paired computer hands to this one (the receiving side of `handOffSession` in
-//! `src/main/session-mutations.ts`; the sending side's record is `sessions::deleted`). One transfer per id the sender
+//! A session a paired computer hands to this one (the receiving side of `hand_off` in
+//! `agentctl/src/sessions/ipc/lifecycle.rs`; the sending side's record is `sessions::deleted`). One transfer per id the sender
 //! made, kept in `<userData>/session-handoffs-in.json` (0600) so that every step answers the same after a crash:
 //!
 //! - `remote.handoff.put` stores one part of the journal, of a file of its artifacts folder, or of a picture blob it
@@ -13,7 +13,8 @@
 //!   refused, so a commit that was still on its way can never land after the sender took the session back.
 //!
 //! Every step of every transfer runs under one lock, so a commit and an abort of the same id never interleave. A
-//! `committing` transfer a crash left behind is resolved by whether its target exists. Orca has no counterpart: its
+//! `committing` transfer a crash left behind is resolved by whether its target exists, at the next start and before
+//! this computer moves or deletes a session file (`recover`). Orca has no counterpart: its
 //! hand-over (`bots-take-over.ts:62-68`) only removes the chat it opened when the bot refuses, which is the rule kept
 //! here: a refused transfer leaves nothing behind on either side.
 
@@ -272,6 +273,27 @@ pub struct Commit {
     pub blobs_dir: PathBuf,
 }
 
+impl Commit {
+    /// Where the journal lands. Refused when the names the sender gave are not ones stock would use.
+    pub fn target(&self) -> Result<PathBuf, Fault> {
+        let name = &self.file_name;
+        let plain_name = name.ends_with(".jsonl")
+            && !name.starts_with('.')
+            && !name.contains(['/', '\\', ':', '\0']);
+        if !plain_name
+            || !self.session_dir.is_absolute()
+            || !self.blobs_dir.is_absolute()
+            || !Path::new(&self.cwd).is_absolute()
+        {
+            return Err(Fault::new(
+                "invalid_params",
+                "A hand-over needs a session file name and absolute folders",
+            ));
+        }
+        Ok(self.session_dir.join(name))
+    }
+}
+
 /// The artifacts folder stock keeps beside a journal: its path without `.jsonl` (`deleteSessionWithArtifacts`).
 fn artifacts_of(target: &Path) -> PathBuf {
     target.with_extension("")
@@ -396,6 +418,36 @@ fn resolve(
     Ok(None)
 }
 
+/// Records every transfer whose journal is in place as landed. The file alone says so while the record still reads
+/// `committing`, so this runs before the file may move or go: at the start, before a tab opens, and before this
+/// computer moves, deletes or hands on a session.
+pub fn recover(user_data: &Path) -> Result<(), Fault> {
+    let _lock = lock();
+    let mut record = match Record::load(user_data) {
+        // A damaged record answers no sender, so none takes its session back.
+        Err(fault) if fault.code == "handoff_record" => return Ok(()),
+        record => record?,
+    };
+    let landed: Vec<(String, String, String)> = record
+        .transfers
+        .iter()
+        .filter_map(|(id, transfer)| match &transfer.state {
+            State::Committing { target, .. } if Path::new(target).is_file() => {
+                Some((id.clone(), transfer.from.clone(), target.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    if landed.is_empty() {
+        return Ok(());
+    }
+    for (id, from, path) in landed {
+        crate::hooks::clear_deleted(&path);
+        record.set(&id, &from, State::Done { path });
+    }
+    record.save()
+}
+
 fn landed(path: &str) -> Value {
     json!({ "sessionPath": path })
 }
@@ -409,19 +461,7 @@ pub fn commit(commit: &Commit) -> Result<Value, Fault> {
         blobs_dir,
     } = commit;
     of.check()?;
-    let plain_name = file_name.ends_with(".jsonl")
-        && !file_name.starts_with('.')
-        && !file_name.contains(['/', '\\', ':', '\0']);
-    if !plain_name
-        || !session_dir.is_absolute()
-        || !blobs_dir.is_absolute()
-        || !Path::new(cwd).is_absolute()
-    {
-        return Err(Fault::new(
-            "invalid_params",
-            "A hand-over needs a session file name and absolute folders",
-        ));
-    }
+    let target = commit.target()?;
     let _lock = lock();
     let mut record = Record::load(&of.user_data)?;
     let Some(transfer) = record.transfers.get(&of.id).cloned() else {
@@ -441,7 +481,6 @@ pub fn commit(commit: &Commit) -> Result<Value, Fault> {
         State::Staged => {}
     }
     let staged = staging(&of.user_data, &of.id);
-    let target = session_dir.join(file_name);
     let artifacts = artifacts_of(&target);
     if target.exists() || artifacts.exists() {
         return Err(Fault::new(

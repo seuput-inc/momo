@@ -56,6 +56,9 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 		);
 		const plan = await ask<string>("sessions.planMove", { sessionsRoot, sessionPath, cwd: to });
 		await expect(fs.stat(path.dirname(plan))).rejects.toMatchObject({ code: "ENOENT" });
+		// The core claims the planned path before the move: a session already in the folder is planned where it is.
+		const stay = await ask<string>("sessions.planMove", { sessionsRoot, sessionPath, cwd: from });
+		expect(await fs.realpath(stay)).toBe(await fs.realpath(sessionPath));
 		await fs.rename(from, to);
 		const moved = await ask<{ sessionPath: string }>("sessions.move", { sessionsRoot, sessionPath, cwd: to });
 		expect(await fs.realpath(moved.sessionPath)).toBe(await fs.realpath(plan));

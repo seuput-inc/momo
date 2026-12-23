@@ -90,6 +90,13 @@ pub fn start_desktop(events: Events, profile: &std::path::Path, cwd: &str, bots:
         events: Some(events),
         ..Binding::default()
     });
+    // Before any tab opens: a landing the last run did not record is this computer's session.
+    if let Err(error) = crate::remote::handoff::recover(profile) {
+        eprintln!(
+            "[session-handoff] not settled at the start: {}",
+            error.message
+        );
+    }
     // Also repair chats left by an earlier launch between the tombstone and the bot registry save.
     forget_deleted_bot_chats();
 }
@@ -658,7 +665,7 @@ async fn stock(
         })
 }
 
-pub fn ipc_sessions_move(_: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let path = session_path(&args)?;
         let device = device(&args[0]);
@@ -667,6 +674,18 @@ pub fn ipc_sessions_move(_: IpcContext, args: Vec<Value>) -> Handled {
             .filter(|cwd| device.is_some() || absolute(cwd))
             .ok_or_else(|| Fault::new("not_absolute_path", "Not an absolute path"))?;
         movable(path)?;
+        // Held until the file is at its new path: a tombstone names one path, so a session that moved while another
+        // computer may own it would run on both.
+        let mut claim = match device {
+            Some(_) => None,
+            None => Some(super::deleted::Mutation::begin(path, None)?),
+        };
+        if device.is_none() && super::deleted::has(path, None) {
+            return Err(Fault::new(
+                "session_deleted",
+                "The session was deleted or handed to another computer",
+            ));
+        }
         if owner(path, device).await?.is_some() {
             return Err(Fault::new(
                 "session_open_in_tab",
@@ -697,10 +716,20 @@ pub fn ipc_sessions_move(_: IpcContext, args: Vec<Value>) -> Handled {
                 format!("Not a directory: {target}"),
             ));
         }
+        lifecycle::settle_landed(&ctx).await?;
+        let planned = stock(&index, "sessions.planMove", &source, Some(&target)).await?;
+        let planned = planned
+            .as_str()
+            .ok_or_else(|| Fault::new("port_error", "Expected a session path"))?;
+        if let Some(claim) = &mut claim {
+            claim.extend(planned, None)?;
+        }
         let answer = stock(&index, "sessions.move", &source, Some(&target)).await?;
         let moved = answer["sessionPath"]
             .as_str()
             .ok_or_else(|| Fault::new("port_error", "Expected a moved session path"))?;
+        // The session may have left this path before, handed away or moved.
+        super::deleted::clear(moved);
         super::forget_text(super::ChangedPaths {
             index: name.clone(),
             paths: vec![source, moved.to_owned()],
@@ -1015,6 +1044,9 @@ async fn targets(input: Targets, device: Option<&str>, scope: Scope) -> Result<V
     }
     Ok(Value::Object(result))
 }
+
+#[cfg(test)]
+mod mutation_tests;
 
 #[cfg(test)]
 pub(super) mod tests {

@@ -283,6 +283,40 @@ fn a_crash_after_the_rename_reads_as_moved() {
 }
 
 #[test]
+fn a_landed_session_is_settled_before_its_file_moves_on() {
+    let world = world("recover");
+    recover(&world.user_data).unwrap();
+    assert!(!world.user_data.join(RECORD).exists(), "nothing to settle");
+    send_all(&world);
+    fs::create_dir_all(&world.sessions).unwrap();
+    fs::write(target(&world), journal()).unwrap();
+    let path = target(&world).to_string_lossy().into_owned();
+    let committing = |target: String| State::Committing {
+        target,
+        temp: "/gone".into(),
+    };
+    let mut record = Record::load(&world.user_data).unwrap();
+    record.set(ID, "macbook", committing(path.clone()));
+    let unlanded = committing(world.sessions.join("other").to_string_lossy().into_owned());
+    record.set("not-landed", "macbook", unlanded.clone());
+    record.save().unwrap();
+    crate::hooks::deleted::add(&path);
+    recover(&world.user_data).unwrap();
+    assert!(!crate::hooks::deleted::has(&path));
+    fs::rename(target(&world), world.root.join("elsewhere.jsonl")).unwrap();
+    assert_eq!(
+        abort(&of(&world, "macbook")).unwrap(),
+        json!({ "state": "moved", "sessionPath": path })
+    );
+    // One that did not land is still the sender's to settle.
+    let record = Record::load(&world.user_data).unwrap();
+    assert_eq!(record.transfers["not-landed"].state, unlanded);
+    fs::write(world.user_data.join(RECORD), b"{not json").unwrap();
+    recover(&world.user_data).unwrap();
+    let _ = fs::remove_dir_all(&world.root);
+}
+
+#[test]
 fn another_device_can_neither_land_nor_call_off_a_transfer() {
     let world = world("other");
     send_all(&world);

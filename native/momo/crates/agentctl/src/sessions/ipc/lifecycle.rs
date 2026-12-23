@@ -1,12 +1,14 @@
 //! The desktop session mutations. An exclusive claim keeps a tab from reopening
 //! between owner verification and the durable deletion or handoff record.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::future::try_join_all;
+use futures_util::{FutureExt, future::try_join_all};
 use tokio::io::AsyncReadExt;
+use tokio::sync::Notify;
 
 use super::*;
 use crate::agent::BackendId;
@@ -257,8 +259,34 @@ async fn edit_journal(ctx: &IpcContext, path: &str, title: Option<&str>) -> Resu
     Ok(())
 }
 
+/// Claims this computer's session `path` for one change. A journal's ref names no conversation, so the ids its tabs
+/// open it by are read from the journal and claimed with it, before anyone looks for its holder.
+async fn claim(ctx: &IpcContext, path: &str) -> Result<Mutation, Fault> {
+    let mut claim = Mutation::begin(path, None)?;
+    if path.starts_with("momo-journal:")
+        && let Some(profile) = ctx.user_data.clone()
+    {
+        let reference = path.to_owned();
+        for id in
+            sessions::blocking(move || Ok(catalog::journal_names(&profile, &reference))).await?
+        {
+            claim.extend(&id, None)?;
+        }
+    }
+    Ok(claim)
+}
+
+/// Records every session a paired computer landed here as this computer's, before its file moves on or goes. The
+/// sender asks later who owns it, and a missing file would read as a transfer that never landed.
+pub(super) async fn settle_landed(ctx: &IpcContext) -> Result<(), Fault> {
+    let Some(profile) = ctx.user_data.clone() else {
+        return Ok(());
+    };
+    sessions::blocking(move || crate::remote::handoff::recover(&profile)).await
+}
+
 pub(super) async fn rename(ctx: IpcContext, path: &str, name: &str) -> Result<(), Fault> {
-    let _lock = Mutation::begin(path, None)?;
+    let mut lock = claim(&ctx, path).await?;
     let row = if path.starts_with("momo-journal:") || path.starts_with("momo-live:") {
         listing::catalog_row(ctx.clone(), path).await?
     } else {
@@ -269,6 +297,7 @@ pub(super) async fn rename(ctx: IpcContext, path: &str, name: &str) -> Result<()
         .as_str()
         .or(row["path"].as_str())
         .unwrap_or(path);
+    lock.extend(path, None)?;
     if owner.is_none() && path.starts_with("momo-journal:") {
         return edit_journal(&ctx, path, Some(name)).await;
     }
@@ -422,7 +451,10 @@ fn peer_delete(path: &str, payload: &Value, bot: bool) -> (&'static str, Value) 
 async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Result<(), Fault> {
     require_file(path)?;
     let device = device(payload);
-    let _lock = Mutation::begin(path, device)?;
+    let mut lock = match device {
+        Some(_) => Mutation::begin(path, device)?,
+        None => claim(&ctx, path).await?,
+    };
     if device.is_none() && deleted::pending(path, None) {
         return Err(Fault::new(
             "handoff_pending",
@@ -434,10 +466,9 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
     } else {
         Value::Null
     };
-    let _native_lock;
     let path = if row["ownerTabId"].is_string() {
         let id = row["viewPath"].as_str().ok_or_else(running)?;
-        _native_lock = Mutation::begin(id, None)?;
+        lock.extend(id, None)?;
         id
     } else if let Some(journal) = row["path"].as_str() {
         if !journal.starts_with("momo-journal:") {
@@ -471,7 +502,6 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         let profile_root = ctx.user_data.clone().ok_or_else(invalid)?;
         let mut native_id = path.to_owned();
         let mut target = target;
-        let _promoted_lock;
         if matches!(backend, BackendId::ProviderCli(_))
             && crate::agent::journal::is_pending_native_id(path)
         {
@@ -481,7 +511,7 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
                 sessions::blocking(move || catalog::promoted_native(&profile, backend, &pending))
                     .await?
             {
-                _promoted_lock = Mutation::begin(&confirmed, None)?;
+                lock.extend(&confirmed, None)?;
                 spared(&confirmed, payload)?;
                 // Never take the promoted conversation from a tab that reopened it.
                 let payload = json!({"onlyIfClosed":true,"backend":backend,"resumeHandle":{"backend":backend,"nativeId":confirmed}});
@@ -512,6 +542,7 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         // retries and re-check the fixed account layout on each attempt.
         let index = binding();
         let file = opening::local_file(path, cfg!(windows)).ok_or_else(invalid)?;
+        settle_landed(&ctx).await?;
         cleanup_stock_file(bot, || async {
             spared(&file, payload)?;
             let Some(index) = stock_index(index.clone(), ctx.user_data.as_deref(), &file)? else {
@@ -730,6 +761,14 @@ pub(super) async fn receive(ctx: IpcContext, method: &str, params: &Value) -> Re
                 session_dir: paths["sessionDir"].as_str().ok_or_else(invalid)?.into(),
                 blobs_dir: paths["blobsDir"].as_str().ok_or_else(invalid)?.into(),
             };
+            // The path may be one this computer handed the session away from. That hand-over's deletion, or any other
+            // change of it, ends before the session lands, and a copy the deletion left behind goes first.
+            let target = landing.target()?;
+            let target = target.to_str().ok_or_else(invalid)?;
+            let _claim = Mutation::begin(target, None)?;
+            if deleted::handed_away(target) && metadata(Path::new(target))?.is_some() {
+                remove_stock(&binding(), target).await?;
+            }
             let result = sessions::blocking(move || handoff::commit(&landing)).await?;
             if let Some(path) = result["sessionPath"].as_str() {
                 changed(vec![path.to_owned()]);
@@ -848,70 +887,93 @@ async fn reconcile(path: &str, id: &str, host: &str) -> (Settlement, bool) {
 }
 
 /// A previous generation may never have received its commit reply. Only the
-/// authenticated destination can settle the pending tombstone. Claim before
-/// asking so reconnect cannot abort a transfer still uploading here.
+/// authenticated destination can settle the pending tombstone.
 pub fn resume_handoffs(host: &str) {
     for (path, id) in deleted::pending_for(host) {
-        let Ok(claim) = Mutation::begin(&path, None) else {
-            continue;
-        };
-        if !deleted::pending(&path, Some(&id)) {
-            continue;
-        }
-        let host = host.to_owned();
-        tokio::spawn(async move {
-            let _claim = claim;
-            let (result, again) = reconcile(&path, &id, &host).await;
-            if matches!(result, Settlement::Moved { .. }) {
-                finish(&path, &host).await;
-            } else if again {
-                retry(path, id, host);
-            }
-        });
+        ask(path, id, host.to_owned(), false);
     }
 }
 
-/// A reconnect can probe again while the previous retry sleeps. Keep one
-/// background loop per transfer even across repeated link changes.
-struct Retry(String);
-
-static RETRIES: std::sync::LazyLock<Mutex<HashSet<String>>> =
+/// The questions under way, one per transfer. A notice for one of them (its computer's link came up) is kept until it
+/// asks again.
+static ASKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Notify>>>> =
     std::sync::LazyLock::new(Default::default);
 
-impl Retry {
-    fn claim(id: &str) -> Option<Self> {
-        RETRIES
-            .relock()
-            .insert(id.to_owned())
-            .then(|| Self(id.to_owned()))
+struct Ask {
+    id: String,
+    due: Arc<Notify>,
+    listed: bool,
+}
+
+impl Ask {
+    /// None: the transfer is being asked about already, and that question asks once more.
+    fn begin(id: &str) -> Option<Self> {
+        let mut asks = ASKS.relock();
+        if let Some(due) = asks.get(id) {
+            due.notify_one();
+            return None;
+        }
+        let due = Arc::new(Notify::new());
+        asks.insert(id.to_owned(), due.clone());
+        Some(Self {
+            id: id.to_owned(),
+            due,
+            listed: true,
+        })
+    }
+
+    /// Waits until the transfer is to be asked about again: a minute later with `retry`, sooner when its link comes
+    /// up. False without either: the next link starts a new question. A link that came up since the last answer is
+    /// seen under the lock that ends this one, so its notice is never lost.
+    async fn again(&mut self, retry: bool) -> bool {
+        if retry {
+            let _ = tokio::time::timeout(Duration::from_secs(60), self.due.notified()).await;
+            return true;
+        }
+        let mut asks = ASKS.relock();
+        if self.due.notified().now_or_never().is_some() {
+            return true;
+        }
+        asks.remove(&self.id);
+        self.listed = false;
+        false
     }
 }
 
-impl Drop for Retry {
+impl Drop for Ask {
     fn drop(&mut self) {
-        RETRIES.relock().remove(&self.0);
+        if self.listed {
+            ASKS.relock().remove(&self.id);
+        }
     }
 }
 
-fn retry(path: String, id: String, host: String) {
-    let Some(ticket) = Retry::claim(&id) else {
+/// Asks `host` who owns the pending transfer until it answers or its link is gone. The claim comes first: whoever
+/// holds the session, a transfer still uploading among them, is waited for and never aborted.
+fn ask(path: String, id: String, host: String, asked: bool) {
+    let Some(mut ask) = Ask::begin(&id) else {
         return;
     };
     tokio::spawn(async move {
-        let _ticket = ticket;
+        if asked {
+            ask.again(true).await;
+        }
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            let claim = Mutation::wait(&path).await;
             if !deleted::pending(&path, Some(&id)) {
                 break;
             }
-            let Ok(_claim) = Mutation::begin(&path, None) else {
-                continue;
-            };
-            let (result, again) = reconcile(&path, &id, &host).await;
-            if matches!(result, Settlement::Moved { .. }) {
-                finish(&path, &host).await;
+            let (result, retry) = reconcile(&path, &id, &host).await;
+            match result {
+                Settlement::Moved { .. } => {
+                    finish(&path, &host).await;
+                    break;
+                }
+                Settlement::Aborted => break,
+                Settlement::Pending => {}
             }
-            if !again {
+            drop(claim);
+            if !ask.again(retry).await {
                 break;
             }
         }
@@ -931,6 +993,7 @@ pub(super) async fn hand_off(ctx: IpcContext, path: &str, host: &str) -> Result<
             "The session was deleted or handed to another computer",
         ));
     }
+    settle_landed(&ctx).await?;
     let stored = stored_folder(&ctx, path).await?;
     let cwd = stored["folder"].as_str().ok_or_else(invalid)?;
     let origin = match git_runner().await {
@@ -965,7 +1028,7 @@ pub(super) async fn hand_off(ctx: IpcContext, path: &str, host: &str) -> Result<
         Err(e) => {
             let (result, again) = reconcile(path, &id, host).await;
             if again {
-                retry(path.into(), id, host.into());
+                ask(path.into(), id, host.into(), true);
             }
             match result {
                 Settlement::Moved { path } => path,
@@ -1620,13 +1683,25 @@ mod tests {
         assert!(error.message.contains("PermissionDenied"));
     }
 
-    #[test]
-    fn repeated_reconnects_do_not_multiply_handoff_retries() {
-        let ticket = Retry::claim("transfer-1").unwrap();
-        assert!(Retry::claim("transfer-1").is_none());
-        assert!(Retry::claim("transfer-2").is_some());
-        drop(ticket);
-        assert!(Retry::claim("transfer-1").is_some());
+    #[tokio::test(start_paused = true)]
+    async fn repeated_reconnects_share_one_question_and_none_is_lost() {
+        let mut ask = Ask::begin("transfer-1").unwrap();
+        assert!(Ask::begin("transfer-2").is_some());
+        // The link came up twice while this question was still out: it asks once more, then ends.
+        assert!(Ask::begin("transfer-1").is_none());
+        assert!(Ask::begin("transfer-1").is_none());
+        assert!(ask.again(false).await);
+        assert!(!ask.again(false).await);
+        // Ended, though not dropped yet: the next link starts its own, which the old one leaves alone.
+        let mut next = Ask::begin("transfer-1").unwrap();
+        drop(ask);
+        assert!(Ask::begin("transfer-1").is_none());
+        // A link that comes up cuts the minute of a retry short.
+        let started = tokio::time::Instant::now();
+        assert!(next.again(true).await);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(next.again(true).await);
+        assert_eq!(started.elapsed(), Duration::from_secs(60));
     }
 
     #[test]

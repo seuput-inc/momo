@@ -1,6 +1,6 @@
 --------------------------- MODULE SessionHandoff ---------------------------
 (* One transfer of a stored session from computer A to its paired computer B   *)
-(* (`handOffSession`). A records the transfer pending in its tombstone store   *)
+(* (`hand_off`). A records the transfer pending in its tombstone store   *)
 (* before anything crosses (a pending tombstone blocks every revival), sends   *)
 (* the parts, then the commit. B stages the parts, then commits under one lock *)
 (* in steps: `committing` recorded, artifacts moved beside the target, the     *)
@@ -9,7 +9,7 @@
 (* when it committed, otherwise records the id aborted before it answers and   *)
 (* refuses every later part or commit of it. Only that answer gives the        *)
 (* session back to A. A pending transfer is asked about again each time B's    *)
-(* link comes up (`reconcileHandOffs`).                                        *)
+(* link comes up (`resume_handoffs`).                                          *)
 (*                                                                             *)
 (* Messages are sets: a request can be lost (link drop, crash), delayed (kept  *)
 (* in toB across A giving up) and duplicated (a fault that leaves a request    *)
@@ -24,19 +24,30 @@
 (* B, now handed back), TimeoutKeepsLink (A's 2-minute request timeout fires   *)
 (* while the link stays up), ClearOnResolve (resolving a committing transfer   *)
 (* whose target is in place also clears B's own tombstone of it), RetryAbort   *)
-(* (an abort that failed while the link stayed up asks again after            *)
-(* HANDOFF_RETRY_MS).                                                          *)
+(* (an abort that failed while the link stayed up asks again after a minute).  *)
+(*                                                                             *)
+(* Both computers change stored sessions one claim at a time (`Mutation`): the *)
+(* hand-over, the question who owns it, a rename, a move to another project, a *)
+(* deletion and B's commit of a target. MoveClaims (a move on A takes the      *)
+(* claim and refuses a session with a tombstone), SettleFirst (B records a     *)
+(* landed transfer done before its file moves away), ClaimTarget (B's commit   *)
+(* takes the target's claim), AskWaits (a question due while the session is    *)
+(* claimed waits for the claim instead of being dropped) and OldDelete (B's    *)
+(* own earlier hand-over still removes its copy at the target).                *)
 EXTENDS Naturals
 
 CONSTANTS MaxFaults, PendingDurable, AbortRecords, FenceAborted, BLeftBefore, TimeoutKeepsLink,
-          ClearOnResolve, RetryAbort
+          ClearOnResolve, RetryAbort, MoveClaims, SettleFirst, ClaimTarget, AskWaits, OldDelete
 
 VARIABLES
     aState,      \* A's tombstone store for the session: "none" | "pending" | "moved" (to B) | "reclaimed" (entry gone) | "lost" (a pending entry that never reached disk, gone with a crash)
-    aFile,       \* A's session file exists
+    aFile,       \* A's session file exists where the hand-over found it
+    aElse,       \* A's session file is in another project, at a path no tombstone names
     aSaved,      \* A's pending entry is on disk
     aPc,         \* what A's handOffSession or reconcile awaits: "idle" | "put" | "commit" | "abort" | "finish" (removing its copy)
-    aAsk,        \* B's link came up: reconcileHandOffs is due
+    aDead,       \* the link A's awaited request went out on is gone, and A has not read that yet
+    aHeld,       \* something else on A (a rename) holds the session's claim
+    aAsk,        \* B's link came up, or a failed question is due again
     link,        \* "up" | "down"
     toB,         \* requests B received or may still receive: subset of Requests
     toA,         \* answers on their way to A: subset of Answers
@@ -46,25 +57,28 @@ VARIABLES
     bArt,        \* the artifacts folder beside the target
     bTarget,     \* the journal at its target path on B
     bTomb,       \* B's own tombstone at the target path
+    bElse,       \* the landed journal was moved on to another project of B
+    bOld,        \* B's copy from before it once handed the session away: "none" | "file" (its deletion runs, the journal is next) | "rest" (its companions are next) | "left" (the deletion ended with a restart)
     toldAborted, \* history: B answered `aborted` for the id
     faults
 
-aVars == <<aState, aFile, aSaved, aPc, aAsk>>
-bVars == <<bRec, bPc, bJournal, bArt, bTarget, bTomb>>
-vars == <<aState, aFile, aSaved, aPc, aAsk, link, toB, toA, bRec, bPc, bJournal, bArt, bTarget, bTomb, toldAborted, faults>>
+aVars == <<aState, aFile, aElse, aSaved, aPc, aDead, aHeld, aAsk>>
+bVars == <<bRec, bPc, bJournal, bArt, bTarget, bTomb, bElse, bOld>>
+vars == <<aState, aFile, aElse, aSaved, aPc, aDead, aHeld, aAsk, link, toB, toA, bRec, bPc, bJournal, bArt, bTarget, bTomb, bElse, bOld, toldAborted, faults>>
 
 Requests == {"put", "commit", "abort"}
 Answers == {<<"put", "ok">>, <<"put", "err">>, <<"commit", "landed">>, <<"commit", "err">>,
             <<"abort", "moved">>, <<"abort", "aborted">>}
 
-\* A can run a writer on the session: its file is there and no tombstone blocks it (deleted.rs `has`).
-ARunnable == aFile /\ aState \in {"none", "reclaimed", "lost"}
-\* B can run it: the journal is at its target and B's own tombstone does not block it.
-BRunnable == bTarget /\ ~bTomb
+\* A can run a writer on the session: a file of it is there and no tombstone blocks that path (deleted.rs `has`).
+ARunnable == (aFile /\ aState \in {"none", "reclaimed", "lost"}) \/ aElse
+\* B can run it: the journal is at its target and B's own tombstone does not block it, or in another project.
+BRunnable == (bTarget /\ ~bTomb) \/ bElse
 
 TypeOK ==
     /\ aState \in {"none", "pending", "moved", "reclaimed", "lost"}
-    /\ aFile \in BOOLEAN /\ aSaved \in BOOLEAN /\ aAsk \in BOOLEAN
+    /\ aFile \in BOOLEAN /\ aElse \in BOOLEAN /\ aSaved \in BOOLEAN
+    /\ aDead \in BOOLEAN /\ aHeld \in BOOLEAN /\ aAsk \in BOOLEAN
     /\ aPc \in {"idle", "put", "commit", "abort", "finish"}
     /\ link \in {"up", "down"}
     /\ toB \subseteq Requests
@@ -72,19 +86,26 @@ TypeOK ==
     /\ bRec \in {"absent", "staged", "committing", "done", "aborted"}
     /\ bPc \in {"idle", "rec", "art", "renamed", "cleared"}
     /\ bJournal \in BOOLEAN /\ bArt \in BOOLEAN /\ bTarget \in BOOLEAN /\ bTomb \in BOOLEAN
+    /\ bElse \in BOOLEAN /\ bOld \in {"none", "file", "rest", "left"}
     /\ toldAborted \in BOOLEAN
     /\ faults \in 0..MaxFaults
 
 Init ==
-    /\ aState = "none" /\ aFile = TRUE /\ aSaved = FALSE /\ aPc = "idle" /\ aAsk = FALSE
+    /\ aState = "none" /\ aFile = TRUE /\ aElse = FALSE /\ aSaved = FALSE
+    /\ aPc = "idle" /\ aDead = FALSE /\ aHeld = FALSE /\ aAsk = FALSE
     /\ link = "up" /\ toB = {} /\ toA = {}
     /\ bRec = "absent" /\ bPc = "idle"
     /\ bJournal = FALSE /\ bArt = FALSE /\ bTarget = FALSE /\ bTomb = BLeftBefore
+    /\ bElse = FALSE /\ bOld = IF OldDelete THEN "file" ELSE "none"
     /\ toldAborted = FALSE
     /\ faults = 0
 
 \* ---- helpers ----------------------------------------------------------------
 Waiting == aPc \in {"put", "commit", "abort"}
+\* Nobody on A holds the session's claim. The hand-over and a question hold it from their first step to their last.
+AFree == aPc = "idle" /\ ~aHeld
+\* Nobody on B holds the target's claim: no commit of it runs, and no deletion of B's earlier copy.
+BFree == bPc = "idle" /\ bOld \in {"none", "left"}
 \* B's answer reaches the wire only while the link is up.
 Answer(m) == toA' = IF link = "up" THEN toA \cup {m} ELSE toA
 \* B takes a request; a duplicate (one fault) leaves it to be taken again.
@@ -94,88 +115,118 @@ Consume(m) ==
     \/ /\ faults < MaxFaults
        /\ toB' = toB
        /\ faults' = faults + 1
-\* A's request failed: settleHandOff asks B who owns the session.
+\* A's request failed: `hand_off` asks B who owns the session.
 AskWhoOwns == toB' = toB \cup {"abort"} /\ aPc' = "abort" /\ UNCHANGED aState
-\* A link drop rejects A's request at once and settleHandOff's abort with it: the transfer stays pending.
-Drop == link' = "down" /\ toA' = {} /\ aPc' = IF Waiting THEN "idle" ELSE aPc
+\* A link drop fails A's request. A reads that in a step of its own (AFail), maybe after the link is back.
+Drop == link' = "down" /\ toA' = {} /\ aDead' = (aDead \/ Waiting)
 Unwound == IF bRec = "committing" THEN "staged" ELSE bRec
 PutRefused == Answer(<<"put", "err">>) /\ UNCHANGED <<bRec, bJournal>>
-CommitRefused == Answer(<<"commit", "err">>) /\ UNCHANGED <<bRec, bPc, bJournal, bArt>>
-CommitLanded == Answer(<<"commit", "landed">>) /\ UNCHANGED <<bRec, bPc, bJournal, bArt>>
+CommitRefused == Answer(<<"commit", "err">>) /\ UNCHANGED <<bRec, bPc, bJournal, bArt, bOld>>
+CommitLanded == Answer(<<"commit", "landed">>) /\ UNCHANGED <<bRec, bPc, bJournal, bArt, bOld>>
 AbortMoved(rec) == bRec' = rec /\ Answer(<<"abort", "moved">>) /\ UNCHANGED <<bJournal, bArt, toldAborted>>
 \* resolve finds the target in place: B forgets its own old tombstone of the path before recording done.
 ResolveClears == bTomb' = IF ClearOnResolve THEN FALSE ELSE bTomb
 
 \* ---- A ----------------------------------------------------------------------
-\* @code src/main/session-mutations.ts:301-320 the transfer recorded pending, then its parts cross
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:201-221 begin_handoff saved before anything crosses
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:1023-1026 the transfer recorded pending, then its parts cross
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:333-351 begin_handoff saved before anything crosses
 ABegin ==
-    /\ aState = "none" /\ aPc = "idle" /\ link = "up"
+    /\ aState = "none" /\ aFile /\ AFree /\ link = "up"
     /\ aState' = "pending"
     /\ aSaved' = PendingDurable
     /\ toB' = toB \cup {"put"}
     /\ aPc' = "put"
-    /\ UNCHANGED <<aFile, aAsk, link, toA, bVars, toldAborted, faults>>
+    /\ UNCHANGED <<aFile, aElse, aDead, aHeld, aAsk, link, toA, bVars, toldAborted, faults>>
 
-\* @code src/main/session-mutations.ts:308-329 a part answered: the commit next; a refused part asks B who owns it
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:813-837 a part answered: the commit next; a refused part asks B who owns it
 AGotPut(r) ==
-    /\ aPc = "put" /\ <<"put", r>> \in toA
+    /\ aPc = "put" /\ ~aDead /\ <<"put", r>> \in toA
     /\ toA' = toA \ {<<"put", r>>}
     /\ IF r = "ok"
        THEN toB' = toB \cup {"commit"} /\ aPc' = "commit" /\ UNCHANGED aState
        ELSE AskWhoOwns
-    /\ UNCHANGED <<aFile, aSaved, aAsk, link, bVars, toldAborted, faults>>
+    /\ UNCHANGED <<aFile, aElse, aSaved, aDead, aHeld, aAsk, link, bVars, toldAborted, faults>>
 
-\* @code src/main/session-mutations.ts:322-342 the commit answered: landed settles the tombstone; an error asks B who owns it
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:223-245 settle_handoff names B's path
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:830-836 the commit answered: landed settles the tombstone; an error asks B who owns it
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:356-380 settle_handoff names B's path
 AGotCommit(r) ==
-    /\ aPc = "commit" /\ <<"commit", r>> \in toA
+    /\ aPc = "commit" /\ ~aDead /\ <<"commit", r>> \in toA
     /\ toA' = toA \ {<<"commit", r>>}
     /\ IF r = "err" THEN AskWhoOwns
        ELSE aState' = "moved" /\ aPc' = "finish" /\ UNCHANGED toB
-    /\ UNCHANGED <<aFile, aSaved, aAsk, link, bVars, toldAborted, faults>>
+    /\ UNCHANGED <<aFile, aElse, aSaved, aDead, aHeld, aAsk, link, bVars, toldAborted, faults>>
 
-\* @code src/main/session-mutations.ts:256-264 B's answer to the abort: moved settles to B; only aborted gives the session back
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:223-245 settle_handoff: `to` kept, or the entry removed
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:866-871 B's answer to the abort: moved settles to B; only aborted gives the session back
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:356-380 settle_handoff: `to` kept, or the entry removed
 AGotAbort(r) ==
-    /\ aPc = "abort" /\ <<"abort", r>> \in toA
+    /\ aPc = "abort" /\ ~aDead /\ <<"abort", r>> \in toA
     /\ toA' = toA \ {<<"abort", r>>}
     /\ IF r = "moved"
        THEN aState' = "moved" /\ aPc' = "finish"
        ELSE aState' = "reclaimed" /\ aPc' = "idle"
-    /\ UNCHANGED <<aFile, aSaved, aAsk, link, toB, bVars, toldAborted, faults>>
+    /\ UNCHANGED <<aFile, aElse, aSaved, aDead, aHeld, aAsk, link, toB, bVars, toldAborted, faults>>
 
-\* @code src/main/session-mutations.ts:222-232 finishHandOff: stock deletes A's copy after the tombstone names B's path
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:839-852 finish: stock deletes A's copy after the tombstone names B's path
 AFinish ==
     /\ aPc = "finish"
     /\ aFile' = FALSE /\ aPc' = "idle"
-    /\ UNCHANGED <<aState, aSaved, aAsk, link, toB, toA, bVars, toldAborted, faults>>
+    /\ UNCHANGED <<aState, aElse, aSaved, aDead, aHeld, aAsk, link, toB, toA, bVars, toldAborted, faults>>
 
-\* @code src/main/session-mutations.ts:463-474 reconcileHandOffs: every pending transfer not being settled now asks B again
-\* @code src/main/ipc.ts:1137-1141 run each time B's link comes up
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:316-325 pending_handoffs
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:953-981 ask: a pending transfer nobody holds asks B again; one being asked about keeps the notice
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:891-895 run each time B's link comes up
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:428-433 pending_handoffs
 AReconcile ==
     /\ aAsk /\ link = "up"
+    /\ AskWaits => AFree
     /\ aAsk' = FALSE
-    /\ IF aState = "pending" /\ aPc = "idle"
+    /\ IF aState = "pending" /\ AFree
        THEN toB' = toB \cup {"abort"} /\ aPc' = "abort"
        ELSE UNCHANGED <<toB, aPc>>
-    /\ UNCHANGED <<aState, aFile, aSaved, link, toA, bVars, toldAborted, faults>>
+    /\ UNCHANGED <<aState, aFile, aElse, aSaved, aDead, aHeld, link, toA, bVars, toldAborted, faults>>
 
-\* @code src/main/session-mutations.ts:197-204 HANDOFF_TIMEOUT_MS: a request B is slow to answer fails while the link stays up
-\* @code src/main/session-mutations.ts:239-255 a failed abort leaves the transfer pending; one that failed with the link up asks again after HANDOFF_RETRY_MS
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:586-586 HANDOFF_TIMEOUT: a request B is slow to answer fails while the link stays up
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:928-940 a failed abort leaves the transfer pending; one that failed with the link up asks again after a minute
 ATimeout ==
-    /\ TimeoutKeepsLink /\ faults < MaxFaults /\ Waiting
+    /\ TimeoutKeepsLink /\ faults < MaxFaults /\ Waiting /\ ~aDead
     /\ faults' = faults + 1
     /\ aAsk' = IF aPc = "abort" THEN aAsk \/ RetryAbort ELSE aAsk
     /\ IF aPc = "abort"
        THEN aPc' = "idle" /\ UNCHANGED <<aState, toB>>
        ELSE AskWhoOwns
-    /\ UNCHANGED <<aFile, aSaved, link, toA, bVars, toldAborted>>
+    /\ UNCHANGED <<aFile, aElse, aSaved, aDead, aHeld, link, toA, bVars, toldAborted>>
+
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:856-887 the request of a dropped link failed (remote_offline, which schedules no retry): pending until a link comes up
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:1029-1031 a failed part or commit asks B who owns it: over the new link when one is up by now
+AFail ==
+    /\ Waiting /\ aDead
+    /\ aDead' = FALSE
+    /\ IF aPc # "abort" /\ link = "up"
+       THEN AskWhoOwns
+       ELSE aPc' = "idle" /\ UNCHANGED <<aState, toB>>
+    /\ UNCHANGED <<aFile, aElse, aSaved, aHeld, aAsk, link, toA, bVars, toldAborted, faults>>
+
+\* @code native/momo/crates/agentctl/src/sessions/ipc.rs:668-740 ipc_sessions_move: the claim, then the tombstone, then stock moves the file; the claim is held throughout, so it is one step
+AMove ==
+    /\ aFile
+    /\ MoveClaims => (AFree /\ aState \in {"none", "reclaimed", "lost"})
+    /\ aFile' = FALSE /\ aElse' = TRUE
+    /\ UNCHANGED <<aState, aSaved, aPc, aDead, aHeld, aAsk, link, toB, toA, bVars, toldAborted, faults>>
+
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:288-329 rename claims the session, a pending one too, and lets go when the title is written
+AHold ==
+    /\ AFree /\ faults < MaxFaults
+    /\ faults' = faults + 1
+    /\ aHeld' = TRUE
+    /\ UNCHANGED <<aState, aFile, aElse, aSaved, aPc, aDead, aAsk, link, toB, toA, bVars, toldAborted>>
+
+ARelease ==
+    /\ aHeld
+    /\ aHeld' = FALSE
+    /\ UNCHANGED <<aState, aFile, aElse, aSaved, aPc, aDead, aAsk, link, toB, toA, bVars, toldAborted, faults>>
 
 \* ---- B ----------------------------------------------------------------------
-\* @code src/main/remote/host-services.ts:1521-1524 sessions.handoff.put reaches the core
-\* @code native/momo/crates/remote/src/remote/handoff.rs:226-283 put: aborted refused, the first part records `staged`, a part after the commit answers as received
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:731-749 receive: sessions.handoff.put
+\* @code native/momo/crates/remote/src/remote/handoff.rs:203-260 put: aborted refused, the first part records `staged`, a part after the commit answers as received
 BPut ==
     /\ bPc = "idle" /\ "put" \in toB
     /\ Consume("put")
@@ -184,67 +235,70 @@ BPut ==
          [] OTHER -> (/\ bRec' = IF bRec = "absent" THEN "staged" ELSE bRec
                       /\ bJournal' = TRUE
                       /\ Answer(<<"put", "ok">>))
-    /\ UNCHANGED <<aVars, link, bPc, bArt, bTarget, bTomb, toldAborted>>
+    /\ UNCHANGED <<aVars, link, bPc, bArt, bTarget, bTomb, bElse, bOld, toldAborted>>
 
-\* @code src/main/remote/host-services.ts:1525-1539 sessions.handoff.commit reaches the core
-\* @code native/momo/crates/remote/src/remote/handoff.rs:452-518 commit under the lock: aborted refused, done answers landed, committing resolved first, then `committing` saved
-\* @code native/momo/crates/remote/src/remote/handoff.rs:394-424 resolve: a target in place clears B's tombstone of it and is done, else unwound to staged
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:750-777 receive: the target claimed, a copy handed away earlier removed first, then commit
+\* @code native/momo/crates/remote/src/remote/handoff.rs:455-530 commit under the lock: aborted refused, done answers landed, committing resolved first, then `committing` saved
+\* @code native/momo/crates/remote/src/remote/handoff.rs:389-419 resolve: a target in place clears B's tombstone of it and is done, else unwound to staged
 BCommit ==
     /\ bPc = "idle" /\ "commit" \in toB
     /\ Consume("commit")
-    /\ CASE bRec = "absent" -> CommitRefused
+    /\ CASE ClaimTarget /\ ~BFree -> CommitRefused
+         [] bRec = "absent" -> CommitRefused
          [] bRec = "aborted" /\ FenceAborted -> CommitRefused
          [] bRec = "done" -> CommitLanded
          [] bRec = "committing" /\ bTarget ->
-                (bRec' = "done" /\ Answer(<<"commit", "landed">>) /\ UNCHANGED <<bPc, bJournal, bArt>>)
+                (bRec' = "done" /\ Answer(<<"commit", "landed">>) /\ UNCHANGED <<bPc, bJournal, bArt, bOld>>)
          [] OTHER ->
-                (IF bJournal /\ ~bTarget
+                \* a copy an earlier hand-over left is removed first; one whose deletion still runs is in the way
+                (IF bJournal /\ ~bTarget /\ bOld # "file"
                  THEN /\ bRec' = "committing" /\ bPc' = "rec" /\ bArt' = FALSE
+                      /\ bOld' = IF bOld = "left" THEN "none" ELSE bOld
                       /\ UNCHANGED <<toA, bJournal>>
                  ELSE /\ bRec' = Unwound /\ bArt' = FALSE
                       /\ Answer(<<"commit", "err">>)
-                      /\ UNCHANGED <<bPc, bJournal>>)
-    /\ IF bRec = "committing" /\ bTarget THEN ResolveClears ELSE UNCHANGED bTomb
-    /\ UNCHANGED <<aVars, link, bTarget, toldAborted>>
+                      /\ UNCHANGED <<bPc, bJournal, bOld>>)
+    /\ IF bRec = "committing" /\ bTarget /\ (ClaimTarget => BFree) THEN ResolveClears ELSE UNCHANGED bTomb
+    /\ UNCHANGED <<aVars, link, bTarget, bElse, toldAborted>>
 
-\* @code native/momo/crates/remote/src/remote/handoff.rs:519-525 temp journal written, artifacts moved beside the target
+\* @code native/momo/crates/remote/src/remote/handoff.rs:531-536 temp journal written, artifacts moved beside the target
 BMove ==
     /\ bPc = "rec"
     /\ bPc' = "art" /\ bArt' = TRUE
-    /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bTarget, bTomb, toldAborted, faults>>
+    /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bTarget, bTomb, bElse, bOld, toldAborted, faults>>
 
-\* @code native/momo/crates/remote/src/remote/handoff.rs:526 the journal renamed into place last
+\* @code native/momo/crates/remote/src/remote/handoff.rs:538-538 the journal renamed into place last
 BRename ==
     /\ bPc = "art"
     /\ bPc' = "renamed" /\ bTarget' = TRUE
-    /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bArt, bTomb, toldAborted, faults>>
+    /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bArt, bTomb, bElse, bOld, toldAborted, faults>>
 
-\* @code native/momo/crates/remote/src/remote/handoff.rs:528-532 a landing step failed: resolved (unwound to staged), the commit answers an error
+\* @code native/momo/crates/remote/src/remote/handoff.rs:540-544 a landing step failed: resolved (unwound to staged), the commit answers an error
 BLandFail ==
     /\ bPc \in {"rec", "art"} /\ faults < MaxFaults
     /\ faults' = faults + 1
     /\ bPc' = "idle" /\ bArt' = FALSE /\ bRec' = "staged"
     /\ Answer(<<"commit", "err">>)
-    /\ UNCHANGED <<aVars, link, toB, bJournal, bTarget, bTomb, toldAborted>>
+    /\ UNCHANGED <<aVars, link, toB, bJournal, bTarget, bTomb, bElse, bOld, toldAborted>>
 
-\* @code native/momo/crates/remote/src/remote/handoff.rs:533-534 B forgets its own tombstone at the target
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:343-348 clear
+\* @code native/momo/crates/remote/src/remote/handoff.rs:545-546 B forgets its own tombstone at the target
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:789-792 clear
 BClear ==
     /\ bPc = "renamed"
     /\ bPc' = "cleared" /\ bTomb' = FALSE
-    /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bArt, bTarget, toldAborted, faults>>
+    /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bArt, bTarget, bElse, bOld, toldAborted, faults>>
 
-\* @code native/momo/crates/remote/src/remote/handoff.rs:535-544 `done` saved (a failed save leaves `committing`), staging removed, landed answered
+\* @code native/momo/crates/remote/src/remote/handoff.rs:551-556 `done` saved (a failed save leaves `committing`), staging removed, landed answered
 BDone ==
     /\ bPc = "cleared"
     /\ bPc' = "idle"
     /\ \E saved \in BOOLEAN : bRec' = IF saved THEN "done" ELSE bRec
     /\ bJournal' = FALSE
     /\ Answer(<<"commit", "landed">>)
-    /\ UNCHANGED <<aVars, link, toB, bArt, bTarget, bTomb, toldAborted, faults>>
+    /\ UNCHANGED <<aVars, link, toB, bArt, bTarget, bTomb, bElse, bOld, toldAborted, faults>>
 
-\* @code src/main/remote/host-services.ts:1540-1541 sessions.handoff.abort reaches the core
-\* @code native/momo/crates/remote/src/remote/handoff.rs:547-583 abort: done or a committing whose target is a file (resolve) answers moved; anything else is saved aborted before the answer
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:778-778 receive: sessions.handoff.abort
+\* @code native/momo/crates/remote/src/remote/handoff.rs:559-595 abort: done or a committing whose target is a file (resolve) answers moved; anything else is saved aborted before the answer
 BAbort ==
     /\ bPc = "idle" /\ "abort" \in toB
     /\ Consume("abort")
@@ -260,47 +314,75 @@ BAbort ==
                  /\ Answer(<<"abort", "aborted">>)
                  /\ toldAborted' = TRUE)
     /\ IF bRec = "committing" /\ bTarget THEN ResolveClears ELSE UNCHANGED bTomb
-    /\ UNCHANGED <<aVars, link, bPc, bTarget>>
+    /\ UNCHANGED <<aVars, link, bPc, bTarget, bElse, bOld>>
+
+\* @code native/momo/crates/agentctl/src/sessions/ipc.rs:668-740 B's own person moves the landed session on: a landed transfer is recorded done first, or the move is refused
+\* @code native/momo/crates/remote/src/remote/handoff.rs:424-449 recover: every transfer whose journal is in place becomes done, B's tombstone of it forgotten
+BMoveAway ==
+    /\ BFree /\ bTarget /\ ~bTomb
+    /\ bTarget' = FALSE /\ bArt' = FALSE /\ bElse' = TRUE
+    /\ bRec' = IF SettleFirst /\ bRec = "committing" THEN "done" ELSE bRec
+    /\ UNCHANGED <<aVars, link, toB, toA, bPc, bJournal, bTomb, bOld, toldAborted, faults>>
+
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:839-852 B's earlier hand-over removes the copy it left: stock deletes the journal, then its companions, by path
+BOldUnlink ==
+    /\ bOld = "file"
+    /\ bOld' = "rest"
+    /\ UNCHANGED <<aVars, link, toB, toA, bRec, bPc, bJournal, bArt, bTarget, bTomb, bElse, toldAborted, faults>>
+
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:839-852 the companions go last, whoever they belong to by then
+BOldRest ==
+    /\ bOld = "rest"
+    /\ bOld' = "none" /\ bArt' = FALSE
+    /\ UNCHANGED <<aVars, link, toB, toA, bRec, bPc, bJournal, bTarget, bTomb, bElse, toldAborted, faults>>
 
 \* ---- environment --------------------------------------------------------------
-\* @code src/main/session-mutations.ts:328-339 a request on a dropped link fails, settleHandOff's abort too (remote_offline: no retry): pending
+\* @code native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs:856-887 a request on a dropped link fails, the abort too (remote_offline: no retry): pending
 LinkDrop ==
     /\ link = "up" /\ faults < MaxFaults
     /\ faults' = faults + 1
     /\ Drop
     /\ \E kept \in SUBSET toB : toB' = kept
-    /\ UNCHANGED <<aState, aFile, aSaved, aAsk, bVars, toldAborted>>
+    /\ UNCHANGED <<aState, aFile, aElse, aSaved, aPc, aHeld, aAsk, bVars, toldAborted>>
 
-\* @code src/main/ipc.ts:1137-1141 B's link comes up: reconcileHandOffs is due
+\* @code native/momo/crates/core/src/hub/desktop/sessions.rs:308-336 B's link comes up: resume_handoffs is due
 LinkUp ==
     /\ link = "down"
     /\ link' = "up" /\ aAsk' = TRUE
-    /\ UNCHANGED <<aState, aFile, aSaved, aPc, toB, toA, bVars, toldAborted, faults>>
+    /\ UNCHANGED <<aState, aFile, aElse, aSaved, aPc, aDead, aHeld, toB, toA, bVars, toldAborted, faults>>
 
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:112-157 A restarts: the store is read back from disk; the running hand-over is gone
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:188-241 A restarts: the store is read back from disk; the running hand-over is gone
 ACrash ==
     /\ faults < MaxFaults
     /\ faults' = faults + 1
     /\ link' = "down" /\ toA' = {} /\ aPc' = "idle" /\ aAsk' = FALSE
+    /\ aDead' = FALSE /\ aHeld' = FALSE
     /\ \E kept \in SUBSET toB : toB' = kept
     /\ aState' = IF aState = "pending" /\ ~aSaved THEN "lost" ELSE aState
-    /\ UNCHANGED <<aFile, aSaved, bVars, toldAborted>>
+    /\ UNCHANGED <<aFile, aElse, aSaved, bVars, toldAborted>>
 
-\* @code native/momo/crates/remote/src/remote/handoff.rs:73-88 B restarts: the record is read back; a commit stops between its steps
+\* @code native/momo/crates/remote/src/remote/handoff.rs:74-87 B restarts: the record is read back; a commit stops between its steps
 BCrash ==
     /\ faults < MaxFaults
     /\ faults' = faults + 1
     /\ Drop
     /\ toB' = {}
     /\ bPc' = "idle"
-    /\ UNCHANGED <<aState, aFile, aSaved, aAsk, bRec, bJournal, bArt, bTarget, bTomb, toldAborted>>
+    /\ bOld' = CASE bOld = "file" -> "left" [] bOld = "rest" -> "none" [] OTHER -> bOld
+    \* the start settles what landed before any tab opens; its save may fail, and the next step that asks resolves it
+    /\ \E settled \in BOOLEAN :
+          IF settled /\ bRec = "committing" /\ bTarget
+          THEN bRec' = "done" /\ ResolveClears
+          ELSE UNCHANGED <<bRec, bTomb>>
+    /\ UNCHANGED <<aState, aFile, aElse, aSaved, aPc, aHeld, aAsk, bJournal, bArt, bTarget, bElse, toldAborted>>
 
 Step ==
-    \/ ABegin \/ AFinish \/ AReconcile \/ ATimeout
+    \/ ABegin \/ AFinish \/ AReconcile \/ ATimeout \/ AFail \/ AMove \/ AHold \/ ARelease
     \/ \E r \in {"ok", "err"} : AGotPut(r)
     \/ \E r \in {"landed", "err"} : AGotCommit(r)
     \/ \E r \in {"moved", "aborted"} : AGotAbort(r)
     \/ BPut \/ BCommit \/ BMove \/ BRename \/ BLandFail \/ BClear \/ BDone \/ BAbort
+    \/ BMoveAway \/ BOldUnlink \/ BOldRest
     \/ LinkDrop \/ LinkUp \/ ACrash \/ BCrash
 
 Next == Step \/ UNCHANGED vars
@@ -308,6 +390,7 @@ Next == Step \/ UNCHANGED vars
 \* The link is fair and both computers keep running: every handler and the reconcile on link up eventually runs.
 Fairness ==
     /\ WF_vars(LinkUp) /\ WF_vars(AReconcile) /\ WF_vars(AFinish)
+    /\ WF_vars(AFail) /\ WF_vars(ARelease) /\ WF_vars(BOldUnlink) /\ WF_vars(BOldRest)
     /\ \A r \in {"ok", "err"} : WF_vars(AGotPut(r))
     /\ \A r \in {"landed", "err"} : WF_vars(AGotCommit(r))
     /\ \A r \in {"moved", "aborted"} : WF_vars(AGotAbort(r))
@@ -322,12 +405,17 @@ Spec == SafetySpec /\ Fairness
 \* P1 At no time can both computers run the session.
 AtMostOneRunnable == ~(ARunnable /\ BRunnable)
 \* P2 No commit of the id lands after B answered it aborted.
-NoCommitAfterAbort == toldAborted => ~bTarget
+NoCommitAfterAbort == toldAborted => ~(bTarget \/ bElse)
 \* P3 Once the link stays up and both computers stay up, exactly one of them can run the session, for good.
 ExactlyOneRunnable == <>[](ARunnable # BRunnable)
+\* P4 A landed session keeps its companions: nothing that removes an older copy at its path takes them.
+LandedWhole == (bTarget /\ bPc = "idle") => bArt
 \* ==== END FROZEN PROPERTIES ====
 
 \* Sanity (must FAIL): both ends of a transfer are reachable.
 NeverMoved == aState # "moved"
 NeverReclaimed == aState # "reclaimed"
+\* Sanity (must FAIL): each computer can move the session it owns on to another project.
+NeverMovedOn == ~(bElse /\ aState = "moved")
+NeverElsewhere == ~aElse
 =============================================================================
