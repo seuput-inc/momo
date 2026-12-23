@@ -17,7 +17,7 @@ Files: `lifecycle.rs`, `ipc.rs` and `deleted.rs` are under `native/momo/crates/a
 | `AMove` | `ipc.rs` `ipc_sessions_move`: the claim, `deleted::has`, stock's `sessions.move` | the claim is held from before the check until the file is at its new path (`MoveClaims`) |
 | `AHold`, `ARelease` | `lifecycle.rs` `rename`, or any other `Mutation` of the session | environment for the hand-over |
 | `BPut` | `lifecycle.rs` `receive` → `handoff.rs` `put` | the record's `LOCK` |
-| `BCommit` | `receive`: `Mutation::begin` on the target, a copy `handed_away` left removed first; then `handoff.rs` `commit` up to the `committing` save, with `resolve` for a `committing` record | the claim (`ClaimTarget`) and `LOCK`, both held through the steps below |
+| `BCommit` | `receive`: `Mutation::begin` on the target, `handoff.rs` `answered` (a transfer that landed or may not land ends here), a copy `handed_away` left removed; then `handoff.rs` `commit` up to the `committing` save, with `resolve` for a `committing` record | the claim (`ClaimTarget`) and `LOCK`, both held through the steps below |
 | `BMove`, `BRename`, `BClear`, `BDone` | `commit`: the temp journal and the artifacts, the rename, `clear_deleted`, `done` | split at each crash point; `bPc # "idle"` keeps every other B step out |
 | `BLandFail` | `commit`: a landing step failed, `resolve(keep=true)` unwinds to `staged` | `LOCK` |
 | `BAbort` | `receive` → `handoff.rs` `abort` | `LOCK` |
@@ -39,6 +39,7 @@ Files: `lifecycle.rs`, `ipc.rs` and `deleted.rs` are under `native/momo/crates/a
 - A's tombstone saves succeed. `settle_handoff` uses `save` (logged, kept in memory on a full disk). A lost settle save leaves the entry pending on disk, and the next question settles it again.
 - B's record writes in put, commit (`committing`) and abort are atomic renames (`write_atomic_if`) and either happen or fail the step. The `done` save may fail (`let _ =`), and so may the staging removal after an abort; both are free choices.
 - **A move inside a live tab (omp's `/move`) does not pass `ipc_sessions_move`.** It is safe because a tab opens only after the start settled what landed, and after a commit in this run recorded `done`. It is not safe when that `done` save failed (a full disk), the answer was lost, and the person moves the session in its tab before A asks. Not modeled, not fixed.
+- **B's removal of its own tombstone reaches the disk.** `clear_deleted` uses `save` (logged, kept in memory, tried again later). When it never does and B restarts after `done`, the old tombstone hides the landed session on B. No file is removed for it (`answered`), but B does not list the session. Not modeled, not fixed.
 - Requests B already received survive a link drop or an A restart (`SUBSET toB`). A B restart loses them all.
 - One transfer id and one part. More parts repeat `BPut`. A part arriving out of order is refused by offset, which is not modeled.
 - Other transfers cannot change a terminal decision for this id. B retains both `done` and `aborted` on disk; neither ages out.

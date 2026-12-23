@@ -316,6 +316,32 @@ fn a_landed_session_is_settled_before_its_file_moves_on() {
     let _ = fs::remove_dir_all(&world.root);
 }
 
+/// The receiver removes an earlier hand-over's leftover for a transfer that may land now, never for another one.
+#[test]
+fn only_a_staged_transfer_may_make_room_at_its_target() {
+    let world = world("answered");
+    let refusal = |from: &str| answered(&landing(&world, from)).unwrap_err().code;
+    assert_eq!(refusal("macbook"), "handoff_unknown", "never sent");
+    send_all(&world);
+    assert_eq!(refusal("studio"), "handoff_unknown", "another sender's");
+    assert_eq!(answered(&landing(&world, "macbook")).unwrap(), None);
+    let landed = commit(&landing(&world, "macbook")).unwrap();
+    // The save that forgot this computer's old tombstone failed, and the app started again.
+    crate::hooks::deleted::add(&target(&world).to_string_lossy());
+    assert_eq!(
+        answered(&landing(&world, "macbook")).unwrap(),
+        Some(landed),
+        "its file is the session"
+    );
+    let mut record = Record::load(&world.user_data).unwrap();
+    record.set(ID, "macbook", State::Aborted);
+    record.save().unwrap();
+    assert_eq!(refusal("macbook"), "handoff_aborted");
+    fs::write(world.user_data.join(RECORD), b"{not json").unwrap();
+    assert_eq!(refusal("macbook"), "handoff_record");
+    let _ = fs::remove_dir_all(&world.root);
+}
+
 #[test]
 fn another_device_can_neither_land_nor_call_off_a_transfer() {
     let world = world("other");

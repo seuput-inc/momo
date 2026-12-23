@@ -452,6 +452,33 @@ fn landed(path: &str) -> Value {
     json!({ "sessionPath": path })
 }
 
+/// Where the transfer landed already, or `None` when it is staged and may land now. Any other transfer is refused.
+fn landed_at(record: &mut Record, of: &Of) -> Result<Option<String>, Fault> {
+    let Some(transfer) = record.transfers.get(&of.id).cloned() else {
+        return Err(unknown());
+    };
+    if transfer.from != of.from {
+        return Err(unknown());
+    }
+    match transfer.state {
+        State::Aborted => Err(aborted()),
+        State::Done { path } => Ok(Some(path)),
+        State::Committing { target, temp } => resolve(record, of, &target, &temp, true),
+        State::Staged => Ok(None),
+    }
+}
+
+/// Asked before a file at the target may go to make room: the answer of a transfer that landed already, whose file
+/// that is, or `None` when this one may land now. This computer's tombstone of the path cannot tell the two apart
+/// once a save of it failed.
+pub fn answered(commit: &Commit) -> Result<Option<Value>, Fault> {
+    commit.of.check()?;
+    recover(&commit.of.user_data)?;
+    let _lock = lock();
+    let mut record = Record::load(&commit.of.user_data)?;
+    Ok(landed_at(&mut record, &commit.of)?.map(|path| landed(&path)))
+}
+
 pub fn commit(commit: &Commit) -> Result<Value, Fault> {
     let Commit {
         of,
@@ -464,21 +491,8 @@ pub fn commit(commit: &Commit) -> Result<Value, Fault> {
     let target = commit.target()?;
     let _lock = lock();
     let mut record = Record::load(&of.user_data)?;
-    let Some(transfer) = record.transfers.get(&of.id).cloned() else {
-        return Err(unknown());
-    };
-    if transfer.from != of.from {
-        return Err(unknown());
-    }
-    match transfer.state {
-        State::Aborted => return Err(aborted()),
-        State::Done { path } => return Ok(landed(&path)),
-        State::Committing { target, temp } => {
-            if let Some(path) = resolve(&mut record, of, &target, &temp, true)? {
-                return Ok(landed(&path));
-            }
-        }
-        State::Staged => {}
+    if let Some(path) = landed_at(&mut record, of)? {
+        return Ok(landed(&path));
     }
     let staged = staging(&of.user_data, &of.id);
     let artifacts = artifacts_of(&target);

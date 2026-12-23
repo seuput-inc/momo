@@ -762,14 +762,25 @@ pub(super) async fn receive(ctx: IpcContext, method: &str, params: &Value) -> Re
                 blobs_dir: paths["blobsDir"].as_str().ok_or_else(invalid)?.into(),
             };
             // The path may be one this computer handed the session away from. That hand-over's deletion, or any other
-            // change of it, ends before the session lands, and a copy the deletion left behind goes first.
-            let target = landing.target()?;
-            let target = target.to_str().ok_or_else(invalid)?;
-            let _claim = Mutation::begin(target, None)?;
-            if deleted::handed_away(target) && metadata(Path::new(target))?.is_some() {
-                remove_stock(&binding(), target).await?;
-            }
-            let result = sessions::blocking(move || handoff::commit(&landing)).await?;
+            // change of it, ends before the session lands, and a copy the deletion left behind goes first. Only a
+            // transfer that may land now makes it go: a landed one's file is the session itself.
+            let target = landing.target()?.into_os_string();
+            let target = target.into_string().map_err(|_| invalid())?;
+            let _claim = Mutation::begin(&target, None)?;
+            let (landing, answered) = sessions::blocking(move || {
+                let answered = handoff::answered(&landing)?;
+                Ok((landing, answered))
+            })
+            .await?;
+            let result = match answered {
+                Some(answer) => answer,
+                None => {
+                    if deleted::handed_away(&target) && metadata(Path::new(&target))?.is_some() {
+                        remove_stock(&binding(), &target).await?;
+                    }
+                    sessions::blocking(move || handoff::commit(&landing)).await?
+                }
+            };
             if let Some(path) = result["sessionPath"].as_str() {
                 changed(vec![path.to_owned()]);
             }

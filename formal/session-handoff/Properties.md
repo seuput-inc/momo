@@ -22,7 +22,7 @@ The definitions are the lines between the `\* FROZEN PROPERTIES` and `\* END FRO
 - Source: the reviewer's request; `.momo/rules/remote-devices.md` › "Handing a session to a paired computer" ("Invariant: at most one computer can run the session during an outage").
 - Level: protocol
 - Config: `MC.cfg`, `MC_large.cfg`, `MC_live.cfg`, `MC_back.cfg`, `MC_timeout.cfg`; must fail in `MC_bug_abort_unrecorded.cfg`, `MC_bug_volatile_pending.cfg`, `MC_bug_move_unclaimed.cfg` and `MC_bug_move_unsettled.cfg` (F11)
-- Result: not run
+- Result: holds in all five; violated in all four (`formal.yml` run 51249628926 on 7aab9df32; 13 of 13 mutations detected)
 
 ## NoCommitAfterAbort
 
@@ -32,7 +32,7 @@ The definitions are the lines between the `\* FROZEN PROPERTIES` and `\* END FRO
 - Source: `native/momo/crates/remote/src/remote/handoff.rs` module doc ("a commit that was still on its way can never land after the sender took the session back") and `abort` ("no part or commit of this id may land after that").
 - Level: protocol
 - Config: `MC.cfg`, `MC_large.cfg`, `MC_live.cfg`, `MC_back.cfg`, `MC_timeout.cfg`; must fail in `MC_bug_no_fence.cfg`
-- Result: not run
+- Result: holds in all five; violated in `MC_bug_no_fence.cfg` (`formal.yml` run 51249628926 on 7aab9df32; 13 of 13 mutations detected)
 
 ## ExactlyOneRunnable
 
@@ -42,7 +42,7 @@ The definitions are the lines between the `\* FROZEN PROPERTIES` and `\* END FRO
 - Source: `.momo/rules/remote-devices.md` › "Handing a session to a paired computer" ("exactly one after it"); the reviewer's request.
 - Level: protocol
 - Config: `MC_live.cfg`, `MC_back.cfg` (F1 fixed), `MC_timeout.cfg` (F2 fixed); must fail in `MC_bug_back_noclear.cfg`, `MC_bug_timeout_noretry.cfg` and `MC_bug_ask_dropped.cfg` (F27; the code before each fix)
-- Result: not run
+- Result: holds in all three; violated in all three (`formal.yml` run 51249628926 on 7aab9df32; 13 of 13 mutations detected)
 
 ## LandedWhole
 
@@ -52,6 +52,6 @@ The definitions are the lines between the `\* FROZEN PROPERTIES` and `\* END FRO
 - Source: `.momo/rules/remote-devices.md` › "Handing a session to a paired computer" ("What moves": the journal and every file of its artifacts folder).
 - Level: protocol
 - Config: `MC.cfg`, `MC_large.cfg`, `MC_live.cfg`, `MC_back.cfg`, `MC_timeout.cfg`; must fail in `MC_bug_old_delete.cfg` (F12)
-- Result: not run
+- Result: holds in all five; violated in `MC_bug_old_delete.cfg` (`formal.yml` run 51249628926 on 7aab9df32; 13 of 13 mutations detected)
 
 Sanity (must be violated): `NeverMoved`, `NeverReclaimed`, `NeverMovedOn`, `NeverElsewhere`.

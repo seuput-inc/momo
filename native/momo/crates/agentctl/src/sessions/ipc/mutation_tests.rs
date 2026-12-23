@@ -120,6 +120,10 @@ impl World {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let part = json!({"id":ID,"rel":"session.jsonl","offset":0,"dataBase64":STANDARD.encode(journal())});
         self.peer_asks("sessions.handoff.put", part).await?;
+        self.commit().await
+    }
+
+    async fn commit(&self) -> Result<Value, Fault> {
         let landing = json!({"id":ID,"fileName":FILE,"cwd":self.profile.join("one")});
         self.peer_asks("sessions.handoff.commit", landing).await
     }
@@ -314,6 +318,51 @@ async fn a_session_handed_back_replaces_the_copy_an_earlier_hand_over_could_not_
     deleted::clear(&path);
     assert_eq!(landed.unwrap(), json!({"sessionPath":path}));
     assert!(fs::read_to_string(&path).unwrap().contains("sess-988"));
+}
+
+/// A tombstone may outlive its session's return: the save that forgot it failed, and the app started again. The file
+/// there is then the session itself, and only the transfer's own record says so. A commit that comes again for it, or
+/// one of a transfer that cannot land, must leave the file alone.
+#[tokio::test]
+async fn a_commit_that_does_not_land_the_session_removes_no_file() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    for (case, from, state) in [
+        ("landed", "mini", Some("done")),
+        ("landed, not recorded", "mini", Some("committing")),
+        ("called off", "mini", Some("aborted")),
+        ("another computer's", "studio", Some("staged")),
+        ("unknown", "mini", None),
+    ] {
+        let world = World::new();
+        let file = world.write("one");
+        let artifact = Path::new(&file).with_extension("").join("1.txt");
+        fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+        fs::write(&artifact, "kept").unwrap();
+        settle_moved(&file, "/mini/a.jsonl");
+        if let Some(kind) = state {
+            let state = match kind {
+                "done" => json!({"kind":kind,"path":file}),
+                "committing" => json!({"kind":kind,"target":file,"temp":world.file("temp")}),
+                kind => json!({"kind":kind}),
+            };
+            let record = json!({ID:{"from":from,"state":state}});
+            fs::write(
+                world.profile.join("session-handoffs-in.json"),
+                record.to_string(),
+            )
+            .unwrap();
+        }
+        let answer = world.commit().await.map_err(|fault| fault.code.to_string());
+        deleted::clear(&file);
+        let expected = match state {
+            Some("done" | "committing") => Ok(json!({"sessionPath":file})),
+            Some("aborted") => Err("handoff_aborted".to_owned()),
+            _ => Err("handoff_unknown".to_owned()),
+        };
+        assert!(Path::new(&file).exists(), "{case}: the session went");
+        assert_eq!(fs::read_to_string(&artifact).unwrap(), "kept", "{case}");
+        assert_eq!(answer, expected, "{case}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

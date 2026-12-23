@@ -45,11 +45,11 @@ At no time can both computers run the session, and once the link stays up and bo
 
 | Run | Bounds | States, depth, time |
 |---|---|---|
-| `MC.cfg` | one id, at most 2 faults, safety | not run yet |
-| `MC_large.cfg` | at most 4 faults, timeouts with the link up included, safety | not run yet |
-| `MC_live.cfg` | at most 2 faults, then weak fairness on every handler, link-up and reconcile | not run yet |
-| `MC_back.cfg` | as `MC_live.cfg`, the session handed back (B holds a tombstone at the target) | not run yet |
-| `MC_timeout.cfg` | as `MC_live.cfg`, A's requests may time out while the link stays up | not run yet |
+| `MC.cfg` | one id, at most 2 faults, safety | no violation, 1,694 distinct states |
+| `MC_large.cfg` | at most 4 faults, timeouts with the link up included, safety | no violation, 10,191 distinct states |
+| `MC_live.cfg` | at most 2 faults, then weak fairness on every handler, link-up and reconcile | no violation, 1,694 distinct states |
+| `MC_back.cfg` | as `MC_live.cfg`, the session handed back (B holds a tombstone at the target) | no violation, 3,916 distinct states |
+| `MC_timeout.cfg` | as `MC_live.cfg`, A's requests may time out while the link stays up | no violation, 1,694 distinct states |
 
 `MC_back.cfg` also starts with the deletion of the copy B once left still running. Two faults reach every bug mode in `matrix.json`.
 
