@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { crateFilterCoverage, unitTestLegs } from "../.github/actions/native-check/unit-shard.mjs";
@@ -12,6 +13,7 @@ import {
 	REQUIRED_CI_JOBS,
 	REQUIRED_CORE_CI_JOBS,
 	REQUIRED_MAC_CI_JOBS,
+	readiness,
 	releaseOnlyParent,
 	selectCandidateRuns,
 	verifyCiForSha,
@@ -72,13 +74,18 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 	};
 }
 
+const WINDOWS_JOB = "win-e2e / win-e2e (1)";
+const MAC_MEMORY_JOB = "mac / memory";
+/** What a green first attempt of a `batch mac win_e2e` dispatch on dev keeps for the release. */
+const KEPT = [`windows-core-${SHA}-digest`, `ai-memory-Windows-${SHA}`, `ai-memory-macOS-${SHA}`];
+
 describe("release-ci-verify", () => {
 	it("accepts Windows binaries only from the exact dev dispatch with a green Windows job and full gate", async () => {
-		const stored = [{ name: `windows-core-${SHA}-digest`, expired: false }];
+		const stored = KEPT.map(name => ({ name, expired: false }));
 		async function verify(overrides = {}, conclusion = "success", artifacts: unknown = stored, status = 200) {
 			const run = makeRun({ head_branch: "dev", run_attempt: 1, ...overrides });
 			const jobs = makeGreenJobs();
-			jobs.jobs.push({ name: "win-e2e / win-e2e (1)", status: "completed", conclusion });
+			jobs.jobs.push({ name: WINDOWS_JOB, status: "completed", conclusion });
 			jobs.total_count++;
 			const fetchImpl = (async (url: string) =>
 				url.includes(`/runs/${run.id}/artifacts?`)
@@ -98,10 +105,19 @@ describe("release-ci-verify", () => {
 			[await verify({}, "skipped"), "did not succeed (skipped)"],
 			[await verify({}, "neutral"), "did not succeed (neutral)"],
 			// v0.18.34 (run 51039937615): the dev run was green but kept no build.
-			[await verify({}, "success", []), "no unexpired windows-core artifact"],
-			[await verify({}, "success", [{ ...stored[0], expired: true }]), "no unexpired windows-core artifact"],
-			[await verify({}, "success", [{ ...stored[0], name: "windows-core-other-digest" }]), "no unexpired"],
-			[await verify({}, "success", null), "no unexpired windows-core artifact"],
+			[await verify({}, "success", []), "no unexpired windows-core or ai-memory-Windows artifact"],
+			[
+				await verify({}, "success", [{ ...stored[0], expired: true }, stored[1]]),
+				"no unexpired windows-core artifact",
+			],
+			[
+				await verify({}, "success", [{ ...stored[0], name: "windows-core-other-digest" }, stored[1]]),
+				"windows-core",
+			],
+			// v0.18.39 (run 51358284920): the dev run built the memory binary for 11 min and kept only the core.
+			[await verify({}, "success", [stored[0], stored[2]]), "no unexpired ai-memory-Windows artifact"],
+			[await verify({}, "success", [stored[0], { ...stored[1], expired: true }]), "no unexpired ai-memory-Windows"],
+			[await verify({}, "success", null), "no unexpired windows-core or ai-memory-Windows artifact"],
 			[await verify({}, "success", stored, 500), "returned HTTP 500"],
 			// The run stays verified: a failed lookup must not send the release back to every test group.
 			[await verify({}, "success", stored, 0), "socket closed"],
@@ -113,17 +129,18 @@ describe("release-ci-verify", () => {
 		expect(await verify({}, "failure")).toMatchObject({ verified: false });
 	});
 
-	describe("which green run supplies the Windows core build", () => {
-		const windowsJob = "win-e2e / win-e2e (1)";
+	describe("which green run supplies the builds", () => {
 		interface FakeRun {
 			id: number;
 			windows?: string;
 			first?: string;
+			macMemory?: string;
+			macMemoryFirst?: string;
 			stored?: boolean;
 			run?: Record<string, unknown>;
 			jobsStatus?: number;
 		}
-		/** Runs newest first; `windows` and `first` are the Windows job's conclusions in the last and first attempts. */
+		/** Runs newest first; `first` and `macMemoryFirst` are the building jobs' conclusions in the first attempt. */
 		async function verify(runs: FakeRun[]) {
 			const asked: string[] = [];
 			const listed = runs.map(({ id, run }, index) =>
@@ -140,20 +157,24 @@ describe("release-ci-verify", () => {
 				const of = runs.find(({ id }) => url.includes(`/runs/${id}/`));
 				if (!of) return Response.json({ total_count: listed.length, workflow_runs: listed });
 				if (url.includes("/artifacts?")) {
-					const name = `windows-core-${SHA}-digest`;
-					return Response.json({ artifacts: of.stored === false ? [] : [{ name, expired: false }] });
+					const names = of.stored === false ? [] : KEPT;
+					return Response.json({ artifacts: names.map(name => ({ name, expired: false })) });
 				}
 				if (url.includes("/attempts/1/jobs?")) {
 					// The first attempt of a rerun holds the failure that was rerun.
 					const jobs = [
 						{ name: "native (linux unit)", conclusion: "failure" },
-						{ name: windowsJob, conclusion: of.first },
+						{ name: WINDOWS_JOB, conclusion: of.first },
+						{ name: MAC_MEMORY_JOB, conclusion: of.macMemoryFirst ?? "success" },
 					];
 					return Response.json({ total_count: jobs.length, jobs });
 				}
 				const jobs = makeGreenJobs();
-				jobs.jobs.push({ name: windowsJob, status: "completed", conclusion: of.windows ?? "success" });
-				jobs.total_count++;
+				jobs.jobs.push(
+					{ name: WINDOWS_JOB, status: "completed", conclusion: of.windows ?? "success" },
+					{ name: MAC_MEMORY_JOB, status: "completed", conclusion: of.macMemory ?? "success" },
+				);
+				jobs.total_count += 2;
 				return Response.json(jobs, { status: of.jobsStatus ?? 200 });
 			}) as typeof fetch;
 			return { asked, result: await verifyReleaseCi({ repository: REPO, sha: SHA, token: "tok", fetchImpl }) };
@@ -171,10 +192,48 @@ describe("release-ci-verify", () => {
 					windowsReason: expect.stringContaining("did not pass in the first attempt"),
 				});
 				expect(result).not.toHaveProperty("windowsRunId");
+				// Each build answers for its own job.
+				expect(result).toMatchObject({ macMemoryRunId: 11 });
 			}
 			const single = await verify([{ id: 11 }]);
-			expect(single.result).toMatchObject({ windowsRunId: 11 });
+			expect(single.result).toMatchObject({ windowsRunId: 11, macMemoryRunId: 11 });
 			expect(single.asked.filter(url => url.includes("/attempts/"))).toEqual([]);
+			expect(new Set(single.asked).size).toBe(single.asked.length);
+		});
+
+		it("holds the macOS memory build to its own job, in the first attempt and an unexpired artifact", async () => {
+			const rerun = { id: 11, run: { run_attempt: 2 }, first: "success" };
+			for (const [run, reason] of [
+				[{ ...rerun, macMemoryFirst: "failure" }, `"${MAC_MEMORY_JOB}" did not pass in the first attempt`],
+				[{ id: 11, macMemory: "skipped" }, `"${MAC_MEMORY_JOB}" did not succeed (skipped)`],
+			] as const) {
+				const { result } = await verify([run]);
+				expect(result).toMatchObject({ windowsRunId: 11, macMemoryReason: expect.stringContaining(reason) });
+				expect(result).not.toHaveProperty("macMemoryRunId");
+			}
+			const { result } = await verify([{ id: 11, stored: false }]);
+			expect(result).toMatchObject({ macMemoryReason: expect.stringContaining("no unexpired ai-memory-macOS") });
+		});
+
+		it("is ready only when the release takes every build, and names each one it would repeat", async () => {
+			const all = readiness(SHA, (await verify([{ id: 11 }])).result);
+			expect(all.ready).toBe(true);
+			expect(all.lines[0]).toMatch(
+				/^READY .*run 11 the Windows core and memory builds, run 11 the macOS memory build\./,
+			);
+
+			const none = readiness(SHA, (await verify([{ id: 11, stored: false }])).result);
+			expect(none.ready).toBe(false);
+			expect(none.lines).toEqual([
+				expect.stringMatching(/^NOT READY .*Windows core.*no unexpired windows-core or ai-memory-Windows artifact/),
+				expect.stringMatching(/^NOT READY .*macOS memory.*no unexpired ai-memory-macOS artifact/),
+			]);
+			const macOnly = readiness(SHA, (await verify([{ id: 11, macMemory: "skipped" }])).result);
+			expect(macOnly).toMatchObject({ ready: false, lines: [expect.stringContaining("macOS memory")] });
+
+			const unverified = readiness(SHA, { verified: false, reason: "no run" });
+			expect(unverified.ready).toBe(false);
+			expect(unverified.lines).toEqual([`NOT READY ${SHA}: the release runs every test group again: no run`]);
 		});
 
 		it("takes an older green run's build when the newest has none", async () => {
@@ -209,6 +268,187 @@ describe("release-ci-verify", () => {
 		const { status, stdout } = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
 		expect(status).toBe(0);
 		expect(stdout).toMatch(/^::warning::ci\.yml verification did not match .*running all release\.yml/);
+	});
+
+	it("tells release.yml which run holds each build, and warns about the ones it must compile", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-ci-builds-"));
+		try {
+			const jobs = makeGreenJobs();
+			for (const name of [WINDOWS_JOB, MAC_MEMORY_JOB])
+				jobs.jobs.push({ name, status: "completed", conclusion: "success" });
+			jobs.total_count += 2;
+			const run = makeRun({ head_branch: "dev", run_attempt: 1 });
+			const prepare = (kept: string[]) => {
+				const artifacts = kept.map(name => ({ name, expired: false }));
+				const preload = path.join(dir, "fetch.mjs");
+				fs.writeFileSync(
+					preload,
+					`globalThis.fetch = async url => Response.json(
+						url.includes("/artifacts?") ? ${JSON.stringify({ artifacts })}
+						: url.includes("/jobs?") ? ${JSON.stringify(jobs)}
+						: ${JSON.stringify({ total_count: 1, workflow_runs: [run] })});`,
+				);
+				const output = path.join(dir, "output");
+				fs.writeFileSync(output, "");
+				const { status, stdout } = spawnSync(
+					process.execPath,
+					["--import", pathToFileURL(preload).href, path.join(ROOT, "scripts/release-ci-verify.mjs")],
+					{
+						env: {
+							...process.env,
+							GITHUB_REPOSITORY: REPO,
+							GITHUB_SHA: SHA,
+							GH_TOKEN: "t",
+							GITHUB_OUTPUT: output,
+						},
+						encoding: "utf8",
+					},
+				);
+				expect(status).toBe(0);
+				return { outputs: fs.readFileSync(output, "utf8"), warnings: stdout.match(/^::warning::.*$/gm) ?? [] };
+			};
+			const { id } = run;
+			expect(prepare(KEPT)).toEqual({ outputs: `windows_run=${id}\nmac_memory_run=${id}\n`, warnings: [] });
+			const coreOnly = prepare(KEPT.slice(0, 1));
+			expect(coreOnly.outputs).toBe("");
+			expect(coreOnly.warnings).toHaveLength(2);
+			expect(prepare(KEPT.slice(0, 2))).toEqual({
+				outputs: `windows_run=${id}\n`,
+				warnings: [expect.stringContaining("macOS memory binary, about 8 minutes")],
+			});
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	describe("the memory action", () => {
+		interface Step {
+			id?: string;
+			name?: string;
+			uses?: string;
+			if?: string;
+			run?: string;
+			env?: Record<string, string>;
+			with?: Record<string, string>;
+			"continue-on-error"?: boolean;
+		}
+		const yaml = (file: string) => parse(fs.readFileSync(path.join(ROOT, ".github", file), "utf8"));
+		const action = yaml("actions/memory/action.yml");
+		const steps: Step[] = action.runs.steps;
+		const at = (match: (step: Step) => boolean | undefined) => {
+			const index = steps.findIndex(match);
+			expect(index).toBeGreaterThan(-1);
+			return index;
+		};
+		const byId = (id: string) => steps[at(step => step.id === id)];
+		const expr = (text: string) => `\${{ ${text} }}`;
+
+		it("keeps only what main cached or the first attempt on dev compiled", () => {
+			const { CANDIDATE, SOURCE } = byId("inputs").env ?? {};
+			for (const condition of [
+				"github.event_name == 'workflow_dispatch'",
+				"github.ref == 'refs/heads/dev'",
+				"github.workflow == 'ci'",
+				`contains(fromJSON('["win-e2e", "memory"]'), github.job)`,
+				"github.run_attempt == '1'",
+			])
+				expect(CANDIDATE).toContain(condition);
+			expect(CANDIDATE).not.toContain("||");
+			for (const input of ["native/memory/**", "build-memory.ts", "memory-prompt.ts", "redactor.ts"])
+				expect(SOURCE).toContain(input);
+
+			const restore = byId("memory-cache");
+			expect(restore.with?.key).toBe(expr("steps.inputs.outputs.main"));
+			expect(restore.with?.["restore-keys"]).toBe(
+				expr("steps.inputs.outputs.candidate != 'true' && steps.inputs.outputs.branch || ''"),
+			);
+			const save = steps[at(step => step.uses?.startsWith("actions/cache/save@"))];
+			expect(save.with?.key).toBe(
+				expr("github.ref == 'refs/heads/main' && steps.inputs.outputs.main || steps.inputs.outputs.branch"),
+			);
+			const upload = steps[at(step => step.uses?.startsWith("actions/upload-artifact@"))];
+			expect(upload.if).toBe("steps.inputs.outputs.candidate == 'true'");
+			expect(upload.with?.name).toBe(byId("ci-download").with?.name);
+			expect(upload.with?.name).toBe(`ai-memory-${expr("runner.os")}-${expr("github.sha")}`);
+			// One writer of the cache names: a copy saving under main's name from a branch would undo the split.
+			for (const file of fs.readdirSync(path.join(ROOT, ".github"), { recursive: true, encoding: "utf8" })) {
+				if (!/\.ya?ml$/.test(file) || path.basename(path.dirname(file)) === "memory") continue;
+				const source = fs.readFileSync(path.join(ROOT, ".github", file), "utf8");
+				expect(source, file).not.toMatch(/ai-memory-(bin|branch)-|run build:memory$/m);
+			}
+		});
+
+		it("checks the bytes whatever their source, before any cache save or upload", () => {
+			const check = at(step => step.run === "bun run build:memory -- --check");
+			expect(steps[check].if).toBeUndefined();
+			expect(steps[check]["continue-on-error"]).toBeUndefined();
+			const download = byId("ci-download");
+			expect(download.if).toBe("inputs.ci-run != '' && steps.memory-cache.outputs.cache-matched-key == ''");
+			expect(download["continue-on-error"]).toBe(true);
+			expect(download.with).toMatchObject({ "run-id": expr("inputs.ci-run"), "digest-mismatch": "error" });
+			expect(byId("memory-build").if).toContain("steps.ci-stage.outcome != 'success'");
+			for (const id of ["ci-download", "ci-stage", "memory-build"])
+				expect(steps.indexOf(byId(id))).toBeLessThan(check);
+			for (const use of ["actions/cache/save@", "actions/upload-artifact@"])
+				expect(at(step => step.uses?.startsWith(use))).toBeGreaterThan(check);
+		});
+
+		it.skipIf(process.platform === "win32")("stages a runnable binary from an artifact, which keeps no modes", () => {
+			const work = fs.mkdtempSync(path.join(os.tmpdir(), "momo-ci-memory-"));
+			try {
+				const stage = (runnerOs: string, dir: string, files: string[]) => {
+					const from = path.join(work, runnerOs, "temp/ci-ai-memory", dir);
+					const cwd = path.join(work, runnerOs, "checkout");
+					fs.mkdirSync(from, { recursive: true });
+					fs.mkdirSync(cwd, { recursive: true });
+					for (const file of files) fs.writeFileSync(path.join(from, file), file, { mode: 0o644 });
+					const env = { ...process.env, RUNNER_OS: runnerOs, RUNNER_TEMP: path.join(work, runnerOs, "temp") };
+					const { status } = spawnSync("bash", ["-c", byId("ci-stage").run ?? ""], { cwd, env, encoding: "utf8" });
+					return { status, to: path.join(cwd, "resources/ai-memory-bin", dir) };
+				};
+				for (const [runnerOs, dir, binary] of [
+					["macOS", "darwin-arm64", "ai-memory"],
+					["Windows", "win32-x64", "ai-memory.exe"],
+				]) {
+					const { status, to } = stage(runnerOs, dir, [binary, "ai-memory.build.json", "unexpected"]);
+					expect(status, runnerOs).toBe(0);
+					expect(fs.readdirSync(to).sort()).toEqual([binary, "ai-memory.build.json"].sort());
+					expect(fs.statSync(path.join(to, binary)).mode & 0o111).not.toBe(0);
+				}
+				// A partial artifact fails this step alone, and the build then replaces what it left.
+				expect(stage("partial", "darwin-arm64", ["ai-memory"]).status).not.toBe(0);
+				expect(byId("ci-stage")["continue-on-error"]).toBe(true);
+			} finally {
+				fs.rmSync(work, { recursive: true, force: true });
+			}
+		});
+
+		it("feeds both of a release's memory builds, only from the commit's own accepted run", () => {
+			const { jobs } = yaml("workflows/release.yml");
+			for (const [job, output] of [
+				["bins-win", "windows_run"],
+				["mac", "mac_memory_run"],
+			]) {
+				const step = jobs[job].steps.find((item: Step) => item.uses === "./.github/actions/memory");
+				expect(step.with["ci-run"]).toBe(
+					`\${{ needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'exact' && needs.prepare.outputs.${output} || '' }}`,
+				);
+				// Reads another run's artifact.
+				expect(jobs[job].permissions.actions).toBe("read");
+				expect(jobs.prepare.outputs[output]).toBe(`\${{ steps.meta.outputs.${output} }}`);
+			}
+			// The two candidate jobs reach the action under the job names the verifier requires.
+			expect(yaml("workflows/ci.yml").jobs.mac.uses).toBe("./.github/workflows/mac-checks.yml");
+			for (const [file, job] of [
+				["mac-checks", "memory"],
+				["windows-app-set", "win-e2e"],
+			])
+				expect(
+					yaml(`workflows/${file}.yml`).jobs[job].steps.some(
+						(item: Step) => item.uses === "./.github/actions/memory",
+					),
+				).toBe(true);
+		});
 	});
 
 	it("transfers only checked Windows core bytes and rebuilds locally when the download fails", () => {

@@ -107,9 +107,10 @@ jobs:
 
   # Momo's own memory source (native/memory, the vendored ai-memory) is built only when it changed in the push: the
   # same `bun run build:memory` release.yml's mac and win jobs run, on the same runner type as mac, then the binary's own
-  # check (`--version`, which build:memory runs) and the unit tests that read its build record. It saves the binary under
-  # release.yml's cache key, so a release after a main push that changed the source finds it built; a hit (that source
-  # was built before) only runs `--check`. A dispatched gate has no pushed range, so it builds.
+  # check (`--version`, which build:memory runs) and the unit tests that read its build record. On main it saves the
+  # binary under release.yml's cache key, so a release after a push that changed the source finds it built; a hit (that
+  # source was built before) only runs `--check`. A dispatched gate has no pushed range, so it always stages the binary,
+  # and on dev keeps it for the release of that commit (.github/actions/memory).
   memory:
     runs-on: macos-latest
     timeout-minutes: 60
@@ -141,34 +142,21 @@ jobs:
       - if: steps.changed.outputs.changed == 'true'
         uses: ./.github/actions/install
       - if: steps.changed.outputs.changed == 'true'
-        id: memory-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
-      - if: steps.changed.outputs.changed == 'true'
+        id: memory
+        uses: ./.github/actions/memory
+      # The action sets Rust up only when it compiles.
+      - if: steps.changed.outputs.changed == 'true' && steps.memory.outputs.built != 'true'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
         with:
           toolchain: "1.95"
-      - if: steps.changed.outputs.changed == 'true'
+      - if: steps.changed.outputs.changed == 'true' && steps.memory.outputs.built != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/memory
-      - if: steps.changed.outputs.changed == 'true' && steps.memory-cache.outputs.cache-hit != 'true'
-        name: Build the memory binary
-        run: bun run build:memory
       - if: steps.changed.outputs.changed == 'true'
         name: Verify the previous memory database survives the upgrade
         working-directory: native/memory
         run: cargo test --locked --release -p ai-memory-store --lib v85_backup::tests
-      - if: steps.changed.outputs.changed == 'true' && steps.memory-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
-      - if: steps.changed.outputs.changed == 'true' && steps.memory-cache.outputs.cache-hit == 'true'
-        name: Check the cached memory binary
-        run: bun run build:memory -- --check
       - if: steps.changed.outputs.changed == 'true'
         name: Licenses list matches native/memory/Cargo.lock
         run: bun run licenses:check
