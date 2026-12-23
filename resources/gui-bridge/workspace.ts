@@ -9,6 +9,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { guard } from "./health";
+import { refreshPrompt } from "./refresh-prompt";
 import type { BridgeMethods } from "./types";
 
 interface WorkspaceDirectory {
@@ -70,7 +71,7 @@ export const methods: BridgeMethods = {
 			const resolved = normalizeWorkspaceDirectory(requirePath(params), manager.getCwd());
 			await requireExistingDirectory(resolved);
 			const added = await manager.addWorkspaceDirectory(resolved);
-			if (added !== null) await session.refreshBaseSystemPrompt();
+			if (added !== null) await refreshPrompt(session);
 			return directories(session);
 		},
 
@@ -85,7 +86,7 @@ export const methods: BridgeMethods = {
 				throw new Error("Cannot remove the working directory; use /move to change it.");
 			}
 			const removed = await manager.removeWorkspaceDirectory(resolved);
-			if (removed !== null) await session.refreshBaseSystemPrompt();
+			if (removed !== null) await refreshPrompt(session);
 			return directories(session);
 		},
 	}),

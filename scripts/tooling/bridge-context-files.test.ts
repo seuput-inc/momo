@@ -78,6 +78,14 @@ describe.skipIf(!existsSync(omp) || !existsSync(stockRoot))("instruction files b
 			await ready.promise.finally(() => clearTimeout(timer));
 			await client.connect();
 
+			// Both directory edits and instruction toggles rebuild the live session's prompt.
+			const directory = await fs.realpath(path.join(project, "pkg"));
+			const extra = { path: directory, primary: false };
+			const edit = (action: "add" | "remove") =>
+				client.request<{ directories: (typeof extra)[] }>(`workspace.${action}_directory`, { path: directory });
+			expect((await edit("add")).directories).toContainEqual(extra);
+			expect((await edit("remove")).directories).not.toContainEqual(extra);
+
 			const before = await client.request<RpcContextFilesResult>("get_context_files");
 			const agentsRow = before.files.find(file => file.id === "context-file:project:AGENTS.md");
 			expect(agentsRow).toMatchObject({ name: "AGENTS.md", level: "project", enabled: true });

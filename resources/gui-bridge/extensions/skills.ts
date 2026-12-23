@@ -8,6 +8,7 @@ import type { Hook } from "@oh-my-pi/pi-coding-agent/capability/hook";
 import type { Skill } from "@oh-my-pi/pi-coding-agent/capability/skill";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { guard } from "../health";
+import { refreshPrompt } from "../refresh-prompt";
 import type { BridgeMethods } from "../types";
 import {
 	contextFileRows,
@@ -151,7 +152,7 @@ export const methods: BridgeMethods = {
 			const state = await setExtensionDisabled(session, id, p.enabled);
 			const { reset: resetCapabilities } = await import("../omp/pi-coding-agent/capability");
 			resetCapabilities();
-			await session.refreshBaseSystemPrompt();
+			await refreshPrompt(session);
 			return { id, ...state };
 		},
 	}),

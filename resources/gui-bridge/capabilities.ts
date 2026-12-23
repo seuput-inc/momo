@@ -326,6 +326,8 @@ const PLUGIN_FIND: FeatureRequirement = union(MARKETPLACE_MANAGER, {
 	},
 });
 
+const REFRESH_PROMPT = "forceHeadFold()|refreshBaseSystemPrompt()";
+
 /** extensions/shared.ts `setExtensionDisabled`: an id toggled in `disabledExtensions` and flushed to config.yml. */
 const EXTENSION_TOGGLE: FeatureRequirement = {
 	session: ["settings", "settings.flush()"],
@@ -545,7 +547,9 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	},
 	/** composer.prewalk_armed shows what composer.disarm_prewalk drops: an armed mark nobody can disarm is not shown. */
 	prewalk: { session: ["getPrewalkState()", "disarmPrewalk()"] },
-	toolExtras: { session: ["hasBuiltInTool()", "agent.state", "getToolCommandEntries()|getXdevToolEntries()"] },
+	toolExtras: {
+		session: ["hasBuiltInTool()", "getToolByName()", "agent.state", "getToolCommandEntries()|getXdevToolEntries()"],
+	},
 	// `getPromptCacheStatus()`: the breakdown's prompt-cache line (stock's `cache` status-line segment, omp 18.17.0).
 	contextReport: { session: ["getContextBreakdown()", "getPromptCacheStatus()", "model"] },
 	jobs: {
@@ -1372,7 +1376,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	},
 	/** set_context_file_enabled: the toggle, then the base prompt rebuilt from a fresh discovery. */
 	contextFileToggle: union(EXTENSION_TOGGLE, {
-		session: ["refreshBaseSystemPrompt()"],
+		session: [REFRESH_PROMPT],
 		modules: { [`${AGENT}/capability`]: ["reset()"] },
 	}),
 	/**
@@ -1802,7 +1806,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	workspaceEdit: {
 		session: [
 			"isStreaming",
-			"refreshBaseSystemPrompt()",
+			REFRESH_PROMPT,
 			"sessionManager.getCwd()",
 			"sessionManager.getAdditionalDirectories()",
 			"sessionManager.addWorkspaceDirectory()",
@@ -1985,6 +1989,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			// Momo's sections read the session as a prompt's hook does (prompt-sections.ts `sectionContext`).
 			"extensionRunner.createContext()",
 			"hasBuiltInTool()",
+			"getToolByName()",
 			"getToolCommandEntries()|getXdevToolEntries()",
 			"settings",
 			"agent.state",

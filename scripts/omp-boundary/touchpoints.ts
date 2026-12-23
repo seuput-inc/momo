@@ -548,12 +548,14 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Composer extras: forced tool choice, jobs tree, copy targets, dequeue, eval, compaction and tool mounting, and restoring an interrupted turn with the buses a live task run reports on.",
 		files: [
+			"resources/gui-bridge/tool-presentation.ts",
 			"resources/gui-bridge/composer.ts",
 			"resources/gui-bridge/copy-targets.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 		],
 		stock: [
+			"AgentSession.getToolByName for grouped MCP commands",
 			"@oh-my-pi/pi-agent-core",
 			"@oh-my-pi/pi-ai",
 			"@oh-my-pi/pi-coding-agent/modes/view-model/overlays/job-tree",
@@ -572,6 +574,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"pi-agent-core agentPauseGate",
 		],
 		tests: [
+			"scripts/tooling/bridge-native-hubs-stock.test.ts",
 			"scripts/tooling/copy-targets.test.ts",
 			"scripts/tooling/bridge-restore-subagents-stock.test.ts",
 			"scripts/tooling/bridge-job-widgets-stock.test.ts",
@@ -940,6 +943,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"In-memory monkey patch of the skills provider list and auto-learn override. Skill, hook and template inventories use the live capability registry.",
 		files: [
+			"resources/gui-bridge/refresh-prompt.ts",
 			"resources/gui-bridge/extensions/skills.ts",
 			"resources/gui-bridge/extensions/native-hubs.ts",
 			"resources/gui-bridge/extensions/discovery-core.ts",
@@ -947,6 +951,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: [
+			"AgentSession.forceHeadFold or refreshBaseSystemPrompt",
 			"@oh-my-pi/pi-coding-agent/capability",
 			"@oh-my-pi/pi-coding-agent/capability/context-file",
 			"@oh-my-pi/pi-coding-agent/capability/hook",
@@ -1260,12 +1265,14 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Workspace and slash completion: session-workspace, path-utils, local-protocol, builtin-completions and builtin-registry, with live directories, refresh and move.",
 		files: [
+			"resources/gui-bridge/refresh-prompt.ts",
 			"resources/gui-bridge/workspace.ts",
 			"resources/gui-bridge/session-extras.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 		],
 		stock: [
+			"AgentSession.forceHeadFold or refreshBaseSystemPrompt",
 			"@oh-my-pi/pi-coding-agent/session/session-workspace",
 			"@oh-my-pi/pi-coding-agent/tools/path-utils",
 			"@oh-my-pi/pi-coding-agent/session/session-manager",
@@ -1275,7 +1282,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/mcp/manager",
 			"MCPManager.instance()",
 		],
-		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-context-files.test.ts", "scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B40",
@@ -1548,6 +1555,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: [
+			"reset_boundary after /clear",
 			"@oh-my-pi/pi-utils",
 			"agent.abort",
 			"PromptDroppedError.refusal",
@@ -1580,18 +1588,20 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Context inspector: per-entry token counts from stock's session context-usage, the session messages module and pi-ai's schema util.",
 		files: [
+			"resources/gui-bridge/tool-presentation.ts",
 			"resources/gui-bridge/context-inspect.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 		],
 		stock: [
+			"AgentSession.getToolByName for grouped MCP commands",
 			"@oh-my-pi/pi-coding-agent/session/messages",
 			"@oh-my-pi/pi-coding-agent/session/context-usage",
 			"@oh-my-pi/pi-ai/utils/schema",
 			"systemPromptSources",
 			"claimPromptSources",
 		],
-		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-native-hubs-stock.test.ts", "scripts/tooling/bridge-capabilities.test.ts"],
 		changes: [
 			"725ca8af omp 18.18.9 deleted estimateSkillsTokens; the inspector moved to systemPromptSources and claimPromptSources",
 		],
@@ -1762,6 +1772,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"native/momo/crates/checks/src/keep.rs",
 		],
 		stock: [
+			"reset_boundary after /clear",
 			"@oh-my-pi/pi-natives",
 			"Shell.prototype.run",
 			"@oh-my-pi/pi-coding-agent/exec/shell-process",
@@ -2001,6 +2012,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"First prompt and stored transcript through stock's session-loader (`visitEntriesFromFileStream`, `loadSessionMessagesReadOnly`) and the session transcript's `transcript-entry.textContent`, including stock's placeholder text.",
 		files: ["resources/gui-bridge/stock-helper/sessions.ts"],
 		stock: [
+			"model_preset and sampling_change settings entries",
 			"@oh-my-pi/pi-coding-agent/session/session-loader",
 			"@oh-my-pi/pi-coding-agent/session/transcript/transcript-entry",
 			"visitEntriesFromFileStream",
