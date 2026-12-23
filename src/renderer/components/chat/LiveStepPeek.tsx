@@ -122,8 +122,9 @@ function agentHasOutput(node: SubagentNode, store: SubagentsStore) {
 	);
 }
 
-/** The timeline shares its three rows with any wait already shown above it. */
-export const LivePreviewContext = createContext<"tools" | "wait" | null>(null);
+// Only a wait line shares the three slots. A streaming reply or agent lane shows progress outside the list.
+type InlineSteps = "tools" | "progress";
+export const LivePreviewContext = createContext<InlineSteps | "wait" | null>(null);
 
 /** The top-level card lends its strip row to a lane the reader opened, so only one strip ever shows.
     `undefined`: not inside a lane; `null`: inside a lane that draws no strip (auto-followed, or its
@@ -179,7 +180,7 @@ export function LiveStepPeek({
 	state = "running",
 	stoppedAt,
 	summaryRow,
-	inlineSteps = false,
+	inlineSteps = null,
 	children,
 	compact = false,
 	compactCounts,
@@ -202,7 +203,7 @@ export function LiveStepPeek({
 	/** The group's summary row (counts, output meter, step-list toggle), carried in this card's head. */
 	summaryRow?: ReactNode;
 	/** The live timeline carries its own labels. Keep exceptional waits here. */
-	inlineSteps?: boolean;
+	inlineSteps?: InlineSteps | null;
 	children?: ReactNode;
 	/** Keep the live head, without mounting the full output stage or showing extra rows. */
 	compact?: boolean;
@@ -821,9 +822,7 @@ export function LiveStepPeek({
 	return (
 		<>
 			{peek}
-			<LivePreviewContext.Provider value={!inlineSteps ? null : wait ? "wait" : "tools"}>
-				{children}
-			</LivePreviewContext.Provider>
+			<LivePreviewContext.Provider value={wait ? "wait" : inlineSteps}>{children}</LivePreviewContext.Provider>
 		</>
 	);
 

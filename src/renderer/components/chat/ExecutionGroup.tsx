@@ -62,6 +62,7 @@ interface ExecutionGroupProps {
 	toolCallIds: readonly string[];
 	/** The group's reasoning is streaming right now (live step preview). */
 	thinkingLive?: boolean;
+	answering?: boolean;
 	hasReasoning?: boolean;
 	/** Timestamp of stock's empty aborted reply after this group. */
 	stoppedAt?: number;
@@ -135,6 +136,7 @@ export function ExecutionGroup({
 	stepCount,
 	toolCallIds,
 	thinkingLive = false,
+	answering = false,
 	hasReasoning,
 	stoppedAt,
 	todoSnapshots,
@@ -287,6 +289,8 @@ export function ExecutionGroup({
 		turnFailed: lastOfWork && sharedScope?.failedEnd === true,
 	});
 	const inlineSteps = state === "running" && toolCallIds.length > skipped;
+	// A visible reply or a detached agent's lane already shows that work continues.
+	const progressVisible = answering || (runningAgents > 0 && !thinkingLive);
 	// Remember the reader's choice for the finished card. Live tools always use the short list.
 	const expanded = requestedExpanded && !inlineSteps;
 	useEffect(() => (reveal && expanded ? revealStep(sectionRef.current, reveal.key) : undefined), [reveal, expanded]);
@@ -895,7 +899,7 @@ export function ExecutionGroup({
 			ref={sectionRef}
 		>
 			<LiveStepPeek
-				inlineSteps={inlineSteps}
+				inlineSteps={inlineSteps ? (progressVisible ? "progress" : "tools") : null}
 				compact={!expanded && (state === "running" || (state === "complete" && !mark))}
 				mark={mark}
 				compactCounts={toolCount ? counts : undefined}

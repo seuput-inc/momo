@@ -222,11 +222,16 @@ test("live work follows tool kinds and streams output", async () => {
 				if (card) {
 					if (!cards.has(card)) cards.set(card, samples.length);
 					const group = card.parentElement!;
-					const progress = [
+					const marks = [
 						...group.querySelectorAll(
-							'.omp-work-status[data-state="running"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
+							'.omp-work-status[data-state="running"], .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
 						),
-					].some(
+					];
+					const reply = group
+						.closest(".omp-transcript-scroll")
+						?.querySelector(".omp-streaming-turn .omp-streaming");
+					if (reply?.textContent?.trim()) marks.push(reply);
+					const progress = marks.some(
 						mark => mark.checkVisibility({ checkVisibilityCSS: true }) && mark.getBoundingClientRect().height > 0,
 					);
 					const opacity = (selector: string) => {

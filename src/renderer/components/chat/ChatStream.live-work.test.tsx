@@ -681,6 +681,49 @@ describe("an omp turn's work card", () => {
 		expect(host.querySelector('[data-tool-call-id="call-1"] [data-step-state="error"]')).not.toBeNull();
 	});
 
+	it("gives the thinking slot back to the latest tools only with a visible answer", async () => {
+		await open();
+		await play(frames.slice(0, upTo(frames, isType("message_end"))));
+		const ids = ["one", "two", "three", "four"];
+		for (const [index, id] of ids.entries()) {
+			await play([
+				{ type: "message_end", message: { ...step, timestamp: now + 2 * index + 1, content: [{ ...call, id }] } },
+				{ type: "tool_execution_start", toolCallId: id, toolName: call.name, args: call.arguments },
+				{
+					type: "tool_execution_end",
+					toolCallId: id,
+					toolName: call.name,
+					result: { content: result.content },
+					isError: false,
+				},
+				{ type: "message_end", message: { ...result, timestamp: now + 2 * index + 2, toolCallId: id } },
+			]);
+		}
+		const listed = () =>
+			[...host.querySelectorAll(".omp-process-group [data-tool-call-id]")].map(row =>
+				row.getAttribute("data-tool-call-id"),
+			);
+		const thinking = () => host.querySelector(".omp-thinking-state")?.textContent;
+		await play([
+			{ type: "turn_start" },
+			{ type: "message_start", message: { ...reply, timestamp: now + 9, content: [] } },
+		]);
+		for (const streamingText of ["", "  …", "NO_REPLY", "1.", "::momo-visual{"]) {
+			await act(async () => useMessagesStore.setState({ streamingText }));
+			expect(host.querySelector(".omp-streaming")?.textContent?.trim() ?? "").toBe("");
+			expect(thinking(), streamingText).toContain("Thinking");
+			expect(listed()).toEqual(ids.slice(-2));
+		}
+		await act(async () => useMessagesStore.setState({ streamingText: "The build passed." }));
+		expect(host.querySelector(".omp-streaming")?.textContent).toContain("The build passed.");
+		expect(transcript().running).toBe(true);
+		expect(thinking()).toBeUndefined();
+		expect(listed()).toEqual(ids.slice(-3));
+		await act(async () => useMessagesStore.setState({ streamingText: "" }));
+		expect(host.querySelector(".omp-streaming")).toBeNull();
+		expect(thinking()).toContain("Thinking");
+	});
+
 	it("budgets one of three rows for idle progress and opens the full list after completion", async () => {
 		await open();
 		await play(frames.slice(0, upTo(frames, isType("message_end"))));

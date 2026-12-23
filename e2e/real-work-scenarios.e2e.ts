@@ -130,9 +130,17 @@ async function installCardProbe(page: Page): Promise<void> {
 				}
 				const group = card.parentElement;
 				if (group?.hasAttribute("data-live-steps")) {
-					const marks = group.querySelectorAll('[data-step-state="running"], .omp-live-step > .omp-work-sub');
+					const marks = [
+						...group.querySelectorAll(
+							'.omp-work-status[data-state="running"], .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
+						),
+					];
+					const reply = group
+						.closest(".omp-transcript-scroll")
+						?.querySelector(".omp-streaming-turn .omp-streaming");
+					if (reply?.textContent?.trim()) marks.push(reply);
 					if (
-						![...marks].some(
+						!marks.some(
 							mark =>
 								mark.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
 								mark.getBoundingClientRect().width &&

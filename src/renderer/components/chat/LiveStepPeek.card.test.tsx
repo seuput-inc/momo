@@ -327,6 +327,39 @@ describe("the live card after opening the thinking header", () => {
 		expect(listed()).toEqual(["run"]);
 	});
 
+	it("uses a detached agent lane for progress after its task finishes", async () => {
+		const args = { tasks: [{ name: "Scout" }] };
+		await tools([["task", call("task", args, { status: "done", endTime: 2 })]]);
+		useSubagentsStore.getState().setSnapshots([agent("Scout", 0, "task")]);
+		const row = {
+			...STREAMING_WORK_ROW,
+			messages: [
+				{
+					role: "assistant",
+					timestamp: 1,
+					content: [{ type: "toolCall", id: "task", name: "task", arguments: args }],
+				},
+				{ role: "toolResult", timestamp: 2, toolCallId: "task", toolName: "task", content: [], isError: false },
+			] satisfies AgentMessage[],
+			stepCount: 1,
+			toolCallIds: ["task"],
+			toolNames: ["task"],
+		};
+		await show(<ProcessGroup expanded={false} onExpandedChange={() => {}} row={row} rowKey="detached" />);
+		expect(container.querySelector('.omp-execution-group[data-state="running"]')).not.toBeNull();
+		expect(container.querySelector('.omp-work-card-button [data-state="running"]')).not.toBeNull();
+		expect(container.querySelector('[data-tool-call-id="task"] [data-step-state="done"]')).not.toBeNull();
+		expect(container.querySelectorAll(".omp-thinking-state")).toHaveLength(0);
+		await act(async () =>
+			useSubagentsStore.getState().setSnapshots([{ ...agent("Scout", 0, "task"), status: "completed" }]),
+		);
+		await flush();
+		expect(
+			container.querySelector('.omp-execution-group[data-state="complete"] .omp-execution-group-header'),
+		).not.toBeNull();
+		expect(container.querySelector(".omp-process-group")).toBeNull();
+	});
+
 	it("opens only the agent the reader picks while leaving the live row in place", async () => {
 		const args = { tasks: [{ name: "Scout" }] };
 		await tools([["task", call("task", args)]]);

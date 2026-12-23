@@ -100,11 +100,17 @@ async function installProbe(page: Page): Promise<void> {
 				const pane = group.closest<HTMLElement>("[data-tab-id]")?.dataset.tabId ?? "";
 				const head = card.querySelector<HTMLElement>(":scope > .omp-work-head");
 				if (group.dataset.state === "running" && group.checkVisibility({ checkVisibilityCSS: true })) {
-					const marks = group.querySelectorAll(
-						'.omp-work-status[data-state="running"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
-					);
+					const marks = [
+						...group.querySelectorAll(
+							'.omp-work-status[data-state="running"], .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
+						),
+					];
+					const reply = group
+						.closest(".omp-transcript-scroll")
+						?.querySelector(".omp-streaming-turn .omp-streaming");
+					if (reply?.textContent?.trim()) marks.push(reply);
 					if (
-						![...marks].some(
+						!marks.some(
 							mark =>
 								mark.checkVisibility({ checkVisibilityCSS: true }) && mark.getBoundingClientRect().height > 0,
 						)
