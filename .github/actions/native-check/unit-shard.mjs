@@ -300,21 +300,39 @@ export async function runPool(tasks, limit) {
 	return results;
 }
 
-/** One test binary run the way `cargo test` runs it: from its package root, with its manifest env. */
-function runBinary(target, args) {
-	const packageRoot = path.dirname(target.manifestPath);
-	return new Promise(resolve => {
-		const child = spawn(target.executable, args, {
-			cwd: packageRoot,
-			env: { ...process.env, CARGO_MANIFEST_DIR: packageRoot, CARGO_MANIFEST_PATH: target.manifestPath },
-			stdio: ["ignore", "pipe", "pipe"],
-		});
-		const chunks = [];
-		child.stdout.on("data", chunk => chunks.push(chunk));
-		child.stderr.on("data", chunk => chunks.push(chunk));
-		child.on("error", error => resolve({ status: 1, output: `${Buffer.concat(chunks)}${error.stack ?? error}\n` }));
-		child.on("close", code => resolve({ status: code ?? 1, output: Buffer.concat(chunks).toString("utf8") }));
+// libtest normally names long-running tests after 60s. Also report the names still missing a result
+// if libtest itself goes quiet. These can include queued tests. Only the process decides pass/fail.
+export function watchBatch(child, crate, names, log = console.log) {
+	const pending = new Set(names);
+	const write = line => log(`[${crate}] ${line}`);
+	const stalled = setTimeout(() => {
+		write(`No progress for 60s. Tests without a result (${pending.size})`);
+		for (const name of pending) write(name);
+	}, 60_000);
+	createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", line => {
+		write(line);
+		const result = /^test (.+?)(?: - should panic)? \.\.\. (?:ok|FAILED|ignored)\b/.exec(line);
+		if (result && pending.delete(result[1])) stalled.refresh();
 	});
+	createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", write);
+	return new Promise(resolve => {
+		child.once("error", error => {
+			write(error.stack ?? error);
+			resolve(1);
+		});
+		child.once("close", code => resolve(code ?? 1));
+	}).finally(() => clearTimeout(stalled));
+}
+
+/** One test binary run the way `cargo test` runs it: from its package root, with its manifest env. */
+function runBinary(target, args, names) {
+	const packageRoot = path.dirname(target.manifestPath);
+	const child = spawn(target.executable, args, {
+		cwd: packageRoot,
+		env: { ...process.env, CARGO_MANIFEST_DIR: packageRoot, CARGO_MANIFEST_PATH: target.manifestPath },
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	return watchBatch(child, target.name, names);
 }
 
 function cargo(args) {
@@ -364,17 +382,15 @@ export async function* schedulePlans(plans, platform) {
 
 async function execute(plan, tag) {
 	const runStarted = Date.now();
-	let output = "";
 	let failed = false;
 	for (const batch of plan.batches) {
-		const run = await runBinary(plan.target, batch);
-		output += run.output;
-		if (run.status !== 0) failed = true;
+		// An unfiltered run has no arguments. A shard passes --exact followed by just this batch's names.
+		const status = await runBinary(plan.target, batch, batch.length ? batch.slice(1) : plan.mine);
+		if (status !== 0) failed = true;
 	}
 	const seconds = Math.round((Date.now() - runStarted) / 1000);
 	const header = `${tag}: ${plan.target.name} ran ${plan.mine.length}/${plan.tests.length} unit tests in ${plan.batches.length} batch(es), ${seconds}s${failed ? " — FAILED" : ""}`;
-	console.log(`::group::${header}\n${output}::endgroup::`);
-	if (failed) console.log(`${header}\n${output}`);
+	console.log(header);
 	return failed;
 }
 
@@ -529,7 +545,7 @@ async function main() {
 	);
 	const pressure = memoryPressure();
 	if (pressure) console.log(`${tag}: memory at the end: ${pressure}`);
-	if (results.some(Boolean)) process.exit(1);
+	if (results.some(Boolean)) process.exitCode = 1;
 }
 
 const isEntry =

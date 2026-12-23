@@ -1,6 +1,8 @@
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
 	discoverTestBinaries,
@@ -10,6 +12,7 @@ import {
 	missingLibBinaries,
 	orderPlans,
 	runPool,
+	watchBatch,
 } from "../.github/actions/native-check/unit-shard.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -216,6 +219,33 @@ describe("native-check parallel unit binary execution (#202)", () => {
 });
 
 describe("streaming workspace unit tests", () => {
+	it("streams both pipes before exit and names just the unfinished tests after a stall", async () => {
+		vi.useFakeTimers();
+		try {
+			const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+			const lines: string[] = [];
+			const status = watchBatch(child, "core", ["a", "b", "c", "stuck"], line => lines.push(line));
+			child.stdout.write("test a ... ok\r\ntest b ... ig");
+			child.stderr.write("diagnostic\n");
+			expect(lines).toEqual(["[core] test a ... ok", "[core] diagnostic"]);
+			vi.advanceTimersByTime(55_000);
+			child.stdout.write("nored, opt-in\r\ntest c ... FAILED\ntest stuck has been running for over 60 seconds\n");
+			vi.advanceTimersByTime(5_000);
+			expect(lines.at(-1)).toBe("[core] test stuck has been running for over 60 seconds");
+			// A test can run itself in a child that inherits stdout.
+			child.stdout.write("test a ... ok\n");
+			vi.advanceTimersByTime(55_000);
+			expect(lines.slice(-2)).toEqual(["[core] No progress for 60s. Tests without a result (1)", "[core] stuck"]);
+			child.stdout.end("test stuck ... ok\n");
+			child.stderr.end();
+			child.emit("close", 101);
+			expect(await status).toBe(101);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("starts tests before the last artifact and keeps all failures", async () => {
 		let signalStart!: () => void;
 		const started = new Promise<void>(resolve => {

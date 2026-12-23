@@ -1,3 +1,5 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+
 export interface TestBinary {
 	name: string;
 	manifestPath: string;
@@ -57,3 +59,9 @@ export declare function runPool<T>(
 	tasks: (() => Promise<T>)[] | AsyncIterable<() => Promise<T>>,
 	limit: number,
 ): Promise<T[]>;
+export declare function watchBatch(
+	child: Pick<ChildProcessWithoutNullStreams, "stdout" | "stderr" | "once">,
+	crate: string,
+	names: string[],
+	log?: (line: string) => void,
+): Promise<number>;
