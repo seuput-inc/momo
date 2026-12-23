@@ -14,6 +14,10 @@
  * step and the first error lines of its log, then exits 1 while the other jobs still run. A run that
  * ends in success exits 0; one that ends otherwise (cancelled) exits 1.
  *
+ * A release.yml run also prints `prepare`'s warnings as soon as that job ends (why a release will rebuild what its CI
+ * run already built) and, at the end, how long it took to publish against the ten-minute target. A slow release says
+ * SLOW and still exits 0: it is out.
+ *
  * Run it as a plain bash command and `wait` (past 60 s omp moves it to the background by itself; bash `async: true`
  * on an omp before 19.4.10), never as a foreground poll.
  * `--release` alone takes the newest run, which right after a push can still be the previous release's:
@@ -27,18 +31,25 @@ const LOOKUP_ATTEMPTS = 20;
 const LOOKUP_INTERVAL_MS = 3_000;
 const ERROR_LINES = 15;
 const TRANSIENT_ATTEMPTS = 5;
+/** The owner's target for a whole release, from the push to the published assets (AGENTS.md, Release). */
+export const RELEASE_TARGET_S = 600;
 
 export interface WatchedJob {
 	databaseId: number;
 	name: string;
 	status: string;
 	conclusion: string;
+	startedAt: string;
+	completedAt: string;
 	steps: { name: string; conclusion: string }[];
 }
 
 interface RunView {
 	status: string;
 	conclusion: string;
+	workflowName: string;
+	createdAt: string;
+	attempt: number;
 	jobs: WatchedJob[];
 }
 
@@ -74,6 +85,33 @@ export function errorLines(log: string, limit = ERROR_LINES): string[] {
 	const verdicts = clean.filter(line => VERDICT_LINE.test(line));
 	const hits = verdicts.length > 0 ? verdicts : clean.filter(line => ERROR_LINE.test(line));
 	return (hits.length > 0 ? hits : clean.filter(line => line.trim() !== "").slice(-limit)).slice(0, limit);
+}
+
+function minutes(seconds: number): string {
+	return `${Math.floor(seconds / 60)}m${String(Math.round(seconds % 60)).padStart(2, "0")}s`;
+}
+
+/**
+ * How long a finished release run took, from its creation to the end of `publish` (a rehearsal without one: its last
+ * job), the gate that ended last before that, and the binary producers every packaging job waits for, longest first.
+ */
+export function releasePace(run: Pick<RunView, "createdAt" | "attempt" | "jobs">): string[] {
+	const ran = run.jobs.filter(job => job.conclusion === "success");
+	const end = (job: WatchedJob) => Date.parse(job.completedAt);
+	const took = (job: WatchedJob) => `${job.name} ${minutes((end(job) - Date.parse(job.startedAt)) / 1_000)}`;
+	const published = ran.find(job => job.name === "publish");
+	const gates = ran.filter(job => job.name !== "publish" && job.name !== "prune").sort((a, b) => end(b) - end(a));
+	const last = published ?? gates[0];
+	if (!last) return [];
+	const total = (end(last) - Date.parse(run.createdAt)) / 1_000;
+	const over = total - RELEASE_TARGET_S;
+	const producers = gates
+		.filter(job => job.name.startsWith("bins-"))
+		.sort((a, b) => end(b) - Date.parse(b.startedAt) - (end(a) - Date.parse(a.startedAt)));
+	return [
+		`${over > 0 ? "SLOW " : ""}${published ? "published" : "rehearsed (no publish job)"} in ${minutes(total)}, ${minutes(Math.abs(over))} ${over > 0 ? "over" : "under"} the ${RELEASE_TARGET_S / 60}-minute target${run.attempt > 1 ? ` (attempt ${run.attempt}: counts the wait before the rerun)` : ""}`,
+		`  last gate: ${gates[0] ? took(gates[0]) : "none"}; producers: ${producers.map(took).join(", ")}`,
+	];
 }
 
 export type WatchArgs =
@@ -146,7 +184,7 @@ async function findReleaseRun(sha: string | undefined): Promise<number> {
 function viewRun(id: number): RunView {
 	let last = "";
 	for (let attempt = 0; attempt < TRANSIENT_ATTEMPTS; attempt++) {
-		const viewed = gh(["run", "view", String(id), "--json", "status,conclusion,jobs"]);
+		const viewed = gh(["run", "view", String(id), "--json", "status,conclusion,workflowName,createdAt,attempt,jobs"]);
 		if (viewed.ok) return JSON.parse(viewed.out) as RunView;
 		last = viewed.err;
 		// A bad id never recovers; a dropped connection does.
@@ -177,6 +215,18 @@ function reportFailure(runId: number, job: WatchedJob): void {
 	console.log(`  full log: gh run view ${runId} --log-failed --job ${job.databaseId}`);
 }
 
+/** `prepare`'s `::warning::` lines. A failed lookup is said, never taken for "no warnings". */
+function reportWarnings(job: WatchedJob): void {
+	const read = gh([
+		"api",
+		`repos/{owner}/{repo}/check-runs/${job.databaseId}/annotations`,
+		"--jq",
+		'.[] | select(.annotation_level == "warning") | .message',
+	]);
+	if (!read.ok) say(`${job.name}: warnings unavailable: ${read.err}`);
+	else for (const line of read.out.split("\n").filter(text => text.trim() !== "")) say(`WARNING ${job.name}: ${line}`);
+}
+
 async function main(argv: string[]): Promise<number> {
 	const args = parseArgs(argv);
 	if (typeof args === "string") usage(args);
@@ -194,6 +244,8 @@ async function main(argv: string[]): Promise<number> {
 	for (;;) {
 		const run = viewRun(id);
 		for (const line of changedLines(seen, run.jobs)) say(line);
+		const prepare = run.workflowName === "release" ? run.jobs.find(job => job.name === "prepare") : undefined;
+		if (prepare && jobState(prepare) === "success" && seen.get("prepare") !== "success") reportWarnings(prepare);
 		for (const job of run.jobs) seen.set(job.name, jobState(job));
 		const failed = run.jobs.find(job => job.conclusion === "failure" || job.conclusion === "timed_out");
 		if (failed) {
@@ -202,6 +254,8 @@ async function main(argv: string[]): Promise<number> {
 		}
 		if (run.status === "completed") {
 			say(`run ${id}: ${run.conclusion}`);
+			if (run.workflowName === "release" && run.conclusion === "success")
+				for (const line of releasePace(run)) say(line);
 			return run.conclusion === "success" ? 0 : 1;
 		}
 		await Bun.sleep(intervalS * 1_000);

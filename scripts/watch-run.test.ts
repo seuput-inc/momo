@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { WATCH_MIN_INTERVAL_S } from "../resources/gui-bridge/gh-guard-core";
-import { changedLines, errorLines, jobState, parseArgs, type WatchedJob } from "./watch-run";
+import { changedLines, errorLines, jobState, parseArgs, releasePace, type WatchedJob } from "./watch-run";
 
 const job = (name: string, status: string, conclusion = ""): WatchedJob => ({
 	databaseId: 1,
 	name,
 	status,
 	conclusion,
+	startedAt: "",
+	completedAt: "",
 	steps: [],
 });
 
@@ -64,6 +66,46 @@ describe("watch-run: the first error lines of a job log", () => {
 		const many = Array.from({ length: 40 }, (_, i) => `FAIL test ${i}`).join("\n");
 		expect(errorLines(many, 15)).toHaveLength(15);
 		expect(errorLines("one\ntwo\nthree", 2)).toEqual(["two", "three"]);
+	});
+});
+
+describe("watch-run: how long a release took", () => {
+	const createdAt = "2026-12-23T11:23:53Z";
+	const at = (seconds: number) => new Date(Date.parse(createdAt) + seconds * 1_000).toISOString();
+	const ran = (name: string, start: number, end: number, conclusion = "success"): WatchedJob => ({
+		...job(name, "completed", conclusion),
+		startedAt: at(start),
+		completedAt: at(end),
+	});
+	// v0.18.38 (run 51320136942), whose Windows core was built a second time.
+	const slow = [
+		ran("prepare", 8, 18),
+		ran("static", 19, 19, "skipped"),
+		ran("bins-mac", 21, 230),
+		ran("bins-win (windows, core)", 21, 398),
+		ran("win-update-real (feed)", 84, 582),
+		ran("publish", 589, 614),
+		ran("prune", 621, 628),
+	];
+
+	it("says SLOW past the target, with the last gate and the producers it waited for", () => {
+		expect(releasePace({ createdAt, attempt: 1, jobs: slow })).toEqual([
+			"SLOW published in 10m14s, 0m14s over the 10-minute target",
+			"  last gate: win-update-real (feed) 8m18s; producers: bins-win (windows, core) 6m17s, bins-mac 3m29s",
+		]);
+	});
+
+	it("measures to the end of publish, or of the last gate when a rehearsal has none", () => {
+		const fast = [ran("bins-mac", 21, 222), ran("win-update-real (feed)", 87, 439), ran("publish", 445, 459)];
+		expect(releasePace({ createdAt, attempt: 1, jobs: fast })[0]).toBe(
+			"published in 7m39s, 2m21s under the 10-minute target",
+		);
+		const rehearsal = [...fast.slice(0, 2), ran("publish", 445, 445, "skipped")];
+		expect(releasePace({ createdAt, attempt: 1, jobs: rehearsal })[0]).toBe(
+			"rehearsed (no publish job) in 7m19s, 2m41s under the 10-minute target",
+		);
+		expect(releasePace({ createdAt, attempt: 2, jobs: fast })[0]).toContain("attempt 2");
+		expect(releasePace({ createdAt, attempt: 1, jobs: [] })).toEqual([]);
 	});
 });
 
