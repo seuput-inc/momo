@@ -1,6 +1,6 @@
 Momo's shell library and launcher: statically linked Rust crates
 
-Cargo.lock SHA-256: 9e5bebff743f0658e46d3d053c76cb28188b7b9fd0e1b88986071743ce4f1cbd
+Cargo.lock SHA-256: 47ce95fe5eb5967f5b5f8930e4043052c2b2d838463d3d8739a47552d564a2c5
 
 The library (`shell_core`) and the macOS rollback launcher (`momo-launcher`) Momo builds from its own Rust
 source in native/momo/crates/shell link the crates below; the Tauri shell links the library too.
@@ -67,7 +67,7 @@ rand_core 0.6.4 (MIT OR Apache-2.0) https://github.com/rust-random/rand [41,40]
 rusty-leveldb 4.0.2 (MIT) https://github.com/dermesser/leveldb-rs [43]
 security-framework 3.7.0 (MIT OR Apache-2.0) https://github.com/kornelski/rust-security-framework [5,44]
 security-framework-sys 2.17.0 (MIT OR Apache-2.0) https://github.com/kornelski/rust-security-framework [5,44]
-serde_core 1.0.229 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [30,31]
+serde_core 1.0.230 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [30,31]
 serde_json 1.0.157 (MIT OR Apache-2.0) https://github.com/serde-rs/json [30,31]
 sha1 0.11.0 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes [1,45]
 sha2 0.11.3 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes [1,45]
