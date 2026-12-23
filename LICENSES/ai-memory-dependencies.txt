@@ -1,6 +1,6 @@
 ai-memory 3.4.7 statically linked Rust crates
 
-Cargo.lock SHA-256: b9fcfda749abf593e90f1b7f6181479015512b8e49ba83f8868599b0ccbfef1d
+Cargo.lock SHA-256: 8f5f134b02735acc084ab8ca0321a7939eacdc46f6d8b81be4d3dd8e9aab62b6
 
 The ai-memory 3.4.7 binary Momo builds from native/memory (https://github.com/akitaonrails/ai-memory)
 links the crates below. Set: normal dependencies of `ai-memory-cli` for aarch64-apple-darwin and
@@ -90,7 +90,7 @@ fluent-langneg 0.13.1 (Apache-2.0 OR MIT) https://github.com/projectfluent/fluen
 fluent-syntax 0.12.0 (Apache-2.0 OR MIT) https://github.com/projectfluent/fluent-rs [63,64]
 fnv 1.0.7 (Apache-2.0 / MIT) https://github.com/servo/rust-fnv [15,65]
 foldhash 0.2.0 (Zlib) https://github.com/orlp/foldhash [66]
-form_urlencoded 1.2.2 (MIT OR Apache-2.0) https://github.com/servo/rust-url [15,67]
+form_urlencoded 1.2.3 (MIT OR Apache-2.0) https://github.com/servo/rust-url [15,67]
 fs2 0.4.3 (MIT/Apache-2.0) https://github.com/danburkert/fs2-rs [15,68]
 fsevent-sys 4.1.0 (MIT) https://github.com/octplane/fsevent-rust/tree/master/fsevent-sys [69]
 futures 0.3.32 (MIT OR Apache-2.0) https://github.com/rust-lang/futures-rs [70,71]
@@ -149,7 +149,7 @@ libc 0.2.186 (MIT OR Apache-2.0) https://github.com/rust-lang/libc [9,106]
 libgit2-sys 0.18.4+1.9.3 (MIT OR Apache-2.0) https://github.com/rust-lang/git2-rs [15,28]
 libm 0.2.16 (MIT) https://github.com/rust-lang/compiler-builtins [107]
 libsqlite3-sys 0.39.1 (MIT) https://github.com/rusqlite/rusqlite [108]
-libz-sys 1.1.31 (MIT OR Apache-2.0) https://github.com/rust-lang/libz-sys [15,109]
+libz-sys 1.1.33 (MIT OR Apache-2.0) https://github.com/rust-lang/libz-sys [15,109]
 litemap 0.8.2 (Unicode-3.0) https://github.com/unicode-org/icu4x [97]
 litrs 1.0.0 (MIT OR Apache-2.0) https://github.com/LukasKalbertodt/litrs [9,110]
 lock_api 0.4.14 (MIT OR Apache-2.0) https://github.com/Amanieu/parking_lot [15,111]
@@ -209,7 +209,7 @@ ring 0.17.14 (Apache-2.0 AND ISC) https://github.com/briansmith/ring [146,147,14
 rmcp 3.9.0 (Apache-2.0) https://github.com/modelcontextprotocol/rust-sdk/ [149]
 rusqlite 0.41.1 (MIT) https://github.com/rusqlite/rusqlite [108]
 rustc-hash 2.1.2 (Apache-2.0 OR MIT) https://github.com/rust-lang/rustc-hash [9,3]
-rustix 1.1.4 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) https://github.com/bytecodealliance/rustix [15,150,3]
+rustix 1.1.6 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) https://github.com/bytecodealliance/rustix [15,150,3]
 rustls 0.23.46 (Apache-2.0 OR ISC OR MIT) https://github.com/rustls/rustls [15,92,93]
 rustls-native-certs 0.8.4 (Apache-2.0 OR ISC OR MIT) https://github.com/rustls/rustls-native-certs [151,15,92,93]
 rustls-pki-types 1.14.1 (MIT OR Apache-2.0) https://github.com/rustls/pki-types [152,153]
@@ -228,7 +228,7 @@ self_cell 1.3.0 (Apache-2.0 OR GPL-2.0-only) https://github.com/Voultapher/self_
 serde 1.0.228 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [9,3]
 serde_core 1.0.228 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [9,3]
 serde_derive_internals 0.29.1 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [9,3]
-serde_json 1.0.150 (MIT OR Apache-2.0) https://github.com/serde-rs/json [9,3]
+serde_json 1.0.157 (MIT OR Apache-2.0) https://github.com/serde-rs/json [9,3]
 serde_path_to_error 0.1.20 (MIT OR Apache-2.0) https://github.com/dtolnay/path-to-error [9,3]
 serde_spanned 0.6.9 (MIT OR Apache-2.0) https://github.com/toml-rs/toml [7,8]
 serde_spanned 1.1.3 (MIT OR Apache-2.0) https://github.com/toml-rs/toml [165,8]
@@ -301,7 +301,7 @@ unicode-ident 1.0.24 ((MIT OR Apache-2.0) AND Unicode-3.0) https://github.com/dt
 unicode-segmentation 1.13.3 (MIT OR Apache-2.0) https://github.com/unicode-rs/unicode-segmentation [15,68]
 unicode-width 0.2.2 (MIT OR Apache-2.0) https://github.com/unicode-rs/unicode-width [15,68]
 untrusted 0.9.0 (ISC) https://github.com/briansmith/untrusted [205]
-url 2.5.8 (MIT OR Apache-2.0) https://github.com/servo/rust-url [15,99]
+url 2.5.9 (MIT OR Apache-2.0) https://github.com/servo/rust-url [15,99]
 utf16_iter 1.0.5 (Apache-2.0 OR MIT) https://github.com/hsivonen/utf16_iter [51,52]
 utf8_iter 1.0.4 (Apache-2.0 OR MIT) https://github.com/hsivonen/utf8_iter [51,52]
 utf8parse 0.2.2 (Apache-2.0 OR MIT) https://github.com/alacritty/vte [9,206]
