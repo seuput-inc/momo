@@ -663,16 +663,32 @@ pub(super) fn refusal(backend: &str) -> String {
     )
 }
 
+// agy executes read_file itself. ACP reports the result to Momo only after the
+// call, so the coordinator needs the recovery instructions before it starts.
+const ANTIGRAVITY_PROJECT_READS: &str = "\
+read_file runs on this chat's host with your bot folder as its workspace. \
+Project registration does not mount files. Never use local read_file for a paired computer's paths. \
+Delegate project investigations before reading multiple files. \
+If a brief project lookup returns `file does not exist`, stop trying other paths in that project. \
+Check the registered folder with `repo list` (`--on <device>` for a paired host). \
+Use momo_item and open a worker with momo_session_open on the owning device. \
+Pass the item, project folder, device and a message with project-relative paths.\n";
+
 /// Standing bot rules and backend guidance. The lane appends the live, quoted
 /// MEMORY.md separately after all instructions.
-pub(super) fn instructions(bot: &BotRules, backend: &str) -> (String, String) {
+pub(super) fn instructions(bot: &BotRules, backend: BackendId) -> (String, String) {
     let words = section_text();
+    let reads = if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+        ANTIGRAVITY_PROJECT_READS
+    } else {
+        ""
+    };
     let common = format!(
-        "{}\n{A2UI_MCP_TOOL} — {A2UI_USE_HINT}\n{}",
+        "{}\n{reads}{A2UI_MCP_TOOL} — {A2UI_USE_HINT}\n{}",
         fill(
             &words.other_backend,
             &[
-                ("backend", backend),
+                ("backend", crate::agent::backend_display_name(backend)),
                 ("refusal", &crate::agent::bot_guard::policy().refusal)
             ]
         ),
@@ -756,6 +772,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    const CLAUDE: BackendId = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
 
     #[test]
     fn recovery_masks_before_utf8_truncation_and_expires_old_generations() {
@@ -957,7 +975,7 @@ mod tests {
     fn every_chat_on_another_backend_is_told_when_to_draw_an_a2ui_card() {
         for text in [
             discovery_tools().to_owned(),
-            instructions(&ada("/x/ada", false), "Claude Code").0,
+            instructions(&ada("/x/ada", false), CLAUDE).0,
         ] {
             assert_eq!(text.matches(A2UI_USE_HINT).count(), 1, "{text}");
             assert!(text.contains(A2UI_MCP_TOOL));
@@ -984,7 +1002,7 @@ mod tests {
                 .is_none()
         );
         assert!(BotRules::parse(&json!({ "items": [] })).is_none());
-        let text = instructions(&ada("/x/ada", false), "Claude Code").0;
+        let text = instructions(&ada("/x/ada", false), CLAUDE).0;
         for required in [
             r#""${MOMO_CLI_COMMAND:-momo}" repo list"#,
             "skills list then skills get <name>",
@@ -1046,7 +1064,7 @@ mod tests {
         if linked {
             assert_eq!(bot.soul(), None);
             assert_eq!(bot.memory(), None);
-            let (_, text) = instructions(&bot, "Claude Code");
+            let (_, text) = instructions(&bot, CLAUDE);
             assert!(!text.contains("secret plans"), "{text}");
             assert!(quoted_memory(bot.memory().as_deref()).ends_with("<<<\n(empty)\n>>>"));
         }

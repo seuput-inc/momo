@@ -7112,7 +7112,6 @@ impl AgentBackend {
     }
 
     fn instruction_sections(&self, inspector: bool) -> (Vec<context::InstructionSection>, usize) {
-        let backend = crate::agent::backend_display_name(self.backend);
         let mut sections: Vec<context::InstructionSection> = Vec::new();
         // Preserve the first section and its original bytes. Never fold case,
         // indentation or fragments of other instructions.
@@ -7187,7 +7186,7 @@ impl AgentBackend {
         // Keep the worker contract and browser ahead of any bot-specific data.
         // The two halves form the same bot section as the bridge, joined below.
         let identity = self.bot.as_ref().map(|bot| {
-            let (common, identity) = super::bot_rules::instructions(bot, backend);
+            let (common, identity) = super::bot_rules::instructions(bot, self.backend);
             sections.push(context::InstructionSection {
                 label: "Bot instructions",
                 category: "systemPrompt",
@@ -9409,6 +9408,58 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_routes_project_reads_only_in_the_bots_standing_instructions() {
+        use crate::agent::ProviderCliKind::{Antigravity, Codex};
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut lane = AgentBackend::new(BackendId::ProviderCli(Antigravity), None, None, None);
+        let task = "Check docs/설계/생산계획표.md and page.tsx";
+        let marker = "file does not exist";
+        for worker in [false, true] {
+            lane.worker = worker;
+            let input = lane.turn_input(task.into());
+            assert!(!input.system_prompt.unwrap_or_default().contains(marker));
+        }
+        lane.worker = false;
+        lane.bot = Some(super::super::bot_rules::BotRules {
+            id: "b1".into(),
+            name: "Ada".into(),
+            folder: folder.path().to_string_lossy().into_owned(),
+            first_run: false,
+        });
+        let input = lane.turn_input(task.into());
+        assert_eq!(input.prompt, task);
+        let system = input.system_prompt.unwrap();
+        let (standing, live) = system.split_at(input.memory_start.unwrap());
+        assert!(!live.contains(marker));
+        let (guidance, _) = standing.split_once("<momo-bot>").unwrap();
+        for required in [
+            marker,
+            "read_file",
+            "bot folder",
+            "Delegate project investigations",
+            "stop trying other paths in that project",
+            "repo list",
+            "--on <device>",
+            "momo_item",
+            "momo_session_open",
+            "project folder, device",
+            "project-relative paths",
+        ] {
+            assert!(guidance.contains(required), "{required}");
+        }
+        assert!(standing.contains(&crate::agent::bot_guard::policy().refusal));
+        lane.backend = BackendId::ProviderCli(Codex);
+        assert!(
+            !lane
+                .turn_input(task.into())
+                .system_prompt
+                .unwrap()
+                .contains(marker)
+        );
+    }
+
+    #[test]
     fn compiler_keeps_identity_and_inventory_static_across_live_turns() {
         use super::super::bot_rules;
         use crate::agent::ProviderCliKind::{Antigravity, ClaudeCode, Codex};
@@ -9618,6 +9669,7 @@ mod tests {
         assert!(
             rules.contains("green and fast") && rules.contains("This chat runs on Antigravity CLI")
         );
+        assert!(rules.contains("file does not exist"));
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -9714,30 +9766,51 @@ mod tests {
     }
 
     #[test]
-    fn acp_skills_and_memory_keep_late_input_in_one_live_and_saved_call() {
+    fn acp_calls_keep_late_input_and_the_cli_result_in_one_live_and_saved_call() {
         use crate::agent::backends::AntigravityStreamParser;
         use crate::agent::journal::CliTranscriptJournal;
 
         let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
-        for (title, args) in [
+        for (title, args, error) in [
             (
                 "MCP Tool momo_skill",
                 json!({"action":"patch","name":"release-check"}),
+                None,
             ),
             (
                 "MCP Tool mcp__momo__momo_memory",
                 json!({"action":"add","text":"Release process"}),
+                None,
             ),
-            ("MCP Tool momo_recall", json!({"query":"release"})),
+            ("MCP Tool momo_recall", json!({"query":"release"}), None),
             (
                 "view_file",
                 json!({"AbsolutePath":"skills/release-check/SKILL.md"}),
+                None,
             ),
             (
                 "call_mcp_tool",
                 json!({"ToolName":"momo_skill", "ServerName":"momo","Arguments":{"action":"view","name":"release-check"}}),
+                None,
+            ),
+            ("read_file", json!({"Path":"previews/fields.md"}), None),
+            (
+                "read_file",
+                json!({"Path":"/project/docs/설계/생산계획표.md","StartLine":1,"EndLine":300}),
+                Some("file does not exist"),
+            ),
+            (
+                "read_file",
+                json!({"Path":"/project/page.tsx"}),
+                Some("file does not exist"),
             ),
         ] {
+            let status = if error.is_some() {
+                "failed"
+            } else {
+                "completed"
+            };
+            let output = error.unwrap_or("ok");
             let mut journal = CliTranscriptJournal::new(backend, "/repo".into(), None, None, None);
             journal.record_user("Release", &[], None, Some(1)).unwrap();
             let mut bridge = AgentTranscriptBridge::default();
@@ -9746,7 +9819,7 @@ mod tests {
             for update in [
                 json!({"sessionUpdate":"tool_call","toolCallId":"a","title":title}),
                 json!({"sessionUpdate":"tool_call_update","toolCallId":"a","rawInput":args}),
-                json!({"sessionUpdate":"tool_call_update","toolCallId":"a","rawInput":args,"status":"completed","rawOutput":"ok"}),
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"a","rawInput":args,"status":status,"rawOutput":output}),
             ] {
                 let line = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":update}});
                 for event in parser.parse_line(&line.to_string()).unwrap() {
@@ -9771,7 +9844,16 @@ mod tests {
             assert_eq!(starts.len(), 1, "{title}");
             assert_eq!(starts[0]["args"], args);
             assert_eq!(bridge.all_messages()[0]["content"][0]["arguments"], args);
-            assert_eq!(journal.omp_messages()[1]["content"][0]["arguments"], args);
+            let saved = journal.omp_messages();
+            assert_eq!(saved[1]["content"][0]["arguments"], args);
+            let end = frames
+                .iter()
+                .find(|f| f["type"] == "tool_execution_end")
+                .unwrap();
+            assert_eq!(end["isError"], error.is_some());
+            assert_eq!(end["result"]["content"][0]["text"], output);
+            assert_eq!(saved[2]["isError"], error.is_some());
+            assert_eq!(saved[2]["content"][0]["text"], output);
         }
     }
 

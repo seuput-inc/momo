@@ -275,11 +275,7 @@ mod tests {
                 assert!(!json!(second).to_string().contains(&base));
             }
             let trace = ctl.decision_trace_since(cursor);
-            let common = bot_rules::instructions(
-                lane.bot.as_ref().unwrap(),
-                crate::agent::backend_display_name(backend),
-            )
-            .0;
+            let common = bot_rules::instructions(lane.bot.as_ref().unwrap(), backend).0;
             assert_eq!(trace.len(), 2);
             for record in trace {
                 assert_eq!(
