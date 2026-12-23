@@ -13,7 +13,7 @@
  *      `mac-main.yml`.
  *
  * A release commit (`release: vX.Y.Z`) is checked on `dev` before `main` is pushed, so its own run normally answers,
- * and only that run can also hand over its Windows core build (`windowsReuseProblem`). When the exact SHA has no such
+ * and only that run can also hand over the binaries it built and tested (`CI_BUILDS`). When the exact SHA has no such
  * run, the commit's single parent may stand in for it, only when
  * the commit changes nothing the tests read except the release facts (`releaseOnlyParent`): its diff names
  * `package.json` and/or `CHANGELOG.md` alone, and `package.json` parses to the parent's object but for the
@@ -26,7 +26,7 @@
  * `release.yml` safely falls back to running all verification jobs.
  *
  * Before pushing `main`, `node scripts/release-ci-verify.mjs --sha <commit>` asks the same question from a checkout
- * (gh's login) and exits 1, saying why, unless the release will skip the test groups and reuse the Windows core build.
+ * (gh's login) and exits 1, saying why, unless the release will skip the test groups and reuse every `CI_BUILDS` entry.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -58,8 +58,29 @@ export const REQUIRED_MAC_CI_JOBS = Object.freeze([
 
 export const REQUIRED_CI_JOBS = Object.freeze([...REQUIRED_CORE_CI_JOBS, ...REQUIRED_MAC_CI_JOBS]);
 
-/** ci.yml's `win_e2e` job, whose install action builds and stores the Windows core on a `dev` dispatch. */
-const WINDOWS_APP_JOB = "win-e2e / win-e2e (1)";
+/**
+ * What a release takes from the commit's own `dev` dispatch instead of compiling it: the job that builds and stores it
+ * there, its artifacts (`<name>-<sha>`, kept by the install and memory actions), the `prepare` output naming the run,
+ * and what a release does without them.
+ */
+export const CI_BUILDS = Object.freeze({
+	windows: {
+		job: "win-e2e / win-e2e (1)",
+		artifacts: ["windows-core", "ai-memory-Windows"],
+		output: "windows_run",
+		name: "the Windows core and memory builds",
+		without:
+			"rebuilds the Windows core, about 5 minutes on its longest path (about 12 when native/memory changed since the last release)",
+	},
+	macMemory: {
+		job: "mac / memory",
+		artifacts: ["ai-memory-macOS"],
+		output: "mac_memory_run",
+		name: "the macOS memory build",
+		without:
+			"builds the macOS memory binary, about 8 minutes on its longest path, when native/memory changed since the last release",
+	},
+});
 
 export const ALLOWED_RUN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
 
@@ -70,6 +91,8 @@ export const ALLOWED_OPTIONAL_JOB_CONCLUSIONS = Object.freeze(["success", "skipp
 
 /** The only files a release commit may change for its parent's CI run to stand for it. */
 export const RELEASE_ONLY_FILES = Object.freeze(["CHANGELOG.md", "package.json"]);
+
+/** @typedef {{ windowsRunId?: number; windowsReason?: string; macMemoryRunId?: number; macMemoryReason?: string }} BuildSources */
 
 const MAX_JOBS_PER_PAGE = 100;
 const DEFAULT_MAX_CANDIDATES = 5;
@@ -292,39 +315,38 @@ async function verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBas
 }
 
 /**
- * Why `run` cannot hand its Windows core build to the release, or `""` when it can. Only a dispatch on `dev`, which the
- * integration owner alone pushes, supplies bytes, and only when that one run is green for every required job and the
- * Windows app job, and still stores the build. The install action uploads the first attempt's fresh build alone, so
- * after a rerun the Windows app job must also have passed in the first attempt: a later pass may have tested a restored
- * cache instead. Rerunning other jobs keeps the reuse (v0.18.37 rebuilt for 6 minutes beside a tested build). Throws
- * when a lookup gives no answer.
+ * Why `run` cannot hand `build` to the release, or `""` when it can. Only a dispatch on `dev`, which the integration
+ * owner alone pushes, supplies bytes, and only when that one run is green for every required job and the build's own
+ * job, and still stores the build. The install and memory actions upload in the first attempt alone, so after a rerun
+ * the build's job must also have passed in the first attempt: a later pass may have tested a restored cache instead.
+ * Rerunning other jobs keeps the reuse (v0.18.37 rebuilt for 6 minutes beside a tested build). Throws when a lookup
+ * gives no answer.
  *
  * @returns {Promise<string>}
  */
-async function windowsReuseProblem(run, knownJobs, { sha, readRun }) {
+async function reuseProblem(run, build, { sha, readRun }) {
 	if (run.event !== "workflow_dispatch" || run.head_branch !== "dev") {
 		return `run ${run.id} is a ${run.event} on ${run.head_branch || "an unnamed branch"}, not a dispatch on dev`;
 	}
-	const jobs = knownJobs ?? (await readRun(run, `jobs?per_page=${MAX_JOBS_PER_PAGE}`));
-	const green = verifyRunJobs(jobs, [...REQUIRED_CI_JOBS, WINDOWS_APP_JOB]);
+	const jobs = await readRun(run, `jobs?per_page=${MAX_JOBS_PER_PAGE}`);
+	const green = verifyRunJobs(jobs, [...REQUIRED_CI_JOBS, build.job]);
 	if (!green.ok) return `run ${run.id}: ${green.reason}`;
 	if (run.run_attempt !== 1) {
 		// Other jobs may have failed in that attempt, so only this one is judged.
 		const first = listOf(await readRun(run, `attempts/1/jobs?per_page=${MAX_JOBS_PER_PAGE}`), "jobs").filter(
-			job => isObject(job) && job.name === WINDOWS_APP_JOB,
+			job => isObject(job) && job.name === build.job,
 		);
 		if (first.length !== 1 || first[0].conclusion !== "success") {
-			return `run ${run.id}: "${WINDOWS_APP_JOB}" did not pass in the first attempt, whose build is the stored one`;
+			return `run ${run.id}: "${build.job}" did not pass in the first attempt, whose build is the stored one`;
 		}
 	}
-	const kept = listOf(await readRun(run, "artifacts?per_page=100"), "artifacts").some(
-		artifact =>
-			isObject(artifact) &&
-			typeof artifact.name === "string" &&
-			artifact.name.startsWith(`windows-core-${sha}-`) &&
-			artifact.expired === false,
+	const kept = listOf(await readRun(run, "artifacts?per_page=100"), "artifacts").filter(
+		artifact => isObject(artifact) && typeof artifact.name === "string" && artifact.expired === false,
 	);
-	return kept ? "" : `run ${run.id} holds no unexpired windows-core artifact for this commit`;
+	const missing = build.artifacts.filter(name => !kept.some(artifact => artifact.name.startsWith(`${name}-${sha}`)));
+	return missing.length === 0
+		? ""
+		: `run ${run.id} holds no unexpired ${missing.join(" or ")} artifact for this commit`;
 }
 
 /** The array `payload[key]`, or an empty one. */
@@ -333,23 +355,38 @@ function listOf(payload, key) {
 }
 
 /**
- * The newest of `runs` whose Windows core build the release can reuse, else why each cannot. `runs[0]` is already
- * verified and `newestJobs` are its jobs. Its verdict stands whatever is found here: a failed lookup costs the reuse.
+ * For each of `CI_BUILDS`, the newest of `runs` the release can take it from (`<kind>RunId`), else why each cannot
+ * (`<kind>Reason`). `runs[0]` is already verified, and its verdict stands whatever is found here: a failed lookup costs
+ * the reuse.
  *
- * @returns {Promise<{ windowsRunId: number } | { windowsReason: string }>}
+ * @returns {Promise<BuildSources>}
  */
-async function windowsSource(runs, newestJobs, api) {
-	const reasons = [];
-	for (const [index, run] of runs.entries()) {
-		try {
-			const problem = await windowsReuseProblem(run, index === 0 ? newestJobs : undefined, api);
-			if (!problem) return { windowsRunId: run.id };
+async function buildSources(runs, api) {
+	/** @type {Record<string, number | string>} */
+	const sources = {};
+	for (const [kind, build] of Object.entries(CI_BUILDS)) {
+		const reasons = [];
+		for (const run of runs) {
+			let problem;
+			try {
+				problem = await reuseProblem(run, build, api);
+			} catch (error) {
+				problem = `run ${run.id}: ${error instanceof Error ? error.message : String(error)}`;
+			}
+			if (!problem) {
+				sources[`${kind}RunId`] = run.id;
+				break;
+			}
 			reasons.push(problem);
-		} catch (error) {
-			reasons.push(`run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
 		}
+		if (!sources[`${kind}RunId`]) sources[`${kind}Reason`] = reasons.join("; ");
 	}
-	return { windowsReason: reasons.join("; ") };
+	return sources;
+}
+
+/** No run supplies any of `CI_BUILDS`, for one `reason`. @returns {BuildSources} */
+function noBuildSource(reason) {
+	return Object.fromEntries(Object.keys(CI_BUILDS).map(kind => [`${kind}Reason`, reason]));
 }
 
 /**
@@ -367,7 +404,7 @@ async function windowsSource(runs, newestJobs, api) {
  *   apiBase?: string;
  *   maxCandidates?: number;
  * }} options
- * @returns {Promise<{ verified: true; runId: number; macRunId?: number; windowsRunId?: number; windowsReason?: string; reason: string } | { verified: false; reason: string; noQualifyingRun?: true }>}
+ * @returns {Promise<{ verified: true; runId: number; macRunId?: number; reason: string } & BuildSources | { verified: false; reason: string; noQualifyingRun?: true }>}
  */
 export async function verifyCiForSha({
 	repository,
@@ -419,19 +456,25 @@ export async function verifyCiForSha({
 			const jobsPayload = await jobsRes.json();
 			const verdict = verifyRunJobs(jobsPayload, REQUIRED_CI_JOBS);
 			if (verdict.ok) {
-				// A run that cannot supply the Windows build still permits ordinary CI deduplication.
+				// A run that cannot supply a build still permits ordinary CI deduplication.
 				// An older green run may hold the build a newer one, say without `win_e2e`, does not.
-				const readRun = async (of, what) => {
-					const url = `${apiBase}/repos/${repository}/actions/runs/${of.id}/${what}`;
+				/** @type {Map<string, Promise<unknown>>} each lookup once, whichever builds ask for it */
+				const asked = new Map([[jobsUrl, Promise.resolve(jobsPayload)]]);
+				const ask = async (url, what) => {
 					const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 					if (res.status !== 200) throw new Error(`${what.split("?")[0]} API returned HTTP ${res.status}`);
 					return res.json();
 				};
-				const windows = await windowsSource(candidates.slice(index), jobsPayload, { sha, readRun });
+				const readRun = (of, what) => {
+					const url = `${apiBase}/repos/${repository}/actions/runs/${of.id}/${what}`;
+					const answer = asked.get(url) ?? ask(url, what);
+					asked.set(url, answer);
+					return answer;
+				};
 				return {
 					verified: true,
 					runId: run.id,
-					...windows,
+					...(await buildSources(candidates.slice(index), { sha, readRun })),
 					reason: `verified all ${REQUIRED_CI_JOBS.length} required jobs in ci.yml run ${run.id}`,
 				};
 			}
@@ -451,7 +494,7 @@ export async function verifyCiForSha({
 					verified: true,
 					runId: coreOnlyRunId,
 					macRunId: mac.runId,
-					windowsReason: `run ${coreOnlyRunId} is not one dispatch holding every job`,
+					...noBuildSource(`run ${coreOnlyRunId} is not one dispatch holding every job`),
 					reason: `verified ${REQUIRED_CORE_CI_JOBS.length} core jobs in ci.yml run ${coreOnlyRunId} and ${REQUIRED_MAC_CI_JOBS.length} macOS jobs in mac-main.yml run ${mac.runId}`,
 				};
 			}
@@ -538,7 +581,7 @@ export function releaseOnlyParent({ sha, git = runGit }) {
  * (`noQualifyingRun`); an API or payload error fails closed there. Strictly fail-closed: never throws.
  *
  * @param {Parameters<typeof verifyCiForSha>[0] & { git?: (args: string[]) => string }} options
- * @returns {Promise<{ verified: true; runId: number; windowsRunId?: number; windowsReason?: string; sha: string; via: "exact" | "parent"; reason: string } | { verified: false; reason: string }>}
+ * @returns {Promise<{ verified: true; runId: number; sha: string; via: "exact" | "parent"; reason: string } & BuildSources | { verified: false; reason: string }>}
  */
 export async function verifyReleaseCi({ git = runGit, ...options }) {
 	try {
@@ -554,7 +597,7 @@ export async function verifyReleaseCi({ git = runGit, ...options }) {
 		return {
 			verified: true,
 			runId: parent.runId,
-			windowsReason: `the green run is the parent's (${release.parent}), not this commit's own`,
+			...noBuildSource(`the green run is the parent's (${release.parent}), not this commit's own`),
 			sha: release.parent,
 			via: "parent",
 			reason: `${parent.reason} on parent ${release.parent}; the commit changes only ${release.files.join(", ") || "nothing"}`,
@@ -565,9 +608,31 @@ export async function verifyReleaseCi({ git = runGit, ...options }) {
 	}
 }
 
-/** What a release without the reuse costs, and why it happens. */
-function rebuildNote(reason) {
-	return `This release rebuilds the Windows core, about 5 minutes on its longest path: ${reason}.`;
+/** What a release costs for each of `CI_BUILDS` no run supplies, and why. */
+function rebuildNotes(result) {
+	return Object.entries(CI_BUILDS)
+		.filter(([kind]) => !result[`${kind}RunId`])
+		.map(([kind, build]) => `This release ${build.without}: ${result[`${kind}Reason`]}.`);
+}
+
+/**
+ * What `--sha` says about a verdict: ready only when the release repeats none of what the commit's CI run did.
+ *
+ * @param {string} sha
+ * @param {Awaited<ReturnType<typeof verifyReleaseCi>>} result
+ */
+export function readiness(sha, result) {
+	const repeats = result.verified
+		? rebuildNotes(result)
+		: [`the release runs every test group again: ${result.reason}`];
+	if (repeats.length > 0) return { ready: false, lines: repeats.map(note => `NOT READY ${sha}: ${note}`) };
+	const builds = Object.entries(CI_BUILDS).map(([kind, build]) => `run ${result[`${kind}RunId`]} ${build.name}`);
+	return {
+		ready: true,
+		lines: [
+			`READY ${sha}: ci.yml run ${result.runId} covers the test groups, ${builds.join(", ")}. The Tauri hosts carry the version, so every release compiles them, in under 5 minutes.`,
+		],
+	};
 }
 
 /** The answer `prepare` will reach for `commit`, from a checkout and before the push that starts the release. */
@@ -576,14 +641,9 @@ async function checkBeforePush(commit) {
 	const sha = run("git", ["rev-parse", "--verify", `${commit}^{commit}`]);
 	const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
 	const result = await verifyReleaseCi({ repository, sha, token: run("gh", ["auth", "token"]) });
-	if (!result.verified) console.log(`NOT READY ${sha}: the release runs every test group again: ${result.reason}`);
-	else if (!result.windowsRunId) console.log(`NOT READY ${sha}: ${rebuildNote(result.windowsReason)}`);
-	else {
-		console.log(
-			`READY ${sha}: ci.yml run ${result.runId} covers the test groups, run ${result.windowsRunId} the Windows core build.`,
-		);
-	}
-	if (!result.verified || !result.windowsRunId) process.exitCode = 1;
+	const { ready, lines } = readiness(sha, result);
+	console.log(lines.join("\n"));
+	if (!ready) process.exitCode = 1;
 }
 
 async function main() {
@@ -618,11 +678,14 @@ async function main() {
 		fs.writeFileSync(viaFile, `${result.verified ? result.via : ""}\n`, "utf8");
 	}
 	if (result.verified) {
-		if (result.via === "exact" && result.windowsRunId && process.env.GITHUB_OUTPUT) {
-			fs.appendFileSync(process.env.GITHUB_OUTPUT, `windows_run=${result.windowsRunId}\n`);
+		for (const [kind, build] of Object.entries(CI_BUILDS)) {
+			const run = result[`${kind}RunId`];
+			if (result.via === "exact" && run && process.env.GITHUB_OUTPUT) {
+				fs.appendFileSync(process.env.GITHUB_OUTPUT, `${build.output}=${run}\n`);
+			}
 		}
-		// `scripts/watch-run.ts` prints this as soon as `prepare` ends.
-		if (result.windowsReason) console.log(`::warning::${rebuildNote(result.windowsReason)}`);
+		// `scripts/watch-run.ts` prints these as soon as `prepare` ends.
+		for (const note of rebuildNotes(result)) console.log(`::warning::${note}`);
 		const which = result.via === "exact" ? `${sha}` : `parent ${result.sha} of ${sha}`;
 		console.log(
 			`::notice::ci.yml run ${result.runId} verified all ${REQUIRED_CI_JOBS.length} required jobs for ${which} (${result.reason}); skipping duplicate test jobs in release.yml.`,

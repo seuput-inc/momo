@@ -364,30 +364,7 @@ jobs:
       - uses: ./.github/actions/tauri-shell
       - run: bun run build
       # The memory binary, built or restored from its cache and checked, as in release.yml's win job.
-      - id: memory-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
-        with:
-          toolchain: "1.95"
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/memory
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        name: Build the memory binary
-        run: bun run build:memory
-      - if: steps.memory-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: resources/ai-memory-bin
-          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
-      - if: steps.memory-cache.outputs.cache-hit == 'true'
-        name: Check the cached memory binary
-        run: bun run build:memory -- --check
+      - uses: ./.github/actions/memory
       - name: Unpack the pinned agent-desktop
         run: bun run build:agent-desktop
       - name: Package

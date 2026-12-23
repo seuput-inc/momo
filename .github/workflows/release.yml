@@ -91,7 +91,9 @@ jobs:
       ci_verified: ${{ steps.meta.outputs.ci_verified }}
       # Which green ci.yml run stood for the commit when `ci_verified` is true: `exact` (its own) or `parent`.
       ci_verified_via: ${{ steps.meta.outputs.ci_verified_via }}
+      # The commit's own dev CI run whose Windows core and memory builds, or macOS memory build, this release takes.
       windows_run: ${{ steps.meta.outputs.windows_run }}
+      mac_memory_run: ${{ steps.meta.outputs.mac_memory_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -473,6 +475,8 @@ jobs:
           test-automation: ${{ matrix.kind == 'test-automation' && 'true' || 'false' }}
       - if: matrix.kind == 'memory'
         uses: ./.github/actions/memory
+        with:
+          ci-run: ${{ needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'exact' && needs.prepare.outputs.windows_run || '' }}
       - if: matrix.path
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -513,6 +517,8 @@ jobs:
         with:
           builder: "true"
       - uses: ./.github/actions/memory
+        with:
+          ci-run: ${{ needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'exact' && needs.prepare.outputs.mac_memory_run || '' }}
       # The release Tauri host (system WebView), rollback launcher : built/restored right here in
       # parallel with `build` (out/) and `bins-mac` (momo-bin) because `mac` is its sole consumer on macOS.
       - uses: ./.github/actions/tauri-shell
