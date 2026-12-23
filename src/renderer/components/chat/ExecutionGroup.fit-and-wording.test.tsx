@@ -281,10 +281,10 @@ describe("more/less wording (#33)", () => {
 });
 
 describe("running label (#34)", () => {
-	it("labels the live disclosure and its tool in the UI language", async () => {
+	it("labels the live tool in the UI language", async () => {
 		setLanguage("ko");
 		await mountGroup([["one", entry({ args: { command: "sleep 5" } })]]);
-		expect(container.querySelector(".omp-work-steps-toggle")?.getAttribute("aria-label")).toContain("1개 실행 중");
+		expect(container.querySelector(".omp-execution-group-header")).toBeNull();
 		expect(container.querySelector(".omp-tool-header")?.textContent).toContain("실행 중");
 	});
 });

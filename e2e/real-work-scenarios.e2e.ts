@@ -41,8 +41,8 @@ const SCENARIOS: ReadonlyArray<{ name: string; prompt: string; during?: (page: P
 			during: async (page, tab) => {
 				// Stock may move a long command to the background after a few seconds (18.10+),
 				// which ends the step before it can go silent; either outcome is a valid capture.
-				const clock = page.locator(".omp-live-step .omp-work-clock").filter({ hasText: "No output for" });
-				const backgrounded = page.locator(".omp-live-step").filter({ hasText: /Background|백그라운드/ });
+				const clock = page.locator(".omp-live-step > .omp-work-sub").filter({ hasText: "No output for" });
+				const backgrounded = page.locator(".omp-execution-group").filter({ hasText: /Background|백그라운드/ });
 				await expect(clock.or(backgrounded).first()).toBeVisible({ timeout: 120_000 });
 				await capture(page, "silent-running");
 				await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "abort" }), tab);
@@ -130,13 +130,14 @@ async function installCardProbe(page: Page): Promise<void> {
 				}
 				const group = card.parentElement;
 				if (group?.hasAttribute("data-live-steps")) {
-					const arc = group.querySelector(
-						'.omp-work-steps-toggle [data-working-arc="turn"] .omp-working-arc-stroke',
-					);
+					const marks = group.querySelectorAll('[data-step-state="running"], .omp-live-step > .omp-work-sub');
 					if (
-						!arc?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
-						!arc.getBoundingClientRect().width ||
-						!arc.getBoundingClientRect().height
+						![...marks].some(
+							mark =>
+								mark.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+								mark.getBoundingClientRect().width &&
+								mark.getBoundingClientRect().height,
+						)
 					)
 						probe.missingProgress++;
 				} else {
@@ -265,7 +266,7 @@ test("real omp work scenarios on the small model", async () => {
 		// Whatever the model does, the thinking head or live disclosure stays visible.
 		for (const [name, probe] of Object.entries(probes)) {
 			expect.soft(probe.minNarrative, `${name} narrative visibility`).toBeGreaterThanOrEqual(0.999);
-			expect.soft(probe.missingProgress, `${name} frames without a visible running arc`).toBe(0);
+			expect.soft(probe.missingProgress, `${name} frames without visible progress`).toBe(0);
 		}
 		const tabs = await page.evaluate(() => window.omp.tabs.list());
 		await fs.writeFile(path.join(evidence, "tabs.json"), JSON.stringify(tabs, null, 2));

@@ -4,7 +4,7 @@ import {
 	type ReactNode,
 	useCallback,
 	useEffect,
-	useId,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -29,7 +29,7 @@ import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { Badge, Collapse, CopyButton, DisclosureButton, WorkingArc } from "../common";
+import { Badge, CopyButton } from "../common";
 import { sessionCost } from "../layout/session-metrics";
 import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer";
 import { getToolActivity } from "../tools/index";
@@ -127,7 +127,7 @@ export function WorkFrame({ className, ...props }: ComponentPropsWithRef<"sectio
 export function ExecutionGroup({
 	children,
 	className,
-	expanded,
+	expanded: requestedExpanded,
 	failureCount = 0,
 	live = false,
 	usage,
@@ -156,7 +156,6 @@ export function ExecutionGroup({
 	useEffect(() => {
 		if (revealRequest) setReveal({ key: revealRequest.key });
 	}, [revealRequest]);
-	useEffect(() => (reveal && expanded ? revealStep(sectionRef.current, reveal.key) : undefined), [reveal, expanded]);
 	const setPanelTab = useUiStore(state => state.setPanelTab);
 	const liveGoal = useSessionStore(state => (live ? state.goal?.objective : undefined));
 	const cwd = useSessionStore(state => state.cwd);
@@ -287,6 +286,10 @@ export function ExecutionGroup({
 		stopped: stoppedAt !== undefined,
 		turnFailed: lastOfWork && sharedScope?.failedEnd === true,
 	});
+	const inlineSteps = state === "running" && toolCallIds.length > skipped;
+	// Remember the reader's choice for the finished card. Live tools always use the short list.
+	const expanded = requestedExpanded && !inlineSteps;
+	useEffect(() => (reveal && expanded ? revealStep(sectionRef.current, reveal.key) : undefined), [reveal, expanded]);
 	const totalSteps = Math.max(0, stepCount - skipped);
 	const plural = totalSteps === 1 ? "" : "s";
 	// Every fact of a finished card, for the head button's accessible name and Copy summary. The head itself draws its
@@ -471,42 +474,34 @@ export function ExecutionGroup({
 	const lanes = new Set(agents.map(agent => agent.id));
 	const shownNotes = notes?.filter(note => !settlesLanesOnly(note, lanes));
 	const counts = shownParts.map(part => part.label).join(" · ");
-	const stepsId = useId();
-	const inlineSteps = state === "running" && toolCallIds.length > skipped;
-	// React detaches the old disclosure before removing it. Transfer only its own focus,
-	// never focus belonging to the composer or an individual tool.
-	const restoreToggleFocus = useRef(false);
-	const toggleRef = useCallback((button: HTMLButtonElement | null) => {
-		if (!button) return;
-		const doc = button.ownerDocument;
-		if (restoreToggleFocus.current && doc.activeElement === doc.body) button.focus({ preventScroll: true });
-		restoreToggleFocus.current = false;
+	// Only hand off focus if the element disappearing from this card owned it.
+	const restoreFocus = useRef(false);
+	const trackFocus = useCallback((element: HTMLElement | null) => {
+		if (!element) return;
 		return () => {
-			restoreToggleFocus.current = doc.activeElement === button;
+			if (element.contains(element.ownerDocument.activeElement)) restoreFocus.current = true;
 		};
 	}, []);
+	useLayoutEffect(() => {
+		if (!restoreFocus.current) return;
+		restoreFocus.current = false;
+		const section = sectionRef.current;
+		if (!section || section.ownerDocument.activeElement !== section.ownerDocument.body) return;
+		section
+			.querySelector<HTMLElement>(
+				inlineSteps ? ".omp-execution-group-body .omp-tool-header" : ".omp-execution-group-header",
+			)
+			?.focus({ preventScroll: true });
+	}, [inlineSteps]);
 	const toggle = () => {
 		if (expanded) setReveal(null);
 		onExpandedChange(!expanded);
 	};
 	const label = `${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`;
-	const header = inlineSteps ? (
-		<DisclosureButton
-			ref={toggleRef}
-			aria-label={label}
-			aria-controls={stepsId}
-			className="omp-execution-group-header omp-work-steps-toggle"
-			chevronClassName="size-(--sc-icon-sm)"
-			inline
-			onToggle={toggle}
-			open={expanded}
-		>
-			<WorkingArc state="turn" />
-		</DisclosureButton>
-	) : (
+	const header = inlineSteps ? null : (
 		// controls-ok: the omp-execution-group-header class draws the whole control
 		<button
-			ref={toggleRef}
+			ref={trackFocus}
 			aria-expanded={expanded}
 			data-row-hit
 			className={cx(
@@ -530,7 +525,7 @@ export function ExecutionGroup({
 						</span>
 					) : null}
 					{shownParts.length ? (
-						<span aria-atomic="true" aria-live="polite" className="omp-execution-group-summary" role="status">
+						<span className="omp-execution-group-summary" role={state === "running" ? undefined : "status"}>
 							{shownParts.map(({ label, icon: Icon, count }, index) => (
 								<span className="omp-summary-part" key={label}>
 									{index ? " · " : null}
@@ -905,7 +900,7 @@ export function ExecutionGroup({
 				mark={mark}
 				compactCounts={toolCount ? counts : undefined}
 				summaryRow={
-					inlineSteps ? null : canCopy ? (
+					canCopy ? (
 						<>
 							{copyButton}
 							{header}
@@ -924,31 +919,27 @@ export function ExecutionGroup({
 				notes={shownNotes}
 				headline={headline}
 				runStartedAt={clock.startedAt}
-			/>
-			{(live || inlineSteps || expanded) && (
-				<StepRevealContext.Provider value={reveal}>
-					<div className="omp-execution-group-body" id={stepsId}>
-						{routedSkills?.length ? (
-							<Collapse open={expanded}>
-								{routedSkills.map(name => (
-									<div
-										key={name}
-										className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
-									>
-										<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
-										<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
-										<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
-									</div>
-								))}
-							</Collapse>
-						) : null}
-						<div className={inlineSteps ? "omp-work-timeline" : undefined}>
-							{inlineSteps ? header : null}
+			>
+				{(live || inlineSteps || expanded) && (
+					<StepRevealContext.Provider value={reveal}>
+						<div className="omp-execution-group-body" ref={inlineSteps ? trackFocus : undefined}>
+							{expanded && routedSkills?.length
+								? routedSkills.map(name => (
+										<div
+											key={name}
+											className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+										>
+											<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
+											<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
+											<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
+										</div>
+									))
+								: null}
 							{children}
 						</div>
-					</div>
-				</StepRevealContext.Provider>
-			)}
+					</StepRevealContext.Provider>
+				)}
+			</LiveStepPeek>
 		</WorkFrame>
 	);
 }

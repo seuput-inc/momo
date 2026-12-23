@@ -6,7 +6,7 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useMessagesStore } from "../../stores/messages";
 import { useSubagentsStore } from "../../stores/subagents";
-import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
+import { selectToolEntry, type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
 import { buildHistoryRows } from "./chat-stream-utils";
 import { runSpan } from "./work/work-run";
 
@@ -24,6 +24,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 // React DOM and the card load after the linkedom globals.
 const { createRoot } = await import("react-dom/client");
 const { ExecutionGroup } = await import("./ExecutionGroup");
+const { ToolCard } = await import("../tools/ToolCard");
 let root: Root | undefined;
 let container: HTMLElement | undefined;
 
@@ -55,7 +56,11 @@ async function mount(toolCallIds: string[], live: boolean, stoppedAt?: number) {
 					toolCallIds={toolCallIds}
 					stoppedAt={stoppedAt}
 				>
-					<div />
+					{live &&
+						toolCallIds.map(id => {
+							const entry = selectToolEntry(useToolsStore.getState(), id);
+							return entry && <ToolCard key={id} toolCallId={id} toolName={entry.toolName} args={entry.args} />;
+						})}
 				</ExecutionGroup>
 			</I18nProvider>,
 		),
@@ -115,7 +120,7 @@ describe("work card truth through a run", () => {
 		expect(container?.querySelector(".omp-work-sub")?.textContent).toBe("Waiting for your answer");
 	});
 
-	it("keeps a command's output on the stage while agents spawned beside it have nothing to show", async () => {
+	it("opens a running command's output alongside the agent lane", async () => {
 		useToolsStore.setState({
 			...toolEntriesState([
 				["build", tool("bash", { command: "bun run build" }, false, 1_000)],
@@ -137,8 +142,11 @@ describe("work card truth through a run", () => {
 		await mount(["build", "agents"], true);
 		const card = container?.querySelector(".omp-live-step");
 		expect(card?.querySelector(".omp-work-card-button")?.textContent).toContain("Scout");
-		expect(card?.querySelectorAll(".omp-work-parallel-row")).toHaveLength(2);
-		expect(card?.querySelector(".omp-work-stage [data-incoming]")?.textContent).toContain("bundling renderer…");
+		expect(container?.querySelectorAll('[data-step-state="running"]')).toHaveLength(2);
+		await act(async () =>
+			container?.querySelector<HTMLButtonElement>('[data-tool-call-id="build"] .omp-tool-header')?.click(),
+		);
+		expect(container?.querySelector('[data-tool-call-id="build"]')?.textContent).toContain("bundling renderer…");
 	});
 
 	it("runs a cut-off run's clock to its last call, not its last answer", () => {

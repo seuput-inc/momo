@@ -2383,68 +2383,15 @@ html[data-input="touch"]
 	padding-block: 0;
 }
 
-/* The first line's leading chevron opens the whole run. Keep its hit box
-   separate from the trailing disclosures that open individual tools. */
-.omp-work-timeline {
-	--work-toggle: var(--sc-control-sm);
-	--work-row: var(--sc-control-lg);
-	position: relative;
-	display: grid;
-	grid-template-columns: var(--work-toggle) minmax(0, 1fr);
-	align-items: start;
-}
-
-.omp-work-timeline > .omp-process-group {
-	display: contents;
-}
-
-.omp-work-timeline > .omp-process-group > * {
-	grid-column: 2;
-}
-
-/* In the full list, reasoning before the first tool precedes its disclosure too. */
-.omp-work-timeline > .omp-process-group > [data-before-tool] {
-	order: -1;
-}
-
-.omp-work-steps-toggle {
-	position: relative;
-	grid-column: 1;
-	margin-block-start: calc((var(--work-row) - var(--work-toggle)) / 2);
-	width: var(--work-toggle);
-	height: var(--work-toggle);
-	display: grid;
-	place-items: center;
-	color: var(--sc-working);
-	border-radius: var(--sc-radius-sm);
-}
-
-.omp-work-steps-toggle > * {
-	grid-area: 1 / 1;
-}
-
-.omp-work-steps-toggle .omp-working-arc {
-	font-size: var(--sc-control-sm);
-}
-
-.omp-work-steps-toggle:hover {
-	background: var(--sc-surface-input);
-}
-
 html[data-shell="phone"] .omp-execution-group[data-live-steps] > .omp-live-step {
 	margin: 0;
-}
-
-html[data-input="touch"] .omp-work-timeline {
-	--work-row: var(--sc-touch-target);
-	--work-toggle: var(--work-row);
 }
 
 .omp-execution-group-body .omp-process-group::before {
 	content: "";
 	position: absolute;
 	inset-block: var(--sc-space-4);
-	inset-inline-start: calc(var(--work-toggle, 0px) + var(--sc-space-2) + var(--sc-icon-sm) / 2);
+	inset-inline-start: calc(var(--sc-space-2) + var(--sc-icon-sm) / 2);
 	width: var(--sc-hairline);
 	background: var(--sc-line-strong);
 	pointer-events: none;

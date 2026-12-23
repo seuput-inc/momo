@@ -482,7 +482,7 @@ describe("StepGroups", () => {
 			expect(rows()).toHaveLength(2);
 		});
 
-		it("keeps the only tool row beside the disclosure when earlier reasoning precedes a staged call", async () => {
+		it("keeps the only tool row when earlier reasoning precedes a staged call", async () => {
 			const history = [assistant([{ type: "thinking", thinking: "Preparing" }])];
 			await show(history, true);
 			await act(async () => {
@@ -500,8 +500,8 @@ describe("StepGroups", () => {
 				);
 			});
 			expect(cards()).toEqual(["a"]);
-			expect(rows()[0]?.hasAttribute("data-before-tool")).toBe(true);
-			expect(rows()[1]?.hasAttribute("data-before-tool")).toBe(false);
+			expect(rows()).toHaveLength(2);
+			expect(rows()[1]?.querySelector('[data-tool-call-id="a"]')).not.toBeNull();
 		});
 
 		it("leaves off its last row while the live stage shows that call running, then lists it there", async () => {

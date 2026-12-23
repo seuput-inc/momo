@@ -1,9 +1,12 @@
 # Work card — timeline, findings and checks
 
-A live card (#995) shows up to three whole tool rows. Running calls and a call waiting for
-approval get priority. Recent results fill the remaining places in chronological order.
-The chevron beside the first tool opens the full list, including earlier reasoning. Each tool
-keeps its own time. See [ChatStream.live-work.test.tsx](../src/renderer/components/chat/ChatStream.live-work.test.tsx).
+A live card (#995) starts with a thinking header. The first tool replaces that header with
+up to three rows aligned with the finished timeline. Each tool keeps its own time, status
+and trailing disclosure. Running calls and approvals take priority. Recent results fill
+the remaining places and the rows stay in chronological order. Between calls the same
+limit includes one wait or thinking row. Only the finished summary opens the full list.
+If the reader opened the thinking header, that choice takes effect again on completion.
+See [ChatStream.live-work.test.tsx](../src/renderer/components/chat/ChatStream.live-work.test.tsx).
 
 A folded finished group shows activity, findings and recorded [usage](../src/renderer/lib/turn-meter.ts)
 (tokens and known cost). It mounts the timeline only when opened. The folded verdict keeps its cause

@@ -342,7 +342,15 @@ describe("what the run leaned on", () => {
 		expect(chip("skills")?.getAttribute("aria-label")).toBe("Skills used: review, how");
 	});
 
-	it.each([true, false])("counts distinct skill names and memory calls in the disclosure (live=%s)", async live => {
+	it("leaves no empty skill wrapper in the folded live card", async () => {
+		await mount([], true, { routedSkills: ["release-check"] });
+		expect(container.querySelector(".omp-execution-group-body:empty")).not.toBeNull();
+		expect(container.querySelector('.omp-work-status[data-state="running"]')).not.toBeNull();
+		await click(container.querySelector(".omp-execution-group-header") as HTMLElement);
+		expect(body()?.textContent).toContain("Skill applied automatically release-check");
+	});
+
+	it.each([true, false])("keeps the skill and memory counts for the finished disclosure (live=%s)", async live => {
 		await mount(
 			[
 				["skill-1", read("skill://release-check", 0)],
@@ -353,6 +361,11 @@ describe("what the run leaned on", () => {
 			live,
 			{ routedSkills: ["release-check", "qa"] },
 		);
+		if (live) {
+			expect(container.querySelector(".omp-execution-group-header, .omp-routed-skill")).toBeNull();
+			expect(body()?.textContent).toContain("patch");
+			return;
+		}
 		const header = container.querySelector(".omp-execution-group-header") as HTMLElement;
 		expect(header.getAttribute("aria-label")).toContain("4 tools · 2 skills · 2 memory actions");
 		await click(header);

@@ -63,6 +63,7 @@ async function installProbe(page: Page): Promise<void> {
 			transitions: [] as { at: number; card: number; pane: string; sig: string }[],
 			clocks: [] as { at: number; card: number; clock: string }[],
 			minNarrative: {} as Record<number, number>,
+			missingProgress: 0,
 			mounts: 0,
 		};
 		Reflect.set(window, "__cardProbe", probe);
@@ -98,13 +99,25 @@ async function installProbe(page: Page): Promise<void> {
 				}
 				const pane = group.closest<HTMLElement>("[data-tab-id]")?.dataset.tabId ?? "";
 				const head = card.querySelector<HTMLElement>(":scope > .omp-work-head");
+				if (group.dataset.state === "running" && group.checkVisibility({ checkVisibilityCSS: true })) {
+					const marks = group.querySelectorAll(
+						'.omp-work-status[data-state="running"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
+					);
+					if (
+						![...marks].some(
+							mark =>
+								mark.checkVisibility({ checkVisibilityCSS: true }) && mark.getBoundingClientRect().height > 0,
+						)
+					)
+						probe.missingProgress++;
+				}
 				const opacity = (selector: string) => {
 					const layer = head?.querySelector<HTMLElement>(`.omp-work-frame${selector}`);
 					return layer ? Number(getComputedStyle(layer).opacity) : 1;
 				};
 				const incoming = opacity("[data-incoming]");
 				const visible = incoming + opacity("[data-outgoing]") * (1 - incoming);
-				probe.minNarrative[id] = Math.min(probe.minNarrative[id] ?? 1, visible);
+				if (head) probe.minNarrative[id] = Math.min(probe.minNarrative[id] ?? 1, visible);
 				const narrative = head
 					? text(head, "[data-incoming] .omp-work-narrative") || text(head, ".omp-work-narrative")
 					: "";
@@ -134,6 +147,7 @@ async function installProbe(page: Page): Promise<void> {
 async function saveProbe(page: Page, name: string): Promise<void> {
 	const probe = await page.evaluate(() => Reflect.get(window, "__cardProbe"));
 	await fs.writeFile(path.join(OUT, `${name}-probe.json`), JSON.stringify(probe, null, 1));
+	expect(probe.missingProgress, "frames without visible progress").toBe(0);
 }
 
 async function capture(page: Page, name: string): Promise<void> {
@@ -402,7 +416,9 @@ test("a compaction during a run", async () => {
 			await run.op({ op: "end", id: `b${index}`, text: `step ${index} ok` });
 		}
 		await run.op({ op: "call", id: "b4", name: "bash", args: { command: "step 4", intent: "Step 4" } });
-		const before = await cards(page).last().locator(".omp-execution-group-header").getAttribute("aria-label");
+		const active = cards(page).last().locator('[data-tool-call-id="b4"] .omp-tool-header');
+		await expect(active.locator('[data-step-state="running"]')).toBeVisible();
+		const before = await active.textContent();
 		await run.op({ op: "compact-start" });
 		await capture(page, "compact-1-compacting");
 		await run.op({ op: "compact-end" });
@@ -410,7 +426,7 @@ test("a compaction during a run", async () => {
 		await capture(page, "compact-2-compacted");
 		const mid = {
 			cards: await cards(page).count(),
-			summary: await cards(page).last().locator(".omp-execution-group-header").getAttribute("aria-label"),
+			tool: await active.textContent(),
 		};
 		await run.op({ op: "end", id: "b4", text: "step 4 ok" });
 		await run.op({ op: "call", id: "b5", name: "bash", args: { command: "step 5", intent: "Step 5" } });
@@ -637,18 +653,17 @@ for (const [language, theme] of [
 		try {
 			await startFlow(page);
 			const run = driver(page, await activeTab(page));
-			const stage = page.locator(".omp-work-stage .omp-live-work-heading > span.shrink-0").last();
+			const group = cards(page).last();
 			await run.op({ op: "call", id: "e1", name: "eval", args: { code: "1 + 1", language: "js" } });
 			await expect(cards(page).last().locator(".omp-work-head")).toHaveCount(0);
-			await cards(page).last().locator(".omp-work-steps-toggle").click();
-			await expect(stage).toBeVisible();
+			await expect(group.locator('[data-tool-call-id="e1"] [data-step-state="running"]')).toBeVisible();
 			await capture(page, `${name}-1-eval`);
 			await run.op({ op: "end", id: "e1", text: "2" });
 			await run.op({ op: "call", id: "s1", name: "bash", args: { command: "sleep 60" } });
-			const silent = page.locator(".omp-work-stage .omp-work-silent");
+			const silent = group.locator('[data-tool-call-id="s1"] [data-step-state="running"]');
 			await expect(silent).toBeVisible();
 			await capture(page, `${name}-2-silent`);
-			await expect(silent.locator(".omp-work-clock[data-stalled='true']")).toBeVisible({ timeout: 15_000 });
+			await expect(group.locator(".omp-live-step > .omp-work-sub")).toBeVisible({ timeout: 15_000 });
 			await capture(page, `${name}-3-stalled`);
 			await run.op({ op: "end", id: "s1", text: "(no output)" });
 			await run.op({

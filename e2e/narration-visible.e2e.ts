@@ -59,7 +59,8 @@ test("text a reply writes beside its tool calls stays visible in the chat, live,
 		await expect(
 			page
 				.locator(".omp-execution-group[data-live-steps] .omp-tool-header")
-				.filter({ hasText: "Running the tests" }),
+				.filter({ hasText: "Running the tests" })
+				.locator('[data-step-state="running"]'),
 		).toBeVisible({
 			timeout: 30_000,
 		});
@@ -134,7 +135,8 @@ test("the text shows once after coming back to a run that went on with a reply t
 		await expect(
 			pane
 				.locator(".omp-execution-group[data-live-steps] .omp-tool-header")
-				.filter({ hasText: "Reviewing the diff" }),
+				.filter({ hasText: "Reviewing the diff" })
+				.locator('[data-step-state="running"]'),
 		).toBeVisible({
 			timeout: 30_000,
 		});

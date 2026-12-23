@@ -222,7 +222,7 @@ describe("streaming row to history row", () => {
 		expect(card).not.toBeNull();
 		expect(narrative()).toBe("Thinking…");
 		expect(card?.querySelector('.omp-work-status[data-state="running"]')).not.toBeNull();
-		expect(card?.querySelector(".omp-work-steps-toggle")).toBeNull();
+		expect(card?.querySelector(".omp-execution-group-header")).not.toBeNull();
 		// message_end, in one commit: the reply leaves the stream and its call lands in the row
 		// the transcript renders at the same key.
 		const args = { command: "ls", intent: "Listing files" };
@@ -279,7 +279,7 @@ describe("screen reader outcome", () => {
 	});
 });
 
-describe("the opened live card's step list", () => {
+describe("the live card after opening the thinking header", () => {
 	const said = (id: string, command: string, intent?: string): AgentMessage[] => [
 		{
 			role: "assistant",
@@ -308,21 +308,102 @@ describe("the opened live card's step list", () => {
 			card.getAttribute("data-tool-call-id"),
 		);
 
-	it("lists the running call in the stage only, by the key the list uses", async () => {
+	it("lists the running call once even if the reader expanded the thinking header", async () => {
 		await tools([
 			["ls", call("bash", { command: "ls" }, { status: "done", endTime: 2 })],
 			["run", call("bash", { command: "sleep 60" }, { startTime: 3 })],
 		]);
 		await show(live([...said("ls", "ls"), said("run", "sleep 60")[0]!], ["ls", "run"]));
-		expect(listed()).toEqual(["ls"]);
-		expect(container.querySelector(".omp-work-stage")?.textContent).toContain("sleep 60");
+		expect(listed()).toEqual(["ls", "run"]);
+		expect(container.querySelector(".omp-work-stage, .omp-execution-group-header")).toBeNull();
+		expect(container.querySelector('[data-tool-call-id="run"] [data-step-state="running"]')).not.toBeNull();
 	});
 
 	it("keeps the running call listed while it is the only step, so the opened list is never empty", async () => {
 		await tools([["run", call("bash", { command: "sleep 60" })]]);
 		await show(live([said("run", "sleep 60")[0]!], ["run"]));
-		expect(container.querySelector(".omp-work-stage")?.textContent).toContain("sleep 60");
+		expect(container.querySelector(".omp-work-stage, .omp-execution-group-header")).toBeNull();
+		expect(container.querySelector('[data-tool-call-id="run"] [data-step-state="running"]')).not.toBeNull();
 		expect(listed()).toEqual(["run"]);
+	});
+
+	it("opens only the agent the reader picks while leaving the live row in place", async () => {
+		const args = { tasks: [{ name: "Scout" }] };
+		await tools([["task", call("task", args)]]);
+		useSubagentsStore.getState().setSnapshots([agent("Scout", 0, "task")]);
+		useSubagentsStore
+			.getState()
+			.surface("Scout")
+			.setState(toolEntriesState([["child", call("bash", { command: "echo child" })]]));
+		await show(
+			live(
+				[
+					{
+						role: "assistant",
+						timestamp: 1,
+						content: [{ type: "toolCall", id: "task", name: "task", arguments: args }],
+					},
+				],
+				["task"],
+			),
+		);
+		const lane = container.querySelector<HTMLButtonElement>(".omp-work-card-button");
+		expect(lane?.querySelector('[data-state="running"]')).not.toBeNull();
+		expect(container.querySelector(".omp-work-stage")).toBeNull();
+		await act(async () => lane?.click());
+		expect(container.querySelector(".omp-work-stage")?.textContent).toContain("echo child");
+		expect(listed()).toEqual(["task"]);
+		await act(async () => lane?.click());
+		expect(container.querySelector('.omp-work-stage-shell[data-open="true"]')).toBeNull();
+		expect(container.querySelector('[data-tool-call-id="task"] [data-step-state="running"]')).not.toBeNull();
+	});
+
+	it("announces a stall once and counts its visible warning toward the preview", async () => {
+		const ids = ["a", "b", "c"];
+		await tools(ids.map(id => [id, call("bash", { command: id }, id === "c" ? {} : { status: "done", endTime: 2 })]));
+		await show(
+			live(
+				ids.flatMap(id => said(id, id)),
+				ids,
+			),
+		);
+		expect(listed()).toEqual(ids);
+		const status = () => container.querySelector(".omp-live-step > [role=status]")?.textContent;
+		expect(status()).toBe("");
+		await act(async () => vi.advanceTimersByTime(12_000));
+		expect(sub()).toContain("No output for 12s");
+		expect(status()).toContain("No output for 10s");
+		expect(listed()).toEqual(["b", "c"]);
+		await act(async () => vi.advanceTimersByTime(1_000));
+		expect(status()).toContain("No output for 10s");
+		expect(container.querySelector(".omp-thinking-state")).toBeNull();
+	});
+
+	it("limits a previously expanded card to three rows, reserving one for a single wait", async () => {
+		const ids = ["a", "b", "c", "d", "e"];
+		const done = { status: "done" as const, endTime: 2 };
+		const history = ids.flatMap(id => said(id, id));
+		await tools(ids.map(id => [id, call("bash", { command: id }, id === "a" ? {} : done)]));
+		await show(live(history, ids));
+		expect(listed()).toEqual(["a", "d", "e"]);
+		expect(container.querySelectorAll('[data-step-state="running"]')).toHaveLength(1);
+		expect(container.querySelector(".omp-execution-group-header, .omp-thinking-state")).toBeNull();
+		const last = container.querySelector('[data-tool-call-id="e"]');
+		await tools(ids.map(id => [id, call("bash", { command: id }, done)]));
+		await flush();
+		expect(listed()).toEqual(["d", "e"]);
+		expect(container.querySelectorAll(".omp-thinking-state")).toHaveLength(1);
+		await act(async () =>
+			useMessagesStore.setState(state => ({
+				turnMeter: { ...state.turnMeter, modelWaitSince: Date.now() - 120000 },
+			})),
+		);
+		await flush();
+		expect(container.querySelector(".omp-work-sub")?.textContent).toContain("Waiting for the model");
+		expect(container.querySelector(".omp-thinking-state")).toBeNull();
+		expect(listed()).toEqual(["d", "e"]);
+		expect(container.querySelector('[data-tool-call-id="e"]')).toBe(last);
+		expect(container.querySelector('[role="status"]')?.textContent).toBe("");
 	});
 
 	it("adds a same-intent call after the shown row instead of regrouping it", async () => {
