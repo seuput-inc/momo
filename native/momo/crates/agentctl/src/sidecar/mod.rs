@@ -2358,11 +2358,18 @@ async fn stop_lanes(
     let mut told = 0;
     let mut exits = Vec::new();
     for inbox in inboxes {
-        let (reply, answer) = oneshot::channel();
+        let (reply, mut answer) = oneshot::channel();
         if inbox.send(message(reply)).is_err() {
             continue;
         }
-        if let Ok(stopped) = answer.await {
+        // A send racing Lane::end can land after the final drain. Holding the inbox
+        // then keeps the unanswered message alive. The lane replies before closing,
+        // so keep any receipt that arrived between polling the answer and the close.
+        let stopped = tokio::select! {
+            result = &mut answer => result.ok(),
+            () = inbox.closed() => answer.try_recv().ok(),
+        };
+        if let Some(stopped) = stopped {
             told += stopped.told;
             exits.extend(stopped.done);
         }

@@ -2527,6 +2527,53 @@ async fn disposing_ends_the_omp_through_its_stdin_and_answers_the_open_request_a
 }
 
 #[tokio::test]
+async fn shutdown_finishes_on_inbox_close_and_keeps_any_reply() {
+    use super::{Msg, TABS, Tab, stop_lanes};
+    use futures_util::FutureExt;
+    use momo_base::relock::Relock;
+
+    // Keep the global sidecar.stopAll in the quit test out of this lane.
+    let _turn = TURNS.lock().await;
+    for answered in [false, true] {
+        let id = "closing-with-shutdown-queued";
+        let (inbox, mut messages) = mpsc::unbounded_channel();
+        TABS.relock().live.insert(
+            id.into(),
+            Tab {
+                inbox: Some(inbox.clone()),
+                ..Default::default()
+            },
+        );
+        let mut stop = std::pin::pin!(stop_lanes(
+            |tab| tab.inbox.as_ref().is_some_and(|tx| tx.same_channel(&inbox)),
+            Msg::Shutdown,
+            Duration::ZERO,
+        ));
+        let first = stop.as_mut().now_or_never();
+        TABS.relock().live.remove(id);
+        assert_eq!(first, None);
+        assert_eq!(messages.len(), 1);
+        // Either the lane replied just before closing, or the request arrived after
+        // its final drain. In the latter case leave the reply sender in the queue.
+        if answered {
+            let Msg::Shutdown(reply) = messages.try_recv().unwrap() else {
+                panic!("expected shutdown");
+            };
+            assert!(
+                reply
+                    .send(super::lane::Stopped {
+                        told: 1,
+                        done: vec![]
+                    })
+                    .is_ok()
+            );
+        }
+        messages.close();
+        assert_eq!(stop.as_mut().now_or_never(), Some(u32::from(answered)));
+    }
+}
+
+#[tokio::test]
 async fn the_quit_stops_every_omp_tells_how_many_and_nothing_starts_again() {
     let mut rig = Rig::new("quit", "ok").await;
     let _open = rig.open(no_queue());
