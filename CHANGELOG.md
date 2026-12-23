@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.18.39] - 2026-12-23
+
+대화 이름을 바꾼 직후 이전 메시지를 불러오지 못하던 문제를 고쳤습니다.
+
+- **대화 열기** — 이름을 직접 바꾸거나 제목이 자동으로 정해지는 사이에 대화를 열어도 이전 메시지가 정상적으로 나타납니다. 기록을 불러오는 동안 새 대화 화면이 잠깐 보이던 문제도 고쳤습니다.
+- **작업 진행 표시** — 작업 중에는 요약 줄 없이 지금 하는 일만 보여 줍니다. 걸린 시간과 활동 요약은 작업이 끝나면 나타납니다. 도중에 생긴 오류는 더 이상 요약에 표시하지 않으며, 전체 내역을 펼치면 해당 단계에서 확인할 수 있습니다.
+- **대화 종료** — 대화를 닫는 순간에 들어온 요청이 응답을 받지 못하고 계속 기다릴 수 있던 문제를 고쳤습니다.
+- **Antigravity 봇** — 다른 컴퓨터에 있는 프로젝트 파일을 봇이 직접 읽으려다 실패하는 일을 줄였습니다. 이제 그 프로젝트가 있는 컴퓨터에 작업을 맡기도록 안내합니다.
+- **보안과 코드 표시** — 앱에 포함된 라이브러리의 보안 수정을 적용했습니다. Bash, Go, Python, Rust, TypeScript, CSS 코드의 색 구분도 더 정확해졌습니다.
+
+<!-- en -->
+
+We fixed an issue that could keep earlier messages from loading right after a chat was renamed.
+
+- **Opening chats** — Earlier messages now load even if you open a chat while it’s being renamed or given an automatic title. The new chat screen also no longer appears briefly while the history is loading.
+- **Work in progress** — While work is running, you see only the current activity, without a summary line. The elapsed time and activity summary appear when the work finishes. Errors along the way no longer appear in the summary. Open the full list to see them on the steps where they happened.
+- **Closing chats** — We fixed an issue where a request that arrived just as a chat was closing could wait indefinitely for a response.
+- **Antigravity bots** — Bots are less likely to fail by trying to read project files that are on another computer. They’re now told to hand that work to the computer that has the project.
+- **Security and code display** — We applied security fixes to libraries included in the app. Syntax colors are also more accurate for Bash, Go, Python, Rust, TypeScript and CSS.
+
 ## [0.18.38] - 2026-12-23
 
 대화를 전환하는 순간에 보낸 메시지나 중지·삭제 요청이 다른 대화에 적용되던 문제를 고쳤습니다.
