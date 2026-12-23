@@ -39,11 +39,12 @@ import { abortActiveTurn, describeTurnError, isRenderableMessageText } from "../
 import { useNowTick } from "../../lib/now-tick";
 import { pointerFocusMark } from "../../lib/pointer-focus";
 import { collapsibleReadTarget, groupReadRows, type ReadGroupEntry } from "../../lib/read-group";
+import { renderableTail } from "../../lib/streaming-markdown";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { summarizeMessagesUsage } from "../../lib/turn-meter";
 import { chromePlatform } from "../../lib/window-chrome";
 import { useFirstRunStore } from "../../stores/first-run";
-import { transcriptRows, useMessagesStore } from "../../stores/messages";
+import { type MessagesStore, transcriptRows, useMessagesStore } from "../../stores/messages";
 import { useHostView } from "../../stores/remote";
 import { type TranscriptView, useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -59,7 +60,13 @@ import { FirstRunSetupSlot, useFirstRunActive } from "../onboarding/FirstRunSlot
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
-import { compactBotHistory, hasStreamingReply, quietMarker, withoutBareNoReply } from "./bots/quiet-turns";
+import {
+	compactBotHistory,
+	hasStreamingReply,
+	quietMarker,
+	streamingReplyText,
+	withoutBareNoReply,
+} from "./bots/quiet-turns";
 import { ChatFilePreview } from "./ChatFilePreview";
 import {
 	buildTranscriptHistory,
@@ -83,6 +90,7 @@ import {
 } from "./chat-stream-utils";
 import { TODO_STATUS_LABEL_KEY, TodoStatusIcon } from "./dock/TodoStatusIcon";
 import { ExecutionGroup, WorkFrame } from "./ExecutionGroup";
+import { withoutPendingVisualDirectiveTail } from "./inline-visual-directive";
 import { createStageCall, StageCallContext, WorkCardPending } from "./LiveStepPeek";
 import { drawsMessageActions, MessageBubble } from "./MessageBubble";
 import { type MailWork, MailWorkProvider, mailWorkFolds } from "./mail-work";
@@ -1544,6 +1552,18 @@ export const STREAMING_WORK_ROW: Extract<HistoryRow, { kind: "process" }> = {
 	toolNames: [],
 };
 
+// The first visible reply mounts with its text. StreamingText holds back a bare numbered
+// list marker or an unfinished visual directive, even though either can contain letters or digits.
+function showsReplyText(state: MessagesStore): boolean {
+	if (!state.streamingMessage) return false;
+	if (!/^\s*(?:\d|::)/.test(state.streamingText)) return hasStreamingReply(state);
+	const text = streamingReplyText(state);
+	// Only the last line can be held back. Avoid rescanning a growing numbered list on each delta.
+	const newline = text.indexOf("\n");
+	if (newline >= 0 && isRenderableMessageText(text.slice(0, newline))) return true;
+	return isRenderableMessageText(withoutPendingVisualDirectiveTail(renderableTail(text)));
+}
+
 /** The in-flight reply's text as its own answer turn, where its finalized answer row lands. */
 function StreamingReply() {
 	return (
@@ -1628,7 +1648,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 			),
 		[hideThinking, row.messages],
 	);
-	const hasText = useMessagesStore(s => live && hasStreamingReply(s));
+	const hasText = useMessagesStore(s => live && showsReplyText(s));
 	const liveTools = useToolsStore(s => (live && streamingMessage ? s.liveTools : NO_LIVE_TOOLS));
 	const liveCards = useMemo(
 		() => (streamingMessage ? liveProcessParts(streamingMessage, liveTools).allCards : []),
@@ -1659,6 +1679,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 								routedSkills={row.routedSkills}
 								superseded={superseded}
 								stepCount={row.stepCount + liveCards.length + (hasThinking ? 1 : 0)}
+								answering={hasText}
 								thinkingLive={hasThinking && !hasText}
 								hasReasoning={hasReasoning || (!hideThinking && hasThinking)}
 								toolCallIds={toolCallIds}
@@ -1698,8 +1719,8 @@ export const ProcessGroup = memo(function ProcessGroup({
 export function StreamingRows() {
 	const streamingMessage = useMessagesStore(s => s.streamingMessage);
 	const streamingThinking = useMessagesStore(s => s.streamingThinking);
-	const hasText = useMessagesStore(hasStreamingReply);
 	const transcriptDetail = useUiStore(s => s.transcriptDetail);
+	const hasText = useMessagesStore(transcriptDetail === "full" ? hasStreamingReply : showsReplyText);
 	// Live-set subscription is intentional here: this ONE live row renders
 	// every pending/running card. Per-row isolation lives in ToolCard.
 	const liveTools = useToolsStore(s => (transcriptDetail === "full" ? s.liveTools : NO_LIVE_TOOLS));

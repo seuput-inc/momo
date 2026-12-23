@@ -25,6 +25,7 @@ Object.assign(window, { requestAnimationFrame: () => 0, cancelAnimationFrame: ()
 // React DOM must initialize after linkedom globals; static imports initialize it too early.
 const { createRoot } = await import("react-dom/client");
 const { ExecutionGroup } = await import("./ExecutionGroup");
+const { ToolCard } = await import("../tools/ToolCard");
 const { FoldedReminders } = await import("./TodoReminderNote");
 const { MessageBubble } = await import("./MessageBubble");
 const { buildHistoryRows, workTurns } = await import("./chat-stream-utils");
@@ -352,7 +353,7 @@ describe("task step narrative", () => {
 			expect(workNarrative("task", spec("CiSpeed"), t(locale))).not.toContain(locale["tools.label.task"]);
 	});
 
-	it("heads a running card with the agent sentence", async () => {
+	it("keeps the agent name and progress on the task row", async () => {
 		setLanguage("en");
 		const task: ToolEntry = {
 			toolName: "task",
@@ -367,10 +368,12 @@ describe("task step narrative", () => {
 		useToolsStore.setState(toolEntriesState([["task", task]]));
 		await mount(
 			<ExecutionGroup expanded={false} onExpandedChange={() => {}} stepCount={1} toolCallIds={["task"]} live>
-				<div />
+				<ToolCard toolCallId="task" toolName={task.toolName} args={task.args} />
 			</ExecutionGroup>,
 		);
-		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("Running CiSpeed");
+		expect(container.querySelector(".omp-work-head")).toBeNull();
+		expect(container.querySelector(".omp-tool-header")?.textContent).toContain("CiSpeed");
+		expect(container.querySelector('[data-step-state="running"]')).not.toBeNull();
 	});
 });
 

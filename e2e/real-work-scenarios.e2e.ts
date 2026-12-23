@@ -41,8 +41,8 @@ const SCENARIOS: ReadonlyArray<{ name: string; prompt: string; during?: (page: P
 			during: async (page, tab) => {
 				// Stock may move a long command to the background after a few seconds (18.10+),
 				// which ends the step before it can go silent; either outcome is a valid capture.
-				const clock = page.locator(".omp-live-step .omp-work-clock").filter({ hasText: "No output for" });
-				const backgrounded = page.locator(".omp-live-step").filter({ hasText: /Background|백그라운드/ });
+				const clock = page.locator(".omp-live-step > .omp-work-sub").filter({ hasText: "No output for" });
+				const backgrounded = page.locator(".omp-execution-group").filter({ hasText: /Background|백그라운드/ });
 				await expect(clock.or(backgrounded).first()).toBeVisible({ timeout: 120_000 });
 				await capture(page, "silent-running");
 				await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "abort" }), tab);
@@ -109,13 +109,14 @@ interface CardProbe {
 	mounts: number;
 	/** The thinnest the running head's narrative got: the incoming layer over the outgoing one. */
 	minNarrative: number;
+	missingProgress: number;
 	frames: number;
 }
 
 /** Per-frame probe of the running work card, read and reset once per scenario. */
 async function installCardProbe(page: Page): Promise<void> {
 	await page.evaluate(() => {
-		const probe = { mounts: 0, minNarrative: 1, frames: 0 };
+		const probe = { mounts: 0, minNarrative: 1, missingProgress: 0, frames: 0 };
 		Reflect.set(window, "__ompCardProbe", probe);
 		const seen = new WeakSet<Element>();
 		const tick = () => {
@@ -127,12 +128,37 @@ async function installCardProbe(page: Page): Promise<void> {
 					seen.add(card);
 					probe.mounts++;
 				}
-				const opacity = (selector: string) => {
-					const layer = card.querySelector<HTMLElement>(`.omp-work-head .omp-work-frame${selector}`);
-					return layer ? Number(getComputedStyle(layer).opacity) : 0;
-				};
-				const incoming = opacity("[data-incoming]");
-				probe.minNarrative = Math.min(probe.minNarrative, incoming + opacity("[data-outgoing]") * (1 - incoming));
+				const group = card.parentElement;
+				if (group?.hasAttribute("data-live-steps")) {
+					const marks = [
+						...group.querySelectorAll(
+							'.omp-work-status[data-state="running"], .omp-work-card-button [data-state="pending"], [data-step-state="running"], .omp-live-step > .omp-work-sub',
+						),
+					];
+					const reply = group
+						.closest(".omp-transcript-scroll")
+						?.querySelector(".omp-streaming-turn .omp-streaming");
+					if (reply?.textContent?.trim()) marks.push(reply);
+					if (
+						!marks.some(
+							mark =>
+								mark.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+								mark.getBoundingClientRect().width &&
+								mark.getBoundingClientRect().height,
+						)
+					)
+						probe.missingProgress++;
+				} else {
+					const opacity = (selector: string) => {
+						const layer = card.querySelector<HTMLElement>(`.omp-work-head .omp-work-frame${selector}`);
+						return layer ? Number(getComputedStyle(layer).opacity) : 0;
+					};
+					const incoming = opacity("[data-incoming]");
+					probe.minNarrative = Math.min(
+						probe.minNarrative,
+						incoming + opacity("[data-outgoing]") * (1 - incoming),
+					);
+				}
 				probe.frames++;
 			}
 			requestAnimationFrame(tick);
@@ -145,7 +171,7 @@ async function takeCardProbe(page: Page): Promise<CardProbe> {
 	return page.evaluate(() => {
 		const probe = Reflect.get(window, "__ompCardProbe") as CardProbe;
 		const taken = { ...probe };
-		Object.assign(probe, { mounts: 0, minNarrative: 1, frames: 0 });
+		Object.assign(probe, { mounts: 0, minNarrative: 1, missingProgress: 0, frames: 0 });
 		return taken;
 	});
 }
@@ -245,9 +271,11 @@ test("real omp work scenarios on the small model", async () => {
 		}
 		Object.assign(liveRows, await transcriptRows(page));
 		await fs.writeFile(path.join(evidence, "card-probes.json"), JSON.stringify(probes, null, 2));
-		// Whatever the model does, the running head never thins below one full line.
-		for (const [name, probe] of Object.entries(probes))
+		// Whatever the model does, the thinking head or live disclosure stays visible.
+		for (const [name, probe] of Object.entries(probes)) {
 			expect.soft(probe.minNarrative, `${name} narrative visibility`).toBeGreaterThanOrEqual(0.999);
+			expect.soft(probe.missingProgress, `${name} frames without visible progress`).toBe(0);
+		}
 		const tabs = await page.evaluate(() => window.omp.tabs.list());
 		await fs.writeFile(path.join(evidence, "tabs.json"), JSON.stringify(tabs, null, 2));
 		// Stock's own record of the run, for comparing the live cards with the reloaded ones.

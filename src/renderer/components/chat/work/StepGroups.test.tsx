@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentMessage, MessageContent, ToolCallContent } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
+import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../../stores/tools";
 import { useUiStore } from "../../../stores/ui";
@@ -35,6 +36,7 @@ afterEach(async () => {
 	container?.remove();
 	root = undefined;
 	useToolsStore.getState().reset();
+	useExtensionUiStore.getState().clearAll();
 	useMessagesStore.getState().reset();
 	useUiStore.setState({ displayPreferences: {} });
 });
@@ -85,6 +87,104 @@ const toggle = (group: HTMLElement | undefined) =>
 const bash = (command: string, status: ToolEntry["status"] = "done") => entry("bash", { command }, status);
 
 describe("StepGroups", () => {
+	it("pins running calls and fills the remaining slots with the latest results in timeline order", async () => {
+		const ids = ["a", "b", "c", "d", "e"];
+		const history = ids.map(id => assistant([call(id, "bash", { command: id })]));
+		await mount(history, []);
+		const show = (running: string[], streaming: string[] = []) =>
+			act(async () => {
+				useToolsStore.setState(
+					toolEntriesState(ids.map(id => [id, bash(id, running.includes(id) ? "running" : "done")])),
+				);
+				root?.render(
+					<I18nProvider>
+						<StepGroups
+							messages={history}
+							preview
+							appendOnly
+							liveCards={streaming.map(id => ({ id, name: "bash", args: { command: id } }))}
+						/>
+					</I18nProvider>,
+				);
+			});
+		await show(["a"]);
+		expect(cards()).toEqual(["a", "d", "e"]);
+		await show(["a", "c"]);
+		expect(cards()).toEqual(["a", "c", "e"]);
+		await show(["a", "c"], ["f"]);
+		expect(cards()).toEqual(["a", "c", "f"]);
+		await show(["a", "b", "c", "d"]);
+		expect(cards()).toEqual(["b", "c", "d"]);
+		await show([]);
+		expect(cards()).toEqual(["c", "d", "e"]);
+	});
+
+	it("reserves a slot for approval even when newer parallel tools have already finished", async () => {
+		const ids = ["a", "b", "c", "d", "e"];
+		const history = ids.map(id => assistant([call(id, "bash", { command: id })]));
+		await mount(
+			history,
+			ids.map(id => [id, bash(id, id === "a" ? "pending" : id === "c" ? "running" : "done")]),
+		);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		expect(cards()).toEqual(["c", "d", "e"]);
+		await act(async () =>
+			useExtensionUiStore.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "approve",
+				method: "select",
+				title: "Allow tool: bash\na",
+				options: ["Approve", "Deny"],
+			}),
+		);
+		expect(cards()).toEqual(["a", "c", "e"]);
+	});
+
+	it("shows the first pending tool after a message while its start event is in flight", async () => {
+		const history = [assistant([{ type: "text", text: "Checking" }, call("a", "bash", {}), call("b", "bash", {})])];
+		await mount(history, [
+			["a", bash("a", "pending")],
+			["b", bash("b", "pending")],
+		]);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview appendOnly />
+				</I18nProvider>,
+			),
+		);
+		expect(cards()).toEqual(["a"]);
+	});
+
+	it("reserves all three preview rows for tools once work starts, keeping reasoning in the open list", async () => {
+		const history = ["a", "b", "c"].map(id =>
+			assistant([{ type: "thinking", thinking: "Planning" }, call(id, "bash", { command: id })]),
+		);
+		await mount(history, []);
+		const show = (preview: boolean) =>
+			act(async () =>
+				root?.render(
+					<I18nProvider>
+						<StepGroups messages={history} timeline preview={preview} appendOnly liveThinking />
+					</I18nProvider>,
+				),
+			);
+		await show(true);
+		expect(cards()).toEqual(["a", "b", "c"]);
+		expect(container.querySelectorAll("[data-flip-key]")).toHaveLength(3);
+		await show(false);
+		expect(container.querySelectorAll(".omp-thinking-header")).toHaveLength(3);
+		await toggle(container.querySelector(".omp-thinking-block") as unknown as HTMLElement);
+		expect(container.textContent).toContain("Planning");
+		expect(container.querySelectorAll("[data-flip-key]")).toHaveLength(7);
+	});
+
 	it("shares the preview between grouped history and in-flight calls", async () => {
 		const history = [
 			assistant([
@@ -106,16 +206,14 @@ describe("StepGroups", () => {
 		await show(1);
 		expect(groups()).toHaveLength(1);
 		expect(cards()).toEqual(["c", "d"]);
-		expect(container.querySelector("[data-preview]")).toBeNull();
 		await show(2);
-		expect(container.querySelector("[data-preview]")).not.toBeNull();
-		expect(groups()).toHaveLength(1);
+		expect(groups()).toHaveLength(0);
 		expect(cards()).toEqual(["c", "d", "e"]);
 		await show(3);
 		expect(groups()).toHaveLength(0);
-		expect(cards()).toEqual(["c", "d", "e", "f"]);
+		expect(cards()).toEqual(["d", "e", "f"]);
 		await show(5);
-		expect(cards()).toEqual(["e", "f", "g", "h"]);
+		expect(cards()).toEqual(["f", "g", "h"]);
 	});
 
 	it("lines same-intent calls up under one closed row that counts them, and opens to every call's own card", async () => {
@@ -382,6 +480,28 @@ describe("StepGroups", () => {
 			expect(groups()).toEqual([group]);
 			expect(group?.querySelector("button")?.textContent).toContain("2 steps");
 			expect(rows()).toHaveLength(2);
+		});
+
+		it("keeps the only tool row when earlier reasoning precedes a staged call", async () => {
+			const history = [assistant([{ type: "thinking", thinking: "Preparing" }])];
+			await show(history, true);
+			await act(async () => {
+				stage.setState({ key: "a" });
+				root?.render(
+					<I18nProvider>
+						<StageCallContext.Provider value={stage}>
+							<StepGroups
+								appendOnly
+								timeline
+								messages={[...history, assistant([call("a", "bash", { command: "ls" })])]}
+							/>
+						</StageCallContext.Provider>
+					</I18nProvider>,
+				);
+			});
+			expect(cards()).toEqual(["a"]);
+			expect(rows()).toHaveLength(2);
+			expect(rows()[1]?.querySelector('[data-tool-call-id="a"]')).not.toBeNull();
 		});
 
 		it("leaves off its last row while the live stage shows that call running, then lists it there", async () => {

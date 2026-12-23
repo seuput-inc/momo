@@ -6,9 +6,10 @@ import { useDisplayPreference } from "../../../lib/display-preferences";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isRenderableMessageText } from "../../../lib/messages";
+import { awaitedInput, useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
-import { selectToolEntry, useToolsStore } from "../../../stores/tools";
-import { Collapse, DisclosureButton } from "../../common";
+import { selectToolEntry, type ToolEntry, useToolsStore } from "../../../stores/tools";
+import { Collapse, DisclosureButton, LiveText } from "../../common";
 import { ReadGroupCard } from "../../tools/renderers/ReadGroupCard";
 import {
 	ROW_VERB_CLASS,
@@ -18,12 +19,12 @@ import {
 	ToolCard,
 	ToolStatusIcon,
 } from "../../tools/ToolCard";
-import { useStageCall } from "../LiveStepPeek";
+import { LivePreviewContext, useStageCall } from "../LiveStepPeek";
 import { MessageBubble } from "../MessageBubble";
 import { ReasoningRow, reasoningDisclosureKey } from "../reasoning/ReasoningRow";
 import { UsageRow } from "../UsageRow";
 import { type StepReveal, StepRevealContext } from "./reveal-step";
-import { groupSteps, type StepGroup, type StepItem, type StepRow } from "./work-steps";
+import { groupSteps, itemCallKeys, type StepGroup, type StepItem, type StepRow } from "./work-steps";
 
 /** Messages an open card mounts per task (about 7 ms of render, style and layout). */
 const MOUNT_SLICE = 60;
@@ -301,8 +302,51 @@ function useBatchRows(
 
 export type LiveCard = { id: string; name: string; args: Record<string, unknown> };
 
-// The leading row is half visible. Count actual grouped rows, including the streaming tail.
-const PREVIEW_ROWS = 4;
+// Count whole grouped rows, including the streaming tail.
+const PREVIEW_ROWS = 3;
+
+/** Keep running rows (including grouped calls) first, then fill with recent results.
+ * Select by priority but render in the original order. Streaming cards already have their slots. */
+function previewRows(
+	grouped: StepRow[],
+	live: ReadonlyMap<string, ToolEntry>,
+	approval: boolean,
+	limit: number,
+	streaming: number,
+	showIdle: boolean,
+) {
+	if (streaming >= limit) return { rows: [], between: false };
+	const active: number[] = [];
+	const finished: number[] = [];
+	let pending: number | undefined;
+	for (const [index, row] of grouped.entries()) {
+		if (row.kind === "message" && row.thinkingOnly) continue;
+		if (!live.size) {
+			finished.push(index);
+			continue;
+		}
+		const keys = row.kind === "intent" ? row.callKeys : itemCallKeys(row);
+		let running = false;
+		let queued = 0;
+		for (const key of keys) {
+			const status = live.get(key)?.status;
+			if (status === "running") running = true;
+			if (status === "pending") queued++;
+		}
+		if (queued) pending ??= index;
+		// An approval can block the next call even while another tool is running.
+		if (running || (approval && index === pending)) active.push(index);
+		else if (!queued || queued < keys.length) finished.push(index);
+	}
+	// Before tool_execution_start, keep the first queued call even after a message or error.
+	if (pending !== undefined && !active.length && !streaming) active.push(pending);
+	// An idle gap takes one slot even before the model sends reasoning text.
+	const between = showIdle && !streaming && !active.length;
+	const slots = limit - streaming - Number(between);
+	const selected = new Set(active.slice(-slots));
+	for (let i = finished.length - 1; i >= 0 && selected.size < slots; i--) selected.add(finished[i]!);
+	return { rows: [...selected].sort((a, b) => a - b).map(index => grouped[index]!), between };
+}
 
 /**
  * A card's steps, grouped by intent (`groupSteps`). The call the live stage shows running is left off the end, so it
@@ -313,7 +357,7 @@ export const StepGroups = memo(function StepGroups({
 	messages,
 	appendOnly = false,
 	timeline = false,
-	preview = false,
+	preview: folded = false,
 	liveCards = [],
 	liveThinking = false,
 	quietUsage,
@@ -328,27 +372,36 @@ export const StepGroups = memo(function StepGroups({
 	quietUsage?: AgentMessage;
 }) {
 	const t = useT();
+	const mode = useContext(LivePreviewContext);
+	const preview = folded || mode !== null;
+	const limit = mode === "wait" ? PREVIEW_ROWS - 1 : PREVIEW_ROWS;
 	const list = useRef<HTMLDivElement>(null);
 	useListMotion(list, { selector: ":scope > [data-flip-key]", enter: true });
 	const readTargets = useMessagesStore(state => state.readTargets);
 	const grouped = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
-	// A hydrated parallel batch can include calls waiting their turn. Keep the active call
-	// in view until they start. In-flight argument deltas are separate, in liveCards.
-	const live = useToolsStore(state => (appendOnly && preview ? state.liveTools : null));
-	const rows = useMemo(
+	const live = useToolsStore(state => (preview ? state.liveTools : null));
+	const approval = useExtensionUiStore(state => preview && awaitedInput(state) === "approval");
+	const previewTools =
+		mode !== null || (preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message")));
+	const { rows, between } = useMemo(
 		() =>
-			live?.size ? grouped.filter(row => row.kind !== "call" || live.get(row.key)?.status !== "pending") : grouped,
-		[grouped, live],
+			previewTools && live
+				? previewRows(grouped, live, approval, limit, liveCards.length, mode === "tools")
+				: { rows: grouped, between: false },
+		[grouped, live, previewTools, approval, liveCards.length, limit, mode],
 	);
 	const stageCall = useStageCall();
 	const last = rows.at(-1);
-	const leaveLast = rows.length > 1 && last?.kind === "call" && last.key === stageCall;
+	// A note or an earlier thought cannot stand in for the only tool row in a preview.
+	const firstTool = rows.findIndex(row => row.kind !== "message");
+	const leaveLast =
+		!preview && firstTool >= 0 && firstTool < rows.length - 1 && last?.kind === "call" && last.key === stageCall;
 	const count = leaveLast ? rows.length - 1 : rows.length;
-	const staged = (count > 0 || liveCards.length > 1) && liveCards.at(-1)?.id === stageCall;
+	const staged = !preview && (firstTool >= 0 || liveCards.length > 1) && liveCards.at(-1)?.id === stageCall;
 	const streaming = staged ? liveCards.slice(0, -1) : liveCards;
-	// Reserve space for the in-flight rows before taking the tail of the saved steps.
-	const remaining = PREVIEW_ROWS - streaming.length - Number(liveThinking);
-	const start = preview ? Math.max(0, count - remaining) : 0;
+	// Only a thinking-only preview still needs a limit here. Tool previews were selected above.
+	const showThinking = liveThinking && !previewTools;
+	const start = preview && !previewTools ? Math.max(0, count + Number(showThinking) - limit) : 0;
 	const mounted = useMountedCount(count, preview);
 	const shown: ReactNode[] = [];
 	function add(key: string, body: ReactNode) {
@@ -372,20 +425,25 @@ export const StepGroups = memo(function StepGroups({
 			),
 		);
 	}
-	if (liveThinking && (!preview || streaming.length < PREVIEW_ROWS)) {
+	if (showThinking) {
 		add("live:thinking", <ReasoningRow live liveLabel={t("chat.thinking.live")} />);
 	}
-	for (const card of preview ? streaming.slice(-PREVIEW_ROWS) : streaming) {
+	for (const card of preview ? streaming.slice(-limit) : streaming) {
 		add(card.id, <ToolCard args={card.args} runningIndicator="dot" toolCallId={card.id} toolName={card.name} />);
 	}
-	return shown.length || quietUsage ? (
-		<div
-			className="omp-process-group"
-			data-preview={(preview && shown.length === PREVIEW_ROWS) || undefined}
-			ref={appendOnly && preview ? list : undefined}
-		>
+	if (between) {
+		add(
+			"live:thinking",
+			<div className="omp-thinking-block omp-thinking-block--pulse flex items-center text-sc-sm text-(--sc-text-subtle)">
+				<ToolStatusIcon kindIcon={null} runningIndicator="dot" state="running" />
+				<LiveText className="omp-thinking-state" state="turn" text={t("chat.thinking.live")} />
+			</div>,
+		);
+	}
+	return shown.length || (!mode && quietUsage) ? (
+		<div className="omp-process-group" ref={appendOnly && preview ? list : undefined}>
 			{shown}
-			{quietUsage && <UsageRow message={quietUsage} />}
+			{!mode && quietUsage && <UsageRow message={quietUsage} />}
 		</div>
 	) : null;
 });

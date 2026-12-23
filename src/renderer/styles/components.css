@@ -2383,25 +2383,8 @@ html[data-input="touch"]
 	padding-block: 0;
 }
 
-/* Only the first of the last four rows tucks under the head. Keeping the other
-   rows in flow lets a diff or terminal grow without a second scroll box. */
-.omp-process-group[data-preview] {
-	--step-height: var(--sc-control-lg);
-	display: flow-root;
-	overflow: clip;
-}
-
-html[data-input="touch"] .omp-process-group[data-preview] {
-	--step-height: var(--sc-touch-target);
-}
-
-.omp-process-group[data-preview]:not(:has(> :first-child :is(:focus-visible:where(:not(html[data-focus-modality="pointer"] *)), [aria-expanded="true"]))) {
-	--step-crop: calc(var(--step-height) * -0.4);
-	mask-image: linear-gradient(to bottom, transparent, black calc(var(--step-height) * 0.6));
-}
-
-.omp-process-group[data-preview] > :first-child {
-	margin-block-start: var(--step-crop, 0px);
+html[data-shell="phone"] .omp-execution-group[data-live-steps] > .omp-live-step {
+	margin: 0;
 }
 
 .omp-execution-group-body .omp-process-group::before {

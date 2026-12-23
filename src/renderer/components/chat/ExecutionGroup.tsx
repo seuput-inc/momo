@@ -1,5 +1,14 @@
 import { BookOpen, Brain, ChevronRight, type LucideIcon } from "lucide-react";
-import { type ComponentPropsWithRef, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type ComponentPropsWithRef,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { checkKind, commandProgram } from "../../../../resources/gui-bridge/command-verdict-core";
 import { formatChatDuration } from "../../../shared/chat/duration";
 import { toolRunSentence } from "../../../shared/chat/tool-run-sentence";
@@ -20,7 +29,7 @@ import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { Badge, Collapse, CopyButton } from "../common";
+import { Badge, CopyButton } from "../common";
 import { sessionCost } from "../layout/session-metrics";
 import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer";
 import { getToolActivity } from "../tools/index";
@@ -53,6 +62,7 @@ interface ExecutionGroupProps {
 	toolCallIds: readonly string[];
 	/** The group's reasoning is streaming right now (live step preview). */
 	thinkingLive?: boolean;
+	answering?: boolean;
 	hasReasoning?: boolean;
 	/** Timestamp of stock's empty aborted reply after this group. */
 	stoppedAt?: number;
@@ -118,7 +128,7 @@ export function WorkFrame({ className, ...props }: ComponentPropsWithRef<"sectio
 export function ExecutionGroup({
 	children,
 	className,
-	expanded,
+	expanded: requestedExpanded,
 	failureCount = 0,
 	live = false,
 	usage,
@@ -126,6 +136,7 @@ export function ExecutionGroup({
 	stepCount,
 	toolCallIds,
 	thinkingLive = false,
+	answering = false,
 	hasReasoning,
 	stoppedAt,
 	todoSnapshots,
@@ -147,7 +158,6 @@ export function ExecutionGroup({
 	useEffect(() => {
 		if (revealRequest) setReveal({ key: revealRequest.key });
 	}, [revealRequest]);
-	useEffect(() => (reveal && expanded ? revealStep(sectionRef.current, reveal.key) : undefined), [reveal, expanded]);
 	const setPanelTab = useUiStore(state => state.setPanelTab);
 	const liveGoal = useSessionStore(state => (live ? state.goal?.objective : undefined));
 	const cwd = useSessionStore(state => state.cwd);
@@ -278,6 +288,12 @@ export function ExecutionGroup({
 		stopped: stoppedAt !== undefined,
 		turnFailed: lastOfWork && sharedScope?.failedEnd === true,
 	});
+	const inlineSteps = state === "running" && toolCallIds.length > skipped;
+	// A visible reply or a detached agent's lane already shows that work continues.
+	const progressVisible = answering || (runningAgents > 0 && !thinkingLive);
+	// Remember the reader's choice for the finished card. Live tools always use the short list.
+	const expanded = requestedExpanded && !inlineSteps;
+	useEffect(() => (reveal && expanded ? revealStep(sectionRef.current, reveal.key) : undefined), [reveal, expanded]);
 	const totalSteps = Math.max(0, stepCount - skipped);
 	const plural = totalSteps === 1 ? "" : "s";
 	// Every fact of a finished card, for the head button's accessible name and Copy summary. The head itself draws its
@@ -462,9 +478,34 @@ export function ExecutionGroup({
 	const lanes = new Set(agents.map(agent => agent.id));
 	const shownNotes = notes?.filter(note => !settlesLanesOnly(note, lanes));
 	const counts = shownParts.map(part => part.label).join(" · ");
-	const header = (
+	// Only hand off focus if the element disappearing from this card owned it.
+	const restoreFocus = useRef(false);
+	const trackFocus = useCallback((element: HTMLElement | null) => {
+		if (!element) return;
+		return () => {
+			if (element.contains(element.ownerDocument.activeElement)) restoreFocus.current = true;
+		};
+	}, []);
+	useLayoutEffect(() => {
+		if (!restoreFocus.current) return;
+		restoreFocus.current = false;
+		const section = sectionRef.current;
+		if (!section || section.ownerDocument.activeElement !== section.ownerDocument.body) return;
+		section
+			.querySelector<HTMLElement>(
+				inlineSteps ? ".omp-execution-group-body .omp-tool-header" : ".omp-execution-group-header",
+			)
+			?.focus({ preventScroll: true });
+	}, [inlineSteps]);
+	const toggle = () => {
+		if (expanded) setReveal(null);
+		onExpandedChange(!expanded);
+	};
+	const label = `${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`;
+	const header = inlineSteps ? null : (
 		// controls-ok: the omp-execution-group-header class draws the whole control
 		<button
+			ref={trackFocus}
 			aria-expanded={expanded}
 			data-row-hit
 			className={cx(
@@ -473,13 +514,10 @@ export function ExecutionGroup({
 					? "text-(--sc-danger)"
 					: "text-(--sc-text-muted) hover:text-(--sc-text) aria-expanded:text-(--sc-text-secondary)",
 			)}
-			onClick={() => {
-				if (expanded) setReveal(null);
-				onExpandedChange(!expanded);
-			}}
+			onClick={toggle}
 			type="button"
 			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
-			aria-label={`${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
+			aria-label={label}
 		>
 			{/* Keep the time and activity on one line. A narrow header drops whole facts
 			    from the end, while its accessible name still reads every one. */}
@@ -491,7 +529,7 @@ export function ExecutionGroup({
 						</span>
 					) : null}
 					{shownParts.length ? (
-						<span aria-atomic="true" aria-live="polite" className="omp-execution-group-summary" role="status">
+						<span className="omp-execution-group-summary" role={state === "running" ? undefined : "status"}>
 							{shownParts.map(({ label, icon: Icon, count }, index) => (
 								<span className="omp-summary-part" key={label}>
 									{index ? " · " : null}
@@ -856,10 +894,12 @@ export function ExecutionGroup({
 		<WorkFrame
 			className={className}
 			data-state={state}
+			data-live-steps={inlineSteps || undefined}
 			data-verdict={mark === "failed" ? mark : undefined}
 			ref={sectionRef}
 		>
 			<LiveStepPeek
+				inlineSteps={inlineSteps ? (progressVisible ? "progress" : "tools") : null}
 				compact={!expanded && (state === "running" || (state === "complete" && !mark))}
 				mark={mark}
 				compactCounts={toolCount ? counts : undefined}
@@ -883,28 +923,27 @@ export function ExecutionGroup({
 				notes={shownNotes}
 				headline={headline}
 				runStartedAt={clock.startedAt}
-			/>
-			{(live || expanded) && (
-				<StepRevealContext.Provider value={reveal}>
-					<div className="omp-execution-group-body">
-						{routedSkills?.length ? (
-							<Collapse open={expanded}>
-								{routedSkills.map(name => (
-									<div
-										key={name}
-										className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
-									>
-										<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
-										<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
-										<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
-									</div>
-								))}
-							</Collapse>
-						) : null}
-						{children}
-					</div>
-				</StepRevealContext.Provider>
-			)}
+			>
+				{(live || inlineSteps || expanded) && (
+					<StepRevealContext.Provider value={reveal}>
+						<div className="omp-execution-group-body" ref={inlineSteps ? trackFocus : undefined}>
+							{expanded && routedSkills?.length
+								? routedSkills.map(name => (
+										<div
+											key={name}
+											className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+										>
+											<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
+											<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
+											<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
+										</div>
+									))
+								: null}
+							{children}
+						</div>
+					</StepRevealContext.Provider>
+				)}
+			</LiveStepPeek>
 		</WorkFrame>
 	);
 }

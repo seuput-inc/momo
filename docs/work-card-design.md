@@ -1,16 +1,19 @@
 # Work card — timeline, findings and checks
 
-In v0.18.30 a folded card still shows what happened. For example, a turn that thinks, runs a command,
-reads a skill, calls an MCP tool and edits a file can show **Thinking · 4 tools · 1 skill** in the head.
-The four tool rows remain in the preview. Open the edit there to inspect the diff, or open the head to
-see the earlier reasoning too. This example is exercised by
-[ChatStream.live-work.test.tsx](../src/renderer/components/chat/ChatStream.live-work.test.tsx).
+A live card (#995) starts with a thinking header. The first tool replaces that header with
+up to three rows aligned with the finished timeline. Each tool keeps its own time, status
+and trailing disclosure. Running calls and approvals take priority. Recent results fill
+the remaining places and the rows stay in chronological order. Between calls the same
+limit includes one wait or thinking row. Only the finished summary opens the full list.
+If the reader opened the thinking header, that choice takes effect again on completion.
+See [ChatStream.live-work.test.tsx](../src/renderer/components/chat/ChatStream.live-work.test.tsx).
 
-> **After v0.18.30** — `dev` commit `cd5a2ee7b` removes the outer frame. The 3.5-row preview
-> remains while work is live. A folded finished group shows activity, findings and recorded
-> [usage](../src/renderer/lib/turn-meter.ts) (tokens and known cost) and mounts the timeline only
-> when opened. The folded verdict keeps its cause accessible. Opening reveals the cause and exit
-> detail. Copy is available for every settled group. The design below describes the release tag.
+A folded finished group shows activity, findings and recorded [usage](../src/renderer/lib/turn-meter.ts)
+(tokens and known cost). It mounts the timeline only when opened. The folded verdict keeps its cause
+accessible. Opening reveals the cause and exit detail. Copy is available for every settled group.
+
+> **Version history** — v0.18.30 kept four tool rows in the folded result. After that release,
+> `cd5a2ee7b` removed the outer frame. The sections below describe the v0.18.30 release tag.
 
 ## One list, live and finished
 

@@ -122,6 +122,10 @@ function agentHasOutput(node: SubagentNode, store: SubagentsStore) {
 	);
 }
 
+// Only a wait line shares the three slots. A streaming reply or agent lane shows progress outside the list.
+type InlineSteps = "tools" | "progress";
+export const LivePreviewContext = createContext<InlineSteps | "wait" | null>(null);
+
 /** The top-level card lends its strip row to a lane the reader opened, so only one strip ever shows.
     `undefined`: not inside a lane; `null`: inside a lane that draws no strip (auto-followed, or its
     row has not mounted yet): the card's own strip stays the one strip. */
@@ -176,6 +180,8 @@ export function LiveStepPeek({
 	state = "running",
 	stoppedAt,
 	summaryRow,
+	inlineSteps = null,
+	children,
 	compact = false,
 	compactCounts,
 	findings,
@@ -196,6 +202,9 @@ export function LiveStepPeek({
 	stoppedAt?: number;
 	/** The group's summary row (counts, output meter, step-list toggle), carried in this card's head. */
 	summaryRow?: ReactNode;
+	/** The live timeline carries its own labels. Keep exceptional waits here. */
+	inlineSteps?: InlineSteps | null;
+	children?: ReactNode;
 	/** Keep the live head, without mounting the full output stage or showing extra rows. */
 	compact?: boolean;
 	compactCounts?: string;
@@ -393,7 +402,12 @@ export function LiveStepPeek({
 			.join("|"),
 	);
 	const canAutoFollow =
-		!nested && turnIsLive && following && expandedAgent === null && (kind === "task" || kind === "wait");
+		!inlineSteps &&
+		!nested &&
+		turnIsLive &&
+		following &&
+		expandedAgent === null &&
+		(kind === "task" || kind === "wait");
 	const chooseAgent = useCallback(
 		(previous: string | null) => {
 			let latest: { id: string; lastUpdate: number } | null = null;
@@ -594,7 +608,7 @@ export function LiveStepPeek({
 		(turnIsLive && !nested && entry && surfaceKey !== "thinking" ? stepDetail(header, narrative, partial) : "");
 	const change = useMemo(
 		() =>
-			compact && turnIsLive && entry && !liveSub && surfaceKey !== "thinking"
+			!inlineSteps && compact && turnIsLive && entry && !liveSub && surfaceKey !== "thinking"
 				? toolDiffStats(
 						entry.toolName,
 						entry.args,
@@ -602,7 +616,7 @@ export function LiveStepPeek({
 						entry.isError || entry.status === "error",
 					)
 				: null,
-		[compact, turnIsLive, entry, liveSub, surfaceKey, partial],
+		[inlineSteps, compact, turnIsLive, entry, liveSub, surfaceKey, partial],
 	);
 	const headState: WorkState = mark ?? (state === "interrupted" ? "stopped" : state);
 	// The step's own clock, or the no-output warning for a silent command that has not exited yet.
@@ -612,7 +626,7 @@ export function LiveStepPeek({
 		runStartedAt ?? steps.reduce((first, step) => Math.min(first, step.startedAt), Number.POSITIVE_INFINITY);
 	// Orca's turn status while it runs: "Working for 12s" (`NativeChatWorkingStatus`), in Orca's duration words.
 	const runClock =
-		!nested && turnIsLive && Number.isFinite(runStart)
+		!inlineSteps && !nested && turnIsLive && Number.isFinite(runStart)
 			? t("chat.work.workingFor", {
 					duration: formatChatDuration(Math.max(0, (now - runStart) / 1000), durationUnits(t)),
 				})
@@ -631,7 +645,10 @@ export function LiveStepPeek({
 	// Once real output opens the stage, thinking never collapses it between steps.
 	const openedStage = useRef(false);
 	if (!compact && (showSurface || shownAgent !== null)) openedStage.current = true;
-	const stageOpen = !compact && !nested && (shownAgent !== null || (!outcomeMode && openedStage.current));
+	// A live tool opens its own row. Only a lane the reader selected needs the stage.
+	const stageOpen = inlineSteps
+		? expandedAgent !== null
+		: !compact && !nested && (shownAgent !== null || (!outcomeMode && openedStage.current));
 	// The stage folds through its shell's transition, so it stays mounted for exactly the `med` token after it closes.
 	const { mounted: stagePresent } = useOverlayPresence(stageOpen, "med");
 	const retainedSurface = useRef<ReactNode>(null);
@@ -661,7 +678,16 @@ export function LiveStepPeek({
 			if (stageCall.getState().key === onStage) stageCall.setState({ key: null });
 		};
 	}, [stageCall, onStage, nested]);
-	return (
+	// The selected step may be the previous call while the model is thinking.
+	const waitText = running ? stallWarning || ((kind === "ask" || calmWait) && liveSub) : modelWait;
+	const wait =
+		inlineSteps &&
+		(coordinating && entry ? (
+			<CoordinationSub entry={entry} />
+		) : waitText ? (
+			<div className="omp-work-sub">{waitText}</div>
+		) : null);
+	const peek = (
 		<div
 			// Entrance motion (chips popping in, lanes fading in, the outcome unfolding) is for
 			// work that arrives while the reader watches. A card that mounts finished, as
@@ -678,7 +704,9 @@ export function LiveStepPeek({
 			data-nested={nested}
 			data-state={nested ? undefined : headState}
 		>
-			{!nested ? (
+			{inlineSteps ? (
+				wait
+			) : !nested ? (
 				<div className="omp-work-head">
 					<WorkStatus
 						state={headState}
@@ -791,6 +819,12 @@ export function LiveStepPeek({
 			{renderStrip()}
 		</div>
 	);
+	return (
+		<>
+			{peek}
+			<LivePreviewContext.Provider value={wait ? "wait" : inlineSteps}>{children}</LivePreviewContext.Provider>
+		</>
+	);
 
 	function renderStage() {
 		if (shownAgent || showSurface) {
@@ -878,10 +912,11 @@ export function LiveStepPeek({
 		const headingLabel = header?.labelKey
 			? t(header.labelKey, header.labelParams)
 			: (header?.tool ?? t("chat.thinking.live"));
-		// The top-level narrative already identifies this call. Keep the step clock, but use the
-		// heading for its fields. Replays and nested lanes still need the call's own title.
+		// Only omit a title already shown in the head. A live timeline has no head, and
+		// the call on stage can be absent from its opened list.
 		const replacement = entry && replacementEdit(entry.args, entry.toolName);
 		const repeatedHeading =
+			!inlineSteps &&
 			!nested &&
 			live &&
 			id === surfaceKey &&

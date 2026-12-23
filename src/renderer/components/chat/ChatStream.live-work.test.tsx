@@ -14,6 +14,7 @@ import { A2UI_CATALOG_ID } from "../../../../resources/gui-bridge/modes/a2ui-con
 import type { AgentMessage, AgentSessionEvent } from "../../../shared/rpc-types";
 import { preloadMarkdownPipeline } from "../../lib/markdown";
 import { useBotsStore } from "../../stores/bots";
+import { awaitedInput, useExtensionUiStore } from "../../stores/extension-ui";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
 import { SessionRuntimeProvider, setFocusedSessionRuntime } from "../../stores/session-runtime-context";
@@ -94,6 +95,7 @@ function transcript() {
 afterEach(async () => {
 	await unmount();
 	resetStream();
+	useExtensionUiStore.getState().clearAll();
 	useBotsStore.getState().reset();
 });
 
@@ -461,14 +463,16 @@ describe("a bot chat on this computer or a paired host", () => {
 			]);
 			const check = async () => {
 				const header = host.querySelector<HTMLButtonElement>(".omp-execution-group-header");
-				expect(header?.textContent).toContain("1 tool · 1 skill");
+				expect(header?.getAttribute("aria-label")).toContain("1 tool · 1 skill");
 				if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
 				expect(transcript().cards).toBe(1);
 				expect(transcript().cardText).toContain("Skill applied automatically release-check");
 				expect(transcript().cardText).toContain("Patch skill");
 				expect(transcript().cardText).not.toContain("MCP Tool");
 			};
-			await check();
+			expect(host.querySelector(".omp-execution-group-header")).toBeNull();
+			expect(host.querySelector('[data-tool-call-id="patch"] [data-step-state="running"]')).not.toBeNull();
+			expect(transcript().cardText).toContain("Patch skill");
 			stream.served = [
 				user,
 				route,
@@ -566,6 +570,8 @@ describe("a Provider CLI turn's work card", () => {
 		expect(view.cards).toBe(1);
 		expect(view.running).toBe(true);
 		expect(view.cardText).toContain("config.ts");
+		expect(host.querySelector(".omp-work-head")).toBeNull();
+		expect(host.querySelectorAll(".omp-process-group > [data-flip-key]")).toHaveLength(1);
 		expect(view.at(PROMPT)).toBeGreaterThanOrEqual(0);
 		expect(view.at(PROMPT)).toBeLessThan(view.cardAt());
 	});
@@ -595,6 +601,8 @@ describe("a Provider CLI turn's work card", () => {
 		expect(useSessionStore.getState().isStreaming).toBe(false);
 		expect(view.cards).toBe(1);
 		expect(view.running).toBe(false);
+		expect(host.querySelector(".omp-process-group")).toBeNull();
+		expect(host.querySelector(".omp-work-head .omp-execution-group-header")).not.toBeNull();
 		expect(view.at(PROMPT)).toBeLessThan(view.cardAt());
 		expect(view.at(REPLY)).toBeGreaterThan(view.cardAt());
 	});
@@ -656,7 +664,67 @@ describe("an omp turn's work card", () => {
 		},
 	] as AgentSessionEvent[];
 
-	it("naturally fits up to three rows, then follows the latest four as work arrives", async () => {
+	it("keeps the turn running while its most recent tool shows an error", async () => {
+		await open();
+		await play(frames.slice(0, upTo(frames, isType("tool_execution_start"))));
+		await play([
+			{
+				type: "tool_execution_end",
+				toolCallId: "call-1",
+				toolName: call.name,
+				isError: true,
+				result: { content: [{ type: "text", text: "Build failed" }] },
+			},
+		]);
+		expect(transcript().running).toBe(true);
+		expect(host.querySelector(".omp-thinking-state")?.textContent).toContain("Thinking");
+		expect(host.querySelector('[data-tool-call-id="call-1"] [data-step-state="error"]')).not.toBeNull();
+	});
+
+	it("gives the thinking slot back to the latest tools only with a visible answer", async () => {
+		await open();
+		await play(frames.slice(0, upTo(frames, isType("message_end"))));
+		const ids = ["one", "two", "three", "four"];
+		for (const [index, id] of ids.entries()) {
+			await play([
+				{ type: "message_end", message: { ...step, timestamp: now + 2 * index + 1, content: [{ ...call, id }] } },
+				{ type: "tool_execution_start", toolCallId: id, toolName: call.name, args: call.arguments },
+				{
+					type: "tool_execution_end",
+					toolCallId: id,
+					toolName: call.name,
+					result: { content: result.content },
+					isError: false,
+				},
+				{ type: "message_end", message: { ...result, timestamp: now + 2 * index + 2, toolCallId: id } },
+			]);
+		}
+		const listed = () =>
+			[...host.querySelectorAll(".omp-process-group [data-tool-call-id]")].map(row =>
+				row.getAttribute("data-tool-call-id"),
+			);
+		const thinking = () => host.querySelector(".omp-thinking-state")?.textContent;
+		await play([
+			{ type: "turn_start" },
+			{ type: "message_start", message: { ...reply, timestamp: now + 9, content: [] } },
+		]);
+		for (const streamingText of ["", "  …", "NO_REPLY", "1.", "::momo-visual{"]) {
+			await act(async () => useMessagesStore.setState({ streamingText }));
+			expect(host.querySelector(".omp-streaming")?.textContent?.trim() ?? "").toBe("");
+			expect(thinking(), streamingText).toContain("Thinking");
+			expect(listed()).toEqual(ids.slice(-2));
+		}
+		await act(async () => useMessagesStore.setState({ streamingText: "The build passed." }));
+		expect(host.querySelector(".omp-streaming")?.textContent).toContain("The build passed.");
+		expect(transcript().running).toBe(true);
+		expect(thinking()).toBeUndefined();
+		expect(listed()).toEqual(ids.slice(-3));
+		await act(async () => useMessagesStore.setState({ streamingText: "" }));
+		expect(host.querySelector(".omp-streaming")).toBeNull();
+		expect(thinking()).toContain("Thinking");
+	});
+
+	it("budgets one of three rows for idle progress and opens the full list after completion", async () => {
 		await open();
 		await play(frames.slice(0, upTo(frames, isType("message_end"))));
 		const ids: string[] = [];
@@ -666,6 +734,17 @@ describe("an omp turn's work card", () => {
 			await play([
 				{ type: "message_end", message: { ...step, timestamp: now + 2 * index - 1, content: [{ ...call, id }] } },
 				{ type: "tool_execution_start", toolCallId: id, toolName: call.name, args: call.arguments },
+			]);
+			expect(transcript().running).toBe(true);
+			expect(host.querySelector(".omp-work-head")).toBeNull();
+			expect(host.querySelector(".omp-execution-group-header, .omp-thinking-state, [data-working-arc]")).toBeNull();
+			expect(
+				[...host.querySelectorAll(".omp-process-group [data-tool-call-id]")].map(row =>
+					row.getAttribute("data-tool-call-id"),
+				),
+			).toEqual(ids.slice(-3));
+			expect(host.querySelector(`[data-tool-call-id="${id}"] [data-step-state="running"]`)).not.toBeNull();
+			await play([
 				{
 					type: "tool_execution_end",
 					toolCallId: id,
@@ -675,16 +754,26 @@ describe("an omp turn's work card", () => {
 				},
 				{ type: "message_end", message: { ...result, timestamp: now + 2 * index, toolCallId: id } },
 			]);
-			const timeline = host.querySelector(".omp-process-group");
-			expect(transcript().running).toBe(true);
-			expect(host.querySelector(".omp-execution-group-header")?.getAttribute("aria-expanded")).toBe("false");
-			expect(timeline?.hasAttribute("data-preview")).toBe(index >= 4);
+			expect(host.querySelectorAll(".omp-thinking-state")).toHaveLength(1);
+			expect(host.querySelectorAll(".omp-process-group > *")).toHaveLength(Math.min(index + 1, 3));
 			expect(
 				[...host.querySelectorAll(".omp-process-group [data-tool-call-id]")].map(row =>
 					row.getAttribute("data-tool-call-id"),
 				),
-			).toEqual(ids.slice(-4));
+			).toEqual(ids.slice(-2));
 		}
+		stream.served = [...useMessagesStore.getState().messages, { ...reply, timestamp: now + 11 }];
+		await play([
+			{ type: "message_end", message: stream.served.at(-1)! },
+			{ type: "agent_end", messages: stream.served },
+		]);
+		const toggle = host.querySelector<HTMLButtonElement>(".omp-execution-group-header");
+		expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+		await act(async () => toggle?.click());
+		expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+		expect(host.querySelectorAll(".omp-process-group [data-tool-call-id]")).toHaveLength(5);
+		await act(async () => toggle?.click());
+		expect(host.querySelector(".omp-process-group")).toBeNull();
 	});
 
 	it("shows the streaming call, the running call and the finished call under the prompt", async () => {
@@ -880,6 +969,30 @@ describe("a window that opens a step's two calls mid-turn", () => {
 	const frames = fixture("agent-live-work-two-calls.json");
 	const first = upTo(frames, isType("tool_execution_start"));
 
+	it("keeps a pending call visible while waiting for approval", async () => {
+		stream.served = endedMessages(frames.slice(0, first));
+		stream.streaming = true;
+		stream.runningIds = ["call_sleep"];
+		await open();
+		await act(async () => hydrateSession());
+		expect(statusOf("call_readme")).toBe("pending");
+		expect(host.querySelector('[data-tool-call-id="call_readme"]')).toBeNull();
+		await act(async () =>
+			useExtensionUiStore.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "approve",
+				method: "select",
+				title: "Allow tool: read_file\nREADME.md",
+				options: ["Approve", "Deny"],
+			}),
+		);
+		expect(awaitedInput(useExtensionUiStore.getState())).toBe("approval");
+		expect(transcript().running).toBe(true);
+		expect(host.querySelector(".omp-work-head")).toBeNull();
+		expect(host.querySelector('[data-tool-call-id="call_readme"] [data-step-state="running"]')).not.toBeNull();
+		expect(host.querySelector(".omp-thinking-state, .omp-execution-group-header")).toBeNull();
+	});
+
 	it("shows the call the host runs as running and the other waiting", async () => {
 		stream.served = endedMessages(frames.slice(0, first));
 		stream.streaming = true;
@@ -1024,9 +1137,9 @@ describe("the running card's list of calls running at once", () => {
 	it("lists no parallel calls while one runs and the next waits", async () => {
 		await open();
 		await play(frames.slice(0, first));
-		await act(async () => host.querySelector<HTMLButtonElement>(".omp-execution-group-header")?.click());
+		expect(host.querySelector(".omp-execution-group-header")).toBeNull();
 		await advance(300);
-		expect(host.querySelector(".omp-work-parallel")).toBeNull();
+		expect(host.querySelectorAll('[data-tool-call-id] [data-step-state="running"]')).toHaveLength(1);
 	});
 
 	it("lists both calls when both run", async () => {
@@ -1040,10 +1153,10 @@ describe("the running card's list of calls running at once", () => {
 				args: { path: "README.md" },
 			},
 		] as AgentSessionEvent[]);
-		await act(async () => host.querySelector<HTMLButtonElement>(".omp-execution-group-header")?.click());
+		expect(host.querySelector(".omp-execution-group-header")).toBeNull();
 		await advance(300);
 		expect([...toolEntries().values()].map(entry => entry.status)).toEqual(["running", "running"]);
-		expect(host.querySelector(".omp-work-parallel")?.querySelectorAll("li")).toHaveLength(2);
+		expect(host.querySelectorAll('[data-tool-call-id] [data-step-state="running"]')).toHaveLength(2);
 	});
 });
 
