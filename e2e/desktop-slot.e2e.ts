@@ -126,10 +126,14 @@ for (const language of variants(["en", "ko"] as const)) {
 		await input.fill("fixture desktop acting");
 		await input.press("Enter");
 		await expect(indicatorText()).toHaveText(text.busyWaiting("Alpha desk", 1));
-		// The run sits in the steps group, which opens on a click.
-		await page.locator(".omp-execution-group-header").last().click();
-		await expect(page.locator("[data-desktop-slot-waiting]")).toHaveAttribute("data-desktop-slot-waiting", "1");
-		await expect(page.locator("[data-desktop-slot-waiting]")).toHaveText(text.waiting(1));
+		// The waiting eval is already visible in the active tab's live steps.
+		const live = page.locator(`.omp-session-pane[data-tab-id="${second}"] .omp-execution-group[data-live-steps]`);
+		const waiting = live.locator(".omp-tool-header [data-desktop-slot-waiting]");
+		await expect(waiting).toBeVisible();
+		await expect(waiting).toHaveAttribute("data-desktop-slot-waiting", "1");
+		await expect(waiting).toHaveText(text.waiting(1));
+		await expect(live.locator(".omp-work-head, .omp-execution-group-header")).toHaveCount(0);
+		await expect(live.locator('[data-step-state="running"]')).toBeVisible();
 		expect(await slotSequence()).toEqual(["grant:free"]);
 
 		// A lets go: main grants B (the run waited), the indicator turns to B, B's card stops waiting.

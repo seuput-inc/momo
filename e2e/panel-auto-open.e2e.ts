@@ -97,9 +97,11 @@ test("an edit turn opens Changes at its end, not before, once the switch is on",
 		await flow.start();
 		await flow.op({ op: "call", id: "e1", name: "edit", args: { path: "a.txt" } });
 		await flow.op({ op: "end", id: "e1", text: "Edited a.txt" });
-		await expect(
-			page.locator('.omp-execution-group[data-state="running"] .omp-execution-group-header'),
-		).toHaveAttribute("aria-label", /Working · 1 step/);
+		const live = page.locator('.omp-execution-group[data-state="running"][data-live-steps]');
+		await expect(live.locator(".omp-tool-header")).toHaveCount(1);
+		await expect(live.locator('[data-tool-call-id="e1"] [data-step-state="done"]')).toBeVisible();
+		await expect(live.locator('.omp-thinking-block--pulse [data-step-state="running"]')).toBeVisible();
+		await expect(live.locator(".omp-work-head, .omp-execution-group-header")).toHaveCount(0);
 		await expect(dockedPanel(page)).toHaveCount(0);
 		await flow.op({ op: "reply", text: "done" });
 		await expect(dockedPanel(page).locator('[data-inspector-tab="diff"]')).toHaveAttribute("aria-pressed", "true");
