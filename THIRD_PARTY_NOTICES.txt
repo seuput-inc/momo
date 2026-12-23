@@ -7668,7 +7668,7 @@ authors as stated in the repository listed above.
 
 Momo native binaries: statically linked Rust crates
 
-Cargo.lock SHA-256: 3f65e8a44d89157d08733ab30889fa6cb3771112a4aeafe663a4f4762a01e626
+Cargo.lock SHA-256: ffc62169a606ec732cd07310de6cf9354384983daae6817ff08401371833c53a
 
 The binaries Momo builds from its own Rust source in native/momo (shipped under momo-bin/) link the
 crates below. Set: normal dependencies of every workspace crate for aarch64-apple-darwin and
@@ -7695,7 +7695,7 @@ base64ct 1.8.3 (Apache-2.0 OR MIT) https://github.com/RustCrypto/formats [10,21]
 bitflags 2.13.2 (MIT OR Apache-2.0) https://github.com/bitflags/bitflags [15,22]
 block-buffer 0.10.4 (MIT OR Apache-2.0) https://github.com/RustCrypto/utils [10,24]
 block-buffer 0.12.2 (MIT OR Apache-2.0) https://github.com/RustCrypto/utils [10,25]
-brotli 9.1.5 (BSD-3-Clause AND MIT) https://github.com/dropbox/rust-brotli [222,224]
+brotli 9.1.6 (BSD-3-Clause AND MIT) https://github.com/dropbox/rust-brotli [222,224]
 brotli-decompressor 6.4.2 (BSD-3-Clause/MIT) https://github.com/dropbox/rust-brotli-decompressor [222]
 bstr 1.14.0 (MIT OR Apache-2.0) https://github.com/BurntSushi/bstr [225,15,226]
 bytemuck 1.25.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/Lokathor/bytemuck [227,228,187]
@@ -7863,7 +7863,7 @@ subtle 2.6.1 (BSD-3-Clause) https://github.com/dalek-cryptography/subtle [179]
 syn 2.0.119 (MIT OR Apache-2.0) https://github.com/dtolnay/syn [9,3]
 syn 3.0.10 (MIT OR Apache-2.0) https://github.com/dtolnay/syn [9,3]
 synstructure 0.14.0 (MIT) https://github.com/mystor/synstructure [181]
-tar 0.4.46 (MIT OR Apache-2.0) https://github.com/composefs/tar-rs [15,183]
+tar 0.4.47 (MIT OR Apache-2.0) https://github.com/composefs/tar-rs [15,183]
 tempfile 3.27.0 (MIT OR Apache-2.0) https://github.com/Stebalien/tempfile [15,184]
 text-size 1.1.1 (MIT OR Apache-2.0) https://github.com/rust-analyzer/text-size [15,3]
 thiserror 2.0.21 (MIT OR Apache-2.0) https://github.com/dtolnay/thiserror [9,3]
@@ -7928,7 +7928,7 @@ authors as stated in the repository listed above.
 
 Momo's shell library and launcher: statically linked Rust crates
 
-Cargo.lock SHA-256: d6bf4aaa9dd7da04c80c36681ebc82428407bd41a1dd030dba1a4b199c16a788
+Cargo.lock SHA-256: 9e5bebff743f0658e46d3d053c76cb28188b7b9fd0e1b88986071743ce4f1cbd
 
 The library (`shell_core`) and the macOS rollback launcher (`momo-launcher`) Momo builds from its own Rust
 source in native/momo/crates/shell link the crates below; the Tauri shell links the library too.
@@ -7968,7 +7968,7 @@ dispatch2 0.3.1 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2 [no
 errno 0.2.8 (MIT/Apache-2.0) https://github.com/lambda-fairy/rust-errno [15,56]
 fs2 0.4.3 (MIT/Apache-2.0) https://github.com/danburkert/fs2-rs [15,68]
 getrandom 0.2.17 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom [73,74]
-getrandom 0.4.3 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom [73,76]
+getrandom 0.4.4 (MIT OR Apache-2.0) https://github.com/rust-random/getrandom [73,76]
 ghash 0.6.0 (Apache-2.0 OR MIT) https://github.com/RustCrypto/universal-hashes [10,29]
 hmac 0.13.0 (MIT OR Apache-2.0) https://github.com/RustCrypto/MACs [10,46]
 hybrid-array 0.4.15 (MIT OR Apache-2.0) https://github.com/RustCrypto/hybrid-array [10,90]
@@ -7996,7 +7996,7 @@ security-framework-sys 2.17.0 (MIT OR Apache-2.0) https://github.com/kornelski/r
 serde_core 1.0.229 (MIT OR Apache-2.0) https://github.com/serde-rs/serde [9,3]
 serde_json 1.0.157 (MIT OR Apache-2.0) https://github.com/serde-rs/json [9,3]
 sha1 0.11.0 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes [10,169]
-sha2 0.11.1 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes [10,169]
+sha2 0.11.3 (MIT OR Apache-2.0) https://github.com/RustCrypto/hashes [10,169]
 snap 1.1.2 (BSD-3-Clause) https://github.com/BurntSushi/rust-snappy [269]
 syn 2.0.119 (MIT OR Apache-2.0) https://github.com/dtolnay/syn [9,3]
 typenum 1.20.1 (MIT OR Apache-2.0) https://github.com/paholg/typenum [200,201,202]

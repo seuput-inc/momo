@@ -1,6 +1,6 @@
 Momo native binaries: statically linked Rust crates
 
-Cargo.lock SHA-256: 3f65e8a44d89157d08733ab30889fa6cb3771112a4aeafe663a4f4762a01e626
+Cargo.lock SHA-256: ffc62169a606ec732cd07310de6cf9354384983daae6817ff08401371833c53a
 
 The binaries Momo builds from its own Rust source in native/momo (shipped under momo-bin/) link the
 crates below. Set: normal dependencies of every workspace crate for aarch64-apple-darwin and
@@ -29,7 +29,7 @@ base64ct 1.8.3 (Apache-2.0 OR MIT) https://github.com/RustCrypto/formats [4,17]
 bitflags 2.13.2 (MIT OR Apache-2.0) https://github.com/bitflags/bitflags [12,18]
 block-buffer 0.10.4 (MIT OR Apache-2.0) https://github.com/RustCrypto/utils [4,19]
 block-buffer 0.12.2 (MIT OR Apache-2.0) https://github.com/RustCrypto/utils [4,20]
-brotli 9.1.5 (BSD-3-Clause AND MIT) https://github.com/dropbox/rust-brotli [11,21]
+brotli 9.1.6 (BSD-3-Clause AND MIT) https://github.com/dropbox/rust-brotli [11,21]
 brotli-decompressor 6.4.2 (BSD-3-Clause/MIT) https://github.com/dropbox/rust-brotli-decompressor [11]
 bstr 1.14.0 (MIT OR Apache-2.0) https://github.com/BurntSushi/bstr [22,12,23]
 bytemuck 1.25.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/Lokathor/bytemuck [24,25,26]
@@ -197,7 +197,7 @@ subtle 2.6.1 (BSD-3-Clause) https://github.com/dalek-cryptography/subtle [134]
 syn 2.0.119 (MIT OR Apache-2.0) https://github.com/dtolnay/syn [33,3]
 syn 3.0.10 (MIT OR Apache-2.0) https://github.com/dtolnay/syn [33,3]
 synstructure 0.14.0 (MIT) https://github.com/mystor/synstructure [135]
-tar 0.4.46 (MIT OR Apache-2.0) https://github.com/composefs/tar-rs [12,136]
+tar 0.4.47 (MIT OR Apache-2.0) https://github.com/composefs/tar-rs [12,136]
 tempfile 3.27.0 (MIT OR Apache-2.0) https://github.com/Stebalien/tempfile [12,137]
 text-size 1.1.1 (MIT OR Apache-2.0) https://github.com/rust-analyzer/text-size [12,3]
 thiserror 2.0.21 (MIT OR Apache-2.0) https://github.com/dtolnay/thiserror [33,3]
