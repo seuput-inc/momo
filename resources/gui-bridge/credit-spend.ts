@@ -351,9 +351,10 @@ export function install(pi: ExtensionAPI): void {
 		const now = Date.now();
 		const until = overageUntil(event.headers, now);
 		if (until === undefined) return;
-		// The session may have rotated since the request. omp 19.8.9+ identifies its signer when known.
+		// The session may have rotated since the request. Only older runners omit the
+		// key entirely. An explicit undefined means stock couldn't identify the signer.
 		let credentialId = event.credentialId;
-		if (credentialId === undefined) {
+		if (!("credentialId" in event)) {
 			const auth = ctx.modelRegistry.authStorage;
 			const sessionId = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session?.sessionId;
 			credentialId = auth.oauth.accounts(model.provider, sessionId).find(entry => entry.active)?.credentialId;

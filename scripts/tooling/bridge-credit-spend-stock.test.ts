@@ -12,7 +12,7 @@ it.skipIf(!existsSync(INSTALLED_OMP))(
 			export default function (pi) {
 				install(pi);
 				const signers = [];
-				pi.on("after_provider_response", event => { signers.push(event.credentialId); });
+				pi.on("after_provider_response", event => { signers.push("credentialId" in event ? event.credentialId : "legacy"); });
 				pi.on("session_start", async () => {
 					const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID).session;
 					const auth = session.modelRegistry.authStorage;
@@ -36,10 +36,11 @@ it.skipIf(!existsSync(INSTALLED_OMP))(
 			{ MOMO_CREDIT_SPEND: "0" },
 		);
 		// Older runners omit credentialId from the event even when supplied to the emitter.
-		const [signer] = result.signers as (number | null)[];
-		const key = ["anthropic", String(signer ?? 8)];
+		const legacy = Array.isArray(result.signers) && result.signers[0] === "legacy";
+		expect(result.signers).toEqual(legacy ? ["legacy", "legacy"] : [7, null]);
+		const key = ["anthropic", legacy ? "8" : "7"];
 		expect(result.first).toEqual([key]);
-		expect(result.all).toEqual([key, ["anthropic", "8", "claude-test"]]);
+		expect(result.all).toEqual(legacy ? [key, ["anthropic", "8", "claude-test"]] : [key]);
 	},
 	150_000,
 );
