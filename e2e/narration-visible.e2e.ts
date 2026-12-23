@@ -56,7 +56,11 @@ test("text a reply writes beside its tool calls stays visible in the chat, live,
 		await input.fill("fixture narrated live");
 		await input.press("Enter");
 		await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible({ timeout: 30_000 });
-		await expect(page.locator(".omp-work-narrative").filter({ hasText: "Running the tests" })).toBeVisible({
+		await expect(
+			page
+				.locator(".omp-execution-group[data-live-steps] .omp-tool-header")
+				.filter({ hasText: "Running the tests" }),
+		).toBeVisible({
 			timeout: 30_000,
 		});
 		await capture(page, "live");
@@ -127,7 +131,11 @@ test("the text shows once after coming back to a run that went on with a reply t
 		await expect(page.getByRole("listbox", { name: "Open tabs, most recent first" })).toBeVisible();
 		await page.keyboard.up("Control");
 		await expect(pane).toHaveAttribute("data-active", "true");
-		await expect(pane.locator(".omp-work-narrative").filter({ hasText: "Reviewing the diff" })).toBeVisible({
+		await expect(
+			pane
+				.locator(".omp-execution-group[data-live-steps] .omp-tool-header")
+				.filter({ hasText: "Reviewing the diff" }),
+		).toBeVisible({
 			timeout: 30_000,
 		});
 		await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
@@ -140,7 +148,9 @@ test("the text shows once after coming back to a run that went on with a reply t
 			.poll(() =>
 				narration.evaluate(text => {
 					const card = [
-						...(text.closest(".omp-session-pane")?.querySelectorAll(".omp-work-narrative") ?? []),
+						...(text
+							.closest(".omp-session-pane")
+							?.querySelectorAll(".omp-execution-group[data-live-steps] .omp-tool-header") ?? []),
 					].find(element => element.textContent?.includes("Reviewing the diff"));
 					return card ? text.getBoundingClientRect().y < card.getBoundingClientRect().y : null;
 				}),

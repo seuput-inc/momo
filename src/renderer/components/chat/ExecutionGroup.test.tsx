@@ -125,8 +125,8 @@ describe("ExecutionGroup", () => {
 	it("previews a running replacement with line counts and mounts the diff only on request", async () => {
 		const args = { Path: "/repo/MEMORY.md", Target: "first\nsecond", Replacement: "one\ntwo\nthree" };
 		useToolsStore.setState(toolEntriesState([["change", { ...toolEntry("running"), toolName: "edit_file", args }]]));
-		await mount(["change"], true);
-		expect(container.querySelector(".omp-work-sub .omp-tool-diffstat")?.textContent).toContain("+3−2");
+		await mount(["change"], true, <ToolCard toolCallId="change" toolName="edit_file" args={args} />);
+		expect(container.querySelector(".omp-tool-header .omp-tool-diffstat")?.textContent).toContain("+3−2");
 		expect(container.querySelector(".omp-work-stage")).toBeNull();
 		expect(container.querySelector(".omp-execution-group-body")).not.toBeNull();
 		await toggleWork();
@@ -149,10 +149,9 @@ describe("ExecutionGroup", () => {
 				</I18nProvider>,
 			);
 		});
-		// The summary row rides in the work card's head; the card's own mark says it is running.
-		const header = container.querySelector(".omp-work-head .omp-execution-group-header");
-		expect(header?.querySelector(".omp-execution-group-summary")?.textContent).toBe("Running 1 command");
-		// The name starts with the words the toggle shows, so a voice command can name it; every fact follows.
+		expect(container.querySelector(".omp-work-head")).toBeNull();
+		const header = container.querySelector(".omp-work-steps-toggle");
+		expect(header?.getAttribute("aria-controls")).toBe(container.querySelector(".omp-execution-group-body")?.id);
 		expect(header?.getAttribute("aria-label")).toBe("Running 1 command. Steps: 1 running · 1 step");
 	});
 
@@ -329,7 +328,7 @@ describe("ExecutionGroup", () => {
 			expect.stringContaining("bun lint"),
 			expect.stringContaining("bun test"),
 		]);
-		expect(container.querySelector(".omp-work-sub")?.textContent).toContain("2 running at once");
+		expect(container.querySelector(".omp-work-parallel")?.getAttribute("aria-label")).toContain("2 running at once");
 		// The newest call is the one on screen until another is picked.
 		expect(rows[1]?.getAttribute("aria-current")).toBe("true");
 		await act(async () => (rows[0] as unknown as { click(): void }).click());
@@ -357,16 +356,15 @@ describe("ExecutionGroup", () => {
 				</I18nProvider>,
 			);
 		});
-		// One narrative change per step: the finished step's line stays, the sub line says it is thinking.
-		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("Run command bun check");
-		expect(container.querySelector(".omp-work-sub")?.textContent).toBe("Thinking…");
+		expect(container.querySelector(".omp-work-head")).toBeNull();
+		expect(container.querySelector('[data-working-arc="turn"]')).not.toBeNull();
 		const surface = container.querySelector(".omp-live-step-scroll");
 		expect(surface?.getAttribute("data-settled")).toBe("true");
 		expect(surface?.textContent).toContain("bun check");
 		expect(container.querySelector(".omp-live-work-heading")?.textContent).toContain("Just finished");
 	});
 
-	it("keeps one animated status for a live group while running child steps remain visible", async () => {
+	it("keeps the group status on the disclosure while running child steps remain visible", async () => {
 		useToolsStore.setState(
 			toolEntriesState([
 				["tool-1", toolEntry("running")],
@@ -388,10 +386,10 @@ describe("ExecutionGroup", () => {
 			}
 		});
 
-		// One running mark, the card's head status; the summary row carries no spinner of its own.
+		// Each parallel tool keeps its own status when the list is open.
 		expect(container.querySelectorAll(".animate-spin")).toHaveLength(0);
-		expect(container.querySelectorAll('.omp-work-head .omp-work-status[data-state="running"]')).toHaveLength(1);
-		expect(container.querySelectorAll(".omp-tool-status-icon")).toHaveLength(2);
+		expect(container.querySelector(".omp-work-head")).toBeNull();
+		expect(container.querySelectorAll('.omp-tool-status-icon[data-step-state="running"]')).toHaveLength(2);
 		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toContain("2 running");
 	});
 
@@ -481,7 +479,7 @@ describe("ExecutionGroup", () => {
 		expect(container.querySelector(".omp-work-stage-shell")?.getAttribute("data-open")).toBe("false");
 	});
 
-	it("collapses consecutive identical waits to one elapsed line in the head, with no strip of steps", async () => {
+	it("keeps one wait status for consecutive identical waits, with no strip of steps", async () => {
 		useToolsStore.setState(
 			toolEntriesState([
 				[
@@ -492,7 +490,7 @@ describe("ExecutionGroup", () => {
 			]),
 		);
 		await mount(["wait-1", "wait-2"], true);
-		// A calm wait has no output of its own: the head says it, no empty surface is drawn.
+		// A calm wait has no output of its own: no empty surface is drawn.
 		expect(container.querySelector(".omp-work-surface")).toBeNull();
 		expect(container.querySelector(".omp-live-work-strip, [data-step-id]")).toBeNull();
 		expect(container.querySelector(".omp-work-sub")?.textContent).toContain("Waiting for background activity");

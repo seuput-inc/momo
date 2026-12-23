@@ -67,7 +67,7 @@ Tauri 2 (WKWebView on macOS, WebView2 on Windows) starts and supervises the nati
 ### Renderer
 
 - Use the [28-component A2UI catalog](docs/design/a2ui.md) for inline visuals. Keep the root unframed, use nested cards for individual items and reserve Preview for pages and custom HTML. Prompt controls and bot cards use local A2UI surfaces. Permission decisions stay on their own approval cards.
-- Keep the [work card](docs/work-card-design.md) separate from the [work board](docs/work-board-design.md). The Manus-style timeline puts status on the left and the tool and action in a single-line pill. The live 3.5-row preview follows the last three rows with a faded half row above them when there is more. See the version note in the work card design for folded results.
+- Keep the [work card](docs/work-card-design.md) separate from the [work board](docs/work-board-design.md). The Manus-style timeline puts status on the left and the tool and action in a single-line pill. A live preview shows up to three recent tool rows. The leading chevron opens the full list. See the version note in the work card design for folded results.
 - Keep file attachments as removable filename chips. Allow file-only messages and show the files as cards after sending. Add their `@path` only on send, preserve typed paths and retain chips across app-handled slash commands. Keep the [desktop tab bar](docs/design/title-bar.md) in the title row, preserve its order, append new tabs at the right and keep dismissed tabs hidden through restart. Background activity must never reorder the strip.
 
 ### Command routing and IPC

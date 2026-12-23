@@ -127,11 +127,13 @@ test("the live work surface never stretches the transcript below its rows", asyn
 		await input.fill("fixture edits");
 		await input.press("Enter");
 		const surface = page.locator(".omp-work-stage > .omp-work-crossfade > [data-incoming] .omp-live-step-scroll");
+		const group = page.locator(".omp-execution-group[data-live-steps]");
+		const toggle = group.locator(".omp-work-steps-toggle");
+		await expect(toggle).toHaveAccessibleName(/^7 tools\. Steps:/, { timeout: 30_000 });
+		await expect(group.locator(".omp-process-group > [data-flip-key]")).toHaveCount(3);
+		await expect(group.locator(".omp-work-head")).toHaveCount(0);
+		await toggle.press("Enter");
 		await expect(surface).toContainText("step 7 output 8", { timeout: 30_000 });
-		// A running group says what its steps do (the fixture's four commands and three edits), not a step count.
-		await expect(page.locator('.omp-execution-group[data-state="running"] .omp-execution-group-summary')).toHaveText(
-			"Running 4 commands and editing 3 files",
-		);
 
 		const layout = () =>
 			page.evaluate(() => {
@@ -170,6 +172,7 @@ test("live work follows tool kinds and streams output", async () => {
 				at: number;
 				card: number;
 				head: number;
+				toggle: number;
 				shell: number;
 				stage: number;
 				narrative: number;
@@ -196,7 +199,8 @@ test("live work follows tool kinds and streams output", async () => {
 					samples.push({
 						at: performance.now(),
 						card: cards.get(card) ?? -1,
-						head: card.querySelector<HTMLElement>(".omp-work-head")?.offsetHeight ?? 0,
+						head: card.querySelector<HTMLElement>(":scope > .omp-work-head")?.offsetHeight ?? 0,
+						toggle: card.querySelector<HTMLElement>(":scope > .omp-work-steps-toggle")?.offsetHeight ?? 0,
 						shell: card.querySelector<HTMLElement>(":scope > .omp-work-stage-shell")?.offsetHeight ?? 0,
 						stage: shell?.querySelector<HTMLElement>(".omp-work-stage")?.offsetHeight ?? 0,
 						narrative,
@@ -264,6 +268,7 @@ test("live work follows tool kinds and streams output", async () => {
 		for (const [index, kind] of kinds.entries()) {
 			await control("fixture:work-next");
 			await expect(surface).toHaveAttribute("data-surface", kind);
+			if (index === 0) await surface.locator(".omp-work-steps-toggle").click();
 			const height = await surface.locator(".omp-work-stage").evaluate(element => element.clientHeight);
 			// 10rem: the stage is 160 px for every kind of step.
 			if (index === 0) {
@@ -369,6 +374,7 @@ test("live work follows tool kinds and streams output", async () => {
 					at: number;
 					card: number;
 					head: number;
+					toggle: number;
 					shell: number;
 					stage: number;
 					narrative: number;
@@ -388,17 +394,21 @@ test("live work follows tool kinds and streams output", async () => {
 		// One sample per animation frame: enough of them to judge the heights below, not a frame rate. A hosted
 		// runner's virtual GPU paints 40 to 75 in this run; a busy Mac 67 to 83 (21 Oct 2026, it once read over 100).
 		expect(frames.length).toBeGreaterThan(40);
-		// The head keeps one height all run long: the sub line is reserved from the first frame.
-		expect(new Set(frames.map(frame => frame.head)).size, "head heights").toBe(1);
+		// The thinking head gives way to the inline disclosure without an empty frame or a duplicate.
+		const firstTool = frames.findIndex(frame => frame.toggle > 0);
+		expect(firstTool).toBeGreaterThan(0);
+		const thinking = frames.slice(0, firstTool);
+		expect(thinking.every(frame => frame.head > 0)).toBe(true);
+		expect(new Set(thinking.map(frame => frame.head)).size, "thinking head heights").toBe(1);
+		expect(frames.slice(firstTool).every(frame => frame.head === 0 && frame.toggle > 0)).toBe(true);
 		// Once open, the stage holds one height for every tool kind.
 		const stages = frames.filter(frame => frame.stage > 0).map(frame => frame.stage);
 		expect(Math.max(...stages) - Math.min(...stages), "stage height range").toBeLessThanOrEqual(1);
 		// One card for the whole run: the streaming row finalizes into its history row under the
 		// same element (the pending head before it is a separate placeholder in the same frame).
 		expect(new Set(frames.filter(frame => !frame.pending).map(frame => frame.card)).size, "card mounts").toBe(1);
-		// The head's narrative is never thinner than one full line, from the pending head through
-		// every step change: the incoming line dissolves over the departing one held at full opacity.
-		expect(Math.min(...frames.map(frame => frame.narrative)), "narrative visibility").toBeGreaterThanOrEqual(0.999);
+		// The pending and thinking heads keep the whole narrative visible.
+		expect(Math.min(...thinking.map(frame => frame.narrative)), "narrative visibility").toBeGreaterThanOrEqual(0.999);
 		// The stage opens by unfolding, never in one frame.
 		const opening = frames.findIndex(frame => frame.shell > 0);
 		expect(frames[opening]?.shell ?? 0, "stage first open frame").toBeLessThan(frames.at(-1)?.shell ?? 0);
@@ -426,14 +436,16 @@ test("live work follows tool kinds and streams output", async () => {
 			expect(await pane.locator(".omp-work-stage").evaluate(element => element.clientHeight)).toBeGreaterThanOrEqual(
 				96,
 			);
-			for (const toggle of [pane.locator(".omp-live-step .omp-execution-group-header")]) {
+			const group = await pane.locator(".omp-execution-group").boundingBox();
+			if (!group) throw new Error("Missing live group");
+			for (const toggle of [pane.locator(".omp-live-step .omp-work-steps-toggle")]) {
 				await expect
 					.poll(async () => {
 						const bounds = await toggle.boundingBox();
 						return (
 							bounds !== null &&
-							bounds.x >= work.x &&
-							bounds.x + bounds.width <= work.x + work.width &&
+							bounds.x >= group.x &&
+							bounds.x + bounds.width <= group.x + group.width &&
 							bounds.y >= work.y &&
 							bounds.y + bounds.height <= work.y + work.height
 						);
@@ -445,12 +457,14 @@ test("live work follows tool kinds and streams output", async () => {
 				scale: "css",
 				animations: "disabled",
 			});
+			await pane.locator(".omp-work-steps-toggle").click();
 			// Finish the held turn in its original pane, not the focused sibling.
 			await page.evaluate(
 				id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:work-next" }),
 				first,
 			);
 		} else {
+			await surface.locator(".omp-work-steps-toggle").click();
 			await control("fixture:work-next");
 		}
 		await expect(page.locator('.omp-live-step[data-following="true"]')).toHaveCount(0);

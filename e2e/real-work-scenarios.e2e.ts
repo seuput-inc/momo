@@ -132,7 +132,11 @@ async function installCardProbe(page: Page): Promise<void> {
 					return layer ? Number(getComputedStyle(layer).opacity) : 0;
 				};
 				const incoming = opacity("[data-incoming]");
-				probe.minNarrative = Math.min(probe.minNarrative, incoming + opacity("[data-outgoing]") * (1 - incoming));
+				const toggle = card.querySelector(":scope > .omp-work-steps-toggle");
+				const visible = toggle
+					? Number(getComputedStyle(toggle).opacity)
+					: incoming + opacity("[data-outgoing]") * (1 - incoming);
+				probe.minNarrative = Math.min(probe.minNarrative, visible);
 				probe.frames++;
 			}
 			requestAnimationFrame(tick);
@@ -245,7 +249,7 @@ test("real omp work scenarios on the small model", async () => {
 		}
 		Object.assign(liveRows, await transcriptRows(page));
 		await fs.writeFile(path.join(evidence, "card-probes.json"), JSON.stringify(probes, null, 2));
-		// Whatever the model does, the running head never thins below one full line.
+		// Whatever the model does, the thinking head or live disclosure stays visible.
 		for (const [name, probe] of Object.entries(probes))
 			expect.soft(probe.minNarrative, `${name} narrative visibility`).toBeGreaterThanOrEqual(0.999);
 		const tabs = await page.evaluate(() => window.omp.tabs.list());

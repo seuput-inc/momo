@@ -360,7 +360,7 @@ test("a question asked mid-run", async () => {
 		await page.waitForTimeout(2500);
 		await capture(page, "ask-1-asking");
 		const asking = {
-			head: await head(page).textContent(),
+			tool: await cards(page).last().locator(".omp-tool-header").last().textContent(),
 			sub: await cards(page).last().locator(".omp-work-sub").first().textContent(),
 		};
 		await page.keyboard.press("1");
@@ -477,8 +477,8 @@ test("switching tabs away and back mid-run", async () => {
 		await capture(page, "tabs-2-back");
 		const backState = {
 			elapsedSeconds: Math.round((back - started) / 1000),
-			clock: await cards(page).last().locator(".omp-work-head-clock").textContent(),
-			head: await head(page).textContent(),
+			toolClock: await cards(page).last().locator(".omp-tool-duration").last().textContent(),
+			tool: await cards(page).last().locator(".omp-tool-header").last().textContent(),
 		};
 		await page.waitForTimeout(1500);
 		await capture(page, "tabs-3-settled");
@@ -639,7 +639,9 @@ for (const [language, theme] of [
 			const run = driver(page, await activeTab(page));
 			const stage = page.locator(".omp-work-stage .omp-live-work-heading > span.shrink-0").last();
 			await run.op({ op: "call", id: "e1", name: "eval", args: { code: "1 + 1", language: "js" } });
-			await expect(head(page)).toHaveText(await stage.textContent().then(text => text ?? ""));
+			await expect(cards(page).last().locator(".omp-work-head")).toHaveCount(0);
+			await cards(page).last().locator(".omp-work-steps-toggle").click();
+			await expect(stage).toBeVisible();
 			await capture(page, `${name}-1-eval`);
 			await run.op({ op: "end", id: "e1", text: "2" });
 			await run.op({ op: "call", id: "s1", name: "bash", args: { command: "sleep 60" } });

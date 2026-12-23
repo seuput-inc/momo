@@ -1,5 +1,5 @@
 import { BookOpen, Brain, ChevronRight, type LucideIcon } from "lucide-react";
-import { type ComponentPropsWithRef, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentPropsWithRef, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { checkKind, commandProgram } from "../../../../resources/gui-bridge/command-verdict-core";
 import { formatChatDuration } from "../../../shared/chat/duration";
 import { toolRunSentence } from "../../../shared/chat/tool-run-sentence";
@@ -20,7 +20,7 @@ import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { Badge, Collapse, CopyButton } from "../common";
+import { Badge, Collapse, CopyButton, DisclosureButton, WorkingArc } from "../common";
 import { sessionCost } from "../layout/session-metrics";
 import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer";
 import { getToolActivity } from "../tools/index";
@@ -462,7 +462,26 @@ export function ExecutionGroup({
 	const lanes = new Set(agents.map(agent => agent.id));
 	const shownNotes = notes?.filter(note => !settlesLanesOnly(note, lanes));
 	const counts = shownParts.map(part => part.label).join(" · ");
-	const header = (
+	const stepsId = useId();
+	const inlineSteps = state === "running" && toolCallIds.length > skipped;
+	const toggle = () => {
+		if (expanded) setReveal(null);
+		onExpandedChange(!expanded);
+	};
+	const label = `${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`;
+	const header = inlineSteps ? (
+		<DisclosureButton
+			aria-label={label}
+			aria-controls={stepsId}
+			className="omp-execution-group-header omp-work-steps-toggle"
+			chevronClassName="size-(--sc-icon-sm)"
+			inline
+			onToggle={toggle}
+			open={expanded}
+		>
+			<WorkingArc state="turn" />
+		</DisclosureButton>
+	) : (
 		// controls-ok: the omp-execution-group-header class draws the whole control
 		<button
 			aria-expanded={expanded}
@@ -473,13 +492,10 @@ export function ExecutionGroup({
 					? "text-(--sc-danger)"
 					: "text-(--sc-text-muted) hover:text-(--sc-text) aria-expanded:text-(--sc-text-secondary)",
 			)}
-			onClick={() => {
-				if (expanded) setReveal(null);
-				onExpandedChange(!expanded);
-			}}
+			onClick={toggle}
 			type="button"
 			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
-			aria-label={`${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
+			aria-label={label}
 		>
 			{/* Keep the time and activity on one line. A narrow header drops whole facts
 			    from the end, while its accessible name still reads every one. */}
@@ -856,10 +872,12 @@ export function ExecutionGroup({
 		<WorkFrame
 			className={className}
 			data-state={state}
+			data-live-steps={inlineSteps || undefined}
 			data-verdict={mark === "failed" ? mark : undefined}
 			ref={sectionRef}
 		>
 			<LiveStepPeek
+				liveSummary={inlineSteps ? summary : undefined}
 				compact={!expanded && (state === "running" || (state === "complete" && !mark))}
 				mark={mark}
 				compactCounts={toolCount ? counts : undefined}
@@ -884,9 +902,9 @@ export function ExecutionGroup({
 				headline={headline}
 				runStartedAt={clock.startedAt}
 			/>
-			{(live || expanded) && (
+			{(live || inlineSteps || expanded) && (
 				<StepRevealContext.Provider value={reveal}>
-					<div className="omp-execution-group-body">
+					<div className="omp-execution-group-body" id={stepsId}>
 						{routedSkills?.length ? (
 							<Collapse open={expanded}>
 								{routedSkills.map(name => (

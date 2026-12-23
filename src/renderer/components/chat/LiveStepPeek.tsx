@@ -176,6 +176,7 @@ export function LiveStepPeek({
 	state = "running",
 	stoppedAt,
 	summaryRow,
+	liveSummary,
 	compact = false,
 	compactCounts,
 	findings,
@@ -196,6 +197,8 @@ export function LiveStepPeek({
 	stoppedAt?: number;
 	/** The group's summary row (counts, output meter, step-list toggle), carried in this card's head. */
 	summaryRow?: ReactNode;
+	/** A live timeline carries its own labels. Only the list disclosure and exceptional waits remain. */
+	liveSummary?: string;
 	/** Keep the live head, without mounting the full output stage or showing extra rows. */
 	compact?: boolean;
 	compactCounts?: string;
@@ -213,6 +216,7 @@ export function LiveStepPeek({
 	headline?: string;
 }) {
 	const turnIsLive = state === "running";
+	const inlineSteps = liveSummary !== undefined;
 	const cwd = useSessionStore(s => s.cwd);
 	const t = useT();
 	// The main card's thinking head says a long unanswered request as that wait; an agent lane keeps its own words.
@@ -594,7 +598,7 @@ export function LiveStepPeek({
 		(turnIsLive && !nested && entry && surfaceKey !== "thinking" ? stepDetail(header, narrative, partial) : "");
 	const change = useMemo(
 		() =>
-			compact && turnIsLive && entry && !liveSub && surfaceKey !== "thinking"
+			!inlineSteps && compact && turnIsLive && entry && !liveSub && surfaceKey !== "thinking"
 				? toolDiffStats(
 						entry.toolName,
 						entry.args,
@@ -602,7 +606,7 @@ export function LiveStepPeek({
 						entry.isError || entry.status === "error",
 					)
 				: null,
-		[compact, turnIsLive, entry, liveSub, surfaceKey, partial],
+		[inlineSteps, compact, turnIsLive, entry, liveSub, surfaceKey, partial],
 	);
 	const headState: WorkState = mark ?? (state === "interrupted" ? "stopped" : state);
 	// The step's own clock, or the no-output warning for a silent command that has not exited yet.
@@ -612,7 +616,7 @@ export function LiveStepPeek({
 		runStartedAt ?? steps.reduce((first, step) => Math.min(first, step.startedAt), Number.POSITIVE_INFINITY);
 	// Orca's turn status while it runs: "Working for 12s" (`NativeChatWorkingStatus`), in Orca's duration words.
 	const runClock =
-		!nested && turnIsLive && Number.isFinite(runStart)
+		!inlineSteps && !nested && turnIsLive && Number.isFinite(runStart)
 			? t("chat.work.workingFor", {
 					duration: formatChatDuration(Math.max(0, (now - runStart) / 1000), durationUnits(t)),
 				})
@@ -678,7 +682,16 @@ export function LiveStepPeek({
 			data-nested={nested}
 			data-state={nested ? undefined : headState}
 		>
-			{!nested ? (
+			{inlineSteps ? (
+				<>
+					{summaryRow}
+					{coordinating && entry ? (
+						<CoordinationSub entry={entry} />
+					) : modelWait || (kind === "ask" && running) || (compact && stalled) || (calmWait && live) ? (
+						<div className="omp-work-sub">{modelWait || stallWarning || liveSub}</div>
+					) : null}
+				</>
+			) : !nested ? (
 				<div className="omp-work-head">
 					<WorkStatus
 						state={headState}
@@ -743,9 +756,11 @@ export function LiveStepPeek({
 			<span className="sr-only" role="status">
 				{stalled
 					? t("chat.work.stalled", { seconds: 10 })
-					: !nested && wasLive.current && !turnIsLive
-						? narrative
-						: ""}
+					: inlineSteps
+						? liveSummary
+						: !nested && wasLive.current && !turnIsLive
+							? narrative
+							: ""}
 			</span>
 			{!nested && !turnIsLive ? <WorkTodoSnapshot snapshot={todoSnapshots?.at(-1)} /> : null}
 			{!nested && notes?.length ? <WorkNotes messages={notes} live={turnIsLive} /> : null}
@@ -878,10 +893,11 @@ export function LiveStepPeek({
 		const headingLabel = header?.labelKey
 			? t(header.labelKey, header.labelParams)
 			: (header?.tool ?? t("chat.thinking.live"));
-		// The top-level narrative already identifies this call. Keep the step clock, but use the
-		// heading for its fields. Replays and nested lanes still need the call's own title.
+		// Only omit a title already shown in the head. A live timeline has no head, and
+		// the call on stage can be absent from its opened list.
 		const replacement = entry && replacementEdit(entry.args, entry.toolName);
 		const repeatedHeading =
+			!inlineSteps &&
 			!nested &&
 			live &&
 			id === surfaceKey &&

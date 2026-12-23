@@ -26,6 +26,7 @@ Object.assign(window, { requestAnimationFrame: () => 0, cancelAnimationFrame: ()
 // React DOM must initialize after linkedom globals; static imports initialize it too early.
 const { createRoot } = await import("react-dom/client");
 const { ExecutionGroup } = await import("./ExecutionGroup");
+const { ToolCard } = await import("../tools/ToolCard");
 const { WorkNotes } = await import("./work/WorkNotes");
 const { OutputMeter } = await import("./TurnOutputMeter");
 
@@ -107,14 +108,20 @@ async function mountGroup(entries: [string, ToolEntry][]): Promise<void> {
 			toolCallIds={entries.map(([id]) => id)}
 			live
 		>
-			<div />
+			{entries.map(([id, tool]) => (
+				<ToolCard key={id} toolCallId={id} toolName={tool.toolName} args={tool.args} />
+			))}
 		</ExecutionGroup>,
 	);
 }
 
 describe("work card on a narrow window (#21)", () => {
 	it("uses the whole touch head for disclosure and keeps Copy above it", async () => {
-		await mountGroup([["run", entry({ args: { command: "bun test" } })]]);
+		await mount(
+			<ExecutionGroup expanded={false} onExpandedChange={() => {}} stepCount={1} toolCallIds={["run"]}>
+				<div />
+			</ExecutionGroup>,
+		);
 		// mobile.css positions other buttons relative, which traps their ::after inside the button.
 		expect(container.querySelector(".omp-execution-group-header[data-row-hit]")).not.toBeNull();
 		const head = ".omp-execution-group > .omp-live-step > .omp-work-head";
@@ -274,12 +281,11 @@ describe("more/less wording (#33)", () => {
 });
 
 describe("running label (#34)", () => {
-	it("labels the running card mark in the UI language", async () => {
+	it("labels the live disclosure and its tool in the UI language", async () => {
 		setLanguage("ko");
 		await mountGroup([["one", entry({ args: { command: "sleep 5" } })]]);
-		const mark = container.querySelector(".omp-work-head [role='img']");
-		expect(mark?.getAttribute("aria-label")).toBe("실행 중");
-		expect(mark?.getAttribute("title")).toBe("실행 중");
+		expect(container.querySelector(".omp-work-steps-toggle")?.getAttribute("aria-label")).toContain("1개 실행 중");
+		expect(container.querySelector(".omp-tool-header")?.textContent).toContain("실행 중");
 	});
 });
 
@@ -297,6 +303,6 @@ describe("one narrative language (#30)", () => {
 				}),
 			],
 		]);
-		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("Reading config");
+		expect(container.querySelector(".omp-tool-header")?.textContent).toContain("Reading config");
 	});
 });

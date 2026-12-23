@@ -6,8 +6,10 @@ The four tool rows remain in the preview. Open the edit there to inspect the dif
 see the earlier reasoning too. This example is exercised by
 [ChatStream.live-work.test.tsx](../src/renderer/components/chat/ChatStream.live-work.test.tsx).
 
-> **After v0.18.30** — `dev` commit `cd5a2ee7b` removes the outer frame. The 3.5-row preview
-> remains while work is live. A folded finished group shows activity, findings and recorded
+> **After v0.18.30** — `dev` commit `cd5a2ee7b` removes the outer frame. Once tools appear,
+> the live card (#995) shows up to three recent rows without repeating the tool in a heading.
+> The leading chevron opens the full list. Each tool keeps its own time.
+> A folded finished group shows activity, findings and recorded
 > [usage](../src/renderer/lib/turn-meter.ts) (tokens and known cost) and mounts the timeline only
 > when opened. The folded verdict keeps its cause accessible. Opening reveals the cause and exit
 > detail. Copy is available for every settled group. The design below describes the release tag.

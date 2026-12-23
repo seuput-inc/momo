@@ -354,7 +354,7 @@ describe("what the run leaned on", () => {
 			{ routedSkills: ["release-check", "qa"] },
 		);
 		const header = container.querySelector(".omp-execution-group-header") as HTMLElement;
-		expect(header.textContent).toContain("4 tools · 2 skills · 2 memory actions");
+		expect(header.getAttribute("aria-label")).toContain("4 tools · 2 skills · 2 memory actions");
 		await click(header);
 		expect(body()?.textContent).toContain("Skill applied automatically release-check");
 		expect(body()?.textContent).toContain("Skill applied automatically qa");

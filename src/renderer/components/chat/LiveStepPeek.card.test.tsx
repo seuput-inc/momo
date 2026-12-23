@@ -221,6 +221,8 @@ describe("streaming row to history row", () => {
 		const card = container.querySelector(".omp-live-step");
 		expect(card).not.toBeNull();
 		expect(narrative()).toBe("Thinking…");
+		expect(card?.querySelector('.omp-work-status[data-state="running"]')).not.toBeNull();
+		expect(card?.querySelector(".omp-work-steps-toggle")).toBeNull();
 		// message_end, in one commit: the reply leaves the stream and its call lands in the row
 		// the transcript renders at the same key.
 		const args = { command: "ls", intent: "Listing files" };
@@ -240,7 +242,8 @@ describe("streaming row to history row", () => {
 		});
 		await flush();
 		expect(container.querySelector(".omp-live-step")).toBe(card);
-		expect(narrative()).toBe("Listing files");
+		expect(narrative()).toBeUndefined();
+		expect(container.querySelector(".omp-tool-header")?.textContent).toContain("Listing files");
 	});
 });
 

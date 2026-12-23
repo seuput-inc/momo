@@ -85,6 +85,29 @@ const toggle = (group: HTMLElement | undefined) =>
 const bash = (command: string, status: ToolEntry["status"] = "done") => entry("bash", { command }, status);
 
 describe("StepGroups", () => {
+	it("reserves all three preview rows for tools once work starts, keeping reasoning in the open list", async () => {
+		const history = ["a", "b", "c"].map(id =>
+			assistant([{ type: "thinking", thinking: "Planning" }, call(id, "bash", { command: id })]),
+		);
+		await mount(history, []);
+		const show = (preview: boolean) =>
+			act(async () =>
+				root?.render(
+					<I18nProvider>
+						<StepGroups messages={history} timeline preview={preview} appendOnly liveThinking />
+					</I18nProvider>,
+				),
+			);
+		await show(true);
+		expect(cards()).toEqual(["a", "b", "c"]);
+		expect(container.querySelectorAll("[data-flip-key]")).toHaveLength(3);
+		await show(false);
+		expect(container.querySelectorAll(".omp-thinking-header")).toHaveLength(3);
+		await toggle(container.querySelector(".omp-thinking-block") as unknown as HTMLElement);
+		expect(container.textContent).toContain("Planning");
+		expect(container.querySelectorAll("[data-flip-key]")).toHaveLength(7);
+	});
+
 	it("shares the preview between grouped history and in-flight calls", async () => {
 		const history = [
 			assistant([
@@ -106,16 +129,14 @@ describe("StepGroups", () => {
 		await show(1);
 		expect(groups()).toHaveLength(1);
 		expect(cards()).toEqual(["c", "d"]);
-		expect(container.querySelector("[data-preview]")).toBeNull();
 		await show(2);
-		expect(container.querySelector("[data-preview]")).not.toBeNull();
-		expect(groups()).toHaveLength(1);
+		expect(groups()).toHaveLength(0);
 		expect(cards()).toEqual(["c", "d", "e"]);
 		await show(3);
 		expect(groups()).toHaveLength(0);
-		expect(cards()).toEqual(["c", "d", "e", "f"]);
+		expect(cards()).toEqual(["d", "e", "f"]);
 		await show(5);
-		expect(cards()).toEqual(["e", "f", "g", "h"]);
+		expect(cards()).toEqual(["f", "g", "h"]);
 	});
 
 	it("lines same-intent calls up under one closed row that counts them, and opens to every call's own card", async () => {
