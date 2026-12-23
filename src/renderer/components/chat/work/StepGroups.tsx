@@ -381,8 +381,11 @@ export const StepGroups = memo(function StepGroups({
 	const grouped = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
 	const live = useToolsStore(state => (preview ? state.liveTools : null));
 	const approval = useExtensionUiStore(state => preview && awaitedInput(state) === "approval");
+	// A reply takes over the progress cue, but without tools the reasoning row is still
+	// the whole preview. Keep its disclosure mounted through the first reply token.
 	const previewTools =
-		mode !== null || (preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message")));
+		(mode !== null && mode !== "progress") ||
+		(preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message")));
 	const { rows, between } = useMemo(
 		() =>
 			previewTools && live

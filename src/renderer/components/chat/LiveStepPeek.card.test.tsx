@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useMessagesStore } from "../../stores/messages";
+import { useSettingsStore } from "../../stores/settings";
 import { type SubagentNode, useSubagentsStore } from "../../stores/subagents";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
 
@@ -213,11 +214,47 @@ describe("stop between steps", () => {
 });
 
 describe("streaming row to history row", () => {
-	it("keeps one card element when the in-flight reply finalizes into its work row", async () => {
+	const props = { expanded: false, live: true, onExpandedChange: () => {}, rowKey: "message-live" };
+	async function startThinking() {
 		const reply: AgentMessage = { role: "assistant", content: [], timestamp: Date.now() };
-		const props = { expanded: false, live: true, onExpandedChange: () => {}, rowKey: "message-live" };
-		await act(async () => useMessagesStore.setState({ streamingMessage: reply, streamingThinking: "Planning." }));
+		useMessagesStore.setState({ streamingMessage: reply, streamingThinking: "Planning." });
 		await show(<ProcessGroup {...props} row={STREAMING_WORK_ROW} streaming />);
+		return reply;
+	}
+
+	it("keeps the open reasoning control mounted when a reply starts without a tool", async () => {
+		await startThinking();
+		const thought = container.querySelector<HTMLButtonElement>(".omp-thinking-header");
+		if (!thought) throw new Error("Missing reasoning control");
+		thought.focus();
+		await act(async () => thought.click());
+		expect(thought.getAttribute("aria-expanded")).toBe("true");
+
+		await act(async () => useMessagesStore.setState({ streamingText: "Here is the answer." }));
+		await flush();
+		expect(container.querySelector(".omp-streaming")?.textContent).toContain("Here is the answer.");
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();
+		// Recreating even an open disclosure would drop keyboard focus.
+		expect(container.querySelector(".omp-thinking-header")).toBe(thought);
+		expect(thought.getAttribute("aria-expanded")).toBe("true");
+		expect(container.querySelector(".omp-thinking-body")?.textContent).toContain("Planning.");
+	});
+
+	it("removes the pulse without leaving an empty frame when reasoning is hidden", async () => {
+		useSettingsStore.setState({ hideThinkingBlock: true });
+		try {
+			await startThinking();
+			expect(container.querySelector(".omp-thinking-block--pulse")).not.toBeNull();
+			await act(async () => useMessagesStore.setState({ streamingText: "Here is the answer." }));
+			expect(container.querySelector(".omp-streaming")?.textContent).toContain("Here is the answer.");
+			expect(container.querySelector(".omp-execution-group")).toBeNull();
+		} finally {
+			useSettingsStore.setState({ hideThinkingBlock: false });
+		}
+	});
+
+	it("keeps one card element when the in-flight reply finalizes into its work row", async () => {
+		const reply = await startThinking();
 		const card = container.querySelector(".omp-live-step");
 		expect(card).not.toBeNull();
 		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();

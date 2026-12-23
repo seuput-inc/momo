@@ -1674,7 +1674,8 @@ export const ProcessGroup = memo(function ProcessGroup({
 		liveCards.length === 0
 			? row.toolCallIds
 			: [...row.toolCallIds, ...liveCards.map(card => card.id).filter(id => !known.has(id))];
-	const hasWork = row.messages.length > 0 || liveCards.length > 0 || hasThinking || !!row.routedSkills?.length;
+	const liveThinking = hasThinking && (!hideThinking || !hasText);
+	const hasWork = row.messages.length > 0 || liveCards.length > 0 || liveThinking || !!row.routedSkills?.length;
 	return (
 		<>
 			{streaming && answerFirst && hasText ? <StreamingReply /> : null}
@@ -1710,7 +1711,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 									appendOnly={live}
 									messages={row.messages}
 									liveCards={liveCards}
-									liveThinking={hasThinking && (!hideThinking || !hasText)}
+									liveThinking={liveThinking}
 									quietUsage={quietUsage}
 								/>
 							</ExecutionGroup>

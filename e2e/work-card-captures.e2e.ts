@@ -55,7 +55,9 @@ for (const fail of shots ? [false, true] : []) {
 				const input = page.locator("textarea").first();
 				await input.fill("fixture work view");
 				await input.press("Enter");
-				await expect(page.locator(".omp-work-sub")).toBeVisible({ timeout: 30_000 });
+				await expect(
+					page.locator('.omp-execution-group[data-state="running"] .omp-process-group .omp-thinking-state'),
+				).toBeVisible({ timeout: 30_000 });
 				const tab = (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
 				if (!tab) throw new Error("Missing work tab");
 				for (let index = 0; index < 14; index++)

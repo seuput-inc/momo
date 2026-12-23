@@ -40,7 +40,9 @@ test("a work run whose frames arrive late and twice ends without phantom or dupl
 		const input = page.locator("textarea").first();
 		await input.fill("fixture work view");
 		await input.press("Enter");
-		await expect(page.locator(".omp-work-sub")).toContainText("Preparing the workspace");
+		await expect(
+			page.locator('.omp-execution-group[data-state="running"] .omp-process-group .omp-thinking-state'),
+		).toBeVisible();
 		const tab = (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
 		if (!tab) throw new Error("Missing work tab");
 		const advance = () =>
