@@ -66,6 +66,7 @@ impl Pool {
             return;
         };
         let key = owner_key(entry.device.as_deref(), &file);
+        entry.left_session = Some(file);
         let tab = entry.tab_id.clone();
         // Another tab may have re-registered the same file since: only the current owner may clear the mapping.
         if self
@@ -100,6 +101,8 @@ impl Ctx {
         let changed = self.with(|pool| {
             let entry = pool.by_seq(seq)?;
             let changed = entry.session_file.as_deref() != Some(file);
+            let before = entry.session_file.as_ref().or(entry.left_session.as_ref());
+            let elsewhere = before.is_some_and(|before| before != file) && !entry.moving_runtime();
             let pending = entry
                 .session_file
                 .as_ref()
@@ -119,7 +122,11 @@ impl Ctx {
             if changed {
                 pool.drop_session_owner(seq);
             }
+            if elsewhere && pending.is_none() {
+                pool.leave_session(seq);
+            }
             let entry = pool.by_seq_mut(seq)?;
+            entry.left_session = None;
             if changed {
                 if let Some((path, _)) = &mut entry.former
                     && pending.as_deref() == Some(path.as_str())
@@ -768,3 +775,8 @@ impl Pool {
         self.trim_answered();
     }
 }
+
+mod session_change;
+#[cfg(test)]
+mod session_change_tests;
+pub(super) use session_change::{SessionChange, changes_session, session_changed, target_changed};

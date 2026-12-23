@@ -243,7 +243,7 @@ MoveReply(t) ==
 
 \* Environment: the tab's session moves and no sync() follows (a path that does not tell the resume rules: the model
 \* drops the sync() a held wait's file move now triggers, so the continuations' own re-check must hold without it).
-\* @code native/momo/crates/core/src/pool/routes.rs:99-155 Ctx::register_session_file_of: #registerSessionFile: a window tab's file moves (a paired device's switch through a view)
+\* @code native/momo/crates/core/src/pool/routes.rs:100-162 Ctx::register_session_file_of: #registerSessionFile: a window tab's file moves (a paired device's switch through a view)
 \* @code src/main/remote/host-services.ts:2472-2480 a device's own hosted tab reports another session file
 FileMoved(t) ==
     /\ Idle /\ sg[t] + (IF mv[t] = "moves" THEN 1 ELSE 0) < MaxSess

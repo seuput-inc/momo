@@ -610,6 +610,12 @@ pub(super) async fn page(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             response["success"] = json!(false);
             response["error"] = json!(e.message);
             response["code"] = json!(e.code);
+            // The page goes to the tab that has the session instead.
+            if e.code == "session_owned_elsewhere"
+                && let Some(path) = command["sessionPath"].as_str()
+            {
+                response["data"] = ctx.session_holder(tab, path);
+            }
         }
     }
     Ok(response)

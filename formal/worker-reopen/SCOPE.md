@@ -36,7 +36,7 @@ Two opens of all five kinds (safety, deadlock), three opens (safety), two opens 
 - **A hook or git that fails after the hook began, or the core ending there, still leaves a torn worktree**, and the session opens in it (`NoTornReopen` allows exactly this, `trouble`). Nothing puts back what a hook removed.
 - **An open that arrives after the deletion's last word** (`spared`, just before the file goes) is refused as being changed, and the session goes. That is the point where the retirement has won.
 - **A relaunch forgets the marks** (a documented rule): a session refused before it may retire after it.
-- **Switching sessions inside a tab that is already open** (stock's `switch_session`, `desktop_gui/session.rs`). It never passes the pool's admission, so it has no mark, no fence and no deleted check. A finished worker without a worktree of its own can be retired while a tab in the same folder switches to it. Not reproduced, and not fixed here.
+- **Switching sessions inside a tab that is already open** (stock's `switch_session`, `desktop_gui/session.rs`). It claims its target in one step with the pool's owner, deletion and deleted checks and holds the open's mark (`pool/routes/session_change.rs`, #987). The model has no step for it. `pool/routes/session_change_tests.rs` covers its orders.
 - Tabs that come back by themselves at a launch (the saved layout, `desktop_resume.rs`, `peer::revive`): they mark at `try_acquire`, and nobody's open is lost.
 - Orphan sweeps and disk care (`repository/retired.rs`, `sweep_cargo`) take the same claims as a person's removal. They skip folders that saved sessions name.
 - Removals and opens on another computer: each computer runs this protocol for its own sessions.

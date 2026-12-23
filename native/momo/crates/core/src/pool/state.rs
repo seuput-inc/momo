@@ -181,6 +181,13 @@ pub(super) struct Entry {
     pub agent_opened: bool,
     pub former: Option<(String, Vec<String>)>,
     pub session_file: Option<String>,
+    /// Names the conversation the tab holds: another number, never used before in this pool, once it goes on in another
+    /// one (`Pool::leave_session`). An account switch and a CLI naming its new conversation keep it.
+    pub session_generation: u64,
+    /// The tab is going on in another session (`routes/session_change.rs`).
+    pub session_change: Option<super::routes::SessionChange>,
+    /// The session the tab let go of before anything named the next one.
+    pub left_session: Option<String>,
     /// A Home open can be travelling to the host while its CLI names this conversation.
     pub provisional_file: Option<String>,
     /// Execution backend for this tab (`None` defaults to `BackendId::Omp` for backward compatibility).
@@ -303,6 +310,9 @@ impl Entry {
             agent_opened: false,
             former: None,
             session_file: None,
+            session_generation: seq,
+            session_change: None,
+            left_session: None,
             provisional_file: None,
             backend: None,
             account_id: None,
@@ -435,7 +445,12 @@ impl Entry {
     }
 
     pub(super) fn reject_close_busy(&self) -> bool {
-        self.tracking.run.reject_close_busy()
+        self.session_change.is_some() || self.tracking.run.reject_close_busy()
+    }
+
+    /// An account or backend switch gives the same conversation another file.
+    pub(super) fn moving_runtime(&self) -> bool {
+        self.switching_backend || self.previous_session.is_some()
     }
 
     /// No other window and no paired device has the tab open.
@@ -785,7 +800,8 @@ impl Pool {
             }
         };
         !entry.hosted_view
-            && (entry.tracking.run.busy()
+            && (entry.session_change.is_some()
+                || entry.tracking.run.busy()
                 || entry.quota_retry.as_ref().is_some_and(|retry| {
                     token != Some(retry.token)
                         || entry.tracking.stopped
