@@ -558,11 +558,14 @@ pub async fn read_with(registry: Arc<AccountRegistry>, target: &Target, binary: 
                 .is_file()
         });
     }
-    let Some(version) =
-        crate::agent::backends::antigravity::probe_agy_version(binary, cfg!(windows), &env).await
-    else {
-        return Outcome::failed("timeout");
-    };
+    let version =
+        match crate::agent::backends::antigravity::probe_agy_version(binary, cfg!(windows), &env)
+            .await
+        {
+            Ok(version) => version,
+            Err(AgentError::Timeout { .. }) => return Outcome::failed("timeout"),
+            Err(_) => return Outcome::failed("unreadable"),
+        };
     if version < MIN_VERSION {
         return Outcome::failed("agy_update:1.1.11");
     }

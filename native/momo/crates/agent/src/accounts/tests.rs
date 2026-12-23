@@ -71,7 +71,11 @@ test "$*" = "auth status --json" && echo '{"loggedIn":true}'
             bin,
             "agy",
             r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 1.5.21; exit 0; fi
+if [ "$*" = "--version" ]; then
+    test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 9
+    echo 1.5.21
+    exit 0
+fi
 test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true || exit 1
 test "$ANTIGRAVITY_GEMINI_DIR" != "$HOME/.gemini" || exit 1
 case " $* " in *" --gemini-dir $ANTIGRAVITY_GEMINI_DIR "*) ;; *) exit 1;; esac
@@ -116,6 +120,7 @@ done
             "agy",
             r#"@echo off
 setlocal enabledelayedexpansion
+if "%~1"=="--version" if not "%AGY_CLI_DISABLE_AUTO_UPDATE%"=="true" exit /b 9
 if "%~1"=="--version" (echo 1.5.21& exit /b 0)
 if not "%AGY_CLI_FORCE_FILE_TOKEN_STORAGE%"=="true" exit /b 1
 if "%~1"=="acp" if "%~2"=="--login" goto login
@@ -4736,6 +4741,25 @@ async fn agy_sign_in_requires_the_initiators_code_and_authenticated_acp_session_
         profile.path(),
     )
     .await;
+    // Neither an unrecognized version nor an old CLI proves a stored login has expired.
+    for (output, reason) in [
+        ("unknown", "recognizable version"),
+        ("1.5.20", "1.5.21 or later"),
+    ] {
+        #[cfg(unix)]
+        let script = format!("#!/bin/sh\necho {output}\n");
+        #[cfg(windows)]
+        let script = format!("@echo off\necho {output}\n");
+        create_fake_cli_bin(bin.path(), "agy", &script);
+        let result = reg.verify(&account.id).await;
+        assert!(!result.ok);
+        assert!(result.error.unwrap().contains(reason));
+        assert_eq!(
+            reg.get_account(&account.id).unwrap().status,
+            AccountStatus::Ready
+        );
+        assert!(reg.vault().has_secret(&account.id));
+    }
     // The vault still has a well-formed token, but agy now refuses authenticated requests.
     #[cfg(unix)]
     let refused = r#"#!/bin/sh
@@ -4970,7 +4994,7 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
         fs::create_dir_all(profile.path().join("accounts").join(&rel)).unwrap();
         // agy can write its version to stderr even when the probe succeeds.
         let version = if binary == "agy" {
-            "echo 1.5.21 >&2"
+            r#"test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 9; echo 1.5.21 >&2"#
         } else {
             "echo 1.5.21"
         };
