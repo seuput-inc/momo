@@ -60,13 +60,22 @@ runs:
       id: native-inputs
       if: inputs.native == 'true'
       shell: bash
+      env:
+        # The one job whose build a release may reuse: the first attempt of the Windows app job in a ci.yml dispatch on
+        # dev. It never restores the finished binaries, so it always has a fresh build to keep. A restored one is not
+        # kept: v0.18.34 (run 51044698357) followed a failed CI run whose cache its green run hit, and the release
+        # rebuilt for 6 minutes.
+        CANDIDATE: >-
+          ${{ runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' &&
+          github.workflow == 'ci' && github.job == 'win-e2e' && github.run_attempt == '1' }}
       run: |
         digest=$(bun scripts/build-native.ts --source-sha256)
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        echo "candidate=$CANDIDATE" >> "$GITHUB_OUTPUT"
 
     - name: Restore Momo's native binaries
       id: native-cache
-      if: inputs.native == 'true'
+      if: inputs.native == 'true' && steps.native-inputs.outputs.candidate != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/momo-bin
@@ -165,15 +174,13 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/momo-bin
-        key: ${{ steps.native-cache.outputs.cache-primary-key }}
+        # Spelled out: a candidate build skips the restore step. With an entry already there, saving does nothing.
+        key: momo-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-inputs.outputs.digest }}
 
     # Only a fresh build from the landing job, never a branch cache entry. The release verifier
     # requires this job and its whole CI run to succeed before using the artifact.
     - name: Retain the checked Windows build for release
-      if: >-
-        steps.native-build.outcome == 'success' && runner.os == 'Windows' &&
-        github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' &&
-        github.workflow == 'ci' && github.job == 'win-e2e' && github.run_attempt == '1'
+      if: steps.native-build.outcome == 'success' && steps.native-inputs.outputs.candidate == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: windows-core-${{ github.sha }}-${{ steps.native-inputs.outputs.digest }}
