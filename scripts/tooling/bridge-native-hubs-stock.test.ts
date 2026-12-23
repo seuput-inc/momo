@@ -5,9 +5,21 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 import { loadMomoMcp } from "../../resources/gui-bridge/extensions/mcp-projection";
+import { toolSource } from "../../resources/gui-bridge/tool-presentation";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { INSTALLED_OMP, OMP_COMMAND, stockFixtureEnv, stopOmpDaemon } from "./test-bridge-probe";
 import { removeWhenFree } from "./test-folders";
+
+it("distinguishes a grouped MCP command from an extension registered with the same prefix", () => {
+	const session = {
+		hasBuiltInTool: (name: string) => name === "bash",
+		getToolByName: (name: string) => (name === "mcp-helper" ? { name } : undefined),
+	};
+	expect(toolSource(session, "mcp-helper")).toBe("extension");
+	expect(toolSource(session, "mcp-docs")).toBe("mcp");
+	expect(toolSource(session, "mcp__docs_search")).toBe("mcp");
+	expect(toolSource(session, "bash")).toBe("builtin");
+});
 
 it("uses Momo's user and project precedence, overrides and URL-scoped credentials", async () => {
 	const home = await mkdtemp(join(tmpdir(), "momo-mcp-files-"));
@@ -100,7 +112,8 @@ it.skipIf(!existsSync(INSTALLED_OMP))(
 require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const request=JSON.parse(line);
  if (request.id===undefined) return;
- const result=request.method==="initialize" ? {protocolVersion:"2024-11-05",capabilities:{tools:{}},serverInfo:{name:"probe",version:"1"}} : request.method==="tools/list" ? {tools:[{name:"list",inputSchema:{type:"object",properties:{}}}]} : {};
+ const tools=Array.from({length:13},(_,i)=>({name:"list_"+i,inputSchema:{type:"object",properties:{}}}));
+ const result=request.method==="initialize" ? {protocolVersion:"2024-11-05",capabilities:{tools:{}},serverInfo:{name:"probe",version:"1"}} : request.method==="tools/list" ? {tools} : {};
  process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:request.id,result})+"\\n");
 });`,
 		);
@@ -170,6 +183,28 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 			await writeFile(join(project, "mcp.json"), JSON.stringify({ mcpServers: { after: server } }));
 			await client.request("mcp_sync", {});
 			expect(await names()).toEqual(["after", "global"]);
+			// Above twelve tools omp 19.8.2 presents one command for the server. The manager still
+			// tracks the individual tools, and the two GUI views must identify both forms as MCP.
+			const commands = await vi.waitFor(
+				async () => {
+					const { mounted } = await client.request<{ mounted: { name: string; source: string }[] }>(
+						"composer.tool_extras",
+					);
+					const after = mounted.filter(({ name }) => name === "mcp-after" || name.startsWith("mcp__after_"));
+					expect(after).toHaveLength(after[0]?.name === "mcp-after" ? 1 : 13);
+					return after;
+				},
+				{ timeout: 30_000 },
+			);
+			const { servers } = await client.request<{ servers: { name: string; toolCount: number }[] }>(
+				"get_mcp_servers",
+			);
+			expect(servers).toContainEqual(expect.objectContaining({ name: "after", toolCount: 13 }));
+			const { entries } = await client.request<{ entries: { id: string; category: string }[] }>("context.inspect");
+			for (const { name, source } of commands) {
+				expect(source).toBe("mcp");
+				expect(entries).toContainEqual(expect.objectContaining({ id: `deferred:${name}`, category: "mcpTools" }));
+			}
 			expect(await readFile(join(agent, "mcp.json"), "utf8")).toBe(original);
 			expect(await readFile(join(legacy, "mcp.json"), "utf8")).toBe(original);
 		} finally {

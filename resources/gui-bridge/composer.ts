@@ -34,7 +34,7 @@ import {
 	stoppedSubagents,
 	turnCutBehindNotes,
 } from "./restart-core";
-import { mountedToolEntries } from "./tool-presentation";
+import { mountedToolEntries, toolSource } from "./tool-presentation";
 import type { BridgeMethods } from "./types";
 
 type Session = AgentSession & Record<string, unknown>;
@@ -398,16 +398,16 @@ export const methods: BridgeMethods = {
 		/** Stock get_state supplies top-level tool descriptions; only provenance and mounted entries are extras. */
 		"composer.tool_extras": async (_params, env) => {
 			const session = env.session() as Session;
-			const source = (name: string) =>
-				name.startsWith("mcp__") ? "mcp" : session.hasBuiltInTool(name) ? "builtin" : "extension";
-			const sources = Object.fromEntries(session.agent.state.tools.map(tool => [tool.name, source(tool.name)]));
+			const sources = Object.fromEntries(
+				session.agent.state.tools.map(tool => [tool.name, toolSource(session, tool.name)]),
+			);
 			const mounted = mountedToolEntries(session);
 			return {
 				sources,
 				mounted: mounted.map(entry => ({
 					name: entry.name,
 					description: entry.summary,
-					source: source(entry.name),
+					source: toolSource(session, entry.name),
 				})),
 			};
 		},
