@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.37] - 2026-12-23
+
+Codex의 전체 접근 모드에서 강제 삭제 같은 위험한 명령이 바로 차단되지 않고, 승인을 받으면 실행됩니다.
+
+- **전체 접근 승인** — 승인 요청이 뜨면 사용자나 그 작업을 맡긴 봇이 명령을 확인하고 허용할 수 있습니다. 하위 에이전트가 보낸 승인 요청도 원래 대화에 표시됩니다. 일반 명령과 입력이 필요 없는 도구 확인은 지금까지처럼 바로 실행됩니다.
+- **도구 실행 표시** — 여러 도구를 동시에 실행할 때 아직 실행 중인 도구가 중단된 것으로 표시되던 문제를 해결했습니다. 작업 중에 창을 다시 열어도 실행 중인 상태가 그대로 보입니다. 일부 도구 이름 앞에 붙던 불필요한 밑줄도 없앴습니다.
+- **Antigravity 모델 새로고침** — 컴퓨터가 바쁠 때, 특히 Windows에서 모델 목록을 새로 고치거나 다시 로그인하면 설치된 도구가 구버전이라는 오류가 잘못 뜨던 일을 줄였습니다. 한 번 확인한 버전은 기억하고, 동시에 들어온 확인은 한 번으로 합칩니다. 확인에 실패하면 실제 원인을 알려 줍니다.
+
+<!-- en -->
+
+In Codex’s Full Access mode, risky commands such as forced deletes now ask for your approval instead of being blocked outright.
+
+- **Full Access approvals** — You, or the bot that assigned the work, can review the command and allow it. Requests from subagents now appear in the original chat too. Ordinary commands and tool confirmations that need no input still go through right away.
+- **Tool activity** — When several tools run at once, a tool that’s still running no longer shows as interrupted, even if you reopen the window partway through. We also removed a stray underscore that appeared before some tool names.
+- **Antigravity model refresh** — Refreshing models or signing in again is less likely to fail with a mistaken “outdated version” error when your computer is busy, especially on Windows. Momo remembers the version it has already checked and combines checks made at the same time. If a check does fail, you’ll see the actual reason.
+
 ## [0.18.36] - 2026-12-23
 
 봇이 맡긴 작업을 끝낸 대화를 다시 열 때 자동 정리와 겹치면 대화가 열리지 않거나 삭제되던 문제를 해결했습니다.
