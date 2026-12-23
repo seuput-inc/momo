@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn every_embedded_model_loads_and_prices_a_request() {
-        assert_eq!(PRICES.len(), 129);
+        assert_eq!(PRICES.len(), 135);
         for model in PRICES.keys() {
             let usage = TokenUsage {
                 model: Some(model.clone()),
