@@ -1817,7 +1817,7 @@ async fn only_a_stamped_web_orphan_is_released_and_a_requested_close_carries_no_
         names(&asked, "release"),
         [
             json!({ "callerTabId": "kid", "tabId": "kid", "expectedTurn": turn }),
-            json!({ "callerTabId": "boss", "tabId": "kid" }),
+            json!({ "callerTabId": "boss", "tabId": "kid", "expected": { "sessionPath": "/s/kid.jsonl" } }),
         ]
     );
     assert!(names(&asked, "view").is_empty());
@@ -3336,4 +3336,181 @@ async fn open_list_checks_a_dropped_link_only_once_even_after_owner_confirmation
         assert!(!list.text.contains("Report gap") && !list.text.contains("private cache"));
         assert_eq!(names(&asked, "stored").len(), 1);
     }
+}
+
+/// Main as it is while the person answers a stop card: tab `b` goes on in another session before the answer.
+fn main_switching_at_the_card(
+    method: &str,
+    args: &Value,
+    port: &Port<HostState>,
+    device: Option<&str>,
+) -> Result<Value, String> {
+    if method == "confirm" {
+        let mut moved = tab("b", "/s/z_9.jsonl");
+        if let Some(device) = device {
+            moved["device"] = json!(device);
+        }
+        let after = state_of(vec![tab("a", "/s/x_1.jsonl"), moved], json!({}));
+        crate::ports::apply_state(port, 10, &after.to_string()).unwrap();
+        return Ok(json!(true));
+    }
+    if method == "deleteSession" {
+        return Ok(Value::Null);
+    }
+    main_of(method, args)
+}
+
+/// F8: the person approved a stop of the session the tab held when it was asked. When the tab went on in another
+/// session while the card waited, neither that one nor the old one is stopped, closed, deleted or recorded.
+#[tokio::test]
+async fn a_stop_approved_for_one_session_never_reaches_the_one_that_took_its_tab() {
+    for (id, device, args) in [
+        (73_201, None, json!({ "session": "b", "delete": true })),
+        (
+            73_202,
+            None,
+            json!({ "session": "b", "close": true, "delete": true }),
+        ),
+        (73_203, None, json!({ "session": "b", "close": true })),
+        (73_204, None, json!({ "session": "b" })),
+        (
+            73_205,
+            Some("peer"),
+            json!({ "session": "b", "delete": true }),
+        ),
+    ] {
+        let mut busy = tab("b", "/s/y_2.jsonl");
+        busy["busy"] = json!(true);
+        if let Some(device) = device {
+            busy["device"] = json!(device);
+        }
+        let (control, asked) = rig_with(
+            id,
+            state_of(vec![tab("a", "/s/x_1.jsonl"), busy], json!({})),
+            move |method, args, port| main_switching_at_the_card(method, args, port, device),
+        );
+        let outcome = control
+            .run("a", "momo_session_stop", args.clone(), None)
+            .await;
+        assert_eq!(names(&asked, "confirm").len(), 1, "{args}");
+        assert!(outcome.is_error, "{args}: {}", outcome.text);
+        assert!(
+            outcome.text.contains("another session"),
+            "{args}: {}",
+            outcome.text
+        );
+        for method in ["deleteSession", "release", "view", "mail"] {
+            assert!(names(&asked, method).is_empty(), "{args}: {method}");
+        }
+        assert!(
+            !names(&asked, "command")
+                .iter()
+                .any(|sent| sent["command"]["type"] == "abort"),
+            "{args}"
+        );
+        assert!(control.fates().find("b").is_none(), "{args}");
+        assert!(control.fates().find("y").is_none(), "{args}");
+        assert!(!control.mem().closing.contains("b"), "{args}");
+        control.host.port().close();
+    }
+}
+
+/// F8: every step names the session it was approved for, so main can refuse one that reaches a switched tab. Main's
+/// refusal records no deletion.
+#[tokio::test]
+async fn a_delete_names_its_session_to_main_and_a_refusal_records_nothing() {
+    let (control, asked) = rig(
+        73_206,
+        vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_cccc3333.jsonl")],
+        json!({ "parents": { "c1": { "callerTabId": "a" } } }),
+        |method, args| match method {
+            "deleteSession" if args["expected"]["sessionPath"] == "/s/c_cccc3333.jsonl" => {
+                Err("[target_changed] The tab went on in another session.".into())
+            }
+            "deleteSession" => Ok(Value::Null),
+            other => main_of(other, args),
+        },
+    );
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_stop",
+            json!({ "session": "c1", "delete": true }),
+            None,
+        )
+        .await;
+    assert!(outcome.is_error, "{}", outcome.text);
+    assert_eq!(names(&asked, "deleteSession").len(), 1);
+    assert!(control.fates().find("c1").is_none());
+    assert!(names(&asked, "mail").is_empty());
+    control.host.port().close();
+}
+
+/// F21: a close under way keeps its mark while another stop of the same tab comes and goes.
+#[tokio::test]
+async fn a_second_stop_never_clears_the_mark_of_a_close_under_way() {
+    for (id, args) in [
+        (73_207, json!({ "session": "c1", "close": true })),
+        (73_208, json!({ "session": "c1", "delete": true })),
+        (73_209, json!({ "session": "c1" })),
+    ] {
+        let (control, asked) = rig(
+            id,
+            vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_cccc3333.jsonl")],
+            json!({ "parents": { "c1": { "callerTabId": "a" } } }),
+            |method, args| match method {
+                "deleteSession" => Ok(Value::Null),
+                other => main_of(other, args),
+            },
+        );
+        assert!(control.begin_closing("c1"));
+        let outcome = control
+            .run("a", "momo_session_stop", args.clone(), None)
+            .await;
+        assert!(outcome.is_error, "{args}: {}", outcome.text);
+        assert!(outcome.text.contains("already"), "{args}: {}", outcome.text);
+        assert!(
+            control.mem().closing.contains("c1"),
+            "{args}: the first close still holds its mark"
+        );
+        assert!(names(&asked, "deleteSession").is_empty(), "{args}");
+        assert!(names(&asked, "view").is_empty(), "{args}");
+        control.host.port().close();
+    }
+}
+
+/// F21: a stop that is dropped midway (its call was cancelled) leaves no mark that would keep the tab closing for good.
+#[tokio::test]
+async fn a_cancelled_stop_takes_its_closing_mark_along() {
+    let (control, asked) = rig(
+        73_210,
+        vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_cccc3333.jsonl")],
+        json!({ "parents": { "c1": { "callerTabId": "a" } } }),
+        |method, args| match method {
+            "deleteSession" => Err(NO_ANSWER.into()),
+            other => main_of(other, args),
+        },
+    );
+    {
+        let stop = control.run(
+            "a",
+            "momo_session_stop",
+            json!({ "session": "c1", "delete": true }),
+            None,
+        );
+        tokio::pin!(stop);
+        let asked = asked.clone();
+        let reached = async move {
+            while names(&asked, "deleteSession").is_empty() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            outcome = &mut stop => panic!("main never answered: {}", outcome.text),
+            () = reached => {}
+        }
+        assert!(control.mem().closing.contains("c1"));
+    }
+    assert!(!control.mem().closing.contains("c1"));
+    control.host.port().close();
 }

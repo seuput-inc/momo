@@ -326,6 +326,8 @@ async fn a_wake_up_is_kept_and_handed_to_the_tab_that_holds_the_session() {
     .unwrap();
     let sent = &told_of(&told, "mail")[0];
     assert_eq!(sent["tabId"], "boss");
+    // For the session the wake was made for, whatever the tab holds when it gets there.
+    assert_eq!(sent["expected"]["sessionPath"], "/s/boss.jsonl");
     assert_eq!(
         sent["delivery"],
         json!({ "triggerTurn": true, "deliverAs": "aside" })

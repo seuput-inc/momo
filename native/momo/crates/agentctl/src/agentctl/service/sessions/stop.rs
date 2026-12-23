@@ -19,7 +19,7 @@ use crate::agentctl::rules::tab_close::{
 };
 use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::fail::{R, fail};
-use crate::agentctl::service::host::Deadline;
+use crate::agentctl::service::host::{Deadline, for_session, moved};
 use crate::agentctl::service::js::{number, one_line};
 use crate::agentctl::service::ptc::{self, OpStatus};
 use crate::agentctl::service::text::{
@@ -30,6 +30,14 @@ use crate::agentctl::service::types::{
     WorktreeRemoval,
 };
 use crate::agentctl::service::util::join;
+use crate::agentctl::service::work::ClosingMark;
+
+fn went_on<T>(target: &ControlTab) -> R<T> {
+    fail(format!(
+        "Nothing was closed or deleted: {} went on in another session after this was asked. Look the session up with momo_sessions and ask again for the one you mean.",
+        label(target)
+    ))
+}
 
 fn emit_stop(id: &str, status: OpStatus, closed: bool, deleted: bool) {
     if ptc::active() {
@@ -474,12 +482,14 @@ impl AgentControl {
         loop {
             ptc::check_write(self)?;
             ptc::check_target(self, caller, target)?;
+            self.same_session(target)?;
             match self
                 .host
                 .delete_session(&caller.tab_id, &target.tab_id)
                 .await
             {
                 Ok(()) => return Ok(()),
+                Err(error) if moved(&error) => return went_on(target),
                 Err(error) => {
                     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
                     if !error.has_code("session_running") {
@@ -670,6 +680,46 @@ impl AgentControl {
         answer
     }
 
+    /// A stop, close or delete is for the session the tab held when it was asked, never for one that took the tab
+    /// while a card was open or a turn ended. Main checks the same in the step that acts (`for_session`).
+    fn same_session(&self, target: &ControlTab) -> R<()> {
+        if self.holds_session(target) {
+            return Ok(());
+        }
+        went_on(target)
+    }
+
+    /// The one stop or close of a tab at a time: a second one waits for the first, whose mark only the first takes
+    /// away. None once the first closed the tab.
+    async fn mark_stopping(&self, target: &ControlTab) -> R<Option<ClosingMark>> {
+        if let Some(mark) = self.mark_closing(&target.tab_id) {
+            return Ok(Some(mark));
+        }
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(self.tuning.close_wait_ms);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return fail(format!(
+                    "{} is already being stopped or closed by another call. See what it left with momo_sessions before asking again.",
+                    label(target)
+                ));
+            }
+            self.host
+                .next_change(left.as_millis().min(u128::from(self.tuning.link_poll_ms)) as u64)
+                .await;
+            if let Some(mark) = self.mark_closing(&target.tab_id) {
+                let open = self
+                    .host
+                    .state()
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.tab_id == target.tab_id);
+                return Ok(open.then_some(mark));
+            }
+        }
+    }
+
     async fn stop_as(
         &self,
         caller: &ControlTab,
@@ -743,7 +793,25 @@ impl AgentControl {
             }
             ptc::check_target(self, caller, target)?;
         }
+        if let Err(error) = self.same_session(target) {
+            emit_stop(&target.tab_id, OpStatus::Declined, false, false);
+            return Err(error);
+        }
         ptc::writing(self)?;
+        let Some(mark) = self.mark_stopping(target).await? else {
+            if flags.delete {
+                return fail(format!(
+                    "{} was closed by another call meanwhile. Delete its saved session by its saved id from momo_sessions {{\"scope\":\"stored\"}}.",
+                    label(target)
+                ));
+            }
+            emit_stop(&target.tab_id, OpStatus::Succeeded, true, false);
+            return Ok(format!(
+                "{} was already closed (its session stays saved).",
+                label(target)
+            ));
+        };
+        self.same_session(target)?;
         // The opener's board reads Stopping on the child's row (its review item's `stopping`) until this ends.
         let opener = if own {
             Some(caller.tab_id.clone())
@@ -753,13 +821,12 @@ impl AgentControl {
                 .parent_of(&target.tab_id)
                 .map(str::to_owned)
         };
-        self.begin_closing(&target.tab_id);
         if let Some(opener) = &opener {
             self.host.review_changed(opener);
         }
         let running = target.busy && target.status.is_up();
         let mut confirmed = !running;
-        let carried = async {
+        let carried = for_session(target.pin(), async {
             // Stock answers an abort once the turn unwound; a close never waits on that (closing ends the omp), a
             // stop and a delete (which needs the turn over) wait a bounded while and say what they saw.
             if running {
@@ -769,6 +836,9 @@ impl AgentControl {
                     self.tuning.stop_wait_ms
                 };
                 confirmed = self.abort(caller, target, wait).await;
+                if !confirmed || flags.close || flags.delete {
+                    self.same_session(target)?;
+                }
             }
             if flags.delete {
                 // The card and the lines took time: the person may have opened it meanwhile.
@@ -804,6 +874,7 @@ impl AgentControl {
                     )
                     .await?;
                 if outcome != TabClose::Closed {
+                    self.same_session(target)?;
                     return fail(kept_text(target, outcome, self.tuning.close_wait_ms));
                 }
                 if target.viewing {
@@ -822,9 +893,9 @@ impl AgentControl {
                     .await;
             }
             Ok(())
-        }
+        })
         .await;
-        self.mem().closing.remove(&target.tab_id);
+        drop(mark);
         if let Some(opener) = &opener {
             self.host.review_changed(opener);
         }

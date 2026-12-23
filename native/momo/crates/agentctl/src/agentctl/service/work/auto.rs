@@ -34,6 +34,7 @@ use crate::relock::Relock;
 
 #[path = "finish_check.rs"]
 mod finish_check;
+pub(in crate::agentctl::service) use finish_check::{Closing, ClosingMark};
 
 fn assignment_messages(messages: &[AgentMessage]) -> &[AgentMessage] {
     let start = messages

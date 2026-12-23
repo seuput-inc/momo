@@ -245,6 +245,9 @@ pub struct ControlTab {
     pub user_touched: bool,
     #[serde(default, skip_serializing)]
     pub session_moved: bool,
+    /// Names the conversation the tab holds: another number once it goes on in another one (`Host::for_session`).
+    #[serde(default, skip_serializing)]
+    pub session_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub drafting: bool,
     #[serde(default, skip_serializing_if = "is_false")]

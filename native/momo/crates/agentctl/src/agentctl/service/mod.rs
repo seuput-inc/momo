@@ -140,7 +140,7 @@ pub struct Mem {
     /// Views a calling tab's current call joined to reach a session held elsewhere, closed when it ends.
     pub joined: HashMap<String, Vec<String>>,
     /// Tabs whose stop or close is in flight (`#closing`).
-    pub closing: HashSet<String>,
+    pub closing: work::Closing,
     /// Children whose review item the person settled (`#reviewed`).
     pub reviewed: HashMap<String, Option<crate::close_turn::AutoCloseTurn>>,
     /// Files a child's last merge conflicted in, until it merges (`#conflicts`).
