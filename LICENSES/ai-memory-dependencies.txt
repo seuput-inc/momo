@@ -1,6 +1,6 @@
 ai-memory 3.4.7 statically linked Rust crates
 
-Cargo.lock SHA-256: f13da1d3c592a5be7bbff8f2b6e8491ab9f2cfc25c2be5625a3cad8103193e5b
+Cargo.lock SHA-256: 639bcbcfaa40d8971d004287a0a55f613f34c15e34c953a19f726e06f7126043
 
 The ai-memory 3.4.7 binary Momo builds from native/memory (https://github.com/akitaonrails/ai-memory)
 links the crates below. Set: normal dependencies of `ai-memory-cli` for aarch64-apple-darwin and
@@ -180,7 +180,7 @@ parking_lot_core 0.9.12 (MIT OR Apache-2.0) https://github.com/Amanieu/parking_l
 password-hash 0.5.0 (MIT OR Apache-2.0) https://github.com/RustCrypto/traits/tree/master/password-hash [10,131]
 pear 0.2.9 (MIT OR Apache-2.0) https://github.com/SergioBenitez/Pear [none shipped]
 percent-encoding 2.3.2 (MIT OR Apache-2.0) https://github.com/servo/rust-url/ [15,98]
-pin-project-lite 0.2.17 (Apache-2.0 OR MIT) https://github.com/taiki-e/pin-project-lite [120,3]
+pin-project-lite 0.2.19 (Apache-2.0 OR MIT) https://github.com/taiki-e/pin-project-lite [120,3]
 potential_utf 0.1.5 (Unicode-3.0) https://github.com/unicode-org/icu4x [96]
 powerfmt 0.2.0 (MIT OR Apache-2.0) https://github.com/jhpratt/powerfmt [132,133]
 proc-macro2 1.0.106 (MIT OR Apache-2.0) https://github.com/dtolnay/proc-macro2 [9,3]
