@@ -13,7 +13,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, watch};
 
 use crate::agent::backends::antigravity::{
-    materialize_antigravity_auth, probe_agy_version, require_file_storage,
+    AGY_VERSION_TIMEOUT, materialize_antigravity_auth, probe_agy_version,
+    probe_uncached_cli_version, require_file_storage,
 };
 use crate::agent::backends::detect::{
     AMBIENT_AUTH_ENV_VARS, CliCommandSpec, DiscoveryEnv, build_tokio_command, detect_cli_in,
@@ -1284,8 +1285,7 @@ impl AccountRegistry {
     /// Before a CLI account's catalog probe: its CLI, looked for where the probe looks (the login shell's `PATH`
     /// first), installed when missing. The install is the CLI manager's own task, bounded here by
     /// [`CATALOG_CLI_INSTALL_TIMEOUT`]; giving up on it never cancels it.
-    /// Return the discovery budget including the CLI version check, which can itself take
-    /// 20 seconds on a busy Windows host before the first model request is sent.
+    /// Allow the full cold version check before the first model request.
     async fn prepare_catalog(self: &Arc<Self>, id: &str) -> Result<Duration, String> {
         let Ok(session) = self.resolve_session(id) else {
             // The probe reports what is wrong with the account.
@@ -1294,7 +1294,12 @@ impl AccountRegistry {
         if matches!(session.backend, BackendId::DirectApi(_)) {
             return Ok(CATALOG_TIMEOUT);
         }
-        let timeout = CATALOG_TIMEOUT + crate::agent::cli_manager::io::VERSION_TIMEOUT;
+        let timeout = CATALOG_TIMEOUT
+            + if session.backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+                AGY_VERSION_TIMEOUT
+            } else {
+                crate::agent::cli_manager::io::VERSION_TIMEOUT
+            };
         if let BackendId::ProviderCli(kind) = session.backend
             && self.discovery_env_override.is_none()
             && let Ok((_, _, discovery)) = self
@@ -1386,11 +1391,11 @@ impl AccountRegistry {
                 let binary = detect_cli_in(backend, &discovery)
                     .binary_path
                     .ok_or("Provider CLI is missing.")?;
-                let semver = probe_agy_version(&binary, discovery.is_windows, &env).await;
                 let semver = if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+                    let semver = probe_agy_version(&binary, discovery.is_windows, &env).await;
                     Some(require_file_storage(semver).map_err(|e| e.to_string())?)
                 } else {
-                    semver.ok()
+                    probe_uncached_cli_version(&binary, discovery.is_windows, &env).await
                 };
                 version = semver.map(|(a, b, c)| format!("{a}.{b}.{c}"));
                 // The registry stamps a successful initialize, which can itself be a cached
