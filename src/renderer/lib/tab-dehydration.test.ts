@@ -291,6 +291,7 @@ describe("Phase 3: 20-tab store dehydration, lazy focus re-hydration & backgroun
 		populateTab("active", 0, 5);
 		populateTab("sleeping", 1, 8);
 		sessionRuntimeStore<ComposerStore>("sleeping", "composer")?.getState().setDraft("draft preserved");
+		sessionRuntimeStore<MessagesStore>("sleeping", "messages")?.setState({ historyRead: true });
 		useTabsStore.setState({ tabs, activeTabId: "active", split: null });
 
 		const controller = new TabDehydrationController({ idleWindowMs: 600_000 }, () => 1_000);
@@ -302,6 +303,8 @@ describe("Phase 3: 20-tab store dehydration, lazy focus re-hydration & backgroun
 		});
 		expect(isTabDehydrated("sleeping")).toBe(true);
 		expect(estimateTabRetainedFootprint("sleeping").estimatedBytes).toBe(0);
+		// Its rows were dropped, not found empty: should no snapshot stand in, the pane waits for the read.
+		expect(sessionRuntimeStore<MessagesStore>("sleeping", "messages")?.getState().historyRead).toBe(false);
 
 		// User switches focus back to the hibernated tab -> synchronously seeds cached snapshot preview.
 		useTabsStore.setState({

@@ -5,12 +5,14 @@
  * conversation whose history was there. The moment is held still here, not raced: the fake omp leaves `get_state`
  * unanswered (`MOMO_TEST_START_FILE`) from before the rename until the pane's read has reached the lane.
  *
+ * While the read waits, the pane has the shape of a conversation, not the start screen of a new chat.
+ *
  * Captures go to the test's output directory on every run: before the rename, while omp is silent, and once it answered
  * (taken before the assertions, so a failing run holds the error it shows).
  *
  * The rest is held elsewhere: which held commands run, wait or are declined once omp names a session, in the lane's
  * tests (`native/momo/crates/agentctl/src/sidecar/tests.rs`); the banner and its Retry in
- * `ChatStream.history-status.test.tsx`; a failed or late transcript read in `use-rpc-events.test.tsx`.
+ * `ChatStream.history-status.test.tsx`; what a pane without rows draws in `ChatStream.history-pending.test.tsx`; a failed or late transcript read in `use-rpc-events.test.tsx`.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -42,7 +44,8 @@ test("a conversation opened right after its title changed shows its history, not
 		desktop,
 		agent,
 		profile,
-		env: { MOMO_TEST_RECORD: recordFile, MOMO_TEST_START_FILE: startFile },
+		// With session files a tab knows which conversation it shows, as it does on a real omp.
+		env: { MOMO_TEST_RECORD: recordFile, MOMO_TEST_START_FILE: startFile, MOMO_TEST_SESSION_FILES: "1" },
 	});
 	try {
 		const page = await app.firstWindow();
@@ -75,6 +78,7 @@ test("a conversation opened right after its title changed shows its history, not
 		const named = await command(page, id, { type: "get_state" });
 		expect(named).toMatchObject({ success: true, data: { sessionName: "분기 보고서 초안" } });
 		const session = (named.data as { sessionId: string }).sessionId;
+		await expect.poll(async () => Boolean((await tab(id))?.sessionPath)).toBe(true);
 		await capture(page, "1-before-rename");
 
 		// From here omp answers no `get_state`: after the rename nobody knows which session the tab is on.
@@ -122,6 +126,10 @@ test("a conversation opened right after its title changed shows its history, not
 				{ message: "the pane's transcript read reached the renamed session", timeout: 20_000 },
 			)
 			.toBe(true);
+		const silent = {
+			newChat: await pane.locator(".omp-empty-canvas").count(),
+			conversation: await pane.getByTestId("transcript-skeleton").count(),
+		};
 		await capture(page, "2-omp-silent");
 
 		await fs.writeFile(startFile, "{}");
@@ -133,6 +141,12 @@ test("a conversation opened right after its title changed shows its history, not
 
 		expect(await failure.allInnerTexts(), "the pane shows a failed history read").toEqual([]);
 		await expect(history).toBeVisible();
+		expect(silent, "while it is read, the pane keeps the shape of a conversation").toEqual({
+			newChat: 0,
+			conversation: 1,
+		});
+		// The other pane's conversation was read and is empty: its start screen stays.
+		await expect(page.locator(`.omp-session-pane[data-tab-id=${cssString(first)}] .omp-empty-canvas`)).toBeVisible();
 		const refused = (await runtimeErrors(desktop)).filter(error => error.line.includes("transcript-tail"));
 		expect(refused.map(error => error.line)).toEqual([]);
 		expect(errors).toEqual([]);

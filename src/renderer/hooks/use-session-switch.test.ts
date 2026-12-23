@@ -15,11 +15,16 @@ import type { IpcSessionOwner, SessionInfo } from "../../shared/ipc-types";
 import type { RpcResponse, RpcSessionState } from "../../shared/rpc-types";
 import { useComposerStore } from "../stores/composer";
 import { useForkHandoffStore } from "../stores/fork-handoff";
-import { useMessagesStore } from "../stores/messages";
+import { type MessagesStore, useMessagesStore } from "../stores/messages";
 import { useModelStore } from "../stores/model";
 import { useQueueStore } from "../stores/queue";
 import { useSessionStore } from "../stores/session";
-import { deleteSessionRuntime, setFocusedSessionRuntime } from "../stores/session-runtime-context";
+import {
+	deleteSessionRuntime,
+	sessionRuntime,
+	sessionRuntimeStore,
+	setFocusedSessionRuntime,
+} from "../stores/session-runtime-context";
 import { useSubagentsStore } from "../stores/subagents";
 import { ensureTabRuntime, replaceTabRuntime } from "../stores/tab-runtime";
 import { useTabsStore } from "../stores/tabs";
@@ -208,6 +213,25 @@ describe("switchSessionNow F-OWN owner guard", () => {
 			deleteSessionRuntime("t0");
 		},
 	);
+
+	it("has no history to wait for from the moment a new session replaced the old one (#996)", async () => {
+		seedTabs();
+		const runtime = ensureTabRuntime("t0");
+		setFocusedSessionRuntime("t0");
+		const state = Promise.withResolvers<RpcResponse>();
+		omp.rpc.getState.mockReturnValue(state.promise);
+		const messages = sessionRuntimeStore<MessagesStore>("t0", "messages")!;
+		messages.setState({ messages: [{ role: "user", content: "old", timestamp: 1 }] });
+
+		const started = newSessionNow();
+		await vi.waitFor(() => expect(messages.getState().messages).toEqual([]));
+		expect(messages.getState().historyRead).toBe(true);
+		expect(sessionRuntime("t0")).toBe(runtime);
+		state.resolve(ok(serverState({ sessionId: "fresh" })));
+		await started;
+		setFocusedSessionRuntime(null);
+		deleteSessionRuntime("t0");
+	});
 
 	it("preserves the old surface when a new-session hook cancels the transition", async () => {
 		useTodoStore.getState().setPhases([{ name: "old phase", tasks: [] }]);

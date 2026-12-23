@@ -206,6 +206,7 @@ export function dehydrateTab(tabId: string): boolean {
 			isLoadingPage: false,
 			restoredAt: null,
 			tailVersion: null,
+			historyRead: false,
 			readTargets: new Map(),
 		});
 	}

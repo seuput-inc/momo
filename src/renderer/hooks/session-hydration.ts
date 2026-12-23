@@ -723,7 +723,13 @@ function commitHydration({
 		const prevCursor =
 			!restored && retained.length > merged.length ? messages?.getState().prevCursor : page?.prevCursor;
 		messages?.getState().reconcileFetched(retained, !!prevCursor);
-		messages?.setState({ prevCursor, pageError: null, restoredAt: null, tailVersion: page?.version ?? null });
+		messages?.setState({
+			prevCursor,
+			pageError: null,
+			restoredAt: null,
+			tailVersion: page?.version ?? null,
+			historyRead: true,
+		});
 	}
 	if (eventsUnchanged && stateIsIdle && messages?.getState().liveMessages === before.liveMessages) {
 		messages.getState().clearDeliveredLiveMessages();

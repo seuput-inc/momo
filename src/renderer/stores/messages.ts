@@ -43,6 +43,11 @@ export interface MessagesStore {
 	 * asks for the tail only if the transcript changed since (`ifVersion`). Null for seeded rows and an older host.
 	 */
 	tailVersion: string | null;
+	/**
+	 * A read of the transcript answered since this store was last emptied: no rows then means a conversation without
+	 * messages. Until it did (or `pageError` says it failed), no rows says nothing about a session that has a file.
+	 */
+	historyRead: boolean;
 	/** Output-token meter for the running (or last) agent run; lib/turn-meter. */
 	turnMeter: TurnMeter;
 	/**
@@ -115,6 +120,7 @@ const initialState = {
 	isLoadingPage: false,
 	restoredAt: null as number | null,
 	tailVersion: null as string | null,
+	historyRead: false,
 	turnMeter: EMPTY_TURN_METER,
 	ownSends: [] as AgentMessage[],
 	readTargets: new Map() as ReadonlyMap<string, ReadGroupTarget | null>,

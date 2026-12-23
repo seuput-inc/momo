@@ -26,7 +26,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { AgentMessage, MessagesPage } from "../../../shared/rpc-types";
+import type { AgentMessage, MessagesPage, SidecarStatus } from "../../../shared/rpc-types";
 import { hydrateTabSession, loadOlderTranscript } from "../../hooks/session-hydration";
 import { useBotHomeName } from "../../hooks/use-bot-home-name";
 import { currentShellMode } from "../../hooks/use-shell-mode";
@@ -193,6 +193,9 @@ export function ChatStream() {
 	);
 }
 
+/** Statuses whose session reads its transcript by itself. One that ended or waits for the person has its own banner. */
+const HISTORY_COMES: ReadonlySet<SidecarStatus> = new Set(["ready", "asleep", "restarting"]);
+
 function SessionTranscript() {
 	const t = useT();
 	const tabId = useRuntimeTabId();
@@ -241,6 +244,14 @@ function SessionTranscript() {
 		const tab = state.tabs.find(entry => entry.id === tabId);
 		return Boolean(tab?.sessionPath ?? tab?.pendingSessionPath);
 	});
+	// Nor does it look like one while its transcript is still being read (#996). A new session has a file too as soon as
+	// its omp is up; nobody wrote to it, so its start screen waits for nothing.
+	const historyRead = useMessagesStore(s => s.historyRead);
+	const historyPending =
+		useTabsStore(state => {
+			const tab = state.tabs.find(entry => entry.id === tabId);
+			return Boolean(tab?.pendingSessionPath || (tab?.sessionPath && !tab.unstarted && !tab.placeholder));
+		}) && !historyRead;
 	const shownEmpty = knownSession && displayMessages.length === 0;
 	useEffect(() => {
 		if (!shownEmpty || !tabId) return;
@@ -1288,9 +1299,12 @@ function SessionTranscript() {
 						onRetry={() => void (rows.length === 0 && tabId ? hydrateTabSession(tabId) : requestOlder())}
 						updating={restoredAt !== null || switchPending !== null}
 					/>
-					{status === "starting" && !firstRunOpen && rows.length === 0 && !switchPending && knownSession && (
-						<TranscriptSkeleton />
-					)}
+					{(status === "starting"
+						? knownSession
+						: historyPending && !pageError && !firstRunActive && !isStreaming && HISTORY_COMES.has(status)) &&
+						!firstRunOpen &&
+						rows.length === 0 &&
+						!switchPending && <TranscriptSkeleton />}
 					{/* An open first-run step stays up while omp starts (right after machine setup installed it): its
 				    providers fill in when the session is ready. */}
 					{(status !== "starting" || firstRunOpen) &&
@@ -1303,6 +1317,7 @@ function SessionTranscript() {
 						!isStreaming &&
 						!switchPending &&
 						!(pageError && knownSession) &&
+						!historyPending &&
 						!firstRunActive && (
 							// `safe`: taller than a short pane, plain centring spilled
 							// the top over the scroller's edge, out of reach, and left a sliver of the logo under the strip.

@@ -3051,10 +3051,32 @@ describe("hydrateSession streaming reconcile (F-HYDRATE)", () => {
 		});
 		const messages = sessionRuntimeStore<MessagesStore>("t-first-fail", "messages")!;
 		await hydrateTabSession("t-first-fail");
-		expect(messages.getState()).toMatchObject({ messages: [], pageError: "tab.command timed out after 13000 ms" });
+		expect(messages.getState()).toMatchObject({
+			messages: [],
+			pageError: "tab.command timed out after 13000 ms",
+			historyRead: false,
+		});
 		fail = false;
 		await hydrateTabSession("t-first-fail");
-		expect(messages.getState()).toMatchObject({ messages: [message], pageError: null });
+		expect(messages.getState()).toMatchObject({ messages: [message], pageError: null, historyRead: true });
+	});
+
+	it("knows a conversation is empty only once its transcript was read (#996)", async () => {
+		const { commandForTab } = installTabRoutedMockOmp();
+		seedReadyTab("t-empty");
+		const original = commandForTab.getMockImplementation()!;
+		const page = Promise.withResolvers<void>();
+		commandForTab.mockImplementation(async (tabId, command) => {
+			if (command.type !== "get_transcript_page") return original(tabId, command);
+			await page.promise;
+			return success({ messages: [], totalMessages: 0 });
+		});
+		const messages = sessionRuntimeStore<MessagesStore>("t-empty", "messages")!;
+		const read = hydrateTabSession("t-empty");
+		expect(messages.getState().historyRead).toBe(false);
+		page.resolve();
+		await read;
+		expect(messages.getState()).toMatchObject({ messages: [], pageError: null, historyRead: true });
 	});
 
 	it("shares one in-flight tab hydration per session and refetches after a session change or reload", async () => {

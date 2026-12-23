@@ -123,6 +123,12 @@ export function beginModelRequest(tabId: string, accountId?: string) {
 	};
 }
 
+/**
+ * Runtimes whose session a `new_session` of this window is replacing. The host names the new session (it has a file by
+ * then) before it says that nobody wrote to it, so the runtime taking over learns here that no history is coming.
+ */
+const startingAnew = new WeakSet<SessionRuntime>();
+
 const SESSION_CHANGING_COMMANDS = new Set<RpcCommand["type"]>([
 	"new_session",
 	"switch_session",
@@ -209,7 +215,16 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 					data: rpcCommand.type === "get_model_roles" ? { roles: [] } : null,
 				};
 			}
-			const response = await window.omp.rpc.commandForTab(tabId, rpcCommand, timeoutMs);
+			const startsAnew = rpcCommand.type === "new_session";
+			if (startsAnew) startingAnew.add(runtime);
+			let response: RpcResponse | undefined;
+			try {
+				response = await window.omp.rpc.commandForTab(tabId, rpcCommand, timeoutMs);
+			} finally {
+				// Refused, cancelled or lost: whatever replaces this runtime later is not that new session.
+				if (startsAnew && !(response?.success && !(response.data as { cancelled?: boolean } | null)?.cancelled))
+					startingAnew.delete(runtime);
+			}
 			// Session metadata can retire a runtime before the host's receipt arrives. A turn
 			// acknowledgement still belongs to its sender. Only stale reads must be discarded.
 			if (changesSession || submitsTurn) return response;
@@ -272,6 +287,8 @@ export function replaceTabRuntime(tabId: string, next?: IpcTabStatusPayload): Se
 	deleteSessionRuntime(tabId);
 	const runtime = createTabRuntime(tabId);
 	runtime.recovering = recovering;
+	if (previous && startingAnew.has(previous))
+		sessionRuntimeStore<MessagesStore>(tabId, "messages")?.setState({ historyRead: true });
 	if (handoff) {
 		// The journal is new. The native handoff alone supplies history to the
 		// first prompt. Keep the send gate until the actual receipt, even here.

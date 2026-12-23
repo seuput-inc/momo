@@ -89,9 +89,11 @@ export async function newSessionNow(): Promise<RpcResponse> {
 	if ((response.data as { cancelled?: boolean } | undefined)?.cancelled) return response;
 	if (runtime) {
 		if (sessionRuntime(runtime.tabId) !== runtime) return response;
-		withSessionRuntime(runtime.tabId, () =>
-			resetSessionSurface(useTabsStore.getState().activeTabId === runtime.tabId),
-		);
+		withSessionRuntime(runtime.tabId, () => {
+			resetSessionSurface(useTabsStore.getState().activeTabId === runtime.tabId);
+			// Nothing to wait for: the start screen shows at once, not the shape of a history to come.
+			useMessagesStore.setState({ historyRead: true });
+		});
 		await hydrateTabSession(runtime.tabId);
 	} else {
 		resetSessionSurface();
