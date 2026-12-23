@@ -128,6 +128,10 @@ fn slash(params: &SlashParams) -> Result<String, Fault> {
         ));
     };
     if !is_builtin(&params.commands, name) {
+        // omp 19.7.1 replaced /reload-plugins with the cache-preserving form of /reload.
+        if params.line == "/reload-plugins" && is_builtin(&params.commands, "reload") {
+            return Ok("/reload keep".to_owned());
+        }
         return Err(Fault::new(
             "unsupported",
             format!("omp {} has no /{name} command", params.version),
@@ -269,6 +273,31 @@ mod tests {
         assert_eq!(slash_of("  /fresh \n").unwrap(), "/fresh");
         assert_eq!(slash_of("/add-dir /tmp").unwrap(), "/add-dir /tmp");
         assert_eq!(slash_of("/dir:/tmp").unwrap(), "/dir:/tmp");
+    }
+
+    #[test]
+    fn reload_plugins_uses_reload_keep_only_when_the_old_builtin_is_missing() {
+        let mut request = SlashParams {
+            line: "/reload-plugins".into(),
+            commands: json!([{ "name": "reload", "aliases": ["refresh"], "source": "builtin" }]),
+            version: "19.8.11".into(),
+        };
+        assert_eq!(slash(&request).unwrap(), "/reload keep");
+        for line in ["/reload-plugins extra", "/reload-plugins:tree"] {
+            request.line = line.into();
+            assert_eq!(slash(&request).unwrap_err().code, "unsupported");
+        }
+        request.line = "/reload-plugins".into();
+        request.commands[0]["source"] = json!("extension");
+        assert_eq!(slash(&request).unwrap_err().code, "unsupported");
+
+        request.commands = json!([{ "name": "reload-plugins", "source": "builtin" }]);
+        assert_eq!(slash(&request).unwrap(), "/reload-plugins");
+        request.commands = json!([
+            { "name": "reload-plugins", "source": "builtin" },
+            { "name": "reload", "source": "builtin" },
+        ]);
+        assert_eq!(slash(&request).unwrap(), "/reload-plugins");
     }
 
     #[test]
