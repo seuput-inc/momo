@@ -4733,7 +4733,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-lucide-react 1.91.0 (ISC)
+lucide-react 1.93.0 (ISC)
 
 ISC License
 
