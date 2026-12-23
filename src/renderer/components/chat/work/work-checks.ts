@@ -259,7 +259,7 @@ export function settleFailures<T extends OperationCall>(
  * "왜 오류를 끝난 것처럼 보이게 만드냐"): a card is red only when the work ended in an error. While the turn runs, no
  * failure is. Once it ended or was stopped, only (a) the turn's last step, failed with nothing after it, (b) any failure
  * nothing fixed on the card right before a turn's own error end (a failed reply, omp's exit), and (c) a check kind's
- * last run of the turn, failed. Every other failure, fixed later or one the work went on past, is a quiet note.
+ * last run of the turn, failed. Other failures stay in the steps and copied summary.
  */
 export interface TurnScope {
 	running: boolean;
@@ -314,16 +314,16 @@ export type StepCall = OperationCall & { toolCallId: string };
 export interface WorkVerdict<C extends CommandCall = CommandCall> {
 	/**
 	 * Per check kind, its last run, unless a failed run of it still stands: then that one. Failed first, then kind order.
-	 * A kind whose last run failed without being the work's end is left out: its note says it.
+	 * A kind whose last run failed without being the work's end is left out.
 	 */
 	checks: CheckSummary[];
 	/** Commands that failed, that no later call fixed and that the work ended on (`TurnScope`), in order. */
 	failedCommands: (C & OperationCall)[];
 	/** The main agent's other calls that failed, that no later call fixed and that the work ended on, in order. */
 	failedSteps: StepCall[];
-	/** Failures a later call fixed: the card's note and Copy summary list them. */
+	/** Failures a later call fixed, listed separately in the copied summary. */
 	recovered: OperationCall[];
-	/** Failures nothing fixed that the work did not end on (the turn runs on, or went past them): a note, never red. */
+	/** Failures nothing fixed that the work did not end on (the turn runs on, or went past them). */
 	passedOver: OperationCall[];
 	/** The main agent's calls stock answered with an error that the work ended on: the head's "N failed". */
 	failedCalls: number;
@@ -371,7 +371,7 @@ export function workVerdict<C extends CommandCall>(
 	};
 }
 
-/** `judged`: a kind whose last run failed without standing (a note, `TurnScope`) says nothing. */
+/** `judged`: a kind whose last run failed without standing (`TurnScope`) says nothing. */
 function summarize(
 	commands: readonly CommandCall[],
 	standing: ReadonlySet<CommandCall>,

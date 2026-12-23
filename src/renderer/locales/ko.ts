@@ -3704,8 +3704,6 @@ export const ko: Record<string, string> = {
 	"chat.work.chip.overlapSentence": "다른 세션도 고친 파일 {count}개",
 	"chat.work.chip.protected": "보호",
 	"chat.work.chip.protectedSentence": "다른 세션의 작업을 지키려고 멈춘 단계 {count}개",
-	"chat.work.chip.intermediate": "중간 오류",
-	"chat.work.intermediateSentence": "중간 오류 {count}건",
 	"chat.work.copySummary": "요약 복사",
 	"chat.work.copy.cause": "원인",
 	"chat.work.copy.changed": "변경된 파일 ({count})",

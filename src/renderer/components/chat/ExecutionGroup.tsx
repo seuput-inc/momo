@@ -252,10 +252,6 @@ export function ExecutionGroup({
 		`${call.agentName ? `${call.agentName}: ` : ""}${operationLabel(call, cwd)}`;
 	const recovered = [...new Set(verdict.recovered.map(callLabel))];
 	const passedOver = [...new Set(verdict.passedOver.map(callLabel))];
-	// Every failure the work did not end on, fixed or gone past: one quiet note, never red.
-	const intermediate = [...verdict.recovered, ...verdict.passedOver].sort(
-		(a, b) => (a.startTime ?? 0) - (b.startTime ?? 0),
-	);
 	// Its agents' and its reported failures are the work's end only on the card that ends a finished turn.
 	const lastOfWork = !(sharedScope?.running ?? live) && (!turn || endsTurn);
 	const groupAgents: GroupAgent[] = agents.map(node => {
@@ -305,11 +301,6 @@ export function ExecutionGroup({
 	};
 	if (failed > 0) say(t("chat.work.commandsFailed", { count: failed }));
 	if (state === "interrupted" && interrupted > 0) say(t("chat.work.interruptedCount", { count: interrupted }));
-	const intermediateSentence = t("chat.work.intermediateSentence", {
-		count: intermediate.length,
-		plural: intermediate.length === 1 ? "" : "s",
-	});
-	if (intermediate.length) say(intermediateSentence);
 	const produced = facts.length;
 	if (outcome.files.length) {
 		const hasStats = outcome.files.some(file => file.added !== undefined);
@@ -690,33 +681,6 @@ export function ExecutionGroup({
 				sentence: `${t("chat.work.chip.error")}${error.cause ? `: ${error.cause}` : ""}`,
 				title: t("chat.work.cause.open"),
 				onSelect: () => show(error.toolCallId),
-			});
-		}
-		const [firstNote] = intermediate;
-		if (firstNote) {
-			const fixed = new Set(verdict.recovered);
-			metrics.push({
-				key: "intermediate",
-				finding: "intermediate",
-				tone: "neutral",
-				icon: "note",
-				label: t("chat.work.chip.intermediate"),
-				figure: intermediate.length,
-				sentence: intermediateSentence,
-				// One line per failure: fixed by a later run, or gone past with what it printed.
-				title: intermediate
-					.map(call => {
-						if (fixed.has(call)) return `✕ → ✓ ${callLabel(call)}`;
-						const cause = call.text ? firstErrorLine(call.text) : undefined;
-						return `✕ ${callLabel(call)}${cause ? `: ${cause}` : ""}`;
-					})
-					.join("\n"),
-				onSelect: () =>
-					show(
-						"toolCallId" in firstNote && typeof firstNote.toolCallId === "string"
-							? firstNote.toolCallId
-							: undefined,
-					),
 			});
 		}
 		const stopped = outcome.commands.filter(command => command.status === "interrupted");

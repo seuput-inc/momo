@@ -152,7 +152,7 @@ describe("work card on a narrow window (#21)", () => {
 		const folded = () =>
 			[...card.querySelectorAll(hidden)].map(node => node.className || node.getAttribute("data-work-finding"));
 		expect(folded()).toEqual(["omp-work-facts", "skills"]);
-		for (const name of ["pull-request", "preview", "changes", "tests", "intermediate"]) {
+		for (const name of ["pull-request", "preview", "changes", "tests", "stopped"]) {
 			const chip = document.createElement("button");
 			chip.setAttribute("data-work-finding", name);
 			card.querySelector(".omp-work-metrics")?.append(chip);

@@ -207,7 +207,7 @@ describe("ExecutionGroup", () => {
 		expect(container.querySelector(".omp-work-head")).not.toBeNull();
 	});
 
-	it("counts the command a user stop cut short as interrupted, and an earlier failure the work went on past as a note", async () => {
+	it("shows the interruption and omits the earlier failure from the header", async () => {
 		Object.assign(window, { omp: { rpc: { command: async () => ({ success: true, data: { messages: [] } }) } } });
 		const failure = (command: string, endTime: number, details: Record<string, unknown> = {}): ToolEntry => ({
 			...toolEntry("error", true),
@@ -237,13 +237,11 @@ describe("ExecutionGroup", () => {
 				</I18nProvider>,
 			);
 		});
-		// One run model: the head's label counts the run once; the failure the work went past is a note, the cut one a chip.
-		expect(headLabel()).toMatch(/1 error along the way · 2 commands/);
+		expect(headLabel()).toContain("2 commands");
+		expect(headLabel()).not.toContain("along the way");
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("Ran 2 commands");
 		expect(container.querySelector('[data-work-finding="error"]')).toBeNull();
-		expect(container.querySelector('[data-work-finding="intermediate"]')?.getAttribute("title")).toBe(
-			"✕ exit 3: failed",
-		);
+		expect(container.querySelector('[data-work-finding="intermediate"]')).toBeNull();
 		expect(container.querySelector('[data-work-finding="stopped"]')?.textContent).toContain("1 interrupted");
 		expect(container.querySelector(".omp-work-outcome")).toBeNull();
 	});

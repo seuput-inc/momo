@@ -3706,8 +3706,6 @@ export const en: Record<string, string> = {
 	"chat.work.chip.overlapSentence": "{count} file{plural} another session also changed",
 	"chat.work.chip.protected": "Protected",
 	"chat.work.chip.protectedSentence": "{count} step{plural} held back to protect other sessions' work",
-	"chat.work.chip.intermediate": "Errors along the way",
-	"chat.work.intermediateSentence": "{count} error{plural} along the way",
 	"chat.work.copySummary": "Copy summary",
 	"chat.work.copy.cause": "Cause",
 	"chat.work.copy.changed": "Changed files ({count})",
