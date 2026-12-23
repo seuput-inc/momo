@@ -1272,4 +1272,39 @@ export const KO_SCHEMA_OPTION_TEXT: Readonly<Record<string, string>> = {
 	"What this API call cost": "이 API 호출에 든 비용",
 	"When the request finished": "요청이 끝난 시각",
 	"Window less its reserve, at most 690K tokens": "컨텍스트 창에서 예약량을 뺀 값, 최대 690K 토큰",
+	// Settings added after omp 19.6.
+	"0%": "0%",
+	Arrullo: "Arrullo",
+	"Choose project or global roles; save the startup preset globally":
+		"역할은 프로젝트 또는 전역에 저장하고 시작 프리셋은 전역에 저장해요.",
+	Codex: "Codex",
+	"Codex with an OpenAI Codex login, else Stencil Cloud with a Stencil account":
+		"OpenAI Codex에 로그인했으면 Codex를 쓰고, 그 외에는 Stencil 계정으로 Stencil Cloud를 써요.",
+	"Dark arrow with a light tip and a bright inner edge": "끝과 안쪽 테두리가 밝은 어두운 화살표",
+	"Drop exactly what is over; a cache break per new image or recording":
+		"초과분만 지워요. 새 이미지나 녹음을 추가할 때마다 캐시가 무효화돼요.",
+	Faro: "Faro",
+	"GPT-Live 1.1": "GPT-Live 1.1",
+	"GPT-Live through Stencil Cloud, billed to your omp pass":
+		"Stencil Cloud를 통해 GPT-Live를 쓰고 OMP 패스로 요금을 내요.",
+	"GPT-Live through your OpenAI Codex (ChatGPT) login": "OpenAI Codex(ChatGPT) 계정으로 GPT-Live를 써요.",
+	"Grok Voice 3.0": "Grok Voice 3.0",
+	"Keep role edits and preset switches in this session without changing config":
+		"역할 편집과 프리셋 전환을 현재 세션에만 적용하고 설정 파일은 그대로 둬요.",
+	"Large steps; fewest cache breaks": "큰 단위로 지워 캐시 무효화를 최소화해요.",
+	"Light arrow with a dark outline": "어두운 테두리가 있는 밝은 화살표",
+	Raster: "Raster",
+	Rindō: "Rindō",
+	"Save role models and the startup preset in the active profile config":
+		"역할별 모델과 시작 프리셋을 현재 프로필 설정에 저장해요.",
+	"Session only": "현재 세션만",
+	"Small steps": "작은 단위로 정리",
+	"Speaks and listens at once": "말하면서 동시에 들어요.",
+	"Stencil Cloud": "Stencil Cloud",
+	"Takes turns; uses this machine's microphone and speaker, never a remote viewer's":
+		"번갈아 말해요. 이 컴퓨터의 마이크와 스피커만 사용해요.",
+	Tonada: "Tonada",
+	Umbra: "Umbra",
+	"whiskers-1.0.0": "whiskers-1.0.0",
+	"whiskers-latest": "whiskers-latest",
 };

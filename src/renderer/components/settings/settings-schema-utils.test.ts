@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { beforeAll, describe, expect, it } from "vitest";
 import { bunBin } from "../../../../scripts/test-bun";
 import type { SettingEntry } from "../../../shared/rpc-types";
-import { conditionParent, isSettingVisible } from "./settings-schema-utils";
+import { conditionParent, isSettingSupportedInGui, isSettingVisible } from "./settings-schema-utils";
 
 const execFileAsync = promisify(execFile);
 
@@ -52,6 +52,7 @@ const UNLISTED_GATES = [
 /** Each settings-backed gate with the value combinations that flip it. */
 const CASES: Record<string, Record<string, unknown>[]> = {
 	advisorEnabled: [{ "advisor.enabled": true }, { "advisor.enabled": false }],
+	spotlightEnabled: [{ "spotlight.experiment.enabled": true }, { "spotlight.experiment.enabled": false }],
 	autoThinkingActive: [{ defaultThinkingLevel: "auto" }, { defaultThinkingLevel: "high" }],
 	usageAwareFallbackEnabled: [{ "retry.usageAwareFallback": true }, { "retry.usageAwareFallback": false }],
 	vimModeEnabled: [{ "tui.vimMode": true }, { "tui.vimMode": false }],
@@ -99,6 +100,8 @@ async function stockConditions(): Promise<StockConditions> {
 			}
 			const results = {};
 			for (const [name, cases] of Object.entries(${JSON.stringify(CASES)})) {
+				// The floor has no display.usage settings and predates Spotlight's model gate.
+				if (!gates.has(name)) continue;
 				results[name] = [];
 				for (const overrides of cases) {
 					resetSettingsForTest();
@@ -106,7 +109,8 @@ async function stockConditions(): Promise<StockConditions> {
 					results[name].push(gates.get(name)?.() ?? null);
 				}
 			}
-			console.log(JSON.stringify({ names: [...gates.keys()], results }));
+			// Check the declarations themselves, even if stock no longer wires a predicate into the host.
+			console.log(JSON.stringify({ names: [...new Set([...nameOf.values()].filter(Boolean))], results }));
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
@@ -125,15 +129,20 @@ describe.skipIf(!stockAvailable)("settings condition gates against installed sto
 	}, 60_000);
 
 	it("covers every stock condition as a settings-backed gate or a host gate", () => {
-		expect(stock.names.filter(name => !HOST_GATES.includes(name) && !UNLISTED_GATES.includes(name)).sort()).toEqual(
-			Object.keys(CASES).sort(),
-		);
+		expect(stock.names).toContain("advisorEnabled");
+		expect(
+			stock.names.filter(
+				name => !HOST_GATES.includes(name) && !UNLISTED_GATES.includes(name) && !Object.hasOwn(CASES, name),
+			),
+		).toEqual([]);
 	});
 
 	it.each(Object.keys(CASES))("evaluates %s like stock", name => {
 		const cases = CASES[name] ?? [];
 		const gui = cases.map(values => isSettingVisible(gated(name), values));
-		expect(gui).toEqual(stock.results[name]);
+		// Every case starts with a visible row, followed by its inactive variants, even on an older stock.
+		expect(gui).toEqual(cases.map((_, i) => i === 0));
+		if (stock.names.includes(name)) expect(gui).toEqual(stock.results[name]);
 		expect(conditionParent(name)).toBeDefined();
 	});
 
@@ -141,6 +150,18 @@ describe.skipIf(!stockAvailable)("settings condition gates against installed sto
 		for (const name of HOST_GATES) {
 			expect(isSettingVisible(gated(name), {})).toBe(true);
 		}
+	});
+});
+
+describe("stock settings in Momo", () => {
+	it.each(["composer.bar", "display.requestStatusDelaySeconds", "steeringTarget", "paste.autoFileThreshold"])(
+		"omits %s because only Tern or the terminal handles it",
+		path => expect(isSettingSupportedInGui({ path })).toBe(false),
+	);
+
+	it("keeps session settings from the appearance tab and links Spotlight to its switch", () => {
+		expect(isSettingSupportedInGui({ path: "images.evictionStep", tab: "appearance" })).toBe(true);
+		expect(conditionParent("spotlightEnabled")).toBe("spotlight.experiment.enabled");
 	});
 });
 

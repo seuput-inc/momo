@@ -15,6 +15,10 @@ import { GUI_DISPLAY_LEGACY_PATHS } from "../../lib/display-preferences";
  */
 const SETTING_CONDITIONS: Record<string, { parent: string; visible: (values: Record<string, unknown>) => boolean }> = {
 	advisorEnabled: { parent: "advisor.enabled", visible: values => values["advisor.enabled"] === true },
+	spotlightEnabled: {
+		parent: "spotlight.experiment.enabled",
+		visible: values => values["spotlight.experiment.enabled"] === true,
+	},
 	autoThinkingActive: {
 		parent: "defaultThinkingLevel",
 		visible: values => values.defaultThinkingLevel === "auto",
@@ -110,6 +114,12 @@ const TERMINAL_DISPLAY_SETTINGS = new Set([
 	"display.shellVisualization",
 	"update.auto",
 	"extensionRenderers.transcriptPresenters",
+	// Tern builds its own composer bar. Only stock interactive-mode and its input controller read
+	// the request status delay, mid-turn Enter target and automatic paste-to-file threshold.
+	"composer.bar",
+	"display.requestStatusDelaySeconds",
+	"steeringTarget",
+	"paste.autoFileThreshold",
 ]);
 
 /**

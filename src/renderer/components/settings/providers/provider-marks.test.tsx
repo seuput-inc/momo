@@ -15,7 +15,7 @@ import {
 	sortProvidersByName,
 } from "./provider-marks";
 
-/** Every provider id stock omp 18.x lists: the auth policies (`/login`) plus the model catalog's providers. */
+/** Provider ids across stock versions: the auth policies (`/login`) plus the model catalog's providers. */
 const STOCK_PROVIDER_IDS: readonly string[] = [
 	"abliteration",
 	"aiand",
@@ -52,6 +52,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"factory-droid",
 	"firepass",
 	"fireworks",
+	"fireworks-nexus",
 	"github-copilot",
 	"gitlab-duo",
 	"gitlab-duo-agent",
@@ -87,6 +88,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"muse-code",
 	"nace",
 	"nanogpt",
+	"neuralwatt",
 	"novita",
 	"nvidia",
 	"ollama",
@@ -105,6 +107,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"refuseless",
 	"sakana",
 	"sambanova",
+	"sarvam",
 	"scaleway",
 	"siliconflow",
 	"siliconflow-cn",
@@ -113,6 +116,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"snowflake",
 	"stencil",
 	"stepfun",
+	"subq",
 	"synthetic",
 	"tavily",
 	"together",
@@ -173,6 +177,7 @@ describe("provider marks", () => {
 		).toEqual(["anthropic", "openai", "openai", "gemini", "xai", "deepseek", "openrouter", "mistral"]);
 		// Google AI Ultra's sign-in (omp 19.4.10, `logo "google"`) draws Gemini's symbol like the Gemini API key.
 		expect(marks(["google-ai-ultra", "google"])).toEqual(["gemini", "gemini"]);
+		expect(marks(["fireworks-nexus", "fireworks"])).toEqual(["fireworks", "fireworks"]);
 		expect(providerBrand({ id: "google-ai-ultra", name: "x" }).company).toBe(
 			providerBrand({ id: "google", name: "x" }).company,
 		);

@@ -19,6 +19,15 @@ const EN_SETTINGS: Record<string, SettingText> = {
 		description:
 			"Seal new credentials on this computer under a master key kept in the OS keychain. Unset keeps the store's current mode. Usually set with the OMP_AUTH_ENCRYPT environment variable",
 	},
+	modelPreset: {
+		label: "Startup model preset",
+		description: "Name of the saved model preset to use for new sessions",
+	},
+	"providers.antigravity-cli.conversationSweep": {
+		label: "Clean up old Antigravity CLI conversations",
+		description:
+			"Check daily and delete Antigravity CLI conversations that have been inactive for 14 days. Resuming a session replays its history.",
+	},
 	"toolInterceptor.rules": {
 		label: "Tool interceptor rules",
 		description: "The patterns and judge questions the tool interceptor checks before a tool call asks for approval",
