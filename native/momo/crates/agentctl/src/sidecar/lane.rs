@@ -2922,13 +2922,13 @@ impl Lane {
         crate::hooks::lane_ended(&self.tab);
         // A concurrent send can be accepted before close but publish after try_recv sees an
         // empty queue. Drain to EOF so a caller holding its inbox never keeps its own reply
-        // sender alive. Numbered commands still need the lane's actual exit confirmation.
+        // sender alive. Unbounded send is synchronous, so a sender cannot hold a
+        // permit across an await. Closing rejects all new sends.
         messages.close();
-        while let Some(message) = messages.recv().await {
-            if let Msg::Seq(_, command) = message {
-                command.refuse_with(exit_confirmed);
-            }
-        }
+        drain_closed_inbox(exit_confirmed, |cx| messages.poll_recv(cx)).await;
+
+        // Finish the open request only after every numbered exit waiter has received
+        // its proof. A watch already handed to another task owns its own reply.
         if let Some(reply) = self.open_reply.take() {
             let _ = reply.send(Ok(()));
         }
@@ -7424,6 +7424,19 @@ pub async fn wait_all(exits: Vec<watch::Receiver<bool>>) {
     }
 }
 
+/// A numbered exit waiter needs the actual process proof. Drop all other outstanding
+/// requests without dispatching work on the retired lane.
+async fn drain_closed_inbox(
+    exit_confirmed: bool,
+    mut poll_recv: impl FnMut(&mut std::task::Context<'_>) -> std::task::Poll<Option<Msg>>,
+) {
+    while let Some(message) = std::future::poll_fn(&mut poll_recv).await {
+        if let Msg::Seq(_, command) = message {
+            command.refuse_with(exit_confirmed);
+        }
+    }
+}
+
 #[cfg(test)]
 mod conversation_move_tests {
     use super::codex_r10_lane_tests::bare_lane;
@@ -8405,10 +8418,7 @@ mod codex_r10_lane_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_refused_host_id_keeps_the_counter_and_a_retiring_spawn_declines_native_reads() {
-        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("read-fences");
-        let (exit, exited) = watch::channel(false);
+    fn retiring_omp(exited: watch::Receiver<bool>) -> Running {
         // A live child whose stdin has closed, before the lane receives its ChildExit.
         let (stdin, closed) = mpsc::channel(1);
         drop(closed);
@@ -8419,7 +8429,7 @@ mod codex_r10_lane_tests {
             mpsc::channel(1).0,
             Default::default(),
         );
-        lane.running = Some(Running {
+        Running {
             spawn_id: 1,
             _cli_epoch: Arc::new(crate::control::session::Epoch::new(1)),
             bot: None,
@@ -8433,7 +8443,35 @@ mod codex_r10_lane_tests {
             bridge_address: None,
             item_bridge_proof: None,
             drained: exited,
-        });
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_watch_keeps_the_late_exit_proof_after_the_lane_ends() {
+        use futures_util::FutureExt;
+
+        let (mut lane, mut messages, _keep, _frames) = omp_handoff_lane("late-desktop-watch");
+        let (exit, exited) = watch::channel(false);
+        lane.running = Some(retiring_omp(exited));
+        let client = crate::sidecar::LocalLane {
+            inbox: lane.inbox.clone(),
+        };
+        let mut watch = std::pin::pin!(client.desktop_process(1, DesktopProcessAction::Watch));
+        assert!(watch.as_mut().now_or_never().is_none());
+        lane.handle(messages.try_recv().unwrap());
+        lane.running.take();
+        lane.end(&mut messages).await;
+        assert!(client.inbox.is_closed());
+        assert!(watch.as_mut().now_or_never().is_none());
+        exit.send(true).unwrap();
+        assert!(watch.await);
+    }
+
+    #[tokio::test]
+    async fn a_refused_host_id_keeps_the_counter_and_a_retiring_spawn_declines_native_reads() {
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("read-fences");
+        let (exit, exited) = watch::channel(false);
+        lane.running = Some(retiring_omp(exited.clone()));
         let (reply, failed) = oneshot::channel();
         let cmd =
             serde_json::value::to_raw_value(&json!({"type":"get_state","id":"gui-m-1"})).unwrap();
@@ -9403,6 +9441,39 @@ async fn a_full_stream_window_pauses_the_reader_and_admits_control_in_fifo_order
         assert!(matches!(rx.try_recv(), Ok(Msg::Stderr { text, .. }) if text == limit.to_string()));
         assert!(rx.try_recv().is_err());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn inbox_drain_waits_for_a_send_accepted_just_before_close() {
+    use futures_util::FutureExt;
+
+    // A bounded channel exposes the interval inside an unbounded send between
+    // admission and publication. No scheduling or thread timing is needed.
+    let (inbox, mut messages) = mpsc::channel(2);
+    let permit = inbox.try_reserve().unwrap();
+    let query = inbox.try_reserve().unwrap();
+    messages.close();
+    assert!(matches!(
+        messages.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    let mut drain = std::pin::pin!(drain_closed_inbox(false, |cx| messages.poll_recv(cx)));
+    assert!(
+        drain.as_mut().now_or_never().is_none(),
+        "drain returned before publication"
+    );
+    let (reply, mut exited) = oneshot::channel();
+    permit.send(Msg::Seq(1, Command::WhenExited(reply)));
+    assert!(drain.as_mut().now_or_never().is_none());
+    assert_eq!(exited.try_recv(), Ok(false));
+    let (reply, mut response) = oneshot::channel();
+    query.send(Msg::IsBusy(reply));
+    assert!(drain.now_or_never().is_some());
+    assert_eq!(
+        response.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
 }
 
 #[cfg(test)]
