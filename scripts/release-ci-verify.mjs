@@ -12,8 +12,9 @@
  *      all required macOS jobs (`REQUIRED_MAC_CI_JOBS`) — matching how pushes to `main` split macOS into
  *      `mac-main.yml`.
  *
- * A release commit (`release: vX.Y.Z`) is never that run's commit: it is pushed on top of the commit the landing
- * gate checked. So when the exact SHA has no such run, the commit's single parent may stand in for it, only when
+ * A release commit (`release: vX.Y.Z`) is checked on `dev` before `main` is pushed, so its own run normally answers,
+ * and only that run can also hand over its Windows core build (`windowsReuseProblem`). When the exact SHA has no such
+ * run, the commit's single parent may stand in for it, only when
  * the commit changes nothing the tests read except the release facts (`releaseOnlyParent`): its diff names
  * `package.json` and/or `CHANGELOG.md` alone, and `package.json` parses to the parent's object but for the
  * top-level `version` string. The parent's run(s) must then pass the same full verification.
@@ -56,6 +57,9 @@ export const REQUIRED_MAC_CI_JOBS = Object.freeze([
 ]);
 
 export const REQUIRED_CI_JOBS = Object.freeze([...REQUIRED_CORE_CI_JOBS, ...REQUIRED_MAC_CI_JOBS]);
+
+/** ci.yml's `win_e2e` job, whose install action builds and stores the Windows core on a `dev` dispatch. */
+const WINDOWS_APP_JOB = "win-e2e / win-e2e (1)";
 
 export const ALLOWED_RUN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
 
@@ -288,31 +292,32 @@ async function verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBas
 }
 
 /**
- * Why a verified `ci.yml` run cannot hand its Windows core build to the release, or `""` when it can. Only a dispatch
- * on `dev`, which the integration owner alone pushes, supplies bytes. Its Windows app job must be green and its build
- * still stored. The install action keeps only the first attempt's fresh build, so a run that went green after
- * `gh run rerun --failed` holds the same bytes (v0.18.37 rebuilt for 6 minutes beside them). A lookup that fails costs
- * only the reuse, never the run's own verdict.
+ * Why `run` cannot hand its Windows core build to the release, or `""` when it can. Only a dispatch on `dev`, which the
+ * integration owner alone pushes, supplies bytes, and only when that one run is green for every required job and the
+ * Windows app job, and still stores the build. The install action uploads the first attempt's fresh build alone, so
+ * after a rerun the Windows app job must also have passed in the first attempt: a later pass may have tested a restored
+ * cache instead. Rerunning other jobs keeps the reuse (v0.18.37 rebuilt for 6 minutes beside a tested build). Throws
+ * when a lookup gives no answer.
  *
  * @returns {Promise<string>}
  */
-async function windowsReuseProblem(run, jobsPayload, { repository, sha, headers, fetchImpl, apiBase }) {
+async function windowsReuseProblem(run, knownJobs, { sha, readRun }) {
 	if (run.event !== "workflow_dispatch" || run.head_branch !== "dev") {
 		return `run ${run.id} is a ${run.event} on ${run.head_branch || "an unnamed branch"}, not a dispatch on dev`;
 	}
-	const job = verifyRunJobs(jobsPayload, ["win-e2e / win-e2e (1)"]);
-	if (!job.ok) return `run ${run.id}: ${job.reason}`;
-	const url = `${apiBase}/repos/${repository}/actions/runs/${run.id}/artifacts?per_page=100`;
-	let payload;
-	try {
-		const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-		if (res.status !== 200) return `artifacts API for run ${run.id} returned HTTP ${res.status}`;
-		payload = await res.json();
-	} catch (error) {
-		return `artifacts API for run ${run.id} failed (${error instanceof Error ? error.message : String(error)})`;
+	const jobs = knownJobs ?? (await readRun(run, `jobs?per_page=${MAX_JOBS_PER_PAGE}`));
+	const green = verifyRunJobs(jobs, [...REQUIRED_CI_JOBS, WINDOWS_APP_JOB]);
+	if (!green.ok) return `run ${run.id}: ${green.reason}`;
+	if (run.run_attempt !== 1) {
+		// Other jobs may have failed in that attempt, so only this one is judged.
+		const first = listOf(await readRun(run, `attempts/1/jobs?per_page=${MAX_JOBS_PER_PAGE}`), "jobs").filter(
+			job => isObject(job) && job.name === WINDOWS_APP_JOB,
+		);
+		if (first.length !== 1 || first[0].conclusion !== "success") {
+			return `run ${run.id}: "${WINDOWS_APP_JOB}" did not pass in the first attempt, whose build is the stored one`;
+		}
 	}
-	const artifacts = isObject(payload) && Array.isArray(payload.artifacts) ? payload.artifacts : [];
-	const kept = artifacts.some(
+	const kept = listOf(await readRun(run, "artifacts?per_page=100"), "artifacts").some(
 		artifact =>
 			isObject(artifact) &&
 			typeof artifact.name === "string" &&
@@ -320,6 +325,31 @@ async function windowsReuseProblem(run, jobsPayload, { repository, sha, headers,
 			artifact.expired === false,
 	);
 	return kept ? "" : `run ${run.id} holds no unexpired windows-core artifact for this commit`;
+}
+
+/** The array `payload[key]`, or an empty one. */
+function listOf(payload, key) {
+	return isObject(payload) && Array.isArray(payload[key]) ? payload[key] : [];
+}
+
+/**
+ * The newest of `runs` whose Windows core build the release can reuse, else why each cannot. `runs[0]` is already
+ * verified and `newestJobs` are its jobs. Its verdict stands whatever is found here: a failed lookup costs the reuse.
+ *
+ * @returns {Promise<{ windowsRunId: number } | { windowsReason: string }>}
+ */
+async function windowsSource(runs, newestJobs, api) {
+	const reasons = [];
+	for (const [index, run] of runs.entries()) {
+		try {
+			const problem = await windowsReuseProblem(run, index === 0 ? newestJobs : undefined, api);
+			if (!problem) return { windowsRunId: run.id };
+			reasons.push(problem);
+		} catch (error) {
+			reasons.push(`run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+	return { windowsReason: reasons.join("; ") };
 }
 
 /**
@@ -380,7 +410,7 @@ export async function verifyCiForSha({
 		let lastReason = "no candidate run satisfied all required jobs";
 		/** @type {number | null} */
 		let coreOnlyRunId = null;
-		for (const run of candidates) {
+		for (const [index, run] of candidates.entries()) {
 			const jobsUrl = `${apiBase}/repos/${repository}/actions/runs/${run.id}/jobs?per_page=${MAX_JOBS_PER_PAGE}`;
 			const jobsRes = await fetchImpl(jobsUrl, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 			if (jobsRes.status !== 200) {
@@ -390,17 +420,18 @@ export async function verifyCiForSha({
 			const verdict = verifyRunJobs(jobsPayload, REQUIRED_CI_JOBS);
 			if (verdict.ok) {
 				// A run that cannot supply the Windows build still permits ordinary CI deduplication.
-				const windowsReason = await windowsReuseProblem(run, jobsPayload, {
-					repository,
-					sha,
-					headers,
-					fetchImpl,
-					apiBase,
-				});
+				// An older green run may hold the build a newer one, say without `win_e2e`, does not.
+				const readRun = async (of, what) => {
+					const url = `${apiBase}/repos/${repository}/actions/runs/${of.id}/${what}`;
+					const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+					if (res.status !== 200) throw new Error(`${what.split("?")[0]} API returned HTTP ${res.status}`);
+					return res.json();
+				};
+				const windows = await windowsSource(candidates.slice(index), jobsPayload, { sha, readRun });
 				return {
 					verified: true,
 					runId: run.id,
-					...(windowsReason ? { windowsReason } : { windowsRunId: run.id }),
+					...windows,
 					reason: `verified all ${REQUIRED_CI_JOBS.length} required jobs in ci.yml run ${run.id}`,
 				};
 			}
@@ -547,7 +578,11 @@ async function checkBeforePush(commit) {
 	const result = await verifyReleaseCi({ repository, sha, token: run("gh", ["auth", "token"]) });
 	if (!result.verified) console.log(`NOT READY ${sha}: the release runs every test group again: ${result.reason}`);
 	else if (!result.windowsRunId) console.log(`NOT READY ${sha}: ${rebuildNote(result.windowsReason)}`);
-	else console.log(`READY ${sha}: ci.yml run ${result.runId} covers the test groups and the Windows core build.`);
+	else {
+		console.log(
+			`READY ${sha}: ci.yml run ${result.runId} covers the test groups, run ${result.windowsRunId} the Windows core build.`,
+		);
+	}
 	if (!result.verified || !result.windowsRunId) process.exitCode = 1;
 }
 
@@ -594,7 +629,7 @@ async function main() {
 		);
 	} else {
 		console.log(
-			`::notice::ci.yml verification did not match for ${sha || "<unknown>"} (${result.reason}); running all release.yml verification jobs.`,
+			`::warning::ci.yml verification did not match for ${sha || "<unknown>"} (${result.reason}); running all release.yml verification jobs.`,
 		);
 	}
 }
@@ -607,6 +642,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(proces
 			process.exitCode = 2;
 			return;
 		}
-		console.log(`::notice::ci.yml verification failed closed (${message}); running all release.yml jobs.`);
+		console.log(`::warning::ci.yml verification failed closed (${message}); running all release.yml jobs.`);
 	});
 }

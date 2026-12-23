@@ -91,8 +91,6 @@ describe("release-ci-verify", () => {
 			return verifyReleaseCi({ repository: REPO, sha: SHA, token: "tok", fetchImpl });
 		}
 		expect(await verify()).toMatchObject({ verified: true, via: "exact", windowsRunId: makeRun().id });
-		// v0.18.37 (run 51208272431): two unrelated jobs were rerun; the first attempt's build was still stored.
-		expect(await verify({ run_attempt: 2 })).toMatchObject({ verified: true, windowsRunId: makeRun().id });
 		for (const [result, reason] of [
 			// v0.18.38 (run 51316508832): the candidate's CI ran on a probe branch.
 			[await verify({ head_branch: "probe/branch" }), "on probe/branch, not a dispatch on dev"],
@@ -106,13 +104,111 @@ describe("release-ci-verify", () => {
 			[await verify({}, "success", null), "no unexpired windows-core artifact"],
 			[await verify({}, "success", stored, 500), "returned HTTP 500"],
 			// The run stays verified: a failed lookup must not send the release back to every test group.
-			[await verify({}, "success", stored, 0), "failed (socket closed)"],
+			[await verify({}, "success", stored, 0), "socket closed"],
 		] as const) {
 			expect(result.verified).toBe(true);
 			expect(result).not.toHaveProperty("windowsRunId");
 			expect(result).toMatchObject({ windowsReason: expect.stringContaining(reason) });
 		}
 		expect(await verify({}, "failure")).toMatchObject({ verified: false });
+	});
+
+	describe("which green run supplies the Windows core build", () => {
+		const windowsJob = "win-e2e / win-e2e (1)";
+		interface FakeRun {
+			id: number;
+			windows?: string;
+			first?: string;
+			stored?: boolean;
+			run?: Record<string, unknown>;
+			jobsStatus?: number;
+		}
+		/** Runs newest first; `windows` and `first` are the Windows job's conclusions in the last and first attempts. */
+		async function verify(runs: FakeRun[]) {
+			const asked: string[] = [];
+			const listed = runs.map(({ id, run }, index) =>
+				makeRun({
+					id,
+					head_branch: "dev",
+					run_attempt: 1,
+					created_at: `2026-12-23T0${9 - index}:00:00Z`,
+					...run,
+				}),
+			);
+			const fetchImpl = (async (url: string) => {
+				asked.push(url);
+				const of = runs.find(({ id }) => url.includes(`/runs/${id}/`));
+				if (!of) return Response.json({ total_count: listed.length, workflow_runs: listed });
+				if (url.includes("/artifacts?")) {
+					const name = `windows-core-${SHA}-digest`;
+					return Response.json({ artifacts: of.stored === false ? [] : [{ name, expired: false }] });
+				}
+				if (url.includes("/attempts/1/jobs?")) {
+					// The first attempt of a rerun holds the failure that was rerun.
+					const jobs = [
+						{ name: "native (linux unit)", conclusion: "failure" },
+						{ name: windowsJob, conclusion: of.first },
+					];
+					return Response.json({ total_count: jobs.length, jobs });
+				}
+				const jobs = makeGreenJobs();
+				jobs.jobs.push({ name: windowsJob, status: "completed", conclusion: of.windows ?? "success" });
+				jobs.total_count++;
+				return Response.json(jobs, { status: of.jobsStatus ?? 200 });
+			}) as typeof fetch;
+			return { asked, result: await verifyReleaseCi({ repository: REPO, sha: SHA, token: "tok", fetchImpl }) };
+		}
+
+		it("reuses a rerun's build only when the Windows job passed in the first attempt", async () => {
+			// v0.18.37 (run 51208272431): two unrelated jobs were rerun.
+			const unrelated = await verify([{ id: 11, run: { run_attempt: 2 }, first: "success" }]);
+			expect(unrelated.result).toMatchObject({ verified: true, windowsRunId: 11 });
+			// The stored build failed its tests; the second attempt may have passed on a restored cache.
+			for (const first of ["failure", "cancelled", undefined]) {
+				const { result } = await verify([{ id: 11, run: { run_attempt: 2 }, first }]);
+				expect(result).toMatchObject({
+					verified: true,
+					windowsReason: expect.stringContaining("did not pass in the first attempt"),
+				});
+				expect(result).not.toHaveProperty("windowsRunId");
+			}
+			const single = await verify([{ id: 11 }]);
+			expect(single.result).toMatchObject({ windowsRunId: 11 });
+			expect(single.asked.filter(url => url.includes("/attempts/"))).toEqual([]);
+		});
+
+		it("takes an older green run's build when the newest has none", async () => {
+			const { result } = await verify([{ id: 22, windows: "skipped", stored: false }, { id: 11 }]);
+			expect(result).toMatchObject({ verified: true, runId: 22, windowsRunId: 11 });
+			const probe = await verify([{ id: 22, run: { head_branch: "probe/x" } }, { id: 11 }]);
+			expect(probe.result).toMatchObject({ verified: true, runId: 22, windowsRunId: 11 });
+		});
+
+		it("keeps the newest green run's verdict when no run holds a build, or an older one cannot be read", async () => {
+			const none = await verify([
+				{ id: 22, windows: "skipped", stored: false },
+				{ id: 11, stored: false },
+			]);
+			expect(none.result).toMatchObject({ verified: true, runId: 22 });
+			expect(none.result).not.toHaveProperty("windowsRunId");
+			const unread = await verify([
+				{ id: 22, windows: "skipped", stored: false },
+				{ id: 11, jobsStatus: 500 },
+			]);
+			expect(unread.result).toMatchObject({
+				verified: true,
+				runId: 22,
+				windowsReason: expect.stringContaining("run 11: jobs API returned HTTP 500"),
+			});
+		});
+	});
+
+	it("warns, without failing prepare, when the release must run every test group again", () => {
+		const script = path.join(ROOT, "scripts/release-ci-verify.mjs");
+		const env = { ...process.env, GITHUB_REPOSITORY: "", GITHUB_SHA: "", GH_TOKEN: "", GITHUB_OUTPUT: "" };
+		const { status, stdout } = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
+		expect(status).toBe(0);
+		expect(stdout).toMatch(/^::warning::ci\.yml verification did not match .*running all release\.yml/);
 	});
 
 	it("transfers only checked Windows core bytes and rebuilds locally when the download fails", () => {

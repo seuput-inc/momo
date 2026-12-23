@@ -94,6 +94,7 @@ function minutes(seconds: number): string {
 /**
  * How long a finished release run took, from its creation to the end of `publish` (a rehearsal without one: its last
  * job), the gate that ended last before that, and the binary producers every packaging job waits for, longest first.
+ * A run that ended at `prepare` (the tag exists, or the changelog says Unreleased) released nothing and has no pace.
  */
 export function releasePace(run: Pick<RunView, "createdAt" | "attempt" | "jobs">): string[] {
 	const ran = run.jobs.filter(job => job.conclusion === "success");
@@ -103,6 +104,7 @@ export function releasePace(run: Pick<RunView, "createdAt" | "attempt" | "jobs">
 	const gates = ran.filter(job => job.name !== "publish" && job.name !== "prune").sort((a, b) => end(b) - end(a));
 	const last = published ?? gates[0];
 	if (!last) return [];
+	if (last.name === "prepare") return ["nothing released: only prepare ran, see its notice"];
 	const total = (end(last) - Date.parse(run.createdAt)) / 1_000;
 	const over = total - RELEASE_TARGET_S;
 	const producers = gates

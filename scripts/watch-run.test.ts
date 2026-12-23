@@ -107,6 +107,13 @@ describe("watch-run: how long a release took", () => {
 		expect(releasePace({ createdAt, attempt: 2, jobs: fast })[0]).toContain("attempt 2");
 		expect(releasePace({ createdAt, attempt: 1, jobs: [] })).toEqual([]);
 	});
+
+	it("gives no time for a run that released nothing", () => {
+		const noop = [ran("prepare", 8, 18), ran("build", 19, 19, "skipped"), ran("publish", 19, 19, "skipped")];
+		expect(releasePace({ createdAt, attempt: 1, jobs: noop })).toEqual([
+			"nothing released: only prepare ran, see its notice",
+		]);
+	});
 });
 
 describe("watch-run: the command line", () => {
