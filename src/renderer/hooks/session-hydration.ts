@@ -1037,7 +1037,12 @@ async function loadTabSession(
 		!!pageData &&
 		typeof pageData === "object" &&
 		((pageData as MessagesPage).unchanged === true || Array.isArray((pageData as MessagesPage).messages));
-	if (readOnly && !coreOk) {
+	// A failed recovery leaves what the pane shows as it is. A pane that shows neither rows nor a failure has nothing to
+	// keep, and this read may have overtaken its first one: it lands like any first read, so a failure comes with Retry
+	// instead of a skeleton that stays (#996).
+	const held = stores.messages?.getState();
+	const neverRead = !!held && !held.historyRead && held.pageError === null && held.messages.length === 0;
+	if (readOnly && !coreOk && !neverRead) {
 		await subagentsResult;
 		await secondaryResult;
 		return false;

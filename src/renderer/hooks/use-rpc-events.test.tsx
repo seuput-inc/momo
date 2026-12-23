@@ -1478,6 +1478,47 @@ describe("stream-loss hydration", () => {
 		},
 	);
 
+	it.each(["get_state", "get_transcript_page"] as const)(
+		"says a conversation could not be read when a recovery overtakes its first read and %s fails (#996)",
+		async missing => {
+			const { commandForTab } = installTabRoutedMockOmp();
+			const id = `t-overtaken-${missing}`;
+			seedReadyTab(id);
+			const messages = sessionRuntimeStore<MessagesStore>(id, "messages")!;
+			const row: AgentMessage = { role: "user", content: "on the host", timestamp: 1 };
+			const original = commandForTab.getMockImplementation()!;
+			const firstRead = Promise.withResolvers<void>();
+			let held = true;
+			let unavailable = true;
+			commandForTab.mockImplementation(async (tabId, command) => {
+				if (command.type === "get_transcript_page" && held) {
+					held = false;
+					await firstRead.promise;
+					throw new Error("Timed out");
+				}
+				if (unavailable && command.type === missing)
+					return { type: "response", command: missing, success: false, error: "Offline" };
+				if (command.type === "get_state") return success({ sessionId: "s1", isStreaming: false, todoPhases: [] });
+				if (command.type === "get_transcript_page") return success({ messages: [row], totalMessages: 1 });
+				return original(tabId, command);
+			});
+			// The window came back (or the phone reconnected) while the conversation was still being read.
+			const first = hydrateTabSession(id);
+			expect(await recoverTabSession(id, "core")).toBe(false);
+			firstRead.resolve();
+			await first;
+			// Either the rows or the failure with its Retry: never a pane that only looks as if it were loading.
+			expect(messages.getState()).toMatchObject(
+				missing === "get_transcript_page"
+					? { messages: [], pageError: "Offline", historyRead: false }
+					: { messages: [row], pageError: null, historyRead: true },
+			);
+			unavailable = false;
+			expect(await recoverTabSession(id, "core")).toBe(true);
+			expect(messages.getState()).toMatchObject({ messages: [row], pageError: null, historyRead: true });
+		},
+	);
+
 	it("reports a failed queue read instead of acknowledging a fresh session", async () => {
 		const { commandForTab } = installTabRoutedMockOmp();
 		seedReadyTab("t-loss");
