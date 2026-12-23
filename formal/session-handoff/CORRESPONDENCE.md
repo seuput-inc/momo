@@ -14,10 +14,10 @@ Files: `lifecycle.rs`, `ipc.rs` and `deleted.rs` are under `native/momo/crates/a
 | `AFail` | the awaited request of a dropped link returns `remote_offline`; `hand_off` calls `reconcile`, whose own failure leaves the transfer pending with no retry | a step of its own: the link can be back before A reads the failure |
 | `AReconcile` | `ask`: `Mutation::wait`, the pending check, `reconcile`. Due (`aAsk`) from `resume_handoffs` on each link-up (`hub/desktop/sessions.rs` `link_event`) and from `Ask::again` after a minute | the claim is taken before the check. A link-up while a question is out is kept in its `Notify`, and `again` ends a question under the lock a new one starts under |
 | `ATimeout` | `HANDOFF_TIMEOUT` (`lifecycle.rs`) firing while the link stays up; only with `TimeoutKeepsLink` | environment |
-| `AMove` | `ipc.rs` `ipc_sessions_move`: the claim, `deleted::has`, stock's `sessions.move` | the claim is held from before the check until the file is at its new path (`MoveClaims`) |
+| `AMove` | `ipc.rs` `ipc_sessions_move`: the claim, `deleted::has`, the folder (`disk::arriving`, which may refuse), stock's `sessions.move` | the claim is held from before the check until the file is at its new path (`MoveClaims`) |
 | `AHold`, `ARelease` | `lifecycle.rs` `rename`, or any other `Mutation` of the session | environment for the hand-over |
 | `BPut` | `lifecycle.rs` `receive` → `handoff.rs` `put` | the record's `LOCK` |
-| `BCommit` | `receive`: `Mutation::begin` on the target, `handoff.rs` `answered` (a transfer that landed or may not land ends here), a copy `handed_away` left removed; then `handoff.rs` `commit` up to the `committing` save, with `resolve` for a `committing` record | the claim (`ClaimTarget`) and `LOCK`, both held through the steps below |
+| `BCommit` | `receive`: `Mutation::begin` on the target, `handoff.rs` `answered` (a transfer that landed or may not land ends here), the folder (`disk::arriving`: a refusal changes nothing and is no step), a copy `handed_away` left removed; then `handoff.rs` `commit` up to the `committing` save, with `resolve` for a `committing` record | the claim (`ClaimTarget`) and `LOCK`, both held through the steps below |
 | `BMove`, `BRename`, `BClear`, `BDone` | `commit`: the temp journal and the artifacts, the rename, `clear_deleted`, `done` | split at each crash point; `bPc # "idle"` keeps every other B step out |
 | `BLandFail` | `commit`: a landing step failed, `resolve(keep=true)` unwinds to `staged` | `LOCK` |
 | `BAbort` | `receive` → `handoff.rs` `abort` | `LOCK` |

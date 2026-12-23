@@ -1,7 +1,9 @@
 //! Which worktree folders are being filled by a restore and which are being taken by a removal, for the whole process:
 //! a session restores the folder it opens in from another crate than the pool, whose claims these removals are
 //! (`pool/removing.rs`). Both lists are behind one lock, so of a restore and a removal that begin together one is
-//! refused. Folders are compared resolved (`fs::disk::nearest_real`), as this system's disks compare names.
+//! refused. A saved session that comes to a folder without a tab (handed over from another computer, or moved to
+//! another project) is noted there too (`arriving`). Folders are compared resolved (`fs::disk::nearest_real`), as this
+//! system's disks compare names.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,6 +11,7 @@ use std::sync::Mutex;
 use tokio::sync::watch;
 
 use crate::fs::disk::nearest_real;
+use crate::git::{left_behind, read::blocking};
 use crate::paths::{holds, same_folder};
 use crate::relock::Relock;
 use crate::server::Fault;
@@ -16,12 +19,19 @@ use crate::server::Fault;
 struct Folders {
     restoring: Vec<(PathBuf, watch::Receiver<()>)>,
     removing: Vec<PathBuf>,
+    /// Where saved sessions came to since this core started.
+    arrived: Vec<PathBuf>,
 }
 
 static FOLDERS: Mutex<Folders> = Mutex::new(Folders {
     restoring: Vec::new(),
     removing: Vec::new(),
+    arrived: Vec::new(),
 });
+
+fn removed() -> Fault {
+    Fault::new("worktree_removing", "This worktree is being removed.")
+}
 
 fn overlap(a: &Path, b: &Path) -> bool {
     holds(a, b) || holds(b, a)
@@ -44,10 +54,7 @@ impl Restoring {
             let earlier = {
                 let mut folders = FOLDERS.relock();
                 if folders.removing.iter().any(|root| overlap(root, &path)) {
-                    return Err(Fault::new(
-                        "worktree_removing",
-                        "This worktree is being removed.",
-                    ));
+                    return Err(removed());
                 }
                 let same = |(root, _): &&(PathBuf, _)| same_folder(root, &path);
                 match folders.restoring.iter().find(same) {
@@ -127,6 +134,45 @@ impl Drop for Removing {
     }
 }
 
+/// Before a saved session comes to `folder`. Refused while a removal has the folder, and once one took it. From here on
+/// every removal that spares the folders of saved sessions finds it in `arrived`: one step looks for the removal and
+/// leaves the note, so of an arrival and a removal one always sees the other. Nothing is held and nobody waits.
+///
+/// The note stays until the core ends, also of an arrival that failed: the list of saved sessions may be a copy from
+/// before it, and at worst a folder waits for the next start to be cleared away.
+pub async fn arriving(folder: &Path) -> Result<(), Fault> {
+    let path = nearest_real(folder).await;
+    {
+        let mut folders = FOLDERS.relock();
+        if folders.removing.iter().any(|root| holds(root, &path)) {
+            return Err(removed());
+        }
+        if !folders.arrived.contains(&path) {
+            folders.arrived.push(path.clone());
+        }
+    }
+    let folder = folder.to_owned();
+    blocking(move || {
+        if !folder.is_dir() {
+            return Err(Fault::new(
+                "not_a_directory",
+                format!("Not a directory: {}", folder.display()),
+            ));
+        }
+        let left = left_behind::file().map(|file| left_behind::list(&file));
+        if left.is_some_and(|left| left_behind::left_empty(&left, &path)) {
+            return Err(removed());
+        }
+        Ok(())
+    })
+    .await?
+}
+
+/// The real folders saved sessions came to since this core started. A removal reads them under its claim.
+pub fn arrived() -> Vec<PathBuf> {
+    FOLDERS.relock().arrived.clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +207,31 @@ mod tests {
             assert_eq!(refused.code, "worktree_removing", "{}", name.display());
             drop(removal);
         }
+        crate::disk::tree::remove(&dir, false, &crate::server::Scope::detached()).unwrap();
+    }
+
+    /// F25: whichever of the two comes first, the other one knows.
+    #[tokio::test]
+    async fn a_session_comes_to_no_folder_a_removal_has_and_one_that_came_is_known() {
+        let dir = crate::fs::disk::make_temp_dir("momo-arrive-").unwrap();
+        let dir = crate::disk::removal::tests::real(&dir);
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join("src")).unwrap();
+        let removal = Removing::begin(&work).unwrap();
+        for folder in [work.clone(), work.join("src")] {
+            let refused = arriving(&folder).await.unwrap_err();
+            assert_eq!(refused.code, "worktree_removing");
+            assert!(!arrived().contains(&folder));
+        }
+        arriving(&dir).await.unwrap();
+        drop(removal);
+        // The removal kept the folder: the session may come now.
+        arriving(&work.join("src")).await.unwrap();
+        assert!(arrived().contains(&work.join("src")));
+        // A removal that ended meanwhile took it.
+        std::fs::remove_dir_all(&work).unwrap();
+        let refused = arriving(&work).await.unwrap_err();
+        assert_eq!(refused.code, "not_a_directory");
         crate::disk::tree::remove(&dir, false, &crate::server::Scope::detached()).unwrap();
     }
 }

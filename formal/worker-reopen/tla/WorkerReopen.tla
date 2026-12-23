@@ -166,7 +166,7 @@ Acquire(o) ==
     /\ UNCHANGED <<kind, own, hook, world, auto, person>>
 
 \* @code native/momo/crates/core/src/pool/windows.rs:715-773 acquire_slot: blocked, the fence (removing::way), and the last deleted/changing check, up to the reserved entry without an await
-\* @code native/momo/crates/core/src/pool/removing.rs:184-244 way: a yielding claim is wanted, a committed one refuses, and so does a folder a removal deleted
+\* @code native/momo/crates/core/src/pool/removing.rs:177-237 way: a yielding claim is wanted, a committed one refuses, and so does a folder a removal deleted
 Admit(o) ==
     /\ pc[o] = "admit"
     /\ IF fence \in {"yielding", "wanted"}
@@ -183,7 +183,7 @@ Admit(o) ==
                ELSE Go(o, "reserved") /\ UNCHANGED <<marks, ghosts>>
     /\ UNCHANGED <<kind, own, hook, folder, session, removed, mutating, auto, person>>
 
-\* @code native/momo/crates/core/src/pool/removing.rs:227-233 way: waits until the claim is dropped (YIELD_WAIT), then the admission starts over
+\* @code native/momo/crates/core/src/pool/removing.rs:220-226 way: waits until the claim is dropped (YIELD_WAIT), then the admission starts over
 Released(o) ==
     /\ pc[o] = "waiting" /\ fence # "wanted"
     /\ Go(o, "admit")

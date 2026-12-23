@@ -387,8 +387,12 @@ impl SavedRestore {
         self.held.path()
     }
 
+    /// In a task of its own: a caller that goes away (the desktop closes while a paired computer waits for the
+    /// restore) neither stops it halfway nor lets the folder go before its last process and write.
     pub async fn run(self) -> Result<Value, Fault> {
-        restore_record(self.dir, self.row, Arc::new(self.held)).await
+        tokio::spawn(restore_record(self.dir, self.row, Arc::new(self.held)))
+            .await
+            .map_err(Fault::internal)?
     }
 }
 
@@ -753,6 +757,27 @@ mod tests {
         let readme = fs::read_to_string(folder.join("README.md")).unwrap();
         assert_eq!(readme, "hello\r\n");
         assert!(!folder.join("secret.env.momo-before-restore").exists());
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+    }
+
+    /// The caller goes while git still checks out. The restore goes on to its end, and nothing gets the folder before.
+    #[tokio::test]
+    async fn a_restore_nobody_waits_for_any_more_keeps_its_folder_to_the_end() {
+        let (dir, folder, record) = secret_saved("momo-restore-dropped-");
+        let path = PathBuf::from(&record.path);
+        let row = serde_json::to_value(&record).unwrap();
+        let restore = SavedRestore::claim(dir.clone(), row).await;
+        let run = restore.unwrap().unwrap().run();
+        tokio::select! {
+            biased;
+            _ = run => panic!("the restore ended at once"),
+            () = std::future::ready(()) => {}
+        }
+        let filling = restoring(&path).expect("the fence went with the caller");
+        filling.wait().await;
+        let secret = fs::read_to_string(folder.join("secret.env")).unwrap();
+        assert_eq!(secret, "KEY=mine\n");
+        assert!(records(&dir.join("saved.json")).unwrap().is_empty());
         tree::remove(&dir, false, &Scope::detached()).unwrap();
     }
 

@@ -1151,6 +1151,17 @@ mod tests {
         assert!(Path::new(&worker.tree).join(".git").exists());
     }
 
+    /// F25: a session handed over or moved to a failed open's worktree keeps it, also before the catalog lists it.
+    #[tokio::test]
+    async fn a_failed_opens_worktree_a_session_just_came_to_stays() {
+        let worker = retired();
+        let tree = Path::new(&worker.tree);
+        momo_base::disk::arriving(tree).await.unwrap();
+        let kept = worker.discard(json!([])).await;
+        assert!(kept.is_null(), "{kept}");
+        assert!(tree.join(".git").exists());
+    }
+
     /// F23: an open that saw the folder before the discard deleted it gets no tab there.
     #[tokio::test]
     async fn a_discarded_worktree_nobody_holds_goes_and_takes_no_tab() {

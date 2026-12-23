@@ -174,13 +174,6 @@ pub(super) enum Way {
     Refused,
 }
 
-/// Whether `path` is an empty folder a removal left behind, now or before a relaunch (`file` keeps them).
-fn left_empty(left: &[left_behind::Entry], path: &Path) -> bool {
-    left.iter()
-        .any(|entry| momo_base::paths::same_folder(Path::new(&entry.path), path))
-        && left_behind::is_empty_folder(path)
-}
-
 pub(super) async fn way(ctx: &Ctx, cwd: &str) -> Way {
     let left = match left_behind::file() {
         Some(file) => blocking(move || left_behind::list(&file))
@@ -196,7 +189,7 @@ pub(super) async fn way(ctx: &Ctx, cwd: &str) -> Way {
         return Way::Clear;
     }
     let path = momo_base::fs::disk::nearest_real(Path::new(cwd)).await;
-    if left_empty(&left, &path) {
+    if left_behind::left_empty(&left, &path) {
         return Way::Refused;
     }
     let holds = |root: &Path| momo_base::paths::holds(root, &path);
@@ -333,10 +326,10 @@ mod tests {
             path: tree.to_string_lossy().into_owned(),
             primary: root.to_string_lossy().into_owned(),
         }];
-        assert!(!left_empty(&left, &tree));
+        assert!(!left_behind::left_empty(&left, &tree));
         std::fs::remove_file(tree.join("notes")).unwrap();
-        assert!(left_empty(&left, &tree));
-        assert!(!left_empty(&left, &root));
+        assert!(left_behind::left_empty(&left, &tree));
+        assert!(!left_behind::left_empty(&left, &root));
     }
 
     /// F33: an open saw `target/debug`, and disk care deleted it before the open came to the fence.

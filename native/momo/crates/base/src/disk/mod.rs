@@ -21,7 +21,7 @@ pub use cleanup::holds as cleanup_holds;
 mod facts;
 mod fence;
 pub use facts::drop_idle_cargo_targets;
-pub use fence::{Removing, restoring, restoring_any};
+pub use fence::{Removing, arrived, arriving, restoring, restoring_any};
 pub mod history_usage;
 pub mod local_files;
 mod provenance;

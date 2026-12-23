@@ -91,9 +91,7 @@ async fn sweep_left_behind(ctx: &Ctx) -> R<()> {
         if !ctx.out.open() || ctx.with(|p| p.quitting) {
             break;
         }
-        let path = disk::real(&entry.path)
-            .await
-            .unwrap_or_else(|| Path::new(&entry.path).to_owned());
+        let path = disk::nearest_real(Path::new(&entry.path)).await;
         let Ok(_claim) = claim_folder(ctx, &path).await else {
             continue;
         };
@@ -215,9 +213,16 @@ async fn sweep(ctx: &Ctx) -> R<()> {
     Ok(())
 }
 
-/// The folders of the saved sessions, now.
+/// The folders of the saved sessions, now. The catalog may still be a copy from before a session came, so the folders
+/// sessions came to are read beside it.
 pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
     let mut held = desktop_control::stored_folders(ctx).await?;
+    let arrived = momo_base::disk::arrived();
+    held.extend(
+        arrived
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
     held.sort_unstable();
     held.dedup();
     Ok(super::real_folders(held).await)
@@ -451,8 +456,10 @@ mod tests {
     use crate::git::{repo_at, run::test_support::git, sh};
     use std::fs;
 
-    /// One landed worker's worktree nobody uses as the pass begins. `meanwhile` runs once the pass has claimed it.
-    async fn swept(
+    /// One landed worker's worktree nobody uses as the pass begins. `before` runs before the pass claims it, `meanwhile`
+    /// once it has.
+    async fn swept_after(
+        before: impl AsyncFnOnce(&Path),
         rows: impl Fn(&Path) -> serde_json::Value + 'static,
         meanwhile: impl AsyncFnOnce(&Ctx, &Path),
     ) -> bool {
@@ -480,6 +487,7 @@ mod tests {
             saved: &saved,
             dir: &dir,
         };
+        before(&tree).await;
         let (at, go) = super::super::tests::pause(&path);
         let listed = tree.clone();
         let listed: Box<dyn Fn() -> serde_json::Value> = Box::new(move || rows(&listed));
@@ -491,6 +499,33 @@ mod tests {
         });
         run.unwrap();
         !tree.exists()
+    }
+
+    async fn swept(
+        rows: impl Fn(&Path) -> serde_json::Value + 'static,
+        meanwhile: impl AsyncFnOnce(&Ctx, &Path),
+    ) -> bool {
+        swept_after(async |_| {}, rows, meanwhile).await
+    }
+
+    /// F25: the session came just before the pass claimed the folder, and the catalog is a copy from before that.
+    #[tokio::test]
+    async fn a_session_that_just_came_keeps_the_folder_though_no_list_names_it() {
+        let comes = async |tree: &Path| {
+            fs::create_dir(tree.join("src")).unwrap();
+            momo_base::disk::arriving(&tree.join("src")).await.unwrap();
+        };
+        assert!(!swept_after(comes, |_| json!([]), async |_, _| {}).await);
+    }
+
+    /// F25: a session that comes once the pass has the folder is refused, and the folder goes.
+    #[tokio::test]
+    async fn no_session_comes_to_an_orphan_worktree_while_it_goes() {
+        let comes = async |_: &Ctx, tree: &Path| {
+            let refused = momo_base::disk::arriving(tree).await.unwrap_err();
+            assert_eq!(refused.code, "worktree_removing");
+        };
+        assert!(swept(|_| json!([]), comes).await);
     }
 
     #[tokio::test]

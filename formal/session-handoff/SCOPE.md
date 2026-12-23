@@ -29,6 +29,7 @@ At no time can both computers run the session, and once the link stays up and bo
 - **The names of a session (F10).** A native conversation id and its `momo-journal:` ref are one claim in the code; the model has one name. Rust tests hold it: `a_conversation_is_claimed_under_its_id_and_its_journal_ref_alike`, `deleting_by_journal_ref_waits_for_whoever_holds_the_conversations_ids`. Native conversations cannot be handed over.
 - The tombstones other computers keep for a host's sessions. The one that hands a session back forgets its own; a third paired computer keeps the tombstone of the first hand-over and cannot open the returned session (known, not fixed).
 - omp's `/move` inside a live tab (CORRESPONDENCE.md, Assumptions).
+- **The folder a session comes to** (`disk::arriving`, F25 of #989). B's commit and a move ask for it under the claim, before anything changes; a folder a removal has or took refuses them. For the model a refused commit is a landing that failed (`BLandFail`: still staged, an error answered, and A asks who owns it), and a refused move one that did not happen. Removals of folders are not modeled. Rust tests hold both orders: `a_session_lands_in_no_folder_a_removal_has_or_took_and_the_sender_keeps_it`, `a_session_moves_to_no_folder_a_removal_has`, `a_session_that_landed_or_moved_is_known_to_the_next_removal`.
 - Damaged records, `transfer.from` mismatches, part offsets, blob hashes, `session_exists` from another session, the project folder lookup.
 - Stock's `deleteSession` and the device tabs closing.
 
