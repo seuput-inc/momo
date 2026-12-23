@@ -74,26 +74,43 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 
 describe("release-ci-verify", () => {
 	it("accepts Windows binaries only from the exact dev dispatch with a green Windows job and full gate", async () => {
-		async function verify(overrides = {}, conclusion = "success") {
+		const stored = [{ name: `windows-core-${SHA}-digest`, expired: false }];
+		async function verify(overrides = {}, conclusion = "success", artifacts: unknown = stored, status = 200) {
 			const run = makeRun({ head_branch: "dev", run_attempt: 1, ...overrides });
 			const jobs = makeGreenJobs();
 			jobs.jobs.push({ name: "win-e2e / win-e2e (1)", status: "completed", conclusion });
 			jobs.total_count++;
 			const fetchImpl = (async (url: string) =>
-				Response.json(url.includes("/jobs?") ? jobs : { total_count: 1, workflow_runs: [run] })) as typeof fetch;
+				url.includes(`/runs/${run.id}/artifacts?`)
+					? status === 0
+						? Promise.reject(new Error("socket closed"))
+						: Response.json({ artifacts }, { status })
+					: Response.json(
+							url.includes("/jobs?") ? jobs : { total_count: 1, workflow_runs: [run] },
+						)) as typeof fetch;
 			return verifyReleaseCi({ repository: REPO, sha: SHA, token: "tok", fetchImpl });
 		}
 		expect(await verify()).toMatchObject({ verified: true, via: "exact", windowsRunId: makeRun().id });
-		for (const result of [
-			await verify({ head_branch: "probe/branch" }),
-			await verify({ event: "push" }),
-			await verify({ run_attempt: 2 }),
-			await verify({ run_attempt: undefined }),
-			await verify({}, "skipped"),
-			await verify({}, "neutral"),
-		]) {
+		for (const [result, reason] of [
+			// v0.18.38 (run 51316508832): the candidate's CI ran on a probe branch.
+			[await verify({ head_branch: "probe/branch" }), "on probe/branch, not a dispatch on dev"],
+			[await verify({ event: "push" }), "is a push on dev"],
+			[await verify({ run_attempt: 2 }), "attempt 2"],
+			[await verify({ run_attempt: undefined }), "attempt undefined"],
+			[await verify({}, "skipped"), "did not succeed (skipped)"],
+			[await verify({}, "neutral"), "did not succeed (neutral)"],
+			// v0.18.34 (run 51039937615): the dev run was green but kept no build.
+			[await verify({}, "success", []), "no unexpired windows-core artifact"],
+			[await verify({}, "success", [{ ...stored[0], expired: true }]), "no unexpired windows-core artifact"],
+			[await verify({}, "success", [{ ...stored[0], name: "windows-core-other-digest" }]), "no unexpired"],
+			[await verify({}, "success", null), "no unexpired windows-core artifact"],
+			[await verify({}, "success", stored, 500), "returned HTTP 500"],
+			// The run stays verified: a failed lookup must not send the release back to every test group.
+			[await verify({}, "success", stored, 0), "failed (socket closed)"],
+		] as const) {
 			expect(result.verified).toBe(true);
 			expect(result).not.toHaveProperty("windowsRunId");
+			expect(result).toMatchObject({ windowsReason: expect.stringContaining(reason) });
 		}
 		expect(await verify({}, "failure")).toMatchObject({ verified: false });
 	});
@@ -114,13 +131,26 @@ describe("release-ci-verify", () => {
 		const stage = find("windows-stage");
 		const build = find("native-build");
 		const check = steps.find((step: { run?: string }) => step.run?.includes("build-native.ts --check"));
-		const save = steps.find((step: { with?: { key?: string } }) =>
-			step.with?.key?.includes("native-cache.outputs.cache-primary-key"),
-		);
+		const save = steps.findLast((step: { with?: { key?: string } }) => step.with?.key?.startsWith("momo-bin-"));
 		const upload = steps.find((step: { uses?: string }) => step.uses?.startsWith("actions/upload-artifact@"));
-		expect(upload.if).toContain("steps.native-build.outcome == 'success'");
-		expect(upload.if).toContain("github.ref == 'refs/heads/dev'");
-		expect(upload.if).toContain("github.job == 'win-e2e'");
+		expect(upload.if).toBe(
+			"steps.native-build.outcome == 'success' && steps.native-inputs.outputs.candidate == 'true'",
+		);
+		// The candidate's job never restores finished binaries, so a green one always built and kept its own.
+		const { CANDIDATE } = find("native-inputs").env;
+		for (const condition of [
+			"runner.os == 'Windows'",
+			"github.event_name == 'workflow_dispatch'",
+			"github.ref == 'refs/heads/dev'",
+			"github.workflow == 'ci'",
+			"github.job == 'win-e2e'",
+			"github.run_attempt == '1'",
+		])
+			expect(CANDIDATE).toContain(condition);
+		expect(CANDIDATE).not.toContain("||");
+		const restore = find("native-cache");
+		expect(restore.if).toBe("inputs.native == 'true' && steps.native-inputs.outputs.candidate != 'true'");
+		expect(save.with.key).toBe(restore.with.key);
 		expect(upload.with.path).toBe(".cache/momo-bin/win32-x64");
 		expect(download.with.name).toBe(upload.with.name);
 		expect(download.with.name).toContain("github.sha");

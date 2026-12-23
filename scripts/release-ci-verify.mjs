@@ -23,6 +23,9 @@
  * non-200 HTTP response, network error, malformed payload or pagination truncation is no answer at all: it fails
  * closed (`false`) at once, never masked by another candidate or the parent, without failing `prepare`, so
  * `release.yml` safely falls back to running all verification jobs.
+ *
+ * Before pushing `main`, `node scripts/release-ci-verify.mjs --sha <commit>` asks the same question from a checkout
+ * (gh's login) and exits 1, saying why, unless the release will skip the test groups and reuse the Windows core build.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -285,6 +288,40 @@ async function verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBas
 }
 
 /**
+ * Why a verified `ci.yml` run cannot hand its Windows core build to the release, or `""` when it can. Only a dispatch
+ * on `dev`, which the integration owner alone pushes, supplies bytes. Its Windows app job must be green and its build
+ * still stored. A lookup that fails costs only the reuse, never the run's own verdict.
+ *
+ * @returns {Promise<string>}
+ */
+async function windowsReuseProblem(run, jobsPayload, { repository, sha, headers, fetchImpl, apiBase }) {
+	if (run.event !== "workflow_dispatch" || run.head_branch !== "dev") {
+		return `run ${run.id} is a ${run.event} on ${run.head_branch || "an unnamed branch"}, not a dispatch on dev`;
+	}
+	if (run.run_attempt !== 1) return `run ${run.id} passed in attempt ${run.run_attempt}, not the first`;
+	const job = verifyRunJobs(jobsPayload, ["win-e2e / win-e2e (1)"]);
+	if (!job.ok) return `run ${run.id}: ${job.reason}`;
+	const url = `${apiBase}/repos/${repository}/actions/runs/${run.id}/artifacts?per_page=100`;
+	let payload;
+	try {
+		const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+		if (res.status !== 200) return `artifacts API for run ${run.id} returned HTTP ${res.status}`;
+		payload = await res.json();
+	} catch (error) {
+		return `artifacts API for run ${run.id} failed (${error instanceof Error ? error.message : String(error)})`;
+	}
+	const artifacts = isObject(payload) && Array.isArray(payload.artifacts) ? payload.artifacts : [];
+	const kept = artifacts.some(
+		artifact =>
+			isObject(artifact) &&
+			typeof artifact.name === "string" &&
+			artifact.name.startsWith(`windows-core-${sha}-`) &&
+			artifact.expired === false,
+	);
+	return kept ? "" : `run ${run.id} holds no unexpired windows-core artifact for this commit`;
+}
+
+/**
  * Query GitHub Actions REST API to check if an exact-SHA green `ci.yml` run (or a green `ci.yml` + `mac-main.yml`
  * push pair on the same SHA) already verified all required jobs. Strictly fail-closed: never throws.
  *
@@ -299,7 +336,7 @@ async function verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBas
  *   apiBase?: string;
  *   maxCandidates?: number;
  * }} options
- * @returns {Promise<{ verified: true; runId: number; macRunId?: number; windowsRunId?: number; reason: string } | { verified: false; reason: string; noQualifyingRun?: true }>}
+ * @returns {Promise<{ verified: true; runId: number; macRunId?: number; windowsRunId?: number; windowsReason?: string; reason: string } | { verified: false; reason: string; noQualifyingRun?: true }>}
  */
 export async function verifyCiForSha({
 	repository,
@@ -351,17 +388,18 @@ export async function verifyCiForSha({
 			const jobsPayload = await jobsRes.json();
 			const verdict = verifyRunJobs(jobsPayload, REQUIRED_CI_JOBS);
 			if (verdict.ok) {
-				// Only the trusted dev dispatch that passed the entire gate in one attempt can supply
-				// intermediate binaries. A skipped Windows app job still permits ordinary CI deduplication.
-				const windows =
-					run.event === "workflow_dispatch" &&
-					run.head_branch === "dev" &&
-					run.run_attempt === 1 &&
-					verifyRunJobs(jobsPayload, ["win-e2e / win-e2e (1)"]).ok;
+				// A run that cannot supply the Windows build still permits ordinary CI deduplication.
+				const windowsReason = await windowsReuseProblem(run, jobsPayload, {
+					repository,
+					sha,
+					headers,
+					fetchImpl,
+					apiBase,
+				});
 				return {
 					verified: true,
 					runId: run.id,
-					...(windows ? { windowsRunId: run.id } : {}),
+					...(windowsReason ? { windowsReason } : { windowsRunId: run.id }),
 					reason: `verified all ${REQUIRED_CI_JOBS.length} required jobs in ci.yml run ${run.id}`,
 				};
 			}
@@ -381,6 +419,7 @@ export async function verifyCiForSha({
 					verified: true,
 					runId: coreOnlyRunId,
 					macRunId: mac.runId,
+					windowsReason: `run ${coreOnlyRunId} is not one dispatch holding every job`,
 					reason: `verified ${REQUIRED_CORE_CI_JOBS.length} core jobs in ci.yml run ${coreOnlyRunId} and ${REQUIRED_MAC_CI_JOBS.length} macOS jobs in mac-main.yml run ${mac.runId}`,
 				};
 			}
@@ -467,7 +506,7 @@ export function releaseOnlyParent({ sha, git = runGit }) {
  * (`noQualifyingRun`); an API or payload error fails closed there. Strictly fail-closed: never throws.
  *
  * @param {Parameters<typeof verifyCiForSha>[0] & { git?: (args: string[]) => string }} options
- * @returns {Promise<{ verified: true; runId: number; windowsRunId?: number; sha: string; via: "exact" | "parent"; reason: string } | { verified: false; reason: string }>}
+ * @returns {Promise<{ verified: true; runId: number; windowsRunId?: number; windowsReason?: string; sha: string; via: "exact" | "parent"; reason: string } | { verified: false; reason: string }>}
  */
 export async function verifyReleaseCi({ git = runGit, ...options }) {
 	try {
@@ -483,6 +522,7 @@ export async function verifyReleaseCi({ git = runGit, ...options }) {
 		return {
 			verified: true,
 			runId: parent.runId,
+			windowsReason: `the green run is the parent's (${release.parent}), not this commit's own`,
 			sha: release.parent,
 			via: "parent",
 			reason: `${parent.reason} on parent ${release.parent}; the commit changes only ${release.files.join(", ") || "nothing"}`,
@@ -493,9 +533,27 @@ export async function verifyReleaseCi({ git = runGit, ...options }) {
 	}
 }
 
+/** What a release without the reuse costs, and why it happens. */
+function rebuildNote(reason) {
+	return `This release rebuilds the Windows core, about 5 minutes on its longest path: ${reason}.`;
+}
+
+/** The answer `prepare` will reach for `commit`, from a checkout and before the push that starts the release. */
+async function checkBeforePush(commit) {
+	const run = (command, args) => execFileSync(command, args, { encoding: "utf8" }).trim();
+	const sha = run("git", ["rev-parse", "--verify", `${commit}^{commit}`]);
+	const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
+	const result = await verifyReleaseCi({ repository, sha, token: run("gh", ["auth", "token"]) });
+	if (!result.verified) console.log(`NOT READY ${sha}: the release runs every test group again: ${result.reason}`);
+	else if (!result.windowsRunId) console.log(`NOT READY ${sha}: ${rebuildNote(result.windowsReason)}`);
+	else console.log(`READY ${sha}: ci.yml run ${result.runId} covers the test groups and the Windows core build.`);
+	if (!result.verified || !result.windowsRunId) process.exitCode = 1;
+}
+
 async function main() {
 	let resultFile = "";
 	let viaFile = "";
+	let localSha = "";
 	for (let i = 2; i < process.argv.length; i++) {
 		if (process.argv[i] === "--result-file" && process.argv[i + 1]) {
 			resultFile = process.argv[i + 1];
@@ -503,8 +561,12 @@ async function main() {
 		} else if (process.argv[i] === "--via-file" && process.argv[i + 1]) {
 			viaFile = process.argv[i + 1];
 			i++;
+		} else if (process.argv[i] === "--sha" && process.argv[i + 1]) {
+			localSha = process.argv[i + 1];
+			i++;
 		}
 	}
+	if (localSha) return checkBeforePush(localSha);
 
 	const repository = process.env.GITHUB_REPOSITORY ?? "";
 	const sha = process.env.GITHUB_SHA ?? "";
@@ -523,6 +585,8 @@ async function main() {
 		if (result.via === "exact" && result.windowsRunId && process.env.GITHUB_OUTPUT) {
 			fs.appendFileSync(process.env.GITHUB_OUTPUT, `windows_run=${result.windowsRunId}\n`);
 		}
+		// `scripts/watch-run.ts` prints this as soon as `prepare` ends.
+		if (result.windowsReason) console.log(`::warning::${rebuildNote(result.windowsReason)}`);
 		const which = result.via === "exact" ? `${sha}` : `parent ${result.sha} of ${sha}`;
 		console.log(
 			`::notice::ci.yml run ${result.runId} verified all ${REQUIRED_CI_JOBS.length} required jobs for ${which} (${result.reason}); skipping duplicate test jobs in release.yml.`,
@@ -537,6 +601,11 @@ async function main() {
 if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) {
 	main().catch(error => {
 		const message = error instanceof Error ? error.message : String(error);
+		if (process.argv.includes("--sha")) {
+			console.error(`release-ci-verify: ${message}`);
+			process.exitCode = 2;
+			return;
+		}
 		console.log(`::notice::ci.yml verification failed closed (${message}); running all release.yml jobs.`);
 	});
 }
