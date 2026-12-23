@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use tokio::sync::watch;
 
-use crate::fs::disk::nearest_real;
+use crate::fs::disk::{nearest_real, spelled};
 use crate::git::{left_behind, read::blocking};
 use crate::paths::{holds, same_folder};
 use crate::relock::Relock;
@@ -74,6 +74,13 @@ impl Restoring {
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Whether an open or a second restore waits for this one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn awaited(&self) -> bool {
+        // One receiver is the list's own.
+        self._held.receiver_count() > 1
+    }
 }
 
 impl Drop for Restoring {
@@ -110,18 +117,25 @@ pub fn restoring(folder: &Path) -> Option<RestoreEnd> {
 pub struct Removing(PathBuf);
 
 impl Removing {
-    /// None while a restore fills it.
+    /// None while a restore fills it. `canonicalize`'s own spelling on Windows (`\\?\C:\…`) names the folder too:
+    /// compared as it is, it would match no path anybody else has for it.
     pub fn begin(path: &Path) -> Option<Removing> {
+        let path = PathBuf::from(spelled(path));
         let mut folders = FOLDERS.relock();
         if folders
             .restoring
             .iter()
-            .any(|(root, _)| overlap(root, path))
+            .any(|(root, _)| overlap(root, &path))
         {
             return None;
         }
-        folders.removing.push(path.into());
-        Some(Removing(path.into()))
+        folders.removing.push(path.clone());
+        Some(Removing(path))
+    }
+
+    /// The folder as every comparison here spells it.
+    pub fn path(&self) -> &Path {
+        &self.0
     }
 }
 

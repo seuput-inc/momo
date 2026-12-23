@@ -595,10 +595,12 @@ async fn claim(ctx: &super::Ctx, path: &Path, yields: bool) -> R<Claim> {
 }
 
 /// `own`: the tab that asks for the removal of the worktree it works in, and closes once that is gone. Any other tab in
-/// there keeps it, whatever became of `own` meanwhile.
+/// there keeps it, whatever became of `own` meanwhile. The folder is claimed by its real name, whatever name the caller
+/// has for it: an open, a landing and a restore look for that one.
 async fn claim_beside(ctx: &super::Ctx, path: &Path, yields: bool, own: Option<&str>) -> R<Claim> {
-    let claim = Claim::take(ctx, path, yields).ok_or_else(in_use)?;
-    if tabs_in(ctx, path, own).await {
+    let path = disk::nearest_real(path).await;
+    let claim = Claim::take(ctx, &path, yields).ok_or_else(in_use)?;
+    if tabs_in(ctx, &path, own).await {
         return Err(in_use());
     }
     Ok(claim)
@@ -996,10 +998,15 @@ mod tests {
     );
     static JUDGED: std::sync::Mutex<Vec<Pause>> = std::sync::Mutex::new(Vec::new());
 
+    /// `tree` as a test and git spell it: with either separator on Windows.
+    fn same_tree(tree: &str, path: &str) -> bool {
+        momo_base::paths::same_folder(Path::new(tree), Path::new(path))
+    }
+
     pub(super) async fn judged(path: &str) {
         let pause = {
             let mut pauses = JUDGED.lock().unwrap();
-            let at = pauses.iter().position(|(tree, ..)| tree == path);
+            let at = pauses.iter().position(|(tree, ..)| same_tree(tree, path));
             at.map(|at| pauses.remove(at))
         };
         if let Some((_, reached, go)) = pause {
@@ -1020,6 +1027,14 @@ mod tests {
         let pause = (path.to_owned(), reached, resume);
         JUDGED.lock().unwrap().push(pause);
         (at, go)
+    }
+
+    /// `removal` to its end. One that never came to `judged` ends the wait for it: the test fails and does not hang.
+    pub(super) async fn paused_at<T>(path: &str, removal: impl Future<Output = T>) -> T {
+        let removed = removal.await;
+        let mut pauses = JUDGED.lock().unwrap();
+        pauses.retain(|(tree, ..)| !same_tree(tree, path));
+        removed
     }
 
     /// A retired worker's landed, clean worktree, its saved session and the desktop it was opened on.
@@ -1127,8 +1142,9 @@ mod tests {
     async fn reopening_a_worker_takes_its_worktree_back_from_a_removal_under_way() {
         let worker = retired();
         let (at, go) = pause(&worker.tree);
-        let (removed, opened) = tokio::join!(worker.remove(), async {
-            at.await.unwrap();
+        let removal = paused_at(&worker.tree, worker.remove());
+        let (removed, opened) = tokio::join!(removal, async {
+            at.await.expect("the removal never judged the worktree");
             worker.reopen_during(go).await
         });
         assert_eq!(opened, Ok(()));
@@ -1142,8 +1158,9 @@ mod tests {
     async fn an_open_goes_before_the_discard_of_a_failed_opens_worktree() {
         let worker = retired();
         let (at, go) = pause(&worker.tree);
-        let (discarded, opened) = tokio::join!(worker.discard(json!([])), async {
-            at.await.unwrap();
+        let discard = paused_at(&worker.tree, worker.discard(json!([])));
+        let (discarded, opened) = tokio::join!(discard, async {
+            at.await.expect("the discard never judged the worktree");
             worker.reopen_during(go).await
         });
         assert_eq!(opened, Ok(()));
@@ -1195,6 +1212,35 @@ mod tests {
             tab.cwd = Some(cwd.to_owned());
             p.entries.push(tab);
         });
+    }
+
+    /// A caller may know the folder by another name: through a link, or on Windows as `canonicalize` spells it
+    /// (`\\?\C:\…`, the cleanup of temporary folders). Its claim keeps opens and arriving sessions out all the same.
+    #[tokio::test]
+    async fn a_claim_by_any_name_of_the_folder_keeps_opens_and_sessions_out() {
+        let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let root = disk::real(profile.path()).await.unwrap();
+        let work = root.join("trees").join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let mut names = vec![work.clone(), work.canonicalize().unwrap()];
+        if disk::test_symlink(&root.join("trees"), &root.join("link")) {
+            names.push(root.join("link").join("work"));
+        }
+        for name in names {
+            let claim = claim_folder(&ctx, &name).await.unwrap();
+            let way = removing::way(&ctx, work.to_str().unwrap()).await;
+            let refused = matches!(way, removing::Way::Refused);
+            assert!(refused, "a tab opened under {}", name.display());
+            let came = momo_base::disk::arriving(&work).await;
+            let came = came.err().map(|fault| fault.code.to_string());
+            assert_eq!(
+                came.as_deref(),
+                Some("worktree_removing"),
+                "{}",
+                name.display()
+            );
+            drop(claim);
+        }
     }
 
     /// F23: the close dialog's Delete comes from the tab that works in the worktree. Another tab in there keeps it.
@@ -1322,25 +1368,33 @@ mod tests {
         let dir = worker
             .ctx
             .with(|p| p.desktop.as_ref().unwrap().profile.join("disk-care"));
+        let saved = dir.join("saved.json");
         let restore = momo_base::disk::SavedRestore::find(dir, base.into(), "one".into());
         let restore = restore.await.unwrap();
         assert!(Claim::take(&worker.ctx, restore.path(), false).is_none());
-        let done = std::cell::Cell::new(false);
-        let (opened, restored) = tokio::join!(
-            async {
-                let opened = worker.reopen().await;
-                assert!(done.get(), "opened before the restore ended");
-                opened
-            },
-            async {
-                let restored = restore.run().await;
-                done.set(true);
-                restored
+        // The restore has not begun, so an open that does not wait for it has its answer here.
+        let mut open = Box::pin(worker.reopen());
+        let waits = async {
+            while !restore.awaited() {
+                tokio::task::yield_now().await;
             }
-        );
+        };
+        tokio::select! {
+            biased;
+            early = &mut open => panic!("opened before the restore began: {early:?}"),
+            () = waits => {}
+        }
+        let open = async {
+            let opened = open.await;
+            // Whoever hears of the restore's end first, the open or its caller: all of its work is done. Its record goes
+            // last, after the checkout and the hook.
+            let checkout = Path::new(&worker.tree).join(".git").exists();
+            let records = std::fs::read_to_string(&saved).unwrap();
+            (opened, checkout, records.trim().to_owned())
+        };
+        let (opened, restored) = tokio::join!(open, restore.run());
+        assert_eq!(opened, (Ok(()), true, "[]".to_owned()));
         restored.unwrap();
-        assert_eq!(opened, Ok(()));
-        assert!(Path::new(&worker.tree).join(".git").exists());
     }
 
     /// F16: git has deleted the folder and still clears its list and the branch. A session that opens now finds its

@@ -26,7 +26,7 @@ static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Entry {
-    /// The folder, as the removal named it.
+    /// The folder by its real name (`record`).
     pub path: String,
     /// The main checkout whose worktree it was: its list says whether the path became a worktree again.
     pub primary: String,
@@ -55,9 +55,11 @@ fn change(file: &Path, edit: impl FnOnce(&mut Vec<Entry>)) -> Result<(), String>
         .map_err(|fault| fault.message)
 }
 
-/// Only Windows leaves folders behind (`git_remove`).
+/// Only Windows leaves folders behind (`git_remove`). An open compares the real name of its folder with this one, and
+/// the removal may have had another (an undone creation passes the path as it was asked for).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn record(file: &Path, entry: Entry) -> Result<(), String> {
+pub fn record(file: &Path, mut entry: Entry) -> Result<(), String> {
+    entry.path = real(&entry.path).unwrap_or(entry.path);
     change(file, |entries| {
         entries.retain(|kept| kept.path != entry.path);
         entries.push(entry);
@@ -154,7 +156,7 @@ mod tests {
             std::env::temp_dir().join(format!("momo-left-behind-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        PathBuf::from(real(&dir.to_string_lossy()).unwrap())
     }
 
     fn left(file: &Path, primary: &Path, folder: &Path) {
@@ -185,6 +187,22 @@ mod tests {
         assert!(list(&file).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&primary);
+    }
+
+    /// F26: the removal knew the folder through a link (or by a short name, on Windows).
+    #[test]
+    fn an_open_finds_a_folder_left_behind_under_another_name() {
+        let dir = scratch("alias");
+        let file = dir.join("left.json");
+        let folder = dir.join("trees").join("tree");
+        std::fs::create_dir_all(&folder).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("trees"), dir.join("link")).unwrap();
+        #[cfg(windows)]
+        crate::sys::junction(&dir.join("trees"), &dir.join("link")).unwrap();
+        left(&file, &dir, &dir.join("link").join("tree"));
+        assert!(left_empty(&list(&file), &folder));
+        crate::disk::tree::remove(&dir, false, &crate::server::Scope::detached()).unwrap();
     }
 
     /// The claim was released when the removal answered: by the pass, the path may hold the user's files.

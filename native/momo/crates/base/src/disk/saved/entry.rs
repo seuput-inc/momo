@@ -247,6 +247,43 @@ impl<'a> Entry<'a> {
         Ok(file)
     }
 
+    /// The entry's file to read and then remove through this very handle (`remove_held`). On Windows nobody else can
+    /// write to it, rename it or delete it meanwhile, and one that somebody already writes to does not open.
+    pub(in crate::disk) fn file_to_remove(&self) -> io::Result<File> {
+        #[cfg(unix)]
+        {
+            self.file(false)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = File::options()
+                .access_mode(0x8000_0000 | 0x0001_0000) // GENERIC_READ | DELETE
+                .share_mode(1)
+                .custom_flags(0x0020_0000)
+                .open(self.parent.join(self.name))?;
+            let meta = file.metadata()?;
+            if !meta.is_file() || crate::fs::disk::linked(&meta) {
+                return Err(unsafe_path());
+            }
+            Ok(file)
+        }
+    }
+
+    /// Removes the file `file_to_remove` opened. On Windows by its handle: closing it first to delete by name would let
+    /// a write in between succeed and vanish.
+    pub(in crate::disk) fn remove_held(&self, file: File) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            drop(file);
+            self.remove()
+        }
+        #[cfg(windows)]
+        {
+            crate::sys::remove_open_file(&file)
+        }
+    }
+
     /// An open file still names the entry compared, not a same-size replacement.
     pub(in crate::disk) fn still_names(&self, file: &File) -> io::Result<bool> {
         #[cfg(unix)]

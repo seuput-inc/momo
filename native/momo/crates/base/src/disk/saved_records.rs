@@ -284,7 +284,8 @@ fn remove_untouched(
 ) -> Result<(), Fault> {
     let held = entry::verified_directory(worktree, root)?;
     let aside = entry::Entry::in_dir(held, aside, false).map_err(Fault::io)?;
-    let mut file = aside.file(false).map_err(Fault::io)?;
+    // On Windows nobody can write to the file, rename it or delete it from here until it is gone.
+    let mut file = aside.file_to_remove().map_err(Fault::io)?;
     let before = file.metadata().map_err(Fault::io)?;
     if !written.iter().any(|w| w.len() as u64 == before.len()) {
         return Ok(());
@@ -301,9 +302,9 @@ fn remove_untouched(
     {
         return Ok(());
     }
-    // On Windows the handle denies deletion.
-    drop(file);
-    aside.remove().map_err(Fault::io)
+    #[cfg(test)]
+    tests::at("removing", &worktree.to_string_lossy());
+    aside.remove_held(file).map_err(Fault::io)
 }
 
 /// A stored session opens only in the folder its header names. A missing one can
@@ -385,6 +386,12 @@ impl SavedRestore {
     /// The real folder, also while it is missing.
     pub fn path(&self) -> &Path {
         self.held.path()
+    }
+
+    /// Whether an open or a second restore waits for this one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn awaited(&self) -> bool {
+        self.held.awaited()
     }
 
     /// In a task of its own: a caller that goes away (the desktop closes while a paired computer waits for the
@@ -715,18 +722,51 @@ mod tests {
         tree::remove(&dir, false, &Scope::detached()).unwrap();
     }
 
+    /// Restores a worktree while somebody writes to the replaced copy as the restore comes to `step`: how that write
+    /// went, and what the copy holds afterwards.
+    async fn written_at(step: &'static str) -> (io::Result<()>, Option<String>) {
+        let (dir, folder, record) = secret_saved("momo-restore-late-edit-");
+        let aside = folder.join("secret.env.momo-before-restore");
+        let (tell, wrote) = std::sync::mpsc::channel();
+        let write = {
+            let aside = aside.clone();
+            move || tell.send(fs::write(aside, "KEY=typed late\n")).unwrap()
+        };
+        HOOKS
+            .relock()
+            .push((step, record.path.clone(), Box::new(write)));
+        saved_folder(dir.clone(), record.path, true).await.unwrap();
+        let left = fs::read_to_string(aside).ok();
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+        (wrote.try_recv().expect("the restore came to it"), left)
+    }
+
+    /// Windows refuses the write (ERROR_SHARING_VIOLATION), so the editor knows and still has its text.
+    #[cfg(windows)]
+    fn assert_refused((wrote, left): (io::Result<()>, Option<String>)) {
+        assert_eq!(wrote.unwrap_err().raw_os_error(), Some(32));
+        assert_eq!(left, None, "the copy is what the checkout wrote, and goes");
+    }
+
     /// F16: somebody writes to the copy after it was read and before it goes.
     #[tokio::test]
     async fn a_replaced_file_written_to_after_it_was_compared_stays() {
-        let (dir, folder, record) = secret_saved("momo-restore-late-edit-");
-        let aside = folder.join("secret.env.momo-before-restore");
-        once_compared(&record, {
-            let aside = aside.clone();
-            move || fs::write(aside, "KEY=typed late\n").unwrap()
-        });
-        saved_folder(dir.clone(), record.path, true).await.unwrap();
-        assert_eq!(fs::read_to_string(aside).unwrap(), "KEY=typed late\n");
-        tree::remove(&dir, false, &Scope::detached()).unwrap();
+        let written = written_at("compared").await;
+        #[cfg(windows)]
+        assert_refused(written);
+        #[cfg(not(windows))]
+        {
+            written.0.unwrap();
+            assert_eq!(written.1.as_deref(), Some("KEY=typed late\n"));
+        }
+    }
+
+    /// F16: the copy was looked at for the last time and is about to go. Only Windows can keep writers out of a file, so
+    /// only there no write that succeeded is ever lost.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_replaced_file_takes_no_write_between_its_last_look_and_its_removal() {
+        assert_refused(written_at("removing").await);
     }
 
     /// F16: an edit git's filters clean away on the way in (line endings here) is still an edit.
@@ -797,7 +837,7 @@ mod tests {
         assert!(restoring(&dir).is_none(), "only the folder itself");
         let mut second = Box::pin(saved_folder(dir.clone(), record.path.clone(), true));
         let waits = async {
-            while first.held._held.receiver_count() < 2 {
+            while !first.awaited() {
                 tokio::task::yield_now().await;
             }
         };
