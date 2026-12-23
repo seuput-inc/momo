@@ -246,6 +246,8 @@ struct Options {
     still_missing: Vec<&'static str>,
     output: HashMap<&'static str, &'static str>,
     hold: Option<&'static str>,
+    /// True from the held installer's start until its registered stop runs.
+    held_running: Rc<Cell<bool>>,
     now: Option<u64>,
     test_download: Option<(String, String)>,
     spawn_env: Option<Env>,
@@ -257,9 +259,7 @@ struct Options {
     omp_bin: String,
     tool_exit: i32,
     tool_output: &'static str,
-    hold_tool: bool,
     first_tab: Option<Rc<Notify>>,
-    bound_ms: u64,
 }
 
 impl Default for Options {
@@ -276,6 +276,7 @@ impl Default for Options {
             still_missing: Vec::new(),
             output: HashMap::new(),
             hold: None,
+            held_running: Rc::default(),
             now: None,
             test_download: None,
             spawn_env: None,
@@ -286,9 +287,7 @@ impl Default for Options {
             omp_bin: "/home/u/.bun/bin/omp".to_owned(),
             tool_exit: 0,
             tool_output: "updating tool",
-            hold_tool: false,
             first_tab: None,
-            bound_ms: STEP_MAX_MS,
         }
     }
 }
@@ -338,11 +337,11 @@ fn ran(code: i32, output: String) -> Ran {
 }
 
 /// An installer that runs until a stop ends it: `cancelled`, as the supervisor's 130 reads.
-async fn held(ctx: Ctx) -> Ran {
+async fn held(ctx: Ctx, live: Rc<Cell<bool>>) -> Ran {
     let gate = Rc::new(Notify::new());
-    let live = Rc::new(Cell::new(true));
+    live.set(true);
     ctx.on_stop({
-        let (gate, live) = (Rc::clone(&gate), Rc::clone(&live));
+        let gate = Rc::clone(&gate);
         move || {
             let was = live.replace(false);
             if was {
@@ -394,7 +393,7 @@ fn harness_in(dir: &Path, found: Machine, options: Options, mirror: Option<&Mirr
         main.clone(),
         crate::tools::tests::spawn_local,
         Supervisor::this_binary(),
-        options.bound_ms,
+        STEP_MAX_MS,
     );
     let spawned: Rc<RefCell<Vec<(SpawnSpec, Env)>>> = Rc::default();
     let detect: Rc<dyn Fn() -> LocalFuture<Detection>> = {
@@ -461,18 +460,15 @@ fn fake_run(
                         output: String::new(),
                     };
                 };
+                if options.hold.is_some_and(|hold| hold == item) {
+                    return held(ctx, options.held_running).await;
+                }
                 if item == "tool" {
-                    if options.hold_tool {
-                        return held(ctx).await;
-                    }
                     tokio::task::yield_now().await;
                     let text = format!("{}\n", options.tool_output);
                     output(&text);
                     tokio::task::yield_now().await;
                     return ran(options.tool_exit, text);
-                }
-                if options.hold.is_some_and(|hold| hold == item) {
-                    return held(ctx).await;
                 }
                 let method = spec.args.get(1).cloned().unwrap_or_default();
                 if let Some(on_install) = &options.on_install {
@@ -601,6 +597,21 @@ impl H {
 
     async fn start(&self) {
         start(&self.tools).await;
+    }
+
+    /// Only the running step has a bound armed. Leave the next step on the manual clock.
+    fn fire_step_bound(&self) {
+        let timer = self
+            .main
+            .items
+            .borrow()
+            .iter()
+            .rev()
+            .find(|item| item["k"] == "timer" && item["ms"] == STEP_MAX_MS)
+            .and_then(|item| item["timer"].as_u64())
+            .expect("the running step armed its bound");
+        let clock = &self.tools.clock;
+        assert!(clock.fire(timer, Some(clock.now_ms() + STEP_MAX_MS)));
     }
 
     async fn later(&self, method: &str, params: Value) -> Result<Value, crate::server::Fault> {
@@ -3007,7 +3018,7 @@ fn run_tool_update_waits_behind_a_running_install() {
 #[test]
 fn run_tool_update_ends_as_cancelled_on_a_cancel() {
     local(|dir| async move {
-        let h = Rc::new(harness(&dir, machine(&[]), options!(hold_tool: true)));
+        let h = Rc::new(harness(&dir, machine(&[]), options!(hold: Some("tool"))));
         let run = {
             let h = Rc::clone(&h);
             tokio::task::spawn_local(async move { h.tool_update(codex()).await })
@@ -3018,25 +3029,29 @@ fn run_tool_update_ends_as_cancelled_on_a_cancel() {
     });
 }
 
-/// "a step that never ends is stopped, and the next queued call runs" (the bound, short here)
+/// "a step that never ends is stopped, and the next queued call runs"
 #[test]
 fn a_step_that_never_ends_is_stopped_and_the_next_call_runs() {
     local(|dir| async move {
-        let h = Rc::new(harness(
+        let h = harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            options!(hold_tool: true, bound_ms: 300),
-        ));
-        let hung = {
-            let h = Rc::clone(&h);
-            tokio::task::spawn_local(async move { h.tool_update(codex()).await })
-        };
-        until("the update runs", || h.items().len() == 1).await;
-        let next = h.connect("gh").await.unwrap();
-        let fault = hung.await.unwrap().unwrap_err();
+            options!(hold: Some("tool"), now: Some(0)),
+        );
+        // Enqueue both calls in order before expiring the first.
+        let (hung, next, ()) = tokio::join!(
+            biased;
+            h.tool_update(codex()),
+            h.connect("gh"),
+            async {
+                until("the update runs", || h.items() == ["tool"]).await;
+                h.fire_step_bound();
+            }
+        );
+        let fault = hung.unwrap_err();
         assert_eq!(fault.code, "step_stalled");
         assert!(fault.message.contains("was stopped"));
-        assert_eq!(next["id"], "gh");
+        assert_eq!(next.unwrap()["id"], "gh");
     });
 }
 
@@ -3047,12 +3062,15 @@ fn a_stopped_step_starts_no_installer_and_writes_no_state_after() {
     local(|dir| async move {
         let mirror = Mirror::start().await;
         let sha = "a".repeat(64);
-        let lookup = Arc::new(tokio::sync::Notify::new());
+        let lookup = Arc::new(Notify::new());
+        let requested = Arc::new(Notify::new());
         let latest = json!({"tag_name": "v2.99.0"}).to_string();
         mirror.serve({
             let lookup = Arc::clone(&lookup);
+            let requested = Arc::clone(&requested);
             move |url| {
                 if url.ends_with("/releases/latest") {
+                    requested.notify_one();
                     return Some(Answer::Held {
                         length: latest.len(),
                         first: Vec::new(),
@@ -3067,11 +3085,18 @@ fn a_stopped_step_starts_no_installer_and_writes_no_state_after() {
         let h = harness_in(
             &dir,
             machine(&[]),
-            options!(test_installer: None, bound_ms: 300),
+            options!(test_installer: None, now: Some(0)),
             Some(&mirror),
         );
-        let stale = h.tool_update(json!({"tool": "gh", "method": "managed", "spawn": null, "managed": "gh", "env": {}})).await;
-        assert_eq!(stale.unwrap_err().code, "step_stalled");
+        let stale = h.tool_update(
+            json!({"tool": "gh", "method": "managed", "spawn": null, "managed": "gh", "env": {}}),
+        );
+        tokio::pin!(stale);
+        tokio::select! {
+            result = &mut stale => panic!("update ended before the held lookup: {result:?}"),
+            () = requested.notified() => h.fire_step_bound(),
+        }
+        assert_eq!(stale.await.unwrap_err().code, "step_stalled");
         h.later("setup.gitAslr", json!({"action": "fix"}))
             .await
             .unwrap();
@@ -3090,28 +3115,31 @@ fn a_stopped_step_starts_no_installer_and_writes_no_state_after() {
 #[test]
 fn an_updater_step_stopped_by_its_bound_cancels_its_update_and_the_next_install_starts() {
     local(|dir| async move {
-        let h = Rc::new(harness(
+        let running = Rc::new(Cell::new(false));
+        let stopped_before_install = Rc::new(Cell::new(false));
+        let h = harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            options!(hold_tool: true, bound_ms: 500),
-        ));
-        let pass = {
-            let h = Rc::clone(&h);
-            tokio::task::spawn_local(async move {
-                h.in_step(StepKind::CliPass, |tools, ctx| {
-                    Box::pin(async move {
-                        run_tool_update(&tools, &ctx, serde_json::from_value(codex()).unwrap())
-                            .await
-                            .to_json()
-                    })
-                })
-                .await
-            })
-        };
-        until("the update runs", || h.items().len() == 1).await;
-        let install = h.connect("gh").await.unwrap();
-        let fault = pass.await.unwrap().unwrap_err();
+            options!(
+                now: Some(0),
+                hold: Some("tool"),
+                held_running: Rc::clone(&running),
+                on_install: Some({
+                    let running = Rc::clone(&running);
+                    let stopped = Rc::clone(&stopped_before_install);
+                    Rc::new(move |_, _| stopped.set(!running.get()))
+                }),
+            ),
+        );
+        let (pass, install) = tokio::join!(h.tool_update(codex()), async {
+            until("the update runs", || running.get()).await;
+            h.fire_step_bound();
+            h.connect("gh").await.unwrap()
+        });
+        let fault = pass.unwrap_err();
+        assert_eq!(fault.code, "step_stalled");
         assert!(fault.message.contains("was stopped"), "{}", fault.message);
+        assert!(stopped_before_install.get(), "the update was still running");
         assert_eq!(
             (install["id"].clone(), install["phase"].clone()),
             (json!("gh"), json!("present"))
@@ -3805,12 +3833,16 @@ fn a_stopped_package_install_restores_the_launcher_before_the_next_step() {
                 platform,
                 bun_install: root.to_string_lossy().into_owned(),
                 hold: Some("omp"),
-                bound_ms: 300,
+                now: Some(0),
                 automatic: false,
             ),
         );
         h.start().await;
-        let retry = h.retry("omp").await;
+        let (retry, ()) = tokio::join!(h.retry("omp"), async {
+            until("the omp installer runs", || h.items() == ["omp"]).await;
+            assert!(!launcher.exists());
+            h.fire_step_bound();
+        });
         assert_eq!(retry.unwrap_err().code, "step_stalled");
         let seen = h
             .in_step(StepKind::Install, {
