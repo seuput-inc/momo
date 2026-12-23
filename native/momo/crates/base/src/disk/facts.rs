@@ -431,12 +431,13 @@ pub async fn drop_idle_cargo_targets(
     cutoff: u64,
     scope: &Scope,
 ) -> Result<(u64, usize), Fault> {
-    use super::saved::{Droppable, drop_entries};
     use crate::git::worktree::registered_linked;
     let (repo, real) = registered_linked(git, worktree).await?;
     if repo != primary || real != worktree || in_progress(git, worktree).await?.is_some() {
         return Ok((0, 0));
     }
+    let (cut_off, held) = (real.clone(), scope.clone());
+    blocking(move || drop_set_aside(Path::new(&cut_off), &held)).await?;
     let files = files(git, worktree).await?;
     let mut entries = Vec::new();
     let mut ignored = Vec::new();
@@ -450,10 +451,7 @@ pub async fn drop_idle_cargo_targets(
             && (prefix.is_empty() || prefix.ends_with('/'))
             && files.tracked.contains(&format!("{prefix}Cargo.toml"))
         {
-            entries.push(Droppable {
-                path: entry.path,
-                reason: rule.reason,
-            });
+            entries.push(entry.path);
         }
     }
     if entries.is_empty() {
@@ -491,7 +489,7 @@ pub async fn drop_idle_cargo_targets(
         use regenerable::Source;
         let disk = Disk { root: real.clone() };
         entries.retain(|entry| {
-            let name = entry.path.trim_end_matches('/');
+            let name = entry.trim_end_matches('/');
             let target = under(&real, name);
             target.canonicalize().is_ok_and(|p| p == target)
                 && target
@@ -503,10 +501,104 @@ pub async fn drop_idle_cargo_targets(
                     .is_ok_and(|m| mtime_ms(&m) < cutoff as f64)
                 && disk.cache_dir_tagged(name)
         });
-        let dropped = drop_entries(&real, entries, &scope)?;
-        Ok((dropped.iter().map(|entry| entry.bytes).sum(), dropped.len()))
+        #[cfg(test)]
+        tests::judged_idle(&real);
+        let mut dropped = (0, 0);
+        for entry in entries {
+            if let Some(bytes) = drop_cargo_target(Path::new(&real), &entry, &scope)? {
+                dropped.0 += bytes;
+                dropped.1 += 1;
+            }
+        }
+        Ok(dropped)
     })
     .await?
+}
+
+const SET_ASIDE: &str = ".momo-cargo-";
+
+/// Where a cache of `worktree` waits for its deletion: beside the checkout, so on its volume and in nobody's `git
+/// status`. The name holds a token of a fixed length, then the checkout's name (`set_aside_of`).
+fn set_aside(worktree: &Path) -> Result<std::path::PathBuf, Fault> {
+    let name = worktree
+        .file_name()
+        .ok_or_else(|| Fault::internal("A checkout without a name"))?;
+    let mut aside = std::ffi::OsString::from(format!("{SET_ASIDE}{}-", super::random_token()?));
+    aside.push(name);
+    Ok(worktree.with_file_name(aside))
+}
+
+/// The checkout `name` was set aside for.
+fn set_aside_of(name: &str) -> Option<&str> {
+    let (token, checkout) = name.strip_prefix(SET_ASIDE)?.split_at_checked(32)?;
+    token
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit())
+        .then(|| checkout.strip_prefix('-'))?
+}
+
+/// Whether a process works in one of `folders`; also yes when this system cannot tell.
+fn processes_in(folders: &[&Path]) -> bool {
+    read_process_folders().is_none_or(|dirs| {
+        dirs.iter().any(|dir| {
+            folders
+                .iter()
+                .any(|folder| Path::new(dir).starts_with(folder))
+        })
+    })
+}
+
+/// Drops one Cargo cache, or none when somebody came to the checkout since it was judged idle. A process can enter the
+/// folder at any moment up to its deletion, which takes long, so it goes out of the checkout first, in one step: from
+/// then on nobody can enter it by its name, and who had is found by the folder's new one. Then it goes back.
+fn drop_cargo_target(worktree: &Path, entry: &str, scope: &Scope) -> Result<Option<u64>, Fault> {
+    super::tree::live(scope)?;
+    let target = under(&worktree.to_string_lossy(), entry.trim_end_matches('/'));
+    let aside = set_aside(worktree)?;
+    if let Err(error) = std::fs::rename(&target, &aside) {
+        eprintln!("[disk-care] kept {}: {error}", target.display());
+        return Ok(None);
+    }
+    if processes_in(&[worktree, &aside]) {
+        // A build that began meanwhile may have made a new one. It stays, and a later pass drops this one.
+        if std::fs::symlink_metadata(&target).is_ok() {
+            eprintln!("[disk-care] {} was made again", target.display());
+        } else if let Err(error) = std::fs::rename(&aside, &target) {
+            eprintln!("[disk-care] {} not put back: {error}", target.display());
+        }
+        return Ok(None);
+    }
+    let bytes = super::sizes::measure(&aside, None, 0.0, scope)?.bytes;
+    super::tree::remove(&aside, true, scope)?;
+    Ok(Some(bytes))
+}
+
+/// Finishes what an earlier pass set aside and could not delete (the app ended, a process was in it): of this checkout,
+/// whose claim the caller holds, and of checkouts that are gone.
+fn drop_set_aside(worktree: &Path, scope: &Scope) {
+    let (Some(parent), Some(own)) = (worktree.parent(), worktree.file_name()) else {
+        return;
+    };
+    for entry in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(checkout) = name.to_str().and_then(set_aside_of) else {
+            continue;
+        };
+        let gone = || {
+            let found = std::fs::symlink_metadata(parent.join(checkout));
+            found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
+        let due = own == checkout || gone();
+        if !due || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if !processes_in(&[&path])
+            && let Err(error) = super::tree::remove(&path, true, scope)
+        {
+            eprintln!("[disk-care] kept {}: {}", path.display(), error.message);
+        }
+    }
 }
 
 /// The working folders of this user's running processes; none where this platform cannot tell (Windows), and every
@@ -558,6 +650,83 @@ fn read_process_folders() -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Enter = Box<dyn FnOnce() + Send>;
+    static JUDGED_IDLE: std::sync::Mutex<Vec<(String, Enter)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Stands in for somebody who comes to the checkout once it was judged idle.
+    pub(super) fn judged_idle(worktree: &str) {
+        let hook = {
+            let mut hooks = JUDGED_IDLE.lock().unwrap();
+            let at = hooks.iter().position(|(at, _)| at == worktree);
+            at.map(|at| hooks.remove(at).1)
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// F33: a shell steps into `target/debug` between the last look at the running processes and the deletion.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disk_care_keeps_a_cargo_target_a_process_entered_after_it_was_judged_idle() {
+        use crate::git::{repo_at, run::test_support::git, sh};
+        use std::fs;
+        use std::process::{Child, Command};
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let main = root.join("main");
+        let tree = root.join("worker");
+        let cwd = tree.to_str().unwrap();
+        repo_at(&main);
+        sh(&main, &["worktree", "add", "-qb", "worker", cwd]);
+        fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+        fs::write(tree.join("Cargo.toml"), "[workspace]").unwrap();
+        let debug = tree.join("target/debug");
+        fs::create_dir_all(&debug).unwrap();
+        fs::write(debug.join("app"), "output").unwrap();
+        fs::write(
+            tree.join("target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "work"]);
+        let inside: std::sync::Arc<std::sync::Mutex<Option<Child>>> = Default::default();
+        JUDGED_IDLE.lock().unwrap().push((
+            cwd.to_owned(),
+            Box::new({
+                let (inside, debug) = (inside.clone(), debug.clone());
+                move || {
+                    let shell = Command::new("sleep").arg("600").current_dir(debug).spawn();
+                    *inside.lock().unwrap() = Some(shell.unwrap());
+                }
+            }),
+        ));
+        let (git, scope) = (git(), Scope::detached());
+        let primary = main.to_str().unwrap();
+        let sweep = || drop_idle_cargo_targets(&git, primary, cwd, u64::MAX, &scope);
+        let kept = sweep().await;
+        let output = fs::read_to_string(debug.join("app"));
+        let mut shell = inside.lock().unwrap().take().unwrap();
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        assert_eq!(kept.unwrap(), (0, 0));
+        assert_eq!(output.unwrap(), "output");
+        // An earlier pass that ended halfway left one behind, and so did one for a checkout that is gone.
+        for checkout in ["worker", "gone", "main"] {
+            let aside = set_aside(&root.join(checkout)).unwrap();
+            fs::create_dir(&aside).unwrap();
+            fs::write(aside.join("app"), "output").unwrap();
+        }
+        assert_eq!(sweep().await.unwrap().1, 1);
+        assert!(!tree.join("target").exists());
+        let left: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| set_aside_of(e.unwrap().file_name().to_str()?).map(str::to_owned))
+            .collect();
+        assert_eq!(left, ["main"], "another checkout's is not ours to touch");
+    }
 
     #[cfg(unix)]
     #[tokio::test]

@@ -724,6 +724,8 @@ pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
         if let Some(claim) = &mut claim {
             claim.extend(planned, None)?;
         }
+        // A removal that has the folder, or took it since the look above, keeps the session where it is.
+        momo_base::disk::arriving(std::path::Path::new(&target)).await?;
         // The session may have left this path before, handed away or moved. The disk forgets that first: a tombstone
         // that came back after a restart would hide the session, or let a landing take its file for a leftover.
         super::deleted::forget(planned)?;

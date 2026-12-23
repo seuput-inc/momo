@@ -832,6 +832,8 @@ pub async fn remove_clean(
 
 /// The orphan retry has no live worker to vouch for arbitrary ignored
 /// output. Keep private files and require a recognized environment marker.
+/// `go` can still keep the folder until git deletes it: nobody asked for this.
+#[allow(clippy::too_many_arguments)]
 pub async fn remove_worker_orphan(
     git: &Git,
     home: &Path,
@@ -840,6 +842,7 @@ pub async fn remove_worker_orphan(
     branch: &str,
     tip: &str,
     saved_dir: &str,
+    go: Go<'_>,
 ) -> Result<Option<Removed>, Fault> {
     if !branch.starts_with("momo/agent/")
         || !crate::git::momo_made_below(home, Path::new(path)).await
@@ -855,7 +858,7 @@ pub async fn remove_worker_orphan(
         },
         Some(saved_dir),
         Protect::WorkerCaches,
-        &|| true,
+        go,
     )
     .await
 }

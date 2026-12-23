@@ -871,37 +871,7 @@ fn split_branch(branch: Option<&str>, id: &str) -> (String, String) {
 }
 
 pub(in crate::pool) async fn discard(ctx: &Ctx, worktree: &Value) -> R<Value> {
-    use crate::git::{branches, project, run::Git};
-    let tree: branches::WorktreeRef =
-        serde_json::from_value(worktree.clone()).map_err(Fault::invalid_params)?;
-    let runner = project::default_git_runner()
-        .await
-        .ok_or_else(|| unsupported("git"))?;
-    let git = Git::new(runner, Scope::detached());
-    let _lock = pool::checkout::lock(&tree.base_cwd).await;
-    let Some(checked) = branches::discard_check(&git, &tree).await? else {
-        return Ok(Value::Null);
-    };
-    // A tab could have claimed this folder in the time since the failed open.
-    let taken = stored::list(ctx, &Value::Null).await?;
-    let held = |cwd: &str| std::path::Path::new(cwd).starts_with(&tree.path);
-    if taken
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|r| r["cwd"].as_str().is_some_and(held))
-        || ctx.with(|p| {
-            p.entries
-                .iter()
-                .any(|e| e.device.is_none() && e.cwd.as_deref().is_some_and(held))
-        })
-    {
-        return Ok(Value::Null);
-    }
-    let facts = json!(checked);
-    Ok(json!(
-        branches::discard_remove(&git, &tree, facts["tip"].as_str().ok_or_else(gone)?).await?
-    ))
+    pool::desktop_gui::repository::discard(ctx, worktree).await
 }
 
 pub(in crate::pool) async fn command(

@@ -775,6 +775,9 @@ pub(super) async fn receive(ctx: IpcContext, method: &str, params: &Value) -> Re
             let result = match answered {
                 Some(answer) => answer,
                 None => {
+                    // Refused while a removal has the project's folder, before anything here changes: the transfer
+                    // stays staged, and the sender lands it later or takes the session back.
+                    momo_base::disk::arriving(Path::new(&landing.cwd)).await?;
                     if deleted::handed_away(&target) && metadata(Path::new(&target))?.is_some() {
                         remove_stock(&binding(), &target).await?;
                     }

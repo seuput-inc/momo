@@ -145,6 +145,11 @@ fn same_part(a: std::path::Component, b: std::path::Component) -> bool {
     }
 }
 
+/// Whether `path` is `folder` or inside it, by name (`same_part`).
+pub fn holds(folder: &Path, path: &Path) -> bool {
+    below_folder(path, folder).is_some()
+}
+
 /// `path` below `base`, part by part as `same_part` compares them; None when `path` is not inside `base`.
 fn below_folder(path: &Path, base: &Path) -> Option<PathBuf> {
     let mut rest = path.components();

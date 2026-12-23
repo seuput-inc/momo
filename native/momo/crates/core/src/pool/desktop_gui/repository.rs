@@ -228,10 +228,17 @@ async fn with_scope(kind: &str, work: impl AsyncFnOnce(&Scope) -> R<Value>) -> R
     }
 }
 
-pub(super) async fn run(events: &Events, method: &'static str, cwd: &str, cmd: &Value) -> R<Value> {
+/// `tab`: the one that asks.
+pub(super) async fn run(
+    events: &Events,
+    method: &'static str,
+    tab: &str,
+    cwd: &str,
+    cmd: &Value,
+) -> R<Value> {
     let kind = cmd["type"].as_str().unwrap_or_default();
     let result = with_scope(kind, async |scope| {
-        command(events, method, cwd, cmd, scope).await
+        command(events, method, tab, cwd, cmd, scope).await
     })
     .await;
     if changes_checkout(kind) {
@@ -243,6 +250,7 @@ pub(super) async fn run(events: &Events, method: &'static str, cwd: &str, cmd: &
 async fn command(
     events: &Events,
     method: &'static str,
+    tab: &str,
     cwd: &str,
     cmd: &Value,
     scope: &Scope,
@@ -351,6 +359,10 @@ async fn command(
         let tree = cleared["path"]
             .as_str()
             .ok_or_else(|| Fault::internal("Missing checkout"))?;
+        let ctx =
+            crate::pool::ctx_of(super::super::DESKTOP).ok_or_else(super::super::no_desktop)?;
+        let real = disk::nearest_real(Path::new(tree)).await;
+        let _claim = claim_beside(&ctx, &real, false, Some(tab)).await?;
         let report = checkout::archive(&git, primary, tree).await;
         if !force && report?.is_some_and(|r| r["ok"] != true) {
             return Err(Fault::new("worktree_archive_failed", "Archive hook failed"));
@@ -508,26 +520,46 @@ async fn create(events: &Events, cwd: &str, cmd: &Value, taken: Vec<String>) -> 
         .clone()
 }
 
+/// The real folders, also of one that is gone: a session whose subfolder was deleted still holds the checkout around it.
 async fn real_folders(mut paths: Vec<String>) -> Vec<String> {
     for path in &mut paths {
-        if let Some(real) = disk::real(&*path).await {
-            *path = real.to_string_lossy().into_owned();
-        }
+        let real = disk::nearest_real(Path::new(path)).await;
+        *path = real.to_string_lossy().into_owned();
     }
     paths
 }
 
-fn open_folders(ctx: &super::Ctx) -> Vec<String> {
+/// The folders each open tab but `except` uses.
+fn tab_folders(ctx: &super::Ctx, except: Option<&str>) -> Vec<Vec<String>> {
     ctx.with(|pool| {
-        pool.entries
-            .iter()
-            .filter(|e| e.device.is_none())
-            .flat_map(|e| {
+        let local = pool.entries.iter().filter(|e| e.device.is_none());
+        let local = local.filter(|e| except != Some(e.tab_id.as_str()));
+        local
+            .map(|e| {
                 let tree = e.worktree.as_ref().and_then(|w| w["path"].as_str());
-                e.cwd.iter().cloned().chain(tree.map(str::to_owned))
+                e.cwd
+                    .iter()
+                    .cloned()
+                    .chain(tree.map(str::to_owned))
+                    .collect()
             })
-            .collect::<Vec<_>>()
+            .collect()
     })
+}
+
+fn open_folders(ctx: &super::Ctx) -> Vec<String> {
+    tab_folders(ctx, None).concat()
+}
+
+/// Whether an open tab but `except` uses `path` or a folder in it. The tabs are those of this very moment.
+async fn tabs_in(ctx: &super::Ctx, path: &Path, except: Option<&str>) -> bool {
+    let folders = real_folders(tab_folders(ctx, except).concat()).await;
+    let path = path.to_string_lossy();
+    folders.iter().any(|s| crate::disk::cleanup_holds(&path, s))
+}
+
+fn in_use() -> Fault {
+    Fault::new("in_use", "This worktree is in use")
 }
 
 async fn claim_removal(ctx: &super::Ctx, events: &Events, path: &Path) -> R<Claim> {
@@ -544,29 +576,30 @@ async fn unused(events: &Events, path: &Path) -> R<()> {
             "Cannot check which programs use this checkout",
         )
     })?;
-    let in_use = folders
+    let used = folders
         .iter()
         .filter_map(Value::as_str)
         .any(|s| crate::disk::cleanup_holds(&path.to_string_lossy(), s));
-    if in_use {
-        return Err(Fault::new("in_use", "This worktree is in use"));
+    if used {
+        return Err(in_use());
     }
     Ok(())
 }
 
-async fn claim_folder(ctx: &super::Ctx, path: &Path) -> R<Claim> {
+pub(in crate::pool) async fn claim_folder(ctx: &super::Ctx, path: &Path) -> R<Claim> {
     claim(ctx, path, false).await
 }
 
 async fn claim(ctx: &super::Ctx, path: &Path, yields: bool) -> R<Claim> {
-    let claim = Claim::take(ctx, path, yields)
-        .ok_or_else(|| Fault::new("in_use", "This worktree is in use"))?;
-    if real_folders(open_folders(ctx))
-        .await
-        .iter()
-        .any(|s| crate::disk::cleanup_holds(&path.to_string_lossy(), s))
-    {
-        return Err(Fault::new("in_use", "This worktree is in use"));
+    claim_beside(ctx, path, yields, None).await
+}
+
+/// `own`: the tab that asks for the removal of the worktree it works in, and closes once that is gone. Any other tab in
+/// there keeps it, whatever became of `own` meanwhile.
+async fn claim_beside(ctx: &super::Ctx, path: &Path, yields: bool, own: Option<&str>) -> R<Claim> {
+    let claim = Claim::take(ctx, path, yields).ok_or_else(in_use)?;
+    if tabs_in(ctx, path, own).await {
+        return Err(in_use());
     }
     Ok(claim)
 }
@@ -692,6 +725,49 @@ async fn remove_worker(
     Ok(json!(branches::retire_worker(git, tree, saved, go).await?))
 }
 
+/// Takes back the worktree of an open that failed, as long as nobody used it: null when it stays. Nobody asked for this
+/// either, so the claim yields to whoever opens the folder until git deletes it.
+pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Value> {
+    let tree: branches::WorktreeRef =
+        serde_json::from_value(worktree.clone()).map_err(Fault::invalid_params)?;
+    let runner = default_git_runner()
+        .await
+        .ok_or_else(|| Fault::new("unsupported", "This desktop cannot handle git."))?;
+    let git = Git::new(runner, Scope::detached());
+    // The lock every other change of this repository takes. A base that is no repository has nothing to discard, which
+    // the check below answers.
+    let primary = read::primary_root(&git, &tree.base_cwd).await;
+    let _lock = checkout::lock(primary.as_deref().unwrap_or(&tree.base_cwd)).await;
+    let Some(checked) = branches::discard_check(&git, &tree).await? else {
+        return Ok(Value::Null);
+    };
+    let Some(real) = disk::real(&tree.path).await else {
+        return Ok(Value::Null);
+    };
+    // A tab or another removal has it, or a restore fills it.
+    let Ok(claim) = claim(ctx, &real, true).await else {
+        return Ok(Value::Null);
+    };
+    let path = real.to_string_lossy();
+    if retired::stored_folders(ctx)
+        .await?
+        .iter()
+        .any(|cwd| crate::disk::cleanup_holds(&path, cwd))
+    {
+        return Ok(Value::Null);
+    }
+    #[cfg(test)]
+    tests::judged(&tree.path).await;
+    if !claim.commit(|| false)() {
+        return Ok(Value::Null);
+    }
+    let checked = json!(checked);
+    let tip = checked["tip"]
+        .as_str()
+        .ok_or_else(|| Fault::internal("Missing tip"))?;
+    Ok(json!(branches::discard_remove(&git, &tree, tip).await?))
+}
+
 /// A disk-care run owns the scope. Work on the pool thread so the claim blocks
 /// new tabs for exactly the lifetime of each checkout's examination.
 pub(crate) fn sweep_cargo(
@@ -741,9 +817,10 @@ pub(crate) fn sweep_cargo(
                     {
                         crate::disk::tree::live(&scope)?;
                         let _lock = checkout::lock(repo).await;
-                        let Ok(_claim) = claim_folder(&ctx, Path::new(wt)).await else {
+                        let Ok(claim) = claim_folder(&ctx, Path::new(wt)).await else {
                             continue;
                         };
+                        let _claim = claim.inside();
                         match crate::disk::drop_idle_cargo_targets(&git, repo, wt, cutoff, &scope)
                             .await
                         {
@@ -791,7 +868,15 @@ pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Val
         let id = c["savedId"]
             .as_str()
             .ok_or_else(|| Fault::invalid_params("Missing saved id"))?;
-        return momo_base::disk::restore_id(dir, primary, id.into()).await;
+        // From here on opens in the folder wait and no removal claims it. Refused while one has it.
+        let restore = momo_base::disk::SavedRestore::find(dir, primary, id.into()).await?;
+        let path = restore.path();
+        // A tab whose folder is gone does not keep it from coming back: there is nothing of its own to write over, and
+        // getting the folder back is what it needs.
+        if disk::real(path).await.is_some() && tabs_in(ctx, path, None).await {
+            return Err(in_use());
+        }
+        return restore.run().await;
     }
     let home = momo_base::paths::momo_home();
     let root = momo_base::paths::workspaces_root(&home);
@@ -851,6 +936,7 @@ pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pool::removing;
 
     // The desktop pool and the checkout request ledger live for the life of the process.
     fn isolated(test: &str) -> bool {
@@ -922,6 +1008,20 @@ mod tests {
         }
     }
 
+    /// Stops the next removal that comes to `judged` with `path`: it reached that, and it may go on.
+    pub(super) fn pause(
+        path: &str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached, at) = tokio::sync::oneshot::channel();
+        let (go, resume) = tokio::sync::oneshot::channel();
+        let pause = (path.to_owned(), reached, resume);
+        JUDGED.lock().unwrap().push(pause);
+        (at, go)
+    }
+
     /// A retired worker's landed, clean worktree, its saved session and the desktop it was opened on.
     struct Retired {
         ctx: crate::pool::state::Ctx,
@@ -984,32 +1084,19 @@ mod tests {
             })
         }
 
-        fn asked(&self) -> bool {
-            crate::sessions::deleted::asked(&self.file)
-        }
-    }
-
-    /// v0.18.35's `win-e2e (3)`: a paired computer opened a closed worker while its automatic retirement removed the
-    /// worktree. The open was refused with `worktree_removing`, and the session deleted a second later.
-    #[tokio::test]
-    async fn reopening_a_worker_takes_its_worktree_back_from_a_removal_under_way() {
-        let worker = retired();
-        let (reached, at) = tokio::sync::oneshot::channel();
-        let (go, resume) = tokio::sync::oneshot::channel();
-        JUDGED
-            .lock()
-            .unwrap()
-            .push((worker.tree.clone(), reached, resume));
-        let (removed, opened) = tokio::join!(worker.remove(), async {
-            at.await.unwrap();
+        /// Opens the worker while a removal is stopped, then lets the removal go on.
+        async fn reopen_during(
+            &self,
+            go: tokio::sync::oneshot::Sender<()>,
+        ) -> Result<(), &'static str> {
             // The open runs until it waits for the removal. One that does not wait has its answer here.
-            let path = disk::real(&*worker.tree).await.unwrap();
+            let path = disk::real(&*self.tree).await.unwrap();
             let waits = async {
-                while !crate::pool::removing::wanted(&worker.ctx, &path) {
+                while !crate::pool::removing::wanted(&self.ctx, &path) {
                     tokio::task::yield_now().await;
                 }
             };
-            let mut open = Box::pin(worker.reopen());
+            let mut open = Box::pin(self.reopen());
             let early = tokio::select! {
                 biased;
                 answer = &mut open => Some(answer),
@@ -1020,11 +1107,297 @@ mod tests {
                 Some(answer) => answer,
                 None => open.await,
             }
+        }
+
+        async fn discard(&self, stored: Value) -> Value {
+            let listed: Box<dyn Fn() -> Value> = Box::new(move || stored.clone());
+            let discard = discard(&self.ctx, &self.args["worktree"]);
+            let listed = crate::pool::desktop_control::LISTED.scope(listed, discard);
+            listed.await.unwrap()
+        }
+
+        fn asked(&self) -> bool {
+            crate::sessions::deleted::asked(&self.file)
+        }
+    }
+
+    /// v0.18.35's `win-e2e (3)`: a paired computer opened a closed worker while its automatic retirement removed the
+    /// worktree. The open was refused with `worktree_removing`, and the session deleted a second later.
+    #[tokio::test]
+    async fn reopening_a_worker_takes_its_worktree_back_from_a_removal_under_way() {
+        let worker = retired();
+        let (at, go) = pause(&worker.tree);
+        let (removed, opened) = tokio::join!(worker.remove(), async {
+            at.await.unwrap();
+            worker.reopen_during(go).await
         });
         assert_eq!(opened, Ok(()));
         assert!(removed.is_null(), "{removed}");
         assert!(Path::new(&worker.tree).join(".git").exists());
         assert!(!worker.asked(), "the tab holds the session now");
+    }
+
+    /// F23: a failed open's worktree is taken back while somebody opens a tab in it. The tab gets it.
+    #[tokio::test]
+    async fn an_open_goes_before_the_discard_of_a_failed_opens_worktree() {
+        let worker = retired();
+        let (at, go) = pause(&worker.tree);
+        let (discarded, opened) = tokio::join!(worker.discard(json!([])), async {
+            at.await.unwrap();
+            worker.reopen_during(go).await
+        });
+        assert_eq!(opened, Ok(()));
+        assert!(discarded.is_null(), "{discarded}");
+        assert!(Path::new(&worker.tree).join(".git").exists());
+    }
+
+    /// F25: a session handed over or moved to a failed open's worktree keeps it, also before the catalog lists it.
+    #[tokio::test]
+    async fn a_failed_opens_worktree_a_session_just_came_to_stays() {
+        let worker = retired();
+        let tree = Path::new(&worker.tree);
+        momo_base::disk::arriving(tree).await.unwrap();
+        let kept = worker.discard(json!([])).await;
+        assert!(kept.is_null(), "{kept}");
+        assert!(tree.join(".git").exists());
+    }
+
+    /// F23: an open that saw the folder before the discard deleted it gets no tab there.
+    #[tokio::test]
+    async fn a_discarded_worktree_nobody_holds_goes_and_takes_no_tab() {
+        let worker = retired();
+        let src = Path::new(&worker.tree).join("src");
+        let kept = worker.discard(json!([{"cwd":src}])).await;
+        assert!(kept.is_null(), "a saved session works in there: {kept}");
+        another_tab(&worker.ctx, &src.to_string_lossy());
+        let kept = worker.discard(json!([])).await;
+        assert!(kept.is_null(), "a tab works in there: {kept}");
+        worker
+            .ctx
+            .with(|p| p.entries.retain(|e| e.tab_id != "other"));
+        let real = disk::real(&*worker.tree).await.unwrap();
+        let held = Claim::take(&worker.ctx, &real, true).unwrap();
+        let kept = worker.discard(json!([])).await;
+        assert!(kept.is_null(), "another removal has it: {kept}");
+        drop(held);
+        assert!(real.join(".git").exists());
+        assert_eq!(worker.discard(json!([])).await, "removed");
+        assert!(!real.exists());
+        let way = removing::way(&worker.ctx, &worker.tree).await;
+        assert!(matches!(way, removing::Way::Refused));
+    }
+
+    fn another_tab(ctx: &crate::pool::state::Ctx, cwd: &str) {
+        ctx.with(|p| {
+            let (kind, status) = ("agent".to_owned(), "ready".to_owned());
+            let mut tab =
+                crate::pool::state::Entry::new(p.next_seq(), "other".into(), 6, kind, status);
+            tab.cwd = Some(cwd.to_owned());
+            p.entries.push(tab);
+        });
+    }
+
+    /// F23: the close dialog's Delete comes from the tab that works in the worktree. Another tab in there keeps it.
+    #[tokio::test]
+    async fn a_removal_by_hand_keeps_a_worktree_another_tab_works_in() {
+        use crate::git::{repo_at, sh};
+        if !isolated("a_removal_by_hand_keeps_a_worktree_another_tab_works_in") {
+            return;
+        }
+        let home = momo_base::paths::momo_home();
+        let base = home.join("repo");
+        repo_at(&base);
+        let root = momo_base::paths::workspaces_root(&home).join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let tree = disk::real(&root).await.unwrap().join("work");
+        let path = tree.to_str().unwrap();
+        sh(&base, &["worktree", "add", "-qb", "work", path]);
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        ctx.with(|p| p.entries[0].cwd = Some(path.to_owned()));
+        another_tab(&ctx, &tree.join("src").to_string_lossy());
+        let (events, _keep, _rx) = Events::capture();
+        let method = method("worktree_remove").unwrap();
+        let cmd = json!({"type":"worktree_remove","path":path,"branch":"work"});
+        let own = ctx.with(|p| p.entries[0].tab_id.clone());
+        let kept = run(&events, method, &own, path, &cmd).await;
+        assert_eq!(kept.unwrap_err().code, "in_use");
+        // The tab that asked has moved to another folder since, or closed. The one left is not its own.
+        ctx.with(|p| p.entries[0].cwd = Some(base.to_string_lossy().into_owned()));
+        let kept = run(&events, method, &own, path, &cmd).await;
+        assert_eq!(kept.unwrap_err().code, "in_use", "it moved");
+        let kept = run(&events, method, "closed", path, &cmd).await;
+        assert_eq!(kept.unwrap_err().code, "in_use", "it closed");
+        // A page's request that names no open tab is refused before it comes to the claim.
+        for none in ["", "closed"] {
+            let answer = super::super::page(&ctx, none, &json!({"command":cmd})).await;
+            assert_eq!(answer.unwrap()["code"], "sidecar_not_connected");
+        }
+        assert!(tree.join(".git").exists());
+
+        ctx.with(|p| {
+            p.entries.retain(|e| e.tab_id != "other");
+            p.entries[0].cwd = Some(path.to_owned());
+        });
+        // From another folder's tab, the one in the worktree counts.
+        let kept = run(&events, method, "elsewhere", base.to_str().unwrap(), &cmd).await;
+        assert_eq!(kept.unwrap_err().code, "in_use");
+        let held = Claim::take(&ctx, &tree, true).unwrap();
+        let kept = run(&events, method, &own, path, &cmd).await;
+        assert_eq!(kept.unwrap_err().code, "in_use", "another removal has it");
+        drop(held);
+        run(&events, method, &own, path, &cmd).await.unwrap();
+        assert!(!tree.exists());
+        let way = removing::way(&ctx, path).await;
+        assert!(matches!(way, removing::Way::Refused));
+    }
+
+    /// F23: `worktree.onExit: remove` as the session's own tab ends. Another tab works in its worktree.
+    #[tokio::test]
+    async fn a_session_exit_keeps_a_worktree_another_tab_works_in() {
+        use crate::git::{sh, worktree};
+        let worker = retired();
+        let base = worker.args["worktree"]["baseCwd"].as_str().unwrap();
+        let commit = sh(Path::new(base), &["rev-parse", "HEAD"]);
+        let root = Path::new(&worker.tree).parent().unwrap();
+        let tree = json!({"path":worker.tree,"branch":"momo/agent/worker","sourceCwd":base,
+            "baseCommit":commit,"root":root});
+        let git = Git::new(default_git_runner().await.unwrap(), Scope::detached());
+        let lifecycle = serde_json::from_value(tree.clone()).unwrap();
+        let plan = worktree::snapshot(&git, &lifecycle, worktree::ExitPolicy::Remove);
+        let plan = json!(plan.await.unwrap());
+        assert_eq!(plan["action"], "remove");
+        another_tab(&worker.ctx, &worker.tree);
+        let exit = || crate::pool::remove_exited_tree(&worker.ctx, &git, &tree, &plan, Value::Null);
+        assert_eq!(exit().await.unwrap_err().code, "in_use");
+        assert!(Path::new(&worker.tree).join(".git").exists());
+        worker
+            .ctx
+            .with(|p| p.entries.retain(|e| e.tab_id != "other"));
+        // The person went on in it on a branch of theirs, and the folder the session came from is gone: kept, and said
+        // so, not a failure.
+        let tree_dir = Path::new(&worker.tree);
+        sh(tree_dir, &["checkout", "-qb", "theirs"]);
+        let mut orphan = tree.clone();
+        orphan["sourceCwd"] = json!(root.join("gone"));
+        let kept = crate::pool::remove_exited_tree(&worker.ctx, &git, &orphan, &plan, Value::Null);
+        assert!(!kept.await.unwrap());
+        sh(tree_dir, &["checkout", "-q", "momo/agent/worker"]);
+        assert!(exit().await.unwrap());
+        assert!(!Path::new(&worker.tree).exists());
+        // It has vanished: only git's list is left to clean.
+        assert!(exit().await.unwrap());
+    }
+
+    /// The record of `worker`'s worktree, as an earlier Momo saved it.
+    fn save(worker: &Retired) {
+        let base = worker.args["worktree"]["baseCwd"].as_str().unwrap();
+        let dir = worker
+            .ctx
+            .with(|p| p.desktop.as_ref().unwrap().profile.join("disk-care"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tree = Path::new(&worker.tree);
+        let tree = tree
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join("worker");
+        let head = crate::git::sh(Path::new(base), &["rev-parse", "HEAD"]);
+        let row = json!([{"id":"one","path":disk::spelled(&tree),"repo":base,"branch":null,"head":head,
+            "savedBranch":null,"removedAt":1,"archivedFiles":0,"archivedBytes":0}]);
+        std::fs::write(dir.join("saved.json"), row.to_string()).unwrap();
+    }
+
+    /// F16: the checkout is there within a second, the setup hook runs for minutes. A tab that opens meanwhile works on
+    /// files the restore still replaces.
+    #[tokio::test]
+    async fn an_open_waits_until_its_worktree_is_restored() {
+        let worker = retired();
+        let base = worker.args["worktree"]["baseCwd"].as_str().unwrap();
+        crate::git::sh(
+            Path::new(base),
+            &["worktree", "remove", "--force", &worker.tree],
+        );
+        save(&worker);
+        let dir = worker
+            .ctx
+            .with(|p| p.desktop.as_ref().unwrap().profile.join("disk-care"));
+        let restore = momo_base::disk::SavedRestore::find(dir, base.into(), "one".into());
+        let restore = restore.await.unwrap();
+        assert!(Claim::take(&worker.ctx, restore.path(), false).is_none());
+        let done = std::cell::Cell::new(false);
+        let (opened, restored) = tokio::join!(
+            async {
+                let opened = worker.reopen().await;
+                assert!(done.get(), "opened before the restore ended");
+                opened
+            },
+            async {
+                let restored = restore.run().await;
+                done.set(true);
+                restored
+            }
+        );
+        restored.unwrap();
+        assert_eq!(opened, Ok(()));
+        assert!(Path::new(&worker.tree).join(".git").exists());
+    }
+
+    /// F16: git has deleted the folder and still clears its list and the branch. A session that opens now finds its
+    /// folder missing and asks for the saved one, before it comes to the pool's fence.
+    #[tokio::test]
+    async fn a_session_restores_no_worktree_a_removal_still_has() {
+        let worker = retired();
+        let path = disk::real(&*worker.tree).await.unwrap();
+        save(&worker);
+        let dir = worker
+            .ctx
+            .with(|p| p.desktop.as_ref().unwrap().profile.join("disk-care"));
+        let folder = path.to_string_lossy().into_owned();
+        let restore = || momo_base::disk::saved_folder(dir.clone(), folder.clone(), true);
+        let claim = Claim::take(&worker.ctx, &path, false).unwrap();
+        let base = Path::new(worker.args["worktree"]["baseCwd"].as_str().unwrap());
+        crate::git::sh(base, &["worktree", "remove", "--force", &worker.tree]);
+        assert_eq!(restore().await.unwrap_err().code, "worktree_removing");
+        assert!(!path.exists());
+        drop(claim);
+        restore().await.unwrap();
+        assert!(path.join(".git").exists());
+    }
+
+    /// A tab whose folder was deleted gets it back: it has nothing there a restore could write over.
+    #[tokio::test]
+    async fn a_missing_worktree_is_restored_for_the_tab_that_still_names_it() {
+        let worker = retired();
+        save(&worker);
+        let base = worker.args["worktree"]["baseCwd"].as_str().unwrap();
+        crate::git::sh(
+            Path::new(base),
+            &["worktree", "remove", "--force", &worker.tree],
+        );
+        another_tab(&worker.ctx, &worker.tree);
+        let (events, _keep, _rx) = Events::capture();
+        let cmd = json!({"type":"restore_saved_worktree","savedId":"one"});
+        stored(&worker.ctx, &events, base, &cmd).await.unwrap();
+        assert!(Path::new(&worker.tree).join(".git").exists());
+    }
+
+    /// F16: the folder is an unfinished checkout of that very record, so a restore would take it up under the tab.
+    #[tokio::test]
+    async fn a_worktree_a_tab_works_in_is_not_restored_over() {
+        let worker = retired();
+        save(&worker);
+        crate::git::sh(Path::new(&worker.tree), &["checkout", "-q", "--detach"]);
+        another_tab(&worker.ctx, &worker.tree);
+        let base = worker.args["worktree"]["baseCwd"].as_str().unwrap();
+        let (events, _keep, _rx) = Events::capture();
+        let cmd = json!({"type":"restore_saved_worktree","savedId":"one"});
+        let restored = stored(&worker.ctx, &events, base, &cmd).await;
+        assert_eq!(restored.unwrap_err().code, "in_use");
+        worker
+            .ctx
+            .with(|p| p.entries.retain(|e| e.tab_id != "other"));
+        stored(&worker.ctx, &events, base, &cmd).await.unwrap();
     }
 
     /// The open is still reading the session's header and has not come to the worktree.
@@ -1441,7 +1814,7 @@ mod tests {
         let dir = repo();
         let cwd = dir.path().to_str().unwrap();
         let cmd = json!({"type":"get_git_status"});
-        let status = run(&events, method("get_git_status").unwrap(), cwd, &cmd)
+        let status = run(&events, method("get_git_status").unwrap(), "tab", cwd, &cmd)
             .await
             .unwrap();
         assert_eq!(status["isRepo"], true);
@@ -1550,7 +1923,7 @@ mod tests {
         let mut cmd =
             json!({"type":"git_stage","paths":["test.txt"],"root":"/bogus","git":{"bin":"bogus"}});
         let stage = method("git_stage").unwrap();
-        run(&events, stage, cwd, &cmd).await.unwrap();
+        run(&events, stage, "tab", cwd, &cmd).await.unwrap();
         assert!(
             std::process::Command::new("git")
                 .current_dir(cwd)
@@ -1561,7 +1934,7 @@ mod tests {
         );
         cmd["paths"] = json!("all");
         cmd["type"] = json!("git_unstage");
-        run(&events, method("git_unstage").unwrap(), cwd, &cmd)
+        run(&events, method("git_unstage").unwrap(), "tab", cwd, &cmd)
             .await
             .unwrap();
         assert!(
@@ -1573,10 +1946,13 @@ mod tests {
                 .success()
         );
         cmd["type"] = json!("git_stage");
-        run(&events, stage, cwd, &cmd).await.unwrap();
+        run(&events, stage, "tab", cwd, &cmd).await.unwrap();
         cmd["repo"] = json!("../");
         assert_eq!(
-            run(&events, stage, cwd, &cmd).await.unwrap_err().code,
+            run(&events, stage, "tab", cwd, &cmd)
+                .await
+                .unwrap_err()
+                .code,
             "invalid_path"
         );
         assert!(method("git.worktreeRemove").is_none());
@@ -1611,7 +1987,14 @@ mod tests {
         let cwd = dir.path().to_str().unwrap();
         let read = async |force: bool| {
             let cmd = json!({"type":"get_git_fingerprint","force":force});
-            let data = run(&events, method("get_git_fingerprint").unwrap(), cwd, &cmd).await;
+            let data = run(
+                &events,
+                method("get_git_fingerprint").unwrap(),
+                "tab",
+                cwd,
+                &cmd,
+            )
+            .await;
             data.unwrap()["fingerprint"].as_str().unwrap().to_owned()
         };
         let first = read(false).await;
@@ -1621,7 +2004,7 @@ mod tests {
         assert_ne!(untracked, first);
         // The stage forgets what the watch kept, whether or not its events arrived yet.
         let cmd = json!({"type":"git_stage","paths":["test.txt"]});
-        run(&events, method("git_stage").unwrap(), cwd, &cmd)
+        run(&events, method("git_stage").unwrap(), "tab", cwd, &cmd)
             .await
             .unwrap();
         let staged = read(false).await;

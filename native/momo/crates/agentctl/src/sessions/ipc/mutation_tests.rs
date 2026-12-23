@@ -405,3 +405,63 @@ async fn a_link_that_returns_while_the_session_is_claimed_still_asks_who_owns_it
     deleted::clear(&path);
     assert_eq!(asked.expect("nothing asked again")["message"], "pending");
 }
+
+/// F25: a removal has the project's folder, or took it after the sender asked for it. The landing is refused before it
+/// is recorded `committing`: the sender lands it later, or takes the session back.
+#[tokio::test]
+async fn a_session_lands_in_no_folder_a_removal_has_or_took_and_the_sender_keeps_it() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    for again in [true, false] {
+        let world = World::new();
+        let removal = momo_base::disk::Removing::begin(&world.profile.join("one")).unwrap();
+        let refused = world.hand_back().await;
+        assert_eq!(refused.unwrap_err().code, "worktree_removing");
+        let record = fs::read(world.profile.join("session-handoffs-in.json")).unwrap();
+        let record: Value = serde_json::from_slice(&record).unwrap();
+        assert_eq!(record[ID]["state"], json!({"kind":"staged"}));
+        assert!(!Path::new(&world.file("one")).exists());
+        drop(removal);
+        if again {
+            // The removal kept the folder.
+            world.commit().await.unwrap();
+            assert!(Path::new(&world.file("one")).exists());
+            continue;
+        }
+        fs::remove_dir(world.profile.join("one")).unwrap();
+        let refused = world.commit().await;
+        assert_eq!(refused.unwrap_err().code, "not_a_directory");
+        assert!(!Path::new(&world.file("one")).exists());
+        let answer = world
+            .peer_asks("sessions.handoff.abort", json!({"id":ID}))
+            .await;
+        assert_eq!(answer.unwrap(), json!({"state":"aborted"}));
+    }
+}
+
+/// F25: the same for a session moved to another project.
+#[tokio::test]
+async fn a_session_moves_to_no_folder_a_removal_has() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let path = world.write("one");
+    let removal = momo_base::disk::Removing::begin(&world.profile.join("two")).unwrap();
+    let refused = world.move_to(&path, "two").await;
+    assert_eq!(refused.unwrap_err().code, "worktree_removing");
+    assert!(Path::new(&path).exists() && !Path::new(&world.file("two")).exists());
+    drop(removal);
+    world.move_to(&path, "two").await.unwrap();
+    assert!(Path::new(&world.file("two")).exists());
+}
+
+/// F25: a removal that claims the folder next finds the session that just came, though the catalog does not list it.
+#[tokio::test]
+async fn a_session_that_landed_or_moved_is_known_to_the_next_removal() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let came = |name: &str| momo_base::disk::arrived().contains(&world.profile.join(name));
+    assert!(!came("one") && !came("two"));
+    world.hand_back().await.unwrap();
+    assert!(came("one") && !came("two"));
+    world.move_to(&world.file("one"), "two").await.unwrap();
+    assert!(came("two"));
+}

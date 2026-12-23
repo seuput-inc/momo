@@ -75,6 +75,14 @@ pub fn is_empty_folder(folder: &Path) -> bool {
     std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none())
 }
 
+/// Whether the real `path` is an empty folder a removal left behind, now or before a relaunch (`entries`: `list`).
+pub fn left_empty(entries: &[Entry], path: &Path) -> bool {
+    entries
+        .iter()
+        .any(|entry| crate::paths::same_folder(Path::new(&entry.path), path))
+        && is_empty_folder(path)
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "outcome")]
 pub enum Swept {
