@@ -171,7 +171,7 @@ pub(super) enum Way {
 }
 
 /// The real folder `cwd` names, also when it, or folders above it, are gone.
-async fn real(cwd: &str) -> PathBuf {
+pub(super) async fn real(cwd: &str) -> PathBuf {
     let cwd = Path::new(cwd);
     for above in cwd.ancestors() {
         if let Some(real) = momo_base::fs::disk::real(above).await {

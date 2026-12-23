@@ -216,7 +216,7 @@ async fn sweep(ctx: &Ctx) -> R<()> {
 }
 
 /// The folders of the saved sessions, now.
-async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
+pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
     let mut held = desktop_control::stored_folders(ctx).await?;
     held.sort_unstable();
     held.dedup();
