@@ -55,6 +55,9 @@ export interface PromptSectionHost {
 const sections = new Map<string, PromptSection>();
 /** The hosts (each session's extension `pi`) the one `before_agent_start` hook is on. */
 const hooked = new WeakSet<PromptSectionHost>();
+// Queued input can run before_agent_start in the restored loop's async context,
+// before message_start or a new agent_start would give the restore hook notice.
+const promptStarts = new WeakMap<PromptSectionContext["sessionManager"], symbol>();
 
 /** One assembly per live session. Sections still run each time to pick up
  * setting, journal and per-request changes before reusing any result. */
@@ -105,6 +108,7 @@ export function registerPromptSection(host: PromptSectionHost, id: string, secti
 	if (hooked.has(host)) return;
 	hooked.add(host);
 	host.on("before_agent_start", (event, ctx) => {
+		promptStarts.set(ctx.sessionManager, Symbol());
 		const started = performance.now();
 		const next = withTurnSections(
 			event.systemPrompt,
@@ -194,24 +198,31 @@ export function keepSectionsOnRestore(proto: object): void {
 		...args: unknown[]
 	): Promise<boolean> {
 		const base = this.baseSystemPrompt;
-		const parts = withTurnSections(base, sectionContext(this));
+		const ctx = sectionContext(this);
+		const parts = withTurnSections(base, ctx);
 		if (parts === base) return restore.apply(this, args);
 		const turn = Symbol();
+		const start = promptStarts.get(ctx.sessionManager);
+		const superseded = () => restoring.getStore() !== turn || promptStarts.get(ctx.sessionManager) !== start;
 		const instructions = parts.slice(base.length);
 		let applied: { previous: string[]; prompt: string[] } | undefined;
 		let unsubscribe: (() => void) | undefined;
 		let detached = false;
+		const releasePrompt = () => {
+			// Never overwrite a new prompt installed by stock or another turn.
+			if (applied && this.systemPrompt === applied.prompt) this.agent.setSystemPrompt(applied.previous);
+			applied = undefined;
+		};
 		const detach = () => {
 			if (detached) return;
 			detached = true;
 			removeHook();
 			unsubscribe?.();
-			// Stock may have replaced the prompt again during agent_end.
-			if (applied && this.systemPrompt === applied.prompt) this.agent.setSystemPrompt(applied.previous);
+			releasePrompt();
 		};
 		// Apply after stock's reconcileHead, never while a continuation is only scheduled.
 		const removeHook = this.agent.addBeforeModelCallHook(() => {
-			if (restoring.getStore() !== turn) return detach();
+			if (superseded()) return detach();
 			const previous = this.systemPrompt;
 			const next = appendIfMissing(previous, ...instructions);
 			if (next === previous) return;
@@ -220,10 +231,12 @@ export function keepSectionsOnRestore(proto: object): void {
 		});
 		try {
 			unsubscribe = this.agent.subscribe(event => {
-				if (event.type === "agent_end" || (event.type === "agent_start" && restoring.getStore() !== turn)) detach();
+				// agent_end closes one loop. Recovery may still continue this turn after retry or compaction.
+				if (event.type === "agent_end") releasePrompt();
+				if (event.type === "agent_start" && superseded()) detach();
 			});
 			const continued: boolean = await restoring.run(turn, () => restore.apply(this, args));
-			// A skipped post-prompt task emits no agent_end. Session idle drains these tasks too.
+			// Session idle drains retries and post-prompt tasks, including skips without an agent_end.
 			if (continued) void this.waitForIdle().then(detach, detach);
 			else detach();
 			return continued;

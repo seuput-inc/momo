@@ -15,7 +15,7 @@ class Session {
 	beforeCall = new Set<() => void>();
 	listeners = new Set<(event: { type: string }) => void>();
 	canRestore = true;
-	scheduled = Promise.withResolvers<(() => void) | undefined>();
+	scheduled = Promise.withResolvers<(() => void | Promise<void>) | undefined>();
 	idle = Promise.resolve();
 	waitForIdle() {
 		return this.idle;
@@ -44,10 +44,10 @@ class Session {
 		this.restoredWith = args;
 		if (!this.canRestore) return false;
 		// As in stock, the scheduled task may never start an agent loop.
-		this.idle = this.scheduled.promise.then(run => {
+		this.idle = this.scheduled.promise.then(async run => {
 			if (!run) return;
 			this.emit("agent_start");
-			run();
+			await run();
 			this.emit("agent_end");
 		});
 		return true;
@@ -115,6 +115,74 @@ describe("prompt assembly", () => {
 		session.baseSystemPrompt = ["base"];
 		current = "changed";
 		expect(withTurnSections(session.baseSystemPrompt, ctx)).toEqual(["base", "one", "two", "changed"]);
+	});
+
+	it("keeps the sections through a second agent loop until all recovery work settles", async () => {
+		registerPromptSection({ on: () => {} }, "dynamic", () => "restored");
+		keepSectionsOnRestore(Session.prototype);
+		const session = new Session();
+		await session.restoreInterruptedTurn();
+		session.scheduled.resolve(() => {
+			session.callModel();
+			expect(session.systemPrompt).toContain("restored");
+			session.emit("agent_end");
+			session.emit("agent_start");
+			session.systemPrompt = session.baseSystemPrompt;
+			session.callModel();
+			expect(session.systemPrompt).toContain("restored");
+		});
+		await session.waitForIdle();
+		expect(session.systemPrompt).toBe(session.baseSystemPrompt);
+		expect(session.beforeCall.size).toBe(0);
+		expect(session.listeners.size).toBe(0);
+	});
+
+	it("leaves a new turn's prompt intact when it starts before the restore reaches idle", async () => {
+		registerPromptSection({ on: () => {} }, "dynamic", () => "restored");
+		keepSectionsOnRestore(Session.prototype);
+		const session = new Session();
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		await session.restoreInterruptedTurn();
+		session.scheduled.resolve(async () => {
+			session.callModel();
+			started.resolve();
+			await finish.promise;
+		});
+		await started.promise;
+		expect(session.systemPrompt).toContain("restored");
+		const fresh = ["base", "new"];
+		session.systemPrompt = fresh;
+		session.emit("agent_start");
+		session.callModel();
+		expect(session.systemPrompt).toBe(fresh);
+		expect(session.beforeCall.size).toBe(0);
+		expect(session.listeners.size).toBe(0);
+		finish.resolve();
+		await session.waitForIdle();
+		expect(session.systemPrompt).toBe(fresh);
+	});
+
+	it("does not carry restored sections into a queued user message in the same loop", async () => {
+		const hooks: Parameters<PromptSectionHost["on"]>[1][] = [];
+		let instruction = "restored";
+		registerPromptSection({ on: (_event, hook) => hooks.push(hook) }, "dynamic", () => instruction);
+		keepSectionsOnRestore(Session.prototype);
+		const session = new Session();
+		await session.restoreInterruptedTurn();
+		session.scheduled.resolve(() => {
+			session.callModel();
+			expect(session.systemPrompt).toContain("restored");
+			instruction = "queued";
+			const next = hooks[0]?.({ systemPrompt: session.baseSystemPrompt }, sectionContext(session));
+			session.systemPrompt = next?.systemPrompt ?? session.baseSystemPrompt;
+			session.callModel();
+			expect(session.systemPrompt).toContain("queued");
+			expect(session.systemPrompt).not.toContain("restored");
+			expect(session.beforeCall.size).toBe(0);
+			expect(session.listeners.size).toBe(0);
+		});
+		await session.waitForIdle();
 	});
 
 	it.each(["skipped", "superseded"])("drops the %s continuation before the next turn", async outcome => {
