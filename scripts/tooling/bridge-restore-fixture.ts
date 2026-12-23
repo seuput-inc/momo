@@ -1,22 +1,14 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import {
-	chmodSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExpectStatic, TestContext } from "vitest";
-import { RM_TEMP } from "../../e2e/fixture/test-fake-omp";
+import { processAlive } from "../process-alive";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
-import { configDirName, OMP_COMMAND, stopOmpDaemon } from "./test-bridge-probe";
+import { configDirName, DAEMON_COMMAND_MS, OMP_COMMAND, requestDaemonStop } from "./test-bridge-probe";
+import { removeWhenFree } from "./test-folders";
 
 /** Concurrent cases use their own assertions and register cleanup before waiting for the bridge. */
 export type RestoreTest = Pick<TestContext, "expect" | "onTestFinished">;
@@ -118,12 +110,31 @@ export function restoreFolders(prefix: string) {
 
 export function testFolders(t: RestoreTest, prefix: string) {
 	const { isolated, root } = restoreFolders(prefix);
-	t.onTestFinished(() => {
-		// omp 19's daemon for this config folder keeps it and the repository busy on Windows.
-		stopOmpDaemon(isolated);
-		rmSync(isolated, RM_TEMP);
-		rmSync(root, RM_TEMP);
-	});
+	// Cleanup runs after the child exit hooks. Allow for ps, Windows taskkill, daemon exit and folder release.
+	const exitMs = 10_000;
+	const removeMs = 10_000;
+	const commands = process.platform === "win32" ? 2 : 1;
+	t.onTestFinished(
+		async () => {
+			const start = Date.now();
+			const pid = await requestDaemonStop(isolated);
+			const signaled = Date.now();
+			if (pid !== undefined) {
+				await t.expect
+					.poll(() => processAlive(pid), { timeout: exitMs, message: `omp daemon ${pid} did not exit` })
+					.toBe(false);
+			}
+			const stopped = Date.now();
+			await Promise.all([isolated, root].map(folder => removeWhenFree(folder, { timeoutMs: removeMs })));
+			const end = Date.now();
+			if (end - start >= 10_000) {
+				console.warn(
+					`Slow ${prefix} cleanup: ps/stop ${signaled - start}ms, exit ${stopped - signaled}ms, remove ${end - stopped}ms`,
+				);
+			}
+		},
+		commands * DAEMON_COMMAND_MS + exitMs + removeMs + 5_000,
+	);
 	return { isolated, root };
 }
 

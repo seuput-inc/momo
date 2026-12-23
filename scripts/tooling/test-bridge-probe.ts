@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
+import { processAlive } from "../process-alive";
 import { bunBin } from "../test-bun";
 
 /** Bun's launcher for the global omp (`omp.exe` on Windows); a stock-pinned test skips when it is not installed. */
@@ -68,39 +70,56 @@ export function stockFixtureEnv(home: string): NodeJS.ProcessEnv {
 	};
 }
 
-/**
- * Requests shutdown of the omp daemon a test's private config folder `folder` started and returns its pid. From omp 19 an omp starts
- * one per config folder (`<folder>/run/daemon`); it inherits that omp's working folder (stock `resolveWorkerSpawnCmd`
- * names none for the bundled entry), runs the session's units (bash services and the like) there and outlives it, so
- * on Windows the test's folders stay busy (EBUSY) while they run. Older omps have none (`omp ps --json` names no
- * daemon), and nothing is done.
- */
-export function stopOmpDaemon(folder: string, privateEnv?: NodeJS.ProcessEnv): number | undefined {
-	const ps = spawnSync(OMP_COMMAND.file, [...OMP_COMMAND.args, "ps", "--json"], {
+export const DAEMON_COMMAND_MS = 30_000;
+const psArgs = [...OMP_COMMAND.args, "ps", "--json"];
+function daemonOptions(folder: string, privateEnv?: NodeJS.ProcessEnv) {
+	return {
 		env: {
 			...(privateEnv ?? process.env),
 			PI_CONFIG_DIR: configDirName(folder, privateEnv?.[process.platform === "win32" ? "USERPROFILE" : "HOME"]),
 		},
 		cwd: privateEnv ? folder : undefined,
-		encoding: "utf8",
-		timeout: 30_000,
-	});
-	let report: unknown;
-	try {
-		report = JSON.parse(ps.stdout);
-	} catch {
-		return;
-	}
+		encoding: "utf8" as const,
+		timeout: DAEMON_COMMAND_MS,
+	};
+}
+
+function daemonPid(stdout: string): number | undefined {
+	const report: unknown = JSON.parse(stdout);
 	const daemon = report && typeof report === "object" && "daemon" in report ? report.daemon : undefined;
 	const pid = daemon && typeof daemon === "object" && "pid" in daemon ? daemon.pid : undefined;
-	if (typeof pid !== "number") return;
-	if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { timeout: 30_000 });
-	else {
-		try {
-			process.kill(pid);
-		} catch {
-			// Already gone.
-		}
+	return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+const taskkillArgs = (pid: number) => ["/T", "/F", "/PID", String(pid)];
+
+/** omp 19's daemon outlives the session and keeps the test's folders busy on Windows. Older omps report no daemon. */
+export function stopOmpDaemon(folder: string, privateEnv?: NodeJS.ProcessEnv): number | undefined {
+	const ps = spawnSync(OMP_COMMAND.file, psArgs, daemonOptions(folder, privateEnv));
+	let pid: number | undefined;
+	try {
+		pid = daemonPid(ps.stdout);
+		if (pid === undefined) return;
+		if (process.platform === "win32") spawnSync("taskkill", taskkillArgs(pid), { timeout: DAEMON_COMMAND_MS });
+		else process.kill(pid);
+	} catch {
+		// Best effort for synchronous probes.
+	}
+	return pid;
+}
+
+/** Let concurrent restore tests keep draining RPC and child exits while this folder's `omp ps` starts. */
+export async function requestDaemonStop(folder: string): Promise<number | undefined> {
+	const run = promisify(execFile);
+	const { stdout } = await run(OMP_COMMAND.file, psArgs, daemonOptions(folder));
+	const pid = daemonPid(stdout);
+	if (pid === undefined) return;
+	try {
+		if (process.platform === "win32") await run("taskkill", taskkillArgs(pid), { timeout: DAEMON_COMMAND_MS });
+		else process.kill(pid);
+	} catch (error) {
+		// The daemon may have exited between ps and taskkill.
+		if (processAlive(pid)) throw error;
 	}
 	return pid;
 }
