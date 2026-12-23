@@ -342,12 +342,10 @@ describe("what the run leaned on", () => {
 		expect(chip("skills")?.getAttribute("aria-label")).toBe("Skills used: review, how");
 	});
 
-	it("leaves no empty skill wrapper in the folded live card", async () => {
+	it("keeps routed skills out of the live card before the first tool", async () => {
 		await mount([], true, { routedSkills: ["release-check"] });
 		expect(container.querySelector(".omp-execution-group-body:empty")).not.toBeNull();
-		expect(container.querySelector('.omp-work-status[data-state="running"]')).not.toBeNull();
-		await click(container.querySelector(".omp-execution-group-header") as HTMLElement);
-		expect(body()?.textContent).toContain("Skill applied automatically release-check");
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header, .omp-routed-skill")).toBeNull();
 	});
 
 	it.each([true, false])("keeps the skill and memory counts for the finished disclosure (live=%s)", async live => {

@@ -15,7 +15,6 @@ import {
 import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { formatChatDuration } from "../../../shared/chat/duration";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { useFrameSelector } from "../../hooks/use-frame-selector";
 import { useMediaQuery } from "../../hooks/use-media-query";
@@ -33,20 +32,19 @@ import { type SubagentNode, type SubagentsStore, useSubagentsStore } from "../..
 import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { selectToolEntry, type ToolEntry, type ToolsStore, useToolsStore } from "../../stores/tools";
-import { CopyButton } from "../common";
+import { CopyButton, LiveText } from "../common";
 import { toolDiffStats } from "../tools/diff-stats";
 import { replacementEdit } from "../tools/edit-args";
 import { getToolHeader, getToolRenderer, type ToolHeader } from "../tools/index";
 import { isSilentCommand } from "../tools/renderers/BashRenderer";
 import { GenericRenderer, ToolArgumentPath, visibleToolArgs } from "../tools/renderers/GenericRenderer";
 import { lastNonBlankLine } from "../tools/renderers/live-lines";
-import { DiffStatChip, ToolPathTarget } from "../tools/ToolCard";
+import { DiffStatChip, ToolPathTarget, ToolStatusIcon } from "../tools/ToolCard";
 import { ChildrenAtWork, waitsOnChildren } from "./work/ChildrenAtWork";
 import { CoordinationSub } from "./work/CoordinationSub";
 import { isCoordination } from "./work/coordination";
 import { claimDoneMark } from "./work/done-mark";
 import { collapseWaitSteps, selectLiveStep, type WorkStripStep } from "./work/live-step";
-import { durationUnits } from "./work/run-sentence-words";
 import { revealLiveFocus, STAGE_SCROLL_KEYS, StageFollower } from "./work/stage-follow";
 import { useWorkFrameOutgoing, WorkCrossfade } from "./work/WorkCrossfade";
 import { SubagentSurface, WorkMap } from "./work/WorkMap";
@@ -123,7 +121,7 @@ function agentHasOutput(node: SubagentNode, store: SubagentsStore) {
 }
 
 // Only a wait line shares the three slots. A streaming reply or agent lane shows progress outside the list.
-type InlineSteps = "tools" | "progress";
+type InlineSteps = "thinking" | "tools" | "progress";
 export const LivePreviewContext = createContext<InlineSteps | "wait" | null>(null);
 
 /** The top-level card lends its strip row to a lane the reader opened, so only one strip ever shows.
@@ -140,30 +138,26 @@ export function useStageCall(): string | null {
 	return useStore(useContext(StageCallContext) ?? NO_STAGE_CALL, state => state.key);
 }
 
-/**
- * The card's frame before the model's first event: the same head the run then fills,
- * instead of a bare spinner that the card later replaces. A request the model has not
- * answered for a while is said as that wait, not as thinking (`useModelWait`).
- */
-export function WorkCardPending() {
+/** The same single line before the first event and between tool calls. */
+export function WorkProgress({ wait }: { wait?: string | null }) {
 	const t = useT();
-	const motion = !useMediaQuery("(prefers-reduced-motion: reduce)");
+	return (
+		<div className="omp-thinking-block omp-thinking-block--pulse flex items-center text-sc-sm text-(--sc-text-subtle)">
+			<ToolStatusIcon kindIcon={null} runningIndicator="dot" state="running" />
+			{wait ? (
+				<span data-model-wait>{wait}</span>
+			) : (
+				<LiveText className="omp-thinking-state" state="turn" text={t("chat.thinking.live")} />
+			)}
+		</div>
+	);
+}
+
+export function WorkCardPending() {
 	const modelWait = useModelWait();
 	return (
-		<div className={cx("omp-live-step", motion && "omp-work-motion")} data-state="running" data-pending>
-			<div className="omp-work-head">
-				<WorkStatus state="running" label={t("subagent.status.started")} motion={motion} />
-				<div className="omp-work-head-text">
-					<div className="omp-work-narrative" data-model-wait={modelWait ? "" : undefined}>
-						{modelWait ?? t("chat.thinking.live")}
-					</div>
-					<div className="omp-work-sub-shell" data-open="true">
-						<div className="omp-work-sub" aria-hidden>
-							{"\u00a0"}
-						</div>
-					</div>
-				</div>
-			</div>
+		<div className="omp-live-step omp-execution-group-body" data-state="running" data-pending>
+			<WorkProgress wait={modelWait} />
 		</div>
 	);
 }
@@ -183,13 +177,11 @@ export function LiveStepPeek({
 	inlineSteps = null,
 	children,
 	compact = false,
-	compactCounts,
 	findings,
 	mark,
 	liveTail = false,
 	todoSnapshots,
 	notes,
-	runStartedAt,
 	headline,
 }: {
 	thinkingLive: boolean;
@@ -200,14 +192,13 @@ export function LiveStepPeek({
 	state?: WorkGroupState;
 	/** Timestamp of stock's empty aborted reply after this group. */
 	stoppedAt?: number;
-	/** The group's summary row (counts, output meter, step-list toggle), carried in this card's head. */
+	/** The finished group's summary and disclosure. */
 	summaryRow?: ReactNode;
 	/** The live timeline carries its own labels. Keep exceptional waits here. */
 	inlineSteps?: InlineSteps | null;
 	children?: ReactNode;
 	/** Keep the live head, without mounting the full output stage or showing extra rows. */
 	compact?: boolean;
-	compactCounts?: string;
 	/** A finished run's findings (failure cause, Changes), right under the head. */
 	findings?: ReactNode;
 	/** A settled run whose result is not success. Its headline names what failed or remains. */
@@ -216,8 +207,6 @@ export function LiveStepPeek({
 	liveTail?: boolean;
 	todoSnapshots?: readonly TodoSnapshot[];
 	notes?: readonly AgentMessage[];
-	/** When the run began; the head's clock counts the whole run from here (default: its first step). */
-	runStartedAt?: number;
 	/** A finished card's title (goal, todo, task); the neutral state label otherwise. Never the reply. */
 	headline?: string;
 }) {
@@ -300,7 +289,9 @@ export function LiveStepPeek({
 	// Only the shown entry/result is subscribed: unrelated partial results are ignored.
 	const entry = useFrameSelector(tools, s => (surfaceKey ? selectToolEntry(s, surfaceKey) : undefined));
 	const partial = useFrameSelector(tools, s => (surfaceKey ? s.partialResults.get(surfaceKey) : undefined));
-	const reasoning = useFrameSelector(messages, s => (selected === "thinking" ? s.streamingThinking.slice(-600) : ""));
+	const reasoning = useFrameSelector(messages, s =>
+		!inlineSteps && selected === "thinking" ? s.streamingThinking.slice(-600) : "",
+	);
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const stickRef = useRef(true);
 	/** The shown surface marks a focus; programmatic scrolls toward it must not read as the reader's. */
@@ -621,18 +612,6 @@ export function LiveStepPeek({
 	const headState: WorkState = mark ?? (state === "interrupted" ? "stopped" : state);
 	// The step's own clock, or the no-output warning for a silent command that has not exited yet.
 	const stepClock = running ? stallWarning || formatElapsed(now - startTime) : "";
-	// The head counts the whole run, never restarting per step.
-	const runStart =
-		runStartedAt ?? steps.reduce((first, step) => Math.min(first, step.startedAt), Number.POSITIVE_INFINITY);
-	// Orca's turn status while it runs: "Working for 12s" (`NativeChatWorkingStatus`), in Orca's duration words.
-	const runClock =
-		!inlineSteps && !nested && turnIsLive && Number.isFinite(runStart)
-			? t("chat.work.workingFor", {
-					duration: formatChatDuration(Math.max(0, (now - runStart) / 1000), durationUnits(t)),
-				})
-			: "";
-	// Reserved from the first live frame so the head never changes height while the run goes on;
-	// once the run ends it folds away together with the stage.
 	const wasLive = useRef(false);
 	if (turnIsLive) wasLive.current = true;
 	const reserveSub = !nested && wasLive.current;
@@ -742,7 +721,6 @@ export function LiveStepPeek({
 										className="omp-work-sub"
 										title={sub || undefined}
 										aria-hidden={(!sub && !change) || undefined}
-										data-counts={sub || change ? undefined : compactCounts}
 									>
 										{change ? (
 											<span className="flex items-center gap-1.5">
@@ -757,12 +735,7 @@ export function LiveStepPeek({
 							</div>
 						) : null}
 					</div>
-					{summaryRow || runClock ? (
-						<div className="omp-work-head-side">
-							{runClock ? <span className="omp-work-head-clock">{runClock}</span> : null}
-							{summaryRow}
-						</div>
-					) : null}
+					{summaryRow ? <div className="omp-work-head-side">{summaryRow}</div> : null}
 				</div>
 			) : null}
 			{!nested ? findings : null}

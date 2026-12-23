@@ -28,7 +28,6 @@ const { createRoot } = await import("react-dom/client");
 const { ExecutionGroup } = await import("./ExecutionGroup");
 const { ToolCard } = await import("../tools/ToolCard");
 const { WorkNotes } = await import("./work/WorkNotes");
-const { OutputMeter } = await import("./TurnOutputMeter");
 
 const stylesheet = readStyles("components");
 const realLocalStorage = (globalThis as Record<string, unknown>).localStorage;
@@ -131,12 +130,6 @@ describe("work card on a narrow window (#21)", () => {
 		// The crossfade's raised incoming frame otherwise intercepts taps on the title.
 		expect(rule(stylesheet, ".omp-work-head-text")).toContain("isolation: isolate");
 		expect(stylesheet).toMatch(/\.omp-work-head-side \.omp-work-copy \{[^}]*z-index: var\(--sc-z-raised\)/);
-	});
-
-	it("reserves the live title and preview column beside a long clock and meter", () => {
-		const medium = containerBlocks("omp-workspace (max-width: 48rem)");
-		const head = rule(medium, '.omp-execution-group[data-state="running"] > .omp-live-step > .omp-work-head');
-		expect(head).toContain("minmax(min(10rem, 40%), 1fr)");
 	});
 
 	it("folds only the redundant skill chip and its otherwise empty row", () => {
@@ -263,11 +256,10 @@ describe("token rate and count wording (#32)", () => {
 			expect(locale["stats.overview.tokensPerSecond"]).toBe(`{rate} ${unit}`);
 		}
 	});
-	it("spaces Korean counts from their unit", async () => {
+	it("spaces Korean counts from their unit", () => {
 		expect(ko["chat.work.progress"]).toBe("도구 {tools}개 · {tokens} 토큰");
-		setLanguage("ko");
-		await mount(<OutputMeter average estimated={false} rate={68} tokens={8000} />);
-		expect(container.textContent).toBe("· 8.0k 토큰 · 평균 68 tok/s");
+		expect(ko["chat.meter.tokens"]).toBe("{tokens} 토큰");
+		expect(ko["chat.meter.average"]).toBe("평균 {rate} tok/s");
 	});
 });
 

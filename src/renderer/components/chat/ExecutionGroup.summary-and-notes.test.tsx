@@ -93,14 +93,8 @@ describe("summary row on a narrow card", () => {
 		expect(box).toContain("flex-wrap: wrap");
 		expect(box).toContain("height: 1lh");
 		expect(box).toContain("overflow: hidden");
-		expect(rule(".omp-summary-line :is(.omp-execution-group-summary, .omp-output-meter)")).toContain(
-			"display: contents",
-		);
+		expect(rule(".omp-summary-line .omp-execution-group-summary")).toContain("display: contents");
 		expect(rule(".omp-summary-part")).toContain("white-space: nowrap");
-		expect(rule(".omp-output-meter > .omp-summary-part")).toContain("flex: none");
-		expect(
-			rule('.omp-execution-group:not([data-state="running"]) .omp-execution-group-header .omp-summary-line'),
-		).toContain("flex-wrap: wrap");
 		const label = container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label");
 		expect(label?.match(/16s/g)).toHaveLength(1);
 		expect(label).toBe(

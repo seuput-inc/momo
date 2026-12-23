@@ -35,7 +35,7 @@ import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer"
 import { getToolActivity } from "../tools/index";
 import type { WorkTurn } from "./chat-stream-utils";
 import { LiveStepPeek } from "./LiveStepPeek";
-import { formatTokenRate, LiveTurnMeter } from "./TurnOutputMeter";
+import { formatTokenRate } from "./TurnOutputMeter";
 import { revealStep, type StepReveal, StepRevealContext } from "./work/reveal-step";
 import { durationUnits, runSentenceWords } from "./work/run-sentence-words";
 import { useRunOutcome, useRunStores, useTurnScope } from "./work/use-work-run";
@@ -44,7 +44,6 @@ import { type GroupAgent, isInterruptedError, resolveWorkGroup } from "./work/Wo
 import { firstErrorLine, type OperationCall, workVerdict } from "./work/work-checks";
 import { operationLabel, stepOperations, turnScope, workSummaryText } from "./work/work-findings";
 import { finishedHeadline, parseTaskResults, runSpan, transcriptTodoSnapshot } from "./work/work-run";
-import { messageSourceTimestamp } from "./work/work-turn";
 import { isSkippedWork, mergeSkills, skillPromptName } from "./work/work-view";
 
 interface ExecutionGroupProps {
@@ -212,23 +211,14 @@ export function ExecutionGroup({
 	const { outcome, agents } = useRunOutcome(toolCallIds, stoppedAt);
 	// The run's clock as a primitive: a history page prepended or a message committed
 	// elsewhere re-renders only the cards whose own clock it moved.
-	const clockKey = useFrameSelector(messages, state => {
+	const messageSpanMs = useFrameSelector(messages, state => {
 		const entries = tools.getState();
 		const callIds = toolCallIds.flatMap(key => {
 			const id = callIdOfEntryKey(key);
 			return toolCallIds.includes(entries.entryKeyForCallId(id)) ? [id] : [];
 		});
-		const { startedAt, spanMs } = runSpan([state.messages, state.liveMessages], callIds);
-		// A live run still only thinking has no call yet: its clock starts with the reply streaming
-		// now, the same stock message whose first call the clock reads from then on.
-		const thinkingFrom =
-			startedAt === undefined && live && state.streamingMessage
-				? messageSourceTimestamp(state.streamingMessage)
-				: undefined;
-		return `${startedAt ?? thinkingFrom ?? ""}:${spanMs}`;
+		return runSpan([state.messages, state.liveMessages], callIds).spanMs;
 	});
-	const [clockStart = "", clockSpan = "0"] = clockKey.split(":");
-	const clock = { startedAt: clockStart ? Number(clockStart) : undefined, spanMs: Number(clockSpan) };
 	const groupEntries = toolCallIds.flatMap(id => {
 		const entry = selectToolEntry(tools.getState(), id);
 		return entry ? [[id, entry] as const] : [];
@@ -284,10 +274,11 @@ export function ExecutionGroup({
 		stopped: stoppedAt !== undefined,
 		turnFailed: lastOfWork && sharedScope?.failedEnd === true,
 	});
-	const inlineSteps = state === "running" && toolCallIds.length > skipped;
+	const inlineSteps = state === "running";
+	const beforeTools = inlineSteps && toolCallIds.length === skipped;
 	// A visible reply or a detached agent's lane already shows that work continues.
 	const progressVisible = answering || (runningAgents > 0 && !thinkingLive);
-	// Remember the reader's choice for the finished card. Live tools always use the short list.
+	// Remember the reader's choice for the finished card. Every live phase uses the short list.
 	const expanded = requestedExpanded && !inlineSteps;
 	useEffect(() => (reveal && expanded ? revealStep(sectionRef.current, reveal.key) : undefined), [reveal, expanded]);
 	const totalSteps = Math.max(0, stepCount - skipped);
@@ -360,8 +351,7 @@ export function ExecutionGroup({
 	const skillCount = skillNames.size + unnamedSkills;
 	const shownParts: { label: string; icon?: LucideIcon; count?: number }[] = [];
 	const hasLearning = skillCount > 0 || memoryCalls > 0;
-	const showToolCount = hasLearning || (state === "running" && toolCount > 1);
-	if (showToolCount && toolCount) {
+	if (hasLearning && toolCount) {
 		shownParts.push({ label: t("chat.work.toolsOnly", { tools: toolCount, plural: toolCount === 1 ? "" : "s" }) });
 	}
 	if (skillCount) {
@@ -382,15 +372,8 @@ export function ExecutionGroup({
 		if (searches) say(t("chat.process.kind.search", { count: searches, plural: searches === 1 ? "" : "es" }));
 		if (facts.length === produced) say(t("chat.work.stepCount", { total: totalSteps, plural }));
 	}
-	const summary =
-		state === "running" && running > 0
-			? t("chat.process.statusRunning", { running, total: totalSteps, plural })
-			: state === "running" && runningAgents > 0
-				? t("chat.process.statusAgents", { count: runningAgents })
-				: state === "running"
-					? t("chat.process.statusWorking", { total: totalSteps, plural })
-					: facts.join(" · ");
-	const spanMs = clock.spanMs || toolSpanMs;
+	const summary = facts.join(" · ");
+	const spanMs = messageSpanMs || toolSpanMs;
 	// Orca's turn status (`NativeChatWorkingStatus`): a settled run reads "Worked for 1m 3s", "Interrupted after …" or
 	// "Failed after …", in Orca's duration words.
 	const duration = state !== "running" && spanMs > 0 ? formatChatDuration(spanMs / 1000, durationUnits(t)) : null;
@@ -407,7 +390,7 @@ export function ExecutionGroup({
 	// Orca's run header (`NativeChatToolRun`): what the calls did, in first-use order, instead of a step count. A device
 	// call is named by its device (`write xd://lsp` is a lookup, not an edit); agent-desktop's calls are the desktop
 	// steps before it, and a read of `xd://<tool>` docs is no file read.
-	if (!showToolCount) {
+	if (!inlineSteps && !hasLearning) {
 		const runSentence = toolRunSentence(
 			groupEntries.flatMap(([, entry]) =>
 				isSkippedWork(entry) || agentDesktopCall(entry.toolName, entry.args) || isToolDocsRead(entry)
@@ -419,10 +402,10 @@ export function ExecutionGroup({
 							},
 						],
 			),
-			{ live: state === "running" },
+			{ live: false },
 			runSentenceWords(t),
 		);
-		if (state !== "running" && desktopFact) shownParts.push({ label: desktopFact });
+		if (desktopFact) shownParts.push({ label: desktopFact });
 		if (runSentence) shownParts.push({ label: runSentence });
 		if (!shownParts.length) shownParts.push({ label: t("chat.work.stepCount", { total: totalSteps, plural }) });
 	}
@@ -469,7 +452,8 @@ export function ExecutionGroup({
 	const lanes = new Set(agents.map(agent => agent.id));
 	const shownNotes = notes?.filter(note => !settlesLanesOnly(note, lanes));
 	const counts = shownParts.map(part => part.label).join(" · ");
-	// Only hand off focus if the element disappearing from this card owned it.
+	// The body changes key when the first tool replaces the reasoning row. Restore focus
+	// only if the disappearing row or summary owned it.
 	const restoreFocus = useRef(false);
 	const trackFocus = useCallback((element: HTMLElement | null) => {
 		if (!element) return;
@@ -484,10 +468,14 @@ export function ExecutionGroup({
 		if (!section || section.ownerDocument.activeElement !== section.ownerDocument.body) return;
 		section
 			.querySelector<HTMLElement>(
-				inlineSteps ? ".omp-execution-group-body .omp-tool-header" : ".omp-execution-group-header",
+				beforeTools
+					? ".omp-thinking-header"
+					: inlineSteps
+						? ".omp-execution-group-body .omp-tool-header"
+						: ".omp-execution-group-header",
 			)
 			?.focus({ preventScroll: true });
-	}, [inlineSteps]);
+	}, [inlineSteps, beforeTools]);
 	const toggle = () => {
 		if (expanded) setReveal(null);
 		onExpandedChange(!expanded);
@@ -512,7 +500,7 @@ export function ExecutionGroup({
 		>
 			{/* Keep the time and activity on one line. A narrow header drops whole facts
 			    from the end, while its accessible name still reads every one. */}
-			<span className={cx("omp-summary-line", state !== "running" && hasLearning && "@container/activity flex-1")}>
+			<span className={cx("omp-summary-line", hasLearning && "@container/activity flex-1")}>
 				<span className="omp-summary-facts">
 					{toggleDuration ? (
 						<span className="omp-summary-part omp-execution-group-duration tabular-nums text-(--sc-text-subtle)">
@@ -520,7 +508,7 @@ export function ExecutionGroup({
 						</span>
 					) : null}
 					{shownParts.length ? (
-						<span className="omp-execution-group-summary" role={state === "running" ? undefined : "status"}>
+						<span className="omp-execution-group-summary" role="status">
 							{shownParts.map(({ label, icon: Icon, count }, index) => (
 								<span className="omp-summary-part" key={label}>
 									{index ? " · " : null}
@@ -540,7 +528,6 @@ export function ExecutionGroup({
 						</span>
 					) : null}
 				</span>
-				{state === "running" ? <LiveTurnMeter /> : null}
 			</span>
 			<ChevronRight
 				aria-hidden="true"
@@ -839,7 +826,7 @@ export function ExecutionGroup({
 		}
 	}
 	const findings =
-		metrics.length || usageText ? (
+		!inlineSteps && (metrics.length || usageText) ? (
 			<WorkMetrics
 				facts={metrics}
 				folded={!expanded}
@@ -852,7 +839,6 @@ export function ExecutionGroup({
 				}
 			/>
 		) : null;
-	const canCopy = state !== "running";
 
 	return (
 		<WorkFrame
@@ -863,19 +849,18 @@ export function ExecutionGroup({
 			ref={sectionRef}
 		>
 			<LiveStepPeek
-				inlineSteps={inlineSteps ? (progressVisible ? "progress" : "tools") : null}
+				inlineSteps={
+					!inlineSteps ? null : progressVisible ? "progress" : beforeTools && thinkingLive ? "thinking" : "tools"
+				}
 				compact={!expanded && (state === "running" || (state === "complete" && !mark))}
 				mark={mark}
-				compactCounts={toolCount ? counts : undefined}
 				summaryRow={
-					canCopy ? (
+					!inlineSteps ? (
 						<>
 							{copyButton}
 							{header}
 						</>
-					) : (
-						header
-					)
+					) : null
 				}
 				findings={findings}
 				thinkingLive={thinkingLive}
@@ -886,11 +871,14 @@ export function ExecutionGroup({
 				todoSnapshots={todo ? [todo] : undefined}
 				notes={shownNotes}
 				headline={headline}
-				runStartedAt={clock.startedAt}
 			>
 				{(live || inlineSteps || expanded) && (
 					<StepRevealContext.Provider value={reveal}>
-						<div className="omp-execution-group-body" ref={inlineSteps ? trackFocus : undefined}>
+						<div
+							className="omp-execution-group-body"
+							key={beforeTools ? "initial" : "steps"}
+							ref={inlineSteps ? trackFocus : undefined}
+						>
 							{expanded && routedSkills?.length
 								? routedSkills.map(name => (
 										<div

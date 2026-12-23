@@ -40,6 +40,7 @@ async function flushFrame() {
 const { createRoot } = await import("react-dom/client");
 const { ExecutionGroup } = await import("./ExecutionGroup");
 const { LiveStepPeek } = await import("./LiveStepPeek");
+const { ReasoningRow } = await import("./reasoning/ReasoningRow");
 const { ToolCard } = await import("../tools/ToolCard");
 // The edit and write bodies are their own chunk (tools/index.tsx); the app loads them in its first idle moment.
 await (await import("../tools")).preloadFileChangeRenderers();
@@ -139,11 +140,12 @@ async function toggleWork() {
 describe("ExecutionGroup", () => {
 	for (const focused of [true, false]) {
 		it(`keeps focus on the ${focused ? "card" : "other control"} across the first tool and completion`, async () => {
-			await mount([], true);
+			useMessagesStore.setState({ streamingThinking: "Planning." });
+			await mount([], true, <ReasoningRow live />);
 			const disclosure = () => container.querySelector<HTMLButtonElement>(".omp-execution-group-header");
 			const other = document.createElement("button");
 			document.body.appendChild(other);
-			let active: HTMLElement | null = focused ? disclosure() : other;
+			let active: HTMLElement | null = focused ? container.querySelector(".omp-thinking-header") : other;
 			Object.defineProperty(document, "activeElement", {
 				configurable: true,
 				get: () => (active?.isConnected ? active : document.body),
@@ -169,7 +171,7 @@ describe("ExecutionGroup", () => {
 				expect(document.activeElement).toBe(focused ? target : other);
 			};
 			try {
-				expect(disclosure()).not.toBeNull();
+				expect(disclosure()).toBeNull();
 				await render(true);
 				expect(disclosure()).toBeNull();
 				expect(container.querySelector(".omp-live-step > [role=status]")?.textContent).toBe("");
@@ -204,7 +206,7 @@ describe("ExecutionGroup", () => {
 	it("leaves the body empty until a step arrives", async () => {
 		await mount([], true, null);
 		expect(container.querySelector(".omp-execution-group-body:empty")).not.toBeNull();
-		expect(container.querySelector(".omp-work-head")).not.toBeNull();
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();
 	});
 
 	it("shows the interruption and omits the earlier failure from the header", async () => {

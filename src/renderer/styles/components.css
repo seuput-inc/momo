@@ -2069,40 +2069,10 @@ html[data-input="touch"]
 	margin-inline-start: 0;
 }
 
-/* A running turn's title line keeps its clock and its chevron at its end at every width (sheets B1, B2, C1): on a
-   narrow transcript the sentence of counts steps aside (still said to a screen reader) instead of taking a line of
-   its own under the title. */
 @container omp-workspace (max-width: 48rem) {
-	.omp-execution-group[data-state="running"] > .omp-live-step > .omp-work-head {
-		grid-template-columns: var(--sc-icon-sm) minmax(min(10rem, 40%), 1fr) minmax(0, max-content);
-	}
-	.omp-execution-group[data-state="running"] > .omp-live-step > .omp-work-head > .omp-work-head-side {
-		grid-column: auto;
-		justify-content: flex-end;
-		margin-block-start: calc((var(--sc-work-head-line) - var(--sc-control-sm)) / 2);
-	}
 	/* Let the one-line summary drop whole counts before abbreviating every one. */
 	.omp-execution-group .omp-summary-facts {
 		display: contents;
-	}
-}
-
-@container omp-workspace (max-width: 32rem) {
-	.omp-execution-group[data-state="running"]
-		> .omp-live-step
-		> .omp-work-head
-		> .omp-work-head-side
-		.omp-summary-line {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
-	}
-	/* On a phone the counts can use the head's reserved second line when no step detail needs it. */
-	.omp-execution-group .omp-work-sub[data-counts]::before {
-		content: attr(data-counts);
-		font-size: var(--sc-font-xs);
 	}
 }
 

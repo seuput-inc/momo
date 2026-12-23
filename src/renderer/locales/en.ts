@@ -3539,8 +3539,6 @@ export const en: Record<string, string> = {
 	"chat.newSince": "New",
 	"chat.newSinceAnnouncement": "New messages arrived while you were away",
 	"chat.process.title": "Steps",
-	"chat.process.statusRunning": "{running} running · {total} step{plural}",
-	"chat.process.statusWorking": "Working · {total} step{plural}",
 	"chat.process.statusAgents": "{count} agent{plural} working",
 	"chat.process.kind.read": "Read {count} file{plural}",
 	"chat.process.kind.search": "{count} search{plural}",
@@ -3752,7 +3750,6 @@ export const en: Record<string, string> = {
 	"chat.duration.s": "s",
 	"chat.duration.m": "m",
 	"chat.duration.h": "h",
-	"chat.work.workingFor": "Working for {duration}",
 	"chat.work.interruptedAfter": "Interrupted after {duration}",
 	"chat.work.failedAfter": "Failed after {duration}",
 	"chat.run.pair": "{first} and {second}",
@@ -3835,11 +3832,9 @@ export const en: Record<string, string> = {
 	"chat.turnMeta.cacheWriteTokens": "{count} cache write tokens",
 	"chat.turnMeta.requests": "{count} requests",
 	"chat.meter.tokens": "{tokens} tokens",
-	"chat.meter.tokensEstimated": "~{tokens} tokens",
 	"chat.meter.rate": "{rate} tok/s",
 	"chat.meter.average": "avg {rate} tok/s",
 	"chat.meter.estimatedTitle": "Output tokens, estimated from the streamed text",
-	"chat.meter.reportedTitle": "Output tokens reported by the provider",
 
 	// Keyboard shortcuts (Settings › Keyboard)
 	"hotkeys.empty": "No matching shortcuts",

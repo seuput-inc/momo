@@ -62,7 +62,7 @@ afterEach(async () => {
 });
 
 describe("TurnStatusRow", () => {
-	it("a normal wait is the work card's own head, announced once for screen readers", async () => {
+	it("shows a single pending line without a work header and announces the wait once", async () => {
 		useSessionStore.setState({ awaitingModelSince: Date.now() - 5_000 });
 		await mount(<TurnStatusRow />);
 
@@ -70,8 +70,8 @@ describe("TurnStatusRow", () => {
 		expect(status?.textContent).toBe("Waiting for model response…");
 		expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
 		const card = container.querySelector(".omp-live-step[data-pending]");
-		expect(card?.querySelector(".omp-work-narrative")?.textContent).toBe("Thinking…");
-		// No bare spinner before the card: the head is already there.
+		expect(card?.querySelector(".omp-thinking-state")?.textContent).toBe("Thinking…");
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();
 		expect(container.querySelectorAll(".animate-spin")).toHaveLength(0);
 	});
 
@@ -99,10 +99,12 @@ describe("TurnStatusRow", () => {
 		const streaming = frameOf(container.querySelector(".omp-live-step"));
 		expect(streaming.length).toBeGreaterThan(0);
 		expect(pending).toEqual(streaming);
-		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("Thinking…");
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();
+		expect(container.querySelectorAll(".omp-thinking-state")).toHaveLength(1);
+		expect(container.querySelector(".omp-thinking-state")?.textContent).toBe("Thinking…");
 	});
 
-	it("keeps the turn working without calling a finalized reasoning step live", async () => {
+	it("keeps a single progress row after reasoning ends and before the first tool", async () => {
 		await mount(
 			<ProcessGroup
 				expanded
@@ -116,8 +118,9 @@ describe("TurnStatusRow", () => {
 				rowKey="completed-reasoning"
 			/>,
 		);
-		expect(container.querySelector(".omp-thinking-state")?.textContent).toBe("Thought");
-		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("Working…");
+		expect(container.querySelector(".omp-work-head, .omp-execution-group-header")).toBeNull();
+		expect(container.querySelectorAll(".omp-thinking-state")).toHaveLength(1);
+		expect(container.querySelector(".omp-thinking-header")).toBeNull();
 	});
 
 	it("renders nothing when the wait rides on the turn's last work row", async () => {
@@ -126,7 +129,7 @@ describe("TurnStatusRow", () => {
 		expect(container.childElementCount).toBe(0);
 	});
 
-	it("a long wait stays the plain pending head: no elapsed clock, warning, or recovery buttons", async () => {
+	it("keeps a long wait on one line without a work clock or recovery buttons", async () => {
 		useSessionStore.setState({ awaitingModelSince: Date.now() - 1_013_000 });
 		await mount(<TurnStatusRow />);
 		expect(container.querySelector(".omp-work-head-clock")).toBeNull();
