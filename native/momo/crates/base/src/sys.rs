@@ -135,6 +135,55 @@ pub fn final_file_path(file: &std::fs::File) -> std::io::Result<std::path::PathB
     }
 }
 
+/// Deletes the file of this open handle, which must have DELETE access; its name is gone once the handle closes.
+#[cfg(windows)]
+pub fn remove_open_file(file: &std::fs::File) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(
+            handle: *mut c_void,
+            class: i32,
+            info: *const c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const FILE_DISPOSITION_INFO: i32 = 4;
+    const FILE_DISPOSITION_INFO_EX: i32 = 21;
+    // FILE_DISPOSITION_FLAG_DELETE | _POSIX_SEMANTICS | _IGNORE_READONLY_ATTRIBUTE
+    let flags = 0x1_u32 | 0x2 | 0x10;
+    // SAFETY: `file` owns the handle; `flags` is a FILE_DISPOSITION_INFO_EX of the size passed.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FILE_DISPOSITION_INFO_EX,
+            (&raw const flags).cast(),
+            4,
+        )
+    };
+    if done != 0 {
+        return Ok(());
+    }
+    // A file system without the newer call (FAT, some shares) knows the plain one.
+    let delete = 1_u8;
+    // SAFETY: as above; `delete` is a FILE_DISPOSITION_INFO, one BOOLEAN.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FILE_DISPOSITION_INFO,
+            (&raw const delete).cast(),
+            1,
+        )
+    };
+    if done != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 // Main supplies resolved paths; pass long drive and UNC paths in the same namespace as Node.
 #[cfg(any(windows, test))]
 fn wide_path(path: &str) -> std::io::Result<Vec<u16>> {

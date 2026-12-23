@@ -166,7 +166,7 @@ Acquire(o) ==
     /\ UNCHANGED <<kind, own, hook, world, auto, person>>
 
 \* @code native/momo/crates/core/src/pool/windows.rs:715-773 acquire_slot: blocked, the fence (removing::way), and the last deleted/changing check, up to the reserved entry without an await
-\* @code native/momo/crates/core/src/pool/removing.rs:177-237 way: a yielding claim is wanted, a committed one refuses, and so does a folder a removal deleted
+\* @code native/momo/crates/core/src/pool/removing.rs:178-238 way: a yielding claim is wanted, a committed one refuses, and so does a folder a removal deleted
 Admit(o) ==
     /\ pc[o] = "admit"
     /\ IF fence \in {"yielding", "wanted"}
@@ -183,7 +183,7 @@ Admit(o) ==
                ELSE Go(o, "reserved") /\ UNCHANGED <<marks, ghosts>>
     /\ UNCHANGED <<kind, own, hook, folder, session, removed, mutating, auto, person>>
 
-\* @code native/momo/crates/core/src/pool/removing.rs:220-226 way: waits until the claim is dropped (YIELD_WAIT), then the admission starts over
+\* @code native/momo/crates/core/src/pool/removing.rs:221-227 way: waits until the claim is dropped (YIELD_WAIT), then the admission starts over
 Released(o) ==
     /\ pc[o] = "waiting" /\ fence # "wanted"
     /\ Go(o, "admit")
@@ -242,7 +242,7 @@ Checkout ==
     /\ Auto(IF ~own \/ folder = "gone" THEN "rejudge" ELSE IF Tabs # {} \/ Asked THEN "rest" ELSE "claim")
     /\ Others /\ UNCHANGED <<world, ghosts>>
 
-\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:599-603 claim_beside: a yielding claim, then the open folders; both are read without an await between them
+\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:600-605 claim_beside: a yielding claim, then the open folders; both are read without an await between them
 Claim ==
     /\ auto = "claim"
     /\ IF fence # "none" \/ Tabs # {} \/ folder = "gone"
@@ -250,7 +250,7 @@ Claim ==
        ELSE Auto("landing") /\ fence' = "yielding"
     /\ Others /\ UNCHANGED <<folder, session, removed, mutating, ghosts>>
 
-\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:709-718 remove_worker: only a clean, landed worktree, and the last word before an archive hook runs
+\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:711-720 remove_worker: only a clean, landed worktree, and the last word before an archive hook runs
 Landing ==
     /\ auto = "landing"
     /\ \/ Auto(IF hook THEN "ask1" ELSE "ask2")
@@ -273,28 +273,28 @@ SwapStep(at, then) ==
        ELSE Auto(then) /\ fence' = "committed" /\ UNCHANGED ghosts
     /\ Others /\ UNCHANGED <<folder, session, removed, mutating>>
 
-\* @code native/momo/crates/core/src/pool/removing.rs:137-139 Claim::commit: committed already is the answer, else whoever is asked for goes first
+\* @code native/momo/crates/core/src/pool/removing.rs:138-140 Claim::commit: committed already is the answer, else whoever is asked for goes first
 AskBeforeHook == AskStep("ask1", "swap1", "hook")
-\* @code native/momo/crates/core/src/pool/removing.rs:140-142 Claim::commit: the compare-and-swap before the archive hook
+\* @code native/momo/crates/core/src/pool/removing.rs:141-143 Claim::commit: the compare-and-swap before the archive hook
 SwapBeforeHook == SwapStep("swap1", "hook")
-\* @code native/momo/crates/core/src/pool/removing.rs:137-139 Claim::commit: committed already is the answer, else whoever is asked for goes first
+\* @code native/momo/crates/core/src/pool/removing.rs:138-140 Claim::commit: committed already is the answer, else whoever is asked for goes first
 AskBeforeGit == AskStep("ask2", "swap2", "git")
-\* @code native/momo/crates/core/src/pool/removing.rs:140-142 Claim::commit: the compare-and-swap before git, when no hook ran
+\* @code native/momo/crates/core/src/pool/removing.rs:141-143 Claim::commit: the compare-and-swap before git, when no hook ran
 SwapBeforeGit == SwapStep("swap2", "git")
 
-\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:719-724 remove_worker: the archive hook takes the worktree apart; a failed one keeps it
+\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:721-726 remove_worker: the archive hook takes the worktree apart; a failed one keeps it
 HookStarts ==
     /\ auto = "hook" /\ folder = "whole" /\ folder' = "part"
     /\ Others /\ UNCHANGED <<session, fence, removed, mutating, auto, ghosts>>
 
-\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:719-724 remove_worker: the archive hook takes the worktree apart; a failed one keeps it
+\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:721-726 remove_worker: the archive hook takes the worktree apart; a failed one keeps it
 HookEnds ==
     /\ auto = "hook" /\ folder = "part"
     /\ \/ Auto("ask2") /\ UNCHANGED ghosts
        \/ Auto("keep") /\ trouble' = TRUE /\ UNCHANGED <<refused, lost, wavered>>   \* the hook failed
     /\ Others /\ UNCHANGED world
 
-\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:725 remove_worker: git removes the worktree, or its own last check keeps it
+\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:727 remove_worker: git removes the worktree, or its own last check keeps it
 GitRemoves ==
     /\ auto = "git" /\ Auto("drop") /\ folder' = "gone" /\ removed' = TRUE
     /\ Others /\ UNCHANGED <<session, fence, mutating, ghosts>>
@@ -305,7 +305,7 @@ GitKeeps ==
     /\ trouble' = (trouble \/ folder = "part") /\ UNCHANGED <<refused, lost, wavered>>
     /\ Others /\ UNCHANGED world
 
-\* @code native/momo/crates/core/src/pool/removing.rs:147-165 Claim::drop: lets the folder go, and remembers one it deleted
+\* @code native/momo/crates/core/src/pool/removing.rs:148-166 Claim::drop: lets the folder go, and remembers one it deleted
 DropClaim ==
     /\ auto \in {"drop", "keep"} /\ Auto(IF auto = "drop" THEN "rejudge" ELSE "rest")
     /\ fence' = "none"
@@ -376,14 +376,14 @@ PersonRemoves ==
     /\ person' = "git" /\ fence' = "committed"
     /\ ByHand /\ UNCHANGED <<folder, session, removed, mutating, pc>>
 
-\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:928-933 the page's removal: git removes the worktree under the claim, or refuses
+\* @code native/momo/crates/core/src/pool/desktop_gui/repository.rs:930-935 the page's removal: git removes the worktree under the claim, or refuses
 PersonGit ==
     /\ person = "git" /\ person' = "drop"
     /\ \/ folder' = "gone" /\ removed' = TRUE
        \/ UNCHANGED <<folder, removed>>
     /\ ByHand /\ UNCHANGED <<session, fence, mutating, pc>>
 
-\* @code native/momo/crates/core/src/pool/removing.rs:147-165 Claim::drop: lets the folder go, and remembers one it deleted
+\* @code native/momo/crates/core/src/pool/removing.rs:148-166 Claim::drop: lets the folder go, and remembers one it deleted
 PersonDrops ==
     /\ person = "drop" /\ person' = "rest" /\ fence' = "none"
     /\ ByHand /\ UNCHANGED <<folder, session, removed, mutating, pc>>

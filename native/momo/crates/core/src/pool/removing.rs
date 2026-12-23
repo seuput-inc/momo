@@ -93,6 +93,7 @@ impl Claim {
     /// None while another removal holds `path` or a restore fills it. `yields`: opens win until `commit`.
     pub(super) fn take(ctx: &Ctx, path: &Path, yields: bool) -> Option<Claim> {
         let removing = disk::Removing::begin(path)?;
+        let path = removing.path().to_path_buf();
         let state = Arc::new(AtomicU8::new(if yields { YIELDING } else { COMMITTED }));
         let (sender, held) = watch::channel(());
         let fence = Fence {
@@ -101,17 +102,17 @@ impl Claim {
         };
         ctx.with(|pool| {
             let fences = &mut pool.desktop.as_mut()?.removing;
-            if fences.held.contains_key(path) {
+            if fences.held.contains_key(&path) {
                 return None;
             }
-            fences.held.insert(path.into(), fence);
+            fences.held.insert(path.clone(), fence);
             Some(())
         })?;
         Some(Claim {
             ctx: ctx.clone(),
-            path: path.into(),
-            state,
             checkout: path.join(".git").exists(),
+            path,
+            state,
             inside: false,
             _held: sender,
             _removing: removing,

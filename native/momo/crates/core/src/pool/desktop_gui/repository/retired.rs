@@ -452,6 +452,7 @@ impl Pass<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{pause, paused_at};
     use super::*;
     use crate::git::{repo_at, run::test_support::git, sh};
     use std::fs;
@@ -488,12 +489,12 @@ mod tests {
             dir: &dir,
         };
         before(&tree).await;
-        let (at, go) = super::super::tests::pause(&path);
+        let (at, go) = pause(&path);
         let listed = tree.clone();
         let listed: Box<dyn Fn() -> serde_json::Value> = Box::new(move || rows(&listed));
         let run = desktop_control::LISTED.scope(listed, pass.run());
-        let (run, ()) = tokio::join!(run, async {
-            at.await.unwrap();
+        let (run, ()) = tokio::join!(paused_at(&path, run), async {
+            at.await.expect("the pass never judged the worktree");
             go.send(()).unwrap();
             meanwhile(&ctx, &tree).await;
         });

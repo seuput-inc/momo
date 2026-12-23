@@ -458,7 +458,9 @@ async fn a_session_moves_to_no_folder_a_removal_has() {
 async fn a_session_that_landed_or_moved_is_known_to_the_next_removal() {
     let _guard = crate::TEST_LOCK.lock().await;
     let world = World::new();
-    let came = |name: &str| momo_base::disk::arrived().contains(&world.profile.join(name));
+    // Noted as every folder is compared: on Windows without `canonicalize`'s `\\?\`, which this profile has.
+    let folder = |name: &str| momo_base::fs::disk::spelled(&world.profile.join(name));
+    let came = |name: &str| momo_base::disk::arrived().contains(&PathBuf::from(folder(name)));
     assert!(!came("one") && !came("two"));
     world.hand_back().await.unwrap();
     assert!(came("one") && !came("two"));
