@@ -407,7 +407,7 @@ fn subscription_cost_uses_uncached_input_and_preserves_provider_deltas() {
         bill(ClaudeCode, "claude-sonnet-4-6", 40000, Some(0.)),
         Some(0.)
     );
-    assert_eq!(bill(Antigravity, "gemini-helium", 40000, None), None);
+    assert_eq!(bill(Antigravity, "gemini-unpriced", 40000, None), None);
 }
 
 #[test]
