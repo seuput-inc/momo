@@ -15,7 +15,7 @@ import {
 	textOf,
 } from "./bridge-restore-fixture";
 import { nativeBinPath } from "./native-bin";
-import { INSTALLED_OMP as omp, stockSource } from "./test-bridge-probe";
+import { INSTALLED_OMP as omp, runStock, stockSource } from "./test-bridge-probe";
 
 /**
  * A relaunch continues a turn that Momo's quit cut while omp was preparing its next model request (bridge
@@ -272,6 +272,15 @@ describe.skipIf(!existsSync(omp))(
  * file, so the counter says how often it ran.
  */
 describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock omp", () => {
+	function checkFailedBatch(t: T, results: Entry[]) {
+		const diagnostics = stockSource("pi-coding-agent", "session/exit-diagnostics.ts");
+		const replay = !runStock<boolean>(
+			`console.log(typeof (await import(${JSON.stringify(diagnostics)})).lastBatchStarted === "function");`,
+		);
+		t.expect(results).toHaveLength(replay ? 2 : 1);
+		if (replay) t.expect(textOf(results[1]?.message?.content)).toContain("Not run again: this bash call");
+	}
+
 	async function cutCommand(t: T, script: (counter: string) => string, end: "quit" | "kill") {
 		const { expect } = t;
 		const { isolated, root } = testFolders(t, "once");
@@ -311,8 +320,12 @@ describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock om
 	it("never runs a command again that failed while the stop waited for it", async t => {
 		const { expect } = t;
 		const { results, runs } = await cutCommand(t, counter => `echo ran >> "${counter}"; sleep 2; exit 3`, "quit");
-		expect(results()).toHaveLength(1);
-		expect(textOf(results()[0]?.message?.content)).toContain("[exit code 3]");
+		checkFailedBatch(t, results());
+		const bash = stockSource("pi-coding-agent", "tools/details/bash.ts");
+		const notice = runStock<string>(
+			`console.log(JSON.stringify((await import(${JSON.stringify(bash)})).formatExitCodeNotice(3)));`,
+		);
+		expect(textOf(results()[0]?.message?.content)).toContain(notice);
 		expect(runs()).toBe(1);
 	}, 240_000);
 
@@ -320,7 +333,7 @@ describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock om
 		const { expect } = t;
 		// The killed omp leaves its command running on Windows: a short one, so it lets the test's folders go.
 		const { results, runs } = await cutCommand(t, counter => `echo ran >> "${counter}"; sleep 8`, "kill");
-		expect(results()).toHaveLength(1);
+		checkFailedBatch(t, results());
 		expect(textOf(results()[0]?.message?.content)).toContain("its outcome is unknown");
 		expect(runs()).toBe(1);
 	}, 240_000);

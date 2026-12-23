@@ -25,7 +25,11 @@ for (const name of ["ecc", "golang-patterns", "django-tdd"]) {
 		read[name] = `error: ${error instanceof Error ? error.message : String(error)}`;
 	}
 }
-const commands: { name: string; source: string }[] = await buildAvailableSlashCommands(session);
+// Newer stock requires the RPC UI host's capabilities. Older versions take an optional command loader here.
+const commands: { name: string; source: string }[] = await buildAvailableSlashCommands(
+	session,
+	buildAvailableSlashCommands.length >= 2 ? { plan: true, loop: true, goal: true } : undefined,
+);
 const breakdown = await session.getContextBreakdown();
 console.log(
 	JSON.stringify({
