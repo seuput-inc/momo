@@ -186,6 +186,9 @@ pub(super) struct Entry {
     pub session_generation: u64,
     /// The tab is going on in another session (`routes/session_change.rs`).
     pub session_change: Option<super::routes::SessionChange>,
+    /// Cancelled in the step the tab starts to go on in another session, and another one from there: work that must
+    /// end with the session it was started for (`Ctx::close_tab`) runs in it.
+    pub session_scope: crate::server::Scope,
     /// The session the tab let go of before anything named the next one.
     pub left_session: Option<String>,
     /// A Home open can be travelling to the host while its CLI names this conversation.
@@ -312,6 +315,7 @@ impl Entry {
             session_file: None,
             session_generation: seq,
             session_change: None,
+            session_scope: crate::server::Scope::detached(),
             left_session: None,
             provisional_file: None,
             backend: None,

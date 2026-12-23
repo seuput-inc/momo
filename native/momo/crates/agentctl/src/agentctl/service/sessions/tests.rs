@@ -3514,3 +3514,105 @@ async fn a_cancelled_stop_takes_its_closing_mark_along() {
     assert!(!control.mem().closing.contains("c1"));
     control.host.port().close();
 }
+
+/// F21: a close nobody asked for keeps to its own mark. Dropped midway it leaves none, and one that ends late never
+/// takes the mark of a later close of the same tab.
+#[tokio::test]
+async fn an_automatic_close_takes_only_its_own_closing_mark_along() {
+    for (id, dropped) in [(73_211, true), (73_212, false)] {
+        let mut child = tab("c1", "/s/c_cccc3333.jsonl");
+        child["autoClosable"] = json!(true);
+        child["webEdits"] = json!("unreported");
+        child["lastRun"] = json!({ "id": 1, "stopReason": "stop" });
+        child["closeTurn"] = json!({ "pool": 1, "entry": 1, "turn": 1 });
+        let later = Arc::new(std::sync::OnceLock::<AgentControl>::new());
+        let other = later.clone();
+        let (control, asked) = rig(
+            id,
+            vec![tab("a", "/s/x_1.jsonl"), child],
+            json!({ "parents": { "c1": { "callerTabId": "a" } } }),
+            move |method, args| match method {
+                "release" if dropped => Err(NO_ANSWER.into()),
+                // The tab was released and is closed again by someone else before this close hears its answer.
+                "release" => {
+                    let control = other.get().unwrap();
+                    assert!(control.mem().closing.remove("c1"));
+                    assert!(control.begin_closing("c1"));
+                    Ok(json!(false))
+                }
+                method => main_of(method, args),
+            },
+        );
+        assert!(later.set(control.clone()).is_ok());
+        {
+            let close = control.close_orphans(vec!["c1".into()], None);
+            tokio::pin!(close);
+            if dropped {
+                let reached = async {
+                    while names(&asked, "release").is_empty() {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                };
+                tokio::select! {
+                    () = &mut close => panic!("the close was never answered"),
+                    () = reached => {}
+                }
+                assert!(control.mem().closing.contains("c1"));
+            } else {
+                close.await;
+            }
+        }
+        assert_eq!(names(&asked, "release").len(), 1);
+        assert_eq!(control.mem().closing.contains("c1"), !dropped);
+        control.host.port().close();
+    }
+}
+
+/// F21: the background session of an app action is marked while it is up. An action that is dropped midway (its call
+/// was cancelled) closes it all the same, and neither its mark nor its count stays.
+#[tokio::test]
+async fn a_cancelled_app_command_closes_its_background_session_and_leaves_no_mark() {
+    for (id, status) in [(73_213, "ready"), (73_214, "starting")] {
+        let mut utility = tab("util0001", "/s/u_uuuu4444.jsonl");
+        utility["device"] = json!("dev-studio");
+        utility["hidden"] = json!(true);
+        utility["status"] = json!(status);
+        let (control, asked) = rig(
+            id,
+            vec![tab("a", "/s/x_1.jsonl"), utility],
+            json!({ "devices": [{ "id": "dev-studio", "name": "Studio", "state": "online" }] }),
+            |method, args| match method {
+                "spawn" => Ok(json!({ "tabId": "util0001" })),
+                "command" => Err(NO_ANSWER.into()),
+                "deleteSession" => Ok(Value::Null),
+                other => main_of(other, args),
+            },
+        );
+        {
+            let command = json!({ "type": "get_state" });
+            let call = control.rpc_on("a", "Studio", &command);
+            tokio::pin!(call);
+            let reached = async {
+                while !control.mem().closing.contains("util0001")
+                    || status == "ready" && names(&asked, "command").is_empty()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            };
+            tokio::select! {
+                _ = &mut call => panic!("{status}: main never answered"),
+                () = reached => {}
+            }
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while names(&asked, "deleteSession").is_empty() || !control.mem().closing.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{status}: the background session stayed"));
+        assert!(control.mem().utility_tabs.is_empty(), "{status}");
+        assert!(control.mem().app_runs.is_empty(), "{status}");
+        control.host.port().close();
+    }
+}

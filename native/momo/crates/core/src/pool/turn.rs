@@ -370,6 +370,8 @@ impl TurnTicket {
         }) {
             return Err(disconnected());
         }
+        // An account is chosen for one conversation. Nothing awaits between here and the switch's own reservation.
+        ctx.with(|pool| self.same_session(pool))?;
         if decision["action"] == "stay" {
             return Ok(None);
         }

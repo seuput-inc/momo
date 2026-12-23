@@ -49,7 +49,7 @@ pub(crate) use tests::{mail_sender, mail_sender_with_upload};
 mod watch;
 mod worker_opener;
 
-pub use app::{ServicePorts, command_timeout};
+pub use app::{ServicePorts, UtilityTab, command_timeout};
 pub(super) use items::ReviewTarget;
 pub use items::{item_request_key, waits_for};
 

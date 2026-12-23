@@ -11,7 +11,7 @@ use crate::agent::journal::is_pending_native_id;
 use crate::agentctl::service::host::canonical_local_path_key;
 use crate::pool::state::{Ctx, Entry, Owner, Pool, R, owner_key};
 use crate::pool::windows::AcquireRefusal;
-use crate::server::Fault;
+use crate::server::{Fault, Scope};
 use crate::sessions::deleted::Opening;
 use crate::sidecar::{LocalCommand, LocalLane};
 
@@ -49,6 +49,18 @@ pub(in crate::pool) fn target_changed() -> Fault {
         "target_changed",
         "The tab went on in another session, so nothing was done to it.",
     )
+}
+
+impl Entry {
+    /// Whether the tab holds the session of `generation` and is not on its way to another one.
+    pub(in crate::pool) fn in_session(&self, generation: u64) -> bool {
+        self.session_generation == generation && self.session_change.is_none()
+    }
+
+    /// Ends what runs for the session the tab holds (`Entry::session_scope`).
+    fn end_session_scope(&mut self) {
+        std::mem::replace(&mut self.session_scope, Scope::detached()).cancel();
+    }
 }
 
 fn changing() -> Fault {
@@ -93,6 +105,7 @@ impl Pool {
         let generation = self.next_seq();
         if let Some(entry) = self.by_seq_mut(seq) {
             entry.session_generation = generation;
+            entry.end_session_scope();
             // The next file only names the conversation it is in from here on.
             entry.left_session = None;
         }
@@ -171,7 +184,7 @@ impl Ctx {
         let backend = self.with(|pool| pool.entry(tab).and_then(|e| e.backend));
         // From its first step on, an automatic retirement leaves the session alone.
         let opening = target.map(|path| Opening::begin(path, backend));
-        let (seq, token, from, generation) = self.with(|pool| {
+        let claimed = self.with(|pool| {
             let entry = pool
                 .entry(tab)
                 .filter(|e| {
@@ -216,13 +229,25 @@ impl Ctx {
                 }
             }
             let token = pool.next_seq();
-            pool.by_seq_mut(seq).expect("found above").session_change = Some(SessionChange {
+            let entry = pool.by_seq_mut(seq).expect("found above");
+            entry.session_change = Some(SessionChange {
                 token,
                 target: target.map(str::to_owned),
                 done,
             });
+            entry.end_session_scope();
             Ok((seq, token, from, generation))
-        })?;
+        });
+        let (seq, token, from, generation) = match claimed {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                // Nothing was opened, so the session goes back to whoever looks after it.
+                if let Some(opening) = opening {
+                    opening.unasked();
+                }
+                return Err(error);
+            }
+        };
         Ok(SessionClaim {
             ctx: self.clone(),
             tab: tab.to_owned(),
@@ -347,12 +372,14 @@ impl SessionClaim {
         } else {
             Ok(())
         };
-        self.ctx.with(|pool| {
+        let opened = self.ctx.with(|pool| {
             let held = pool
                 .by_seq(self.seq)
                 .and_then(|entry| Some(owner_key(None, entry.session_file.as_deref()?)));
-            if let Some(key) = self.target.as_deref().map(|path| owner_key(None, path))
-                && held.as_ref() != Some(&key)
+            let target = self.target.as_deref().map(|path| owner_key(None, path));
+            let opened = held.is_some() && held == target;
+            if let Some(key) = target
+                && !opened
                 && pool
                     .session_owners
                     .get(&key)
@@ -368,12 +395,15 @@ impl SessionClaim {
                     pool.leave_session(self.seq);
                 }
             }
+            opened
         });
-        if let Some(opening) = self.opening.take()
-            && file.is_some()
-            && file == self.target
-        {
-            opening.opened();
+        // Cancelled, refused by the omp or gone with the tab: the target was not opened, and nothing keeps it.
+        if let Some(opening) = self.opening.take() {
+            if opened {
+                opening.opened();
+            } else {
+                opening.unasked();
+            }
         }
         noted
     }

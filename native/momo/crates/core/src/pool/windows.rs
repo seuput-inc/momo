@@ -1382,7 +1382,7 @@ impl Ctx {
     // ---- releasing ----------------------------------------------------------------------------------------------
 
     pub(super) async fn release(&self, tab: &str) -> R<()> {
-        self.release_entry(tab, None, None, false, false)
+        self.release_entry(tab, None, None, false, false, None)
             .await
             .map(|_| ())
     }
@@ -1393,6 +1393,7 @@ impl Ctx {
     /// `reject_if_busy`: refuse release atomically under the pool lock while a turn or compaction is active.
     /// `unviewed`: refuse while another window or a paired device has the tab open, in the same step. A viewer can
     /// join while an agent's release of a host-pool tab awaits its worktree settings or the device's host.
+    /// `session`: refuse unless the tab still holds the session of that generation and is not leaving it.
     pub(super) async fn release_entry(
         &self,
         tab: &str,
@@ -1400,6 +1401,7 @@ impl Ctx {
         unless_dirty: Option<&FileEditGuard>,
         reject_if_busy: bool,
         unviewed: bool,
+        session: Option<u64>,
     ) -> R<Option<i64>> {
         let removed = self.with(|pool| {
             let mut remove = || {
@@ -1410,6 +1412,9 @@ impl Ctx {
                 if unviewed && !pool.entries[at].unviewed() {
                     return None;
                 }
+                if session.is_some_and(|session| !pool.entries[at].in_session(session)) {
+                    return None;
+                }
                 if let Some(expected) = &expected
                     && !pool.can_release(&pool.entries[at], expected)
                 {
@@ -1417,6 +1422,8 @@ impl Ctx {
                 }
                 let mut entry = pool.entries.remove(at);
                 entry.worker_setup = None;
+                // Nothing after the removal takes back what the close began for this session.
+                entry.session_scope = crate::server::Scope::detached();
                 super::windows_lifecycle::retiring(self.out.id(), &entry);
                 if self.out.id() == super::DESKTOP
                     && !pool.quitting
@@ -2207,7 +2214,7 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
                     .with(owner)
                     .is_some_and(|o| o.0 == seq && o.2 == win && o.3 == "asleep")
                 || ctx
-                    .release_entry(&tab, None, None, true, false)
+                    .release_entry(&tab, None, None, true, false, None)
                     .await?
                     .is_none()
             {

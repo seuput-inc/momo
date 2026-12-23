@@ -177,7 +177,7 @@ pub struct Mem {
     /// App actions each caller has running (`#appRuns`).
     pub app_runs: HashMap<String, usize>,
     /// The background sessions a caller's running app actions opened on other computers, by computer (`#utilityTabs`).
-    pub utility_tabs: HashMap<String, HashMap<String, Shared<String>>>,
+    pub utility_tabs: HashMap<String, HashMap<String, Shared<work::UtilityTab>>>,
     /// Receipts of `momo_session_send` by `caller|target|request_id` (`#receipts`).
     pub receipts: HashMap<String, String>,
     /// How many messages (a steer, a report, a child's card, a prompt of the person's) reached each session, by tab id

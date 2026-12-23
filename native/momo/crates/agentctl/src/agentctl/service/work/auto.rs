@@ -555,13 +555,15 @@ impl AgentControl {
                 || tab.user_touched
                 || tab.hidden
                 || !(tab.auto_closable || tab.agent_worker)
-                || !self.begin_closing(&child)
             {
                 continue;
             }
+            let Some(mark) = self.mark_closing(&child) else {
+                continue;
+            };
             // The opener is gone: the child names its own window.
             let closed = self.close_resting_child(&child, &tab).await;
-            self.mem().closing.remove(&child);
+            drop(mark);
             if matches!(closed, Ok(TabClose::Closed)) {
                 let fated =
                     self.fated(&tab, opener.as_ref().map(|(p, d)| (p.as_str(), d.as_str())));
@@ -1563,10 +1565,12 @@ impl AgentControl {
             || self.moved_from(tab, |now| {
                 !now.looked && now.agent_worker && now.auto_closable == tab.auto_closable
             })
-            || !self.begin_closing(&tab.tab_id)
         {
             return;
         }
+        let Some(_mark) = self.mark_closing(&tab.tab_id) else {
+            return;
+        };
         if matches!(
             self.close_resting_child(&tab.tab_id, tab).await,
             Ok(TabClose::Closed)
@@ -1579,7 +1583,6 @@ impl AgentControl {
                 self.delete_worker(None, tab, path, Cleanup::Reported).await;
             }
         }
-        self.mem().closing.remove(&tab.tab_id);
     }
 
     /// `#autoCloseTab`.
@@ -1597,14 +1600,11 @@ impl AgentControl {
         ) {
             return Ok(());
         }
-        if !self.begin_closing(&tab.tab_id) {
+        let Some(_mark) = self.mark_closing(&tab.tab_id) else {
             return Ok(());
-        }
-        let done = self
-            .auto_close_tab_closing(caller, tab, remove_worktree, cleanup)
-            .await;
-        self.mem().closing.remove(&tab.tab_id);
-        done
+        };
+        self.auto_close_tab_closing(caller, tab, remove_worktree, cleanup)
+            .await
     }
 
     async fn remove_retired_worktree(&self, tab: &ControlTab) -> bool {

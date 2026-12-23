@@ -243,3 +243,62 @@ async fn a_new_session_keeps_its_generation_when_its_file_is_named() {
     assert_ne!(generation(&ctx), unnamed);
     ctx.name_lane("held", None);
 }
+
+/// The claim marks its target as wanted. A switch that was refused, or cancelled, opened nothing: the mark goes with it,
+/// or the session would be kept from every automatic cleanup until the next launch.
+#[tokio::test]
+async fn a_switch_that_opened_nothing_leaves_no_mark_on_its_target() {
+    use crate::sessions::deleted::asked;
+    let mut rig = rig("switch-marks").await;
+    let ctx = rig.ctx.clone();
+    let foreign = "/work/marks-foreign.jsonl";
+    ctx.with(|p| {
+        let seq = p.next_seq() + 100;
+        let mut other = Entry::new(seq, "other".into(), 6, "agent".into(), "ready".into());
+        other.cwd = Some("/work".into());
+        p.entries.push(other);
+    });
+    ctx.register_session_file("other", foreign).await.unwrap();
+    let refused = page(&ctx, "held", &switch(foreign, 1000)).await.unwrap();
+    assert_eq!(refused["code"], "session_owned_elsewhere");
+    assert!(!asked(foreign), "refused");
+
+    for (target, cancelled) in [
+        ("/work/marks-cancelled.jsonl", true),
+        ("/work/marks-opened.jsonl", false),
+    ] {
+        let command = switch(target, 5000);
+        let (answer, ()) = tokio::join!(page(&ctx, "held", &command), async {
+            let sent = next(&mut rig.seen, "switch_session").await;
+            assert!(asked(target), "{target}: under way");
+            sent.answer(json!({"cancelled":cancelled}));
+            let file = if cancelled { A } else { target };
+            next(&mut rig.seen, "get_state")
+                .await
+                .answer(json!({"sessionFile":file}));
+        });
+        assert_eq!(answer.unwrap()["success"], true);
+        assert!(!asked(target), "{target}");
+    }
+    ctx.name_lane("held", None);
+}
+
+/// A switch that names no file claims none: nothing is held under an empty path.
+#[tokio::test]
+async fn a_switch_with_an_empty_path_claims_no_target() {
+    let mut rig = rig("switch-empty").await;
+    let ctx = rig.ctx.clone();
+    let command = switch("", 5000);
+    let (_, seen) = tokio::join!(page(&ctx, "held", &command), async {
+        let sent = next(&mut rig.seen, "switch_session").await;
+        let seen = (owner(&ctx, ""), busy(&ctx, A));
+        sent.answer(json!({"cancelled":true}));
+        next(&mut rig.seen, "get_state")
+            .await
+            .answer(json!({"sessionFile":A}));
+        seen
+    });
+    assert_eq!(seen, (Value::Null, json!(true)));
+    assert_eq!(owner(&ctx, A), "held");
+    ctx.name_lane("held", None);
+}

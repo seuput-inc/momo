@@ -121,7 +121,11 @@ impl Session<'_> {
 
     /// The command that takes the tab to another session, under a claim on both (`routes/session_change.rs`).
     async fn change_session(&self, ctx: &Ctx, tab: &str, kind: &str, command: Value) -> R<Value> {
-        let target = command["sessionPath"].as_str().map(str::to_owned);
+        // Only a named file can be held: an empty one names none.
+        let target = command["sessionPath"]
+            .as_str()
+            .filter(|path| kind == "switch_session" && !path.is_empty())
+            .map(str::to_owned);
         let claim = ctx.claim_session_change(tab, self.lane, target.as_deref())?;
         // What set off for the session it leaves arrives there first.
         if let Err(error) = ctx.mail_quiet(tab).await {

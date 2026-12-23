@@ -205,7 +205,7 @@ impl Ctx {
                 return Ok(None);
             }
             if self
-                .release_entry(&tab, None, None, true, false)
+                .release_entry(&tab, None, None, true, false, None)
                 .await?
                 .is_none()
             {

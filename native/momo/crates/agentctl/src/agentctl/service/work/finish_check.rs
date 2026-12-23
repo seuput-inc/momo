@@ -533,10 +533,22 @@ pub(in crate::agentctl::service) struct ClosingMark {
     control: AgentControl,
     tab: String,
     token: u64,
+    kept: bool,
+}
+
+impl ClosingMark {
+    /// The mark stays past this value, as long as the background session it belongs to (`AgentControl::kept_mark`).
+    pub(in crate::agentctl::service) fn keep(mut self) -> u64 {
+        self.kept = true;
+        self.token
+    }
 }
 
 impl Drop for ClosingMark {
     fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
         let mut mem = self.control.mem();
         if mem.closing.token(&self.tab) == Some(self.token) {
             mem.closing.remove(&self.tab);
@@ -583,9 +595,20 @@ impl AgentControl {
         }
         Some(ClosingMark {
             token: self.mem().closing.token(tab)?,
+            kept: false,
             tab: tab.to_owned(),
             control: self.clone(),
         })
+    }
+
+    /// The mark `ClosingMark::keep` gave out, held again: it ends with the returned value.
+    pub(in crate::agentctl::service) fn kept_mark(&self, tab: &str, token: u64) -> ClosingMark {
+        ClosingMark {
+            control: self.clone(),
+            tab: tab.to_owned(),
+            token,
+            kept: false,
+        }
     }
 
     pub(in crate::agentctl::service) fn cancel_finish(&self, tab: &str) {

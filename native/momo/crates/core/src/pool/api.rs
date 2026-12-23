@@ -2664,7 +2664,7 @@ impl Ctx {
         unviewed: bool,
     ) -> R<bool> {
         let Some(win) = self
-            .release_entry(tab, expected, unless_dirty, reject_if_busy, unviewed)
+            .release_entry(tab, expected, unless_dirty, reject_if_busy, unviewed, None)
             .await?
         else {
             return Ok(false);
