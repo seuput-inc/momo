@@ -446,7 +446,8 @@ mod tests {
         let dir = crate::fs::disk::make_temp_dir("omp runtime ").unwrap();
         let dist = dir.join("dist");
         fs::create_dir(&dist).unwrap();
-        let file = dist.join(if cfg!(windows) { "omp.cmd" } else { "omp" });
+        let launcher = if cfg!(windows) { "omp.cmd" } else { "omp" };
+        let file = dist.join(launcher);
         let package = "@oh-my-pi/pi-coding-agent";
         let manifest = dir.join("package.json");
         // Captured from installedVersion and examineOmp on this layout before the cutover.
@@ -514,12 +515,10 @@ mod tests {
             } else {
                 format!("#!/bin/sh\n{lines}exit {code}\n")
             };
-            fs::write(&file, script).unwrap();
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
-            }
+            momo_base::test_script::write_script(&dist, launcher, &script);
+            #[cfg(not(unix))]
+            fs::write(&file, script).unwrap();
             let cwd = dir.to_str().unwrap();
             let bin = file.to_str().unwrap();
             assert_eq!(installed_version(&dir, bin).await.as_deref(), installed);
