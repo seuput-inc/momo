@@ -91,12 +91,12 @@ describe("release-ci-verify", () => {
 			return verifyReleaseCi({ repository: REPO, sha: SHA, token: "tok", fetchImpl });
 		}
 		expect(await verify()).toMatchObject({ verified: true, via: "exact", windowsRunId: makeRun().id });
+		// v0.18.37 (run 51208272431): two unrelated jobs were rerun; the first attempt's build was still stored.
+		expect(await verify({ run_attempt: 2 })).toMatchObject({ verified: true, windowsRunId: makeRun().id });
 		for (const [result, reason] of [
 			// v0.18.38 (run 51316508832): the candidate's CI ran on a probe branch.
 			[await verify({ head_branch: "probe/branch" }), "on probe/branch, not a dispatch on dev"],
 			[await verify({ event: "push" }), "is a push on dev"],
-			[await verify({ run_attempt: 2 }), "attempt 2"],
-			[await verify({ run_attempt: undefined }), "attempt undefined"],
 			[await verify({}, "skipped"), "did not succeed (skipped)"],
 			[await verify({}, "neutral"), "did not succeed (neutral)"],
 			// v0.18.34 (run 51039937615): the dev run was green but kept no build.

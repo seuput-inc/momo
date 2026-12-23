@@ -290,7 +290,9 @@ async function verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBas
 /**
  * Why a verified `ci.yml` run cannot hand its Windows core build to the release, or `""` when it can. Only a dispatch
  * on `dev`, which the integration owner alone pushes, supplies bytes. Its Windows app job must be green and its build
- * still stored. A lookup that fails costs only the reuse, never the run's own verdict.
+ * still stored. The install action keeps only the first attempt's fresh build, so a run that went green after
+ * `gh run rerun --failed` holds the same bytes (v0.18.37 rebuilt for 6 minutes beside them). A lookup that fails costs
+ * only the reuse, never the run's own verdict.
  *
  * @returns {Promise<string>}
  */
@@ -298,7 +300,6 @@ async function windowsReuseProblem(run, jobsPayload, { repository, sha, headers,
 	if (run.event !== "workflow_dispatch" || run.head_branch !== "dev") {
 		return `run ${run.id} is a ${run.event} on ${run.head_branch || "an unnamed branch"}, not a dispatch on dev`;
 	}
-	if (run.run_attempt !== 1) return `run ${run.id} passed in attempt ${run.run_attempt}, not the first`;
 	const job = verifyRunJobs(jobsPayload, ["win-e2e / win-e2e (1)"]);
 	if (!job.ok) return `run ${run.id}: ${job.reason}`;
 	const url = `${apiBase}/repos/${repository}/actions/runs/${run.id}/artifacts?per_page=100`;
