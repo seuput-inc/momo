@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.18.38] - 2026-12-23
+
+대화를 전환하는 순간에 보낸 메시지나 중지·삭제 요청이 다른 대화에 적용되던 문제를 고쳤습니다.
+
+- **대화와 작업 폴더** — 다른 컴퓨터로 넘겼다가 돌려받은 대화가 열리지 않던 문제를 고쳤습니다. 삭제 중인 작업 폴더(임시 폴더 포함)에서 대화가 열리거나 그곳으로 옮겨지는 일도 막았습니다. 작업 폴더를 복원할 때는 복원이 끝난 뒤 대화가 열립니다.
+- **작업 진행 표시** — 중복 제목을 없애고 진행 상황과 도구 사용 내역을 최대 세 줄로 보여 줍니다. 작업이 끝나면 요약을 눌러 전체 내역을 볼 수 있습니다.
+- **오류 표시** — 요청이 거절되면 그 이유를 대화에 오류로 남깁니다. 그전에 완료한 작업도 그대로 보입니다.
+- **omp 호환성** — `omp` 19.8.11까지 동작을 확인했습니다. 새 버전에서도 플러그인을 다시 불러올 수 있습니다. 도구 목록과 컨텍스트 들여다보기에서 서버별로 묶인 명령을 MCP 도구로 표시합니다.
+- **대화 복구와 설정** — 중단된 작업을 이어갈 때 지침을 유지합니다. `/clear`로 대화를 비우면 재시작할 때 이전 메시지와 작업을 복원하지 않습니다. 앱을 종료하거나 업데이트를 위해 재시작할 때 드물게 시간이 오래 걸릴 수 있던 문제를 고쳤습니다. 대화별 모델 설정과 계정별 추가 사용료가 뒤섞이던 문제도 고쳤습니다. 설정 번역과 사용료 계산에 쓰는 단가를 업데이트했습니다.
+
+<!-- en -->
+
+We fixed a bug that could send a message or apply a stop or delete request to the wrong chat while you were switching chats.
+
+- **Chats and work folders** — Chats now reopen reliably when you transfer them back from another computer. Momo prevents chats from opening in or moving to a work folder being removed, including temporary folders. When Momo restores a work folder, chats open only after the restore finishes.
+- **Work in progress** — You can see progress and up to three rows of tool activity without a duplicate heading. Once the work finishes, select the summary to see the full list.
+- **Errors** — If a request is rejected, the chat now shows the reason as an error and keeps earlier completed steps visible.
+- **omp compatibility** — We tested Momo through `omp` 19.8.11. You can reload plugins on newer versions, and the Tools list and Context inspector now identify grouped MCP server commands as MCP tools.
+- **Recovery and settings** — Resumed work keeps its instructions. After you clear a chat with `/clear`, Momo no longer restores earlier messages or jobs on restart. We fixed a rare issue that could delay quitting Momo or restarting it for an update. We fixed mix-ups in per-chat model settings and extra usage charges shown for each account. We also updated settings translations and the rates used to estimate costs.
+
 ## [0.18.37] - 2026-12-23
 
 Codex의 전체 접근 모드에서 강제 삭제 같은 위험한 명령이 바로 차단되지 않고, 승인을 받으면 실행됩니다.
