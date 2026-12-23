@@ -111,8 +111,19 @@ export function stopOmpDaemon(folder: string, privateEnv?: NodeJS.ProcessEnv): n
 /** Let concurrent restore tests keep draining RPC and child exits while this folder's `omp ps` starts. */
 export async function requestDaemonStop(folder: string): Promise<number | undefined> {
 	const run = promisify(execFile);
-	const { stdout } = await run(OMP_COMMAND.file, psArgs, daemonOptions(folder));
-	const pid = daemonPid(stdout);
+	let pid: number | undefined;
+	try {
+		const { stdout } = await run(OMP_COMMAND.file, psArgs, daemonOptions(folder));
+		pid = daemonPid(stdout);
+	} catch (error) {
+		// Older omp versions may lack ps. Keep cleaning the folders without logging command output.
+		let reason = error instanceof Error ? error.name : "unknown error";
+		if (error instanceof SyntaxError) reason = "invalid JSON";
+		else if (error instanceof Error && "signal" in error && error.signal) reason = `signal ${error.signal}`;
+		else if (error instanceof Error && "code" in error) reason = `code ${error.code}`;
+		console.warn(`omp ps --json failed (${reason}), continuing folder cleanup`);
+		return;
+	}
 	if (pid === undefined) return;
 	try {
 		if (process.platform === "win32") await run("taskkill", taskkillArgs(pid), { timeout: DAEMON_COMMAND_MS });
