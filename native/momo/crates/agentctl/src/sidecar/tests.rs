@@ -2323,6 +2323,49 @@ async fn a_rename_is_delivered_as_a_session_info_update_frame() {
     finish(rig).await;
 }
 
+/// A page's read right behind a title change (#996): the identity is unknown then, and nobody but the lane can ask
+/// for it again. The older page behind a scroll and a queue edit come with no `get_state` beside them.
+#[tokio::test]
+async fn page_commands_behind_a_rename_or_a_switch_wait_for_the_session_to_be_named() {
+    let mut rig = Rig::new("page-behind-rename", "page-gui+bridge").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let send = |request: Value| {
+        lane.command(
+            super::LocalCommand::from_page(&request).unwrap(),
+            super::COMMAND_TIMEOUT,
+        )
+    };
+    let page = || json!({"type":"get_transcript_page","fromEnd":true,"limit":1});
+    for change in [
+        json!({"type":"set_session_name","name":"Renamed"}),
+        json!({"type":"new_session"}),
+    ] {
+        rig.tab_call("sidecar.command", json!({ "command": change }))
+            .await
+            .unwrap();
+        let before = log(&rig).len();
+        // The split pane's first read, twice at once, and a queue pop.
+        let (first, second, popped) =
+            tokio::join!(send(page()), send(page()), send(json!({"type":"dequeue"})));
+        for answer in [first, second] {
+            let answer = answer.unwrap().expect("the page read was declined");
+            assert_eq!(answer["data"]["totalMessages"], 2, "{change}: {answer}");
+        }
+        let popped = popped.unwrap().expect("the queue command was declined");
+        assert_eq!(popped["success"], true, "{popped}");
+        // The bridge is read only once stock has named the session, never on the unknown one.
+        let log = log(&rig)[before..].to_owned();
+        let named = log.find("\"get_state\"");
+        let read = log.find("bridge sessions.transcript").unwrap();
+        assert!(named.is_none_or(|at| at < read), "{change}: {log}");
+        assert!(log.matches("\"get_state\"").count() <= 1, "{change}: {log}");
+    }
+    finish(rig).await;
+}
+
 #[tokio::test]
 async fn an_agent_end_waits_for_its_entry_ids_over_the_bridge_and_delivers_the_run_complete() {
     let mut rig = Rig::new("held", "ok+bridge").await;

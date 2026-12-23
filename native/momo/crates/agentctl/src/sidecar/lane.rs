@@ -1100,6 +1100,8 @@ struct Running {
     proc: Arc<Proc>,
     confirmed_exit: watch::Receiver<bool>,
     pending: Vec<Pending>,
+    /// Page commands that wait for omp to name its session (`gui_when_named`); they end with this omp.
+    unnamed: Vec<lane_gui::UnnamedPage>,
     next_id: u64,
     chips: Chips,
     bridge: Bridge,
@@ -2839,14 +2841,10 @@ impl Lane {
                             let _ = reply.send(Err(fault));
                         }
                     }
-                } else if gui.is_some() && self.session.is_none() {
-                    // As in SidecarManager.#localContext, a switch invalidates identity.
-                    // The mirror must refresh it before touching a session's held queue.
-                    let _ = reply.send(Ok(None));
                 } else if let Some(current) = current {
                     if !reply.is_closed() {
                         if let Some(gui) = gui {
-                            self.gui_command(current, gui, command, reply);
+                            self.gui_when_named(current, gui, command, reply);
                         } else {
                             self.internal(
                                 command,
@@ -2865,6 +2863,7 @@ impl Lane {
                     .borrow_mut()
                     .retain(|_, reply| !reply.is_closed());
                 if let Some(running) = self.running.as_mut() {
+                    running.unnamed.retain(|page| !page.reply.is_closed());
                     running.pending.retain(|pending| match &pending.waiter {
                         Waiter::Caller(StockCaller::Local(reply, _)) => !reply.is_closed(),
                         Waiter::Caller(StockCaller::Main(seq, reply))
@@ -5284,6 +5283,7 @@ impl Lane {
             proc: Arc::clone(&proc),
             confirmed_exit: started.confirmed_exit,
             pending: Vec::new(),
+            unnamed: Vec::new(),
             next_id: 0,
             chips: Chips::default(),
             bridge,
@@ -5488,7 +5488,8 @@ impl Lane {
         }
     }
 
-    /// Asks omp for its session identity (a session change's verification, the tab's path after a late answer).
+    /// Asks omp for its session identity (a session change's verification, the tab's path after a late answer, a page
+    /// command that came while it was unknown).
     fn ask_identity(&mut self) {
         let _ = self.internal(
             json!({ "type": "get_state" }),
@@ -6169,7 +6170,7 @@ impl Lane {
                 return;
             }
             // A response nobody waits for is a frame like any other.
-            Some("response") if self.on_response(&frame) => return,
+            Some("response") if self.take_response(&frame) => return,
             Some("queue_update") => {
                 if let Some(raw) = self
                     .running
@@ -8400,6 +8401,7 @@ mod codex_r10_lane_tests {
             proc,
             confirmed_exit: exited.clone(),
             pending: vec![],
+            unnamed: vec![],
             next_id: 0,
             chips: Chips::default(),
             bridge: Bridge::new(None, Arc::new(|_| {})),
@@ -8422,8 +8424,8 @@ mod codex_r10_lane_tests {
         lane.handle(Msg::LocalSpawn(admit));
         let original = admitted.await.unwrap();
         assert_eq!(original, Some(1));
-        // A switch can clear session identity before the new state arrives.
-        // Decline local queue operations until main refreshes the identity.
+        // A switch can clear session identity before the new state arrives. This omp can no longer name it, so a
+        // local queue operation is declined, never run on the unknown session.
         lane.session = None;
         let (reply, declined) = oneshot::channel();
         lane.handle(Msg::LocalCommand {
@@ -8475,6 +8477,89 @@ mod codex_r10_lane_tests {
             });
             assert_eq!(answer.await.unwrap().unwrap(), None);
         }
+    }
+
+    #[tokio::test]
+    async fn page_commands_wait_for_one_identity_read_and_never_run_on_an_unnamed_session() {
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("unnamed-page");
+        let (_exit, exited) = watch::channel(false);
+        let (stdin, mut written) = mpsc::channel(8);
+        let proc = Proc::new(
+            None,
+            exited.clone(),
+            stdin,
+            mpsc::channel(1).0,
+            Default::default(),
+        );
+        lane.running = Some(Running {
+            spawn_id: 1,
+            _cli_epoch: Arc::new(crate::control::session::Epoch::new(1)),
+            bot: None,
+            proc,
+            confirmed_exit: exited.clone(),
+            pending: vec![],
+            unnamed: vec![],
+            next_id: 0,
+            chips: Chips::default(),
+            bridge: Bridge::new(None, Arc::new(|_| {})),
+            bridge_address: None,
+            item_bridge_proof: None,
+            drained: exited,
+        });
+        lane.status = "ready";
+        let page = |lane: &mut Lane| {
+            let (reply, answer) = oneshot::channel();
+            lane.handle(Msg::LocalCommand {
+                spawn: None,
+                command: crate::sidecar::LocalCommand::from_page(
+                    &json!({"type":"queue_take_held"}),
+                )
+                .unwrap(),
+                timeout: COMMAND_TIMEOUT,
+                reply,
+            });
+            answer
+        };
+        let mut asked = || {
+            let Ok(StdinMsg::Line(line)) = written.try_recv() else {
+                return None;
+            };
+            Some(serde_json::from_slice::<Value>(&line).unwrap())
+        };
+        let answer = |lane: &mut Lane, id: &Value, success: bool| {
+            let frame = json!({"type":"response","command":"get_state","id":id,"success":success,
+                "data":{"sessionId":"s1"}});
+            lane.route_frame(
+                Decoded::from_value(frame.clone(), frame.to_string().into_bytes()),
+                None,
+            );
+        };
+
+        let (mut first, mut second) = (page(&mut lane), page(&mut lane));
+        let state = asked().expect("the lane asks for the identity");
+        assert_eq!(state["type"], "get_state");
+        assert!(asked().is_none(), "one read serves both");
+        assert!(first.try_recv().is_err() && second.try_recv().is_err());
+        // omp could not say which session it is on: nothing ran, and both callers hear it at once.
+        answer(&mut lane, &state["id"], false);
+        assert_eq!(first.await.unwrap().unwrap(), None);
+        assert_eq!(second.await.unwrap().unwrap(), None);
+
+        // The next one asks again, and a caller that left is forgotten.
+        let (gone, kept) = (page(&mut lane), page(&mut lane));
+        drop(gone);
+        lane.handle(Msg::ForgetClosedCommands);
+        assert_eq!(lane.running.as_ref().unwrap().unnamed.len(), 1);
+        let state = asked().expect("the lane asks again");
+        answer(&mut lane, &state["id"], true);
+        assert!(lane.session.is_some());
+        assert!(lane.running.as_ref().unwrap().unnamed.is_empty());
+        // The replacement of this omp never answers for it: a waiting command ends with its own omp.
+        lane.set_session(None);
+        let orphan = page(&mut lane);
+        drop(lane.cleanup());
+        assert!(orphan.await.is_err());
+        drop(kept);
     }
 
     #[tokio::test]
