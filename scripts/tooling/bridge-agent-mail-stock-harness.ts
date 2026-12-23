@@ -109,6 +109,9 @@ function toolSse(calls: Array<{ id: string; name: string; args: Record<string, u
 
 export interface Provider {
 	url: string;
+	/** Observe arrivals before polling can coalesce multiple steps into one timestamp. */
+	onRequest?(index: number, body: string): void;
+	onFrame?(frame: Frame): void;
 	/** Main-agent requests seen (side requests such as a title offer no bash tool and are not counted). */
 	turns: number;
 	/** The body of every main-agent request, in order. */
@@ -148,6 +151,7 @@ export async function startProvider(): Promise<Provider> {
 			if (main) {
 				provider.turns++;
 				provider.bodies.push(body);
+				provider.onRequest?.(provider.turns - 1, body);
 			}
 			const results = body.split('"role":"tool"').length - 1;
 			const reply = (calls: Array<{ id: string; name: string; args: Record<string, unknown> }>) => {
@@ -313,12 +317,17 @@ export async function startOmp(
 	const frames: Frame[] = [];
 	const responses = new Map<string, (value: Record<string, unknown>) => void>();
 	createInterface({ input: child.stdout }).on("line", line => {
+		let frame: Frame | null;
 		try {
-			const frame = JSON.parse(line) as Frame & { id?: string };
-			if (frame.type === "response" && frame.id && responses.has(frame.id)) responses.get(frame.id)?.(frame);
-			else frames.push(frame);
+			frame = JSON.parse(line);
 		} catch {
-			// not a frame
+			return; // not a frame
+		}
+		if (frame === null) return;
+		if (frame.type === "response" && frame.id && responses.has(frame.id)) responses.get(frame.id)?.(frame);
+		else {
+			frames.push(frame);
+			provider.onFrame?.(frame);
 		}
 	});
 	const bridge = new GuiBridgeClient(address);

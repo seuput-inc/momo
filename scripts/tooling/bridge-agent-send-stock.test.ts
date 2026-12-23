@@ -24,6 +24,47 @@ afterAll(runCleanups, CLEANUP_MS);
 /** A suite on the installed omp whose cases each own their omp, provider and folders: they run side by side. */
 const stockSuite = describe.skipIf(!existsSync(omp)).concurrent;
 
+type StepCase = "steer" | "follow-up" | "queued steers" | "queued asides" | "live asides";
+
+/** Record only stage names and offsets, never model input or output. */
+function observeSteps(provider: Provider, expect: ExpectStatic) {
+	const start = performance.now();
+	const elapsed = () => performance.now() - start;
+	const times = new Map<string, number>();
+	function mark(stage: string) {
+		if (!times.has(stage)) times.set(stage, elapsed());
+	}
+	provider.onRequest = (index, body) => {
+		mark(`request[${index}]`);
+		if (body.includes("follow-later")) mark("follow-up request");
+	};
+	provider.onFrame = frame => {
+		if (frame.type === "tool_execution_start") mark(`${frame.toolCallId} start`);
+		if (frame.type === "tool_execution_end") mark(`${frame.toolCallId} end`);
+		if (frame.type === "message_end" && frame.message?.role === "assistant" && times.has("call_s3 end"))
+			mark("last reply");
+		if (frame.type === "agent_end") mark("agent_end");
+	};
+	const timeline = () => [...times].map(([name, ms]) => `${name} +${Math.round(ms)}ms`).join(", ");
+	async function waitFor(stage: string, budget: number, after?: number) {
+		const deadline = (after ?? elapsed()) + budget;
+		try {
+			if (!times.has(stage))
+				await expect.poll(() => times.has(stage), { timeout: Math.max(1, deadline - elapsed()) }).toBe(true);
+			const at = times.get(stage) ?? Number.POSITIVE_INFINITY;
+			// Even if both frames arrived in one poll, charge the gap to the delivery budget.
+			if (after !== undefined) expect(at).toBeGreaterThanOrEqual(after);
+			expect(at).toBeLessThanOrEqual(deadline);
+			return at;
+		} catch (cause) {
+			throw new Error(`Failed at ${stage} (${budget}ms budget, now +${Math.round(elapsed())}ms): ${timeline()}`, {
+				cause,
+			});
+		}
+	}
+	return { waitFor, timeline };
+}
+
 /**
  * What a message another session's agent sends (`momo_session_send`: stock `prompt` with the `streamingBehavior`
  * main chose) does to a receiver in the middle of a turn, on the installed omp with a scripted provider on loopback (no
@@ -40,7 +81,7 @@ const stockSuite = describe.skipIf(!existsSync(omp)).concurrent;
 async function busyOmp(
 	expect: ExpectStatic,
 	options?: { hold: typeof STEPS | typeof QUICK_STEPS | typeof STEER_STEPS },
-): Promise<{ provider: Provider; session: Omp; finishSteps(): Promise<void> }> {
+): Promise<{ provider: Provider; session: Omp; finishSteps(kind: StepCase): Promise<void> }> {
 	const provider = await startProvider();
 	atEnd(() => provider.close());
 	const session = await startOmp(provider, undefined, expect);
@@ -50,8 +91,20 @@ async function busyOmp(
 		if (event.type === "work_context")
 			replies.push(session.bridge.request("work_context.resolve", { id: event.id, note: null }));
 	});
-	async function finishSteps() {
-		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
+	// Stock writes the session file with its first reply; the turn under test comes after it.
+	await session.send({ type: "prompt", message: "first" });
+	await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
+	const { waitFor, timeline } = observeSteps(provider, expect);
+	async function finishSteps(kind: StepCase) {
+		// A cold shell alone took 28 s on a busy runner. Keep the post-reply checks independent of it.
+		const first = await waitFor("call_s1 end", 45_000);
+		const second = await waitFor("call_s2 end", 45_000, first);
+		const third = await waitFor("call_s3 end", 45_000, second);
+		const reply = await waitFor("last reply", 10_000, third);
+		const delivered = kind === "follow-up" ? await waitFor("follow-up request", 3_000, reply) : reply;
+		await waitFor("agent_end", 3_000, delivered);
+		if (process.env.MOMO_TEST_SEND_TIMINGS === "1") console.log("[send steps]", kind, timeline());
+		expect(ended(session.frames)).toBe(2);
 		await Promise.all(replies);
 		const ends = session.frames.filter(frame => frame.type === "tool_execution_end");
 		expect(ends.map(frame => [frame.toolCallId, frame.isError])).toEqual([
@@ -60,21 +113,11 @@ async function busyOmp(
 			["call_s3", false],
 		]);
 	}
-	// Stock writes the session file with its first reply; the turn under test comes after it.
-	await session.send({ type: "prompt", message: "first" });
-	await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
 	await session.send({ type: "prompt", message: options?.hold ?? STEPS });
 	await provider.held;
 	if (options?.hold) return { provider, session, finishSteps };
 	provider.release();
-	await expect
-		.poll(
-			() => session.frames.some(frame => frame.type === "tool_execution_start" && frame.toolCallId === "call_s1"),
-			{
-				timeout: 30_000,
-			},
-		)
-		.toBe(true);
+	await waitFor("call_s1 start", 30_000);
 	return { provider, session, finishSteps };
 }
 
@@ -94,7 +137,7 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 			streamingBehavior: "steer",
 		});
 		expect(answer.success).toBe(true);
-		await finishSteps();
+		await finishSteps("steer");
 
 		// Requests: the first prompt's reply, then the turn's first step, then the one that carries the message.
 		expect(firstWith(provider, "steer-now")).toBe(2);
@@ -115,11 +158,12 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 		// What the person sees meanwhile: one message waiting in that session's queue.
 		expect((await session.send({ type: "get_state" })).data).toMatchObject({ queuedMessageCount: 1 });
 		provider.release();
-		await finishSteps();
+		await finishSteps("follow-up");
 
 		// Read only after the turn's three steps and its reply.
 		expect(firstWith(provider, "follow-later")).toBe(5);
 		expect(provider.turns).toBe(6);
+		expect(provider.bodies[5]?.match(/follow-later/g)).toHaveLength(1);
 	}, 180_000);
 });
 
@@ -184,7 +228,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		const { provider, session, finishSteps } = await busyOmp(expect, { hold: STEER_STEPS });
 		for (const n of [1, 2, 3]) await steer(expect, session, `step-steer-${n}`);
 		provider.release();
-		await finishSteps();
+		await finishSteps("queued steers");
 		expect(firsts(provider, "step-steer")).toEqual([2, 3, 4]);
 		expect(provider.turns).toBe(5);
 	}, 180_000);
@@ -197,7 +241,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		const { provider, session, finishSteps } = await busyOmp(expect, { hold: STEPS });
 		for (const n of [1, 2, 3]) await aside(expect, session, `step-aside-${n}`);
 		provider.release();
-		await finishSteps();
+		await finishSteps("queued asides");
 		expect(firsts(provider, "step-aside")).toEqual([2, 2, 2]);
 		expect(provider.turns).toBe(5);
 		expect(queued(session.frames)).toBe(0);
@@ -209,7 +253,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		const { provider, session, finishSteps } = await busyOmp(expect);
 		const texts = [1, 2, 3].map(n => `live-aside-${n}`);
 		for (const text of texts) await aside(expect, session, text);
-		await finishSteps();
+		await finishSteps("live asides");
 		// Whatever batches they ride (each may background the running shell): the order they first reached the model,
 		// and each once in what the model read last.
 		const arrivals = provider.bodies.flatMap((body, i) =>
