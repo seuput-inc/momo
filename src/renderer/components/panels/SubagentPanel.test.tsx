@@ -327,7 +327,7 @@ describe("Subagent view transcript", () => {
 		expect(cards.at(-1)?.getAttribute("data-state")).toBe("running");
 	});
 
-	it("opens the running agent's work card with a separate reasoning row before the command", async () => {
+	it("shows live commands and opens the separate reasoning row before the command only after completion", async () => {
 		const last = pages.at(-1)!;
 		const at = Number(last.timestamp);
 		pages = [
@@ -355,7 +355,31 @@ describe("Subagent view transcript", () => {
 		await mount(<SubagentPanel subagent={{ tabId: TAB, agentId: "r1" }} />);
 		const card = all(".omp-execution-group").at(-1);
 		expect(card?.getAttribute("data-state")).toBe("running");
-		await act(async () => card?.querySelector(".omp-execution-group-header")?.click());
+		expect(card?.querySelector(".omp-work-head, .omp-execution-group-header, .omp-thinking-block")).toBeNull();
+		expect(card?.querySelectorAll(".omp-process-group > [data-flip-key]")).toHaveLength(2);
+		expect(card?.querySelector("[data-tool-call-id='c-test'] [data-step-state='running']")).not.toBeNull();
+		expect(card?.querySelector("[data-tool-call-id='c-lint']")?.textContent).toContain("bun run lint");
+
+		pages = [
+			...pages,
+			{
+				role: "toolResult",
+				toolCallId: "c-test",
+				toolName: "bash",
+				content: [{ type: "text", text: "ok" }],
+				details: { exitCode: 0 },
+				isError: false,
+				timestamp: at + 1,
+			},
+		];
+		seed([snap({ status: "completed", lastUpdate: NOW + 1000 })]);
+		await flush();
+		await flush();
+		const summary = all(".omp-execution-group-header").at(-1);
+		expect(summary?.getAttribute("aria-expanded")).toBe("false");
+		expect(all(".omp-process-group .omp-thinking-block, [data-tool-call-id='c-lint']")).toHaveLength(0);
+		await act(async () => summary?.click());
+		expect(summary?.getAttribute("aria-expanded")).toBe("true");
 		const steps = all(".omp-process-group .omp-thinking-block, [data-tool-call-id='c-lint']");
 		expect(steps).toHaveLength(2);
 		const [thought, lint] = steps;
