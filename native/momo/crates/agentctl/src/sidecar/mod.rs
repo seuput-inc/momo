@@ -1245,6 +1245,105 @@ pub fn register_test_command_lane_shared(
     requests
 }
 
+/// What a scripted test lane was asked (`register_test_scripted_lane`): the command's type or the bridge method.
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestRequest {
+    pub kind: String,
+    pub body: Value,
+    answer: Box<dyn FnOnce(Option<Value>) + Send>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TestRequest {
+    /// Settles the caller with `data`. Dropping the request instead reads as a lane that went away.
+    pub fn answer(self, data: Value) {
+        (self.answer)(Some(data));
+    }
+
+    /// The lane declines the command, as it does while it cannot take one.
+    pub fn decline(self) {
+        (self.answer)(None);
+    }
+}
+
+/// A stock lane whose every command, turn and bridge request the test answers itself, when it chooses: a session
+/// switch or a delivery can be held open while something else happens to the tab.
+#[cfg(any(test, feature = "test-support"))]
+pub fn register_test_scripted_lane(tab: &str) -> mpsc::UnboundedReceiver<TestRequest> {
+    let (inbox, mut rx) = mpsc::unbounded_channel();
+    let (seen, requests) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let wrap = |kind: &str, data: Option<Value>| {
+            data.map(|data| {
+                serde_json::json!({"type":"response","command":kind,"success":true,"data":data})
+            })
+        };
+        while let Some(msg) = rx.recv().await {
+            let request = match msg {
+                Msg::TurnTarget(reply) => {
+                    let _ = reply.send(Ok((1, 1, None, true)));
+                    continue;
+                }
+                Msg::Bridge {
+                    method,
+                    params,
+                    reply,
+                    ..
+                } => TestRequest {
+                    kind: method,
+                    body: params
+                        .and_then(|raw| serde_json::from_str(raw.get()).ok())
+                        .unwrap_or(Value::Null),
+                    answer: Box::new(move |data| {
+                        let raw = data.map(|v| serde_json::value::to_raw_value(&v).unwrap());
+                        let _ = reply.send(Ok(raw));
+                    }),
+                },
+                Msg::LocalCommand { command, reply, .. } => {
+                    let kind = command.0["type"].as_str().unwrap_or_default().to_owned();
+                    TestRequest {
+                        kind: kind.clone(),
+                        body: command.0,
+                        answer: Box::new(move |data| {
+                            let _ = reply.send(Ok(wrap(&kind, data)));
+                        }),
+                    }
+                }
+                Msg::SubmitTurn {
+                    command,
+                    reply,
+                    receipt,
+                    ..
+                } => {
+                    let body: Value = serde_json::from_str(command.get()).unwrap();
+                    let kind = body["type"].as_str().unwrap_or_default().to_owned();
+                    TestRequest {
+                        kind: kind.clone(),
+                        body,
+                        answer: Box::new(move |data| {
+                            let _ = reply.send(Ok(wrap(&kind, data)));
+                            let _ = receipt.send(Ok(()));
+                        }),
+                    }
+                }
+                _ => continue,
+            };
+            if seen.send(request).is_err() {
+                break;
+            }
+        }
+    });
+    TABS.relock().live.insert(
+        tab.into(),
+        Tab {
+            inbox: Some(inbox),
+            next: Some(1),
+            ..Default::default()
+        },
+    );
+    requests
+}
+
 /// A live lane whose omp's bridge takes every core-made request (`LocalLane::bridge`): each `(method, params)` it was
 /// sent, in order.
 #[cfg(any(test, feature = "test-support"))]

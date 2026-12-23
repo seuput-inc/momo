@@ -1958,6 +1958,8 @@ export const en: Record<string, string> = {
 	"ipcError.session_starting": "The session is still starting. Try again in a moment.",
 	"ipcError.login_in_progress": "A provider sign-in is already in progress in this tab.",
 	"ipcError.session_owned_elsewhere": "This session is already open in another tab.",
+	"ipcError.session_changed":
+		"This tab moved on to another session, so nothing was sent. To send it to the session that's open now, send it again.",
 	"ipcError.session_deleted": "This session was deleted.",
 	"ipcError.session_folder_missing": "The folder this session belongs in no longer exists.",
 	"ipcError.worktree_removing": "That worktree is being removed. Try again in a moment.",

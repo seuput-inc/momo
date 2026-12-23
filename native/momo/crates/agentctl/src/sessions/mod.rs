@@ -54,6 +54,12 @@ use serde::{Deserialize, Serialize};
 use crate::server::{Call, Fault, Registry, Reply};
 use watch::{Report, Watch};
 
+/// This computer's session `path` as while a deletion or a rename works on it, until the answer is dropped.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_mutating(path: &str) -> impl Sized + use<> {
+    deleted::Mutation::begin(path, None).unwrap()
+}
+
 /// How much of a session file is read for its header.
 const HEAD_BYTES: u64 = 4096;
 /// From this many unread headers on, they are read by several threads.

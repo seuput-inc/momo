@@ -214,7 +214,7 @@ Announce(f2, r2) ==
 
 \* @code src/main/remote/host-services.ts:2365-2398 #createTab records the session file and calls listingChanged().
 \* @code native/momo/crates/core/src/pool/windows.rs:520-554 Ctx::finish_acquire registers the window tab's session file and notifies its window.
-\* @code native/momo/crates/core/src/pool/routes.rs:98-136 Ctx::register_session_file_of records the file and owner, then calls on_session_files_changed if the file changed.
+\* @code native/momo/crates/core/src/pool/routes.rs:100-162 Ctx::register_session_file_of records the file and owner, then calls on_session_files_changed if the file changed.
 Open(t, s) ==
     /\ ~Busy
     /\ file[t] = NoS /\ t \notin pendReg /\ nChanges < MaxChanges
@@ -244,7 +244,7 @@ Switch(t, s) ==
     /\ UNCHANGED <<pendReg, rec, idx, hs, lkv, hsl, ip, fd, post, nIdx, nTicks, nDrops, nForeign, seen>>
 
 \* @code native/momo/crates/core/src/pool/listen.rs:234-269 Ctx::feed_session_info unregisters the tab's file if a known session ID changes.
-\* @code native/momo/crates/core/src/pool/routes.rs:147-166 Ctx::unregister_session_file_of drops the owner and calls on_session_files_changed.
+\* @code native/momo/crates/core/src/pool/routes.rs:173-192 Ctx::unregister_session_file_of drops the owner and calls on_session_files_changed.
 \* @code src/main/index.ts:1937-1939 onSessionFilesChanged calls hostServices.listingChanged().
 IdChange(t) ==
     /\ ~Busy

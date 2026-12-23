@@ -492,6 +492,70 @@ impl Guard<'_> {
     }
 }
 
+/// Tabs whose stop or close is in flight (`#closing`), each marked by the one close that holds it.
+#[derive(Default)]
+pub struct Closing {
+    marks: std::collections::HashMap<String, u64>,
+    next: u64,
+}
+
+impl Closing {
+    pub fn contains(&self, tab: &str) -> bool {
+        self.marks.contains_key(tab)
+    }
+
+    pub fn insert(&mut self, tab: &str) -> bool {
+        if self.contains(tab) {
+            return false;
+        }
+        self.next += 1;
+        self.marks.insert(tab.to_owned(), self.next);
+        true
+    }
+
+    /// The tab is gone, or the close that marked it ended.
+    pub fn remove(&mut self, tab: &str) -> bool {
+        self.marks.remove(tab).is_some()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.marks.is_empty()
+    }
+
+    fn token(&self, tab: &str) -> Option<u64> {
+        self.marks.get(tab).copied()
+    }
+}
+
+/// One close's own mark (`mark_closing`). A tab released meanwhile, and marked again by a later close, keeps that one.
+pub(in crate::agentctl::service) struct ClosingMark {
+    control: AgentControl,
+    tab: String,
+    token: u64,
+    kept: bool,
+}
+
+impl ClosingMark {
+    /// The mark stays past this value, as long as the background session it belongs to (`AgentControl::kept_mark`).
+    pub(in crate::agentctl::service) fn keep(mut self) -> u64 {
+        self.kept = true;
+        self.token
+    }
+}
+
+impl Drop for ClosingMark {
+    fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
+        let mut mem = self.control.mem();
+        if mem.closing.token(&self.tab) == Some(self.token) {
+            mem.closing.remove(&self.tab);
+        }
+    }
+}
+
 impl AgentControl {
     // Outer None vetoes a stale, closed, waiting or otherwise ambiguous binding.
     fn finish_assignment(&self, tab: &ControlTab) -> Option<Option<Assignment>> {
@@ -517,10 +581,34 @@ impl AgentControl {
         let inserted = {
             let mut mem = self.mem();
             self.continuations().interrupt(tab);
-            mem.closing.insert(tab.to_owned())
+            mem.closing.insert(tab)
         };
         self.arrived.notify_waiters();
         inserted
+    }
+
+    /// `begin_closing` whose mark goes with the returned value, also when the close is cut off. None while another
+    /// close or stop of the tab holds its own.
+    pub(in crate::agentctl::service) fn mark_closing(&self, tab: &str) -> Option<ClosingMark> {
+        if !self.begin_closing(tab) {
+            return None;
+        }
+        Some(ClosingMark {
+            token: self.mem().closing.token(tab)?,
+            kept: false,
+            tab: tab.to_owned(),
+            control: self.clone(),
+        })
+    }
+
+    /// The mark `ClosingMark::keep` gave out, held again: it ends with the returned value.
+    pub(in crate::agentctl::service) fn kept_mark(&self, tab: &str, token: u64) -> ClosingMark {
+        ClosingMark {
+            control: self.clone(),
+            tab: tab.to_owned(),
+            token,
+            kept: false,
+        }
     }
 
     pub(in crate::agentctl::service) fn cancel_finish(&self, tab: &str) {

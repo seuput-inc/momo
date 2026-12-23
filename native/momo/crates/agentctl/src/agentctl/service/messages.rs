@@ -13,11 +13,13 @@
 //!
 //! Already shared: `find`, `open`, `send_target`, `own_closed`, `session_state`, `refuse_hidden`, `mailbox`.
 
+use std::sync::Mutex;
+
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use super::fail::{Fail, R, fail};
-use super::host::{Deadline, HostState};
+use super::host::{Deadline, HostState, SessionPin, for_session, moved};
 use super::js::{number, one_line, trim, trim_start};
 use super::pace::pace_line;
 use super::resolve::OpenOptions;
@@ -47,6 +49,7 @@ use crate::agentctl::rules::mail::{
     Mail, MailCheck, MailKind, Posted, delivery_for, mail_details, mail_text,
 };
 use crate::agentctl::rules::pickup::parse_worker_result;
+use crate::relock::Relock;
 
 mod item_mail;
 
@@ -174,6 +177,29 @@ pub(super) fn approval_once(request: &UiRequest) -> Option<String> {
 struct Owed<'a> {
     ctl: &'a AgentControl,
     fixed: Option<String>,
+    /// The receiver `tab_of` found last. A send's own receiver is named by the send around it (`for_session`).
+    found: Mutex<Option<SessionPin>>,
+}
+
+impl<'a> Owed<'a> {
+    fn to(ctl: &'a AgentControl, fixed: Option<String>) -> Self {
+        Self {
+            ctl,
+            fixed,
+            found: Mutex::default(),
+        }
+    }
+
+    /// `job` for the session its message is owed to: the tab can go on in another one between two steps.
+    async fn there<T>(&self, job: impl Future<Output = T>) -> T {
+        let found = self.found.relock().clone();
+        // Boxed for the reason `for_session` has.
+        let job = Box::pin(job);
+        match found {
+            Some(pin) => for_session(pin, job).await,
+            None => job.await,
+        }
+    }
 }
 
 impl OwedDeps for Owed<'_> {
@@ -182,6 +208,7 @@ impl OwedDeps for Owed<'_> {
             return Some(tab.clone());
         }
         let state = self.ctl.host.state();
+        *self.found.relock() = None;
         let owner = state.tabs.iter().find(|tab| {
             tab.session_path.as_deref() == Some(session_path)
                 && tab.device.as_deref().filter(|d| !d.is_empty())
@@ -191,12 +218,16 @@ impl OwedDeps for Owed<'_> {
         if owner.status == super::types::TabStatus::Asleep {
             self.ctl.host.start(&owner.tab_id);
         }
+        *self.found.relock() = Some(owner.pin());
         // A working receiver takes it too: a steer goes in as an aside, read at its next step (`hand_over`).
         (owner.status.is_up() && !owner.setup_pending).then(|| owner.tab_id.clone())
     }
 
     async fn sent(&self, tab_id: &str, marks: &[String]) -> Option<SentAnswer> {
-        let answer = self.ctl.host.sent_marks(tab_id, marks).await.ok()??;
+        let answer = self
+            .there(self.ctl.host.sent_marks(tab_id, marks))
+            .await
+            .ok()??;
         sent_answer(&answer)
     }
 
@@ -209,6 +240,16 @@ impl OwedDeps for Owed<'_> {
     }
 
     async fn prompt(&self, tab_id: &str, entry: &OutboxSend) -> HandOver {
+        self.there(self.hand(tab_id, entry)).await
+    }
+
+    async fn drained(&self, tab_id: &str) -> bool {
+        self.there(self.idle(tab_id)).await
+    }
+}
+
+impl Owed<'_> {
+    async fn hand(&self, tab_id: &str, entry: &OutboxSend) -> HandOver {
         // An open's first message to an omp that never had it (a relaunch cut the open short): its setup first, then
         // a goal's objective or the prompt. A step the child refuses keeps it queued and tells the opener once.
         let mut steps: Vec<Value> = entry.before.clone();
@@ -241,7 +282,8 @@ impl OwedDeps for Owed<'_> {
                 Ok(answer) if answer.success => continue,
                 // Not answered yet (its omp starting, a slow command): the next pass tries again, nothing to tell.
                 Ok(answer) if answer.unanswered() => return HandOver::Refused,
-                Err(error) if error.unanswered() => return HandOver::Refused,
+                // Another session has the tab now: this one gets it once a tab holds it again.
+                Err(error) if error.unanswered() || moved(&error) => return HandOver::Refused,
                 Ok(answer) => answer.error.unwrap_or_else(|| "no reason given".to_owned()),
                 Err(error) => error.message(),
             };
@@ -296,7 +338,7 @@ impl OwedDeps for Owed<'_> {
         }
     }
 
-    async fn drained(&self, tab_id: &str) -> bool {
+    async fn idle(&self, tab_id: &str) -> bool {
         let deadline = Deadline::Ms(self.ctl.tuning.state_timeout_ms);
         let Ok(response) = self
             .ctl
@@ -332,6 +374,14 @@ pub(in crate::agentctl::service) fn sent_answer(value: &Value) -> Option<SentAns
             })
             .unwrap_or_default(),
     })
+}
+
+/// A send whose tab went on in another session: that one was not meant, so it gets nothing.
+fn went_on<T>(target: &ControlTab) -> R<T> {
+    fail(format!(
+        "Not sent: {} went on in another session while this was on its way. Look the session up with momo_sessions and send it again.",
+        named(target)
+    ))
 }
 
 /// The outbox and the session path a send keeps its message under.
@@ -534,6 +584,9 @@ impl AgentControl {
             .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == found.tab_id));
         let target = match live {
             Some(live) => {
+                if !found.pin().held_by(&live) {
+                    return went_on(found);
+                }
                 if !live.title.is_empty() || live.task.as_deref().is_some_and(|t| !t.is_empty()) {
                     live
                 } else {
@@ -545,17 +598,44 @@ impl AgentControl {
             None => found.clone(),
         };
         let up = up && !target.setup_pending;
+        // Everything from here on is for this one session: main refuses a step once the tab went on in another.
+        for_session(
+            target.pin(),
+            self.send_to(caller, &target, args, receipt_key, resolved, up),
+        )
+        .await
+    }
+
+    /// The tab still holds the session a send or a stop is for. Main checks again in the step that acts.
+    pub(super) fn holds_session(&self, target: &ControlTab) -> bool {
+        self.host
+            .state()
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id == target.tab_id)
+            .is_none_or(|now| target.pin().held_by(now))
+    }
+
+    async fn send_to(
+        &self,
+        caller: &ControlTab,
+        target: &ControlTab,
+        args: &SendArgs,
+        receipt_key: Option<&str>,
+        resolved: Vec<Resolved>,
+        up: bool,
+    ) -> R<String> {
         let (Some(outbox), Some(path)) =
             (self.send_outbox.as_ref(), target.session_path.as_deref())
         else {
             if !up {
                 return fail(format!(
                     "Not sent: {} is still starting and has no session file yet to keep the message for. Send it again once it is up (momo_sessions shows its state).",
-                    named(&target)
+                    named(target)
                 ));
             }
             return self
-                .hand_send(caller, &target, args, receipt_key, None, resolved, true)
+                .hand_send(caller, target, args, receipt_key, None, resolved, true)
                 .await;
         };
         // One delivery to a session at a time: what is still owed to it goes first, and the sweep never sends again what
@@ -565,7 +645,7 @@ impl AgentControl {
                 &receiver_key(path, target.device.as_deref()),
                 self.hand_send(
                     caller,
-                    &target,
+                    target,
                     args,
                     receipt_key,
                     Some(Kept { outbox, path }),
@@ -637,10 +717,7 @@ impl AgentControl {
         if let Some(kept) = &kept {
             // Messages an omp before this one held and lost (a relaunch) reach it first, in order.
             if up {
-                let owed = Owed {
-                    ctl: self,
-                    fixed: Some(target.tab_id.clone()),
-                };
+                let owed = Owed::to(self, Some(target.tab_id.clone()));
                 // Do not overtake a first message or an earlier refused delivery.
                 ready = deliver_owed(kept.outbox, &owed, kept.path, device).await;
             }
@@ -741,6 +818,9 @@ impl AgentControl {
         // A running session takes it as an aside (`hand_over`): read at its next step with every other one waiting,
         // never closing a card of the person's.
         let card_open = !target.asks.is_empty();
+        if !self.holds_session(target) {
+            return went_on(target);
+        }
         // Reserve only inside this receiver's lane. Neither a failed save nor a
         // refusal may change the mailbox or dismiss a question.
         let dispatch_number = if own_child {
@@ -914,6 +994,9 @@ impl AgentControl {
             Err(error) => {
                 if !error.unanswered() {
                     settle(&entry);
+                    if moved(&error) {
+                        return went_on(target);
+                    }
                     return Err(error);
                 }
                 held = true;
@@ -1018,10 +1101,7 @@ impl AgentControl {
         let Some(outbox) = &self.send_outbox else {
             return false;
         };
-        let owed = Owed {
-            ctl: self,
-            fixed: None,
-        };
+        let owed = Owed::to(self, None);
         outbox
             .lane(
                 &receiver_key(path, device),
@@ -1033,10 +1113,7 @@ impl AgentControl {
     /// `redeliverSends`: one pass over every session still owed a message.
     pub async fn redeliver_sends(&self) -> R<()> {
         if let Some(outbox) = &self.send_outbox {
-            let owed = Owed {
-                ctl: self,
-                fixed: None,
-            };
+            let owed = Owed::to(self, None);
             redeliver_sends(outbox, &owed).await;
             self.redeliver_item_mail(outbox).await?;
         }

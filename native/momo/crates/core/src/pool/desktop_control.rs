@@ -213,7 +213,7 @@ async fn snapshot_with(
                 });
                 Some((
                     json!({"window":win.to_string(),"opener":opener(pool, e), "prompted":e.prompted!=0,
-                    "laneTab":e.page.lane,"viewing":e.hosted_view,"nativeHandle":handle,
+                    "laneTab":e.page.lane,"sessionGeneration":e.session_generation,"viewing":e.hosted_view,"nativeHandle":handle,
                     "sessionHeld":e.local_status.as_ref().is_some_and(|v|v["sessionHeld"]==true),
                     "parentKnown":e.opened_by.is_some() && e.agent_opened}),
                     e.worker_setup.is_some(),

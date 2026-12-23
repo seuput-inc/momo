@@ -1952,6 +1952,8 @@ export const ko: Record<string, string> = {
 	"ipcError.session_starting": "세션이 아직 시작하는 중이에요. 잠시 후 다시 시도해 보세요.",
 	"ipcError.login_in_progress": "이 탭에서 이미 프로바이더 로그인을 진행하고 있어요.",
 	"ipcError.session_owned_elsewhere": "이 세션은 이미 다른 탭에서 열려 있어요.",
+	"ipcError.session_changed":
+		"이 탭이 다른 세션으로 넘어가서 보내지 않았어요. 지금 열린 세션에 보내려면 다시 보내 주세요.",
 	"ipcError.session_deleted": "삭제된 세션이에요.",
 	"ipcError.session_folder_missing": "이 세션이 속한 폴더가 없어졌어요.",
 	"ipcError.worktree_removing": "그 워크트리를 지우는 중이에요. 잠시 뒤 다시 해 주세요.",

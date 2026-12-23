@@ -34,7 +34,7 @@ use crate::agent::{HarnessCapability, TurnPermissionScope};
 use crate::agentctl::journal::mail_outbox::{OutboxMail, WAKE_SCOPE_FIELD, WAKE_UNSCOPED};
 use crate::agentctl::rules::mail::{Mail, MailDelivery, MailKind, mail_details, mail_text};
 use crate::agentctl::service::fail::{Fail, R};
-use crate::agentctl::service::host::{Deadline, HostState};
+use crate::agentctl::service::host::{Deadline, HostState, for_session};
 use crate::agentctl::service::turn_scope::{ScopeAsk, ScopeRelease, ScopedTurn, TurnEnd};
 use crate::agentctl::service::types::MEMORY_ROUTINE;
 use crate::agentctl::trace::{Decision, Schedule};
@@ -431,9 +431,12 @@ impl Runtime {
                 details["itemSession"] = json!(session_path);
                 let sent = match self.follow_up_delivery(link, session_path, existing.as_deref()) {
                     Ok(tab) => {
-                        self.host()
-                            .send_mail(&tab, &content, &details, delivery)
-                            .await
+                        let pin = self.host().pin_at(&tab, session_path, None);
+                        for_session(
+                            pin,
+                            self.host().send_mail(&tab, &content, &details, delivery),
+                        )
+                        .await
                     }
                     Err(error) => Err(error),
                 };
@@ -464,11 +467,12 @@ impl Runtime {
                 }
                 if let Some(tab) = existing {
                     let (me, outbox) = (self.clone(), outbox);
+                    // `reach` answered for this session. Refused once the tab went on in another one, it stays in the
+                    // outbox until a tab holds this one again.
+                    let pin = self.host().pin_at(&tab, session_path, None);
                     tokio::spawn(async move {
-                        if let Ok(Some(answer)) = me
-                            .host()
-                            .send_mail(&tab, &content, &details, delivery)
-                            .await
+                        let sent = me.host().send_mail(&tab, &content, &details, delivery);
+                        if let Ok(Some(answer)) = for_session(pin, sent).await
                             && answer.duplicate
                             && answer.journaled
                             && let Some(outbox) = outbox
@@ -592,22 +596,21 @@ impl Runtime {
                 token: token.clone(),
             },
         );
-        let answer = self
-            .host()
-            .command(
-                &tab.tab_id,
-                &json!({
-                    "type": "agent_turn_scope",
-                    "action": "start",
-                    "scope": scope.name(),
-                    "bot": bot.id,
-                    "token": token,
-                    "content": content,
-                    "details": details,
-                }),
-                Deadline::Ms(UPKEEP_SCOPE_MS),
-            )
-            .await?;
+        let start = json!({
+            "type": "agent_turn_scope",
+            "action": "start",
+            "scope": scope.name(),
+            "bot": bot.id,
+            "token": token,
+            "content": content,
+            "details": details,
+        });
+        let answer = for_session(
+            tab.pin(),
+            self.host()
+                .command(&tab.tab_id, &start, Deadline::Ms(UPKEEP_SCOPE_MS)),
+        )
+        .await?;
         if !answer.success {
             return Err(refused(
                 format!(

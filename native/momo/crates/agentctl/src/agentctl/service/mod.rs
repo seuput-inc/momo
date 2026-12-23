@@ -140,7 +140,7 @@ pub struct Mem {
     /// Views a calling tab's current call joined to reach a session held elsewhere, closed when it ends.
     pub joined: HashMap<String, Vec<String>>,
     /// Tabs whose stop or close is in flight (`#closing`).
-    pub closing: HashSet<String>,
+    pub closing: work::Closing,
     /// Children whose review item the person settled (`#reviewed`).
     pub reviewed: HashMap<String, Option<crate::close_turn::AutoCloseTurn>>,
     /// Files a child's last merge conflicted in, until it merges (`#conflicts`).
@@ -177,7 +177,7 @@ pub struct Mem {
     /// App actions each caller has running (`#appRuns`).
     pub app_runs: HashMap<String, usize>,
     /// The background sessions a caller's running app actions opened on other computers, by computer (`#utilityTabs`).
-    pub utility_tabs: HashMap<String, HashMap<String, Shared<String>>>,
+    pub utility_tabs: HashMap<String, work::UtilityTabs>,
     /// Receipts of `momo_session_send` by `caller|target|request_id` (`#receipts`).
     pub receipts: HashMap<String, String>,
     /// How many messages (a steer, a report, a child's card, a prompt of the person's) reached each session, by tab id

@@ -326,6 +326,8 @@ async fn a_wake_up_is_kept_and_handed_to_the_tab_that_holds_the_session() {
     .unwrap();
     let sent = &told_of(&told, "mail")[0];
     assert_eq!(sent["tabId"], "boss");
+    // For the session the wake was made for, whatever the tab holds when it gets there.
+    assert_eq!(sent["expected"]["sessionPath"], "/s/boss.jsonl");
     assert_eq!(
         sent["delivery"],
         json!({ "triggerTurn": true, "deliverAs": "aside" })
@@ -339,6 +341,78 @@ async fn a_wake_up_is_kept_and_handed_to_the_tab_that_holds_the_session() {
             .unwrap()
             .contains("One of your routines started this turn")
     );
+    control.host.port().close();
+}
+
+/// F22: the tab goes on in another session while its wake-up is on its way. Main refuses it, it stays kept, and the tab
+/// that opens its session later gets it exactly once.
+#[tokio::test]
+async fn a_wake_up_refused_for_a_changed_session_reaches_the_right_one_once() {
+    let right = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let journal = right.clone();
+    let (control, runtime, told) = rig(
+        7_490,
+        state(vec![tab("boss", "/s/boss.jsonl")]),
+        with_outbox(),
+        move |method, args| match method {
+            "reach" => Ok(json!("boss")),
+            // As main does: `boss` holds another session by now.
+            "mail" if args["tabId"] == "boss" => {
+                Err("[target_changed] The tab went on in another session.".into())
+            }
+            "mail" => {
+                let mut right = journal.lock().unwrap();
+                let again = !right.is_empty();
+                if !again {
+                    right.push(args.clone());
+                }
+                Ok(json!({ "duplicate": again, "journaled": again }))
+            }
+            other => Err(format!("no {other}")),
+        },
+    );
+    runtime
+        .wake(
+            "run-moved",
+            "/s/boss.jsonl",
+            "check the build",
+            "Look at it",
+            130,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while told_of(&told, "mail").is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    settle().await;
+    assert_eq!(control.host.outbox().unwrap().pending().len(), 1);
+    let other = tab("boss", "/s/other.jsonl");
+    let taken = state(vec![other.clone()]).to_string();
+    crate::ports::apply_state(control.host.port(), 1, &taken).unwrap();
+    control.redeliver_mail_now().await;
+    assert_eq!(
+        told_of(&told, "mail").len(),
+        1,
+        "never for the other session"
+    );
+
+    let back = state(vec![other, tab("boss2", "/s/boss.jsonl")]).to_string();
+    crate::ports::apply_state(control.host.port(), 2, &back).unwrap();
+    for _ in 0..3 {
+        control.redeliver_mail_now().await;
+    }
+    assert!(control.host.outbox().unwrap().pending().is_empty());
+    let right = right.lock().unwrap();
+    assert_eq!(right.len(), 1);
+    assert_eq!(right[0]["tabId"], "boss2");
+    assert_eq!(right[0]["expected"]["sessionPath"], "/s/boss.jsonl");
+    assert_eq!(right[0]["details"]["id"], "wake-run-moved");
     control.host.port().close();
 }
 

@@ -137,7 +137,8 @@ pub(super) fn begin(ctx: &Ctx, tab: &str, id: &str, ask: u64) {
     });
 }
 
-pub(super) async fn close(ctx: &Ctx, tab: &str, win: i64, seq: u64) {
+/// `scope`: cancelled, nothing of the tab or its worktree is touched any more, and an open question is withdrawn.
+pub(super) async fn close(ctx: &Ctx, tab: &str, win: i64, seq: u64, scope: Scope) {
     let Some((events, tree)) = ctx.with(|p| {
         Some((
             p.desktop.as_ref()?.events.clone(),
@@ -148,11 +149,13 @@ pub(super) async fn close(ctx: &Ctx, tab: &str, win: i64, seq: u64) {
     };
     let call = Call {
         events,
-        scope: Scope::detached(),
+        scope,
         bin: None,
         params: serde_json::value::to_raw_value(&Value::Null).unwrap(),
     };
-    if let Err(error) = super::finalize_tree(&call, ctx, tab, win, seq, &tree).await {
+    if let Err(error) = super::finalize_tree(&call, ctx, tab, win, seq, &tree).await
+        && !call.scope.cancelled()
+    {
         crate::pages::send(
             &[win],
             "worktree-lifecycle:notice",

@@ -119,6 +119,31 @@ impl Session<'_> {
         self.send(json!({"type":"get_state"})).await
     }
 
+    /// The command that takes the tab to another session, under a claim on both (`routes/session_change.rs`).
+    async fn change_session(&self, ctx: &Ctx, tab: &str, kind: &str, command: Value) -> R<Value> {
+        // Only a named file can be held: an empty one names none.
+        let target = command["sessionPath"]
+            .as_str()
+            .filter(|path| kind == "switch_session" && !path.is_empty())
+            .map(str::to_owned);
+        let claim = ctx.claim_session_change(tab, self.lane, target.as_deref())?;
+        // What set off for the session it leaves arrives there first.
+        if let Err(error) = ctx.mail_quiet(tab).await {
+            claim.unchanged().await?;
+            return Err(error);
+        }
+        let answer = self.send(command).await;
+        match &answer {
+            // Still on its way, perhaps: the claim's own reads find out (`SessionClaim::drop`).
+            Err(error) if error.code == "timeout" => drop(claim),
+            Err(error) if error.code == command_declined().code => claim.unchanged().await?,
+            _ => claim.settle().await?,
+        }
+        let data = answer?;
+        self.note_session_change(ctx, tab, kind, &data).await?;
+        Ok(data)
+    }
+
     /// A new session already has a file by the time the page hydrates it. Only the
     /// committed command distinguishes it from a saved session opened in the same tab.
     async fn note_session_change(&self, ctx: &Ctx, tab: &str, kind: &str, data: &Value) -> R<()> {
@@ -306,8 +331,11 @@ pub(super) async fn dispatch(
                 let runtime=super::desktop_launch::resolve(false).await?;
                 return probe("omp.renameStoredSession",json!({"bin":runtime["runtime"]["bin"],"env":crate::stock::desktop_env(),"cwd":cwd,"sessionPath":path,"name":c["name"]})).await;
             }
-            let mut data=s.send(command).await?;
-            s.note_session_change(ctx, tab, kind, &data).await?;
+            let mut data=if super::super::routes::changes_session(kind) {
+                s.change_session(ctx, tab, kind, command).await?
+            } else {
+                s.send(command).await?
+            };
             if kind=="get_session_stats"&& let Ok(history)=s.ask("sessions.usage_history",json!({})).await{data["history"]=history;}
             if kind=="set_thinking_level"{
                 let state=s.state().await?;

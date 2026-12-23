@@ -942,3 +942,196 @@ async fn a_delayed_review_cannot_revive_a_done_resumed_or_released_child_wait() 
         ctl.host.port().close();
     }
 }
+
+/// F22: a message is for the session its sender named. When the tab goes on in another session while the send is under
+/// way (its journal is read, its draft waited for), every later step still names the first one, main refuses it, and the
+/// sender hears that nothing arrived.
+#[tokio::test]
+async fn a_send_never_reaches_a_session_that_took_the_tab_meanwhile() {
+    for (id, busy, at) in [
+        (9_410, false, "get_transcript_page"),
+        (9_411, true, "get_transcript_page"),
+        (9_412, true, "agent_control_aside"),
+    ] {
+        let mut child = tab("b");
+        child["busy"] = json!(busy);
+        let port = port_with_id(id, state(vec![tab("a"), child]), 1 << 20);
+        let live = port.0.clone();
+        let (control, asked) = rig_with_port(
+            port,
+            Caps {
+                sent_marks: true,
+                review_changed: true,
+                ..Caps::default()
+            },
+            &Files::default(),
+            Tuning {
+                turn_start_wait_ms: 40,
+                ..Tuning::default()
+            },
+            {
+                let moved = std::sync::atomic::AtomicBool::new(false);
+                move |method, args| {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let kind = args["command"]["type"].as_str().unwrap_or(method);
+                    if args["tabId"] == "b" && kind == at && !moved.swap(true, Relaxed) {
+                        let mut other = tab("b");
+                        other["busy"] = json!(busy);
+                        other["sessionPath"] = json!("/s/other_2.jsonl");
+                        let after = state(vec![tab("a"), other]);
+                        crate::ports::apply_state(&live, 10, &after.to_string()).unwrap();
+                    }
+                    // As main does: a step that names the session the tab left is refused.
+                    if args["tabId"] == "b"
+                        && moved.load(Relaxed)
+                        && args["expected"]["sessionPath"] == "/s/b_1.jsonl"
+                    {
+                        return Err("[target_changed] The tab went on in another session.".into());
+                    }
+                    main_replies(method, args)
+                }
+            },
+        );
+        let sent = control
+            .run(
+                "a",
+                "momo_session_send",
+                json!({ "session": "b", "message": "only for b_1" }),
+                None,
+            )
+            .await;
+        assert!(sent.is_error, "{at}: {}", sent.text);
+        for (_, args) in asked.lock().unwrap().iter().filter(|(method, args)| {
+            args["tabId"] == "b" && matches!(method.as_str(), "command" | "sentMarks")
+        }) {
+            assert_eq!(
+                args["expected"]["sessionPath"], "/s/b_1.jsonl",
+                "{at}: {args}"
+            );
+        }
+        control.host.port().close();
+    }
+}
+
+/// F22: a report kept for a session is handed to the tab holding it, naming that session.
+#[tokio::test]
+async fn a_report_names_the_session_it_is_kept_for() {
+    let (control, asked) = rig_with_files(
+        9_413,
+        state(vec![tab("a"), tab("b")]),
+        Tuning::default(),
+        &Files {
+            mail_outbox: Some(super::super::JournalFile { file: None }),
+            ..Files::default()
+        },
+        main_replies,
+    );
+    let sent = control
+        .run(
+            "b",
+            "momo_report",
+            json!({ "kind": "question", "text": "which one?" }),
+            None,
+        )
+        .await;
+    assert!(!sent.is_error, "{}", sent.text);
+    let mails = asked_with(&asked, "mail");
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0]["expected"]["sessionPath"], "/s/a_1.jsonl");
+    control.host.port().close();
+}
+
+/// F22: the receiver goes on in another session while a report is on its way. Main refuses it, the report stays kept, no
+/// pass gives it to the session that took the tab, and the tab that opens the right session gets it exactly once.
+#[tokio::test]
+async fn a_report_refused_for_a_changed_session_is_kept_and_reaches_the_right_one_once() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let with_path = |id: &str, path: &str| {
+        let mut tab = tab(id);
+        tab["sessionPath"] = json!(path);
+        tab
+    };
+    let port = port_with_id(9_414, state(vec![tab("a"), tab("b")]), 1 << 20);
+    let live = port.0.clone();
+    let taken = state(vec![with_path("a", "/s/other_2.jsonl"), tab("b")]);
+    let after = taken.to_string();
+    let arrived = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let journal = arrived.clone();
+    let moved = AtomicBool::new(false);
+    let (control, asked) = rig_with_port(
+        port,
+        Caps {
+            sent_marks: true,
+            review_changed: true,
+            ..Caps::default()
+        },
+        &Files {
+            mail_outbox: Some(super::super::JournalFile { file: None }),
+            ..Files::default()
+        },
+        Tuning::default(),
+        move |method, args| {
+            if method != "mail" {
+                return main_replies(method, args);
+            }
+            if !moved.swap(true, Relaxed) {
+                crate::ports::apply_state(&live, 10, &after).unwrap();
+            }
+            // As main does: the tab holds another session than the one the report names.
+            if args["tabId"] == "a" {
+                assert_eq!(args["expected"]["sessionPath"], "/s/a_1.jsonl");
+                return Err("[target_changed] The tab went on in another session.".into());
+            }
+            let mut arrived = journal.lock().unwrap();
+            let again = arrived
+                .iter()
+                .any(|mail| mail["details"]["id"] == args["details"]["id"]);
+            if !again {
+                arrived.push(args.clone());
+            }
+            Ok(json!({ "duplicate": again, "journaled": again }))
+        },
+    );
+    let args = json!({ "kind": "question", "text": "which one?" });
+    let sent = control.run("b", "momo_report", args, None).await;
+    // The reporter hears of it, though the report itself waits for its session.
+    assert!(
+        sent.is_error && sent.text.contains("target_changed"),
+        "{}",
+        sent.text
+    );
+    let mails = || asked_with(&asked, "mail");
+    assert_eq!(mails().len(), 1);
+    let kept = control.host.outbox().unwrap().pending();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].session_path, "/s/a_1.jsonl");
+    // Nobody holds its session: a pass leaves the one that took the tab alone.
+    control.redeliver_mail_now().await;
+    assert_eq!(mails().len(), 1);
+    assert!(arrived.lock().unwrap().is_empty());
+
+    let mut back = taken;
+    back["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .push(with_path("a2", "/s/a_1.jsonl"));
+    back["windowOf"]["a2"] = json!("w");
+    crate::ports::apply_state(control.host.port(), 11, &back.to_string()).unwrap();
+    for _ in 0..3 {
+        control.redeliver_mail_now().await;
+    }
+    assert!(control.host.outbox().unwrap().pending().is_empty());
+    let arrived = arrived.lock().unwrap();
+    assert_eq!(arrived.len(), 1);
+    assert_eq!(arrived[0]["tabId"], "a2");
+    assert_eq!(arrived[0]["expected"]["sessionPath"], "/s/a_1.jsonl");
+    assert!(
+        arrived[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("which one?")
+    );
+    // The first delivery and the one that found it journaled; settled, no pass sends it again.
+    assert_eq!(mails().len(), 3);
+    control.host.port().close();
+}

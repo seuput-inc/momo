@@ -59,6 +59,8 @@ export const IPC_ERROR_CODES = [
 	"session_starting",
 	"login_in_progress",
 	"session_owned_elsewhere",
+	// The tab went on in another session while a turn asked for in the one before was starting.
+	"session_changed",
 	"session_kind_mismatch",
 	"session_open_in_tab",
 	"handoff_project_missing",

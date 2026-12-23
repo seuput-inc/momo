@@ -34,9 +34,18 @@ fn key(path: &str, device: Option<&str>) -> String {
 /// Registered while the entry is still locked, including a close the renderer
 /// requested before issuing its delete. A missed receipt must fail closed.
 pub(super) fn retiring(pool: u64, entry: &Entry) {
-    let (Some(path), Some(id), Some(lane)) =
-        (&entry.session_file, &entry.page.lane, &entry.local_lane)
-    else {
+    // Closed while it goes on in another session: its process can still write to either one.
+    let next = entry
+        .session_change
+        .as_ref()
+        .and_then(|c| c.target.as_ref());
+    for path in entry.session_file.iter().chain(next) {
+        retire(pool, entry, path);
+    }
+}
+
+fn retire(pool: u64, entry: &Entry, path: &str) {
+    let (Some(id), Some(lane)) = (&entry.page.lane, &entry.local_lane) else {
         return;
     };
     let tag = (pool, key(path, entry.device.as_deref()), entry.seq);
@@ -175,7 +184,7 @@ async fn rename(ctx: &Ctx, path: &str, name: &str, owner: Option<&str>) -> R<()>
     Ok(())
 }
 
-fn inspect(ctx: &Ctx, path: &str, device: Option<&str>) -> Value {
+pub(super) fn inspect(ctx: &Ctx, path: &str, device: Option<&str>) -> Value {
     ctx.with(|pool| {
         let Some(entry) = pool.owner_entry(device,path) else {return Value::Null};
         json!({"tabId":entry.tab_id,"seq":entry.seq,"busy":entry.switching_backend || entry.reject_close_busy(),

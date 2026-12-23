@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::super::host::{Deadline, Host};
+use super::super::host::{Deadline, Host, for_session};
 use super::super::resolve::{OpenOptions, journal_refs};
 use super::super::sessions::native_history_ref;
 use super::super::types::{BotArgs, ControlDevice, ControlTab, SendArgs, StoredSession, TabStatus};
@@ -177,6 +177,14 @@ impl RedeliverDeps for OutboxTabs<'_> {
     }
 
     async fn send(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
+        let host = &self.control.host;
+        let pin = host.pin_at(tab_id, &mail.session_path, mail.device.as_deref());
+        for_session(pin, self.hand(tab_id, mail)).await
+    }
+}
+
+impl OutboxTabs<'_> {
+    async fn hand(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
         if self.control.host.start_for_mail(tab_id, mail.delivery) {
             return None;
         }

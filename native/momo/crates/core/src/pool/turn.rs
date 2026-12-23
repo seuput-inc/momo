@@ -88,6 +88,8 @@ pub(crate) struct TurnTicket {
     pub tab: String,
     token: u64,
     page_input: bool,
+    /// The conversation the tab held when the turn was asked for (`Entry::session_generation`).
+    session: u64,
 }
 
 pub(crate) enum PageTarget {
@@ -280,8 +282,24 @@ impl TurnTicket {
             tab: entry.tab_id.clone(),
             token: entry.tracking.run.begin_pending_start(),
             page_input: false,
+            session: entry.session_generation,
         };
         (ticket, cancelled)
+    }
+
+    pub(super) fn is_for(&self, session: u64) -> bool {
+        self.session == session
+    }
+
+    /// Asked for in one conversation, a turn never starts in another: not while the tab is going on in one, and not
+    /// after. Quota moves keep the conversation.
+    fn same_session(&self, pool: &super::state::Pool) -> Result<(), Fault> {
+        match pool.entry(&self.tab) {
+            Some(e) if e.session_change.is_some() || e.session_generation != self.session => {
+                Err(super::routes::session_changed())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn owns(&self, entry: &Entry) -> bool {
@@ -352,6 +370,8 @@ impl TurnTicket {
         }) {
             return Err(disconnected());
         }
+        // An account is chosen for one conversation. Nothing awaits between here and the switch's own reservation.
+        ctx.with(|pool| self.same_session(pool))?;
         if decision["action"] == "stay" {
             return Ok(None);
         }
@@ -464,6 +484,8 @@ impl TurnTicket {
         }
         let same_lane = |e: &Entry| e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane));
         let valid = |e: &&mut Entry| self.owns(e) && e.status == "ready" && same_lane(e);
+        ctx.session_settled(&self.tab).await?;
+        ctx.with(|pool| self.same_session(pool))?;
         let (note, session) = ctx
             .with(|pool| {
                 let entry = pool.entry_mut(&self.tab).filter(valid)?;
@@ -536,7 +558,10 @@ impl TurnTicket {
         if let Some(lease) = &lease {
             lease.verify(ctx).await?;
         }
+        // The last wait: what follows reaches the lane before any later command that leaves the session.
+        ctx.session_settled(&self.tab).await?;
         ctx.with(|pool| {
+            self.same_session(pool)?;
             let entry = pool
                 .entry_mut(&self.tab)
                 .filter(valid)
@@ -580,6 +605,7 @@ fn agent_control_turn_requires_a_page_ticket_and_a_typed_prompt() {
         tab: "home".into(),
         token: 1,
         page_input: false,
+        session: 1,
     };
     let mut prompt = json!({"type":"prompt","message":"cleanup","typed":true,"person":true});
     assert!(ticket.typed_note(&prompt, false).is_null());
@@ -654,46 +680,60 @@ pub(crate) async fn page_state(
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
             let ctx = ctx.ok_or_else(disconnected)?;
-            let (previous, chat, desktop) = ctx
-                .with(|pool| {
-                    let entry = pool.entry(&tab).filter(|e| {
-                        e.shown_in(win) && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane))
-                    })?;
-                    Some((
-                        entry.cwd.clone(),
-                        entry.kind == "chat",
-                        pool.desktop.is_some(),
-                    ))
-                })
-                .ok_or_else(disconnected)?;
-            ctx.note_session_file(&tab, file.as_deref()).await?;
-            if let Some(cwd) = cwd
-                .as_deref()
-                .filter(|cwd| !cwd.is_empty() && previous.as_deref() != Some(*cwd))
-            {
-                let adopted = if desktop {
-                    ctx.with(|pool| {
-                        let entry = pool
-                            .entry_mut(&tab)
-                            .filter(|e| e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane)))
-                            .ok_or_else(disconnected)?;
-                        entry.cwd = Some(cwd.to_owned());
-                        Ok::<_, Fault>(())
-                    })?;
-                    ctx.forward_status(&tab).await?;
-                    ctx.notify_window_tabs_changed(win).await?;
-                    true
-                } else {
-                    ctx.adopt_session_cwd(&tab, cwd).await?
-                };
-                if adopted {
-                    ctx.change_window_cwd(win, cwd);
-                }
-            }
-            Ok((cwd.or(previous), chat))
+            page_state_on(&ctx, win, tab, lane, cwd, file).await
         })
     })
     .await?
+}
+
+pub(super) async fn page_state_on(
+    ctx: &Ctx,
+    win: i64,
+    tab: String,
+    lane: crate::sidecar::LocalLane,
+    cwd: Option<String>,
+    file: Option<String>,
+) -> Result<(Option<String>, bool), Fault> {
+    let (previous, chat, desktop) = ctx
+        .with(|pool| {
+            let entry = pool.entry(&tab).filter(|e| {
+                e.shown_in(win) && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane))
+            })?;
+            Some((
+                entry.cwd.clone(),
+                entry.kind == "chat",
+                pool.desktop.is_some(),
+            ))
+        })
+        .ok_or_else(disconnected)?;
+    let Some(file) = ctx.stated_file(&tab, &lane, file).await else {
+        return Ok((cwd.or(previous), chat));
+    };
+    ctx.note_session_file(&tab, file.as_deref()).await?;
+    if let Some(cwd) = cwd
+        .as_deref()
+        .filter(|cwd| !cwd.is_empty() && previous.as_deref() != Some(*cwd))
+    {
+        let adopted = if desktop {
+            ctx.with(|pool| {
+                let entry = pool
+                    .entry_mut(&tab)
+                    .filter(|e| e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane)))
+                    .ok_or_else(disconnected)?;
+                entry.cwd = Some(cwd.to_owned());
+                Ok::<_, Fault>(())
+            })?;
+            ctx.forward_status(&tab).await?;
+            ctx.notify_window_tabs_changed(win).await?;
+            true
+        } else {
+            ctx.adopt_session_cwd(&tab, cwd).await?
+        };
+        if adopted {
+            ctx.change_window_cwd(win, cwd);
+        }
+    }
+    Ok((cwd.or(previous), chat))
 }
 
 #[cfg(test)]
@@ -751,6 +791,7 @@ async fn desktop_terminal_limit_cools_the_route_before_the_next_prompt_handoff()
         tab: "held".into(),
         page_input: true,
         token: ctx.with(|pool| pool.entries[0].tracking.run.begin_pending_start()),
+        session: ctx.with(|pool| pool.entries[0].session_generation),
     };
     // No old process is attached in this fixture. The desktop switch must try
     // to read it before opening a replacement and keep the original on failure.
@@ -763,6 +804,39 @@ async fn desktop_terminal_limit_cools_the_route_before_the_next_prompt_handoff()
         assert_eq!(entry.account_id.as_ref(), Some(&account.id));
         assert!(!entry.switching_backend);
     });
+}
+
+/// F22: a turn is reserved for the session the tab holds then. A switch during its checks refuses it instead of
+/// starting it in the session that took the tab.
+#[cfg(test)]
+#[tokio::test]
+async fn a_reserved_turn_never_starts_in_a_session_that_took_its_tab() {
+    let (_dir, ctx) = super::desktop_resume::test_desktop();
+    // The fixture numbers its tab itself; the pool's own numbers go on from there, as they do in the app.
+    ctx.with(|p| p.next_seq());
+    let lane = "control-reserved-turn";
+    let mut seen = crate::sidecar::register_test_scripted_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.register_session_file("held", "/work/a.jsonl")
+        .await
+        .unwrap();
+    let pool = ctx.out.id();
+    let (ticket, _) = ctx.with(|p| TurnTicket::reserve(p.entry_mut("held").unwrap(), pool, 6));
+    ctx.register_session_file("held", "/work/b.jsonl")
+        .await
+        .unwrap();
+    let command = json!({"type":"prompt","message":"for a"});
+    let result = {
+        let send = ticket.prepare(&ctx, command, Duration::from_secs(1), None, None, None);
+        tokio::pin!(send);
+        tokio::select! {
+            result = &mut send => result,
+            Some(sent) = seen.recv() => panic!("the turn reached the lane: {}", sent.body),
+        }
+    };
+    assert_eq!(result.unwrap_err().code, "session_changed");
+    ctx.name_lane("held", None);
 }
 
 #[cfg(test)]
@@ -1681,6 +1755,7 @@ impl Ctx {
                 pool: self.out.id(),
                 win,
                 tab: tab.into(),
+                session: entry.session_generation,
                 token: entry.tracking.run.begin_pending_start(),
                 page_input: false,
             })
@@ -1768,7 +1843,7 @@ impl Ctx {
                 let Some(entry) = pool.entry_mut(tab) else {
                     return Ok(None);
                 };
-                if entry.switching_backend {
+                if entry.switching_backend || entry.session_change.is_some() {
                     return Err(entry.mail.switched.clone());
                 }
                 if id.is_some_and(|id| entry.mail.left_holds(id)) {
@@ -1797,6 +1872,16 @@ impl Ctx {
                 ));
             }
         }
+    }
+
+    /// Something chosen for the tab's session sets off to its lane: `mail_quiet` waits for the pass to go.
+    pub(super) fn admit_delivery(&self, tab: &str) -> MailPass {
+        let seq = self.with(|pool| {
+            let entry = pool.entry_mut(tab)?;
+            entry.mail.admit();
+            Some(entry.seq)
+        });
+        self.mail_pass(tab, seq)
     }
 
     fn mail_pass(&self, tab: &str, seq: Option<u64>) -> MailPass {
@@ -1877,7 +1962,7 @@ impl Ctx {
             eprintln!("momo-core: account cooldown failed: {}", err.message);
             return false;
         }
-        let Some((win, token, mut cancelled)) = self.with(|p| {
+        let Some((win, token, session, mut cancelled)) = self.with(|p| {
             let e = p.entry(tab)?;
             if e.local_lane.is_none()
                 || e.status != "ready"
@@ -1903,7 +1988,7 @@ impl Ctx {
                 pool.tried_providers.push(provider.to_owned());
             }
             request.exclude_routes.clone_from(&e.quota_tried);
-            Some((e.win_id, token, cancelled))
+            Some((e.win_id, token, e.session_generation, cancelled))
         }) else {
             return false;
         };
@@ -1913,6 +1998,7 @@ impl Ctx {
             tab: tab.into(),
             token,
             page_input: false,
+            session,
         };
         // The book already carries the reset. Re-evaluate under its lock without
         // extending the cooldown on each unavailable destination.

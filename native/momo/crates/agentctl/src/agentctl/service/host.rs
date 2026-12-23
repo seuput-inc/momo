@@ -42,6 +42,85 @@ mod host_tabs;
 /// The code of a spawn main refused because the worker would start on another backend than the one checked for it.
 pub const BACKEND_CHANGED: &str = "backend_changed";
 
+tokio::task_local! {
+    /// The session the running operation is for (`for_session`).
+    static SESSION: SessionPin;
+}
+
+/// The session an operation chose: a tab, and the conversation it held then. A tab can go on in another conversation
+/// at any await, so main compares this in the same step in which it acts on the tab.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPin {
+    #[serde(skip)]
+    tab_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation: Option<u64>,
+}
+
+impl ControlTab {
+    pub fn pin(&self) -> SessionPin {
+        SessionPin {
+            tab_id: self.tab_id.clone(),
+            session_path: self.session_path.clone().filter(|path| !path.is_empty()),
+            device: self.device.clone().filter(|device| !device.is_empty()),
+            generation: self.session_generation,
+        }
+    }
+}
+
+impl SessionPin {
+    /// Whether `tab`, as main lists it now, still holds the session. An account switch or a CLI naming its new
+    /// conversation changes the path and keeps the generation; only a host that sends none is judged by the path.
+    pub fn held_by(&self, tab: &ControlTab) -> bool {
+        let now = tab.pin();
+        now.tab_id == self.tab_id
+            && now.device == self.device
+            && match (self.generation, now.generation) {
+                (Some(then), Some(now)) => then == now,
+                _ => {
+                    self.session_path
+                        .as_deref()
+                        .is_none_or(crate::agent::journal::is_pending_native_id)
+                        || now.session_path == self.session_path
+                }
+            }
+    }
+}
+
+/// Runs `job` for the one session `pin` names: every command, mail, marker read, close and delete it sends to that
+/// tab says so (`expected`), and main refuses it (`moved`) once the tab went on in another session. A spawned task
+/// is outside it.
+///
+/// The job is boxed: the callers' futures are large already, and one held inside another costs that much stack again.
+pub fn for_session<T>(pin: SessionPin, job: impl Future<Output = T>) -> impl Future<Output = T> {
+    SESSION.scope(pin, Box::pin(job))
+}
+
+/// Main refused a step because its tab went on in another session: it did nothing.
+pub fn moved(error: &Fail) -> bool {
+    error.has_code("target_changed") || error.has_code("session_changed")
+}
+
+fn pin_of(tab_id: &str) -> Option<SessionPin> {
+    SESSION
+        .try_with(Clone::clone)
+        .ok()
+        .filter(|pin| pin.tab_id == tab_id)
+}
+
+/// `args` of an ask about `tab_id`, with the session it is for.
+fn expecting(tab_id: &str, mut args: Value) -> Value {
+    if let Some(pin) = pin_of(tab_id) {
+        args["expected"] = json!(pin);
+    }
+    args
+}
+
 /// The tab that opened this session.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -887,6 +966,24 @@ impl Host {
         report_key: Option<&str>,
     ) -> Result<bool, DeliveryFailure<Fail>> {
         let images = self.stored_images(attached).await?;
+        // Kept and sent for one session: the one the caller chose, else the one the tab holds now.
+        let now = self
+            .state()
+            .tabs
+            .iter()
+            .find(|t| t.tab_id == tab_id)
+            .cloned();
+        let pin = match (pin_of(tab_id), now) {
+            (Some(pin), Some(tab)) if !pin.held_by(&tab) => {
+                return Err(Fail::Other {
+                    message: "The receiver went on in another session.".to_owned(),
+                    code: Some("target_changed".to_owned()),
+                }
+                .into());
+            }
+            (Some(pin), _) => Some(pin),
+            (None, tab) => tab.as_ref().map(ControlTab::pin),
+        };
         let mut registration = Registration::New;
         let kept = self.outbox.as_ref().and_then(|(outbox, clock)| {
             let id = details.get("id")?.as_str()?;
@@ -943,11 +1040,17 @@ impl Host {
         {
             return Ok(false);
         }
-        let answer = if let Registration::Retry(mail) = &registration {
-            self.send_done_versions(tab_id, mail, &images, None).await
-        } else {
-            self.send_mail_with(tab_id, content, details, delivery, &images)
-                .await
+        let send = Box::pin(async {
+            if let Registration::Retry(mail) = &registration {
+                self.send_done_versions(tab_id, mail, &images, None).await
+            } else {
+                self.send_mail_with(tab_id, content, details, delivery, &images)
+                    .await
+            }
+        });
+        let answer = match pin {
+            Some(pin) => for_session(pin, send).await,
+            None => send.await,
         }
         .map_err(|error| DeliveryFailure {
             kept: kept.is_some() && !error.message().ends_with(REPORT_CONFLICT),
@@ -979,6 +1082,26 @@ impl Host {
         false
     }
 
+    /// The session `session_path` in the tab `tab_id` that was found holding it. A holder main has not listed yet is
+    /// named by the path alone.
+    pub fn pin_at(&self, tab_id: &str, session_path: &str, device: Option<&str>) -> SessionPin {
+        let device = device.filter(|device| !device.is_empty());
+        self.state()
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id == tab_id)
+            .map(ControlTab::pin)
+            .filter(|pin| {
+                pin.session_path.as_deref() == Some(session_path) && pin.device.as_deref() == device
+            })
+            .unwrap_or_else(|| SessionPin {
+                tab_id: tab_id.to_owned(),
+                session_path: Some(session_path.to_owned()),
+                device: device.map(str::to_owned),
+                generation: None,
+            })
+    }
+
     /// One report to a tab's omp; the bridge's answer (`{duplicate, journaled}` for an id it already holds or queued).
     pub async fn send_mail(
         &self,
@@ -1007,12 +1130,8 @@ impl Host {
             blocks.extend(images.iter().cloned());
             Value::Array(blocks)
         };
-        let answer: Value = self
-            .ask(
-                "mail",
-                json!({ "tabId": tab_id, "content": content, "details": details, "delivery": delivery.to_json() }),
-            )
-            .await?;
+        let args = json!({ "tabId": tab_id, "content": content, "details": details, "delivery": delivery.to_json() });
+        let answer: Value = self.ask("mail", expecting(tab_id, args)).await?;
         Ok(answer.is_object().then(|| MailAnswer {
             duplicate: answer.get("duplicate").and_then(Value::as_bool) == Some(true),
             journaled: answer.get("journaled").and_then(Value::as_bool) == Some(true)
@@ -1157,7 +1276,7 @@ impl Host {
                 ..Default::default()
             });
         }
-        let mut args = json!({ "tabId": tab_id, "command": command });
+        let mut args = expecting(tab_id, json!({ "tabId": tab_id, "command": command }));
         match deadline {
             Deadline::Default => {}
             Deadline::Ms(ms) => args["timeoutMs"] = json!(ms),
@@ -1247,7 +1366,10 @@ impl Host {
         tab_id: &str,
         expected_turn: Option<&AutoCloseTurn>,
     ) -> R<bool> {
-        let mut args = json!({ "callerTabId": caller_tab_id, "tabId": tab_id });
+        let mut args = expecting(
+            tab_id,
+            json!({ "callerTabId": caller_tab_id, "tabId": tab_id }),
+        );
         if let Some(turn) = expected_turn {
             args["expectedTurn"] = json!(turn);
         }
@@ -1311,7 +1433,10 @@ impl Host {
     pub async fn delete_session(&self, caller_tab_id: &str, tab_id: &str) -> R<()> {
         self.ask(
             "deleteSession",
-            json!({ "callerTabId": caller_tab_id, "tabId": tab_id }),
+            expecting(
+                tab_id,
+                json!({ "callerTabId": caller_tab_id, "tabId": tab_id }),
+            ),
         )
         .await
     }
@@ -1470,8 +1595,11 @@ impl Host {
         if !self.caps.sent_marks {
             return Ok(None);
         }
-        self.ask("sentMarks", json!({ "tabId": tab_id, "marks": marks }))
-            .await
+        self.ask(
+            "sentMarks",
+            expecting(tab_id, json!({ "tabId": tab_id, "marks": marks })),
+        )
+        .await
     }
 
     /// `appPorts.setPref(tabId, key, value)`: through `PREFS_SET` in the caller's window.
@@ -1567,10 +1695,12 @@ impl Host {
     }
 
     fn tell_view(&self, caller_tab_id: &str, event: Value) {
-        self.port.tell(
-            "view",
-            &json!({ "callerTabId": caller_tab_id, "event": event }),
-        );
+        let mut args = json!({ "callerTabId": caller_tab_id });
+        if event["how"] == "close" {
+            args = expecting(event["tabId"].as_str().unwrap_or_default(), args);
+        }
+        args["event"] = event;
+        self.port.tell("view", &args);
     }
 
     /// `reviewChanged(parentTabId)`: a child's report changed what its opener's work board shows.

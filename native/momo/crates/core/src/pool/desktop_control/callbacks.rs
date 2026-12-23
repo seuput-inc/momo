@@ -227,6 +227,7 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         "view" => {
             let event = &args["event"];
             let id = event["tabId"].as_str().ok_or_else(gone)?;
+            ctx.expect_session(id, &args["expected"]).await?;
             crate::pages::send(
                 &[window(ctx, id).or_else(|_| window(ctx, caller))?],
                 "agent-control:view",
@@ -234,6 +235,7 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             );
         }
         "release" => {
+            let session = ctx.expect_session(tab, &args["expected"]).await?;
             let win = window(ctx, tab)?;
             // The host pool has no page of its own: a tab there (a paired device's, a hosted chat's worker) closes
             // here once no window and no device views it. The pool checks that in the step that removes it, since a
@@ -245,16 +247,14 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             } else {
                 return Ok(json!(false));
             };
-            let closed = pool::ipc_close_tab(
-                Some(DESKTOP),
-                win,
-                tab.into(),
-                args.get("expectedTurn").cloned(),
-                None,
-                false,
+            let how = pool::close_tab::CloseHow {
+                expected: args.get("expectedTurn").cloned(),
+                unless_dirty: None,
+                reject_if_busy: false,
                 only,
-            )
-            .await?;
+                session,
+            };
+            let closed = Box::pin(ctx.close_tab(win, tab, how)).await?;
             return Ok(json!(closed == pool::TabClose::Released));
         }
         "command" | "appPorts.rpc" => {
@@ -303,7 +303,8 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                 )
                 .await;
             }
-            return command(ctx, tab, request.clone(), Duration::from_millis(ms)).await;
+            let wait = Duration::from_millis(ms);
+            return command_for(ctx, tab, &args["expected"], request.clone(), wait).await;
         }
         "confirm" => {
             if runtime::is_outside(caller) {
@@ -344,6 +345,8 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         }
         "deleteSession" | "deleteStored" => {
             let target = if method == "deleteSession" {
+                // Read in the same step: the file named below is the approved session's.
+                ctx.expect_session(tab, &args["expected"]).await?;
                 ctx.with(|pool| {
                     let e = pool.entry(tab)?;
                     Some(
@@ -431,6 +434,8 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             if let Some(delivery) = args["delivery"].as_object() {
                 mail.as_object_mut().unwrap().extend(delivery.clone());
             }
+            // An account switch for this mail's own turn keeps the conversation, so its generation still names it.
+            let session = ctx.expect_session(tab, &args["expected"]).await?;
             if let Some(held) = ctx.mail_turn_start(tab, &mail).await {
                 return Ok(held);
             }
@@ -438,15 +443,25 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                 pool::turn::MailAdmit::Held(held) => return Ok(held),
                 pool::turn::MailAdmit::Pass(pass) => pass,
             };
+            // Admitted: a session change from here on waits until it arrived.
+            if let Some(session) = session
+                && !ctx.with(|p| {
+                    p.entry(tab)
+                        .is_some_and(|e| e.session_generation == session)
+                })
+            {
+                return Err(pool::routes::target_changed());
+            }
             let answer = success(command(ctx, tab, mail.clone(), Duration::from_secs(30)).await?)?;
             pass.delivered(&mail);
             return Ok(answer);
         }
         "sentMarks" => {
             return success(
-                command(
+                command_for(
                     ctx,
                     tab,
+                    &args["expected"],
                     json!({"type":"agent_control_sent","marks":args["marks"]}),
                     Duration::from_secs(30),
                 )
@@ -892,6 +907,17 @@ pub(in crate::pool) async fn discard(ctx: &Ctx, worktree: &Value) -> R<Value> {
 pub(in crate::pool) async fn command(
     ctx: &Ctx,
     tab: &str,
+    request: Value,
+    timeout: Duration,
+) -> R<Value> {
+    command_for(ctx, tab, &Value::Null, request, timeout).await
+}
+
+/// `command` for the session `expected` names (`Ctx::expect_session`), whatever the tab goes on in meanwhile.
+async fn command_for(
+    ctx: &Ctx,
+    tab: &str,
+    expected: &Value,
     mut request: Value,
     timeout: Duration,
 ) -> R<Value> {
@@ -933,6 +959,7 @@ pub(in crate::pool) async fn command(
         {
             request["reportOpener"] = parent.into();
         }
+        ctx.expect_session(tab, expected).await?;
         return pool::desktop_paired::ask(
             ctx,
             tab,
@@ -944,6 +971,10 @@ pub(in crate::pool) async fn command(
     if matches!(kind.as_str(), "set_goal" | "agent_control_aside") {
         ctx.wait_worker_setup(tab).await?;
     }
+    let turn = matches!(kind.as_str(), "prompt" | "steer" | "follow_up");
+    // A turn has its own fence, up to the step that hands it to the lane (`TurnTicket`).
+    let session = ctx.expect_session(tab, expected).await?;
+    let _delivery = session.filter(|_| !turn).map(|_| ctx.admit_delivery(tab));
     let (win, lane, profile, stock) = ctx
         .with(|p| {
             let e = p
@@ -957,12 +988,16 @@ pub(in crate::pool) async fn command(
             ))
         })
         .ok_or_else(gone)?;
-    if matches!(kind.as_str(), "prompt" | "steer" | "follow_up") {
+    if turn {
         let Some(PageTarget::Turn(ticket)) =
             pool::page_target(Some(DESKTOP), win, Some(tab.into()), Some(request.clone())).await?
         else {
             return Err(gone());
         };
+        if session.is_some_and(|session| !ticket.is_for(session)) {
+            ticket.finish(true).await?;
+            return Err(pool::routes::target_changed());
+        }
         let delegated = request["message"]
             .as_str()
             .map(str::to_owned)
@@ -1876,7 +1911,15 @@ async fn hosted_chat_worker_closes_in_core(ctx: &Ctx) {
     assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), false);
     assert!(ctx.with(|p| p.entry(tab).is_some()));
     ctx.with(|p| p.entry_mut(tab).unwrap().device_views.clear());
-    // A device opens it after the release began and before the pool removes it. It is not taken from under them.
+    // A device opens it after the release began and before the pool removes it, while the release reads the worktree's
+    // settings from the tab's omp. It is not taken from under them.
+    let lane = "control-host-release";
+    let _omp = crate::sidecar::register_test_scripted_lane(lane);
+    ctx.with(|p| {
+        let entry = p.entry_mut(tab).unwrap();
+        entry.page.lane = Some(lane.into());
+        entry.owns_worktree = true;
+    });
     let joining = ctx.clone();
     crate::hub::spawn(async move {
         joining.with(|p| p.entry_mut(tab).unwrap().device_views.push(19));
@@ -1886,7 +1929,13 @@ async fn hosted_chat_worker_closes_in_core(ctx: &Ctx) {
         ctx.with(|p| p.entry(tab).unwrap().device_views.clone()),
         [19]
     );
-    ctx.with(|p| p.entry_mut(tab).unwrap().device_views.clear());
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.with(|p| {
+        let entry = p.entry_mut(tab).unwrap();
+        entry.device_views.clear();
+        entry.page.lane = None;
+        entry.owns_worktree = false;
+    });
     assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), true);
     assert!(ctx.with(|p| p.entry(tab).is_none()));
 }
@@ -1940,4 +1989,230 @@ async fn app_settings_use_the_gui_schema_and_general_paired_commands_still_refus
             "unsupported"
         );
     }
+}
+
+/// F8: a delete was approved for one session. The tab holding another by the time it arrives keeps both files.
+#[tokio::test]
+async fn a_delete_approved_for_one_session_spares_the_one_that_took_its_tab() {
+    let (dir, ctx) = pool::desktop_resume::test_desktop();
+    // The fixture numbers its tab itself; the pool's own numbers go on from there, as they do in the app.
+    ctx.with(|p| p.next_seq());
+    let [a, b] = ["a", "b"].map(|name| {
+        let file = dir.path().join(format!("{name}.jsonl"));
+        std::fs::write(&file, name).unwrap();
+        file.to_string_lossy().into_owned()
+    });
+    ctx.register_session_file("held", &a).await.unwrap();
+    let first = ctx.with(|p| p.entry("held").unwrap().session_generation);
+    ctx.register_session_file("held", &b).await.unwrap();
+    for expected in [
+        json!({"sessionPath":a}),
+        json!({"sessionPath":b,"generation":first}),
+        json!({"sessionPath":b,"device":"peer"}),
+    ] {
+        let args = json!({"callerTabId":"held","tabId":"held","expected":expected});
+        let error = dispatch(&ctx, "deleteSession", &args).await.unwrap_err();
+        assert_eq!(error.code, "target_changed", "{expected}");
+    }
+    assert!(std::path::Path::new(&a).exists() && std::path::Path::new(&b).exists());
+    assert_eq!(
+        ctx.with(|p| p.entry("held").unwrap().session_file.clone()),
+        Some(b)
+    );
+}
+
+/// F22: a delivery that names the session it is for reaches that one alone, whichever way it goes to the lane.
+#[tokio::test]
+async fn a_delivery_for_one_session_never_reaches_the_one_that_took_its_tab() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    // The fixture numbers its tab itself; the pool's own numbers go on from there, as they do in the app.
+    ctx.with(|p| p.next_seq());
+    let lane = "control-pinned-delivery";
+    let mut seen = crate::sidecar::register_test_scripted_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.register_session_file("held", "/work/a.jsonl")
+        .await
+        .unwrap();
+    ctx.register_session_file("held", "/work/b.jsonl")
+        .await
+        .unwrap();
+    let calls = [
+        (
+            "mail",
+            json!({"content":"report","details":{"id":"r1"},"delivery":{"triggerTurn":false}}),
+        ),
+        ("sentMarks", json!({"marks":["m"]})),
+        (
+            "command",
+            json!({"command":{"type":"agent_control_aside","message":"hi"}}),
+        ),
+        (
+            "command",
+            json!({"command":{"type":"prompt","message":"hi"}}),
+        ),
+        ("command", json!({"command":{"type":"abort"}})),
+        ("command", json!({"command":{"type":"get_state"}})),
+    ];
+    for (method, mut args) in calls {
+        args["tabId"] = json!("held");
+        args["timeoutMs"] = json!(1000);
+        args["expected"] = json!({"sessionPath":"/work/a.jsonl"});
+        let result = {
+            let call = dispatch(&ctx, method, &args);
+            tokio::pin!(call);
+            tokio::select! {
+                result = &mut call => result,
+                Some(sent) = seen.recv() => panic!("{method} reached the lane: {}", sent.kind),
+            }
+        };
+        assert_eq!(result.unwrap_err().code, "target_changed", "{args}");
+        assert!(ctx.with(|p| {
+            p.entry("held")
+                .unwrap()
+                .tracking
+                .run
+                .pending_starts
+                .is_empty()
+        }));
+    }
+    // The session the tab holds now still takes one.
+    let args = json!({"tabId":"held","marks":["m"],"expected":{"sessionPath":"/work/b.jsonl"}});
+    let (answer, ()) = tokio::join!(dispatch(&ctx, "sentMarks", &args), async {
+        seen.recv().await.unwrap().answer(json!({"instance":"i"}));
+    });
+    assert_eq!(answer.unwrap()["instance"], "i");
+    ctx.name_lane("held", None);
+}
+
+/// F9: a close asked for one session takes neither its tab nor its worktree once the tab goes on in another one, also
+/// when that begins while the close waits: before its owned worktree is finalized, a stop is on its way to the omp.
+#[cfg(test)]
+async fn a_pinned_close_spares_the_session_that_took_its_tab(policy: &str, under_way: bool) {
+    let (dir, ctx) = pool::desktop_resume::test_desktop();
+    // The fixture numbers its tab itself; the pool's own numbers go on from there, as they do in the app.
+    ctx.with(|p| p.next_seq());
+    let lane = &format!("control-pinned-close-{policy}-{under_way}");
+    let mut seen = crate::sidecar::register_test_scripted_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.register_session_file("held", "/work/a.jsonl")
+        .await
+        .unwrap();
+    let tree = dir.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    let path = tree.to_str().unwrap();
+    let own = ctx.with(|p| {
+        let entry = p.entry_mut("held").unwrap();
+        entry.cwd = Some(path.into());
+        entry.owns_worktree = true;
+        entry.worktree = Some(json!({"path":path,"branch":"omp/x","sourceCwd":"/work",
+            "root":"/work","baseCommit":"abc","onExit":policy,"lifecycle":true}));
+        entry.local_lane.clone().unwrap()
+    });
+    let args = json!({"tabId":"held","expected":{"sessionPath":"/work/a.jsonl"}});
+    let (closed, claim) = tokio::join!(dispatch(&ctx, "release", &args), async {
+        let stop = seen.recv().await.unwrap();
+        assert_eq!(stop.kind, "abort");
+        let claim = if under_way {
+            Some(
+                ctx.claim_session_change("held", &own, Some("/work/b.jsonl"))
+                    .unwrap(),
+            )
+        } else {
+            ctx.register_session_file("held", "/work/b.jsonl")
+                .await
+                .unwrap();
+            None
+        };
+        stop.answer(json!({}));
+        claim
+    });
+    assert_eq!(
+        closed.map_err(|error| error.code),
+        Err("target_changed".into()),
+        "{policy}"
+    );
+    assert!(ctx.with(|p| p.entry("held").is_some()));
+    assert!(tree.exists());
+    if let Some(claim) = claim {
+        claim.unchanged().await.unwrap();
+    }
+    // A person's close names no session: it takes the tab, whatever it holds by then.
+    let args = json!({"tabId":"held"});
+    ctx.with(|p| p.entry_mut("held").unwrap().worktree.as_mut().unwrap()["onExit"] = json!("keep"));
+    let (closed, ()) = tokio::join!(dispatch(&ctx, "release", &args), async {
+        let stop = seen.recv().await.unwrap();
+        ctx.register_session_file("held", "/work/c.jsonl")
+            .await
+            .unwrap();
+        stop.answer(json!({}));
+    });
+    assert_eq!(closed.unwrap(), true, "{policy}");
+    assert!(ctx.with(|p| p.entry("held").is_none()));
+    assert!(tree.exists());
+}
+
+#[tokio::test]
+async fn a_close_asked_for_one_session_spares_the_one_that_took_its_tab() {
+    a_pinned_close_spares_the_session_that_took_its_tab("keep", false).await;
+}
+
+#[tokio::test]
+async fn a_close_asked_for_one_session_spares_the_worktree_of_the_one_that_took_its_tab() {
+    a_pinned_close_spares_the_session_that_took_its_tab("remove", false).await;
+}
+
+#[tokio::test]
+async fn a_close_asked_for_one_session_ends_when_its_tab_starts_to_leave_it() {
+    a_pinned_close_spares_the_session_that_took_its_tab("remove", true).await;
+}
+
+/// F22: a waking mail looks for an account first. A tab that went on in another session meanwhile is not moved to
+/// that account for a mail it is not for.
+#[tokio::test]
+async fn a_waking_mail_never_moves_the_session_that_took_its_tab() {
+    let (profile, ctx) = pool::desktop_resume::test_desktop();
+    // The fixture numbers its tab itself; the pool's own numbers go on from there, as they do in the app.
+    ctx.with(|p| p.next_seq());
+    let registry = crate::accounts::registry_for_dir(profile.path());
+    let [first, _second] = pool::turn::quota_accounts(&registry);
+    let lane = "control-pinned-mail-turn";
+    let backend = json!({"backend":{"kind":"direct_api","provider":"google"}});
+    let mut seen = crate::sidecar::register_test_command_lane_with_state(lane, Some(backend));
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.register_session_file("held", "/work/a.jsonl")
+        .await
+        .unwrap();
+    ctx.with(|p| {
+        p.accounts_override = Some(registry.clone());
+        let e = p.entry_mut("held").unwrap();
+        e.backend = Some(first.backend);
+        e.account_id = Some(first.id.clone());
+        e.model_id = Some(first.cached_models[0].id.clone());
+    });
+    crate::usage::book_for_dir(profile.path()).cool_down(
+        &first.id,
+        "google",
+        momo_base::clock::now_ms() + 600_000,
+    );
+    let before = ctx.with(|p| p.entry("held").unwrap().switch_gen);
+    let args = json!({"tabId":"held","content":"report","details":{"id":"wakes","from":"worker","kind":"done"},
+        "delivery":{"triggerTurn":true},"expected":{"sessionPath":"/work/a.jsonl"}});
+    let (sent, ()) = tokio::join!(dispatch(&ctx, "mail", &args), async {
+        ctx.register_session_file("held", "/work/b.jsonl")
+            .await
+            .unwrap();
+    });
+    assert_eq!(sent.unwrap_err().code, "target_changed");
+    assert!(seen.try_recv().is_err());
+    ctx.with(|p| {
+        let e = p.entry("held").unwrap();
+        assert_eq!(e.switch_gen, before, "no account switch began");
+        assert!(!e.switching_backend);
+        assert_eq!(e.account_id.as_ref(), Some(&first.id));
+        assert!(e.tracking.run.pending_starts.is_empty());
+    });
+    ctx.name_lane("held", None);
 }
