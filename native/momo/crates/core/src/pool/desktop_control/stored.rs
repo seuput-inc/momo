@@ -67,7 +67,7 @@ pub(super) fn record(ctx: &Ctx, req: &Value) -> R<()> {
 #[cfg(test)]
 tokio::task_local! {
     /// The catalog's rows, in place of a stock storage that would list them.
-    pub(super) static LISTED: Box<dyn Fn() -> Value>;
+    pub(in crate::pool) static LISTED: Box<dyn Fn() -> Value>;
 }
 
 pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {

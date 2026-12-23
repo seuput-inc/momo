@@ -398,6 +398,7 @@
 			"covers": [
 				"native/momo/crates/core/src/pool/removing.rs",
 				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#claim",
+				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#claim_beside",
 				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#claim_removal",
 				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#worker_worktree",
 				"native/momo/crates/core/src/pool/desktop_gui/repository.rs#last_word",

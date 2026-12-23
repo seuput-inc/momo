@@ -882,6 +882,7 @@ mod tests {
                 &entry::directory(&worktree).unwrap(),
                 &archive.to_string_lossy(),
                 (files, bytes),
+                &mut Vec::new(),
                 &scope
             )
             .unwrap(),
@@ -902,6 +903,7 @@ mod tests {
                 &entry::directory(&worktree).unwrap(),
                 &archive.to_string_lossy(),
                 (files, bytes),
+                &mut Vec::new(),
                 &scope
             )
             .unwrap(),
@@ -954,6 +956,7 @@ mod tests {
                 &entry::directory(&worktree).unwrap(),
                 &archive.to_string_lossy(),
                 (files, bytes),
+                &mut Vec::new(),
                 &scope
             )
             .unwrap(),

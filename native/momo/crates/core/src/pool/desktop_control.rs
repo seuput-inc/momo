@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod callbacks;
 mod stored;
+#[cfg(test)]
+pub(super) use stored::LISTED;
 
 pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
     let rows = stored::list(ctx, &Value::Null).await?;

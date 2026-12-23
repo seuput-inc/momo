@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::entry::{Entry, Kind};
 use super::{ARCHIVE_MAX_BYTES, Manifest, keep};
@@ -71,11 +71,20 @@ fn same_bytes(
         && !scope.cancelled())
 }
 
+/// A tracked file the archive's copy took the place of, and where it is now (both below the worktree). It is most
+/// likely the checkout's own, but somebody may have edited it since: only git can tell, so nothing here deletes it.
+pub(in crate::disk) struct Replaced {
+    pub file: String,
+    pub aside: PathBuf,
+}
+
+/// `replaced` holds what was moved also when this fails halfway.
 pub(in crate::disk) fn restore(
     worktree: &str,
     root: &File,
     archive: &str,
     counts: (usize, u64),
+    replaced: &mut Vec<Replaced>,
     scope: &Scope,
 ) -> Result<(usize, usize), Fault> {
     let archive = Path::new(archive);
@@ -143,12 +152,16 @@ pub(in crate::disk) fn restore(
                     continue;
                 }
                 live(scope)?;
+                // Moved, never deleted: an editor may have saved it a moment ago.
+                let name = target
+                    .move_aside()
+                    .map_err(|e| fault(&e, "rename", relative))?;
                 if f.overwrite {
-                    target.remove()
-                } else {
-                    target.move_aside()
+                    replaced.push(Replaced {
+                        aside: relative.with_file_name(name),
+                        file: f.path.clone(),
+                    });
                 }
-                .map_err(|e| fault(&e, "rename", relative))?;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(fault(&e, "lstat", relative)),
@@ -226,6 +239,7 @@ mod tests {
                 &super::super::entry::directory(&worktree).unwrap(),
                 dir,
                 counts,
+                &mut Vec::new(),
                 &scope
             )
             .unwrap(),

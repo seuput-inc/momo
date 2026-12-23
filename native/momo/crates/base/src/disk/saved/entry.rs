@@ -370,7 +370,8 @@ impl<'a> Entry<'a> {
         }
     }
 
-    pub(super) fn move_aside(&self) -> io::Result<()> {
+    /// The name it has now, beside the old one.
+    pub(super) fn move_aside(&self) -> io::Result<std::ffi::OsString> {
         let mut base = self.name.to_owned();
         base.push(".momo-before-restore");
         for i in 1u64.. {
@@ -390,11 +391,11 @@ impl<'a> Entry<'a> {
             #[cfg(windows)]
             let moved = crate::sys::move_launcher_exclusive(
                 &self.parent.join(self.name),
-                &self.parent.join(name),
+                &self.parent.join(&name),
             );
             match moved {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                other => return other,
+                other => return other.map(|()| name),
             }
         }
         Err(io::Error::other("no unused name beside the restore"))

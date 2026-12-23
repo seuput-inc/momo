@@ -1,8 +1,8 @@
 //! Retry retirement even when the worker's tab and saved session have both
 //! gone. Only local refs participate. Never contact or prune a remote.
 use super::{
-    Fault, Git, R, Scope, call, checkout, claim_folder, claim_removal, default_git_runner, disk,
-    json, read, workspace_roots,
+    Fault, Git, R, Scope, call, checkout, claim, claim_folder, claim_removal, default_git_runner,
+    disk, json, read, unused, workspace_roots,
 };
 use crate::disk::{
     cleanup_holds,
@@ -21,6 +21,9 @@ pub(in crate::pool) fn start(ctx: Ctx) {
         while ctx.out.open() && !ctx.with(|p| p.quitting) {
             if let Err(error) = sweep_temps(&ctx).await {
                 eprintln!("[worker-temp] {}", error.message);
+            }
+            if let Err(error) = sweep_left_behind(&ctx).await {
+                eprintln!("[left-behind] {}", error.message);
             }
             if let Err(error) = sweep(&ctx).await {
                 eprintln!("[worker-retirement] {}", error.message);
@@ -45,7 +48,7 @@ async fn sweep_temps(ctx: &Ctx) -> R<()> {
     if candidates.is_empty() {
         return Ok(());
     }
-    let stored = super::real_folders(desktop_control::stored_folders(ctx).await?).await;
+    let stored = stored_folders(ctx).await?;
     for candidate in candidates {
         if !ctx.out.open() || ctx.with(|p| p.quitting) {
             break;
@@ -62,9 +65,39 @@ async fn sweep_temps(ctx: &Ctx) -> R<()> {
             claim_removal(ctx, &events, candidate.path()).await
         };
         let Ok(_claim) = claim else { continue };
+        // A session may have come to the folder since the pass began.
+        if candidate.held_by(&stored_folders(ctx).await?) {
+            continue;
+        }
         if !windows_lifecycle::pending_exit_in(ctx.out.id(), path) {
             read::blocking(move || candidate.retire()).await?;
         }
+    }
+    Ok(())
+}
+
+/// The empty folders earlier removals could not delete (Windows, `git/left_behind.rs`), each under a claim of its own:
+/// until it is gone, a session that worked there finds an empty folder in place of a missing one.
+async fn sweep_left_behind(ctx: &Ctx) -> R<()> {
+    let Some(file) = crate::git::left_behind::file() else {
+        return Ok(());
+    };
+    let Some(runner) = default_git_runner().await else {
+        return Ok(());
+    };
+    let git = Git::new(runner, Scope::detached());
+    let listed = file.clone();
+    for entry in read::blocking(move || crate::git::left_behind::list(&listed)).await? {
+        if !ctx.out.open() || ctx.with(|p| p.quitting) {
+            break;
+        }
+        let path = disk::real(&entry.path)
+            .await
+            .unwrap_or_else(|| Path::new(&entry.path).to_owned());
+        let Ok(_claim) = claim_folder(ctx, &path).await else {
+            continue;
+        };
+        crate::git::left_behind::sweep_one(&git, &file, &entry.path).await?;
     }
     Ok(())
 }
@@ -146,10 +179,7 @@ async fn sweep(ctx: &Ctx) -> R<()> {
     if repos.is_empty() {
         return Ok(());
     }
-    let mut held = desktop_control::stored_folders(ctx).await?;
-    held.sort_unstable();
-    held.dedup();
-    let held = super::real_folders(held).await;
+    let held = stored_folders(ctx).await?;
     let mut visited = HashSet::new();
     for path in repos {
         if !ctx.out.open() || ctx.with(|p| p.quitting) {
@@ -185,6 +215,14 @@ async fn sweep(ctx: &Ctx) -> R<()> {
     Ok(())
 }
 
+/// The folders of the saved sessions, now.
+async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
+    let mut held = desktop_control::stored_folders(ctx).await?;
+    held.sort_unstable();
+    held.dedup();
+    Ok(super::real_folders(held).await)
+}
+
 struct Pass<'a> {
     ctx: &'a Ctx,
     git: &'a Git,
@@ -192,6 +230,7 @@ struct Pass<'a> {
     dir: &'a Path,
     cutoff: SystemTime,
     home: &'a Path,
+    /// As the pass began: it spares most folders the claim. Under the claim they are read again.
     held: &'a [String],
     saved: &'a BTreeSet<String>,
 }
@@ -320,11 +359,21 @@ impl Pass<'_> {
                 .ok_or_else(crate::pool::no_desktop)?;
             // Windows has no process cwd inventory. Require an unused folder
             // handle as well as an empty session/exit roster on that host.
-            let _claim = if cfg!(windows) {
-                claim_folder(self.ctx, &real).await?
-            } else {
-                claim_removal(self.ctx, &events, &real).await?
-            };
+            if !cfg!(windows) {
+                unused(&events, &real).await?;
+            }
+            // Nobody asked for this removal: whoever opens a tab in there goes first until git deletes the folder.
+            let claim = claim(self.ctx, &real, true).await?;
+            #[cfg(test)]
+            super::tests::judged(path).await;
+            // A session handed over from another computer, or moved here, since the pass began.
+            if stored_folders(self.ctx)
+                .await?
+                .iter()
+                .any(|cwd| cleanup_holds(path, cwd))
+            {
+                return Ok(());
+            }
             #[cfg(windows)]
             {
                 use std::os::windows::fs::OpenOptionsExt;
@@ -345,7 +394,8 @@ impl Pass<'_> {
                 .dir
                 .to_str()
                 .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
-            if remove_worker_orphan(git, self.home, path, repo, name, tip, dir)
+            let go = claim.commit(|| false);
+            if remove_worker_orphan(git, self.home, path, repo, name, tip, dir, &go)
                 .await?
                 .is_none()
             {
@@ -400,6 +450,70 @@ mod tests {
     use super::*;
     use crate::git::{repo_at, run::test_support::git, sh};
     use std::fs;
+
+    /// One landed worker's worktree nobody uses as the pass begins. `meanwhile` runs once the pass has claimed it.
+    async fn swept(
+        rows: impl Fn(&Path) -> serde_json::Value + 'static,
+        meanwhile: impl AsyncFnOnce(&Ctx, &Path),
+    ) -> bool {
+        let home = tempfile::tempdir().unwrap();
+        let home = disk::real(home.path()).await.map(|real| (real, home));
+        let (home, _home) = home.unwrap();
+        let base = home.join("project");
+        repo_at(&base);
+        let tree = paths::workspaces_root(&home).join("project/worker");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let path = tree.to_str().unwrap().to_owned();
+        sh(
+            &base,
+            &["worktree", "add", "-qb", "momo/agent/worker", &path],
+        );
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let (git, saved, dir) = (git(), BTreeSet::new(), home.join("disk-care"));
+        let pass = Pass {
+            ctx: &ctx,
+            cutoff: SystemTime::now() + Duration::from_secs(60),
+            git: &git,
+            repo: base.to_str().unwrap(),
+            home: &home,
+            held: &[],
+            saved: &saved,
+            dir: &dir,
+        };
+        let (at, go) = super::super::tests::pause(&path);
+        let listed = tree.clone();
+        let listed: Box<dyn Fn() -> serde_json::Value> = Box::new(move || rows(&listed));
+        let run = desktop_control::LISTED.scope(listed, pass.run());
+        let (run, ()) = tokio::join!(run, async {
+            at.await.unwrap();
+            go.send(()).unwrap();
+            meanwhile(&ctx, &tree).await;
+        });
+        run.unwrap();
+        !tree.exists()
+    }
+
+    #[tokio::test]
+    async fn an_orphan_worktree_nobody_came_to_goes() {
+        assert!(swept(|_| json!([]), async |_, _| {}).await);
+    }
+
+    /// F25: a session handed over or moved to the folder after the pass listed the sessions keeps the worktree.
+    #[tokio::test]
+    async fn a_session_that_came_to_the_folder_since_the_pass_began_keeps_it() {
+        let inside = |tree: &Path| json!([{"cwd":tree.join("src")}]);
+        assert!(!swept(inside, async |_, _| {}).await);
+    }
+
+    /// F25: nobody asked for this removal, so a tab that opens in the folder meanwhile gets it.
+    #[tokio::test]
+    async fn an_open_goes_before_the_removal_of_an_orphan_worktree() {
+        let opens = async |ctx: &Ctx, tree: &Path| {
+            let way = crate::pool::removing::way(ctx, tree.to_str().unwrap()).await;
+            assert!(matches!(way, crate::pool::removing::Way::Waited));
+        };
+        assert!(!swept(|_| json!([]), opens).await);
+    }
 
     #[tokio::test]
     async fn retries_merged_workers_and_refs_without_a_session_or_worktree() {
@@ -502,11 +616,17 @@ mod tests {
             saved: &saved,
             dir: &dir,
         };
-        pass.run().await.unwrap();
+        // The profile's own catalog, not this computer's.
+        let run = async |pass: &Pass<'_>| {
+            let rows = json!([{"cwd":held[0]}]);
+            let listed: Box<dyn Fn() -> serde_json::Value> = Box::new(move || rows.clone());
+            desktop_control::LISTED.scope(listed, pass.run()).await
+        };
+        run(&pass).await.unwrap();
         assert!(tree.exists() && legacy.exists());
         assert!(!present(&branch("orphan")));
         pass.cutoff = SystemTime::now() + Duration::from_secs(60);
-        pass.run().await.unwrap();
+        run(&pass).await.unwrap();
         assert!(!tree.exists() && !legacy.exists());
         for slug in ["worker", "old", "orphan"] {
             assert!(!present(&branch(slug)), "{slug}")
@@ -542,7 +662,7 @@ mod tests {
         );
         ctx.with(|pool| pool.entries[0].cwd = None);
         fs::remove_file(root.join("ignored/.env")).unwrap();
-        pass.run().await.unwrap();
+        run(&pass).await.unwrap();
         assert!(root.join("ignored/.venv/local").exists());
         assert!(!root.join("locked").exists() && !root.join("open").exists());
         assert!(marked(home.path()).contains(repo));

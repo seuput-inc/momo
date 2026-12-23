@@ -38,7 +38,8 @@ Two opens of all five kinds (safety, deadlock), three opens (safety), two opens 
 - **A relaunch forgets the marks** (a documented rule): a session refused before it may retire after it.
 - **Switching sessions inside a tab that is already open** (stock's `switch_session`, `desktop_gui/session.rs`). It claims its target in one step with the pool's owner, deletion and deleted checks and holds the open's mark while the switch is under way; one that opened nothing takes it away again, unless its target was being deleted (`pool/routes/session_change.rs`, #987). The model has no step for it. `pool/routes/session_change_tests.rs` covers its orders.
 - Tabs that come back by themselves at a launch (the saved layout, `desktop_resume.rs`, `peer::revive`): they mark at `try_acquire`, and nobody's open is lost.
-- Orphan sweeps and disk care (`repository/retired.rs`, `sweep_cargo`) take the same claims as a person's removal. They skip folders that saved sessions name.
+- Orphan sweeps and disk care (`repository/retired.rs`, `sweep_cargo`) take the same claims. Disk care's never yields, like a person's removal; an orphan sweep's yields until its last word, like a retired worker's. They skip folders that saved sessions name, read again under the claim.
+- **Restores of a saved worktree** (`disk::restoring`): `way` waits for one like for a yielding claim, and `Claim::take` refuses while one runs. **An empty folder a removal left behind** (`left_empty`) is refused like a deleted one. Neither is modelled; both are pinned by Rust tests.
 - Removals and opens on another computer: each computer runs this protocol for its own sessions.
 - The renderer, the turn-resume and the item's own reopening (`finished()`).
 

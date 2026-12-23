@@ -415,32 +415,60 @@ async fn finalize_tree(
         return Ok(());
     }
     ctx.release(tab).await?;
-    let now = snapshot().await?;
-    if now["present"] == true && now["fingerprint"] != plan["fingerprint"] {
-        crate::pages::send(
-            &[win],
-            "worktree-lifecycle:notice",
-            &json!({"kind":"kept-changed","path":tree["path"]}),
-        );
+    if remove_exited_tree(ctx, &git, tree, &plan, approved).await? {
         return Ok(());
+    }
+    crate::pages::send(
+        &[win],
+        "worktree-lifecycle:notice",
+        &json!({"kind":"kept-changed","path":tree["path"]}),
+    );
+    Ok(())
+}
+
+/// Removes the worktree of a session that has exited, as `plan` (its snapshot) decided. False when it changed since.
+/// Under the repository's lock and the claim on the folder: a tab still in there keeps it, and none opens meanwhile.
+async fn remove_exited_tree(
+    ctx: &Ctx,
+    git: &crate::git::run::Git,
+    tree: &Value,
+    plan: &Value,
+    approved: Value,
+) -> R<bool> {
+    use crate::git::{read, worktree};
+    let lifecycle: worktree::Lifecycle =
+        serde_json::from_value(tree.clone()).map_err(Fault::invalid_params)?;
+    let path = tree["path"].as_str().expect("owned path");
+    let source = tree["sourceCwd"].as_str().expect("owned source");
+    let _lock = checkout::lock(&read::primary_root(git, source).await?).await;
+    let _claim = match momo_base::fs::disk::real(path).await {
+        Some(real) => Some(desktop_gui::repository::claim_folder(ctx, &real).await?),
+        // It has vanished: git's list is all there is to clean up.
+        None => None,
+    };
+    let now = worktree::snapshot(git, &lifecycle, worktree::ExitPolicy::Remove).await?;
+    let now = serde_json::to_value(now).map_err(Fault::internal)?;
+    if now["present"] == true && now["fingerprint"] != plan["fingerprint"] {
+        return Ok(false);
     }
     let pin = serde_json::from_value(json!({"expect":plan["expect"],"approved":approved}))
         .map_err(Fault::internal)?;
-    let removal = serde_json::to_value(worktree::session_removal(&git, &lifecycle).await?)
+    let removal = serde_json::to_value(worktree::session_removal(git, &lifecycle).await?)
         .map_err(Fault::internal)?;
     worktree::session_remove(
-        &git,
+        git,
         removal["primary"]
             .as_str()
             .ok_or_else(|| Fault::internal("missing primary checkout"))?,
-        tree["path"].as_str().expect("owned path"),
+        path,
         tree["branch"].as_str().expect("owned branch"),
         tree["baseCommit"].as_str().expect("owned commit"),
         removal["target"].as_str(),
         now["state"]["moved"] != false,
         pin,
     )
-    .await
+    .await?;
+    Ok(true)
 }
 
 /// The shell supplies its live page ids in window creation order. Queue the snapshot as the frame arrives, before

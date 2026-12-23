@@ -7,12 +7,14 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
+use super::saved::{entry, recovery::Replaced};
 use super::{saved, tree};
 use crate::fs::disk::{linked, spelled};
 use crate::git::read::{blocking, resolve};
@@ -184,11 +186,75 @@ fn find(p: Find, scope: &Scope) -> Result<Option<Value>, Fault> {
     }
 }
 
+/// The folders a restore is filling now (checkout, seeding, the setup hook, the archived files). A tab that opened in
+/// one would work on files the restore still replaces, a removal would take it apart, and a second restore would redo
+/// it: each asks here first. Process-wide, because sessions open their folder in another crate than the pool's.
+static RESTORING: Mutex<Vec<(PathBuf, watch::Receiver<()>)>> = Mutex::new(Vec::new());
+
+/// Holds `RESTORING` for one folder.
+struct Restoring {
+    path: PathBuf,
+    _held: watch::Sender<()>,
+}
+
+impl Restoring {
+    /// Waits for an earlier restore of the same folder.
+    async fn begin(path: PathBuf) -> Restoring {
+        loop {
+            let earlier = {
+                let mut held = RESTORING.relock();
+                match held.iter().find(|(root, _)| *root == path) {
+                    Some((_, ended)) => ended.clone(),
+                    None => {
+                        let (sender, ended) = watch::channel(());
+                        held.push((path.clone(), ended));
+                        return Restoring {
+                            path,
+                            _held: sender,
+                        };
+                    }
+                }
+            };
+            RestoreEnd(earlier).wait().await;
+        }
+    }
+}
+
+impl Drop for Restoring {
+    fn drop(&mut self) {
+        RESTORING.relock().retain(|(root, _)| *root != self.path);
+    }
+}
+
+/// A restore under way.
+pub struct RestoreEnd(watch::Receiver<()>);
+
+impl RestoreEnd {
+    pub async fn wait(mut self) {
+        while self.0.changed().await.is_ok() {}
+    }
+}
+
+/// Whether any restore runs.
+pub fn restoring_any() -> bool {
+    !RESTORING.relock().is_empty()
+}
+
+/// The restore filling `folder` or a folder it is in.
+pub fn restoring(folder: &Path) -> Option<RestoreEnd> {
+    let folder = folder.to_string_lossy();
+    RESTORING
+        .relock()
+        .iter()
+        .find(|(root, _)| super::cleanup_holds(&root.to_string_lossy(), &folder))
+        .map(|(_, ended)| RestoreEnd(ended.clone()))
+}
+
 #[derive(Deserialize)]
 struct Restore {
     dir: PathBuf,
     record: Record,
-    root: saved::entry::RootId,
+    root: entry::RootId,
 }
 
 #[derive(Serialize)]
@@ -197,10 +263,14 @@ struct Restored {
     skipped: usize,
 }
 
-fn finish_restore(p: Restore, scope: &Scope) -> Result<Restored, Fault> {
+fn finish_restore(
+    p: &Restore,
+    replaced: &mut Vec<Replaced>,
+    scope: &Scope,
+) -> Result<Restored, Fault> {
     tree::live(scope)?;
     let worktree = Path::new(&p.record.path);
-    let held = saved::entry::verified_directory(worktree, p.root)?;
+    let held = entry::verified_directory(worktree, p.root)?;
     let archive = archive_path(&p.dir, &p.record.id)?;
     let absent =
         matches!(fs::symlink_metadata(&archive), Err(e) if e.kind() == io::ErrorKind::NotFound);
@@ -214,17 +284,60 @@ fn finish_restore(p: Restore, scope: &Scope) -> Result<Restored, Fault> {
                 &held,
                 &archive,
                 (p.record.archived_files, p.record.archived_bytes),
+                replaced,
                 scope,
             )?
         };
     if skipped == 0 {
-        saved::entry::verified_directory(worktree, p.root)?;
+        entry::verified_directory(worktree, p.root)?;
         change(&p.dir, Change::Remove(&p.record.id), scope)?;
         if !absent {
             saved::forget(&archive, scope)?;
         }
     }
     Ok(Restored { restored, skipped })
+}
+
+/// Deletes each replaced file that still is, byte for byte as git stores it, what the checkout wrote. One that somebody
+/// edited, or that git cannot answer for, stays beside the archive's copy.
+async fn drop_untouched(git: &Git, record: &Record, root: entry::RootId, replaced: Vec<Replaced>) {
+    for Replaced { file, aside } in replaced {
+        let now = [
+            "hash-object",
+            "--path",
+            &file,
+            "--",
+            &aside.to_string_lossy(),
+        ]
+        .map(str::to_owned);
+        let Ok(now) = git
+            .text(&record.path, &now.each_ref().map(String::as_str))
+            .await
+        else {
+            continue;
+        };
+        let commits = [Some("HEAD"), record.saved_branch.as_deref()];
+        let mut untouched = false;
+        for commit in commits.into_iter().flatten() {
+            let blob = format!("{commit}:{file}");
+            let args = ["rev-parse", "--verify", "--quiet", &blob];
+            untouched |= git
+                .raw(&record.path, &args)
+                .await
+                .is_ok_and(|out| out.code == 0 && out.text().trim() == now.trim());
+        }
+        if !untouched {
+            continue;
+        }
+        let worktree = PathBuf::from(&record.path);
+        let _ = blocking(move || {
+            let held = entry::verified_directory(&worktree, root).ok()?;
+            let aside = entry::Entry::in_dir(held, &aside, false).ok()?;
+            // git hashed what a link points to, not the link.
+            (aside.kind().ok()? == entry::Kind::File).then(|| aside.remove().ok())?
+        })
+        .await;
+    }
 }
 
 /// A stored session opens only in the folder its header names. A missing one can
@@ -258,26 +371,61 @@ pub async fn saved_folder(
             json!({"id":row["id"],"branch":row["branch"],"removedAt":row["removedAt"]}),
         ));
     }
-    restore_record(dir, row).await?;
+    if let Some(claimed) = SavedRestore::claim(dir, row).await? {
+        claimed.run().await?;
+    }
     Ok(None)
 }
 
-/// Accept only a record read from this repository's own store.
-pub async fn restore_id(dir: PathBuf, primary: String, id: String) -> Result<Value, Fault> {
-    let input = List {
-        dir: dir.clone(),
-        primary,
-        cwd: std::env::current_dir().map_err(Fault::io)?,
-    };
-    let rows = blocking(move || list(input, &Scope::detached())).await??;
-    let row = rows
-        .into_iter()
-        .find(|v| v["id"] == id)
-        .ok_or_else(|| Fault::new("not_saved", "No saved worktree in this repository"))?;
-    restore_record(dir, row).await
+/// One saved worktree about to be put back: from here until `run` answered, no tab opens in its folder, no removal
+/// takes it and no other restore fills it.
+pub struct SavedRestore {
+    dir: PathBuf,
+    row: Value,
+    held: Restoring,
 }
 
-async fn restore_record(dir: PathBuf, row: Value) -> Result<Value, Fault> {
+impl SavedRestore {
+    /// Accept only a record read from this repository's own store.
+    pub async fn find(dir: PathBuf, primary: String, id: String) -> Result<SavedRestore, Fault> {
+        let input = List {
+            dir: dir.clone(),
+            primary,
+            cwd: std::env::current_dir().map_err(Fault::io)?,
+        };
+        let rows = blocking(move || list(input, &Scope::detached())).await??;
+        let missing = || Fault::new("not_saved", "No saved worktree in this repository");
+        let row = rows
+            .into_iter()
+            .find(|v| v["id"] == id)
+            .ok_or_else(missing)?;
+        SavedRestore::claim(dir, row).await?.ok_or_else(missing)
+    }
+
+    /// None when an earlier restore of the same folder put it back meanwhile.
+    async fn claim(dir: PathBuf, row: Value) -> Result<Option<SavedRestore>, Fault> {
+        let path = row["path"]
+            .as_str()
+            .ok_or_else(|| Fault::invalid_params("Missing saved path"))?;
+        let held = Restoring::begin(path.into()).await;
+        let file = dir.join("saved.json");
+        let rows = blocking(move || records(&file)).await??;
+        Ok(rows
+            .iter()
+            .any(|known| known["id"] == row["id"])
+            .then_some(SavedRestore { dir, row, held }))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.held.path
+    }
+
+    pub async fn run(self) -> Result<Value, Fault> {
+        restore_record(self.dir, self.row, Arc::new(self.held)).await
+    }
+}
+
+async fn restore_record(dir: PathBuf, row: Value, held: Arc<Restoring>) -> Result<Value, Fault> {
     let checkout = serde_json::from_value(row.clone()).map_err(Fault::invalid_params)?;
     let record: Record = serde_json::from_value(row).map_err(Fault::invalid_params)?;
     // The same guard as Lookup::Id, before any checkout or repository script.
@@ -337,11 +485,19 @@ async fn restore_record(dir: PathBuf, row: Value) -> Result<Value, Fault> {
         // A failed setup is non-fatal. Its log belongs to the supervisor.
         eprintln!("momo-core: worktree setup failed: {error}");
     }
+    #[cfg(test)]
+    tests::before_archive(&record.path);
     let mut answer = json!({"path":record.path,"branch":if checked["onBranch"]==true{record.branch.clone()}else{None}});
-    answer["archive"] = serde_json::to_value(
-        blocking(move || finish_restore(Restore { dir, record, root }, &scope)).await??,
-    )
-    .map_err(Fault::internal)?;
+    let (restore, replaced, restored) = blocking(move || {
+        // Kept to the last write, also when nobody waits for the answer any more.
+        let _held = held.clone();
+        let (restore, mut replaced) = (Restore { dir, record, root }, Vec::new());
+        let restored = finish_restore(&restore, &mut replaced, &scope);
+        (restore, replaced, restored)
+    })
+    .await?;
+    drop_untouched(&git, &restore.record, restore.root, replaced).await;
+    answer["archive"] = serde_json::to_value(restored?).map_err(Fault::internal)?;
     Ok(answer)
 }
 
@@ -398,7 +554,7 @@ pub(super) fn register(registry: &mut Registry) {
     });
     handle!(registry, "disk.finishRestore", |call| async move {
         let p = call.params()?;
-        blocking(move || Reply::json(&finish_restore(p, &call.scope)?)).await?
+        blocking(move || Reply::json(&finish_restore(&p, &mut Vec::new(), &call.scope)?)).await?
     });
 }
 
@@ -471,6 +627,133 @@ mod tests {
         tree::remove(&dir, false, &scope).unwrap();
     }
 
+    type Write = Box<dyn FnOnce() + Send>;
+    static BEFORE_ARCHIVE: Mutex<Vec<(String, Write)>> = Mutex::new(Vec::new());
+
+    /// Stands in for what happens while the setup hook runs.
+    pub(super) fn before_archive(path: &str) {
+        let hook = {
+            let mut hooks = BEFORE_ARCHIVE.relock();
+            let at = hooks.iter().position(|(at, _)| at == path);
+            at.map(|at| hooks.remove(at).1)
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// A worktree saved with a tracked file whose change stayed out of the saved commit (a secret), so its restore
+    /// writes over the checkout's copy.
+    fn secret_saved(name: &str) -> (PathBuf, PathBuf, Record) {
+        let dir = crate::fs::disk::make_temp_dir(name).unwrap();
+        let dir = crate::disk::removal::tests::real(&dir);
+        let repo = dir.join("repo");
+        crate::git::repo_at(&repo);
+        fs::write(repo.join("secret.env"), "KEY=example\n").unwrap();
+        crate::git::sh(&repo, &["add", "secret.env"]);
+        crate::git::sh(&repo, &["commit", "-qm", "example"]);
+        let folder = dir.join("work");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("secret.env"), "KEY=mine\n").unwrap();
+        let scope = Scope::detached();
+        let overwrite = ["secret.env".to_owned()];
+        let archive = dir.join("saved/saved");
+        let (files, bytes) = saved::write_archive(
+            folder.to_str().unwrap(),
+            &overwrite,
+            archive.to_str().unwrap(),
+            &overwrite,
+            &scope,
+        )
+        .unwrap();
+        tree::remove(&folder, false, &scope).unwrap();
+        let record = Record {
+            id: "saved".into(),
+            path: spelled(&folder),
+            repo: spelled(&repo),
+            branch: None,
+            head: crate::git::sh(&repo, &["rev-parse", "HEAD"]),
+            saved_branch: None,
+            staged: None,
+            removed_at: 10,
+            archived_files: files,
+            archived_bytes: bytes,
+        };
+        change(&dir, Change::Add(&record), &scope).unwrap();
+        (dir, folder, record)
+    }
+
+    /// F16: the setup hook runs for up to two minutes, and an editor saves the very file the archive then writes over.
+    #[tokio::test]
+    async fn an_edit_made_while_the_worktree_is_restored_is_kept_beside_the_saved_file() {
+        let (dir, folder, record) = secret_saved("momo-restore-edited-");
+        let file = folder.join("secret.env");
+        BEFORE_ARCHIVE.relock().push((
+            record.path.clone(),
+            Box::new({
+                let file = file.clone();
+                move || fs::write(file, "KEY=typed during the restore\n").unwrap()
+            }),
+        ));
+        saved_folder(dir.clone(), record.path, true).await.unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "KEY=mine\n");
+        assert_eq!(
+            fs::read_to_string(folder.join("secret.env.momo-before-restore")).unwrap(),
+            "KEY=typed during the restore\n"
+        );
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restore_leaves_no_copy_of_a_file_nobody_edited() {
+        let (dir, folder, record) = secret_saved("momo-restore-untouched-");
+        saved_folder(dir.clone(), record.path, true).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(folder.join("secret.env")).unwrap(),
+            "KEY=mine\n"
+        );
+        assert!(!folder.join("secret.env.momo-before-restore").exists());
+        assert!(records(&dir.join("saved.json")).unwrap().is_empty());
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+    }
+
+    /// F16: two windows restore the same session. The second waits, finds it done and changes nothing, although the
+    /// first one's tab has edited the file since.
+    #[tokio::test]
+    async fn a_second_restore_waits_for_the_first_and_writes_nothing_over_it() {
+        let (dir, folder, record) = secret_saved("momo-restore-twice-");
+        let path = PathBuf::from(&record.path);
+        assert!(restoring(&path).is_none());
+        let row = serde_json::to_value(&record).unwrap();
+        let first = SavedRestore::claim(dir.clone(), row)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(restoring(&path).is_some() && restoring(&path.join("src")).is_some());
+        assert!(restoring(&dir).is_none(), "only the folder itself");
+        let mut second = Box::pin(saved_folder(dir.clone(), record.path.clone(), true));
+        let waits = async {
+            while first.held._held.receiver_count() < 2 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = &mut second => panic!("the second restore did not wait"),
+            () = waits => {}
+        }
+        assert!(!folder.exists());
+        first.run().await.unwrap();
+        fs::write(folder.join("secret.env"), "KEY=typed after the restore\n").unwrap();
+        second.await.unwrap();
+        assert_eq!(
+            fs::read_to_string(folder.join("secret.env")).unwrap(),
+            "KEY=typed after the restore\n"
+        );
+        assert!(restoring(&path).is_none());
+        tree::remove(&dir, false, &Scope::detached()).unwrap();
+    }
+
     #[tokio::test]
     async fn restore_refuses_a_replaced_ancestor_even_when_the_checkout_is_missing() {
         let dir = crate::fs::disk::make_temp_dir("momo-restore-parent-").unwrap();
@@ -533,15 +816,16 @@ mod tests {
             archived_bytes: bytes,
         };
         change(&dir, Change::Add(&record), &scope).unwrap();
-        let root = saved::entry::identity(&saved::entry::directory(&worktree).unwrap()).unwrap();
+        let root = entry::identity(&entry::directory(&worktree).unwrap()).unwrap();
         fs::rename(&worktree, dir.join("original")).unwrap();
         fs::create_dir(&worktree).unwrap();
         let error = finish_restore(
-            Restore {
+            &Restore {
                 dir: dir.clone(),
                 record,
                 root,
             },
+            &mut Vec::new(),
             &scope,
         )
         .err()
