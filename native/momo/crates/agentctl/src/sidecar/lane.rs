@@ -1739,7 +1739,7 @@ impl Lane {
                     break;
                 }
             }
-            lane.end(&mut messages);
+            lane.end(&mut messages).await;
             super::untap(&lane.tab);
         });
         inbox
@@ -2915,16 +2915,16 @@ impl Lane {
     }
 
     /// The lane is over: whatever still waits on it is told.
-    fn end(&mut self, messages: &mut mpsc::UnboundedReceiver<Msg>) {
+    async fn end(&mut self, messages: &mut mpsc::UnboundedReceiver<Msg>) {
         let exit_confirmed = self.wsl_exit.as_ref().is_none_or(|proof| *proof.borrow());
         self.flush_barriers();
         super::finish(&self.tab, exit_confirmed);
         crate::hooks::lane_ended(&self.tab);
-        // Drain any commands already pushed to `inbox` before `finish` removed the tab (e.g. a `sidecar.whenExited`
-        // racing with `Msg::AllExited`) so their callers receive the lane's actual exit confirmation instead of a
-        // dropped channel.
+        // A concurrent send can be accepted before close but publish after try_recv sees an
+        // empty queue. Drain to EOF so a caller holding its inbox never keeps its own reply
+        // sender alive. Numbered commands still need the lane's actual exit confirmation.
         messages.close();
-        while let Ok(message) = messages.try_recv() {
+        while let Some(message) = messages.recv().await {
             if let Msg::Seq(_, command) = message {
                 command.refuse_with(exit_confirmed);
             }
@@ -9403,6 +9403,35 @@ async fn a_full_stream_window_pauses_the_reader_and_admits_control_in_fifo_order
         assert!(matches!(rx.try_recv(), Ok(Msg::Stderr { text, .. }) if text == limit.to_string()));
         assert!(rx.try_recv().is_err());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn lane_end_releases_pending_queries_and_preserves_the_exit_proof_with_senders_alive() {
+    use futures_util::FutureExt;
+
+    let (inbox, mut messages) = mpsc::unbounded_channel();
+    let (events, _tx, _frames) = Events::capture();
+    let mut lane = codex_r10_lane_tests::bare_lane(
+        "closing-with-queries",
+        inbox.clone(),
+        events,
+        AgentBackend::new(BackendId::Omp, None, None, None),
+    );
+    lane.wsl_exit = Some(watch::channel(false).1);
+    let (reply, mut exited) = oneshot::channel();
+    assert!(inbox.send(Msg::Seq(2, Command::WhenExited(reply))).is_ok());
+    let client = super::LocalLane { inbox };
+    let mut query = std::pin::pin!(client.local_spawn());
+    assert_eq!(query.as_mut().now_or_never(), None);
+
+    // Neither the client nor the lane drops its sender to let the drain finish.
+    lane.end(&mut messages)
+        .now_or_never()
+        .expect("waiting on live senders");
+    assert!(client.inbox.is_closed());
+    assert_eq!(query.now_or_never(), Some(None));
+    assert_eq!(exited.try_recv(), Ok(false));
 }
 
 #[cfg(test)]
