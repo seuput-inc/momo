@@ -1161,8 +1161,8 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-@tanstack/react-virtual 3.14.34 (MIT)
-@tanstack/virtual-core 3.20.0 (MIT)
+@tanstack/react-virtual 3.15.1 (MIT)
+@tanstack/virtual-core 3.21.1 (MIT)
 
 Copyright (c) 2021-present Tanner Linsley
 The above copyright notice and this permission notice shall be included in all
