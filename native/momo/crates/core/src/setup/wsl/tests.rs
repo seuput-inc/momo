@@ -112,11 +112,12 @@ fn malformed_output_and_non_version_payloads_never_cross_the_rpc_boundary() {
 
 #[cfg(unix)]
 fn fake_system(script: &str) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let exe = dir.path().join("wsl.exe");
-    std::fs::write(&exe, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    momo_base::test_script::write_script(
+        dir.path(),
+        "wsl.exe",
+        &format!("#!/bin/sh\nset -eu\n{script}\n"),
+    );
     dir
 }
 
