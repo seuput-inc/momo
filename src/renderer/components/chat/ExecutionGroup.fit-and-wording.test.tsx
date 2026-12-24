@@ -169,12 +169,10 @@ describe("work card on a narrow window (#21)", () => {
 		expect(row).toContain("max-width: calc(100% + var(--sc-space-1-5))");
 	});
 	// A phone's one-line failed head drew its time "51s" as "5": the figure shrank with the sentence beside it.
-	it("keeps the run's time whole where the one-line head is too narrow for its sentence", () => {
-		expect(rule(stylesheet, ".omp-summary-line .omp-execution-group-duration")).toContain("flex: none");
-		// The sentence is the part that gives way, with an ellipsis.
-		const part = rule(stylesheet, ".omp-summary-part");
-		expect(part).toContain("min-width: 0");
-		expect(part).toContain("text-overflow: ellipsis");
+	it("never cuts a time or a count, and gives the counts their own line on a narrow head", () => {
+		expect(rule(stylesheet, ".omp-summary-part")).toContain("flex: none");
+		const head = '.omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head';
+		expect(rule(containerBlocks("omp-workspace (max-width: 48rem)"), head)).toContain("flex-wrap: wrap");
 	});
 	// An opened lane's strip cut its agent's name at 12ch ("WorkspaceSc…") beside a row of blank room.
 	it("gives an opened lane's name up to a third of the strip, never less than 12ch", () => {

@@ -1,4 +1,4 @@
-import { ListChecks } from "lucide-react";
+import { BookOpen, ListChecks } from "lucide-react";
 import { memo, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentMessage, ReadGroupTarget } from "../../../../shared/rpc-types";
 import { useListMotion } from "../../../hooks/use-list-motion";
@@ -9,7 +9,7 @@ import { isRenderableMessageText } from "../../../lib/messages";
 import { awaitedInput, useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
 import { selectToolEntry, type ToolEntry, useToolsStore } from "../../../stores/tools";
-import { Collapse, DisclosureButton } from "../../common";
+import { Badge, Collapse, DisclosureButton } from "../../common";
 import { ReadGroupCard } from "../../tools/renderers/ReadGroupCard";
 import {
 	ROW_VERB_CLASS,
@@ -233,7 +233,10 @@ const IntentGroup = memo(function IntentGroup({ group, hidden = null }: { group:
 				{thoughts ? <ThoughtCount count={thoughts.count} /> : null}
 			</DisclosureButton>
 			<Collapse className="flow-root" open={open}>
-				<div className="omp-step-group-body">
+				<div
+					className="omp-step-group-body omp-step-scroll"
+					data-scroll={group.items.length >= SCROLL_ROWS || undefined}
+				>
 					{thoughts ? <StepFrame>{thoughts.body}</StepFrame> : null}
 					{group.items.map(item =>
 						item.key === hidden ? null : <StepItemView hidden={hidden} inGroup item={item} key={item.key} />,
@@ -302,11 +305,17 @@ function useBatchRows(
 
 export type LiveCard = { id: string; name: string; args: Record<string, unknown> };
 
-// Count whole grouped rows, including the streaming tail.
+// Count whole grouped rows, including the streaming tail. One more row is cut in half above them, so a reader
+// sees that the run has more steps than the preview.
 const PREVIEW_ROWS = 3;
 
+// From this many rows an open list scrolls inside the card instead of pushing the transcript away.
+const SCROLL_ROWS = 10;
+
 /** Keep running rows (including grouped calls) first, then fill with recent results.
- * Select by priority but render in the original order. Streaming cards already have their slots. */
+ * Select by priority but render in the original order. Streaming cards already have their slots.
+ * `limit` includes the cut row. When the rows fill it, the one that matters least leads, whatever its place in the
+ * run: a call still running or waiting for approval stays whole. */
 function previewRows(
 	grouped: StepRow[],
 	live: ReadonlyMap<string, ToolEntry>,
@@ -334,18 +343,25 @@ function previewRows(
 			if (status === "pending") queued++;
 		}
 		if (queued) pending ??= index;
-		// An approval can block the next call even while another tool is running.
-		if (running || (approval && index === pending)) active.push(index);
-		else if (!queued || queued < keys.length) finished.push(index);
+		if (running) active.push(index);
+		else if (!(approval && index === pending) && (!queued || queued < keys.length)) finished.push(index);
 	}
+	// An approval can block the next call even while other tools are running, so it is the last to give up its slot.
 	// Before tool_execution_start, keep the first queued call even after a message or error.
-	if (pending !== undefined && !active.length && !streaming) active.push(pending);
+	if (pending !== undefined && !active.includes(pending) && (approval || (!active.length && !streaming)))
+		active.push(pending);
 	// An idle gap takes one slot even before the model sends reasoning text.
 	const between = showIdle && !streaming && !active.length;
 	const slots = limit - streaming - Number(between);
 	const selected = new Set(active.slice(-slots));
-	for (let i = finished.length - 1; i >= 0 && selected.size < slots; i--) selected.add(finished[i]!);
-	return { rows: [...selected].sort((a, b) => a - b).map(index => grouped[index]!), between };
+	let least = selected.values().next().value;
+	for (let i = finished.length - 1; i >= 0 && selected.size < slots; i--) {
+		least = finished[i]!;
+		selected.add(least);
+	}
+	const order = [...selected].sort((a, b) => a - b);
+	if (least !== undefined && order.length === slots) order.unshift(...order.splice(order.indexOf(least), 1));
+	return { rows: order.map(index => grouped[index]!), between };
 }
 
 /**
@@ -361,6 +377,7 @@ export const StepGroups = memo(function StepGroups({
 	liveCards = [],
 	liveThinking = false,
 	quietUsage,
+	routedSkills = [],
 }: {
 	messages: readonly AgentMessage[];
 	/** A running card: rows already shown never regroup, later calls only add rows after them. */
@@ -370,11 +387,15 @@ export const StepGroups = memo(function StepGroups({
 	liveCards?: readonly LiveCard[];
 	liveThinking?: boolean;
 	quietUsage?: AgentMessage;
+	/** Skills applied by routing. They lead the open list and count toward its height. */
+	routedSkills?: readonly string[];
 }) {
 	const t = useT();
 	const mode = useContext(LivePreviewContext);
 	const preview = folded || mode !== null;
-	const limit = mode === "wait" || mode === "thinking" ? PREVIEW_ROWS - 1 : PREVIEW_ROWS;
+	// The wait line stands outside this list, the live thought inside it. Both take one of the whole rows.
+	const whole = mode === "wait" ? PREVIEW_ROWS - 1 : PREVIEW_ROWS;
+	const limit = (mode === "thinking" ? whole - 1 : whole) + 1;
 	const list = useRef<HTMLDivElement>(null);
 	useListMotion(list, { selector: ":scope > [data-flip-key]", enter: true });
 	const readTargets = useMessagesStore(state => state.readTargets);
@@ -406,13 +427,9 @@ export const StepGroups = memo(function StepGroups({
 	const showThinking = liveThinking && (!previewTools || mode === "thinking");
 	const start = preview && !previewTools ? Math.max(0, count + Number(showThinking) - limit) : 0;
 	const mounted = useMountedCount(count, preview);
-	const shown: ReactNode[] = [];
+	const shown: { key: string; body: ReactNode }[] = [];
 	function add(key: string, body: ReactNode) {
-		shown.push(
-			<div key={key} data-flip-key={key}>
-				{body}
-			</div>,
-		);
+		shown.push({ key, body });
 	}
 	for (let index = start; index < mounted; index++) {
 		const row = rows[index];
@@ -435,10 +452,35 @@ export const StepGroups = memo(function StepGroups({
 		add(card.id, <ToolCard args={card.args} runningIndicator="dot" toolCallId={card.id} toolName={card.name} />);
 	}
 	if (between) add("live:thinking", <WorkProgress />);
-	return shown.length || (!mode && quietUsage) ? (
-		<div className="omp-process-group" ref={appendOnly && preview ? list : undefined}>
-			{shown}
-			{!mode && quietUsage && <UsageRow message={quietUsage} />}
+	const cut = preview && shown.length > whole;
+	const routed = preview ? [] : routedSkills;
+	const usage = !mode && quietUsage;
+	return shown.length || routed.length || usage ? (
+		<div className="omp-step-scroll" data-scroll={(!preview && routed.length + count >= SCROLL_ROWS) || undefined}>
+			{routed.map(name => (
+				<div
+					key={name}
+					className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+				>
+					<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
+					<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
+					<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
+				</div>
+			))}
+			{shown.length || usage ? (
+				<div className="omp-process-group" ref={appendOnly && preview ? list : undefined}>
+					{shown.map(({ key, body }, index) => {
+						// Half a row is a hint, not a control.
+						const peek = cut && index === 0;
+						return (
+							<div key={key} data-flip-key={key} data-step-peek={peek || undefined} inert={peek}>
+								{body}
+							</div>
+						);
+					})}
+					{usage && <UsageRow message={usage} />}
+				</div>
+			) : null}
 		</div>
 	) : null;
 });

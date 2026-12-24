@@ -5,10 +5,11 @@ the reasoning. Readers can open that row to inspect the thought. If a reply star
 the row keeps its focus and open state. With reasoning hidden, the progress line disappears when
 the reply starts.
 
-The first tool takes the place of the reasoning row. Up to three rows align with the finished
-timeline. Each tool keeps its own time, status and disclosure. Running calls and approvals take
+The first tool takes the place of the reasoning row. Up to three whole rows align with the finished
+timeline. When the run has more, the lower half of a fourth row fades in above them (#1005). It is a
+hint, so it takes no focus or tap, and it is never a call waiting for approval. Each tool keeps its own time, status and disclosure. Running calls and approvals take
 priority. Recent results fill the remaining places in chronological order. Between calls the same
-limit includes one wait or thinking row. Only the finished summary opens the full list.
+limit of whole rows includes one wait or thinking row. Only the finished summary opens the full list.
 See [ChatStream.live-work.test.tsx](../src/renderer/components/chat/ChatStream.live-work.test.tsx).
 
 A folded finished group shows activity, findings and recorded [usage](../src/renderer/lib/turn-meter.ts)
@@ -39,7 +40,9 @@ The preview reserves places for streaming thought and tool rows before taking th
 Pending individual calls in a hydrated live batch wait for their turn so the active call stays visible.
 A thought still arriving can supply a live cue before the reply text even with saved thinking hidden.
 The list uses stable keys and `useListMotion` for arrivals while the live preview advances. Expanding
-restores the full list in rendering slices and includes routed skills. Folding hides the list.
+restores the full list in rendering slices and includes routed skills. From ten rows the open list
+scrolls inside the card at about ten rows' height (#1005), its last visible row cut in half and faded.
+Shorter lists keep their natural height. Folding hides the list.
 
 A running list closes a grouping batch at each previous message boundary it has already shown.
 New arrivals cannot regroup those rows. Batching survives completion for that mounted list. A fresh
@@ -82,10 +85,10 @@ outside the card. A finished run can retain its own read-only todo snapshot.
 ## Head and findings
 
 The summary header appears only when the group ends. It shows elapsed time and activity.
-Skill or memory activity uses counts. Otherwise the toggle can describe what ran. A visible
-reasoning step can add Thinking. Routed skills, reads and named skill operations count once
-per name. Skill management alone does not create a Skills used finding. On narrow screens the
-disclosure stays available and the accessible name includes the activity counts. A goal or todo
+Every activity is an icon and its count (#1005): thoughts, tools, skills, memory and agents. The words,
+and what the tools did, are the tooltip and the accessible name. Routed skills, reads and named skill operations count once
+per name. Skill management alone does not create a Skills used finding. On narrow screens
+counts that do not fit beside the title take a second line. A goal or todo
 phase can name a clean run. An error, interruption or unfinished todo list takes precedence
 over a success title.
 

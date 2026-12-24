@@ -442,25 +442,28 @@ describe("the live card with a saved expanded state", () => {
 		await act(async () => vi.advanceTimersByTime(12_000));
 		expect(sub()).toContain("No output for 12s");
 		expect(status()).toContain("No output for 10s");
-		expect(listed()).toEqual(["b", "c"]);
+		expect(listed()).toEqual(["a", "b", "c"]);
+		expect(container.querySelector("[data-step-peek] [data-tool-call-id]")?.getAttribute("data-tool-call-id")).toBe(
+			"a",
+		);
 		await act(async () => vi.advanceTimersByTime(1_000));
 		expect(status()).toContain("No output for 10s");
 		expect(container.querySelector(".omp-thinking-state")).toBeNull();
 	});
 
-	it("limits a previously expanded card to three rows, reserving one for a single wait", async () => {
+	it("limits a previously expanded card to three and a half rows, reserving one for a single wait", async () => {
 		const ids = ["a", "b", "c", "d", "e"];
 		const done = { status: "done" as const, endTime: 2 };
 		const history = ids.flatMap(id => said(id, id));
 		await tools(ids.map(id => [id, call("bash", { command: id }, id === "a" ? {} : done)]));
 		await show(live(history, ids));
-		expect(listed()).toEqual(["a", "d", "e"]);
+		expect(listed()).toEqual(["c", "a", "d", "e"]);
 		expect(container.querySelectorAll('[data-step-state="running"]')).toHaveLength(1);
 		expect(container.querySelector(".omp-execution-group-header, .omp-thinking-state")).toBeNull();
 		const last = container.querySelector('[data-tool-call-id="e"]');
 		await tools(ids.map(id => [id, call("bash", { command: id }, done)]));
 		await flush();
-		expect(listed()).toEqual(["d", "e"]);
+		expect(listed()).toEqual(["c", "d", "e"]);
 		expect(container.querySelectorAll(".omp-thinking-state")).toHaveLength(1);
 		await act(async () =>
 			useMessagesStore.setState(state => ({
@@ -470,7 +473,7 @@ describe("the live card with a saved expanded state", () => {
 		await flush();
 		expect(container.querySelector(".omp-work-sub")?.textContent).toContain("Waiting for the model");
 		expect(container.querySelector(".omp-thinking-state")).toBeNull();
-		expect(listed()).toEqual(["d", "e"]);
+		expect(listed()).toEqual(["c", "d", "e"]);
 		expect(container.querySelector('[data-tool-call-id="e"]')).toBe(last);
 		expect(container.querySelector('[role="status"]')?.textContent).toBe("");
 	});

@@ -86,7 +86,46 @@ const toggle = (group: HTMLElement | undefined) =>
 
 const bash = (command: string, status: ToolEntry["status"] = "done") => entry("bash", { command }, status);
 
+/** The calls in the half row above the preview's whole ones, which takes no focus or tap. */
+const peek = () => {
+	const rows = [...container.querySelectorAll("[data-step-peek]")];
+	if (rows.length === 0) return null;
+	expect(rows).toEqual([container.querySelector(".omp-process-group")?.firstElementChild]);
+	expect(rows[0]?.hasAttribute("inert")).toBe(true);
+	return [...(rows[0]?.querySelectorAll("[data-tool-call-id]") ?? [])].map(row =>
+		row.getAttribute("data-tool-call-id"),
+	);
+};
+
 describe("StepGroups", () => {
+	it.each([
+		[9, 0, false],
+		[10, 0, true],
+		[8, 2, true],
+	])("scrolls an open list of %i steps and %i routed skills inside the card: %s", async (steps, routed, scrolls) => {
+		const history = Array.from({ length: steps }, (_, index) =>
+			assistant([call(`s${index}`, "bash", { command: `step ${index}` })]),
+		);
+		await mount(history, []);
+		const show = (preview: boolean) =>
+			act(async () =>
+				root?.render(
+					<I18nProvider>
+						<StepGroups messages={history} preview={preview} routedSkills={["qa", "release"].slice(0, routed)} />
+					</I18nProvider>,
+				),
+			);
+		await show(false);
+		expect(container.querySelector(".omp-step-scroll")?.hasAttribute("data-scroll")).toBe(scrolls);
+		expect(cards()).toHaveLength(steps);
+		expect(container.querySelectorAll(".omp-routed-skill")).toHaveLength(routed);
+		if (routed) expect(container.textContent).toContain("Skill applied automatically qa");
+		// The live preview never scrolls: it is three and a half rows.
+		await show(true);
+		expect(container.querySelector("[data-scroll], .omp-routed-skill")).toBeNull();
+		expect(cards()).toHaveLength(4);
+	});
+
 	it("pins running calls and fills the remaining slots with the latest results in timeline order", async () => {
 		const ids = ["a", "b", "c", "d", "e"];
 		const history = ids.map(id => assistant([call(id, "bash", { command: id })]));
@@ -108,15 +147,19 @@ describe("StepGroups", () => {
 				);
 			});
 		await show(["a"]);
-		expect(cards()).toEqual(["a", "d", "e"]);
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
 		await show(["a", "c"]);
-		expect(cards()).toEqual(["a", "c", "e"]);
+		expect(cards()).toEqual(["d", "a", "c", "e"]);
+		expect(peek()).toEqual(["d"]);
 		await show(["a", "c"], ["f"]);
-		expect(cards()).toEqual(["a", "c", "f"]);
+		expect(cards()).toEqual(["e", "a", "c", "f"]);
 		await show(["a", "b", "c", "d"]);
-		expect(cards()).toEqual(["b", "c", "d"]);
+		expect(cards()).toEqual(["a", "b", "c", "d"]);
+		expect(peek()).toEqual(["a"]);
 		await show([]);
-		expect(cards()).toEqual(["c", "d", "e"]);
+		expect(cards()).toEqual(["b", "c", "d", "e"]);
+		expect(peek()).toEqual(["b"]);
 	});
 
 	it("reserves a slot for approval even when newer parallel tools have already finished", async () => {
@@ -133,7 +176,7 @@ describe("StepGroups", () => {
 				</I18nProvider>,
 			),
 		);
-		expect(cards()).toEqual(["c", "d", "e"]);
+		expect(cards()).toEqual(["b", "c", "d", "e"]);
 		await act(async () =>
 			useExtensionUiStore.getState().pushRequest({
 				type: "extension_ui_request",
@@ -143,7 +186,13 @@ describe("StepGroups", () => {
 				options: ["Approve", "Deny"],
 			}),
 		);
-		expect(cards()).toEqual(["a", "c", "e"]);
+		expect(cards()).toEqual(["d", "a", "c", "e"]);
+		// More calls running than whole rows: the one waiting for the person still is no half row.
+		await act(async () =>
+			useToolsStore.setState(toolEntriesState(ids.map(id => [id, bash(id, id === "a" ? "pending" : "running")]))),
+		);
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
 	});
 
 	it("shows the first pending tool after a message while its start event is in flight", async () => {
@@ -206,14 +255,17 @@ describe("StepGroups", () => {
 		await show(1);
 		expect(groups()).toHaveLength(1);
 		expect(cards()).toEqual(["c", "d"]);
+		expect(peek()).toBeNull();
 		await show(2);
-		expect(groups()).toHaveLength(0);
+		expect(groups()[0]?.closest("[data-step-peek]")).not.toBeNull();
 		expect(cards()).toEqual(["c", "d", "e"]);
 		await show(3);
 		expect(groups()).toHaveLength(0);
-		expect(cards()).toEqual(["d", "e", "f"]);
+		expect(cards()).toEqual(["c", "d", "e", "f"]);
+		expect(peek()).toEqual(["c"]);
 		await show(5);
-		expect(cards()).toEqual(["f", "g", "h"]);
+		expect(cards()).toEqual(["e", "f", "g", "h"]);
+		expect(peek()).toEqual(["e"]);
 	});
 
 	it("lines same-intent calls up under one closed row that counts them, and opens to every call's own card", async () => {

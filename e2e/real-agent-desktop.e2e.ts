@@ -280,7 +280,12 @@ test("a first launch drives the text editor with the agent-desktop the app ships
 		const cards = page.locator(".omp-execution-group");
 		await expect(cards.first()).toBeVisible();
 		await expect(cards.filter({ hasText: "Work failed" })).toHaveCount(0);
-		const heads = (await page.locator(".omp-execution-group-summary").allTextContents()).join(" | ");
+		// The head draws counts; what the calls did is each count's tooltip.
+		const heads = (
+			await page
+				.locator(".omp-summary-part[title]")
+				.evaluateAll(parts => parts.map(part => part.getAttribute("title")))
+		).join(" | ");
 		await test.info().attach("card heads", { body: heads, contentType: "text/plain" });
 		expect(heads).toContain("desktop step");
 		expect(heads).not.toMatch(/Read \d+ file/);

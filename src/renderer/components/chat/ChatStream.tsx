@@ -1652,15 +1652,15 @@ export const ProcessGroup = memo(function ProcessGroup({
 	const streamingMessage = useMessagesStore(s => (live ? s.streamingMessage : null));
 	const hasThinking = useMessagesStore(s => live && isRenderableMessageText(s.streamingThinking));
 	const hideThinking = useDisplayPreference("hideThinkingBlock");
-	const hasReasoning = useMemo(
+	const savedThoughts = useMemo(
 		() =>
-			!hideThinking &&
-			row.messages.some(
-				message =>
-					message.role === "assistant" &&
-					Array.isArray(message.content) &&
-					message.content.some(block => block.type === "thinking" && isRenderableMessageText(block.thinking)),
-			),
+			hideThinking
+				? 0
+				: row.messages
+						.flatMap(message =>
+							message.role === "assistant" && Array.isArray(message.content) ? message.content : [],
+						)
+						.filter(block => block.type === "thinking" && isRenderableMessageText(block.thinking)).length,
 		[hideThinking, row.messages],
 	);
 	const hasText = useMessagesStore(s => live && showsReplyText(s));
@@ -1697,7 +1697,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 								stepCount={row.stepCount + liveCards.length + (hasThinking ? 1 : 0)}
 								answering={hasText}
 								thinkingLive={hasThinking && !hasText}
-								hasReasoning={hasReasoning || (!hideThinking && hasThinking)}
+								thoughtCount={savedThoughts + Number(!hideThinking && hasThinking)}
 								toolCallIds={toolCallIds}
 								revealRequest={reveal}
 								todoSnapshots={row.todoSnapshots}
@@ -1713,6 +1713,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 									liveCards={liveCards}
 									liveThinking={liveThinking}
 									quietUsage={quietUsage}
+									routedSkills={row.routedSkills}
 								/>
 							</ExecutionGroup>
 						</BotCardsInRun.Provider>

@@ -561,11 +561,12 @@ describe("agents after a relaunch", () => {
 		expect(lanes.map(lane => lane.querySelector(".omp-work-card-name")?.textContent)).toEqual(["Scout"]);
 		expect(lanes[0]?.querySelector(".omp-work-card-activity")?.textContent).toBe("Work interrupted");
 		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toMatch(
-			/^Ran 2 commands and ran 1 agent\. Steps: 2 interrupted · build OK · 1 command · 1 agent/,
+			/^2 tools · 1 agent · Ran 2 commands\. Steps: 2 interrupted · build OK · 1 command · 1 agent/,
 		);
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
-			"Ran 2 commands and ran 1 agent",
-		);
+		expect([...container.querySelectorAll(".omp-summary-part")].map(part => part.textContent)).toEqual([
+			"2 tools",
+			"1 agent",
+		]);
 	});
 
 	it("heads a finished run with one agent by how the run ended, never the agent's own task", async () => {
@@ -650,7 +651,7 @@ describe("background job that fails after its run", () => {
 		);
 		expect(container.querySelector(".omp-execution-group")?.getAttribute("data-state")).toBe("failed");
 		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toMatch(
-			/^exit 3\. Steps: 1 failed/,
+			/^1 tool · exit 3\. Steps: 1 failed/,
 		);
 		await act(async () => root?.unmount());
 		container.remove();

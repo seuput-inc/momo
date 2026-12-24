@@ -191,17 +191,11 @@ button.omp-children-at-work-row:hover {
 .omp-summary-line {
 	display: flex;
 	flex-wrap: wrap;
-	justify-content: flex-end;
-	column-gap: var(--sc-space-1);
+	column-gap: var(--sc-space-2);
 	height: 1lh;
 	min-width: 0;
 	overflow: hidden;
-}
-
-.omp-summary-facts {
-	display: flex;
-	min-width: 0;
-	column-gap: inherit;
+	font-variant-numeric: tabular-nums;
 }
 
 .omp-summary-line .omp-execution-group-summary {
@@ -213,17 +207,26 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-summary-part {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	display: flex;
+	flex: none;
 	white-space: nowrap;
 }
 
-/* Keep the time visible when the sentence needs to shrink. */
+/* An activity's icon and its figure. The words are the part's tooltip and the button's accessible name. */
+.omp-summary-count {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--sc-space-1);
+	height: 1lh;
+}
 
-.omp-summary-line .omp-execution-group-duration {
-	flex: none;
-	margin-inline-end: var(--sc-space-1-5);
+.omp-summary-count > svg {
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
+}
+
+.omp-summary-count::after {
+	content: attr(data-count);
 }
 
 /* On a narrow transcript the facts get their own line beneath the title. */
@@ -244,9 +247,6 @@ button.omp-children-at-work-row:hover {
 	.omp-execution-group-header--embedded {
 		max-width: 100%;
 		margin: 0;
-	}
-	.omp-summary-line {
-		justify-content: flex-start;
 	}
 }
 
@@ -1527,6 +1527,19 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 }
 
 @supports (animation-timeline: scroll()) {
+	/* A long open list fades the same way at its top and bottom. */
+	.omp-step-scroll[data-scroll] {
+		mask-image: linear-gradient(
+			to bottom,
+			transparent,
+			#000 var(--scroll-edge-fade-start),
+			#000 calc(100% - var(--scroll-edge-fade)),
+			transparent
+		);
+		animation: omp-scroll-edge-fade linear both; /* motion-ok: scroll position, not time, drives the edge fade */
+		animation-timeline: scroll(self block);
+	}
+
 	:is(.omp-bash-output, .omp-code-block pre) {
 		mask-image: linear-gradient(
 			to right,
