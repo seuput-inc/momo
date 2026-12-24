@@ -217,19 +217,8 @@ const INSTALL_MARKERS: [&str; 4] = [
     ".yarn-state.yml",
 ];
 
-/// Whether the `node_modules` at `folder` is still what its install wrote, so its lockfile makes it again: every
-/// regular file in a package (a folder holding a `package.json`, nested ones included) is no newer than
-/// `INSTALLED_WITHIN` after the project's install receipt: the newest install marker at the top of `node_modules`, or,
-/// for a manager that writes none (bun), the time the install last linked its `.bin`. Never a package's own
-/// `package.json`: editing it (its `exports` patched) is a change of the person's, not install evidence. A file someone
-/// patched by hand later, a file in a top-level folder that is no package (outside the tools' own dot folders and files
-/// at the top), no receipt at all, or anything that cannot be read says no: disk care then keeps the whole folder.
-/// Links are not followed.
-fn installed_untouched(folder: &Path) -> bool {
-    use std::time::SystemTime;
-    let modified = |path: &Path| -> Option<SystemTime> {
-        std::fs::symlink_metadata(path).ok()?.modified().ok()
-    };
+/// When the install that made the `node_modules` at `folder` ended (`installed_untouched`), or none.
+pub(super) fn install_receipt(folder: &Path) -> Option<std::time::SystemTime> {
     let marker = INSTALL_MARKERS
         .iter()
         .filter_map(|name| {
@@ -240,14 +229,26 @@ fn installed_untouched(folder: &Path) -> bool {
                 .and_then(|meta| meta.modified().ok())
         })
         .max();
-    let receipt = marker.or_else(|| {
+    marker.or_else(|| {
         let bin = folder.join(".bin");
         std::fs::symlink_metadata(&bin)
             .ok()
             .filter(std::fs::Metadata::is_dir)
-            .and_then(|_| modified(&bin))
-    });
-    let Some(receipt) = receipt else {
+            .and_then(|meta| meta.modified().ok())
+    })
+}
+
+/// Whether the `node_modules` at `folder` is still what its install wrote, so its lockfile makes it again: every
+/// regular file in a package (a folder holding a `package.json`, nested ones included) is no newer than
+/// `INSTALLED_WITHIN` after the project's install receipt: the newest install marker at the top of `node_modules`, or,
+/// for a manager that writes none (bun), the time the install last linked its `.bin`. Never a package's own
+/// `package.json`: editing it (its `exports` patched) is a change of the person's, not install evidence. A file someone
+/// patched by hand later, a file in a top-level folder that is no package (outside the tools' own dot folders and files
+/// at the top), no receipt at all, or anything that cannot be read says no: disk care then keeps the whole folder.
+/// Links are not followed.
+pub(super) fn installed_untouched(folder: &Path) -> bool {
+    use std::time::SystemTime;
+    let Some(receipt) = install_receipt(folder) else {
         return false;
     };
     let installed = receipt + INSTALLED_WITHIN;

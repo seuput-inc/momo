@@ -848,6 +848,7 @@ impl AgentControl {
                 if let Some(known) = stamp.as_ref().and_then(|stamp| KEPT.relock().get(stamp)) {
                     facts.branch = Some(known);
                     if matches!(auto_close_decision(&facts), AutoCloseDecision::Keep(_)) {
+                        self.reclaim_finished(tab);
                         continue;
                     }
                 }
@@ -881,7 +882,7 @@ impl AgentControl {
                             .await?;
                     }
                 }
-                AutoCloseDecision::Keep(_) => {}
+                AutoCloseDecision::Keep(_) => self.reclaim_finished(tab),
             }
         }
         Ok(())

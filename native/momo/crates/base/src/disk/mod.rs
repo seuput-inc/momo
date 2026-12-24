@@ -9,6 +9,7 @@
 //! no git, and answers only once the call the system already has returned and every git it ran exited (`tree::live`,
 //! each worker holds the request's scope).
 
+mod aside;
 mod cache;
 mod cache_policy;
 mod care;
@@ -20,7 +21,8 @@ use crate::relock::Relock;
 pub use cleanup::holds as cleanup_holds;
 mod facts;
 mod fence;
-pub use facts::drop_idle_cargo_targets;
+pub use aside::{Confirmed, Judged, SetAside};
+pub use facts::judge_artifacts;
 pub use fence::{Removing, arrived, arriving, restoring, restoring_any};
 pub mod history_usage;
 pub mod local_files;

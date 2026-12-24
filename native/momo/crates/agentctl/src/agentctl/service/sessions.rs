@@ -204,7 +204,9 @@ impl AgentControl {
         let mut rows: Vec<Row> = join::all(
             candidates
                 .iter()
-                .map(|tab| join::boxed(self.list_row(caller, tab, &opened, &ports)))
+                .map(|tab| {
+                    join::boxed(self.list_row(caller, tab, &opened, &ports, folder.is_some()))
+                })
                 .collect(),
         )
         .await;
@@ -361,13 +363,14 @@ impl AgentControl {
         ))
     }
 
-    /// One row of `momo_sessions`.
+    /// One row of `momo_sessions`. `facts`: with those of its work (`work_facts`), when the caller asks of a folder.
     async fn list_row(
         &self,
         caller: &ControlTab,
         tab: &ControlTab,
         opened: &HashSet<String>,
         ports: &HashMap<String, Vec<u16>>,
+        facts: bool,
     ) -> Row {
         let mut marks: Vec<&str> = Vec::new();
         if tab.tab_id == caller.tab_id {
@@ -444,6 +447,13 @@ impl AgentControl {
         }
         if let Some(pace) = &pace {
             parts.push(pace_short(pace));
+        }
+        if facts
+            && tab.device.is_none()
+            && let Some(path) = tab.session_path.as_deref()
+        {
+            let messages = self.transcript(tab, true);
+            parts.extend(self.work_facts(path, tab.user_touched, messages).await);
         }
         // The saved id is the session's on every computer and across relaunches; the tab id is this app's, this launch.
         let saved = saved_id_of_path(tab.session_path.as_deref());
@@ -599,8 +609,16 @@ impl AgentControl {
                         let pace = pace
                             .as_ref()
                             .map_or_else(String::new, |pace| format!("; {}", pace_short(pace)));
+                        let facts = if folder.is_some() && row.device.is_none() {
+                            let messages =
+                                async { self.host.stored_messages(row).await.unwrap_or_default() };
+                            self.work_facts(&row.path, false, messages).await
+                        } else {
+                            None
+                        };
+                        let facts = facts.map_or_else(String::new, |facts| format!("; {facts}"));
                         format!(
-                            "- {} \"{}\"\n  folder {}; {} message(s); {}{pace}; changed {}{open}{hit}",
+                            "- {} \"{}\"\n  folder {}; {} message(s); {}{facts}{pace}; changed {}{open}{hit}",
                             row.id,
                             one_line(&title, 80),
                             row.cwd,

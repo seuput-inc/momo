@@ -10,6 +10,7 @@ pub mod agentctl;
 pub mod close_turn;
 pub mod control;
 pub mod hooks;
+pub mod reclaim;
 pub mod routines;
 pub mod schedules;
 pub mod sessions;

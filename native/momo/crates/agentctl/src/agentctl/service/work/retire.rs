@@ -11,14 +11,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::agentctl::journal::items::{same_local_worker, worker_session_key};
+use crate::agentctl::journal::items::{lists_conversation, same_local_worker, worker_session_key};
 use crate::relock::Relock;
 
 use super::super::AgentControl;
 use super::super::host::canonical_local_path_key;
 use super::super::text::waits;
-use super::super::types::{ControlTab, StoredSession, TabStatus};
-use super::auto::{SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp};
+use super::super::types::{AgentMessage, ControlTab, StoredSession, TabStatus, WorktreeRef};
+use super::auto::{
+    FileStamp, SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp,
+};
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
 use crate::sessions::deleted;
@@ -45,20 +47,7 @@ fn lists(listed: &str, session: &str, session_file: Option<&str>) -> bool {
     if let Some(key) = session_file {
         return file_key(listed).as_deref() == Some(key);
     }
-    let Some((name, _)) = listed
-        .strip_prefix("momo-journal:")
-        .and_then(|rest| rest.split_once(':'))
-    else {
-        return false;
-    };
-    deleted::JOURNAL_BACKENDS
-        .iter()
-        .filter(|backend| backend.canonical_name() == name)
-        .filter_map(|backend| {
-            crate::agent::registry::AdapterRegistry::journal_id(*backend, session)
-                .map(|id| crate::sessions::journal_ref(*backend, &id))
-        })
-        .any(|reference| reference == listed)
+    lists_conversation(listed, session)
 }
 
 /// Whether someone is opening the local saved session `session`, or was refused while its worktree was being removed.
@@ -458,6 +447,66 @@ impl AgentControl {
         })
     }
 
+    /// What says whether the worker in a local `session` is done with its folder, as a cleanup has to know it: the items
+    /// it worked for as the board has them now, and whether the person typed into it (`typed`: this launch saw it).
+    /// The transcript tells of earlier launches; one that cannot be read tells nothing. None: no item's worker.
+    pub(in crate::agentctl::service) async fn work_facts(
+        &self,
+        session: &str,
+        typed: bool,
+        messages: impl Future<Output = Vec<AgentMessage>>,
+    ) -> Option<String> {
+        let worked: Vec<(String, u32, String)> = {
+            let items = self.items();
+            let worked = items.worked_for(session).map(|(item, finished)| {
+                let held = item.status == "canceled" && !finished;
+                let held = if held { ", worker not released" } else { "" };
+                let status = format!("{}{held}", item.status);
+                (item.bot.clone(), item.number, status)
+            });
+            worked.collect()
+        };
+        if worked.is_empty() {
+            return None;
+        }
+        let items: Vec<String> = {
+            let bots = self.bots();
+            let line = |(bot, number, status): &(String, u32, String)| {
+                let bot = bots.find(bot).map_or("a deleted bot", |bot| &bot.name);
+                format!("item #{number} of {bot} is {status}")
+            };
+            worked.iter().map(line).collect()
+        };
+        let typed = if typed {
+            Some(true)
+        } else {
+            let messages = messages.await;
+            (!messages.is_empty()).then(|| SavedEnding::of(&messages).ending.person_prompted)
+        };
+        let typed = match typed {
+            Some(true) => "the user typed into it",
+            Some(false) => "the user typed nothing into it",
+            None => "whether the user typed into it is not known",
+        };
+        Some(format!("{}; {typed}", items.join("; ")))
+    }
+
+    /// What the saved session's transcript is now: any change of it is a turn somebody had there since, the person's
+    /// too, though its tab is closed again by now. None: no file of this computer that can be read. Quick, never waits:
+    /// the last word before a deletion asks it.
+    fn saved_now(&self, path: &str) -> Option<FileStamp> {
+        let file = crate::sessions::transcript_file(self.bots().profile(), path)?;
+        let meta = std::fs::metadata(file).ok().filter(|meta| meta.is_file())?;
+        Some((meta.len(), meta.modified().ok()?))
+    }
+
+    /// Whether a message is still owed to the saved session, by either of its names.
+    fn owed_saved(&self, session: &str, path: &str) -> bool {
+        self.send_outbox.as_ref().is_some_and(|outbox| {
+            !outbox.owed_to(session, None).is_empty() || !outbox.owed_to(path, None).is_empty()
+        })
+    }
+
     /// Whether a message sent to the tab is still owed to it (not yet in its journal): work it has not done.
     pub(super) fn owed(&self, tab: &ControlTab) -> bool {
         matches!(
@@ -602,18 +651,20 @@ impl AgentControl {
     ) -> Judged {
         let session_file = file_key(session);
         let isolated;
-        let (row, history) = match rows
+        // `read`: the transcript as it was before it is read below.
+        let (row, history, read) = match rows
             .iter()
             .find(|row| lists(&row.path, session, session_file.as_deref()))
         {
-            Some(row) => (row, None),
+            Some(row) => (row, None, self.saved_now(&row.path)),
             None => {
+                let read = self.saved_now(session);
                 let Some((row, messages)) = crate::sessions::ipc::isolated_worker(session).await
                 else {
                     return Judged::Later;
                 };
                 isolated = row;
-                (&isolated, Some(messages))
+                (&isolated, Some(messages), read)
             }
         };
         if self.host.state().deleted_at_path(&row.path, None).is_some()
@@ -653,20 +704,21 @@ impl AgentControl {
         };
         if !finished()
             || !self.retirement_delivery(sender, &saved, receipts).await
-            || self.send_outbox.as_ref().is_some_and(|outbox| {
-                !outbox.owed_to(session, None).is_empty()
-                    || !outbox.owed_to(&row.path, None).is_empty()
-            })
+            || self.owed_saved(session, &row.path)
         {
             return Judged::Later;
         }
         // Its owner may have reopened the item, or someone the session, while the transcript was read, and again while
-        // git was asked. An open that the removal refused leaves no tab for `held` to find.
-        let kept = || !finished() || wanted(session) || wanted(&row.path);
+        // git was asked. An open that the removal refused leaves no tab for `held` to find, and neither does one that was
+        // closed again: its transcript tells.
+        let kept = || {
+            !finished() || wanted(session) || wanted(&row.path) || self.saved_now(&row.path) != read
+        };
         if kept() {
             return Judged::Held;
         }
-        if !self.retire_stored_checkout(session, row, || !kept()).await {
+        let checkout = self.retire_stored_checkout(session, row, read, || !kept());
+        if !checkout.await {
             return Judged::Later;
         }
         if kept() {
@@ -722,10 +774,12 @@ impl AgentControl {
     /// open tab works in it, or git cannot read it now, it stays and so does the session. Any other folder (none, a
     /// plain one, a main checkout, the person's own linked worktree) is never touched: the session goes alone.
     /// `free`: whether the item is still over and nobody opens the session, asked again just before git removes anything.
+    /// `read`: the transcript as it was judged.
     async fn retire_stored_checkout(
         &self,
         session: &str,
         row: &StoredSession,
+        read: Option<FileStamp>,
         free: impl Fn() -> bool,
     ) -> bool {
         if row.cwd.is_empty() {
@@ -780,7 +834,7 @@ impl AgentControl {
         if in_use || !free() {
             return false;
         }
-        match self
+        let removed = match self
             .host
             .remove_safe_worktree(&worktree, None, Some(&row.path))
             .await
@@ -790,7 +844,89 @@ impl AgentControl {
                 eprintln!("[auto-close] kept {}: {}", worktree.path, error.message());
                 false
             }
+        };
+        if !removed && assigned && free() {
+            let control = self.clone();
+            let (session, path) = (session.to_owned(), row.path.clone());
+            self.reclaim_checkout(worktree, None, move || {
+                control.items().worker_session_finished(None, &session)
+                    && !wanted(&session)
+                    && !wanted(&path)
+                    && !held(&control.host.state().tabs, None, &session, None)
+                    && !control.owed_saved(&session, &path)
+                    && read.is_some()
+                    && control.saved_now(&path) == read
+            });
         }
+        removed
+    }
+
+    /// The worker at rest in `tab` keeps its checkout (its branch is not landed here, or it holds local changes). Once
+    /// its item is done or canceled, the checkout gives back what its project makes again. The person's own session, one
+    /// they look at and one on another computer keep everything.
+    pub(super) fn reclaim_finished(&self, tab: &ControlTab) {
+        let Some(tree) = tab.worktree.as_ref().filter(|_| tab.device.is_none()) else {
+            return;
+        };
+        if self.left_finished(tab) {
+            let (control, own) = (self.clone(), tab.clone());
+            let still = move || control.left_finished(&own);
+            self.reclaim_checkout(tree.reference(), Some(tab), still);
+        }
+    }
+
+    /// Whether the worker in `tab` is as it was when it was read, its item over: no turn since, nothing typed or owed
+    /// to it, and nobody looks at it.
+    fn left_finished(&self, tab: &ControlTab) -> bool {
+        !tab.user_touched
+            && !tab.looked
+            && self.worker_item_finished(tab) == Some(true)
+            && !self.owed(tab)
+            && !self.moved_from(tab, |now| now.auto_closable && !now.looked)
+    }
+
+    /// Asks this computer to drop the build output and dependencies of a finished worker's checkout (`tab`: the worker's
+    /// own, still open). One that something uses now is asked again later; its files, commits and branch stay either way.
+    /// Deleting takes a while, and neither the item's close nor the pass waits for it. `still`: whether all that made
+    /// the checkout free holds, asked until the folders are out of it (`crate::reclaim`).
+    fn reclaim_checkout(
+        &self,
+        worktree: WorktreeRef,
+        tab: Option<&ControlTab>,
+        still: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        let now = self.now();
+        let turn = tab.and_then(|tab| tab.close_turn.clone());
+        let known = (turn.clone(), now + STORED_RECHECK_MS);
+        {
+            let mut mem = self.mem();
+            let due = mem.reclaim_after.get(&worktree.path);
+            if due.is_some_and(|(asked, after)| *asked == turn && *after > now) {
+                return;
+            }
+            mem.reclaim_after.insert(worktree.path.clone(), known);
+        }
+        let (control, tab) = (self.clone(), tab.cloned());
+        tokio::spawn(async move {
+            let ask = crate::reclaim::Ask::begin(still);
+            match control
+                .host
+                .reclaim_worktree(&worktree, tab.as_ref(), &ask)
+                .await
+            {
+                Ok(true) => {
+                    let mut mem = control.mem();
+                    mem.reclaim_after
+                        .insert(worktree.path, (turn, f64::INFINITY));
+                }
+                Ok(false) => {}
+                Err(error) => eprintln!(
+                    "[auto-close] kept the build output of {}: {}",
+                    worktree.path,
+                    error.message()
+                ),
+            }
+        });
     }
 }
 

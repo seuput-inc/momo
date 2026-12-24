@@ -126,6 +126,12 @@ impl Claim {
         self
     }
 
+    /// Whether an open waits for the folder. For a pass that leaves the checkout: it gives up what it began, and never
+    /// commits.
+    pub(super) fn wanted(&self) -> bool {
+        self.state.load(SeqCst) == WANTED
+    }
+
     /// The removal's last word before it changes anything: false once an open wants the folder, or `asked` knows of
     /// one still on its way. From true on it stays true, whoever comes, and opens are refused: an archive hook may
     /// have taken the folder apart by the time git asks again. Shared with git's removal, which runs off the pool's

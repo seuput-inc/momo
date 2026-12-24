@@ -1563,6 +1563,12 @@ impl AgentControl {
             // An omitted flag (including legacy opens) never opts out of checkout isolation.
             if worktree.is_none() && matches!(args.worktree, Some(WorktreeArg::Flag(false))) {
                 worker["worktree"] = false.into();
+                // Its own bot's chat asked for it. Not told to a paired computer: it takes no field it does not know.
+                let here = (self.host.state().tabs.iter())
+                    .any(|tab| tab.tab_id == tab_id && tab.device.is_none());
+                if bot_spawn.is_some() && here {
+                    worker["bot"] = true.into();
+                }
             }
             if args.item.is_some() {
                 worker["managed"] = true.into();

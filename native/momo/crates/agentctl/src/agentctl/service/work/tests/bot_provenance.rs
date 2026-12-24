@@ -86,6 +86,41 @@ async fn only_the_fresh_spawn_binds_the_new_file_not_a_reopen_or_a_switch_in_its
     }
 }
 
+/// The worker's own mark says whether a bot's chat opened it: what it may clean up hangs on that, not on its brief.
+#[tokio::test]
+async fn only_a_bots_chat_marks_the_plain_worker_it_opens_as_the_bots() {
+    for (caller, worktree, bots) in [
+        ("bot1", Some(false), true),
+        ("bot1", None, false),
+        ("main0001", Some(false), false),
+    ] {
+        let (control, asked) = rig(
+            bot_world("/bots/ada"),
+            Caps::default(),
+            bots_main(Mails::default(), |method, args| match method {
+                "spawn" => Some(json!({ "tabId": "work1" })),
+                "command" if args["command"]["type"] == "agent_control_worker" => {
+                    Some(json!({ "success": true }))
+                }
+                _ => None,
+            }),
+        );
+        control.bots().add(bot());
+        let mut args = json!({ "folder": "/repo", "message": "A bot delegated this to you." });
+        if let Some(worktree) = worktree {
+            args["worktree"] = worktree.into();
+        }
+        let opened = control.run(caller, "momo_session_open", args, None).await;
+        assert!(!opened.is_error, "{}", opened.text);
+        let marks: Vec<Value> = (asked.lock().unwrap().iter())
+            .map(|(_, args)| args["command"].clone())
+            .filter(|command| command["type"] == "agent_control_worker")
+            .collect();
+        assert_eq!(marks.len(), 1, "{caller}");
+        assert_eq!(marks[0]["bot"] == true, bots, "{caller}: {}", marks[0]);
+    }
+}
+
 #[tokio::test]
 async fn an_open_cannot_claim_a_replaced_tab_before_the_worker_is_recorded() {
     for changed in [

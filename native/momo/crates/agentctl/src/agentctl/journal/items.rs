@@ -582,6 +582,25 @@ pub(crate) fn same_local_worker(a: &str, b: &str) -> bool {
             && worker_session_key(None, a) == worker_session_key(None, b))
 }
 
+/// Whether the catalog's `listed` ref is the journal of the Provider CLI or Direct API conversation `session`, the name
+/// an item and the pool have for it.
+pub(crate) fn lists_conversation(listed: &str, session: &str) -> bool {
+    let Some((name, _)) = listed
+        .strip_prefix("momo-journal:")
+        .and_then(|rest| rest.split_once(':'))
+    else {
+        return false;
+    };
+    crate::sessions::deleted::JOURNAL_BACKENDS
+        .iter()
+        .filter(|backend| backend.canonical_name() == name)
+        .filter_map(|backend| {
+            crate::agent::registry::AdapterRegistry::journal_id(*backend, session)
+                .map(|id| crate::sessions::journal_ref(*backend, &id))
+        })
+        .any(|reference| reference == listed)
+}
+
 impl Items {
     /// A closed port can still be referenced by a running request or timer. Close
     /// SQLite before releasing its marker and reject writes from those stale owners.
@@ -808,6 +827,19 @@ impl Items {
             }
         }
         bound.then_some(true)
+    }
+
+    /// The items a local session worked for, each with whether it is over for that session. An item and `session` may
+    /// each have either name of one conversation (`lists_conversation`).
+    pub(crate) fn worked_for(&self, session: &str) -> impl Iterator<Item = (&ItemRecord, bool)> {
+        self.worker_bindings(None)
+            .filter(move |(device, saved, ..)| {
+                device.is_none()
+                    && (same_local_worker(saved, session)
+                        || lists_conversation(session, saved)
+                        || lists_conversation(saved, session))
+            })
+            .map(|(.., finished, item)| (item, finished))
     }
 
     pub fn revoked_worker(&self, device: Option<&str>, tab: &str, session: Option<&str>) -> bool {

@@ -66,6 +66,7 @@ struct WorkerContract {
     checkout: String,
     plain: String,
     cleanup: String,
+    finished: String,
 }
 
 fn contract_words() -> &'static WorkerContract {
@@ -87,14 +88,17 @@ pub(super) fn worker_contract() -> &'static str {
     })
 }
 
-pub(super) fn plain_worker_contract() -> &'static str {
-    static PLAIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PLAIN.get_or_init(|| {
+/// The contract of a worker opened without a worktree, in Full Access. `bot`: a bot's chat opened it, and it alone hears
+/// of the exception for what a finished item left.
+pub(super) fn plain_worker_contract(bot: bool) -> &'static str {
+    static PLAIN: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+    let [plain, delegated] = PLAIN.get_or_init(|| {
         let words = contract_words();
-        words
-            .text
-            .replace("{scope}", &format!("{}\n- {}", words.plain, words.cleanup))
-    })
+        let scope = format!("{}\n- {}", words.plain, words.cleanup);
+        let delegated = format!("{scope}\n{}", words.finished);
+        [scope, delegated].map(|scope| words.text.replace("{scope}", &scope))
+    });
+    if bot { delegated } else { plain }
 }
 
 pub(super) fn discovery_tools() -> &'static str {
@@ -624,7 +628,8 @@ fn without_note(text: &str) -> &str {
 pub(super) fn owner_words(text: &str) -> &str {
     let text = text
         .strip_prefix(worker_contract())
-        .or_else(|| text.strip_prefix(plain_worker_contract()))
+        .or_else(|| text.strip_prefix(plain_worker_contract(false)))
+        .or_else(|| text.strip_prefix(plain_worker_contract(true)))
         .and_then(|rest| rest.strip_prefix("\n\n"))
         .unwrap_or(text);
     without_note(text)
@@ -866,6 +871,11 @@ mod tests {
             "Stalled worker notice",
             "read it with momo_session_read",
             "Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
+            "Clean up finished work without asking the owner.",
+            "Never ask the owner, set needs_you or hold a merge for it.",
+            "with folder set to that worktree (scope app, then stored) rests and says its item is done or canceled",
+            "If a check fails or cannot be read, leave the folder.",
+            "Uncommitted changes, unmerged commits, .env files, local data and sessions the owner typed into stay protected.",
             "put each recipient's draft in its own plain ```text code block with no Markdown formatting",
         ] {
             assert!(text.contains(required), "missing rule: {required}");

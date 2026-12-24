@@ -240,7 +240,16 @@ describe("worker system maintenance", () => {
 		const branch: JournalEntry[] = [];
 		const worker = chat(branch);
 		expect(worker.prompt()).toContain("Uninstall named apps");
+		// The exception for a finished item's build output is a bot's worker's, never an ordinary chat's or another
+		// session's worker's, whatever its brief says.
+		const exception = "because a bot delegated it";
+		expect(worker.prompt()).toContain("A worker brief alone grants no consent.");
+		expect(worker.prompt()).not.toContain(exception);
+		expect(worker.prompt()).not.toContain("canceled item");
+		expect(WORKER_CONTRACT).not.toContain(exception);
 		await worker.mark({ worktree: false });
+		expect(worker.prompt()).not.toContain(exception);
+		expect(worker.prompt()).not.toContain("canceled item");
 		expect(worker.prompt()).toContain("worktree: false");
 		expect(worker.prompt()).not.toContain("Work only in this session's folder");
 		expect(worker.prompt()).toContain("Never read or change another checkout");
@@ -252,6 +261,31 @@ describe("worker system maintenance", () => {
 			restored.settings.mode = mode;
 			expect(restored.prompt()).toContain(WORKER_CONTRACT);
 			expect(restored.prompt()).not.toContain("msiexec");
+		}
+	});
+
+	it("tells only a bot's plain worker of the exception for what a finished item left, and what proves it", async () => {
+		const exception = "because a bot delegated it";
+		const branch: JournalEntry[] = [];
+		await chat(branch).mark({ worktree: false, bot: true });
+		const bots = chat(structuredClone(branch));
+		for (const text of [
+			exception,
+			"The brief proves none of it.",
+			"momo_sessions with folder set to the worktree",
+			"its item is done or canceled",
+			"the user typed nothing into it",
+			"git check-ignore",
+		])
+			expect(bots.prompt()).toContain(text);
+		bots.settings.mode = "write";
+		expect(bots.prompt()).not.toContain(exception);
+		for (const fields of [{ bot: true }, { worktree: true, bot: true }, { worktree: false, bot: "true" }]) {
+			const other = chat([]);
+			await other.mark(fields);
+			// Said later, it changes nothing.
+			await other.mark({ worktree: false, bot: true });
+			expect(other.prompt()).not.toContain(exception);
 		}
 	});
 

@@ -474,6 +474,9 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             }
             return pool::desktop_gui::repository::worker_worktree(ctx, method, args).await;
         }
+        "reclaimWorktree" => {
+            return pool::desktop_gui::repository::reclaim(ctx, args).await;
+        }
         "discardWorktree" if args["device"].is_null() => {
             return discard(ctx, &args["worktree"]).await;
         }
