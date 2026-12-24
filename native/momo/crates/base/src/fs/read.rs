@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::error::Codes;
+use super::media_cache::{MediaCache, Source};
+use super::picture::{self, Picture};
 use super::{disk, mime};
 use crate::server::{Fault, Reply};
 
@@ -13,6 +15,8 @@ const READ_DEFAULT_MAX_BYTES: f64 = 200_000.0;
 const READ_MAX_BYTES_CAP: f64 = 2_000_000.0;
 /// Markdown images become data URLs in the renderer; bound the bytes.
 const IMAGE_MAX_BYTES: u64 = 25_000_000;
+/// A picture that is only shown is read whole to make its small copy, one at a time (`picture.rs`).
+const SHOWN_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 fn not_a_file() -> Fault {
     Fault::new("not_a_file", "Not a file")
@@ -159,6 +163,8 @@ pub struct RangeParams {
 struct Range {
     mime: &'static str,
     size: u64,
+    #[serde(rename = "mtimeMs")]
+    mtime_ms: f64,
     truncated: bool,
 }
 
@@ -186,6 +192,7 @@ pub fn read_range(params: &RangeParams) -> Result<Reply, Fault> {
     Ok(Reply::json(&Range {
         mime: mime::viewer(if params.offset == 0 { &data } else { &[] }, &params.path),
         size,
+        mtime_ms: disk::mtime_ms(&meta),
         truncated: params.offset + (read as u64) < size,
     })?
     .with_bin(data))
@@ -199,7 +206,13 @@ pub struct ImageParams {
     /// A transport can lower the limit before the file is opened.
     #[serde(skip)]
     pub(super) cap: Option<u64>,
+    /// The caller only shows the picture: a large one comes as a small copy, made once and kept here.
+    #[serde(skip)]
+    pub(super) shown: Option<Shown>,
 }
+
+#[derive(Clone, Debug)]
+pub struct Shown(pub(super) Option<MediaCache>);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +222,38 @@ struct Image {
     mtime_ms: f64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unchanged: bool,
+    /// The bytes are a small copy; the picture itself is `width`×`height` and `size` bytes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reduced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+}
+
+/// The small copy of the picture at `path` with the picture's own size, from the cache or drawn now; None when it
+/// is small already or this build cannot draw one.
+fn shown(path: &str, size: u64, mtime_ms: f64, cache: Option<&MediaCache>) -> Option<Picture> {
+    const MADE: &str = "shown";
+    let source = Source {
+        path,
+        size,
+        mtime_ms,
+    };
+    if let Some(kept) = cache.and_then(|cache| cache.picture(source, MADE)) {
+        return Some(kept);
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let (width, height) = picture::dimensions(&bytes)?;
+    let copy = Picture {
+        width,
+        height,
+        ..picture::shrink(&bytes, picture::SHOWN)?
+    };
+    if let Some(cache) = cache {
+        cache.put_picture(source, MADE, &copy);
+    }
+    Some(copy)
 }
 
 /// A markdown image: only signature-checked bytes are sent, never a type inferred from a suffix.
@@ -219,8 +264,10 @@ pub fn read_image(params: &ImageParams, requested: Option<&str>) -> Result<Reply
         return Err(not_a_file());
     }
     let size = meta.len();
-    if size > IMAGE_MAX_BYTES || params.cap.is_some_and(|cap| size > cap) {
-        return Err(Fault::new("image_too_large", "Image too large"));
+    let too_large = || Fault::new("image_too_large", "Image too large");
+    let whole = size <= params.cap.unwrap_or(IMAGE_MAX_BYTES).min(IMAGE_MAX_BYTES);
+    if !whole && (params.shown.is_none() || size > SHOWN_MAX_BYTES) {
+        return Err(too_large());
     }
     let mtime_ms = disk::mtime_ms(&meta);
     let known = |key: &str| {
@@ -235,7 +282,28 @@ pub fn read_image(params: &ImageParams, requested: Option<&str>) -> Result<Reply
             size,
             mtime_ms,
             unchanged: true,
+            reduced: false,
+            width: None,
+            height: None,
         });
+    }
+    if let Some(Shown(cache)) = &params.shown
+        && size > picture::SHOWN.bytes as u64
+        && let Some(copy) = shown(&params.path, size, mtime_ms, cache.as_ref())
+    {
+        return Ok(Reply::json(&Image {
+            mime: Some(copy.mime),
+            size,
+            mtime_ms,
+            unchanged: false,
+            reduced: true,
+            width: Some(copy.width),
+            height: Some(copy.height),
+        })?
+        .with_bin(copy.bytes));
+    }
+    if !whole {
+        return Err(too_large());
     }
     let mut file = disk::open(&params.path).map_err(fail)?;
     // The size the stat gave: a file that shrank since reads as zeros past its end, as the TypeScript's buffer did.
@@ -252,6 +320,9 @@ pub fn read_image(params: &ImageParams, requested: Option<&str>) -> Result<Reply
         size,
         mtime_ms,
         unchanged: false,
+        reduced: false,
+        width: None,
+        height: None,
     })?
     .with_bin(body))
 }
@@ -270,7 +341,14 @@ struct Media {
     size: u64,
 }
 
-/// The workspace stream accepts only audio or video. The web blob picker serves any regular file under its cap.
+/// What a page may play or draw from a stream.
+pub fn streamed(mime: &str) -> bool {
+    mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || (mime.starts_with("image/") && mime != "image/svg+xml")
+}
+
+/// The workspace stream accepts audio, video and pictures a page draws (never SVG, which is a document). The web blob picker serves any regular file under its cap.
 pub fn resolve_media(params: &MediaParams) -> Result<Reply, Fault> {
     let missing = || Fault::new("file_not_found", "File not found");
     let web = params.web_blob_max_bytes.is_some();
@@ -297,10 +375,10 @@ pub fn resolve_media(params: &MediaParams) -> Result<Reply, Fault> {
     let n = disk::read_into(&mut file, &mut head[..len]).map_err(|error| error.fault(codes))?;
     // The web picker's fixed buffer kept its zero suffix if the file shrank after stat.
     let mime = mime::viewer(&head[..if web { len } else { n }], &params.path);
-    if !web && !mime.starts_with("audio/") && !mime.starts_with("video/") {
+    if !web && !streamed(mime) {
         return Err(Fault::new(
             "unsupported",
-            format!("Not audio or video ({mime})"),
+            format!("Not audio, video or a picture ({mime})"),
         ));
     }
     Reply::json(&Media {

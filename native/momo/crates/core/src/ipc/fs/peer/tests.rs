@@ -115,7 +115,9 @@ async fn a_missing_tab_stops_requests_before_the_link_and_returns_an_empty_binar
         "unknown_tab"
     );
     assert_eq!(
-        upload(&ctx, "device", "tab", "doc", vec![1]).await.unwrap()["code"],
+        upload(&ctx, "device", "tab", "doc", &File::Held(vec![1]))
+            .await
+            .unwrap()["code"],
         "unknown_tab"
     );
 }

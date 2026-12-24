@@ -310,6 +310,11 @@ struct Pressure {
     below_bytes: u64,
 }
 
+/// Free bytes this user may still write and all bytes of the volume that holds `path`.
+pub fn volume_space(path: &std::path::Path) -> Option<(u64, u64)> {
+    momo_checks::disk_space(path)
+}
+
 async fn volume_free_bytes(folders: Vec<PathBuf>) -> Result<Option<u64>, Fault> {
     blocking(move || {
         folders

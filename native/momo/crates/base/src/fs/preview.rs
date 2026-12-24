@@ -21,16 +21,15 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::rc::Rc;
 
 use base64::Engine;
+use image::ImageFormat;
 use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
-use image::metadata::Orientation;
-use image::{DynamicImage, ImageFormat, RgbImage};
 use serde::Serialize;
 use serde_json::Value;
 use zip::ZipArchive;
 
 use super::error::Codes;
-use super::{disk, mime};
+use super::picture::{opaque, sideways, within};
+use super::{disk, mime, video};
 use crate::repo_images::{attribute, decode_raster};
 use crate::server::Fault;
 use crate::web_peek::clean;
@@ -56,7 +55,7 @@ const TEXT_BYTES: u64 = 1024 * 1024;
 /// Inflated bytes of one embedded picture.
 const PICTURE_BYTES: u64 = 16 * 1024 * 1024;
 /// A picture file is read whole to draw it; a larger one waits for the computer's thumbnailer.
-const IMAGE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const IMAGE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// A picture wider or taller than this, or one whose decoding needs more memory, is not drawn.
 const PICTURE_SIDE: u32 = 8192;
 const PICTURE_ALLOC: u64 = 96 * 1024 * 1024;
@@ -106,6 +105,9 @@ pub struct Preview {
     pub count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count_kind: Option<CountKind>,
+    /// A video's length and a video's or picture's size as shown.
+    #[serde(flatten)]
+    pub facts: video::Facts,
     /// No picture came from the file, and it is a kind the computer's thumbnailer may draw (anything but a plain
     /// archive). Never sent.
     #[serde(skip)]
@@ -154,8 +156,13 @@ pub fn file_preview(path: &str, known: Option<&Value>) -> Result<Preview, Fault>
                 && file.take(IMAGE_FILE_BYTES).read_to_end(&mut bytes).is_ok()
             {
                 preview.thumbnail_data_url = picture(&bytes, Some(format));
+                if let Some((width, height)) = super::picture::dimensions(&bytes) {
+                    preview.facts.width = Some(width);
+                    preview.facts.height = Some(height);
+                }
             }
         }
+        Kind::Other if mime.starts_with("video/") => preview.facts = video::facts(path),
         Kind::Picture(_) | Kind::Other => {}
         _ => {
             if let Some(mut package) = Package::open(file, size, kind, &mut preview) {
@@ -864,11 +871,11 @@ fn plain(line: &str, max: usize) -> Option<String> {
     clean(&line.replace('&', "&amp;"), max)
 }
 
-/// The card's picture from the PNG the computer's own thumbnailer drew for a file without one ([`Preview::os_thumbnail`],
-/// the shell's `fs.osThumbnail`): the same bounds, fit, white ground and JPEG as a picture the file carries. None for
-/// anything but a PNG this build decodes.
-pub fn os_thumbnail_picture(png: &[u8]) -> Option<String> {
-    picture(png, Some(ImageFormat::Png))
+/// The card's picture from what the computer drew for a file without one ([`Preview::os_thumbnail`]: the shell's
+/// `fs.osThumbnail` PNG, or a video's frame by `ffmpeg`): the same bounds, fit, white ground and JPEG as a picture the file carries.
+/// None for anything this build does not decode.
+pub fn os_thumbnail_picture(drawn: &[u8]) -> Option<String> {
+    picture(drawn, None)
 }
 
 /// The card's picture: a raster the build decodes, under the decoder's bounds, drawn again to fit the card, turned
@@ -887,17 +894,10 @@ fn picture(bytes: &[u8], format: Option<ImageFormat>) -> Option<String> {
     }
     let (decoded, orientation) = decode_raster(bytes, format, PICTURE_SIDE, PICTURE_ALLOC)?;
     // Shrunk first, so turning it copies the small picture; a quarter turn swaps the box it must fit.
-    let quarter = matches!(
-        orientation,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    );
-    let mut small = if quarter {
-        fit(decoded, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH)
+    let mut small = if sideways(orientation) {
+        within(decoded, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH)
     } else {
-        fit(decoded, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
+        within(decoded, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
     };
     small.apply_orientation(orientation);
     let rgb = opaque(small);
@@ -915,33 +915,6 @@ fn picture(bytes: &[u8], format: Option<ImageFormat>) -> Option<String> {
         }
         quality -= 21;
     }
-}
-
-/// Smaller to fit a `width`×`height` box, never larger. A camera-sized picture is first halved fast, then filtered.
-fn fit(image: DynamicImage, width: u32, height: u32) -> DynamicImage {
-    if image.width() <= width && image.height() <= height {
-        return image;
-    }
-    let image = if image.width() > 4 * width || image.height() > 4 * height {
-        image.thumbnail(2 * width, 2 * height)
-    } else {
-        image
-    };
-    image.resize(width, height, FilterType::Triangle)
-}
-
-/// The picture over white.
-fn opaque(image: DynamicImage) -> RgbImage {
-    if !image.color().has_alpha() {
-        return image.into_rgb8();
-    }
-    let rgba = image.into_rgba8();
-    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-        let [r, g, b, a] = rgba.get_pixel(x, y).0;
-        let over =
-            |c: u8| ((u32::from(c) * u32::from(a) + 255 * (255 - u32::from(a)) + 127) / 255) as u8;
-        image::Rgb([over(r), over(g), over(b)])
-    })
 }
 
 /// One step through an XML document: a tag or the text between two. Enough for the few elements a card reads: no

@@ -311,7 +311,11 @@ impl Services {
         }
         let mut params = json!({"caller":caller,"channel":ch,"dir":event["dir"]});
         params["args"] = args;
-        let reply = self.call_bin("ipc.call", &params, landed?).await?;
+        let reply = self.call_bin("ipc.call", &params, landed?).await;
+        if let Some(claim) = params["args"][0]["claim"].as_str() {
+            crate::ipc::fs::drop_claim(claim);
+        }
+        let reply = reply?;
         let mut result: Value =
             serde_json::from_str(reply.result.get()).map_err(Fault::internal)?;
         let Some(value) = result.get_mut("value") else {
@@ -347,14 +351,25 @@ impl Services {
             // desktop handle as soon as its native file has been resolved.
             let url = value["url"].take();
             let opened = self.call("fs.media.open", json!({"url":url})).await;
-            crate::fs::media::release(Some(&url), window);
+            // A file on another paired computer keeps its handle until the blob goes.
+            let peer = url
+                .as_str()
+                .filter(|url| crate::fs::media::peer_file(url).is_some());
+            if peer.is_none() {
+                crate::fs::media::release(Some(&url), window);
+            }
             let opened = opened?;
             if opened["status"] != 200 {
                 return Err(Fault::new("file_not_found", "Media unavailable"));
             }
-            let source = match opened["file"]["path"].as_str() {
-                Some(path) => blobs::Source::File(path.into()),
-                None => blobs::Source::Bytes(Default::default()),
+            let source = match (opened["file"]["path"].as_str(), peer) {
+                (Some(path), _) => blobs::Source::File(path.into()),
+                (None, Some(url)) => {
+                    blobs::open(&self.profile)
+                        .set_media_opener(std::sync::Arc::new(crate::ipc::fs::PeerMedia));
+                    blobs::Source::Media(url.to_owned())
+                }
+                (None, None) => blobs::Source::Bytes(Default::default()),
             };
             value["url"] = json!(self.blob(
                 device,
@@ -406,8 +421,8 @@ impl Services {
             let upload = args[0]["upload"]
                 .as_str()
                 .ok_or_else(|| Fault::new("invalid_path", "No uploaded file named"))?;
-            let bytes = uploads::open(&self.profile)
-                .take(device, upload)
+            let claimed = uploads::open(&self.profile)
+                .claim(device, upload)
                 .await
                 .map_err(|_| {
                     Fault::new(
@@ -415,9 +430,12 @@ impl Services {
                         "The file is no longer on the computer; attach it again",
                     )
                 })?;
-            args[0].as_object_mut().unwrap().remove("upload");
-            args[0]["data"] = json!({"$binRef":[0,bytes.len()]});
-            return Ok(Some(bytes));
+            let fields = args[0].as_object_mut().unwrap();
+            fields.remove("upload");
+            fields.remove("part");
+            // The handler reads the file from disk; it is never held whole.
+            fields.insert("claim".into(), json!(crate::ipc::fs::claim_upload(claimed)));
+            return Ok(None);
         }
         if *ch == ipc["FS_MEDIA_RELEASE"] {
             if let Some(url) = args[0].as_str() {

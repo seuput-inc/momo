@@ -400,7 +400,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "fs:media-release",
-        handler: crate::fs::ipc::ipc_media_release,
+        handler: fs::media_release,
     },
     Owned {
         channel: "fs:media-stream",

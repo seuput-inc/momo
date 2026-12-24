@@ -7,6 +7,7 @@ use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
 use super::*;
+use image::DynamicImage;
 
 const PRESENTATION_REL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -844,7 +845,7 @@ fn a_picture_file_is_drawn_small_and_a_huge_one_is_left_to_the_computer() {
 }
 
 #[test]
-fn the_computers_own_thumbnail_is_drawn_as_the_files_picture_and_only_from_a_png() {
+fn the_computers_own_thumbnail_is_drawn_as_the_files_picture_and_only_from_a_whole_one() {
     // A Quick Look or shell thumbnail larger than the card, half transparent: fitted, laid on white, a small JPEG.
     let mut drawn = Cursor::new(Vec::new());
     RgbaImage::from_fn(960, 1200, |x, _| {
@@ -866,10 +867,11 @@ fn the_computers_own_thumbnail_is_drawn_as_the_files_picture_and_only_from_a_png
     assert!(red < 80 && blue > 150, "{red} {blue}");
     assert!(image.get_pixel(200, 150).0.iter().all(|c| *c > 240));
 
-    // Anything else the shell might hand over is not drawn: another format, a cut PNG, nothing.
+    // A PNG from the shell or a JPEG frame; a cut one, another format or nothing is not drawn.
     let png = picture_bytes(64, 40, ImageFormat::Png);
     assert!(os_thumbnail_picture(&png).is_some());
-    assert!(os_thumbnail_picture(&picture_bytes(64, 40, ImageFormat::Jpeg)).is_none());
+    assert!(os_thumbnail_picture(&picture_bytes(64, 40, ImageFormat::Jpeg)).is_some());
+    assert!(os_thumbnail_picture(b"GIF89a and the rest").is_none());
     assert!(os_thumbnail_picture(&png[..png.len() / 2]).is_none());
     assert!(os_thumbnail_picture(b"").is_none());
     // More pixels than the decoder may hold.

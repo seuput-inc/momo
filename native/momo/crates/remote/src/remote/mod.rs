@@ -27,7 +27,7 @@ pub mod quota;
 pub mod store;
 pub mod tailnet;
 pub mod traffic;
-mod upload_parts;
+pub mod upload_parts;
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;

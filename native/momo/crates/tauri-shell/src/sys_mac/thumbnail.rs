@@ -26,7 +26,7 @@ const THUMBNAIL: isize = 2;
 
 /// CoreGraphics' opaque image, only ever behind a pointer.
 #[repr(C)]
-struct CGImage {
+pub(super) struct CGImage {
     _opaque: [u8; 0],
 }
 

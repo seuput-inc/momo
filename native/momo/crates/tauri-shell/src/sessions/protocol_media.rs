@@ -1,7 +1,8 @@
 //! `momo-media://` served by the shell itself: the core's registry (`fs/media.rs`, `fs.media.open`) answers which
 //! status and headers a player's request gets and which bytes of which file, and the shell reads those bytes in
 //! credit-sized chunks into a bounded queue, so a paused player stops the disk read (backpressure) and a cancelled one
-//! ends it. The page-identity and origin checks stay where every scheme request has them (`protocol_macos.rs`,
+//! ends it. A file on a paired computer comes from the core part by part the same way (`fs.media.read`), under the same
+//! bound. The page-identity and origin checks stay where every scheme request has them (`protocol_macos.rs`,
 //! `preview/media.rs`, `handles_scheme`).
 
 use std::io::{Read, Seek, SeekFrom};
@@ -22,12 +23,22 @@ pub(super) const SCHEME: &str = "momo-media";
 
 /// As long as a scheme request waits for Node's header.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// One part from a paired computer, the core's own waits for a lost link included.
+const PART_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize)]
 struct Opened {
     status: u16,
     headers: Vec<(String, String)>,
     file: Option<FileRange>,
+    /// The bytes of a paired computer's file, which the core reads.
+    peer: Option<PeerRange>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct PeerRange {
+    start: u64,
+    end: u64,
 }
 
 #[derive(Deserialize)]
@@ -50,7 +61,66 @@ pub(super) async fn open(request: &Request) -> Result<Response, String> {
         .await
         .map_err(refusal)?
         .ok_or("media answer is empty")?;
-    respond(serde_json::from_value(answer).map_err(|error| error.to_string())?)
+    let opened: Opened = serde_json::from_value(answer).map_err(|error| error.to_string())?;
+    let Some(range) = opened.peer else {
+        return respond(opened);
+    };
+    let url = request.url.clone();
+    Ok(relay(opened, range, move |offset, length| {
+        let params = json!({"url": url, "offset": offset, "length": length});
+        async move {
+            let (pending, tail) =
+                crate::core_ipc::call_method_bin("fs.media.read", params).map_err(refusal)?;
+            pending.wait_for(PART_TIMEOUT).await.map_err(refusal)?;
+            let bytes = tail.lock().expect("media part").take();
+            Ok(bytes.unwrap_or_default())
+        }
+    }))
+}
+
+/// A paired computer's `range`, each part asked for with `read(offset, length)` once the player took most of the one
+/// before: a paused player stops the reads and a gone one ends them.
+fn relay<F>(
+    opened: Opened,
+    range: PeerRange,
+    read: impl Fn(u64, u64) -> F + Send + 'static,
+) -> Response
+where
+    F: Future<Output = Result<Vec<u8>, String>> + Send,
+{
+    let (chunks, receiver) = mpsc::channel(WINDOW_CHUNKS);
+    let error = Arc::new(Mutex::new(None));
+    let failed = error.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut at = range.start;
+        while at <= range.end {
+            let bytes = tokio::select! {
+                () = chunks.closed() => return,
+                bytes = read(at, range.end - at + 1) => bytes,
+            };
+            match bytes {
+                Ok(bytes) if !bytes.is_empty() => {
+                    at += bytes.len() as u64;
+                    for chunk in bytes.chunks(CHUNK_BYTES) {
+                        if chunks.send(Chunk::local(chunk.to_vec())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                other => {
+                    let why = other.err().unwrap_or_else(|| "The file ended early".into());
+                    *failed.lock().expect("media error") = Some(why);
+                    return;
+                }
+            }
+        }
+    });
+    Response {
+        status: opened.status,
+        status_text: String::new(),
+        headers: opened.headers,
+        body: Body::local(receiver, error),
+    }
 }
 
 fn refusal(error: Value) -> String {
@@ -115,6 +185,7 @@ mod tests {
                 start,
                 end,
             }),
+            peer: None,
         }
     }
 
@@ -177,8 +248,64 @@ mod tests {
             status: 200,
             headers: Vec::new(),
             file: None,
+            peer: None,
         })
         .unwrap();
         assert!(head.body.next().await.is_none());
+    }
+
+    fn paired(end: u64) -> (Opened, PeerRange) {
+        let range = PeerRange { start: 10, end };
+        let opened = Opened {
+            status: 206,
+            headers: Vec::new(),
+            file: None,
+            peer: Some(range),
+        };
+        (opened, range)
+    }
+
+    #[tokio::test]
+    async fn a_paired_computers_file_is_read_part_by_part_and_a_failed_part_ends_it() {
+        const PART: u64 = 100_000;
+        let file: Arc<Vec<u8>> = Arc::new((0..250_000u32).map(|i| (i % 251) as u8).collect());
+        let end = file.len() as u64 - 1;
+        let source = file.clone();
+        let part = move |offset: u64, length: u64| {
+            let to = (offset + length).min((offset / PART + 1) * PART) as usize;
+            let bytes = source[offset as usize..to].to_vec();
+            async move { Ok(bytes) }
+        };
+        let (opened, range) = paired(end);
+        let mut response = relay(opened, range, part);
+        assert_eq!(collect(&mut response).await.unwrap(), file[10..]);
+
+        let (opened, range) = paired(end);
+        let mut response = relay(opened, range, |offset, _| async move {
+            if offset == 10 {
+                Ok(vec![1; 90])
+            } else {
+                Err("The host went away".to_owned())
+            }
+        });
+        assert_eq!(
+            collect(&mut response).await.unwrap_err(),
+            "The host went away"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_paused_player_stops_the_reads_from_a_paired_computer() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let (opened, range) = paired(u64::MAX - 1);
+        let response = relay(opened, range, move |_, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Ok(vec![0; CHUNK_BYTES * WINDOW_CHUNKS]) }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // One part waits in the queue and the next for room in it.
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        drop(response);
     }
 }

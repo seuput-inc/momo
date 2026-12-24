@@ -109,18 +109,33 @@ pub(super) async fn url(path: &str, answer: &Value) -> Option<String> {
     drawn
 }
 
+/// The computer's thumbnail as the PNG it drew, at most `side` pixels; None when it has none, or not now.
+pub(super) async fn png(path: &str, side: u32) -> Option<Vec<u8>> {
+    let _turn = tokio::time::timeout(QUEUE, TURNS.acquire())
+        .await
+        .ok()?
+        .ok()?;
+    tokio::time::timeout(ASK, asked(path, side, side))
+        .await
+        .ok()?
+        .ok()?
+}
+
+async fn asked(path: &str, width: u32, height: u32) -> Result<Option<Vec<u8>>, Fault> {
+    let answer: Value = crate::ipc::shell_request(
+        "fs.osThumbnail",
+        &json!({"path": path, "width": width, "height": height}),
+    )
+    .await?;
+    Ok(answer["png"]
+        .as_str()
+        .and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok()))
+}
+
 /// The shell's thumbnail as the card's JPEG; a fault only when the shell could not be asked or refused the ask itself
 /// (not attached, gone, no turn free).
 async fn drawn(path: &str) -> Result<Option<String>, Fault> {
-    let answer: Value = crate::ipc::shell_request(
-        "fs.osThumbnail",
-        &json!({"path": path, "width": THUMBNAIL_WIDTH, "height": THUMBNAIL_HEIGHT}),
-    )
-    .await?;
-    let Some(png) = answer["png"]
-        .as_str()
-        .and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok())
-    else {
+    let Some(png) = asked(path, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT).await? else {
         return Ok(None);
     };
     Ok(crate::server::on_pool(

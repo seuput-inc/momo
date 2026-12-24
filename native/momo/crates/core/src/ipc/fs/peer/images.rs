@@ -19,10 +19,16 @@ fn cancelled() -> Value {
 }
 
 pub(super) async fn read(peer: &Peer<'_>, mut request: Value, mut failure: Value) -> Value {
+    // The small copy a reply shows and the picture itself are two answers about one path.
+    let kind = if request["shown"] == true {
+        "shown\0"
+    } else {
+        ""
+    };
     let key = (
         peer.device.into(),
         peer.cwd.clone(),
-        request["path"].as_str().unwrap_or_default().into(),
+        format!("{kind}{}", request["path"].as_str().unwrap_or_default()),
     );
     let image = IMAGES
         .get(key, |known| async move {

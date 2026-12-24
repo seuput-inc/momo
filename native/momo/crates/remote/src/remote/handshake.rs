@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use super::codec::RAW_BASE64;
 use super::crypto::{self, KeyPair};
 use super::identity::Identity;
 use super::link::{Conn, ReceiveError};
@@ -221,6 +222,9 @@ pub async fn client(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    if message.get(RAW_BASE64) == Some(&Value::Bool(true)) {
+        conn.raw_sent();
+    }
     Ok(HostAnswer {
         hello: info,
         device_id: host_id,
@@ -454,8 +458,16 @@ pub async fn host<H: HostSide>(
     for (key, value) in &opened.hello {
         answer.insert(key.clone(), value.clone());
     }
+    // A device that reads raw bytes is told this end does too: its own files come the same way.
+    let raw = hello.get(RAW_BASE64) == Some(&Value::Bool(true));
+    if raw {
+        answer.insert(RAW_BASE64.into(), true.into());
+    }
     if conn.send(&Value::Object(answer)).await.is_err() {
         return HostEnd::Dropped;
+    }
+    if raw {
+        conn.raw_sent();
     }
     HostEnd::Linked { conn, opened }
 }
@@ -464,5 +476,122 @@ async fn refuse(mut conn: Conn, t: &str, code: &str) -> HostEnd {
     match conn.send(&json!({"t": t, "code": code})).await {
         Ok(()) => HostEnd::Closed(conn),
         Err(_) => HostEnd::Dropped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::link::{Command, LinkOptions, Liveness};
+    use crate::server::Events;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use tokio::net::{TcpListener, TcpStream};
+
+    struct Open;
+
+    impl HostSide for Open {
+        async fn gate(&self, _ip: &str) -> Result<GatePass, String> {
+            Ok(GatePass {
+                visitor: Value::Null,
+                name: "Studio".into(),
+            })
+        }
+
+        async fn bind(&self, _ip: &str, init: &Value, _visitor: &Value) -> Result<Bound, String> {
+            Ok(Bound {
+                static_pub: init["staticPub"].as_str().unwrap().into(),
+                name: "Studio".into(),
+            })
+        }
+
+        async fn open(&self, _device_id: &str, _hello: &Value) -> Option<Opened> {
+            let hello = json!({"platform": "darwin", "ompVersion": null, "home": "/", "sep": "/"});
+            Some(Opened {
+                name: "Studio".into(),
+                hello: hello.as_object().unwrap().clone(),
+                deflate: false,
+                context: false,
+            })
+        }
+    }
+
+    fn identity() -> Arc<Identity> {
+        Arc::new(Identity {
+            device_id: crypto::random_device_id(),
+            keys: KeyPair::generate(),
+        })
+    }
+
+    /// The bytes that crossed, to the host and back, when a device with `capabilities` joined and `part` went each way.
+    async fn crossed(capabilities: Value, part: &Value) -> (u64, u64) {
+        let studio = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let wire = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (to, by) = (studio.local_addr().unwrap(), wire.local_addr().unwrap());
+        let counted = tokio::spawn(async move {
+            let mut near = wire.accept().await.unwrap().0;
+            let mut far = TcpStream::connect(to).await.unwrap();
+            tokio::io::copy_bidirectional(&mut near, &mut far)
+                .await
+                .unwrap()
+        });
+        let mut device = Conn::new(TcpStream::connect(by).await.unwrap());
+        let accepted = Conn::new(studio.accept().await.unwrap().0);
+        let (here, there) = (identity(), identity());
+        let capabilities = capabilities.as_object().unwrap();
+        let (joined, end) = tokio::join!(
+            client(
+                &mut device,
+                &here,
+                "studio",
+                None,
+                "Air",
+                "1.0.0",
+                capabilities
+            ),
+            host(accepted, there, "1.0.0", &Open),
+        );
+        // What the desktop reads of the hello stays what it was.
+        assert_eq!(joined.unwrap().hello.get(RAW_BASE64), None);
+        let HostEnd::Linked { conn: linked, .. } = end else {
+            panic!("the device is in");
+        };
+        let run = |conn: Conn| {
+            let (events, keep, frames) = Events::capture();
+            let options = LinkOptions {
+                listen: true,
+                ..LinkOptions::default()
+            };
+            let link = conn.into_link(
+                super::super::next_id(),
+                events,
+                Liveness::default(),
+                options,
+            );
+            (link, keep, frames)
+        };
+        let (mut near, mut far) = (run(device), run(linked));
+        let json = serde_json::to_vec(part).unwrap();
+        near.0.command(Command::Send(json.clone()));
+        let arrived = far.2.recv().await.unwrap();
+        assert!(arrived.parts().1 == Some(&json[..]));
+        far.0.command(Command::Send(json.clone()));
+        let arrived = near.2.recv().await.unwrap();
+        assert!(arrived.parts().1 == Some(&json[..]));
+        near.0.command(Command::Close);
+        far.0.command(Command::Close);
+        counted.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn files_cross_as_raw_bytes_both_ways_only_when_both_ends_read_them() {
+        let bytes: Vec<u8> = (0..300_000u32)
+            .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8 ^ (n >> 7) as u8)
+            .collect();
+        let part = json!({"t": "req", "dataBase64": STANDARD.encode(&bytes)});
+        let (up, down) = crossed(json!({RAW_BASE64: true}), &part).await;
+        assert!(up < 303_000 && down < 303_000, "{up} {down}");
+        let (up, down) = crossed(json!({}), &part).await;
+        assert!(up > 400_000 && down > 400_000, "{up} {down}");
     }
 }

@@ -134,6 +134,7 @@ pub(crate) async fn start(shell: Events, profile: PathBuf, opts: Value) -> R<Val
             "Desktop services already running",
         ));
     }
+    crate::web::uploads::on_whole(crate::ipc::fs::video::arrived);
     let (frames, rx) = mpsc::unbounded_channel();
     let services = Services::new(shell, profile, opts, &frames);
     let pump = tokio::spawn(services.clone().listen(rx));

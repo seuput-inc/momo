@@ -1,0 +1,459 @@
+//! The pictures and videos of a turn, made ready for whichever model answers it, once on the computer the tab runs on
+//! and before its lane has the message, so every backend gets the same.
+//!
+//! - A picture larger than a model takes in goes as a smaller copy ([`MODEL`]). The picture itself stays a file here.
+//! - A video the message names (`@path`) goes as one picture of moments spread over it (`ipc/fs/video.rs`).
+//! - A note after the message, which the page takes off again (`prompt-text.ts`), tells the agent each file's path,
+//!   size and length, and which picture shows what, so it can open the original.
+//!
+//! The note's lines are read back by the page to hide the pictures added here and to open an original from its small
+//! copy (`src/renderer/lib/prompt-media.ts`): change both together.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use momo_base::relock::Relock;
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+
+use crate::agent::BackendId;
+use crate::fs::picture::{self, MODEL, Picture};
+use crate::ipc::fs::video::{self, Seen};
+use crate::web::uploads;
+
+/// Pictures one turn may carry (`attachments.rs` `MAX_IMAGES`), and videos shown in one: the rest are named only.
+const PICTURES: usize = 20;
+const SHEETS: usize = 3;
+/// How long a turn waits for the one sent before it in its tab.
+const ORDER: Duration = Duration::from_secs(30);
+/// How long a turn waits for the sheets of its videos; one still being drawn then goes by its path. The page gives a
+/// message's receipt 30 s.
+const DRAWING: Duration = Duration::from_secs(12);
+const HEADING: &str = "Attached media (added by Momo, not typed):";
+const VIDEOS: [&str; 8] = ["mp4", "m4v", "mov", "webm", "mkv", "avi", "mpg", "mpeg"];
+
+type Lane = Arc<Mutex<()>>;
+static LANES: LazyLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> =
+    LazyLock::new(StdMutex::default);
+
+/// The tab's turn to send: drawing a video takes seconds, and a message sent after it must not overtake it. A turn
+/// that waited too long goes on without.
+pub(super) async fn order(tab: &str) -> Option<OwnedMutexGuard<()>> {
+    let lane: Lane = {
+        let mut lanes = LANES.relock();
+        lanes.retain(|_, lane| lane.strong_count() > 0);
+        let held = lanes.get(tab).and_then(Weak::upgrade);
+        held.unwrap_or_else(|| {
+            let lane = Lane::default();
+            lanes.insert(tab.to_owned(), Arc::downgrade(&lane));
+            lane
+        })
+    };
+    tokio::time::timeout(ORDER, lane.lock_owned()).await.ok()
+}
+
+/// The videos on this computer `text` names, by their real spelling here.
+fn videos(text: &str, cwd: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for path in super::turn_uploads::mentions(text) {
+        let video = path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| VIDEOS.iter().any(|v| ext.eq_ignore_ascii_case(v)));
+        if !video {
+            continue;
+        }
+        let path = crate::fs::path::resolve(cfg!(windows), path, cwd);
+        // Never a share: opening one makes Windows sign in there.
+        let share = path.starts_with("//") || path.starts_with("\\\\");
+        if !share && !path.contains(['"', '\n', '\r']) && !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Whether `command` carries a picture or names a video.
+pub(super) fn wanted(command: &Value) -> bool {
+    command["images"].as_array().is_some_and(|i| !i.is_empty())
+        || !videos(command["message"].as_str().unwrap_or_default(), "").is_empty()
+}
+
+fn amount(bytes: u64) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{:.0} KB", (bytes as f64 / 1024.0).max(1.0))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn clock(seconds: f64) -> String {
+    let whole = seconds.max(0.0) as u64;
+    let (hours, minutes, rest) = (whole / 3600, whole / 60 % 60, whole % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{rest:02}")
+    } else {
+        format!("{minutes}:{rest:02}")
+    }
+}
+
+/// A picture block: its smaller copy when it needs one, and what its own bytes were then.
+struct Shrunk {
+    copy: Picture,
+    bytes: Vec<u8>,
+    from: (u32, u32),
+}
+
+fn shrink(data: &str) -> Option<Shrunk> {
+    let bytes = STANDARD.decode(data).ok()?;
+    let copy = picture::shrink(&bytes, MODEL)?;
+    let from = picture::dimensions(&bytes)?;
+    Some(Shrunk { copy, bytes, from })
+}
+
+fn extension(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    }
+}
+
+/// The original a page kept for a picture it made smaller itself: a file here, named beside the block.
+fn kept_original(block: &mut Value) -> Option<(String, u64, (u32, u32))> {
+    let path = block.as_object_mut()?.remove("path")?;
+    let path = path
+        .as_str()
+        .filter(|path| Path::new(path).is_absolute() && !path.contains(['"', '\n', '\r']))?;
+    let mut head = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    let size = file
+        .metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)?
+        .len();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 1024 * 1024), &mut head).ok()?;
+    let from = picture::dimensions(&head)?;
+    Some((path.to_owned(), size, from))
+}
+
+/// What [`prepare`] made of a turn's media, put into it by [`Media::add`] once the typed turn was observed as it is.
+pub(super) struct Media {
+    images: Vec<Value>,
+    note: String,
+}
+
+impl Media {
+    pub(super) fn add(self, command: &mut Value) {
+        if !self.images.is_empty() {
+            command["images"] = Value::Array(self.images);
+        }
+        if !self.note.is_empty() {
+            let text = command["message"].as_str().unwrap_or_default();
+            command["message"] = crate::sidecar::with_note(text, &self.note).into();
+        }
+    }
+}
+
+/// Makes the pictures and videos of `command` ready. Nothing here fails a turn: what cannot be made smaller or drawn
+/// goes as it is, or by its path.
+pub(super) async fn prepare(
+    command: &Value,
+    cwd: &str,
+    user_data: Option<&Path>,
+    backend: BackendId,
+) -> Media {
+    let blocks = command["images"].as_array().cloned().unwrap_or_default();
+    let (mut images, mut note) = pictures(blocks, user_data).await;
+    let text = command["message"].as_str().unwrap_or_default();
+    // A slash command keeps its words to itself.
+    if text.trim_start().starts_with('/') {
+        note.clear();
+        return Media { images, note };
+    }
+    let ready_by = tokio::time::Instant::now() + DRAWING;
+    for (index, path) in videos(text, cwd).into_iter().enumerate() {
+        let drawn = video::seen(path.clone(), user_data, index < SHEETS);
+        let seen = match tokio::time::timeout_at(ready_by, drawn).await {
+            Ok(seen) => seen,
+            Err(_) => video::seen(path.clone(), user_data, false).await,
+        };
+        let Some(seen) = seen else {
+            continue;
+        };
+        let shown = attach(&mut images, seen.sheet.as_ref(), user_data, backend).await;
+        describe(&mut note, &path, &seen, shown.as_deref());
+    }
+    if !note.is_empty() {
+        note = format!("{HEADING}\n{}", note.trim_end());
+    }
+    Media { images, note }
+}
+
+async fn pictures(mut blocks: Vec<Value>, user_data: Option<&Path>) -> (Vec<Value>, String) {
+    let mut note = String::new();
+    if blocks.is_empty() {
+        return (blocks, note);
+    }
+    let made = tokio::task::spawn_blocking(move || {
+        let made: Vec<_> = blocks
+            .iter_mut()
+            .map(|block| {
+                let kept = kept_original(block);
+                let shrunk = block["data"].as_str().and_then(shrink);
+                (kept, shrunk)
+            })
+            .collect();
+        (blocks, made)
+    })
+    .await;
+    // Only a runtime that is shutting down drops this work, and the turn with it.
+    let Ok((mut blocks, made)) = made else {
+        return (Vec::new(), note);
+    };
+    for (index, (block, (mut original, shrunk))) in blocks.iter_mut().zip(made).enumerate() {
+        if let Some(Shrunk { copy, bytes, from }) = shrunk {
+            if let (None, Some(dir)) = (&original, user_data) {
+                let mime = block["mimeType"].as_str().unwrap_or_default();
+                let name = format!("picture-{}.{}", index + 1, extension(mime));
+                original = keep(dir, &name, bytes)
+                    .await
+                    .map(|(path, size)| (path, size, from));
+            }
+            block["data"] = STANDARD.encode(copy.bytes).into();
+            block["mimeType"] = copy.mime.into();
+        }
+        if let Some((path, size, (width, height))) = original {
+            let _ = writeln!(
+                note,
+                "- Picture {} is a smaller copy. Original: \"{path}\" ({width}×{height}, {}).",
+                index + 1,
+                amount(size),
+            );
+        }
+    }
+    (blocks, note)
+}
+
+async fn keep(user_data: &Path, name: &str, bytes: Vec<u8>) -> Option<(String, u64)> {
+    let kept = uploads::open(user_data)
+        .store(
+            momo_base::clock::now_ms() as i64,
+            uploads::Limits::default(),
+            uploads::LOCAL_DEVICE,
+            name,
+            bytes,
+        )
+        .await
+        .ok()?;
+    Some((kept.path, kept.size))
+}
+
+/// Puts a video's sheet with the turn; how the note says where it is. A provider whose models often read text only
+/// gets the sheet as a file, since a picture they cannot take would fail the turn.
+async fn attach(
+    images: &mut Vec<Value>,
+    sheet: Option<&(Picture, Vec<f64>)>,
+    user_data: Option<&Path>,
+    backend: BackendId,
+) -> Option<String> {
+    use crate::agent::DirectApiProvider::{OpenAiCompatible, OpenRouter};
+    let (picture, times) = sheet?;
+    let times: Vec<String> = times.iter().map(|at| clock(*at)).collect();
+    let moments = format!(
+        "{} moments of it, left to right and top to bottom: {}",
+        times.len(),
+        times.join(", ")
+    );
+    let reads_pictures = !matches!(backend, BackendId::DirectApi(OpenRouter | OpenAiCompatible));
+    if reads_pictures && images.len() < PICTURES {
+        let mut block = json!({
+            "type": "image", "data": STANDARD.encode(&picture.bytes), "mimeType": picture.mime,
+        });
+        // One delivery id for the whole message.
+        if let Some(id) = images.first().and_then(|i| i["clientMessageId"].as_str()) {
+            block["clientMessageId"] = id.into();
+        }
+        images.push(block);
+        return Some(format!("Picture {} shows {moments}", images.len()));
+    }
+    let name = format!("video-moments.{}", extension(picture.mime));
+    let (path, _) = keep(user_data?, &name, picture.bytes.clone()).await?;
+    Some(format!("The picture \"{path}\" shows {moments}"))
+}
+
+fn describe(note: &mut String, path: &str, seen: &Seen, shown: Option<&str>) {
+    let mut facts = Vec::new();
+    if let Some(ms) = seen.facts.duration_ms {
+        facts.push(format!("{} long", clock(ms as f64 / 1000.0)));
+    }
+    if let Some((width, height)) = seen.facts.size() {
+        facts.push(format!("{width}×{height}"));
+    }
+    facts.push(amount(seen.size));
+    let _ = write!(note, "- Video \"{path}\" ({}).", facts.join(", "));
+    if let Some(shown) = shown {
+        let _ = write!(note, " {shown}.");
+    }
+    note.push('\n');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{DirectApiProvider, ProviderCliKind};
+    use crate::fs::media_cache::{MediaCache, Source};
+    use futures_util::FutureExt as _;
+
+    const CLAUDE: BackendId = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        picture::noisy(width, height, 255)
+    }
+
+    async fn ready(command: &mut Value, profile: &Path, backend: BackendId) {
+        let media = prepare(command, "/", Some(profile), backend).await;
+        media.add(command);
+    }
+
+    fn note(command: &Value) -> &str {
+        let text = command["message"].as_str().unwrap();
+        text.split_once("<momo-bot-note>\n").map_or("", |(_, n)| n)
+    }
+
+    /// A clip with a sheet kept for it, as if this computer had drawn it.
+    fn clip(profile: &Path) -> String {
+        let path = profile.join("clip one.mp4");
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../../e2e/media/clip.mp4"
+        );
+        std::fs::copy(fixture, &path).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let meta = crate::fs::disk::stat(&path).unwrap();
+        let source = Source {
+            path: &path,
+            size: meta.len(),
+            mtime_ms: crate::fs::disk::mtime_ms(&meta),
+        };
+        let cache = MediaCache::new(profile);
+        let sheet = Picture {
+            mime: "image/jpeg",
+            bytes: vec![9; 8],
+            width: 4,
+            height: 2,
+        };
+        cache.put_picture(source, "sheet", &sheet);
+        cache.put(source, "sheet-times", b"[0.375,1.125]");
+        path
+    }
+
+    #[tokio::test]
+    async fn a_picture_too_large_for_a_model_goes_smaller_and_its_original_stays_a_file() {
+        let profile = tempfile::tempdir().unwrap();
+        let large = png(2600, 40);
+        let small = png(30, 20);
+        let mut command = json!({"type":"prompt","message":"compare","images":[
+            {"type":"image","data":STANDARD.encode(&small),"mimeType":"image/png","clientMessageId":"m"},
+            {"type":"image","data":STANDARD.encode(&large),"mimeType":"image/png","clientMessageId":"m"},
+        ]});
+        ready(&mut command, profile.path(), CLAUDE).await;
+        assert_eq!(command["images"][0]["data"], STANDARD.encode(&small));
+        let sent = STANDARD
+            .decode(command["images"][1]["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(picture::dimensions(&sent).unwrap().0, MODEL.side);
+        assert_eq!(command["images"][1]["clientMessageId"], "m");
+        let note = note(&command);
+        assert!(note.contains("- Picture 2 is a smaller copy. Original: \""));
+        assert!(!note.contains("Picture 1"));
+        let path = note.split('"').nth(1).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), large);
+        assert!(note.contains("(2600×40, "));
+    }
+
+    #[tokio::test]
+    async fn an_original_the_page_kept_is_named_and_leaves_the_block() {
+        let profile = tempfile::tempdir().unwrap();
+        let original = profile.path().join("shot.png");
+        std::fs::write(&original, png(300, 200)).unwrap();
+        let block = |path: &str| json!({"type":"image","data":STANDARD.encode(png(30, 20)),"mimeType":"image/png","path":path});
+        let mut command = json!({"type":"prompt","message":"look","images":[
+            block(original.to_str().unwrap()), block("relative.png"),
+        ]});
+        ready(&mut command, profile.path(), CLAUDE).await;
+        assert!(command["images"][0].get("path").is_none());
+        assert!(command["images"][1].get("path").is_none());
+        let named = format!(
+            "- Picture 1 is a smaller copy. Original: \"{}\" (300×200, ",
+            original.display()
+        );
+        assert!(note(&command).contains(&named), "{command}");
+        assert!(!note(&command).contains("Picture 2"));
+    }
+
+    #[tokio::test]
+    async fn a_named_video_goes_as_a_sheet_of_moments_with_its_path() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = clip(profile.path());
+        let message = format!("what happens in @\"{path}\"?");
+        for backend in [
+            BackendId::Omp,
+            CLAUDE,
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            let mut command = json!({"type":"prompt","message":message});
+            assert!(wanted(&command));
+            ready(&mut command, profile.path(), backend).await;
+            assert_eq!(command["images"].as_array().unwrap().len(), 1);
+            assert_eq!(command["images"][0]["data"], STANDARD.encode([9; 8]));
+            let text = command["message"].as_str().unwrap();
+            assert!(text.starts_with(&format!("{message}\n\n<momo-bot-note>\n")));
+            assert!(text.contains(&format!("- Video \"{path}\" (0:01 long, 160×90, 15 KB).")));
+            assert!(text.contains(
+                "Picture 1 shows 2 moments of it, left to right and top to bottom: 0:00, 0:01."
+            ));
+        }
+        // A provider whose models may read no pictures gets the sheet as a file.
+        let mut command = json!({"type":"prompt","message":message});
+        let text_only = BackendId::DirectApi(DirectApiProvider::OpenAiCompatible);
+        ready(&mut command, profile.path(), text_only).await;
+        assert!(command["images"].is_null());
+        let sheet = note(&command).split("The picture \"").nth(1).unwrap();
+        let sheet = sheet.split('"').next().unwrap();
+        assert_eq!(std::fs::read(sheet).unwrap(), [9; 8]);
+    }
+
+    #[tokio::test]
+    async fn words_without_media_and_commands_stay_as_typed() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = clip(profile.path());
+        for message in [
+            "read @notes.txt and mail a@b.mp4".to_owned(),
+            format!("/compact @\"{path}\""),
+            "see @//server/share/clip.mp4 and @gone.mp4".to_owned(),
+        ] {
+            let mut command = json!({"type":"prompt","message":message});
+            ready(&mut command, profile.path(), CLAUDE).await;
+            assert_eq!(command, json!({"type":"prompt","message":message}));
+        }
+        assert!(!wanted(&json!({"message":"read @notes.txt"})));
+    }
+
+    #[tokio::test]
+    async fn a_later_turn_of_the_tab_waits_for_the_one_before() {
+        let first = order("tab-order").await.unwrap();
+        let mut second = Box::pin(order("tab-order"));
+        assert!(second.as_mut().now_or_never().is_none());
+        assert!(order("another-tab").await.is_some());
+        drop(first);
+        assert!(second.await.is_some());
+    }
+}

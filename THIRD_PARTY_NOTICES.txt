@@ -6977,7 +6977,7 @@ of the one before it):
 - src/renderer/components/chat/CodeBlock.tsx and FigureHeader.tsx (the code block's header and margins), from src/renderer/src/components/native-chat/markdown/code/NativeChatCodeBlock.tsx
 - src/renderer/lib/remark-list-item-numbers.ts (typed list numbers), from src/renderer/src/components/native-chat/markdown/native-chat-markdown-list-item-numbers.ts, src/shared/markdown/chat-list-item-numbers.ts
 - src/renderer/lib/markdown-word-fade.tsx and the StreamingText fade window (streaming word fade), from src/renderer/src/components/comment-markdown/comment-markdown-word-fade.ts, src/renderer/src/components/comment-markdown/CommentMarkdownWords.tsx, src/renderer/src/components/native-chat/markdown/use-native-chat-paced-text.ts, src/renderer/src/components/native-chat/markdown/native-chat-markdown.css, src/shared/native-chat/transcript/row-content/native-chat-text-reveal.ts
-- src/renderer/components/common/ZoomableImage.tsx (the transcript image gallery: scope, ends, focus recovery, step announcement), from src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGalleryDialog.tsx, src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGallery.tsx, src/renderer/src/components/native-chat/media/images/gallery/native-chat-image-gallery-capture.ts
+- src/renderer/components/common/ZoomableImage.tsx and ImageViewer.tsx (the transcript image gallery: scope, ends, focus recovery, step announcement), from src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGalleryDialog.tsx, src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGallery.tsx, src/renderer/src/components/native-chat/media/images/gallery/native-chat-image-gallery-capture.ts
 - src/renderer/components/chat/kept-selection.ts (a selection made while a reply streams stays selected), from src/renderer/src/components/native-chat/markdown/use-kept-math-selection.ts
 - src/renderer/components/common/gallery-rows.ts (an open gallery checks its pictures' rows), from src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGallery.tsx
 - src/renderer/components/chat/viewport/row-measurements.ts (kept estimates and a restored layout), from src/renderer/src/components/native-chat/viewport/virtualization/use-native-chat-retired-measurements.ts, src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-reading-position.ts
@@ -7668,7 +7668,7 @@ authors as stated in the repository listed above.
 
 Momo native binaries: statically linked Rust crates
 
-Cargo.lock SHA-256: ffc62169a606ec732cd07310de6cf9354384983daae6817ff08401371833c53a
+Cargo.lock SHA-256: d4fa5b0e9642dfe83a7039098caf8237b90459e463702d7051320c85108db589
 
 The binaries Momo builds from its own Rust source in native/momo (shipped under momo-bin/) link the
 crates below. Set: normal dependencies of every workspace crate for aarch64-apple-darwin and

@@ -618,6 +618,18 @@ pub(super) fn split_note(text: &str) -> (&str, Option<&str>) {
     (text, None)
 }
 
+/// `text` with `added` in the note after it, behind what a note already there says: the page takes one note off.
+pub fn with_note(text: &str, added: &str) -> String {
+    let (body, held) = split_note(text);
+    match held {
+        Some(held) => format!(
+            "{body}\n\n{}",
+            note(&format!("{}\n\n{added}", held.trim_end()))
+        ),
+        None => format!("{body}\n\n{}", note(added)),
+    }
+}
+
 fn without_note(text: &str) -> &str {
     split_note(text).0
 }
@@ -779,6 +791,18 @@ mod tests {
     use super::*;
 
     const CLAUDE: BackendId = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+
+    #[test]
+    fn a_second_note_joins_the_first_and_the_words_stay_apart() {
+        let once = with_note("look at this", "a video");
+        assert_eq!(owner_words(&once), "look at this");
+        let twice = with_note(&once, "the digest");
+        assert_eq!(
+            twice,
+            "look at this\n\n<momo-bot-note>\na video\n\nthe digest\n</momo-bot-note>"
+        );
+        assert_eq!(owner_words(&twice), "look at this");
+    }
 
     #[test]
     fn recovery_masks_before_utf8_truncation_and_expires_old_generations() {

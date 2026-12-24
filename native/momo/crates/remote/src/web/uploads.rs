@@ -1,8 +1,9 @@
 //! `POST /upload`: a file from the phone (a photo, an attachment) lands on the host so an agent can read it (unit 8b;
 //! was `src/main/web/uploads.ts`). Stored at `<userData>/web-uploads/<deviceId>/<uuid>/<name>` (dirs 0700, files
-//! 0600), at most 25 MiB each and 200 MiB per device in any 24 hours, and deleted 24 hours after arriving. Revoking a
-//! device deletes its folder. The upload counts as the day's use while the file still exists, so the cap needs no
-//! ledger and survives a restart. A picture a call names (`take`) is read and deleted at once.
+//! 0600) and deleted 24 hours after arriving. Revoking a device deletes its folder. A file of any size is taken while
+//! the disk has room for it ([`allowance`]): it is written as it arrives ([`Draft`]) and never held in memory. The
+//! upload counts as the day's use while the file still exists, so the share needs no ledger and survives a restart. A
+//! picture a call names (`take`) is read and deleted at once.
 //!
 //! One store per `userData` per core process (`open`): the edge's `POST /upload` and main's requests change the same
 //! object. Methods (`register`): `web.uploads.store` (+ `bin`), `web.uploads.take` (answers with `bin`),
@@ -16,7 +17,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http_body_util::BodyExt as _;
@@ -24,6 +25,7 @@ use hyper::HeaderMap;
 use hyper::Request;
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use memchr::memmem;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -31,17 +33,24 @@ use super::deps::{BoxFuture, Upload, UploadFailure, Uploads};
 use super::now_ms;
 use crate::server::{Call, Fault, Registry, Reply};
 
-pub const FILE_MAX_BYTES: u64 = 25 * 1024 * 1024;
-pub const DEVICE_DAILY_MAX_BYTES: u64 = 200 * 1024 * 1024;
+/// No cap of its own: the disk's room decides.
+const UNCAPPED: u64 = i64::MAX as u64;
+/// What a device may always send in a day while the disk takes it.
+const DEVICE_DAILY_MIN_BYTES: u64 = 200 * 1024 * 1024;
+/// A picture a call names is read into memory whole.
+const PICTURE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const TTL_MS: i64 = 24 * 60 * 60 * 1000;
-/// Upload bodies read at once, every device together: each is held in memory whole, so a burst stays near
-/// `BODIES_MAX` files. One past it is refused 503 before anything is read.
+/// Upload bodies read at once, every device together. One past it is refused 503 before anything is read.
 pub const BODIES_MAX: usize = 8;
 /// A body that sends nothing for this long is given up (408): a phone that lost its link mid-upload would otherwise
 /// hold its slot and its share of the day until the socket died.
 pub const BODY_IDLE_MS: u64 = 60_000;
 /// Multipart framing around the file: a request may be a little over the file limit.
 const MULTIPART_OVERHEAD_BYTES: u64 = 64 * 1024;
+/// A body's bytes are written to the file this many at a time.
+const WRITE_BYTES: usize = 1024 * 1024;
+/// A file still arriving, in its upload's folder; `safe_name` never gives a name that starts with a dot.
+const PARTIAL: &str = ".partial";
 /// The folder of files attached to this computer's own tabs with no path here (ipc.ts FS_UPLOAD_TO_HOST).
 pub const LOCAL_DEVICE: &str = "this-computer";
 const FOLDER: &str = "web-uploads";
@@ -59,8 +68,8 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            file_max: FILE_MAX_BYTES,
-            daily_max: DEVICE_DAILY_MAX_BYTES,
+            file_max: UNCAPPED,
+            daily_max: UNCAPPED,
             ttl_ms: TTL_MS,
             bodies_max: BODIES_MAX,
             idle_ms: BODY_IDLE_MS,
@@ -95,9 +104,37 @@ fn refuse(status: u16, message: &str) -> UploadFailure {
     }
 }
 
+fn no_space() -> UploadFailure {
+    refuse(507, "not enough free disk space")
+}
+
 fn io_failure(error: &io::Error) -> UploadFailure {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        return no_space();
+    }
     eprintln!("momo-core: an upload failed: {error}");
     refuse(500, "internal")
+}
+
+/// What one device's uploads may hold on a volume with `free` of `total` bytes when `live` of them are its own: half
+/// of what is left once the volume keeps a hundredth of itself (512 MiB to 2 GiB) for everything else, so no paired
+/// device can fill the disk, and a small attachment still goes through on a nearly full one.
+fn allowance(free: u64, total: u64, live: u64) -> u64 {
+    let keep = (total / 100).clamp(512 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
+    (free.saturating_sub(keep).saturating_add(live) / 2).max(DEVICE_DAILY_MIN_BYTES)
+}
+
+/// The error code a refusal's page or paired computer shows (`IpcErrorCode`).
+pub fn error_code(status: u16) -> Option<&'static str> {
+    match status {
+        413 => Some("file_too_large"),
+        429 => Some("upload_refused"),
+        507 => Some("disk_full"),
+        _ => None,
+    }
 }
 
 struct Inner {
@@ -256,6 +293,23 @@ fn mtime_ms(path: &Path) -> Option<f64> {
     })
 }
 
+/// What a device may still send now, and whether the day's cap or the disk says so.
+#[derive(Clone, Copy)]
+struct Room {
+    bytes: u64,
+    disk: bool,
+}
+
+impl Room {
+    fn refusal(self) -> UploadFailure {
+        if self.disk {
+            no_space()
+        } else {
+            refuse(429, "daily upload limit reached")
+        }
+    }
+}
+
 /// What an upload in flight has reserved of its device's day, given back when it ends.
 struct Reserved {
     inner: Arc<Inner>,
@@ -306,45 +360,35 @@ impl Inner {
             if now as f64 - mtime > ttl_ms as f64 {
                 continue;
             }
-            for file in entries(&dir) {
+            // A file still arriving is counted by what it reserved.
+            for file in entries(&dir).into_iter().filter(|file| file != PARTIAL) {
                 total += fs::metadata(dir.join(file)).map_or(0, |info| info.len());
             }
         }
         total
     }
 
-    fn write(&self, device: &str, raw_name: &str, bytes: &[u8]) -> io::Result<Upload> {
-        let name = safe_name(raw_name);
-        let folder = self.device_dir(device).join(uuid());
-        make_private_dirs(&folder)?;
-        let target = folder.join(&name);
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(&target)?.write_all(bytes)?;
-        Ok(Upload {
-            path: target.to_string_lossy().into_owned(),
-            name,
-            size: bytes.len() as u64,
-        })
+    /// The folder of the upload `file` names, when it is this device's.
+    fn upload_folder(&self, device: &str, file: &Path) -> Option<PathBuf> {
+        let folder = self.device_dir(device);
+        // Exactly `<root>/<device>/<uuid>/<name>`, the shape a finished `Draft` has.
+        let relative: Vec<Component<'_>> = file.strip_prefix(&folder).ok()?.components().collect();
+        let [Component::Normal(upload), Component::Normal(_)] = relative.as_slice() else {
+            return None;
+        };
+        Some(folder.join(upload))
     }
 
-    fn take(&self, device: &str, file: &str) -> Result<Vec<u8>, UploadFailure> {
+    fn claim(&self, device: &str, file: &str) -> Result<Claimed, UploadFailure> {
         let missing = || refuse(404, "no such upload");
-        let target = resolve(Path::new(file));
-        let folder = self.device_dir(device);
-        // Exactly `<root>/<device>/<uuid>/<name>`, the shape `write` makes.
-        let relative: Vec<Component<'_>> = target
-            .strip_prefix(&folder)
-            .map(|rest| rest.components().collect())
-            .unwrap_or_default();
-        let [Component::Normal(upload), Component::Normal(_)] = relative.as_slice() else {
-            return Err(missing());
-        };
-        let bytes = fs::read(&target).map_err(|_| missing())?;
-        let _ = fs::remove_dir_all(folder.join(upload));
-        Ok(bytes)
+        let path = resolve(Path::new(file));
+        let folder = self.upload_folder(device, &path).ok_or_else(missing)?;
+        let size = fs::symlink_metadata(&path)
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .ok_or_else(missing)?
+            .len();
+        Ok(Claimed { path, size, folder })
     }
 
     /// Delete uploads older than the TTL; returns how many went.
@@ -386,6 +430,129 @@ impl Inner {
                 })
             })
             .collect()
+    }
+}
+
+static WHOLE: OnceLock<fn(&Path, &str)> = OnceLock::new();
+
+/// `told` hears of each file once it is whole, with the user data folder it is under: the core draws a video before
+/// the message that names it is sent.
+pub fn on_whole(told: fn(&Path, &str)) {
+    let _ = WHOLE.set(told);
+}
+
+/// An upload a call took over: the file stays for as long as this does.
+pub struct Claimed {
+    pub path: PathBuf,
+    pub size: u64,
+    folder: PathBuf,
+}
+
+impl Drop for Claimed {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// A file arriving piece by piece, written as it comes. It has its name only once it is whole ([`Draft::finish`]);
+/// dropped before that, what arrived goes and the device has its share of the day back.
+pub struct Draft {
+    store: UploadStore,
+    // Dropped after the folder is gone or the file has its name.
+    reserved: Reserved,
+    limits: Limits,
+    now: i64,
+    /// The most the file may come to, as the day and the disk stood when more of it was last reserved.
+    room: Room,
+    folder: PathBuf,
+    name: String,
+    file: Option<fs::File>,
+    size: u64,
+    finished: bool,
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.file = None;
+            let _ = fs::remove_dir_all(&self.folder);
+            if let Some(device) = self.folder.parent() {
+                // Only when no other upload is in it.
+                let _ = fs::remove_dir(device);
+            }
+        }
+    }
+}
+
+impl Draft {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// More of the file.
+    pub async fn write(&mut self, bytes: Vec<u8>) -> Result<(), UploadFailure> {
+        let size = self.size + bytes.len() as u64;
+        if size > self.limits.file_max {
+            return Err(refuse(413, "file too large"));
+        }
+        if size > self.room.bytes {
+            return Err(self.room.refusal());
+        }
+        if size > self.reserved.bytes {
+            let more = size - self.reserved.bytes;
+            let room = self
+                .store
+                .hold(&self.reserved.device, self.limits, self.now, |room| {
+                    if more > room.bytes {
+                        Err(room.refusal())
+                    } else {
+                        Ok(more)
+                    }
+                })
+                .await?;
+            self.reserved.bytes = size;
+            self.room = Room {
+                bytes: size + (room.bytes - more),
+                ..room
+            };
+        }
+        let Some(mut file) = self.file.take() else {
+            return Err(refuse(500, "internal"));
+        };
+        let file = blocking(move || file.write_all(&bytes).map(|()| file))
+            .await
+            .map_err(|error| io_failure(&error))?;
+        self.file = Some(file);
+        self.size = size;
+        Ok(())
+    }
+
+    /// The whole file under its name.
+    pub async fn finish(mut self) -> Result<Upload, UploadFailure> {
+        if self.size == 0 {
+            return Err(refuse(400, "empty file"));
+        }
+        let Some(file) = self.file.take() else {
+            return Err(refuse(500, "internal"));
+        };
+        let (from, target) = (self.folder.join(PARTIAL), self.folder.join(&self.name));
+        let path = target.to_string_lossy().into_owned();
+        blocking(move || {
+            // Windows renames no open file.
+            drop(file);
+            fs::rename(from, target)
+        })
+        .await
+        .map_err(|error| io_failure(&error))?;
+        self.finished = true;
+        if let (Some(told), Some(user_data)) = (WHOLE.get(), self.store.inner.root.parent()) {
+            told(user_data, &path);
+        }
+        Ok(Upload {
+            path,
+            name: self.name.clone(),
+            size: self.size,
+        })
     }
 }
 
@@ -432,49 +599,98 @@ impl UploadStore {
                 .all(|part| matches!(part, Component::Normal(_)))
     }
 
-    /// How much of the device's day is spoken for, reserved before anything is read or written.
-    async fn reserve(
+    /// Holds what `want` asks of the room the device has left, counting its files on disk and what its other uploads
+    /// in flight hold; answers with that room.
+    async fn hold(
         &self,
         device: &str,
         limits: Limits,
         now: i64,
-        bytes: impl FnOnce(i64) -> Result<u64, UploadFailure>,
-    ) -> Result<(Reserved, i64), UploadFailure> {
-        let (mut pending, live) = loop {
+        want: impl FnOnce(Room) -> Result<u64, UploadFailure>,
+    ) -> Result<Room, UploadFailure> {
+        let (mut pending, live, share) = loop {
             let seen = self.inner.released.load(Ordering::SeqCst);
             let inner = Arc::clone(&self.inner);
             let name = device.to_owned();
-            let live = blocking(move || inner.live_bytes(&name, now, limits.ttl_ms)).await;
+            let (live, share) = blocking(move || {
+                let live = inner.live_bytes(&name, now, limits.ttl_ms);
+                // The store's folder may not exist yet.
+                let volume = inner
+                    .root
+                    .ancestors()
+                    .find_map(crate::disk::volume_space)
+                    .map_or(UNCAPPED, |(free, total)| allowance(free, total, live));
+                (live, volume)
+            })
+            .await;
             let pending = self.inner.pending.relock();
             if self.inner.released.load(Ordering::SeqCst) == seen {
-                break (pending, live);
+                break (pending, live, share);
             }
         };
         let used = live + pending.get(device).copied().unwrap_or(0);
-        let room = limits.daily_max as i64 - used as i64;
-        let reserve = bytes(room)?;
-        *pending.entry(device.to_owned()).or_insert(0) += reserve;
-        Ok((
-            Reserved {
-                inner: Arc::clone(&self.inner),
-                device: device.to_owned(),
-                bytes: reserve,
-            },
-            room,
-        ))
+        let room = Room {
+            bytes: limits.daily_max.min(share).saturating_sub(used),
+            disk: share < limits.daily_max,
+        };
+        let bytes = want(room)?;
+        *pending.entry(device.to_owned()).or_insert(0) += bytes;
+        Ok(room)
     }
 
-    async fn write(
+    /// A file about to arrive, `expected` bytes of it held from the start; refused when the device has no room left.
+    pub async fn begin(
         &self,
+        now: i64,
+        limits: Limits,
         device: &str,
         name: &str,
-        bytes: Vec<u8>,
-    ) -> Result<Upload, UploadFailure> {
-        let inner = Arc::clone(&self.inner);
-        let (device, name) = (device.to_owned(), name.to_owned());
-        blocking(move || inner.write(&device, &name, &bytes))
-            .await
-            .map_err(|error| io_failure(&error))
+        expected: u64,
+    ) -> Result<Draft, UploadFailure> {
+        // Held before anything is read or written.
+        let mut reserved = Reserved {
+            inner: Arc::clone(&self.inner),
+            device: device.to_owned(),
+            bytes: 0,
+        };
+        let room = self
+            .hold(device, limits, now, |room| {
+                // The framing counts in a body's declared length, not in the file.
+                if room.bytes == 0 || expected.saturating_sub(MULTIPART_OVERHEAD_BYTES) > room.bytes
+                {
+                    Err(room.refusal())
+                } else {
+                    Ok(expected)
+                }
+            })
+            .await?;
+        reserved.bytes = expected;
+        let folder = self.inner.device_dir(device).join(uuid());
+        let partial = folder.join(PARTIAL);
+        let made = folder.clone();
+        let file = blocking(move || {
+            // Another upload that failed may take the empty device folder away in between.
+            make_private_dirs(&made).or_else(|_| make_private_dirs(&made))?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&partial)
+        })
+        .await
+        .map_err(|error| io_failure(&error))?;
+        Ok(Draft {
+            store: self.clone(),
+            reserved,
+            limits,
+            now,
+            room,
+            folder,
+            name: safe_name(name),
+            file: Some(file),
+            size: 0,
+            finished: false,
+        })
     }
 
     /// A file a paired computer attached to a prompt of a tab it runs here (`host.files.upload`) or this computer's
@@ -487,23 +703,16 @@ impl UploadStore {
         name: &str,
         bytes: Vec<u8>,
     ) -> Result<Upload, UploadFailure> {
-        let size = bytes.len() as u64;
-        if size == 0 {
+        if bytes.is_empty() {
             return Err(refuse(400, "empty file"));
         }
+        let size = bytes.len() as u64;
         if size > limits.file_max {
             return Err(refuse(413, "file too large"));
         }
-        let (_reserved, _) = self
-            .reserve(device, limits, now, |room| {
-                if size as i64 > room {
-                    Err(refuse(429, "daily upload limit reached"))
-                } else {
-                    Ok(size)
-                }
-            })
-            .await?;
-        self.write(device, name, bytes).await
+        let mut draft = self.begin(now, limits, device, name, size).await?;
+        draft.write(bytes).await?;
+        draft.finish().await
     }
 
     /// The `POST /upload` body (multipart, field `file`) of a request with these headers, stored.
@@ -533,7 +742,7 @@ impl UploadStore {
                 text.parse::<f64>().ok().filter(|number| number.is_finite())
             }
         });
-        let limit = limits.file_max + MULTIPART_OVERHEAD_BYTES;
+        let limit = limits.file_max.saturating_add(MULTIPART_OVERHEAD_BYTES);
         if declared.is_some_and(|declared| declared > limit as f64) {
             return Err(refuse(413, "file too large"));
         }
@@ -545,20 +754,13 @@ impl UploadStore {
             })
             .map(|_| Reading(Arc::clone(&self.inner)))
             .map_err(|_| refuse(503, "too many uploads at once"))?;
-        let reserve = declared.map_or(limits.file_max, |declared| {
-            declared.min(limit as f64) as u64
-        });
-        let (_reserved, room) = self
-            .reserve(device, limits, now, |room| {
-                if room <= 0 {
-                    Err(refuse(429, "daily upload limit reached"))
-                } else {
-                    Ok(reserve)
-                }
-            })
-            .await?;
+        let expected = declared.map_or(0, |declared| declared.max(0.0) as u64);
         let idle = Duration::from_millis(limits.idle_ms);
-        let mut data = Vec::new();
+        let malformed = || refuse(400, "malformed upload");
+        let mut form = Form::new(&content_type).map_err(|()| malformed())?;
+        let mut draft = None;
+        // Bytes of the file read and not yet written.
+        let mut waiting = Vec::new();
         loop {
             let Ok(next) = tokio::time::timeout(idle, body.frame()).await else {
                 return Err(refuse(408, "upload stalled"));
@@ -567,35 +769,53 @@ impl UploadStore {
                 break;
             };
             let Ok(frame) = frame else {
-                return Err(refuse(400, "malformed upload"));
+                return Err(malformed());
             };
-            if let Ok(chunk) = frame.into_data() {
-                if (data.len() + chunk.len()) as u64 > limit {
-                    return Err(refuse(413, "file too large"));
+            let Ok(chunk) = frame.into_data() else {
+                continue;
+            };
+            for event in form.push(&chunk).map_err(|()| malformed())? {
+                match event {
+                    FormEvent::File(name) => {
+                        draft = Some(self.begin(now, limits, device, &name, expected).await?);
+                    }
+                    FormEvent::Bytes(bytes) => waiting.extend_from_slice(&bytes),
                 }
-                data.extend_from_slice(&chunk);
+            }
+            if waiting.len() >= WRITE_BYTES
+                && let Some(draft) = &mut draft
+            {
+                draft.write(std::mem::take(&mut waiting)).await?;
             }
         }
-        let file = parse_multipart(&content_type, &data)
-            .map_err(|()| refuse(400, "malformed upload"))?
-            .ok_or_else(|| refuse(400, "missing file field"))?;
-        let size = (file.end - file.start) as u64;
-        if size > limits.file_max {
-            return Err(refuse(413, "file too large"));
+        if !form.ended() {
+            return Err(malformed());
         }
-        if size as i64 > room {
-            return Err(refuse(429, "daily upload limit reached"));
+        let mut draft = draft.ok_or_else(|| refuse(400, "missing file field"))?;
+        if !waiting.is_empty() {
+            draft.write(waiting).await?;
         }
-        let bytes = data[file.start..file.end].to_vec();
-        self.write(device, &file.name, bytes).await
+        draft.finish().await
+    }
+
+    /// `file`, an upload of this device that a call names, for that call to read; it is gone once the claim is. 404
+    /// when it is not this device's or no longer there.
+    pub async fn claim(&self, device: &str, file: &str) -> Result<Claimed, UploadFailure> {
+        let inner = Arc::clone(&self.inner);
+        let (device, file) = (device.to_owned(), file.to_owned());
+        blocking(move || inner.claim(&device, &file)).await
     }
 
     /// The bytes of `file`, an upload of this device that a call names, and the upload is gone. 404 when it is not
     /// this device's or no longer there.
     pub async fn take(&self, device: &str, file: &str) -> Result<Vec<u8>, UploadFailure> {
-        let inner = Arc::clone(&self.inner);
-        let (device, file) = (device.to_owned(), file.to_owned());
-        blocking(move || inner.take(&device, &file)).await
+        let claimed = self.claim(device, file).await?;
+        if claimed.size > PICTURE_MAX_BYTES {
+            return Err(refuse(413, "file too large"));
+        }
+        blocking(move || fs::read(&claimed.path))
+            .await
+            .map_err(|_| refuse(404, "no such upload"))
     }
 
     /// Delete uploads older than the TTL; returns how many went.
@@ -657,22 +877,6 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
         && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 
-/// Where a form's `file` entry sits in the body.
-#[derive(Debug, PartialEq, Eq)]
-struct FilePart {
-    name: String,
-    start: usize,
-    end: usize,
-}
-
-fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    haystack
-        .get(from..)?
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map(|at| at + from)
-}
-
 /// The parameters of a header value, `;`-separated, a quoted value read whole.
 fn params(value: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -721,70 +925,191 @@ fn split_outside_quotes(text: &str) -> Option<usize> {
     None
 }
 
-/// The first form entry named `file` when it is a file; `Ok(None)` when there is none or it is a plain value, `Err`
-/// for a body that is no multipart form.
-fn parse_multipart(content_type: &str, body: &[u8]) -> Result<Option<FilePart>, ()> {
-    let boundary = params(content_type.split_once(';').map_or("", |(_, rest)| rest))
-        .into_iter()
-        .find_map(|(key, value)| (key == "boundary").then_some(value))
-        .filter(|boundary| !boundary.is_empty())
-        .ok_or(())?;
-    let delimiter = format!("--{boundary}").into_bytes();
-    let next = [b"\r\n".as_slice(), &delimiter].concat();
-    // Anything before the first delimiter is a preamble.
-    let mut at = {
-        let mut from = 0;
-        loop {
-            let found = find(body, &delimiter, from).ok_or(())?;
-            if found == 0 || body[..found].ends_with(b"\r\n") {
-                break found;
-            }
-            from = found + 1;
-        }
-    } + delimiter.len();
-    let mut first_file = None;
-    loop {
-        if body[at..].starts_with(b"--") {
-            return Ok(first_file.flatten());
-        }
-        while matches!(body.get(at), Some(b' ' | b'\t')) {
-            at += 1;
-        }
-        if !body[at..].starts_with(b"\r\n") {
-            return Err(());
-        }
-        at += 2;
-        let (headers, start) = if body[at..].starts_with(b"\r\n") {
-            (&body[at..at], at + 2)
-        } else {
-            let end = find(body, b"\r\n\r\n", at).ok_or(())?;
-            (&body[at..end], end + 4)
-        };
-        let end = find(body, &next, start).ok_or(())?;
-        let disposition = String::from_utf8_lossy(headers)
-            .split("\r\n")
-            .map(|line| line.split_once(':').ok_or(()))
-            .collect::<Result<Vec<_>, ()>>()?
+/// What a form's next bytes held.
+#[derive(Debug, PartialEq, Eq)]
+enum FormEvent {
+    /// The entry named `file` starts, with this file name.
+    File(String),
+    /// More of that entry.
+    Bytes(Vec<u8>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// Before the first delimiter; whether what is held starts the body.
+    Preamble {
+        start: bool,
+    },
+    /// Right after a delimiter: another entry, or the end.
+    Delimiter,
+    Headers,
+    /// In an entry's value; whether it is the wanted file's.
+    Value {
+        file: bool,
+    },
+    End,
+}
+
+/// A multipart form read as it arrives: only what may still be a delimiter, or an entry's headers, is held. The first
+/// entry named `file` counts, when it is a file and not a plain value. An error is a body that is no such form.
+struct Form {
+    delimiter: Vec<u8>,
+    /// The delimiter with the line break that ends a value.
+    next: Vec<u8>,
+    held: Vec<u8>,
+    at: At,
+    /// An entry named `file` was met; a second one is passed over.
+    met: bool,
+    /// Bytes that are no part of the file: headers and other entries.
+    other: u64,
+}
+
+impl Form {
+    fn new(content_type: &str) -> Result<Form, ()> {
+        let boundary = params(content_type.split_once(';').map_or("", |(_, rest)| rest))
             .into_iter()
-            .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-disposition"))
-            .map(|(_, value)| value.to_owned())
+            .find_map(|(key, value)| (key == "boundary").then_some(value))
+            .filter(|boundary| !boundary.is_empty())
             .ok_or(())?;
-        let kind = disposition.split(';').next().unwrap_or("").trim();
-        if !kind.eq_ignore_ascii_case("form-data") {
-            return Err(());
-        }
-        let fields = params(disposition.split_once(';').map_or("", |(_, rest)| rest));
-        let field = |key: &str| {
-            fields
-                .iter()
-                .find_map(|(name, value)| (name == key).then(|| value.clone()))
-        };
-        let name = field("name").ok_or(())?;
-        if first_file.is_none() && name == "file" {
-            first_file = Some(field("filename").map(|name| FilePart { name, start, end }));
-        }
-        at = end + next.len();
+        let delimiter = format!("--{boundary}").into_bytes();
+        Ok(Form {
+            next: [b"\r\n".as_slice(), &delimiter].concat(),
+            delimiter,
+            held: Vec::new(),
+            at: At::Preamble { start: true },
+            met: false,
+            other: 0,
+        })
     }
+
+    fn ended(&self) -> bool {
+        self.at == At::End
+    }
+
+    /// Bytes that belong to no file: past the framing's allowance the body is refused.
+    fn skip(&mut self, bytes: usize) -> Result<(), ()> {
+        self.other += bytes as u64;
+        (self.other <= MULTIPART_OVERHEAD_BYTES)
+            .then_some(())
+            .ok_or(())
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<FormEvent>, ()> {
+        let mut events = Vec::new();
+        if self.at == At::End {
+            return Ok(events);
+        }
+        self.held.extend_from_slice(chunk);
+        loop {
+            match self.at {
+                At::Preamble { start } => {
+                    let found = if start && self.held.starts_with(&self.delimiter) {
+                        Some(self.delimiter.len())
+                    } else {
+                        memmem::find(&self.held, &self.next).map(|at| at + self.next.len())
+                    };
+                    let Some(end) = found else {
+                        if start && self.held.len() < self.delimiter.len() {
+                            return Ok(events);
+                        }
+                        self.at = At::Preamble { start: false };
+                        let keep = self.held.len().min(self.next.len() - 1);
+                        let gone = self.held.len() - keep;
+                        self.held.drain(..gone);
+                        self.skip(gone)?;
+                        return Ok(events);
+                    };
+                    self.held.drain(..end);
+                    self.at = At::Delimiter;
+                }
+                At::Delimiter => {
+                    if self.held.starts_with(b"--") {
+                        self.held = Vec::new();
+                        self.at = At::End;
+                        return Ok(events);
+                    }
+                    let blank = self
+                        .held
+                        .iter()
+                        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+                        .count();
+                    match self.held.get(blank..).unwrap_or_default() {
+                        [b'\r', b'\n', ..] => {
+                            self.held.drain(..blank + 2);
+                            self.skip(blank + 2)?;
+                            self.at = At::Headers;
+                        }
+                        [] | [b'\r'] | [b'-'] => return Ok(events),
+                        _ => return Err(()),
+                    }
+                }
+                At::Headers => {
+                    let (length, end) = if self.held.starts_with(b"\r\n") {
+                        (0, 2)
+                    } else if let Some(at) = memmem::find(&self.held, b"\r\n\r\n") {
+                        (at, at + 4)
+                    } else if self.held.len() as u64 > MULTIPART_OVERHEAD_BYTES {
+                        return Err(());
+                    } else {
+                        return Ok(events);
+                    };
+                    let entry = entry_of(&self.held[..length])?;
+                    self.held.drain(..end);
+                    self.skip(end)?;
+                    let mut file = false;
+                    if entry.0 == "file" && !self.met {
+                        self.met = true;
+                        if let Some(name) = entry.1 {
+                            file = true;
+                            events.push(FormEvent::File(name));
+                        }
+                    }
+                    self.at = At::Value { file };
+                }
+                At::Value { file } => {
+                    let found = memmem::find(&self.held, &self.next);
+                    // The last bytes may start a delimiter the next chunk ends.
+                    let end = found
+                        .unwrap_or_else(|| self.held.len().saturating_sub(self.next.len() - 1));
+                    let after = self.held.split_off(end);
+                    let bytes = std::mem::replace(&mut self.held, after);
+                    if !file {
+                        self.skip(bytes.len())?;
+                    } else if !bytes.is_empty() {
+                        events.push(FormEvent::Bytes(bytes));
+                    }
+                    if found.is_none() {
+                        return Ok(events);
+                    }
+                    self.held.drain(..self.next.len());
+                    self.at = At::Delimiter;
+                }
+                At::End => return Ok(events),
+            }
+        }
+    }
+}
+
+/// An entry's name and, for a file, its file name.
+fn entry_of(headers: &[u8]) -> Result<(String, Option<String>), ()> {
+    let disposition = String::from_utf8_lossy(headers)
+        .split("\r\n")
+        .map(|line| line.split_once(':').ok_or(()))
+        .collect::<Result<Vec<_>, ()>>()?
+        .into_iter()
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-disposition"))
+        .map(|(_, value)| value.to_owned())
+        .ok_or(())?;
+    let kind = disposition.split(';').next().unwrap_or("").trim();
+    if !kind.eq_ignore_ascii_case("form-data") {
+        return Err(());
+    }
+    let mut fields = params(disposition.split_once(';').map_or("", |(_, rest)| rest));
+    let mut field = |key: &str| {
+        let at = fields.iter().position(|(name, _)| name == key)?;
+        Some(fields.swap_remove(at).1)
+    };
+    Ok((field("name").ok_or(())?, field("filename")))
 }
 
 #[derive(Deserialize)]
@@ -856,10 +1181,8 @@ async fn attach_here(call: Call) -> Result<Reply, Fault> {
         Ok(upload) => Reply::json(&json!({ "ok": true, "path": upload.path })),
         Err(failure) => {
             let mut result = json!({ "ok": false, "error": failure.message });
-            match failure.status {
-                413 => result["code"] = json!("file_too_large"),
-                429 => result["code"] = json!("upload_refused"),
-                _ => {}
+            if let Some(code) = error_code(failure.status) {
+                result["code"] = json!(code);
             }
             Reply::json(&result)
         }
@@ -1467,22 +1790,116 @@ mod tests {
         );
     }
 
+    /// The form fed `step` bytes at a time: the file's name and bytes, or None without one.
+    fn read_form(
+        content_type: &str,
+        body: &[u8],
+        step: usize,
+    ) -> Result<Option<(String, Vec<u8>)>, ()> {
+        let mut form = Form::new(content_type)?;
+        let mut file: Option<(String, Vec<u8>)> = None;
+        for chunk in body.chunks(step) {
+            for event in form.push(chunk)? {
+                match event {
+                    FormEvent::File(name) => file = Some((name, Vec::new())),
+                    FormEvent::Bytes(bytes) => file.as_mut().unwrap().1.extend(bytes),
+                }
+            }
+        }
+        form.ended().then_some(file).ok_or(())
+    }
+
     #[test]
-    fn a_form_is_read_as_a_browser_writes_it() {
+    fn a_form_is_read_as_a_browser_writes_it_however_it_is_cut() {
         let body = b"preamble\r\n--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a \\\"q\\\".txt\"\r\nContent-Type: text/plain\r\n\r\nline1\r\n--not\r\nline2\r\n--b--\r\nepilogue";
-        let found = parse_multipart("multipart/form-data; boundary=\"b\"", body)
-            .unwrap()
+        for step in 1..=body.len() {
+            assert_eq!(
+                read_form("multipart/form-data; boundary=\"b\"", body, step),
+                Ok(Some((
+                    "a \"q\".txt".to_owned(),
+                    b"line1\r\n--not\r\nline2".to_vec()
+                ))),
+                "{step}"
+            );
+        }
+        let of = |body| read_form("multipart/form-data; boundary=b", body, 3);
+        assert_eq!(of(b"--b--"), Ok(None));
+        assert_eq!(of(b"nothing"), Err(()));
+        assert_eq!(read_form("multipart/form-data;", b"--b--", 9), Err(()));
+    }
+
+    #[test]
+    fn a_value_that_is_no_file_cannot_grow_without_end() {
+        let mut form = Form::new("multipart/form-data; boundary=b").unwrap();
+        form.push(b"--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n")
             .unwrap();
-        assert_eq!(found.name, "a \"q\".txt");
-        assert_eq!(&body[found.start..found.end], b"line1\r\n--not\r\nline2");
-        assert_eq!(
-            parse_multipart("multipart/form-data; boundary=b", b"--b--"),
-            Ok(None)
-        );
-        assert_eq!(
-            parse_multipart("multipart/form-data; boundary=b", b"nothing"),
-            Err(())
-        );
-        assert_eq!(parse_multipart("multipart/form-data;", b"--b--"), Err(()));
+        let chunk = [b'x'; 1024];
+        assert!((0..70).any(|_| form.push(&chunk).is_err()));
+        assert!(form.held.len() < 4096);
+    }
+
+    #[test]
+    fn a_device_never_gets_the_disk_and_a_small_file_still_fits_a_full_one() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(allowance(102 * GIB, 500 * GIB, 0), 50 * GIB);
+        // What it already sent counts in its half, so the share does not shrink as it sends.
+        assert_eq!(allowance(82 * GIB, 500 * GIB, 20 * GIB), 50 * GIB);
+        assert_eq!(allowance(GIB / 4, 500 * GIB, 0), DEVICE_DAILY_MIN_BYTES);
+    }
+
+    #[tokio::test]
+    async fn a_file_arrives_in_pieces_and_a_dropped_one_leaves_nothing() {
+        let scratch = Scratch::new();
+        let store = open(&scratch.0);
+        let device = scratch.0.join(FOLDER).join("dev1");
+        let mut draft = store
+            .begin(now_ms(), SMALL, "dev1", "clip.mp4", 0)
+            .await
+            .fine();
+        draft.write(vec![1; 600]).await.fine();
+        assert_eq!(store.inner.pending.relock()["dev1"], 600);
+        assert_eq!(store.inner.live_bytes("dev1", now_ms(), TTL_MS), 0);
+        assert_eq!(status(&draft.write(vec![1; 500]).await), 413);
+        drop(draft);
+        assert!(!device.exists());
+        assert!(store.inner.pending.relock().is_empty());
+
+        let mut draft = store
+            .begin(now_ms(), SMALL, "dev1", "clip.mp4", 0)
+            .await
+            .fine();
+        draft.write(vec![1; 600]).await.fine();
+        draft.write(vec![2; 400]).await.fine();
+        let kept = draft.finish().await.fine();
+        assert_eq!((kept.name.as_str(), kept.size), ("clip.mp4", 1000));
+        assert_eq!(fs::read(&kept.path).unwrap()[599..601], [1, 2]);
+        assert_eq!(store.inner.live_bytes("dev1", now_ms(), TTL_MS), 1000);
+        let claimed = store.claim("dev1", &kept.path).await.fine();
+        assert_eq!(claimed.size, 1000);
+        assert!(claimed.path.exists());
+        drop(claimed);
+        assert!(!Path::new(&kept.path).exists());
+    }
+
+    #[tokio::test]
+    async fn an_upload_larger_than_the_old_limit_is_written_as_it_arrives() {
+        let scratch = Scratch::new();
+        let store = open(&scratch.0);
+        let bytes: Vec<u8> = (0..30 * 1024 * 1024u32)
+            .map(|at| at.to_le_bytes()[1])
+            .collect();
+        let (content_type, body) = form("file", "record.mov", &bytes);
+        let kept = store
+            .receive_body(
+                now_ms(),
+                Limits::default(),
+                "dev1",
+                &headers(&content_type, Some(body.len())),
+                http_body_util::Full::new(Bytes::from(body)),
+            )
+            .await
+            .fine();
+        assert_eq!(kept.size, bytes.len() as u64);
+        assert!(fs::read(&kept.path).unwrap() == bytes);
     }
 }

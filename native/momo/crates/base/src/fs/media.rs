@@ -3,16 +3,17 @@
 //!
 //! A URL is a capability, never a path: `fs:media-stream` asks the core to resolve the file exactly like `fs:read-binary`
 //! (the tab's workspace, `resolveWorkspaceMedia`, audio or video only), and this registry hands the page
-//! `momo-media://stream/<random token>` for it. `fs.media.open` answers only registered tokens, so model text can
+//! `momo-media://stream/<token>` for it, a keyed hash nobody can guess. `fs.media.open` answers only registered tokens, so model text can
 //! never name a file here; the shell (desktop) and main's web host stream the file range it names. Tokens die when
 //! their page releases them or the pool closes the window.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::ipc::IpcContext;
 use crate::relock::Relock;
@@ -20,10 +21,30 @@ use crate::server::{Fault, Reply};
 
 pub const URL_PREFIX: &str = "momo-media://stream/";
 
+/// A file on a paired host, as the window that asked for it names it. The core reads its bytes part by part.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PeerFile {
+    pub device: String,
+    pub tab: String,
+    pub window: i64,
+    pub path: String,
+    pub size: u64,
+    /// When the file changed there (`mtimeMs`, its bits); none from an older host.
+    pub modified: Option<u64>,
+}
+
+#[derive(Clone)]
+enum Origin {
+    Disk(String),
+    Peer(Arc<PeerFile>),
+}
+
 struct Entry {
-    path: String,
+    origin: Origin,
     mime: String,
     owner: i64,
+    /// How many times the page asked for it and has not let go.
+    held: usize,
 }
 
 static STREAMS: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
@@ -33,13 +54,52 @@ pub fn owner(ctx: &IpcContext) -> i64 {
     ctx.caller.window.unwrap_or(0)
 }
 
-fn token() -> Result<String, Fault> {
-    let mut raw = [0u8; 24];
-    crate::sys::random(&mut raw).map_err(Fault::io)?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+/// What makes addresses unguessable, drawn once a process.
+fn secret() -> Result<&'static [u8; 32], Fault> {
+    static SECRET: OnceLock<[u8; 32]> = OnceLock::new();
+    if let Some(secret) = SECRET.get() {
+        return Ok(secret);
+    }
+    let mut drawn = [0u8; 32];
+    crate::sys::random(&mut drawn).map_err(Fault::io)?;
+    Ok(SECRET.get_or_init(|| drawn))
 }
 
-/// Main's `mediaStream` answer as the page gets it: a resolved `{ok: true, abs, mime, size}` becomes a fresh URL owned
+/// The same page gets the same address for the same file until the file changes. WebKit keeps what it decoded behind
+/// an address for a while, so a fresh one each time held another 45 MB for every look at a 4K screenshot, and read a
+/// paired computer's again. A file whose version is not known gets a fresh one.
+fn token(origin: &Origin, owner: i64) -> Result<String, Fault> {
+    let named = match origin {
+        Origin::Disk(path) => super::disk::stat(path).ok().map(|meta| {
+            let modified = super::disk::mtime_ms(&meta).to_bits();
+            json!([owner, path, meta.len(), modified])
+        }),
+        Origin::Peer(file) => file.modified.map(|modified| {
+            json!([
+                owner,
+                file.path,
+                file.size,
+                modified,
+                file.device,
+                file.tab,
+                file.window
+            ])
+        }),
+    };
+    let mut hash = Sha256::new();
+    hash.update(secret()?);
+    match named {
+        Some(named) => hash.update(named.to_string()),
+        None => {
+            let mut fresh = [0u8; 32];
+            crate::sys::random(&mut fresh).map_err(Fault::io)?;
+            hash.update(fresh);
+        }
+    }
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hash.finalize()[..24]))
+}
+
+/// Main's `mediaStream` answer as the page gets it: a resolved `{ok: true, abs, mime, size}` becomes a URL owned
 /// by `owner` (the path stays here); a refusal passes unchanged.
 pub fn register(mut answer: Value, owner: i64) -> Result<Value, Fault> {
     if answer["ok"] != true {
@@ -55,13 +115,42 @@ pub fn register(mut answer: Value, owner: i64) -> Result<Value, Fault> {
     ) else {
         return Err(Fault::new("internal", "main resolved no media file"));
     };
-    let token = token()?;
-    resolved.insert("url".into(), Value::String(format!("{URL_PREFIX}{token}")));
-    STREAMS.relock().insert(token, Entry { path, mime, owner });
+    let url = add(Origin::Disk(path), mime, owner)?;
+    resolved.insert("url".into(), Value::String(url));
     Ok(answer)
 }
 
-/// Forget one URL; only its owner may.
+fn add(origin: Origin, mime: String, owner: i64) -> Result<String, Fault> {
+    let token = token(&origin, owner)?;
+    let url = format!("{URL_PREFIX}{token}");
+    let entry = Entry {
+        origin,
+        mime,
+        owner,
+        held: 0,
+    };
+    STREAMS.relock().entry(token).or_insert(entry).held += 1;
+    Ok(url)
+}
+
+/// A URL for a paired host's file, owned as a local one is.
+pub fn register_peer(file: PeerFile, mime: String, owner: i64) -> Result<String, Fault> {
+    add(Origin::Peer(Arc::new(file)), mime, owner)
+}
+
+fn token_of(url: &str) -> Option<&str> {
+    url.strip_prefix(URL_PREFIX)?.split(['?', '#']).next()
+}
+
+/// The paired host's file behind `url` while its page holds it.
+pub fn peer_file(url: &str) -> Option<Arc<PeerFile>> {
+    match &STREAMS.relock().get(token_of(url)?)?.origin {
+        Origin::Peer(file) => Some(Arc::clone(file)),
+        Origin::Disk(_) => None,
+    }
+}
+
+/// Let go of one URL, forgotten once nothing holds it; only its owner may.
 pub fn release(url: Option<&Value>, owner: i64) {
     let Some(token) = url
         .and_then(Value::as_str)
@@ -70,8 +159,11 @@ pub fn release(url: Option<&Value>, owner: i64) {
         return;
     };
     let mut streams = STREAMS.relock();
-    if streams.get(token).is_some_and(|entry| entry.owner == owner) {
-        streams.remove(token);
+    if let Some(entry) = streams.get_mut(token).filter(|entry| entry.owner == owner) {
+        entry.held -= 1;
+        if entry.held == 0 {
+            streams.remove(token);
+        }
     }
 }
 
@@ -129,11 +221,11 @@ fn parse_range(header: Option<&str>, size: u64) -> Range {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenParams {
-    url: String,
+    pub url: String,
     #[serde(default = "get")]
-    method: String,
+    pub method: String,
     #[serde(default)]
-    range: Option<String>,
+    pub range: Option<String>,
 }
 
 fn get() -> String {
@@ -144,18 +236,27 @@ fn get() -> String {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileRange {
-    path: String,
-    start: u64,
-    end: u64,
+    pub path: String,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// The same for a paired host's file: the bytes come from `fs.media.read`.
+#[derive(Clone, Copy, Serialize, Debug, PartialEq, Eq)]
+pub struct PeerRange {
+    pub start: u64,
+    pub end: u64,
 }
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Opened {
-    status: u16,
-    headers: Vec<(String, String)>,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    file: Option<FileRange>,
+    pub file: Option<FileRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<PeerRange>,
 }
 
 fn status(status: u16) -> Opened {
@@ -163,28 +264,27 @@ fn status(status: u16) -> Opened {
         status,
         headers: Vec::new(),
         file: None,
+        peer: None,
     }
 }
 
 /// `fs.media.open`: a player's request for `url`: its status, headers and the file range to stream (none for HEAD, an
 /// empty file or a refusal). Unregistered tokens, other methods and anything but a regular file are 404.
 pub fn open(params: &OpenParams) -> Opened {
-    let token = params
-        .url
-        .strip_prefix(URL_PREFIX)
-        .map(|rest| rest.split(['?', '#']).next().unwrap_or(""))
-        .unwrap_or("");
     let entry = STREAMS
         .relock()
-        .get(token)
-        .map(|entry| (entry.path.clone(), entry.mime.clone()));
-    let Some((path, mime)) = entry.filter(|_| matches!(params.method.as_str(), "GET" | "HEAD"))
+        .get(token_of(&params.url).unwrap_or(""))
+        .map(|entry| (entry.origin.clone(), entry.mime.clone()));
+    let Some((origin, mime)) = entry.filter(|_| matches!(params.method.as_str(), "GET" | "HEAD"))
     else {
         return status(404);
     };
-    let size = match std::fs::metadata(&path) {
-        Ok(meta) if meta.is_file() => meta.len(),
-        _ => return status(404),
+    let size = match &origin {
+        Origin::Peer(file) => file.size,
+        Origin::Disk(path) => match std::fs::metadata(path) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            _ => return status(404),
+        },
     };
     let mut headers = vec![
         ("Accept-Ranges".to_string(), "bytes".to_string()),
@@ -198,7 +298,7 @@ pub fn open(params: &OpenParams) -> Opened {
             return Opened {
                 status: 416,
                 headers,
-                file: None,
+                ..self::status(416)
             };
         }
         Range::Whole => (0, size.checked_sub(1), 200),
@@ -212,14 +312,16 @@ pub fn open(params: &OpenParams) -> Opened {
     };
     let length = end.map_or(0, |end| end - start + 1);
     headers.push(("Content-Length".into(), length.to_string()));
-    let file = match end {
-        Some(end) if params.method == "GET" => Some(FileRange { path, start, end }),
-        _ => None,
+    let (file, peer) = match (end.filter(|_| params.method == "GET"), origin) {
+        (Some(end), Origin::Disk(path)) => (Some(FileRange { path, start, end }), None),
+        (Some(end), Origin::Peer(_)) => (None, Some(PeerRange { start, end })),
+        (None, _) => (None, None),
     };
     Opened {
         status,
         headers,
         file,
+        peer,
     }
 }
 
@@ -378,6 +480,67 @@ mod tests {
         assert_eq!(opened(&other, "GET", None).status, 200);
         release_owner(12);
         assert_eq!(opened(&other, "GET", None).status, 404);
+    }
+
+    #[test]
+    fn a_file_keeps_its_address_until_it_changes_and_until_every_holder_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        std::fs::write(&file, b"abc").unwrap();
+        let url = resolved(&file, 31);
+        assert_eq!(resolved(&file, 31), url);
+        assert_ne!(resolved(&file, 32), url, "another page's is its own");
+        release(Some(&json!(url)), 31);
+        assert_eq!(opened(&url, "GET", None).status, 200, "still held once");
+        release(Some(&json!(url)), 31);
+        assert_eq!(opened(&url, "GET", None).status, 404);
+        assert_eq!(resolved(&file, 31), url, "opened again");
+        std::fs::write(&file, b"abcd").unwrap();
+        assert_ne!(resolved(&file, 31), url);
+
+        let there = |modified| {
+            let file = PeerFile {
+                device: "host".into(),
+                tab: "tab".into(),
+                window: 31,
+                path: "/shot.png".into(),
+                size: 9,
+                modified,
+            };
+            register_peer(file, "image/png".into(), 31).unwrap()
+        };
+        assert_eq!(there(Some(1)), there(Some(1)));
+        assert_ne!(there(Some(1)), there(Some(2)));
+        assert_ne!(there(None), there(None), "an older host does not say");
+        release_owner(31);
+        release_owner(32);
+    }
+
+    #[test]
+    fn a_paired_hosts_file_answers_ranges_and_names_no_file_here() {
+        let url = register_peer(
+            PeerFile {
+                device: "host".into(),
+                tab: "tab".into(),
+                window: 21,
+                path: "/clips/a.mp4".into(),
+                size: 1000,
+                modified: None,
+            },
+            "video/mp4".into(),
+            21,
+        )
+        .unwrap();
+        let part = opened(&url, "GET", Some("bytes=10-19"));
+        assert_eq!(part.status, 206);
+        assert_eq!(header(&part, "content-range"), Some("bytes 10-19/1000"));
+        assert_eq!(part.peer, Some(PeerRange { start: 10, end: 19 }));
+        assert!(part.file.is_none());
+        assert_eq!(opened(&url, "GET", Some("bytes=1000-")).status, 416);
+        assert_eq!(peer_file(&url).unwrap().path, "/clips/a.mp4");
+        release(Some(&json!(url)), 21);
+        assert!(peer_file(&url).is_none());
+        assert_eq!(opened(&url, "GET", None).status, 404);
     }
 
     #[test]

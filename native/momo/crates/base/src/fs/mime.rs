@@ -154,7 +154,7 @@ fn extension(path: &str) -> &'static str {
     }
 }
 
-pub(super) fn viewer(bytes: &[u8], path: &str) -> &'static str {
+pub fn viewer(bytes: &[u8], path: &str) -> &'static str {
     match magic(bytes) {
         None => extension(path),
         Some(container @ ("application/zip" | "video/mp4" | "audio/ogg" | "video/webm")) => {

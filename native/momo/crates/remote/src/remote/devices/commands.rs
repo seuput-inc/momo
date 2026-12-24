@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::{Devices, TAILNET_SCAN_MS, text};
 use crate::clock;
+use crate::remote::codec::RAW_BASE64;
 use crate::remote::handshake::Failure;
 use crate::server::Fault;
 use crate::web::devices::BlockScope;
@@ -17,7 +18,7 @@ use crate::web::store::FileBlocks;
 /// What this device can read beyond whole frames, sent in its hello: every capability this build has
 /// (`HELLO_CAPABILITIES`, `src/main/remote/client.ts`, which main's reconnecting links send). An older host ignores
 /// the ones it does not know.
-pub const HELLO_CAPABILITIES: [&str; 16] = [
+pub const HELLO_CAPABILITIES: [&str; 17] = [
     "slimEvents",
     "slimProgress",
     "slimEnds",
@@ -33,6 +34,7 @@ pub const HELLO_CAPABILITIES: [&str; 16] = [
     "slimToolArgs",
     "deflate",
     "deflateContext",
+    RAW_BASE64,
     "slimSessionLists",
 ];
 
@@ -209,6 +211,7 @@ mod tests {
                 "slimToolArgs",
                 "deflate",
                 "deflateContext",
+                "rawBase64",
                 "slimSessionLists"
             ]
         );

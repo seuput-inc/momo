@@ -298,6 +298,11 @@ impl Conn {
     pub fn deflate_sent(&mut self, context: bool) {
         self.outgoing.deflate(context);
     }
+
+    /// Sends long base64 as its bytes before the link runs: the peer said it reads them (`RAW_BASE64`).
+    pub fn raw_sent(&mut self) {
+        self.outgoing.raw();
+    }
 }
 
 #[derive(Default)]

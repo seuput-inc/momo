@@ -132,6 +132,8 @@ fn image_url(
             known: request.get("known").filter(|_| peer).cloned(),
             // 16 MB of base64 plus the JSON envelope fits a 16 MiB link frame.
             cap: peer.then_some(12_000_000),
+            shown: (request["shown"] == true)
+                .then(|| read::Shown(profile.map(super::media_cache::MediaCache::new))),
         },
         Some(raw),
     )?;
