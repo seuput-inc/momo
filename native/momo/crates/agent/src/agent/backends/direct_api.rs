@@ -10,8 +10,8 @@
 mod compaction;
 mod toolset;
 
-pub(super) use self::compaction::excerpt;
 use self::compaction::{ContextProjection, Limits, Need, Plan, Summarizer};
+pub(super) use self::compaction::{excerpt, message_tokens};
 use self::toolset::{Stage, Toolset};
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};

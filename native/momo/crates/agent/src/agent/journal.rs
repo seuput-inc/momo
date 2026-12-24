@@ -2688,6 +2688,14 @@ const PROVIDER_MEDIA_FROM_KEY: &str = "providerMediaFrom";
 /// ([`CliTranscriptJournal::handoff_delivered`]). The latest entry holds.
 const PROVIDER_HANDOFF_KEY: &str = "providerHandoffPending";
 
+/// Journal header key: the message the provider's current conversation began with (decimal; absent is 0): earlier ones
+/// reached it only as what [`CliTranscriptJournal::continue_as`] carried over.
+const PROVIDER_FROM_KEY: &str = "providerFrom";
+
+/// Journal entry key: what the person asked the next conversation to keep ([`CliTranscriptJournal::request_handoff`]);
+/// empty once it was delivered. The latest entry holds.
+const PROVIDER_FOCUS_KEY: &str = "providerHandoffFocus";
+
 /// Registration must never wait for a disk operation. The producer owns the
 /// queue until its turn is durable. Readers in any store can find it by path.
 type Queue = Mutex<CliQueue>;
@@ -2831,6 +2839,10 @@ pub struct CliTranscriptJournal {
     handoff_pending: bool,
     /// [`Self::handoff_pending`] changed since the journal last recorded it.
     handoff_dirty: bool,
+    /// What the person asked the pending handoff to keep ([`Self::request_handoff`], [`PROVIDER_FOCUS_KEY`]).
+    handoff_focus: Option<String>,
+    /// The message the provider's conversation began with ([`PROVIDER_FROM_KEY`]).
+    provider_from: usize,
     /// The open turn's input message (the latest [`Self::record_user`]).
     turn_input: Option<usize>,
     next_seq: u64,
@@ -2895,6 +2907,8 @@ impl CliTranscriptJournal {
             media_from: 0,
             handoff_pending: false,
             handoff_dirty: false,
+            handoff_focus: None,
+            provider_from: 0,
             turn_input: None,
             next_seq: 1,
             persisted_count: 0,
@@ -2959,11 +2973,22 @@ impl CliTranscriptJournal {
                     .and_then(|at| at.parse::<usize>().ok())
                     .unwrap_or(0)
                     .min(snapshot.messages.len());
+                journal.provider_from = snapshot
+                    .metadata
+                    .get(PROVIDER_FROM_KEY)
+                    .and_then(|at| at.parse::<usize>().ok())
+                    .unwrap_or(0)
+                    .min(snapshot.messages.len());
                 journal.handoff_pending = snapshot
                     .metadata
                     .get(PROVIDER_HANDOFF_KEY)
                     .map(String::as_str)
                     == Some("1");
+                journal.handoff_focus = snapshot
+                    .metadata
+                    .get(PROVIDER_FOCUS_KEY)
+                    .filter(|focus| journal.handoff_pending && !focus.is_empty())
+                    .cloned();
                 journal.usage_baseline = snapshot
                     .metadata
                     .get(Self::USAGE_BASELINE)
@@ -3099,8 +3124,48 @@ impl CliTranscriptJournal {
     /// earlier messages only once it answered the message that carries them ([`Self::handoff_delivered`]).
     pub fn continue_as(&mut self, native_id: &str, media_from: usize) -> Result<(), AgentError> {
         self.media_from = media_from.min(self.history.len());
+        self.provider_from = self.turn_input();
         self.handoff_pending = true;
         self.move_to(native_id, true)
+    }
+
+    /// The next message goes to a new conversation with the earlier ones ([`Self::continue_as`]), as the person asked,
+    /// keeping `focus` above all (empty: nothing in particular). Kept on disk, so a restart before it changes nothing.
+    pub fn request_handoff(&mut self, focus: &str) -> Result<(), AgentError> {
+        let before = (
+            self.handoff_pending,
+            self.handoff_focus.clone(),
+            self.handoff_dirty,
+        );
+        self.handoff_pending = true;
+        self.handoff_focus = Some(focus.trim().to_owned()).filter(|focus| !focus.is_empty());
+        self.handoff_dirty = true;
+        let written = self.flush_to_disk();
+        if written.is_err() {
+            (self.handoff_pending, self.handoff_focus, self.handoff_dirty) = before;
+        }
+        written
+    }
+
+    /// What the person asked the pending handoff to keep.
+    pub fn handoff_focus(&self) -> Option<&str> {
+        self.handoff_focus.as_deref()
+    }
+
+    /// The messages the provider's own conversation holds in full, as far as this journal knows them.
+    pub fn provider_messages(&self) -> &[ConversationMessage] {
+        &self.history[self.provider_from.min(self.history.len())..]
+    }
+
+    /// The latest measured occupancy, and the model whose call it measured.
+    pub fn context_reading(&self) -> (ContextReading, Option<&str>) {
+        let model = self
+            .history
+            .iter()
+            .rev()
+            .filter(|message| message.role == ConversationRole::Assistant)
+            .find_map(|message| message.reply.as_ref()?.model.as_deref());
+        (self.context_reading, model)
     }
 
     /// The provider's conversation continues this one and has not taken the earlier messages yet
@@ -3115,6 +3180,7 @@ impl CliTranscriptJournal {
             return Ok(());
         }
         self.handoff_pending = false;
+        self.handoff_focus = None;
         self.handoff_dirty = true;
         self.flush_to_disk()
     }
@@ -3754,6 +3820,11 @@ impl CliTranscriptJournal {
                 .metadata
                 .insert(PROVIDER_MEDIA_FROM_KEY.into(), self.media_from.to_string());
         }
+        if self.provider_from > 0 {
+            header
+                .metadata
+                .insert(PROVIDER_FROM_KEY.into(), self.provider_from.to_string());
+        }
         header
     }
 
@@ -3833,6 +3904,13 @@ impl CliTranscriptJournal {
                 timestamp_ms: now_unix_ms(),
                 key: PROVIDER_HANDOFF_KEY.into(),
                 value: if self.handoff_pending { "1" } else { "0" }.into(),
+            });
+            seq = seq.saturating_add(1);
+            entries.push(JournalEntry::Metadata {
+                seq,
+                timestamp_ms: now_unix_ms(),
+                key: PROVIDER_FOCUS_KEY.into(),
+                value: self.handoff_focus.clone().unwrap_or_default(),
             });
             seq = seq.saturating_add(1);
         }
@@ -6675,5 +6753,54 @@ mod tests {
         let mut reopened = open("conv-crash");
         reopened.record_user("next", &[], None, Some(2)).unwrap();
         assert_eq!(reopened.media_before(reopened.turn_input()).bytes, 40);
+    }
+
+    #[test]
+    fn a_requested_handoff_and_where_the_provider_began_survive_a_reopen() {
+        use crate::agent::types::ProviderCliKind;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let open = |native: &str| {
+            CliTranscriptJournal::new(
+                BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                "/repo".into(),
+                None,
+                Some(store.clone()),
+                Some(native),
+            )
+        };
+        let users = |journal: &CliTranscriptJournal| -> Vec<String> {
+            let held = journal.provider_messages().iter();
+            held.filter(|m| m.role == ConversationRole::User)
+                .map(|m| m.content.clone())
+                .collect()
+        };
+        let mut journal = open("conv-old");
+        journal.record_user("one", &[], None, Some(1)).unwrap();
+        journal.request_handoff("  the API names ").unwrap();
+        assert!(journal.handoff_pending());
+        drop(journal);
+
+        let mut journal = open("conv-old");
+        assert!(journal.handoff_pending());
+        assert_eq!(journal.handoff_focus(), Some("the API names"));
+        assert_eq!(users(&journal), ["one"]);
+        journal.record_user("two", &[], None, Some(2)).unwrap();
+        journal.continue_as("conv-new", 0).unwrap();
+        // Until it answers, a restart carries the earlier messages and the focus again.
+        drop(journal);
+        let mut journal = open("conv-new");
+        assert_eq!(journal.handoff_focus(), Some("the API names"));
+        journal.handoff_delivered().unwrap();
+        drop(journal);
+
+        let journal = open("conv-new");
+        assert!(!journal.handoff_pending());
+        assert_eq!(journal.handoff_focus(), None);
+        assert_eq!(
+            users(&journal),
+            ["two"],
+            "the new conversation began with it"
+        );
     }
 }
