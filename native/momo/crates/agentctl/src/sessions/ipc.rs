@@ -515,7 +515,10 @@ fn stored_transcript(ctx: IpcContext, args: Vec<Value>, tail: bool) -> Handled {
             .as_str()
             .ok_or_else(|| Fault::new("port_error", "A session path is required."))?;
         if let Some(device) = device(payload) {
-            let params = serde_json::json!({"sessionPath": path});
+            let mut params = serde_json::json!({"sessionPath": path});
+            if let Some(bot) = payload["botId"].as_str().filter(|_| tail) {
+                params["botId"] = json!(bot);
+            }
             let method = if tail {
                 "sessions.tail"
             } else {
@@ -525,16 +528,31 @@ fn stored_transcript(ctx: IpcContext, args: Vec<Value>, tail: bool) -> Handled {
                 crate::remote::devices::host_call::request(device, method, params, None).await?,
             ));
         }
-        messages(ctx, path, vec![], tail).await.map(Some)
+        let read = if tail {
+            Read::Tail(payload["botId"].as_str())
+        } else {
+            Read::Whole
+        };
+        messages(ctx, path, vec![], read).await.map(Some)
     })
+}
+
+enum Read<'a> {
+    Whole,
+    /// The newest rows for a pick, of the named bot's chat when a bot's is picked.
+    Tail(Option<&'a str>),
 }
 
 async fn messages(
     ctx: IpcContext,
     path: &str,
     hidden: Vec<String>,
-    tail: bool,
+    read: Read<'_>,
 ) -> Result<Value, Fault> {
+    let (tail, bot) = match read {
+        Read::Whole => (false, None),
+        Read::Tail(bot) => (true, bot),
+    };
     // Only the hosted-tab registry owns transient live aliases. It supplies
     // a path, never transcript contents and never the trusted storage root.
     let owned;
@@ -574,7 +592,7 @@ async fn messages(
             ));
         };
         let input = serde_json::from_value(
-            json!({"profile":profile,"bots":bots,"sessionRef":path, "hidden":hidden}),
+            json!({"profile":profile,"bots":bots,"sessionRef":path, "hidden":hidden, "bot":bot}),
         )
         .map_err(Fault::invalid_params)?;
         return super::blocking(move || {
@@ -1193,10 +1211,10 @@ pub(super) mod tests {
         let mut owner = ctx();
         owner.user_data = Some(profile.clone());
         let previous = INDEX.relock().replace(config);
-        let hidden = messages(owner.clone(), &a, vec![a.clone()], false).await;
-        let hidden_tail = messages(owner.clone(), &a, vec![a.clone()], true).await;
-        let tail = messages(owner.clone(), &b, vec![], true).await;
-        let visible = messages(owner, &b, vec![], false).await;
+        let hidden = messages(owner.clone(), &a, vec![a.clone()], Read::Whole).await;
+        let hidden_tail = messages(owner.clone(), &a, vec![a.clone()], Read::Tail(None)).await;
+        let tail = messages(owner.clone(), &b, vec![], Read::Tail(None)).await;
+        let visible = messages(owner, &b, vec![], Read::Whole).await;
         let removed = worker_delete(&profile, json!({"sessionPath":b})).await;
         *INDEX.relock() = previous;
         assert_eq!(shown["listed"].as_array().unwrap().len(), 2);
@@ -1253,8 +1271,8 @@ pub(super) mod tests {
         let mut owner = ctx();
         owner.user_data = Some(profile.clone());
         let reached = opening_row(owner.clone(), &before).await;
-        let read = messages(owner.clone(), &before, vec![], true).await;
-        let hidden = messages(owner, &before, vec![after.clone()], true).await;
+        let read = messages(owner.clone(), &before, vec![], Read::Tail(None)).await;
+        let hidden = messages(owner, &before, vec![after.clone()], Read::Tail(None)).await;
         *INDEX.relock() = previous;
         assert_eq!(reached.unwrap()["path"], after);
         let read = read.unwrap();
@@ -1292,7 +1310,7 @@ pub(super) mod tests {
             profile: Some(profile.into()),
             sessions_root: Some(default),
             stock_request: Some(|method, params| {
-                assert_eq!(method, "sessions.list_directory");
+                assert_eq!(method, "sessions.row");
                 let file = Path::new(params["sessionPath"].as_str().unwrap());
                 let root = Path::new(params["sessionsRoot"].as_str().unwrap());
                 if !file.starts_with(root) {
