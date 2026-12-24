@@ -319,7 +319,9 @@ export type RpcTransport = (command: RpcCommand, timeoutMs?: number) => Promise<
 const RPC_COMMAND_TIMEOUTS: Record<string, number> = {
 	bash: 660_000,
 	eval: 660_000,
-	compact: 660_000,
+	// Past the longest silence a compacting backend is allowed (Claude Code's 900 s, `claude_cli.rs`
+	// `DEFAULT_TOOL_IDLE_TIMEOUT`), so its own end is what a waiting window hears.
+	compact: 1_020_000,
 	set_model: 30_000,
 	set_claude_api_auto_model: 30_000,
 	cycle_model: 30_000,

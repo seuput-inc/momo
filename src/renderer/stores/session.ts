@@ -66,12 +66,14 @@ export interface SessionStore {
 	 * handoff (`handoff`), either one this window started (`local`, held for as long as its request
 	 * runs) or one stock announced (`manual_compaction_start` → `_end`: another window, a paired
 	 * device, the phone, an agent), and `cancelling` once the reader stopped it. `startedAt` is the
-	 * client clock when it opened: the row's elapsed time. */
+	 * client clock when it opened: the row's elapsed time. `ended`: the backend already said its end, the request's
+	 * answer is due. */
 	compactionInfo: {
 		reason: "threshold" | "overflow" | "idle" | "incomplete" | "manual";
 		action: string;
 		cancelling?: boolean;
 		local?: boolean;
+		ended?: boolean;
 		startedAt: number;
 	} | null;
 	/** The compactions of this session this window watched run to their end, oldest first: the finished

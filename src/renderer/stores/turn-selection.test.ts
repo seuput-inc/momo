@@ -342,3 +342,99 @@ describe("turn selection", () => {
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state", "prompt"]);
 	});
 });
+
+describe("a model the conversation outgrew", () => {
+	const small = { ...model, contextWindow: 100_000 };
+	const refused = { type: "response", command: "compact", success: false } as const;
+
+	/** An idle chat of 150k tokens whose `compact` answers `answer`. */
+	function longTab(answer: () => Promise<unknown>, canCompact = true) {
+		const sent: string[] = [];
+		const rpc = vi.fn(async (_tabId: string, command: RpcCommand) => {
+			sent.push(command.type);
+			return command.type === "compact"
+				? answer()
+				: { type: "response", command: command.type, success: command.type === "prompt" };
+		});
+		vi.stubGlobal("window", { omp: { rpc: { commandForTab: rpc } } });
+		const runtime = createTabRuntime(id);
+		const session = sessionRuntimeStore<SessionStore>(id, "session")!;
+		session.setState({
+			sessionId: "original",
+			isStreaming: false,
+			status: "ready",
+			canCompact,
+			contextUsage: { tokens: 150_000, contextWindow: 200_000, percent: 75 },
+		});
+		const apply = vi.fn(async () => {
+			sent.push("switch");
+			return true;
+		});
+		const pick = (target = small, original = false) =>
+			queueTurnSelection(id, { original, target: { model: target, nativeBackend: true, apply } });
+		const nextTurn = () => sessionRuntimeStore<ModelStore>(id, "model")!.getState().nextTurn;
+		return { runtime, session, sent, apply, pick, nextTurn };
+	}
+	const settled = () => new Promise<void>(resolve => setImmediate(resolve));
+
+	it("compacts first, then switches, and a message sent meanwhile goes to the new model", async () => {
+		const answer = Promise.withResolvers<unknown>();
+		const { runtime, session, sent, pick, nextTurn } = longTab(() => answer.promise);
+		expect(pick()).toBe(true);
+		await settled();
+		expect(sent).toEqual(["compact"]);
+		expect(session.getState().compactionInfo).toMatchObject({ reason: "manual", action: "compact" });
+		const prompt = runtime.command({ type: "prompt", message: "next" });
+		await settled();
+		expect(sent).toEqual(["compact"]);
+		answer.resolve({ type: "response", command: "compact", success: true, data: {} });
+		await prompt;
+		expect(sent.filter(type => ["compact", "switch", "prompt"].includes(type))).toEqual([
+			"compact",
+			"switch",
+			"prompt",
+		]);
+		expect(nextTurn()).toBeNull();
+	});
+
+	it("leaves a pick that fits, the model in use and a backend that takes no such request to switch at once", () => {
+		const { pick, session, sent } = longTab(async () => refused);
+		expect(pick({ ...model, contextWindow: 200_000 })).toBe(false);
+		expect(pick(small, true)).toBe(false);
+		session.setState({ canCompact: false });
+		expect(pick()).toBe(false);
+		expect(sent).toEqual([]);
+	});
+
+	it.each([
+		["fails", { ...refused, error: "boom" }],
+		["outlives the wait for its answer", { ...refused, code: "rpc_delivery_unknown", error: "RPC timeout" }],
+	])("keeps the model in use and returns the held message when the compaction %s", async (_why, response) => {
+		const { runtime, sent, apply, pick, nextTurn } = longTab(async () => response);
+		pick();
+		await expect(runtime.command({ type: "prompt", message: "keep" })).rejects.toThrow("model_selection_unconfirmed");
+		expect(apply).not.toHaveBeenCalled();
+		expect(nextTurn()).toBeNull();
+		expect(sent).toEqual(["compact"]);
+	});
+
+	it("switches when the backend says there is nothing to compact", async () => {
+		const { apply, pick } = longTab(async () => ({ ...refused, error: "Nothing to compact yet" }));
+		pick();
+		await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+	});
+
+	it("drops the first pick for one made during the compaction, without compacting twice", async () => {
+		const answer = Promise.withResolvers<unknown>();
+		const { session, sent, apply, pick } = longTab(() => answer.promise);
+		pick();
+		await settled();
+		const other = vi.fn(async () => true);
+		queueTurnSelection(id, { target: { model: { ...small, id: "other" }, nativeBackend: true, apply: other } });
+		session.setState({ contextUsage: { tokens: 9_000, contextWindow: 200_000, percent: 5 } });
+		answer.resolve({ type: "response", command: "compact", success: true, data: {} });
+		await vi.waitFor(() => expect(other).toHaveBeenCalledOnce());
+		expect(apply).not.toHaveBeenCalled();
+		expect(sent.filter(type => type === "compact")).toHaveLength(1);
+	});
+});

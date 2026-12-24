@@ -529,7 +529,7 @@ describe("ModelPicker pick", () => {
 		expect(setModelRole).not.toHaveBeenCalled();
 	});
 	it.each([false, true])(
-		"does not send an expired model change after a slow compaction finishes (streaming=%s)",
+		"compacts for as long as it takes before it switches to a smaller model (streaming=%s)",
 		async streaming => {
 			const pending = Promise.withResolvers<ReturnType<typeof ok>>();
 			const compact = vi.fn(() => pending.promise);
@@ -543,17 +543,30 @@ describe("ModelPicker pick", () => {
 			);
 			await switchProvider("openai");
 			const option = document.querySelector('[data-model-group="recent"] [role="option"]') as unknown as HTMLElement;
+			expect(option.querySelector("[data-model-compacts-first]")?.getAttribute("title")).toContain("then switches");
 			vi.useFakeTimers();
 			try {
 				await act(async () => option.click());
-				if (streaming) await act(async () => useSessionStore.setState({ isStreaming: false }));
+				expect(useUiStore.getState().modelPickerOpen).toBe(false);
+				if (streaming) {
+					expect(compact).not.toHaveBeenCalled();
+					await act(async () => useSessionStore.setState({ isStreaming: false }));
+				}
+				await act(async () => vi.dynamicImportSettled());
 				expect(compact).toHaveBeenCalledOnce();
+				// The time the switch itself gets to be confirmed does not run while the compaction does.
 				await act(async () => {
-					await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
+					await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS * 3);
 				});
-				expect(useModelStore.getState().nextTurn).toBeNull();
-				await act(async () => pending.resolve(ok({})));
+				expect(useModelStore.getState().nextTurn?.target?.model.id).toBe("gpt-5");
 				expect(setModel).not.toHaveBeenCalled();
+				await act(async () => {
+					pending.resolve(ok({}));
+					await vi.advanceTimersByTimeAsync(0);
+				});
+				expect(setModel).toHaveBeenCalledExactlyOnceWith("openai", "gpt-5");
+				expect(compact).toHaveBeenCalledOnce();
+				expect(useModelStore.getState().nextTurn).toBeNull();
 				expect(useSessionStore.getState().isCompacting).toBe(false);
 			} finally {
 				pending.resolve(ok({}));
