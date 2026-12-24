@@ -2901,7 +2901,7 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "bot-room",
 		area: "B",
-		title: "A bot group's room: its faces and menu, the Room and Items tabs, the posts and the post box",
+		title: "A bot group's room: its posts and its box, laid out as a session's chat",
 		open: async (page, look) => {
 			await ensureParityBot(page);
 			await page.evaluate(async () => {

@@ -72,7 +72,16 @@ export const CLOSED_FILE_VIEW: Pick<
  * What the side panel shows: a session view or one subagent's transcript (`panelSubagent`). The subagent view stays
  * out of `PANEL_TABS`, which feeds the default-view setting and the `panel.*` shortcuts.
  */
-export type InspectorTab = PanelTab | "work" | "agents" | "checks" | "bot-home" | "bot-chats" | "bot-settings";
+export type InspectorTab =
+	| PanelTab
+	| "work"
+	| "agents"
+	| "checks"
+	| "bot-home"
+	| "bot-chats"
+	| "bot-settings"
+	| "room-items"
+	| "room-members";
 
 /**
  * The view an ordinary (project) session's panel opens on: the Work summary (WorkSummaryPanel: worktree, todos,
@@ -130,6 +139,12 @@ export type PageDestination = Exclude<Destination, "session" | "tab">;
 /** The main area shows a tab of the strip: the session list docks beside it, where a destination page hides it. */
 export const showsStripTab = (state: { destination: string }): boolean =>
 	state.destination === "session" || state.destination === "tab";
+/** The bot group's page tab on screen (its id), whose side panel is the group's; null on anything else. */
+export const shownRoom = (state: Pick<UiStore, "destination" | "pageTab">): string | null =>
+	state.destination === "tab" && state.pageTab?.startsWith("room:") ? state.pageTab : null;
+/** The side panel stands beside a chat: a session's, or a bot group's. */
+export const showsPanel = (state: Pick<UiStore, "destination" | "pageTab">): boolean =>
+	state.destination === "session" || shownRoom(state) !== null;
 export type AgentsTab = "live" | "definitions" | "prs" | "github";
 export type InsightsTab = "stats" | "usage";
 export type InsightsStatsScope = "session" | "all";

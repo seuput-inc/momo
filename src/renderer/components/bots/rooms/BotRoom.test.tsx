@@ -43,10 +43,11 @@ const { sessionRuntimeStore } = await import("../../../stores/session-runtime-co
 const { SidebarBotGroups } = await import("../../layout/sidebar/SidebarBotGroups");
 const { BotDialogs } = await import("../BotDialogs");
 const { useBotDialogs } = await import("../bot-launch");
-const { pageTabId, usePageTabs } = await import("../../../stores/page-tabs");
+const { openPageTab, pageTabId, usePageTabs } = await import("../../../stores/page-tabs");
 const { useUiStore } = await import("../../../stores/ui");
 const { BotItems } = await import("../items/BotItems");
 const { BotRoom } = await import("./BotRoom");
+const { RoomPanel } = await import("./RoomPanel");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
 await Promise.all([import("../../dialogs/prompt/PromptSurface"), import("../../dialogs/prompt/QuestionCard")]);
@@ -111,7 +112,15 @@ Reflect.set(window, "omp", {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
-		itemsV2: async () => ({ protocol: 2, kind: "seed", version: "desk.1", open: [], counts: {}, bots: [] }),
+		itemsV2: async () => ({
+			protocol: 2,
+			kind: "seed",
+			version: "desk.1",
+			open: [],
+			counts: {},
+			bots: answer.bots,
+			rooms: answer.rooms,
+		}),
 		onItemsV2Changed: () => () => {},
 	},
 	ui: { respondExtensionUi, submitWorkQuestion: respondExtensionUi },
@@ -438,27 +447,45 @@ describe("a member that asks somewhere else", () => {
 });
 
 describe("a room's members", () => {
-	it("open their home chat or their settings from the header", async () => {
-		await draw(<BotRoom room={room()} />);
-		await click(button("Members"));
-		const items = $$('[role="menu"] button');
-		expect(items.map(entry => entry.textContent)).toEqual([
-			"Ada",
-			"Rex",
-			"Mina",
-			"Ada settings",
-			"Rex settings",
-			"Mina settings",
-			"Edit group…",
-		]);
-		await click(items[4]);
-		expect(usePageTabs.getState().tabs).toEqual([{ id: "bot:rex", kind: "bot", key: "rex", view: "settings" }]);
+	const showMembers = async (shown = room()) => {
+		useBotsStore.setState({ state: { ...answer, rooms: [shown] } });
+		await act(async () => openPageTab("room", shown.id));
+		await draw(<RoomPanel view="room-members" />);
+	};
+
+	it("open their home chat or their settings from the side panel", async () => {
+		await showMembers();
+		const rows = $$("[data-room-member]").map(row => row.getAttribute("data-room-member"));
+		expect(rows).toEqual(["ada", "rex", "mina"]);
+		await click(button("Rex settings"));
+		expect(usePageTabs.getState().tabs.at(-1)).toEqual({
+			id: "bot:rex",
+			kind: "bot",
+			key: "rex",
+			view: "settings",
+		});
 		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: "bot:rex" });
 		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("t-rex");
-		await click(button("Members"));
-		await click($$('[role="menu"] button')[1]);
+		await act(async () => openPageTab("room", "r1"));
+		await click($('[data-room-member="rex"] button'));
 		expect(open.mock.calls[0][0]).toMatchObject({ botHome: { id: "rex", rotate: false } });
 		expect(useUiStore.getState().destination).toBe("session");
+	});
+
+	it("say what they do while they answer, beside who answers and Edit group", async () => {
+		await showMembers(room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] }));
+		expect($('[data-room-member="rex"]')?.textContent).toContain("Starting");
+		expect($('[data-room-member="ada"]')?.textContent).not.toContain("Starting");
+		await act(async () => handlers($("[data-room-mode]")).onChange({ target: { value: "all" } }));
+		expect(command.mock.calls).toEqual([[{ action: "roomUpdate", id: "r1", replyMode: "all" }]]);
+		await click(button("Edit group…"));
+		expect(useBotDialogs.getState().dialog).toEqual({ kind: "group", room: "r1" });
+	});
+
+	it("leave the room itself nothing but the chat: no header, no tabs of its own", async () => {
+		await draw(<BotRoom room={room()} />);
+		expect($$('[data-bot-room] [role="tab"], [data-bot-room] header')).toEqual([]);
+		expect($("[data-bot-room] .omp-composer-shell [data-bot-room-box]")).not.toBeNull();
 	});
 
 	it("have their project named on the group's items, and only where there is one", async () => {
@@ -554,6 +581,11 @@ describe("making and changing a group", () => {
 		expect(leader()).toBe("Night crew (Desktop) first");
 		expect($("[data-bot-group-picked]")?.textContent).toBe("3 picked: Rex, Mina, Night crew");
 		expect($$("[data-bot-group-dialog] select")).toHaveLength(1);
+		// Two to a row where there is room, one on a phone; a long name or specialty is cut inside its cell.
+		const cell = $('[data-bot-group-member="far"]');
+		expect(cell?.parentElement?.className).toMatch(/grid-cols-1.*sm:grid-cols-2/);
+		expect(cell?.className).toContain("min-w-0");
+		expect(cell?.querySelector(".truncate")?.textContent).toBe("Night crew");
 	});
 
 	it("offers only this group's bots and those in no group", async () => {
@@ -578,6 +610,7 @@ describe("making and changing a group", () => {
 		await show([crew, room({ id: "r2", members: ["mina", "solo"] })]);
 		expect(offered()).toEqual([]);
 		expect($("[data-bot-group-none]")?.textContent).toBe("Every bot is already in a group.");
+		expect($("[data-bot-group-none]")?.className).toContain("sm:col-span-2");
 	});
 
 	it("saves the leader it shows when the one before is not listed", async () => {

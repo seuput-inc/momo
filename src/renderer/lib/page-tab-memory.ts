@@ -12,7 +12,7 @@ export interface PageTab {
 	kind: PageTabKind;
 	/** The room's id, or the bot's `botPageKey` (its paired host included). */
 	key: string;
-	/** Which of its views shows: `room` or `items`; `items`, `chats` or `settings`. */
+	/** Which of its views a bot's page shows: `items`, `chats` or `settings`. A room has one. */
 	view: string;
 }
 

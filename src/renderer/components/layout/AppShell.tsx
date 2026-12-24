@@ -34,7 +34,7 @@ import { ensureBots } from "../../stores/bots";
 import { usePageTabs } from "../../stores/page-tabs";
 import { useSessionStore } from "../../stores/session";
 import { tabPicks, useTabsStore } from "../../stores/tabs";
-import { type PageDestination, setSidebarDrawerMode, showsStripTab, useUiStore } from "../../stores/ui";
+import { type PageDestination, setSidebarDrawerMode, showsPanel, showsStripTab, useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
 import { preloadPromptList } from "../chat/viewport/ConversationNavigator";
 import { preloadTranscriptFind } from "../chat/viewport/TranscriptFind";
@@ -396,6 +396,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	const destination = useUiStore(s => s.destination);
 	const sidebarVisible = useUiStore(s => s.sidebarVisible);
 	const panelVisible = useUiStore(s => s.panelVisible);
+	const besideChat = useUiStore(showsPanel);
 	const panelSide = useUiStore(s => s.panelSide);
 	// Keeps `html[data-shell]` and the keyboard, long-press and back-gesture listeners alive for the whole page.
 	const shellMode = useShellMode();
@@ -440,7 +441,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	const onPage = !showsStripTab({ destination });
 	// The shell's own tour: nav rows, search, sessions, status bar, side panel (on the session view).
 	useFirstVisitTour("shell", onSession);
-	const panelOpen = onSession && panelVisible;
+	const panelOpen = besideChat && panelVisible;
 	// A very narrow desktop alternates between the session and its panel. Keep the mounted
 	// panel (including any unsaved editor) in place across the threshold.
 	const panelSheet = shellMode === "phone";

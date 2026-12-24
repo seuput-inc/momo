@@ -32,14 +32,7 @@ function Missing({ tab }: { tab: PageTab }) {
 function RoomTab({ tab }: { tab: PageTab }) {
 	const room = useBotsStore(s => s.state.rooms?.find(known => known.id === tab.key));
 	if (!room) return <Missing tab={tab} />;
-	return (
-		<BotRoom
-			key={room.id}
-			onTab={view => setPageTabView(tab.id, view)}
-			room={room}
-			tab={tab.view === "items" ? "items" : "room"}
-		/>
-	);
+	return <BotRoom key={room.id} room={room} />;
 }
 
 function BotTab({ tab }: { tab: PageTab }) {

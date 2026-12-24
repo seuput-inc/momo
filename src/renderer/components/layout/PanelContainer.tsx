@@ -13,13 +13,14 @@ import {
 	Puzzle,
 	Settings2,
 	Terminal,
+	UsersRound,
 	X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RAIL_PX } from "../../../shared/boot-shell-geometry";
 import type { SplitLeaf } from "../../../shared/split-layout";
 import { useActiveTabRouteReady } from "../../hooks/use-active-tab-route";
-import { useInspectorBot } from "../../hooks/use-chat-inspector";
+import { useInspectorBot, useInspectorRoom } from "../../hooks/use-chat-inspector";
 import { useCompactShell, useDrawerMode, useShellInput, useShellMode } from "../../hooks/use-shell-mode";
 import { useShownSplit } from "../../hooks/use-shown-split";
 import { activeComposerInput } from "../../lib/composer-focus";
@@ -28,14 +29,12 @@ import { useT } from "../../lib/i18n";
 import { actionShortcut } from "../../lib/keymap";
 import { SessionRuntimeProvider, sessionRuntime } from "../../stores/session-runtime-context";
 import { type PaneView, paneViewLeaf, useTabsStore } from "../../stores/tabs";
-import { CLOSED_FILE_VIEW, type InspectorTab, useUiStore } from "../../stores/ui";
-import { BotTabs } from "../bots/BotTabs";
-import type { BotPageTab } from "../bots/bot-page";
+import { CLOSED_FILE_VIEW, type InspectorTab, type PanelView, useUiStore } from "../../stores/ui";
 import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
 import type { DockedPanelShown } from "./DockedPanel";
 import { PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH, panelWidthBesideSession } from "./panel-dock-width";
-import { PanelViewSlot } from "./panel-view-slot";
+import { PanelStripSlot, PanelViewSlot } from "./panel-view-slot";
 import { loadSidebar, useDockedPanel } from "./sidebar-chunk";
 import { PaneViewElsewhere, usePaneViewsActive } from "./split-panes";
 
@@ -63,7 +62,7 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 	const t = useT();
 	const Dock = useDockedPanel();
 	const panelSide = useUiStore(s => s.panelSide);
-	const routeReady = useActiveTabRouteReady();
+	const routeReady = usePanelReady();
 	const [shown, setShown] = useState<DockedPanelShown | null>(null);
 	const asideRef = useRef<HTMLElement>(null);
 	const min = useShellInput() === "touch" ? PANEL_MIN_WIDTH_TOUCH : PANEL_MIN_WIDTH;
@@ -104,6 +103,12 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 	);
 }
 
+/** A room runs no session of its own: its panel never waits for the one under it. */
+function usePanelReady(): boolean {
+	const ready = useActiveTabRouteReady();
+	return useInspectorRoom() !== null || ready;
+}
+
 /** A project session's views; the Work summary first, the view it opens on (`PROJECT_DEFAULT_VIEW`). */
 const PROJECT_VIEWS = [
 	{ id: "work", labelKey: "panel.inspector.work", icon: ListTodo },
@@ -112,12 +117,17 @@ const PROJECT_VIEWS = [
 	{ id: "diff", labelKey: "panel.inspector.sourceControl", icon: GitBranch },
 	{ id: "checks", labelKey: "chat.work.copy.checks", icon: ListChecks },
 ] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
-/** A bot chat's views: the bot page's three tabs (`BotTabs`), each with the mark the phone's thumb bar draws. */
+/** A bot chat's views: the bot page's three tabs (`PanelStrip`), each with the mark the phone's thumb bar draws. */
 const BOT_VIEWS = [
-	{ id: "bot-home", tab: "items", labelKey: "bots.pane.items", icon: ClipboardList },
-	{ id: "bot-chats", tab: "chats", labelKey: "bots.pane.chats", icon: MessagesSquare },
-	{ id: "bot-settings", tab: "settings", labelKey: "bots.pane.settings", icon: Settings2 },
-] satisfies { id: InspectorTab; tab: BotPageTab; labelKey: string; icon: typeof Files }[];
+	{ id: "bot-home", labelKey: "bots.pane.items", icon: ClipboardList },
+	{ id: "bot-chats", labelKey: "bots.pane.chats", icon: MessagesSquare },
+	{ id: "bot-settings", labelKey: "bots.pane.settings", icon: Settings2 },
+] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
+/** A bot group's views, beside its room: the members' items in one list, and the members with what the group is set to. */
+const ROOM_VIEWS = [
+	{ id: "room-items", labelKey: "bots.pane.items", icon: ClipboardList },
+	{ id: "room-members", labelKey: "bots.groups.members", icon: UsersRound },
+] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
 const AUX_VIEWS = [
 	{ id: "terminal", labelKey: "panel.tabs.terminal", icon: Terminal },
 	{ id: "preview", labelKey: "panel.tabs.preview", icon: Globe },
@@ -135,15 +145,23 @@ const SUBAGENT_VIEW = { id: "subagent", labelKey: "panel.tabs.subagent", icon: B
 /** Not one of the switchable views either: an approved plugin panel opened from Settings › Plugins. */
 const PLUGIN_VIEW = { id: "plugin", labelKey: "panel.tabs.plugin", icon: Puzzle } as const;
 
+/** Beside a group's room only its own views, and the file or page a link in it opened: the rest are a session's. */
+const ROOM_PANEL_TABS: readonly string[] = [...ROOM_VIEWS.map(view => view.id), "files", "preview"];
+function usePanelTab(): PanelView {
+	const panelTab = useUiStore(s => s.panelTab);
+	return useInspectorRoom() && !ROOM_PANEL_TABS.includes(panelTab) ? "room-items" : panelTab;
+}
+
 function PanelHeader({ bare }: { bare?: boolean }) {
 	const t = useT();
-	const panelTab = useUiStore(s => s.panelTab);
+	const panelTab = usePanelTab();
 	const setPanelTab = useUiStore(s => s.setPanelTab);
 	const togglePanel = useUiStore(s => s.togglePanel);
 	const bot = useInspectorBot();
+	const room = useInspectorRoom();
 	const compact = useCompactShell();
 	const touch = useShellInput() === "touch";
-	const icons = bot ? WORKSPACE_VIEWS : compact ? COMPACT_PROJECT_VIEWS : PROJECT_VIEWS;
+	const icons = room ? ROOM_VIEWS : bot ? WORKSPACE_VIEWS : compact ? COMPACT_PROJECT_VIEWS : PROJECT_VIEWS;
 	const botView = bot && BOT_VIEWS.find(view => view.id === panelTab);
 	const selected = botView ?? icons.find(view => view.id === panelTab);
 	const current =
@@ -155,7 +173,7 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 	// The pressed view icon beside it already names the view, so the title is said only to screen readers; it shows
 	// where no icon says it (a phone's sheet, whose views are the tab bar under the thumb, and a subagent's transcript).
 	const iconNamed = !bare && !!selected;
-	const switcher = (!bare || bot) && (
+	const switcher = !room && (!bare || bot) && (
 		<div
 			aria-label={t(bot ? "panel.sessionTools" : "panel.primaryViews")}
 			role="group"
@@ -215,15 +233,14 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 				>
 					<span className={iconNamed ? "sr-only" : undefined}>{t(current.labelKey)}</span>
 				</span>
-				{bot && !bare && (
+				{(bot || room) && !bare && (
 					// The bot page's own strip, on the head's line: a column as wide as the head leaves, which the tabs fit into.
-					<div className="@container/bot-tabs no-drag flex min-w-0 flex-1 flex-col self-end" data-bot-views="">
-						<BotTabs
-							activeId={botView?.tab ?? null}
-							bot={bot}
-							className="border-b-0!"
-							onChange={tab => setPanelTab(BOT_VIEWS.find(view => view.tab === tab)?.id ?? "bot-home")}
-						/>
+					<div
+						className="@container/bot-tabs no-drag flex min-w-0 flex-1 flex-col self-end"
+						data-bot-views={bot ? "" : undefined}
+						data-room-views={room ? "" : undefined}
+					>
+						<PanelStripSlot bot={bot} panelTab={panelTab} />
 					</div>
 				)}
 				{!bot && switcher}
@@ -247,9 +264,10 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 /** The phone's view switcher: at the bottom of the full-screen panel, where a thumb is. */
 function PanelTabBar() {
 	const t = useT();
-	const panelTab = useUiStore(s => s.panelTab);
+	const panelTab = usePanelTab();
 	const setPanelTab = useUiStore(s => s.setPanelTab);
-	const views = useInspectorBot() ? BOT_VIEWS : COMPACT_PROJECT_VIEWS;
+	const bot = useInspectorBot();
+	const views = useInspectorRoom() ? ROOM_VIEWS : bot ? BOT_VIEWS : COMPACT_PROJECT_VIEWS;
 	return (
 		<nav aria-label={t("panel.primaryViews")} className="omp-panel-tabbar" data-panel-tabbar="">
 			{views.map(view => (
@@ -299,7 +317,8 @@ function usePaneViewElsewhere(panelTab: string, tabId: string | null): ViewLeaf 
 }
 
 function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | null) => void }) {
-	const panelTab = useUiStore(s => s.panelTab);
+	const panelTab = usePanelTab();
+	const room = useInspectorRoom();
 	const panelSubagent = useUiStore(s => s.panelSubagent);
 	const panelPlugin = useUiStore(s => s.panelPlugin);
 	const activeTabId = useTabsStore(s => s.activeTabId);
@@ -338,7 +357,7 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 						? `subagent:${panelSubagent?.tabId}:${panelSubagent?.agentId}`
 						: panelTab === "plugin"
 							? `plugin:${activeTabId ?? "no-tab"}:${panelPlugin?.plugin}:${panelPlugin?.id}`
-							: `${pinned?.tabId ?? activeTabId ?? "no-tab"}:${panelTab}`
+							: `${room ?? pinned?.tabId ?? activeTabId ?? "no-tab"}:${panelTab}`
 				}
 			>
 				{elsewhere ? (
@@ -366,7 +385,7 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 export function PanelContainer({ closing = false }: { closing?: boolean }) {
 	const t = useT();
 	const togglePanel = useUiStore(s => s.togglePanel);
-	const routeReady = useActiveTabRouteReady();
+	const routeReady = usePanelReady();
 	const shellMode = useShellMode();
 	const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null);
 	const views = (

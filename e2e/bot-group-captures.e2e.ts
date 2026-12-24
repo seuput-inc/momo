@@ -1,7 +1,8 @@
 /**
  * Opt-in captures of a bot group (`MOMO_BOT_GROUP_SHOTS=<dir>`, #1013), on the dev harness (`vite.harness.config.ts`,
  * `?quiet=bot-group`, `fixture-bot-group.ts`): the sidebar's groups, New group and Edit group, the room with two members
- * answering at once, its `@` list, items and members, and the group's and a bot's tabs in the strip (#1019); 1280×860 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
+ * answering at once beside its side panel (the group's items and its members; a phone's sheet), its `@` list, and the
+ * group's and a bot's tabs in the strip (#1019); 1440×900 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
  * Behaviour is covered by `BotRoom.test.tsx` and `service/work/tests/rooms.rs`.
  */
 import * as fs from "node:fs/promises";
@@ -37,7 +38,7 @@ test.afterAll(async () => {
 	await server?.close();
 });
 
-const SIZES = { desktop: { width: 1280, height: 860 }, mobile: { width: 390, height: 844 } } as const;
+const SIZES = { desktop: { width: 1440, height: 900 }, mobile: { width: 390, height: 844 } } as const;
 
 for (const theme of ["light", "dark"] as const)
 	for (const size of ["desktop", "mobile"] as const)
@@ -102,22 +103,23 @@ for (const theme of ["light", "dark"] as const)
 				await page.keyboard.press("Enter");
 				await expect(room.locator("textarea")).toHaveValue("@렉스 ");
 
-				await room.getByRole("tab").nth(1).click();
-				await expect(room.locator("[data-bot-item-project]").first()).toBeVisible();
+				// The panel beside the room: open on a wide window, a sheet from the bar's toggle on a phone.
+				if (mobile) await page.locator("[data-page-tab-bar] [data-panel-toggle] button").click();
+				const views = page.locator(mobile ? "[data-panel-tabbar]" : "[data-room-views]");
+				await expect(page.locator("[data-room-items] [data-bot-item-project]").first()).toBeVisible();
 				await shot("items");
-
-				await room.locator("[data-bot-room-header]").getByRole("button", { name: "멤버" }).click();
-				await page.getByRole("menu").waitFor();
-				await shot("member-menu");
-				await page.getByRole("menu").getByText("그룹 편집").click();
+				await views.getByText("멤버", { exact: true }).click();
+				const members = page.locator("[data-room-members]");
+				await expect(members.locator("[data-room-member]")).toHaveCount(3);
+				await shot("panel-members");
+				await members.getByRole("button", { name: "그룹 편집" }).click();
 				await dialog.waitFor();
 				await shot("edit");
 				await page.keyboard.press("Escape");
 				await dialog.waitFor({ state: "detached" });
 
 				// A member's settings open as a tab beside the group's (#1019); the strip keeps both, the list stays docked.
-				await room.locator("[data-bot-room-header]").getByRole("button", { name: "멤버" }).click();
-				await page.getByRole("menuitem", { name: "렉스 설정" }).click();
+				await members.getByRole("button", { name: "렉스 설정" }).click();
 				await expect(page.locator('[data-bot-settings="rex"]')).toBeVisible();
 				if (!mobile) await expect(page.locator("[data-page-tab-chip]")).toHaveCount(2);
 				await shot("tab-settings");
@@ -128,7 +130,6 @@ for (const theme of ["light", "dark"] as const)
 				await drawer();
 				await shot("tab-list");
 				await page.locator("[data-bot-group-row]").click();
-				await room.getByRole("tab").first().click();
 				await expect(room.locator("[data-bot-room-box]")).toBeVisible();
 				await shot("tab-room");
 				// A restart brings the tabs back in their places, with the one that was on screen.

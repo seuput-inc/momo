@@ -22,7 +22,9 @@ const block = (css: string, selector: string): string => {
 describe("Korean reading rules", () => {
 	it("are keyed to the document language, which the entries start as English", () => {
 		for (const html of entries) expect(html).toMatch(/<html lang="en"/);
-		expect(components).toContain(":root:lang(ko) .omp-transcript-editorial .omp-assistant-turn .markdown-body,");
+		expect(components).toContain(
+			":root:lang(ko) .omp-transcript-editorial :is(.omp-assistant-turn, .omp-room-text) .markdown-body,",
+		);
 		expect(components).toContain(":root:lang(ko) .omp-transcript-editorial .markdown-body :is(th, td) {");
 	});
 

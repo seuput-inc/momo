@@ -29,10 +29,7 @@ export function RoomAsks({ asks, roomId }: { asks: readonly RoomAsk[]; roomId: s
 	return (
 		<div className="empty:hidden" data-bot-room-asks>
 			{shown && (
-				<div
-					className="flex flex-col gap-1.5 border-t border-(--sc-line) px-3 pt-2"
-					data-bot-room-ask={shown.bot.id}
-				>
+				<div className="flex flex-col gap-1.5 pt-2" data-bot-room-ask={shown.bot.id}>
 					<p className="flex items-center gap-2 text-sc-sm font-medium">
 						<BotAvatar bot={shown.bot} mark="needsYou" size={20} />
 						<span className="min-w-0 truncate">{t("bots.groups.needsYou", { name: shown.bot.name })}</span>

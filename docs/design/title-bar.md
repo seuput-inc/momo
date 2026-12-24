@@ -40,7 +40,8 @@ dismissed tab.
 A bot group's room and a bot's page are tabs with no session behind them. The
 [page tab store](../../src/renderer/stores/page-tabs.ts) keeps their places among the session tabs,
 so dragging, stepping, closing and restoring treat both alike
-([tests](../../src/renderer/stores/page-tabs.test.ts)).
+([tests](../../src/renderer/stores/page-tabs.test.ts)). A room is laid out as a chat is, so the side
+panel stands beside it with the group's items and members and its button shows in the title bar.
 
 [Strip gestures](../../src/renderer/components/layout/use-strip-gestures.ts) support Shift for a
 range, Command or Control to toggle selection and Escape to cancel. The menu can close selected

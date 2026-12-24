@@ -1,6 +1,6 @@
 /**
  * A bot's three tabs, Items (its count of what needs the person; FK-B35), Chats and Settings: one strip for the bot's
- * page (`BotPane`) and the side panel of its chat (`PanelContainer`), so both name and order the same views.
+ * page (`BotPane`) and the side panel of its chat (`PanelStrip`), so both name and order the same views.
  *
  * The strip takes its parent's width: in a row, give it a `min-w-0 flex-1` column so it never pushes its neighbours
  * out. Inside a `@container/bot-tabs` under 190 px wide (the side panel at its narrowest) a count on Items makes the

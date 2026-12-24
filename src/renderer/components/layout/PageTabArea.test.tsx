@@ -66,6 +66,13 @@ it("gives a page without the strip the list's button and the tab's ✕", async (
 	expect($("[data-page-tab-bar]")?.textContent).toContain("Bot groups");
 	await act(async () => $("[data-page-tab-bar] button")?.click());
 	expect(useUiStore.getState().sidebarVisible).toBe(true);
+	// A room has the side panel's button, as a chat's bar does; a bot's page has no panel beside it.
+	useUiStore.setState({ panelVisible: false });
+	await act(async () => $("[data-page-tab-bar] [data-panel-toggle] button")?.click());
+	expect(useUiStore.getState().panelVisible).toBe(true);
+	await act(async () => $("[data-page-tab-close]")?.click());
+	await act(async () => openPageTab("bot", "ada"));
+	expect($("[data-page-tab-bar] [data-panel-toggle]")).toBeNull();
 	await act(async () => $("[data-page-tab-close]")?.click());
 	expect(usePageTabs.getState().tabs).toEqual([]);
 	expect(useUiStore.getState().destination).toBe("session");
