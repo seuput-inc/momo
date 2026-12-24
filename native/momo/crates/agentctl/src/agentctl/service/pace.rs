@@ -1,5 +1,5 @@
-//! A session's pace as a line says it (`session-pace.ts`: `Pace`, `waste`, `paceShort`, `paceLine`). Main reads the
-//! session file (`sessionPace`); only the wording is here. A pace is JSON-safe: a paired host sends it over the link.
+//! A session's pace as a line says it (`session-pace.ts`: `Pace`, `waste`, `paceShort`, `paceLine`). The
+//! journal is read and folded elsewhere (`sessions/pace.rs`); only the wording is here. A pace is JSON-safe: a paired host sends it over the link.
 
 use std::collections::BTreeMap;
 
@@ -53,7 +53,7 @@ pub struct Pace {
 }
 
 impl Pace {
-    /// What main answered `sessionPace` with; None when it is no pace.
+    /// What the host answered `sessionPace` with; None when it is no pace.
     pub fn from_value(value: Value) -> Option<Pace> {
         if value.is_null() {
             return None;

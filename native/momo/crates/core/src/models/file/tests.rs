@@ -296,9 +296,13 @@ async fn an_edit_keeps_comments_layout_and_unrendered_fields() {
 }
 
 #[tokio::test]
-async fn the_editor_skeleton_takes_a_provider_as_block_yaml() {
+async fn a_commented_empty_file_takes_a_provider_as_block_yaml() {
     let dir = folder("skeleton");
-    fs::write(models_path(&dir), SKELETON).unwrap();
+    fs::write(
+        models_path(&dir),
+        "# Custom model providers.\nproviders: {}\n",
+    )
+    .unwrap();
     let stock = Fake::new();
     let mut input = minimal_map();
     input.insert(
@@ -507,46 +511,6 @@ async fn a_file_edited_elsewhere_during_a_save_is_kept() {
         fault.message
     );
     assert_eq!(saved(&dir).0, edited);
-}
-
-#[tokio::test]
-async fn the_text_editors_save_is_checked() {
-    let dir = folder("text");
-    let stock = Fake {
-        normalize: thinking_ranges,
-        ..Fake::new()
-    };
-    let opened = text(&dir).unwrap();
-    assert_eq!((opened.text.as_str(), opened.exists), (SKELETON, false));
-    let duplicate = "providers:\n  a: {api: x}\n  a: {api: y}\n".to_owned();
-    let fault = save_text(&stock, &dir, duplicate, &opened.stamp)
-        .await
-        .unwrap_err();
-    assert_eq!(fault.code, "invalid_content");
-    assert!(fault.message.contains("unique"), "{}", fault.message);
-    let unclosed = "providers:\n  a: [1, 2\n".to_owned();
-    assert_eq!(
-        save_text(&stock, &dir, unclosed, &opened.stamp)
-            .await
-            .unwrap_err()
-            .code,
-        "invalid_content"
-    );
-    assert!(!models_path(&dir).exists());
-    let typed = "# mine\nproviders:\n  p:\n    api: openai-completions\n    models:\n      - id: m\n        thinking: {mode: effort, minLevel: low, maxLevel: high}\n".to_owned();
-    let stamp_after = save_text(&stock, &dir, typed, &opened.stamp).await.unwrap();
-    let reopened = text(&dir).unwrap();
-    assert_eq!(reopened.stamp, stamp_after);
-    assert!(reopened.text.starts_with("# mine\n"));
-    assert_eq!(
-        read_json(&reopened.text)["providers"]["p"]["models"][0]["thinking"]["efforts"],
-        json!(["low", "medium", "high"])
-    );
-    let stale = save_text(&stock, &dir, SKELETON.to_owned(), &opened.stamp)
-        .await
-        .unwrap_err();
-    assert_eq!(stale.code, "invalid_content");
-    assert!(stale.message.contains("changed on disk"));
 }
 
 #[tokio::test]

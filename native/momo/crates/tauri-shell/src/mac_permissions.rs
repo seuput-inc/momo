@@ -1,11 +1,10 @@
 //! `macPermissions.*` (PROTOCOL.md §9): the macOS grants Momo shows in Settings › Device permissions and a failed
-//! computer-use step, and the asks Momo makes on its own. They were `src/main/mac-permissions.ts`; TCC reads and asks
-//! belong to the signed app (TCC's responsible process), so the shell keeps them, with the once-each memory
-//! (`macPermissionsRequested` of `<userData>/prefs.json`, written through the core's `prefs.update`).
+//! computer-use step. They were `src/main/mac-permissions.ts`; TCC reads and asks belong to the signed app (TCC's
+//! responsible process), so the shell keeps them. Momo never asks on its own: only the person's button does.
 //!
 //! - `macPermissions.status {agentDesktop?}` → the status object, or null off macOS.
 //! - `macPermissions.request {permission, paneOnly?, agentDesktop?}` → the status after the ask and the pane.
-//! - `macPermissions.askMissing {agentDesktop?}` → `{asked}`: what this automatic pass asked macOS for.
+//! - `macPermissions.openPane {pane}` → null once the pane is on its way: `ui.open_system_privacy` for an agent.
 //!
 //! `agentDesktop` is the executable sessions run (bundled, or a newer managed copy; main picks it through the core's
 //! `setup.pickAgentDesktop`), or null. Every call runs on a worker thread: agent-desktop may take seconds.
@@ -14,18 +13,13 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
 use crate::host::Call;
 use crate::wire::WireError;
 
-/// The pref that keeps what Momo asked macOS for on its own, once each: a person who declines is not asked again at
-/// the next launch (Settings › Device permissions keeps the state and the button).
-pub const REQUESTED_PREF: &str = "macPermissionsRequested";
-
-/// The two grants a computer-use step needs, asked automatically (`COMPUTER_USE_PERMISSIONS`).
+/// The two grants a computer-use step needs (`COMPUTER_USE_PERMISSIONS`).
 const COMPUTER_USE: [&str; 2] = ["accessibility", "screen"];
 
 /// Every permission Settings lists (`MAC_PERMISSIONS`, `src/shared/mac-permissions.ts`).
@@ -38,7 +32,7 @@ const ALL: [&str; 6] = [
     "microphone",
 ];
 
-/// The OS and the stored pref, as the decisions below read them. Each call may block.
+/// The OS, as the decisions below read it. Each call may block.
 pub(crate) trait Mac {
     /// Runs `agent-desktop` with `args`; its stdout, or why it could not run, exited non-zero or outlasted its bound.
     fn run(&self, executable: &Path, args: &[&str]) -> Result<String, String>;
@@ -49,34 +43,12 @@ pub(crate) trait Mac {
     /// Read microphone access or request it. None when unknown.
     fn microphone_permission(&self, request: bool) -> Option<bool>;
     fn open_pane(&self, url: &str);
-    /// The stored `macPermissionsRequested`.
-    fn requested(&self) -> Value;
-    fn set_requested(&self, value: Value);
-}
-
-/// What one process remembers between automatic passes.
-#[derive(Default)]
-pub(crate) struct Asker {
-    /// Accessibility was asked by this process: Screen Recording waits until it is granted, or until a later launch.
-    accessibility_asked_now: bool,
-    /// Every permission is granted or was asked: no automatic pass has anything left to do.
-    settled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ComputerUse {
     accessibility: Option<bool>,
     screen: Option<bool>,
-}
-
-impl ComputerUse {
-    fn get(&self, permission: &str) -> Option<bool> {
-        if permission == "accessibility" {
-            self.accessibility
-        } else {
-            self.screen
-        }
-    }
 }
 
 /// `agent-desktop permissions` as it prints it: `{data: {accessibility: {state}, screen_recording: {state}}}`.
@@ -93,17 +65,23 @@ fn parse_agent_desktop(stdout: &str) -> Option<ComputerUse> {
     })
 }
 
-/// The System Settings pane with `permission`'s switch (`privacyPaneUrl`, `src/shared/agent-control.ts`).
-fn pane_url(permission: &str) -> String {
-    let anchor = match permission {
+/// The System Settings pane with a permission's switch, by Settings' name for it or the one `ui.open_system_privacy`
+/// lists (`agentctl/app/catalog.rs`). None for a name neither has.
+fn pane_url(name: &str) -> Option<String> {
+    let anchor = match name {
         "accessibility" => "Privacy_Accessibility",
-        "screen" => "Privacy_ScreenCapture",
+        "screen" | "screen_recording" => "Privacy_ScreenCapture",
+        "input_monitoring" => "Privacy_ListenEvent",
         "automation" => "Privacy_Automation",
         "full_disk_access" => "Privacy_AllFiles",
         "files_and_folders" => "Privacy_FilesAndFolders",
-        _ => "Privacy_Microphone",
+        "microphone" => "Privacy_Microphone",
+        "camera" => "Privacy_Camera",
+        _ => return None,
     };
-    format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")
+    Some(format!(
+        "x-apple.systempreferences:com.apple.preference.security?{anchor}"
+    ))
 }
 
 /// Accessibility and Screen & System Audio Recording for computer use. Both engines run under Momo, so macOS checks
@@ -138,33 +116,13 @@ pub(crate) fn status(mac: &dyn Mac, agent_desktop: Option<&Path>) -> Value {
 
 /// Asks macOS for one computer-use grant. Accessibility through the prompting trust check; Screen Recording through
 /// `agent-desktop permissions --request`, whose request reaches tccd as Momo's (it lists Momo and shows the prompt; a
-/// capture request from the shell itself never did, measured on macOS 27). False when there was nothing to ask with.
-fn ask(mac: &dyn Mac, permission: &str, agent_desktop: Option<&Path>) -> Result<bool, String> {
+/// capture request from the shell itself never did, measured on macOS 27).
+fn ask(mac: &dyn Mac, permission: &str, agent_desktop: Option<&Path>) {
     if permission == "accessibility" {
         mac.accessibility_trusted(true);
-        return Ok(true);
-    }
-    let Some(exe) = agent_desktop else {
-        return Ok(false);
-    };
-    mac.run(exe, &["permissions", "--request"])?;
-    Ok(true)
-}
-
-fn requested(mac: &dyn Mac) -> Vec<&'static str> {
-    let stored = mac.requested();
-    let list = stored.as_array();
-    COMPUTER_USE
-        .into_iter()
-        .filter(|p| list.is_some_and(|l| l.iter().any(|v| v == p)))
-        .collect()
-}
-
-fn remember(mac: &dyn Mac, permission: &'static str) {
-    let mut list = requested(mac);
-    if !list.contains(&permission) {
-        list.push(permission);
-        mac.set_requested(json!(list));
+    } else if let Some(exe) = agent_desktop {
+        // One that could not ask leaves the pane, which opens either way.
+        let _ = mac.run(exe, &["permissions", "--request"]);
     }
 }
 
@@ -178,68 +136,16 @@ pub(crate) fn request(
 ) -> Value {
     if !pane_only {
         if let Some(asked) = COMPUTER_USE.into_iter().find(|p| *p == permission) {
-            let _ = ask(mac, asked, agent_desktop);
-            remember(mac, asked);
+            ask(mac, asked, agent_desktop);
         } else if permission == "microphone" && mac.microphone_permission(true) == Some(true) {
             return status(mac, agent_desktop);
         }
     }
-    mac.open_pane(&pane_url(permission));
+    if let Some(url) = pane_url(permission) {
+        mac.open_pane(&url);
+    }
     status(mac, agent_desktop)
 }
-
-impl Asker {
-    /// Asks macOS for a missing permission Momo never asked for, so its prompt reaches the person without a hunt
-    /// through Settings; main calls it after the first tab and whenever a Momo window gains focus. macOS shows one
-    /// permission prompt at a time, and a request made while one is up leaves no record (measured 6 Nov 2026), so one
-    /// at a time: Accessibility first; Screen Recording once Accessibility is granted (the focus after the person
-    /// turns it on), or at a later launch when it was declined. One that could not be asked (no agent-desktop to
-    /// run) waits for a later pass. Returns what it asked.
-    pub(crate) fn ask_missing(
-        &mut self,
-        mac: &dyn Mac,
-        agent_desktop: Option<&Path>,
-    ) -> Result<Vec<&'static str>, String> {
-        if self.settled {
-            return Ok(vec![]);
-        }
-        let asked_before = requested(mac);
-        if COMPUTER_USE.iter().all(|p| asked_before.contains(p)) {
-            return Ok(vec![]);
-        }
-        let status = computer_status(mac, agent_desktop);
-        // Nothing left to ask in this process: later focus events spawn nothing.
-        if COMPUTER_USE
-            .iter()
-            .all(|p| status.get(p) == Some(true) || asked_before.contains(p))
-        {
-            self.settled = true;
-            return Ok(vec![]);
-        }
-        if status.accessibility == Some(false) && !asked_before.contains(&"accessibility") {
-            ask(mac, "accessibility", agent_desktop)?;
-            remember(mac, "accessibility");
-            self.accessibility_asked_now = true;
-            return Ok(vec!["accessibility"]);
-        }
-        let accessibility_answered =
-            status.accessibility == Some(true) || !self.accessibility_asked_now;
-        if status.screen != Some(false)
-            || asked_before.contains(&"screen")
-            || !accessibility_answered
-        {
-            return Ok(vec![]);
-        }
-        if !ask(mac, "screen", agent_desktop)? {
-            return Ok(vec![]);
-        }
-        remember(mac, "screen");
-        Ok(vec!["screen"])
-    }
-}
-
-/// This process's automatic passes, one at a time: focus events can come faster than agent-desktop answers.
-static ASKER: Mutex<Option<Asker>> = Mutex::new(None);
 
 fn agent_desktop_param(params: &Value) -> Option<&Path> {
     params["agentDesktop"]
@@ -248,8 +154,19 @@ fn agent_desktop_param(params: &Value) -> Option<&Path> {
         .map(Path::new)
 }
 
-/// Settings and a hosted tab use the same worker-side implementation. Only the launch path asks automatically.
+/// Settings and a hosted tab use the same worker-side implementation.
 pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError> {
+    if method == "macPermissions.openPane" {
+        let url = params["pane"]
+            .as_str()
+            .and_then(pane_url)
+            .ok_or_else(|| WireError::invalid("Unknown Privacy & Security pane"))?;
+        #[cfg(target_os = "macos")]
+        os::Os.open_pane(&url);
+        #[cfg(not(target_os = "macos"))]
+        let _ = url;
+        return Ok(Value::Null);
+    }
     let permission = match method {
         "macPermissions.status" => None,
         "macPermissions.request" => Some(
@@ -279,7 +196,7 @@ pub fn handle(call: Call) {
     let method = call.method.clone();
     if !matches!(
         method.as_str(),
-        "macPermissions.status" | "macPermissions.request" | "macPermissions.askMissing"
+        "macPermissions.status" | "macPermissions.request" | "macPermissions.openPane"
     ) {
         call.unsupported();
         return;
@@ -296,27 +213,9 @@ pub fn handle(call: Call) {
 }
 
 fn serve(call: Call) {
-    if call.method != "macPermissions.askMissing" {
-        return match core_ask(&call.method, &call.params) {
-            Ok(value) => call.ok(value),
-            Err(error) => call.err(&error.code, error.message),
-        };
-    }
-    #[cfg(not(target_os = "macos"))]
-    call.ok(json!({"asked": []}));
-    #[cfg(target_os = "macos")]
-    {
-        let Ok(mut slot) = ASKER.try_lock() else {
-            call.ok(json!({"asked": []}));
-            return;
-        };
-        match slot
-            .get_or_insert_with(Asker::default)
-            .ask_missing(&os::Os, agent_desktop_param(&call.params))
-        {
-            Ok(asked) => call.ok(json!({"asked": asked})),
-            Err(error) => call.err("failed", error),
-        }
+    match core_ask(&call.method, &call.params) {
+        Ok(value) => call.ok(value),
+        Err(error) => call.err(&error.code, error.message),
     }
 }
 
@@ -328,7 +227,7 @@ mod os {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use shell_core::sys_mac::desk as native;
 
@@ -410,33 +309,6 @@ mod os {
                 }
             });
         }
-
-        fn requested(&self) -> Value {
-            crate::core_ipc::prefs_file()
-                .and_then(|file| std::fs::read(file).ok())
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .map(|prefs| prefs[super::REQUESTED_PREF].clone())
-                .unwrap_or(Value::Null)
-        }
-
-        fn set_requested(&self, value: Value) {
-            let Some(file) = crate::core_ipc::prefs_file() else {
-                return;
-            };
-            let written = crate::core_ipc::call_method(
-                "prefs.update",
-                json!({"file": file, "key": super::REQUESTED_PREF, "value": value}),
-            )
-            .map_err(|error| error.to_string())
-            .and_then(|pending| {
-                pending
-                    .blocking_wait_for(Duration::from_secs(10))
-                    .map_err(|e| e.to_string())
-            });
-            if let Err(error) = written {
-                crate::log::log("macPermissions.remember_failed", json!({"error": error}));
-            }
-        }
     }
 }
 
@@ -459,7 +331,6 @@ mod tests {
     struct Fake {
         accessibility: RefCell<bool>,
         screen: RefCell<bool>,
-        stored: RefCell<Value>,
         runs: RefCell<Vec<Vec<String>>>,
         panes: RefCell<Vec<String>>,
         trust_prompts: RefCell<Vec<bool>>,
@@ -474,7 +345,6 @@ mod tests {
             Self {
                 accessibility: RefCell::new(true),
                 screen: RefCell::new(false),
-                stored: RefCell::new(Value::Null),
                 runs: RefCell::default(),
                 panes: RefCell::default(),
                 trust_prompts: RefCell::default(),
@@ -520,12 +390,6 @@ mod tests {
         }
         fn open_pane(&self, url: &str) {
             self.panes.borrow_mut().push(url.to_string());
-        }
-        fn requested(&self) -> Value {
-            self.stored.borrow().clone()
-        }
-        fn set_requested(&self, value: Value) {
-            *self.stored.borrow_mut() = value;
         }
     }
 
@@ -579,8 +443,6 @@ mod tests {
                 "automation": null, "full_disk_access": null, "files_and_folders": null})
         );
         assert_eq!(*mac.microphone_calls.borrow(), [false]);
-        let mut asker = Asker::default();
-        assert!(asker.ask_missing(&mac, exe()).unwrap().is_empty());
     }
 
     #[test]
@@ -605,91 +467,8 @@ mod tests {
     }
 
     #[test]
-    fn ask_missing_asks_once_and_a_decline_is_not_asked_again() {
-        let mac = Fake::new();
-        assert_eq!(
-            Asker::default().ask_missing(&mac, exe()).unwrap(),
-            vec!["screen"]
-        );
-        assert_eq!(*mac.stored.borrow(), json!(["screen"]));
-        mac.runs.borrow_mut().clear();
-        // The next launch: still declined, nothing asked, and no System Settings opened at launch.
-        assert!(
-            Asker::default()
-                .ask_missing(&mac, exe())
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(*mac.runs.borrow(), vec![vec![AGENT_DESKTOP, "permissions"]]);
-        assert!(mac.panes.borrow().is_empty());
-    }
-
-    #[test]
-    fn ask_missing_asks_accessibility_with_the_prompting_check() {
-        let mac = Fake::new();
-        *mac.accessibility.borrow_mut() = false;
-        *mac.screen.borrow_mut() = true;
-        assert_eq!(
-            Asker::default().ask_missing(&mac, exe()).unwrap(),
-            vec!["accessibility"]
-        );
-        assert!(mac.trust_prompts.borrow().contains(&true));
-        assert_eq!(mac.requests(), 0);
-    }
-
-    #[test]
-    fn ask_missing_asks_one_at_a_time() {
-        let mac = Fake::new();
-        *mac.accessibility.borrow_mut() = false;
-        let mut asker = Asker::default();
-        assert_eq!(
-            asker.ask_missing(&mac, exe()).unwrap(),
-            vec!["accessibility"]
-        );
-        // macOS's Accessibility prompt is up: a focus now asks nothing.
-        assert!(asker.ask_missing(&mac, exe()).unwrap().is_empty());
-        assert_eq!(mac.requests(), 0);
-        *mac.accessibility.borrow_mut() = true;
-        assert_eq!(asker.ask_missing(&mac, exe()).unwrap(), vec!["screen"]);
-        assert_eq!(mac.requests(), 1);
-
-        // Declined instead: the next launch asks Screen Recording, and Accessibility is not asked again.
-        let declined = Fake::new();
-        *declined.accessibility.borrow_mut() = false;
-        let mut first = Asker::default();
-        assert_eq!(
-            first.ask_missing(&declined, exe()).unwrap(),
-            vec!["accessibility"]
-        );
-        assert!(first.ask_missing(&declined, exe()).unwrap().is_empty());
-        assert_eq!(
-            Asker::default().ask_missing(&declined, exe()).unwrap(),
-            vec!["screen"]
-        );
-        assert_eq!(
-            declined
-                .trust_prompts
-                .borrow()
-                .iter()
-                .filter(|p| **p)
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn ask_missing_waits_for_an_agent_desktop_to_ask_screen() {
-        let mac = Fake::new();
-        let mut asker = Asker::default();
-        assert!(asker.ask_missing(&mac, None).unwrap().is_empty());
-        assert_eq!(*mac.stored.borrow(), Value::Null);
-        assert_eq!(asker.ask_missing(&mac, exe()).unwrap(), vec!["screen"]);
-    }
-
-    #[test]
     fn request_asks_again_after_a_decline_and_opens_the_pane() {
         let mac = Fake::new();
-        *mac.stored.borrow_mut() = json!(["screen"]);
         let read = request(&mac, "screen", false, exe());
         assert_eq!(read["screen"], json!(false));
         assert_eq!(
@@ -706,11 +485,10 @@ mod tests {
     }
 
     #[test]
-    fn request_still_opens_the_pane_without_agent_desktop_and_remembers() {
+    fn request_still_opens_the_pane_without_agent_desktop() {
         let mac = Fake::new();
         request(&mac, "screen", false, None);
         assert_eq!(mac.panes.borrow().len(), 1);
-        assert_eq!(*mac.stored.borrow(), json!(["screen"]));
         let a = Fake::new();
         *a.accessibility.borrow_mut() = false;
         request(&a, "accessibility", false, exe());
@@ -719,5 +497,26 @@ mod tests {
             *a.panes.borrow(),
             vec!["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]
         );
+    }
+
+    #[test]
+    fn an_agent_opens_only_a_listed_pane() {
+        for (pane, anchor) in [
+            ("accessibility", "Privacy_Accessibility"),
+            ("screen_recording", "Privacy_ScreenCapture"),
+            ("input_monitoring", "Privacy_ListenEvent"),
+            ("automation", "Privacy_Automation"),
+            ("full_disk_access", "Privacy_AllFiles"),
+            ("files_and_folders", "Privacy_FilesAndFolders"),
+            ("microphone", "Privacy_Microphone"),
+            ("camera", "Privacy_Camera"),
+        ] {
+            assert!(pane_url(pane).unwrap().ends_with(anchor), "{pane}");
+        }
+        assert!(ALL.into_iter().all(|name| pane_url(name).is_some()));
+        for pane in [json!({}), json!({"pane":"x-apple.systempreferences:other"})] {
+            let refused = core_ask("macPermissions.openPane", &pane).unwrap_err();
+            assert_eq!(refused.code, "invalid");
+        }
     }
 }

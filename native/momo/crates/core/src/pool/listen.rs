@@ -987,34 +987,52 @@ impl Ctx {
             });
             self.start_or_restart(tab, "restart", file).await?;
         } else {
-            // The native desktop has no main process consuming reloadExtensions.
-            // Use the captured lane, after the pool's existing busy-turn fence.
-            if plan["mcp"].is_object()
-                && let Some(lane) = self.with(|pool| {
-                    pool.desktop.as_ref()?;
-                    let entry = pool.entry(tab)?;
-                    (entry.seq == seq
-                        && entry.backend.unwrap_or(crate::agent::BackendId::Omp)
-                            == crate::agent::BackendId::Omp)
-                        .then(|| entry.local_lane.clone())
-                        .flatten()
-                })
+            // What the running omp picks up without a restart: plugin state first, then the MCP servers whose package
+            // changed, then the MCP configuration. Over the captured lane, after the pool's own busy-turn fence.
+            let mut calls = Vec::new();
+            if plan["reload"] == true {
+                calls.push(("extension_update.reload", json!({})));
+            }
+            if plan["reconnect"]
+                .as_array()
+                .is_some_and(|names| !names.is_empty())
             {
-                let params = if plan["mcp"]["all"] == true {
-                    json!({})
-                } else {
-                    json!({"names":plan["mcp"]["names"]})
-                };
+                calls.push((
+                    "extension_update.reconnect",
+                    json!({"names": plan["reconnect"]}),
+                ));
+            }
+            if plan["mcp"].is_object() {
+                calls.push((
+                    "mcp_sync",
+                    if plan["mcp"]["all"] == true {
+                        json!({})
+                    } else {
+                        json!({"names": plan["mcp"]["names"]})
+                    },
+                ));
+            }
+            let lane = self.with(|pool| {
+                pool.desktop.as_ref()?;
+                let entry = pool.entry(tab)?;
+                (entry.seq == seq
+                    && entry.backend.unwrap_or(crate::agent::BackendId::Omp)
+                        == crate::agent::BackendId::Omp)
+                    .then(|| entry.local_lane.clone())
+                    .flatten()
+            });
+            if let Some(lane) = lane {
                 tokio::spawn(async move {
-                    if let Err(error) = lane
-                        .bridge("mcp_sync", &params, std::time::Duration::from_secs(120))
-                        .await
-                    {
-                        eprintln!("momo-core: MCP sync failed: {}", error.code);
+                    for (method, params) in calls {
+                        if let Err(error) = lane
+                            .bridge(method, &params, std::time::Duration::from_secs(120))
+                            .await
+                        {
+                            eprintln!("momo-core: {method} failed: {}", error.code);
+                        }
                     }
                 });
             }
-            self.push(&json!({"k": "reloadExtensions", "tab": tab, "plan": plan}));
         }
         Ok(())
     }

@@ -1,27 +1,14 @@
-//! The host side of a bot folder move. Sleep and restart act on main's live sidecars in the same
-//! tick as the pool read. The synchronous hub supplies their targets; filesystem recovery runs on
-//! the blocking pool and only asks for the stored session list when the old file is missing.
+//! The host side of a bot folder move: which tabs it stops, moves and starts again. The desktop
+//! (`core/src/pool/desktop_control/callbacks/bot_move.rs`) supplies the pool's rows and acts on the answer.
+//! Filesystem recovery runs on the blocking pool and only needs the stored session list when the old file is missing.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub use super::runtime::bot_cleanup::plan as cleanup;
-use crate::hub::{Kind, Outcome, params};
-use crate::server::{Fault, Registry, Reply};
+use crate::server::Fault;
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-pub const KIND: Kind = Kind {
-    name: "agentHost",
-    open: |_, _, _| Ok(()),
-    call: |_, method, raw| {
-        Outcome::Now(match method {
-            "cleanup" => cleanup(raw),
-            _ => params(raw).and_then(|query| tabs(method, query)),
-        })
-    },
-    close: |_| {},
-};
 
 fn refused(message: impl Into<String>) -> Fault {
     Fault::new("bot_folder", message)
@@ -63,6 +50,14 @@ fn folder_key(path: &str) -> String {
     } else {
         resolved
     }
+}
+
+/// `release`, `released`, `relocate` and `restart` over the pool's `rows`.
+pub fn plan(method: &str, query: Value) -> Result<Value, Fault> {
+    tabs(
+        method,
+        serde_json::from_value(query).map_err(Fault::invalid_params)?,
+    )
 }
 
 fn tabs(method: &str, query: Query) -> Result<Value, Fault> {
@@ -195,27 +190,15 @@ fn relocated_session(lookup: Lookup) -> Result<Value, Fault> {
     }
 }
 
-pub(super) fn register(registry: &mut Registry) {
-    momo_base::handle!(
-        registry,
-        "agentControl.relocatedSession",
-        |call| async move {
-            let input = call.params()?;
-            let found =
-                crate::server::on_pool(move || relocated_session(input), "Session lookup panicked")
-                    .await??;
-            Reply::json(&found)
-        }
-    );
+/// `{exists}` for a session still at its old path, else `{path}`: the one `stored` row an earlier pass moved it to.
+pub async fn relocated(lookup: Value) -> Result<Value, Fault> {
+    let lookup = serde_json::from_value(lookup).map_err(Fault::invalid_params)?;
+    crate::server::on_pool(move || relocated_session(lookup), "Session lookup panicked").await?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn plan(method: &str, query: Value) -> Result<Value, Fault> {
-        tabs(method, serde_json::from_value(query).unwrap())
-    }
 
     #[test]
     fn release_and_recheck_use_the_first_local_view_in_the_folder() {

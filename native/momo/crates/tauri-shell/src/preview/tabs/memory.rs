@@ -1,7 +1,8 @@
 //! Preview Memory Saver's rules. After Orca's browser-page-idle-episode, urgent-discard and discard-protection rules
 //! (stablyai/orca d75eb51c, MIT). The tab table (`table.rs`) reads the page's live facts and frees or wakes it; these
 //! rules decide which hidden page goes when, and what keeps one. Moved from the core's `previewMemory` hub kind with
-//! the tab table (B3-50): main only forwards the policy, sleep and memory pressure (`previewTabs.memory`).
+//! the tab table (B3-50). The shell gives them the setting (`saver_prefs`) and the computer's sleep (`power`), the
+//! core's memory watch a critical level (`previewTabs.memory`).
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

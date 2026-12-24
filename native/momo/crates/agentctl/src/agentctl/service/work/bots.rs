@@ -437,6 +437,7 @@ impl AgentControl {
     /// Something of the bots or their items changed: held mail follows the pauses, paired devices hear what changed of
     /// this computer's bots (`botsShared`, nothing when nothing they get changed), and main hears the new state.
     pub fn bots_changed(&self) {
+        self.release_home_threads();
         self.hold_paused();
         self.items_v2_changed(true, true);
         self.legacy_bots_changed();

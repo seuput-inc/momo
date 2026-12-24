@@ -316,22 +316,45 @@ fn path_base_name(file: &str) -> &str {
         .unwrap_or(file)
 }
 
+/// `<name>` of an older Momo's worktree folder `gui-<name>-<hash7>`.
+fn legacy_worktree_name(folder: &str) -> Option<&str> {
+    let rest = path_base_name(folder).strip_prefix("gui-")?;
+    let (slug, hash) = rest.rsplit_once('-')?;
+    (!slug.is_empty()
+        && hash.len() == 7
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then_some(slug)
+}
+
 fn worktree_folder_slug(folder: &str) -> String {
-    let name = path_base_name(folder);
-    if let Some(rest) = name.strip_prefix("gui-")
-        && rest.len() > 8
-        && rest.as_bytes()[rest.len() - 8] == b'-'
-    {
-        let (slug, hash) = (&rest[..rest.len() - 8], &rest[rest.len() - 7..]);
-        if !slug.is_empty()
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return slug.to_owned();
-        }
+    legacy_worktree_name(folder)
+        .unwrap_or_else(|| path_base_name(folder))
+        .to_owned()
+}
+
+/// Whether a folder is named like a checkout Momo made, `…/momo/workspaces/<repo>/<name>` or an older
+/// `gui-<name>-<hash7>` (`isMomoWorktreeFolder`, `src/shared/project-origin.ts`, whose cases the test shares): one that
+/// is gone was a worktree, never a project. A paired computer's folder too, so only the name can say.
+pub fn is_momo_worktree_folder(folder: &str) -> bool {
+    if legacy_worktree_name(folder).is_some() {
+        return true;
     }
-    name.to_owned()
+    let windows = folder.contains('\\') || folder.as_bytes().get(1) == Some(&b':');
+    let mut parts = folder
+        .strip_suffix(['/', '\\'])
+        .unwrap_or(folder)
+        .rsplit(['/', '\\']);
+    let (name, repo) = (parts.next(), parts.next());
+    let is = |part: Option<&str>, wanted: &str| {
+        part.is_some_and(|part| part == wanted || windows && part.eq_ignore_ascii_case(wanted))
+    };
+    name.is_some_and(|part| !part.is_empty())
+        && repo.is_some_and(|part| !part.is_empty())
+        && is(parts.next(), "workspaces")
+        && is(parts.next(), "momo")
+        && parts.next().is_some()
 }
 
 fn project_origin_value(origin: &Project) -> Value {
@@ -965,6 +988,28 @@ mod tests {
         assert!(later[&folders[0]]["worktree"].is_object());
         assert!(later[&folders[0]]["worktree"]["branch"].is_null());
         assert_eq!(starts(), 3, "one new listing and the detached checkout");
+    }
+
+    #[test]
+    fn a_momo_worktree_is_known_by_its_folder_alone() {
+        for folder in [
+            "/Users/me/momo/workspaces/app/fix-login",
+            "C:\\Users\\me\\Momo\\Workspaces\\app-1a2b3c4\\fix\\",
+            "/Users/me/.omp/wt/gui-fix-login-1234567",
+        ] {
+            assert!(is_momo_worktree_folder(folder), "{folder}");
+        }
+        for folder in [
+            "/Users/me/momo/workspaces/app",
+            "/Users/me/momo/workspaces/app/fix/src",
+            "/Users/me/Momo/Workspaces/app/fix",
+            "/Users/me/momo/chats",
+            "/work/acme-web",
+            "/work/gui--1234567",
+            "",
+        ] {
+            assert!(!is_momo_worktree_folder(folder), "{folder}");
+        }
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 /**
- * Shared contract for the 3-backend multi-agent Rust runtime (`crates/agent/src/agent/{types,service,registry}.rs`).
+ * Shared contract for the 3-backend multi-agent Rust runtime (`crates/agent/src/agent/{types,registry}.rs`).
  *
  * Uses `zod/mini` so first-screen renderer bundles never pull classic Zod's authoring/JSON-Schema code.
  * Every field name and discriminated-union tag mirrors Rust serde serialization byte for byte.
@@ -41,69 +41,6 @@ export const BackendIdSchema = z.discriminatedUnion("kind", [
 ]);
 export type BackendId = z.infer<typeof BackendIdSchema>;
 
-export const AgentCapabilitiesSchema = z.object({
-	streamingText: z.boolean(),
-	streamingThinking: z.boolean(),
-	structuredToolCalls: z.boolean(),
-	toolApprovals: z.boolean(),
-	midTurnSteer: z.boolean(),
-	interrupt: z.boolean(),
-	resume: z.boolean(),
-	idleHibernation: z.boolean(),
-	mcpBridge: z.boolean(),
-	builtInToolLoop: z.boolean(),
-	requiresExternalCli: z.boolean(),
-});
-export type AgentCapabilities = z.infer<typeof AgentCapabilitiesSchema>;
-
-export const CapabilityRequirementsSchema = z.object({
-	streamingText: z.optional(z.boolean()),
-	streamingThinking: z.optional(z.boolean()),
-	structuredToolCalls: z.optional(z.boolean()),
-	toolApprovals: z.optional(z.boolean()),
-	midTurnSteer: z.optional(z.boolean()),
-	interrupt: z.optional(z.boolean()),
-	resume: z.optional(z.boolean()),
-	idleHibernation: z.optional(z.boolean()),
-	mcpBridge: z.optional(z.boolean()),
-	noExternalCli: z.optional(z.boolean()),
-});
-
-export const DISCOVERY_SOURCES = ["user_install", "managed_copy", "environment_credentials", "builtin"] as const;
-export const DiscoverySourceSchema = z.enum(DISCOVERY_SOURCES);
-
-export const INSTALL_STATUSES = ["available", "version_too_old", "missing", "unauthenticated", "broken"] as const;
-export const InstallStatusSchema = z.enum(INSTALL_STATUSES);
-
-export const AUTH_READINESS_VALUES = [
-	"ready",
-	"missing_credentials",
-	"managed_by_cli",
-	"not_required",
-	"unknown",
-] as const;
-export const AuthReadinessSchema = z.enum(AUTH_READINESS_VALUES);
-
-export const HEALTH_STATUSES = ["healthy", "degraded", "unauthenticated", "unavailable"] as const;
-export const HealthStatusSchema = z.enum(HEALTH_STATUSES);
-
-export const APPROVAL_MODES = ["ask", "auto_approve", "read_only", "full_access"] as const;
-export const ApprovalModeSchema = z.enum(APPROVAL_MODES);
-export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
-
-export const SESSION_LIFECYCLE_STATES = [
-	"starting",
-	"ready",
-	"running",
-	"waiting_for_approval",
-	"hibernating",
-	"hibernated",
-	"stopping",
-	"stopped",
-	"error",
-] as const;
-export const SessionLifecycleStateSchema = z.enum(SESSION_LIFECYCLE_STATES);
-
 export const ResumeHandleSchema = z.object({
 	backend: BackendIdSchema,
 	nativeId: z.string(),
@@ -112,120 +49,6 @@ export const ResumeHandleSchema = z.object({
 	metadata: z.optional(z.record(z.string(), z.string())),
 });
 export type ResumeHandle = z.infer<typeof ResumeHandleSchema>;
-
-export const BackendSummarySchema = z.object({
-	backend: BackendIdSchema,
-	kind: BackendKindSchema,
-	name: z.string(),
-	displayName: z.string(),
-	status: InstallStatusSchema,
-	available: z.boolean(),
-	source: z.optional(DiscoverySourceSchema),
-	executablePath: z.optional(z.string()),
-	version: z.optional(z.string()),
-	authReadiness: AuthReadinessSchema,
-	capabilities: AgentCapabilitiesSchema,
-	detail: z.optional(z.string()),
-});
-
-export const ListBackendsResponseSchema = z.object({
-	backends: z.array(BackendSummarySchema),
-	availableCount: z.number(),
-	defaultPreferenceOrder: z.array(BackendIdSchema),
-});
-export type ListBackendsResponse = z.infer<typeof ListBackendsResponseSchema>;
-
-export const DetectBackendsRequestSchema = z.object({
-	probeVersions: z.optional(z.boolean()),
-	timeoutMs: z.optional(z.number()),
-});
-export type DetectBackendsRequest = z.infer<typeof DetectBackendsRequestSchema>;
-
-export const DetectBackendsResponseSchema = z.object({
-	backends: z.array(BackendSummarySchema),
-	availableCount: z.number(),
-	scannedAtMs: z.number(),
-});
-export type DetectBackendsResponse = z.infer<typeof DetectBackendsResponseSchema>;
-
-export const ResolveBackendRequestSchema = z.object({
-	preferred: z.optional(BackendIdSchema),
-	preferredKind: z.optional(BackendKindSchema),
-	required: z.optional(CapabilityRequirementsSchema),
-	allowFallback: z.optional(z.boolean()),
-	requireInstalled: z.optional(z.boolean()),
-});
-export type ResolveBackendRequest = z.infer<typeof ResolveBackendRequestSchema>;
-
-/**
- * Mirrors Rust `SkippedBackendReport` (`backend` + `#[serde(flatten)] reason: SkipReasonDto`).
- */
-export const SkippedBackendReportSchema = z.discriminatedUnion("reason", [
-	z.object({
-		backend: BackendIdSchema,
-		reason: z.literal("not_registered"),
-	}),
-	z.object({
-		backend: BackendIdSchema,
-		reason: z.literal("kind_mismatch"),
-	}),
-	z.object({
-		backend: BackendIdSchema,
-		reason: z.literal("not_installed"),
-		status: InstallStatusSchema,
-	}),
-	z.object({
-		backend: BackendIdSchema,
-		reason: z.literal("missing_capabilities"),
-		missing: z.array(z.string()),
-	}),
-]);
-export type SkippedBackendReport = z.infer<typeof SkippedBackendReportSchema>;
-
-export const ResolveBackendResponseSchema = z.object({
-	backend: BackendIdSchema,
-	kind: BackendKindSchema,
-	fallbackUsed: z.boolean(),
-	fallbackReason: z.optional(z.string()),
-	capabilities: AgentCapabilitiesSchema,
-	skipped: z.optional(z.array(SkippedBackendReportSchema)),
-});
-export type ResolveBackendResponse = z.infer<typeof ResolveBackendResponseSchema>;
-
-export const HealthCheckResponseSchema = z.object({
-	backend: BackendIdSchema,
-	kind: BackendKindSchema,
-	healthy: z.boolean(),
-	status: HealthStatusSchema,
-	installStatus: InstallStatusSchema,
-	authReadiness: AuthReadinessSchema,
-	executablePath: z.optional(z.string()),
-	version: z.optional(z.string()),
-	detail: z.optional(z.string()),
-	checkedAtMs: z.number(),
-});
-export type HealthCheckResponse = z.infer<typeof HealthCheckResponseSchema>;
-
-export const AgentErrorSchema = z.discriminatedUnion("code", [
-	z.object({ code: z.literal("not_installed"), backend: BackendIdSchema, detail: z.string() }),
-	z.object({ code: z.literal("unsupported_capability"), backend: BackendIdSchema, capability: z.string() }),
-	z.object({ code: z.literal("no_matching_backend"), reason: z.string() }),
-	z.object({ code: z.literal("invalid_spec"), message: z.string() }),
-	z.object({ code: z.literal("invalid_resume_handle"), expected: BackendIdSchema, found: BackendIdSchema }),
-	z.object({ code: z.literal("session_not_ready"), state: SessionLifecycleStateSchema }),
-	z.object({ code: z.literal("spawn_failed"), message: z.string() }),
-	z.object({ code: z.literal("transport"), message: z.string() }),
-	z.object({ code: z.literal("protocol"), message: z.string() }),
-	z.object({ code: z.literal("timeout"), operation: z.string() }),
-	z.object({ code: z.literal("cancelled") }),
-	z.object({
-		code: z.literal("provider"),
-		status: z.optional(z.number()),
-		message: z.string(),
-		retryable: z.optional(z.boolean()),
-	}),
-]);
-export type AgentError = z.infer<typeof AgentErrorSchema>;
 
 export type CanonicalBackendName =
 	| "claude_code"
@@ -238,20 +61,6 @@ export type CanonicalBackendName =
 	| "google"
 	| "openrouter"
 	| "openai_compatible";
-
-/** Mirrors Rust `registry::DEFAULT_PREFERENCE_ORDER`. */
-export const DEFAULT_PREFERENCE_ORDER: readonly BackendId[] = [
-	{ kind: "provider_cli", provider: "claude_code" },
-	{ kind: "provider_cli", provider: "codex" },
-	{ kind: "omp" },
-	{ kind: "provider_cli", provider: "antigravity" },
-	{ kind: "direct_api", provider: "anthropic" },
-	{ kind: "direct_api", provider: "open_ai" },
-	{ kind: "direct_api", provider: "google" },
-	{ kind: "direct_api", provider: "open_router" },
-	{ kind: "direct_api", provider: "open_ai_compatible" },
-	{ kind: "provider_cli", provider: "generic_pty" },
-] as const;
 
 export interface BackendDisplayMeta {
 	id: BackendId;

@@ -6,9 +6,7 @@
 		"REVEAL": "web:host.reveal",
 		"OPEN_EXTERNAL": "web:host.openExternal",
 		"BLOB_OPEN": "web:blob.open",
-		"BLOB_RELEASE": "web:blob.release",
-		"MODELS_CONFIG_READ": "web:models.config.read",
-		"MODELS_CONFIG_WRITE": "web:models.config.write"
+		"BLOB_RELEASE": "web:blob.release"
 	},
 	"device": {
 		"UI_PREFS_GET": "web:device.uiPrefs.get",
@@ -43,14 +41,6 @@
 		"web:blob.release": {
 			"dir": "send",
 			"permission": "workspace"
-		},
-		"web:models.config.read": {
-			"dir": "invoke",
-			"permission": "settings-write"
-		},
-		"web:models.config.write": {
-			"dir": "invoke",
-			"permission": "settings-write"
 		},
 		"web:device.uiPrefs.get": {
 			"dir": "invoke",
@@ -355,11 +345,6 @@
 			"permission": "workspace",
 			"mode": "pass"
 		},
-		"tab:set-backend": {
-			"dir": "invoke",
-			"permission": "workspace",
-			"mode": "pass"
-		},
 		"tab:set-view": {
 			"dir": "invoke",
 			"permission": "workspace",
@@ -612,12 +597,6 @@
 			"dir": "invoke",
 			"permission": "settings-write",
 			"mode": "pass"
-		},
-		"models:config-open": {
-			"dir": "invoke",
-			"permission": "settings-write",
-			"mode": "web",
-			"web": "In-app YAML editor checked by the models.yml parser; 'Open on computer' calls this handler"
 		},
 		"account-rotation:get": {
 			"dir": "invoke",
@@ -1702,26 +1681,6 @@
 		},
 		"agent-control:review": {
 			"dir": "push",
-			"mode": "pass"
-		},
-		"agent:list-backends": {
-			"dir": "invoke",
-			"permission": "workspace",
-			"mode": "pass"
-		},
-		"agent:detect-backends": {
-			"dir": "invoke",
-			"permission": "workspace",
-			"mode": "pass"
-		},
-		"agent:resolve-backend": {
-			"dir": "invoke",
-			"permission": "workspace",
-			"mode": "pass"
-		},
-		"agent:health-check": {
-			"dir": "invoke",
-			"permission": "workspace",
 			"mode": "pass"
 		},
 		"remote:accounts": {

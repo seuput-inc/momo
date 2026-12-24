@@ -42,6 +42,59 @@ impl Ctx {
     }
 }
 
+/// What the app says in its own words about an automatic account change, in the language of its windows.
+async fn text(ctx: &Ctx, key: &str) -> Result<&'static str, Fault> {
+    let profile = super::desktop_control::profile(ctx)?;
+    let language = crate::prefs::ipc::ui_language(profile).await?;
+    Ok(super::LABELS[key][language].as_str().unwrap_or_default())
+}
+
+/// The turn goes on with another account: its pages say which one, once per switch.
+pub(super) async fn say_switched(ctx: &Ctx, tab: &str, decision: &Value) {
+    let Some(label) = decision["label"].as_str().filter(|label| !label.is_empty()) else {
+        return;
+    };
+    let Ok(text) = text(ctx, "accounts.quotaSwitched").await else {
+        return;
+    };
+    let _ = ctx.page_batch(
+        tab,
+        vec![
+            json!({"type":"notice","level":"info","source":"account_rotation","message":text.replace("{label}", label)}),
+        ],
+        None,
+    );
+}
+
+/// Why a prompt every account refused was not sent, with the first reset when it is known.
+pub(super) async fn stopped_text(ctx: &Ctx, reset_ms: &Value) -> Result<String, Fault> {
+    let mut said = text(ctx, "accounts.quotaStopped").await?.to_owned();
+    if let Some(time) = reset_ms
+        .as_f64()
+        .and_then(|ms| local_minute(ms as i64 / 1000))
+    {
+        let reset = text(ctx, "accounts.quotaReset").await?;
+        said = format!("{said} {}", reset.replace("{time}", &time));
+    }
+    Ok(said)
+}
+
+/// `secs` since the epoch as this computer's clock shows it, to the minute.
+fn local_minute(secs: i64) -> Option<String> {
+    use momo_base::sys::{local_day, local_instant};
+    let (year, month, day) = local_day(secs)?;
+    let since_midnight = secs - local_instant(year, month, day, 0, 0)?;
+    // A clock change earlier that day moves the hands by up to two hours.
+    let (hour, minute) = (-8..=8)
+        .map(|quarter| since_midnight + quarter * 900)
+        .filter(|at| (0..86_400).contains(at))
+        .map(|at| ((at / 3600) as u32, (at % 3600 / 60) as u32))
+        .find(|&(hour, minute)| {
+            local_instant(year, month, day, hour, minute).is_some_and(|at| at == secs - secs % 60)
+        })?;
+    Some(format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}"))
+}
+
 /// Send `mode` to each lane's bridge without waiting for the answers; returns the lane ids it went to.
 fn push(lanes: Vec<(String, LocalLane)>, mode: RotationStrategy) -> Vec<String> {
     let params = json!({"mode": mode.as_str()});
@@ -78,4 +131,47 @@ pub(crate) async fn account_rotation(id: Option<u64>, params: Value) -> Result<V
             false
         });
     Ok(json!({"mode": mode.as_str(), "lanes": lanes, "orchestration": orchestration}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::desktop_resume::test_desktop;
+
+    #[tokio::test]
+    async fn an_automatic_switch_and_a_spent_account_are_told_in_the_windows_language() {
+        let (profile, ctx) = test_desktop();
+        let prefs = profile.path().join("prefs.json");
+        let reset = momo_base::sys::local_instant(2026, 11, 9, 14, 20).unwrap() * 1000;
+        for (language, switched, stopped, at) in [
+            (
+                "en",
+                "Usage limit reached. Switched to Work.",
+                "No eligible account has available quota.",
+                "Next reset: 2026-11-09 14:20",
+            ),
+            (
+                "ko",
+                "사용 한도에 도달해 Work 계정으로 전환했어요.",
+                "사용 가능한 잔여 한도가 확인된 계정이 없어요.",
+                "다음 초기화: 2026-11-09 14:20",
+            ),
+        ] {
+            std::fs::write(&prefs, json!({"language":language}).to_string()).unwrap();
+            let words = text(&ctx, "accounts.quotaSwitched").await.unwrap();
+            assert_eq!(words.replace("{label}", "Work"), switched);
+            let answer = |reset: Value| {
+                crate::pool::desktop_ask(
+                    crate::pool::DESKTOP,
+                    "quotaStopped",
+                    json!({"reset":reset}),
+                )
+            };
+            assert_eq!(answer(Value::Null).await.unwrap(), json!(stopped));
+            assert_eq!(
+                answer(json!(reset)).await.unwrap(),
+                json!(format!("{stopped} {at}"))
+            );
+        }
+    }
 }

@@ -288,6 +288,10 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
             };
             return messages(ctx.clone(), path, hidden(&ctx)?, read).await;
         }
+        "sessions.pace" => {
+            refuse_hidden(&hidden(&ctx)?, path, path)?;
+            return Ok(session_pace(path).await.unwrap_or_default());
+        }
         "sessions.delete" if params["botCleanup"] == true => {
             delete_bot_session(ctx, params).await?;
             return Ok(Value::Null);
@@ -297,7 +301,18 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
             ipc_sessions_delete(ctx, vec![params])
         }
         "sessions.rename" => ipc_sessions_rename(ctx, vec![params]),
-        "sessions.move" => ipc_sessions_move(ctx, vec![params]),
+        "sessions.move" => {
+            let from = path.to_owned();
+            let moved = ipc_sessions_move(ctx.clone(), vec![params]).await?;
+            // The computer that asked moves its own pins; the ones here are this computer's.
+            if let Some(to) = moved.as_ref().and_then(Value::as_str)
+                && let Err(fault) =
+                    crate::prefs::ipc::sidebar_session_moved(&ctx, from, to.to_owned()).await
+            {
+                eprintln!("momo-core: a moved session's pin stayed: {}", fault.code);
+            }
+            return Ok(moved.unwrap_or_default());
+        }
         "sessions.stop" => ipc_sessions_stop(ctx, vec![params]),
         _ => return Err(Fault::new("unsupported", "Unknown session method")),
     }

@@ -103,7 +103,6 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("tab:file-edit-report", Risk::Never(SESSION_TOOLS)),
     ("tab:agent-close-answer", Risk::Never(SESSION_TOOLS)),
     ("tab:set-active", Risk::Never(SESSION_TOOLS)),
-    ("tab:set-backend", Risk::Never(SESSION_TOOLS)),
     ("tab:set-view", Risk::Never(SESSION_TOOLS)),
     ("tab:reorder", Risk::Never(SESSION_TOOLS)),
     ("tab:get-all", Risk::Never(SESSION_TOOLS)),
@@ -154,7 +153,6 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("models:provider-upsert", Risk::Never(OPERATOR)),
     ("models:provider-delete", Risk::Never(OPERATOR)),
     ("models:override-set", Risk::Never(OPERATOR)),
-    ("models:config-open", Risk::Never(OPERATOR)),
     (
         "account-rotation:get",
         Risk::Tier(Read, &["settings.get", "settings.rotation"]),
@@ -447,10 +445,6 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("agent-control:view", Risk::Never(PUSH)),
     ("agent-control:app", Risk::Never(PUSH)),
     ("agent-control:review", Risk::Never(PUSH)),
-    ("agent:list-backends", Risk::Never(DENY)),
-    ("agent:detect-backends", Risk::Never(DENY)),
-    ("agent:resolve-backend", Risk::Never(DENY)),
-    ("agent:health-check", Risk::Never(DENY)),
     (
         "accounts:list",
         Risk::Tier(Read, &["orchestration.get", "orchestration.set"]),

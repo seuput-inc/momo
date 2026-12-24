@@ -109,8 +109,6 @@ it("binds the paired computer requests sent by the native clients exactly once",
 	for (const [key, name] of constants) if (key.endsWith("_METHOD")) sent.add(name);
 	// Managed workers bind the verdict to the link that delivered the challenge.
 	for (const name of methods(source(`${devices}client.rs`))) if (name === "host.item.verdict") sent.add(name);
-	// Pace is queried only when its capability is set.
-	sent.delete("sessions.pace");
 	// peer_delete selects the wire method before calling request(host, method, ...).
 	const deletion = source("agentctl/src/sessions/ipc/lifecycle.rs").split("fn peer_delete(")[1].split("\n}")[0];
 	for (const name of methods(deletion)) sent.add(name);

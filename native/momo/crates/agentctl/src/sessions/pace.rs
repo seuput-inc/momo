@@ -1,22 +1,25 @@
-//! Disk cursor for the single Pace fold in main, where stock's check and poll classifiers run.
+//! A session's pace. The journal is read here, a page of new lines at a time and cut down to what the fold takes; the
+//! fold runs in the stock helper (`stock-helper/pace.ts`), beside the bridge's check and poll classifiers.
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use serde::{Deserialize, Serialize};
+use momo_base::relock::Relock;
 use serde_json::value::RawValue;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::raw::{Object, Text};
 use crate::fs::disk::mtime_ms;
-use crate::server::{Fault, Reply};
+use crate::server::Fault;
 
 const PAGE: u64 = 1 << 20;
 const SEAM: usize = 256;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone)]
 struct Cursor {
-    // An inode can exceed the integer precision of the JavaScript caller.
     file: String,
     size: u64,
     mtime: f64,
@@ -25,13 +28,11 @@ struct Cursor {
     more: bool,
 }
 
-#[derive(Deserialize)]
-pub(super) struct Params {
+struct Params {
     path: PathBuf,
     cursor: Option<Cursor>,
 }
 
-#[derive(Serialize)]
 struct Page {
     reset: bool,
     cursor: Cursor,
@@ -297,10 +298,106 @@ fn page(params: Params) -> io::Result<Option<(Page, Vec<u8>)>> {
     Ok(Some((Page { reset, cursor }, rows)))
 }
 
-pub(super) fn read(params: Params) -> Result<Reply, Fault> {
-    match page(params).map_err(|err| Fault::new("pace_read", err.to_string()))? {
-        Some((page, rows)) => Ok(Reply::json(&page)?.with_bin(rows)),
-        None => Reply::json(&()),
+/// What the last read of a journal left: the next one folds only what was appended since.
+struct Kept {
+    cursor: Cursor,
+    /// The helper's fold.
+    fold: String,
+    pace: Value,
+}
+
+/// Journals whose last read is kept; the helper keeps as many folds.
+const JOURNALS: usize = 64;
+type Slot = Arc<tokio::sync::Mutex<Option<Kept>>>;
+static READS: LazyLock<Mutex<HashMap<PathBuf, (u64, Slot)>>> = LazyLock::new(Default::default);
+
+/// One read of a journal at a time: two at once would fold the same appended lines twice.
+fn slot(path: &Path) -> Slot {
+    let mut reads = READS.relock();
+    let turn = reads.values().map(|(turn, _)| *turn).max().unwrap_or(0) + 1;
+    let (used, slot) = reads.entry(path.to_owned()).or_default();
+    *used = turn;
+    let slot = slot.clone();
+    if reads.len() > JOURNALS
+        && let Some(oldest) = reads
+            .iter()
+            .min_by_key(|(_, (turn, _))| *turn)
+            .map(|(path, _)| path.clone())
+    {
+        reads.remove(&oldest);
+    }
+    slot
+}
+
+/// The pace of an omp session file (`Pace`, `session-pace-core.ts`); an error when its journal cannot be read, which
+/// never keeps a report or a list from going out. Never the whole file at once: an orchestrator's journal was 367 MB,
+/// and `momo_sessions` asks for every tab it lists.
+pub(super) async fn of(path: &Path) -> Result<Value, Fault> {
+    let (host, events) = crate::stock::desktop()
+        .ok_or_else(|| Fault::new("stock_unavailable", "No stock helper"))?;
+    read(path, |params| {
+        let events = events.clone();
+        Box::pin(async move {
+            crate::stock::request_in_process(
+                &events,
+                host,
+                "sessions.paceRows",
+                &params,
+                std::time::Duration::from_secs(30),
+            )
+            .await
+        })
+    })
+    .await
+}
+
+type Folded = futures_util::future::BoxFuture<'static, Result<Value, Fault>>;
+
+async fn read(path: &Path, fold_rows: impl Fn(Value) -> Folded) -> Result<Value, Fault> {
+    let slot = slot(path);
+    let mut slot = slot.lock().await;
+    // Out while it is read: a failed read leaves nothing half-advanced behind.
+    let kept = slot.take();
+    let fold = kept
+        .as_ref()
+        .map_or_else(momo_remote::web::uploads::uuid, |read| read.fold.clone());
+    let mut cursor = kept.as_ref().map(|read| read.cursor.clone());
+    let mut again = false;
+    loop {
+        let params = Params {
+            path: path.to_owned(),
+            cursor: cursor.take(),
+        };
+        let next = crate::server::on_pool(move || page(params), "Reading a session journal failed")
+            .await?
+            .map_err(|err| Fault::new("pace_read", err.to_string()))?;
+        let Some((page, rows)) = next else {
+            // Nothing new since the read that is kept.
+            let pace = kept.as_ref().map(|read| read.pace.clone());
+            *slot = kept;
+            return pace.ok_or_else(|| Fault::new("pace_read", "No journal page"));
+        };
+        let last = !page.cursor.more;
+        let mut answer = fold_rows(json!({
+            "fold": fold, "reset": page.reset, "rows": String::from_utf8_lossy(&rows), "last": last,
+        }))
+        .await?;
+        if answer["unknown"] == true {
+            if std::mem::replace(&mut again, true) {
+                return Err(Fault::new("pace_read", "The helper keeps losing the fold"));
+            }
+            continue;
+        }
+        if last {
+            let pace = answer["pace"].take();
+            *slot = Some(Kept {
+                cursor: page.cursor,
+                fold,
+                pace: pace.clone(),
+            });
+            return Ok(pace);
+        }
+        cursor = Some(page.cursor);
     }
 }
 
@@ -382,6 +479,58 @@ mod tests {
         let (third, appended) = take(Some(second.cursor));
         assert!(!third.reset);
         assert_eq!(appended, rows);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_journal_that_grew_is_folded_on_and_a_helper_that_lost_it_hears_it_whole() {
+        use std::cell::{Cell, RefCell};
+        let dir = crate::fs::disk::make_temp_dir("momo-pace-").unwrap();
+        let path = dir.join("session.jsonl");
+        let row = "{\"type\":\"message\",\"message\":{\"timestamp\":0,\"role\":\"user\"}}\n";
+        fs::write(&path, row).unwrap();
+        // A helper that counts the lines of each fold it holds.
+        let folds = RefCell::new(HashMap::<String, usize>::new());
+        let asked = Cell::new(0);
+        let helper = |params: Value| -> Folded {
+            asked.set(asked.get() + 1);
+            let id = params["fold"].as_str().unwrap().to_owned();
+            let mut folds = folds.borrow_mut();
+            if params["reset"] == true {
+                folds.insert(id.clone(), 0);
+            }
+            let Some(lines) = folds.get_mut(&id) else {
+                return Box::pin(std::future::ready(Ok(json!({"unknown": true}))));
+            };
+            *lines += params["rows"].as_str().unwrap().lines().count();
+            let answer = if params["last"] == true {
+                json!({"pace": {"modelCalls": *lines}})
+            } else {
+                json!({})
+            };
+            Box::pin(std::future::ready(Ok(answer)))
+        };
+        let calls = async || read(&path, helper).await.unwrap()["modelCalls"].clone();
+        assert_eq!(calls().await, 1);
+        // Unchanged: the kept answer, with nothing asked.
+        assert_eq!(calls().await, 1);
+        assert_eq!(asked.get(), 1);
+        let grow = || {
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(row.as_bytes())
+                .unwrap();
+        };
+        grow();
+        assert_eq!(calls().await, 2);
+        assert_eq!(asked.get(), 2);
+        // The worker started again: the appended page is refused, then the whole journal goes.
+        folds.borrow_mut().clear();
+        grow();
+        assert_eq!(calls().await, 3);
+        assert_eq!(asked.get(), 4);
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,8 +1,8 @@
 /**
  * The stock helper's folder reads (resources/gui-bridge/stock-helper/folder.ts): what a tab on another backend shows
- * in Settings, Skills and Extensions with no omp session open in its folder (Item 160 B1/B2). On the real omp, when
+ * in Extensions, the agent editor and Security with no omp session open in its folder (Item 160 B1/B2). On the real omp, when
  * this machine has one, a folder's own project files are read for that folder alone, in a throwaway HOME and agent
- * dir: its project setting, skill and context file, never another folder's.
+ * dir: its project skill, context file and security setting, never another folder's.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -63,7 +63,7 @@ async function writeTree(root: string, files: Record<string, string>): Promise<v
 }
 
 describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stock omp's folder reads", () => {
-	it("reads a folder's own setting, skill and context file, and none of another folder's", async () => {
+	it("reads a folder's own skill, context file and security setting, and none of another folder's", async () => {
 		const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-folder-")));
 		tempDirs.push(home);
 		const projectA = path.join(home, "project-a");
@@ -78,14 +78,6 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stoc
 		});
 		await fs.mkdir(projectB, { recursive: true });
 		const ask = startWorker(home);
-
-		const settings = await ask<{ values: Record<string, unknown> }>("folder.settings", {
-			cwd: projectA,
-			paths: ["security.enabled"],
-		});
-		expect(settings.values["security.enabled"]).toBe(true);
-		const schema = await ask<{ entries: unknown[] }>("folder.settingsSchema", { cwd: projectA });
-		expect(schema.entries.length).toBeGreaterThan(0);
 
 		const skillsA = await ask<{ skills: Array<{ name: string }> }>("folder.skills", { cwd: projectA });
 		expect(skillsA.skills.map(skill => skill.name)).toContain("alpha-review");
@@ -108,11 +100,8 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stoc
 		});
 
 		// Project B shares the worker (its discovery cache too): none of project A's files answer for it.
-		const settingsB = await ask<{ values: Record<string, unknown> }>("folder.settings", {
-			cwd: projectB,
-			paths: ["security.enabled"],
-		});
-		expect(settingsB.values["security.enabled"]).not.toBe(true);
+		const securityB = await ask<{ enabled: boolean }>("folder.securityDashboard", { cwd: projectB });
+		expect(securityB.enabled).not.toBe(true);
 		const skillsB = await ask<{ skills: Array<{ name: string }> }>("folder.skills", { cwd: projectB });
 		expect(skillsB.skills.map(skill => skill.name)).not.toContain("alpha-review");
 		expect(await contextPaths(projectB)).not.toContain(path.join(projectA, "AGENTS.md"));

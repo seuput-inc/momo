@@ -11,15 +11,7 @@
  * the computer's disk (browse, save, models.yml), some on this device (download, pick a file).
  */
 import type { IpcOpenPathResult } from "../../shared/ipc-types";
-import type {
-	WebHostListing,
-	WebHostListRequest,
-	WebHostSaveRequest,
-	WebHostSaveResult,
-	WebModelsText,
-	WebModelsWriteRequest,
-	WebModelsWriteResult,
-} from "../../shared/web-host";
+import type { WebHostListing, WebHostListRequest, WebHostSaveRequest, WebHostSaveResult } from "../../shared/web-host";
 
 export interface FileFilter {
 	name: string;
@@ -62,8 +54,6 @@ export interface WebHostHooks {
 	selectProject(host: HostActions): Promise<string | null>;
 	/** The full-screen editor for the composer's "edit in $EDITOR". */
 	openEditor(content: string, host: HostActions): Promise<EditorResult>;
-	/** The in-app editor of the agent's models.yml (Settings › "Edit config"); `opened` false = closed unsaved. */
-	openModelsConfig(host: HostActions): Promise<{ path: string; opened: boolean }>;
 	/** Restart or quit, after a confirmation that counts the running turns; false = cancelled. */
 	confirmQuit(): Promise<boolean>;
 	/** Apply a downloaded update (restarts the host and the link), after a confirmation; false = cancelled. */
@@ -87,13 +77,9 @@ export interface HostActions {
 	revealPathOnComputer(path: string, tabId?: string): Promise<IpcOpenPathResult>;
 	/** The host's own $EDITOR round trip. */
 	editOnComputer(content: string): Promise<EditorResult>;
-	openModelsConfigOnComputer(device?: string): Promise<{ path: string; opened: boolean }>;
 	/** The computer's disk (`workspace`): one level of a folder, and a file written into one. */
 	listDirs(request: WebHostListRequest): Promise<WebHostListing>;
 	saveToHost(request: WebHostSaveRequest): Promise<WebHostSaveResult>;
-	/** The agent's models.yml as text, and the checked save (`settings-write`). */
-	modelsConfigRead(): Promise<WebModelsText>;
-	modelsConfigWrite(request: WebModelsWriteRequest): Promise<WebModelsWriteResult>;
 	/** A computer file handed to this device: the share sheet or a download. */
 	downloadToPhone(path: string, tabId?: string): Promise<IpcOpenPathResult>;
 	/** Bytes this page holds (an image) handed to this device: the share sheet or a download. */

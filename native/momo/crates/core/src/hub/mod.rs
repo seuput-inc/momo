@@ -29,7 +29,6 @@ pub fn kinds() -> &'static [Kind] {
     &[
         #[cfg(test)]
         probe::KIND,
-        crate::agentctl::bot_folder::KIND,
         crate::agentctl::target_answer::KIND,
         crate::control::LAUNCH,
         momo_base::control::HOST_COMMANDS,

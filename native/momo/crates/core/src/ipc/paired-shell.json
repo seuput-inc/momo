@@ -1,7 +1,6 @@
 {
   "disk-full:get": "invoke",
   "editor:open-external": "invoke",
-  "models:config-open": "invoke",
   "runtime:error-report": "send",
   "runtime:log-path": "invoke",
   "runtime:log-tail": "invoke",

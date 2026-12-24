@@ -19,7 +19,7 @@ export function pageSafeMoment(isVisible: () => boolean = () => document.visibil
 		askOpen: () => useExtensionUiStore.getState().pendingRequests.length > 0,
 		uploading: () => uploadsInFlight() > 0,
 		// Unsaved Files editor changes (or a switch held back until "Discard"), and any host sheet or
-		// dialog on screen: the editor and models-config sheets keep their draft in the sheet itself.
+		// dialog on screen: the editor sheet keeps its draft in the sheet itself.
 		editing: () => {
 			const ui = useUiStore.getState();
 			return (

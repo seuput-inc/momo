@@ -392,6 +392,12 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
                 "This command cannot be sent by a window.",
             )));
         }
+        // A paired device's own view is noted where its link is known (`pool/peer.rs`).
+        let shared = match owner {
+            None => crate::pool::shared_command(win, &tab, requested).await?,
+            Some(_) => None,
+        };
+        let requested = shared.as_ref().unwrap_or(requested);
         let result = if !peer && let Some(command) = LocalCommand::page_abort(requested) {
             let device_key = if owner.is_some() { "peer" } else { "webDevice" };
             let stop = json!({
@@ -437,13 +443,15 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
                         let answer = peer
                             .command(requested.clone(), payload["timeoutMs"].as_f64())
                             .await;
-                        return Ok(Some(answer.unwrap_or_else(|error| {
+                        let answer = answer.unwrap_or_else(|error| {
                             if error.code == "remote_offline" {
                                 failure(requested, "remote_offline", error.message)
                             } else {
                                 delivery_failure(requested, Fault::new("remote", error.message))
                             }
-                        })));
+                        });
+                        crate::pool::mode_command_done(win, &tab, kind, &answer).await?;
+                        return Ok(Some(answer));
                     }
                     Ok(None) if turn || peer => {
                         return Ok(Some(failure(
@@ -483,6 +491,9 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
             .await
             .map(Some),
         }?;
+        if let Some(answer) = &response {
+            crate::pool::mode_command_done(win, &tab, kind, answer).await?;
+        }
         if matches!(kind, "login" | "logout")
             && response.as_ref().is_some_and(|r| r["success"] == true)
         {

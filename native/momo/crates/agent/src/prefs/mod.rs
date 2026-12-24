@@ -22,7 +22,7 @@
 //! The owners of single keys, each a read, change and write under the file's one lock (`launch_profile.rs`,
 //! `sidebar.rs`): `launchProfile {file, cwd}` → the profile, `updateLaunchProfile {file, cwd, patch}` → the profile
 //! stored, `launchFlags {file, cwd}` → a spawn's flags, `updateSidebar {file, change, from}` → `{change, log}` (both
-//! null when nothing moved), `moveSidebarPin {file, from, to}` → whether a pin moved. The session-links file's rules
+//! null when nothing moved). The session-links file's rules
 //! (`session_links.rs`): `sessionLinks {file, sessionPath?}`, `sessionLinkAdd {file, sessionPath, link}` → the link,
 //! `sessionLinkRemove {file, sessionPath, url}` → the session's links left.
 //!
@@ -496,7 +496,7 @@ pub fn delete(file: &str, key: &str) -> Result<(), Fault> {
 
 /// Reads the value at `key`, lets `change` decide the next one (`None`: leave it), writes it and answers the value now
 /// held, all under the file's one lock: no other change of this file lands between the read and the write. For a
-/// native caller that patches a stored blob (the sidebar's `moveSidebarPin`/`updateSidebarPrefs` once they move).
+/// native caller that patches a stored blob (the sidebar's changes).
 /// Main's own patches already read and write in one tick of its thread, which nothing else writes in.
 pub fn update(
     file: &str,
@@ -629,8 +629,6 @@ struct Owned {
     change: Value,
     #[serde(default)]
     from: String,
-    #[serde(default)]
-    to: String,
 }
 
 /// A sidebar layout call from main's project list (`sidebar/layout.rs`): what main sees, and the change a peer sent.
@@ -698,8 +696,6 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
             sidebar::layout::update(&s.file, &s.sight, &s.change, "host")
                 .map(|applied| json!(applied))
         }),
-        "moveSidebarPin" => params::<Owned>(raw)
-            .and_then(|o| sidebar::move_pin(&o.file, &o.from, &o.to).map(|moved| json!(moved))),
         "sessionLinks" => params::<Links>(raw)
             .and_then(|l| session_links::list(&l.file, l.session_path.as_deref())),
         "sessionLinkAdd" => params::<Links>(raw)

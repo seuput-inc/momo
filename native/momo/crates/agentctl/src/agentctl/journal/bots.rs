@@ -285,6 +285,28 @@ impl BotRecord {
         })
     }
 
+    /// Whether `session` names the bot's home chat: its file, its provider id, or the id it went by before that one.
+    pub fn is_home(&self, session: &str) -> bool {
+        use crate::agentctl::service::host::canonical_local_path_key as key;
+        let home = |name: &str| {
+            self.home.as_deref().is_some_and(|home| {
+                home == name
+                    || (Path::new(home).is_absolute()
+                        && Path::new(home).file_name() == Path::new(name).file_name()
+                        && key(home) == key(name))
+            }) || (self.home.is_some()
+                && self
+                    .home_handle
+                    .as_ref()
+                    .is_some_and(|handle| handle.native_id == name))
+        };
+        home(session)
+            || self
+                .superseded_sessions
+                .get(session)
+                .is_some_and(|current| home(current))
+    }
+
     /// Whether `session` is one of its chats.
     pub fn has_session(&self, session: &str) -> bool {
         self.home.as_deref() == Some(session) || self.sessions.iter().any(|known| known == session)
@@ -1103,6 +1125,25 @@ mod host_mcp_tests {
                 .get("hostMcp")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_home_chat_is_known_by_every_id_it_goes_by() {
+        let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let mut bot = BotRecord {
+            home: Some("momo-journal:codex:1f".into()),
+            home_handle: Some(crate::agent::ResumeHandle::new(backend, "thread-a")),
+            sessions: vec!["thread-b".into()],
+            ..Default::default()
+        };
+        bot.superseded_sessions
+            .insert("momo-pending-1".into(), "thread-a".into());
+        for id in ["momo-journal:codex:1f", "thread-a", "momo-pending-1"] {
+            assert!(bot.is_home(id), "{id}");
+        }
+        assert!(!bot.is_home("thread-b"));
+        bot.home = None;
+        assert!(!bot.is_home("thread-a"));
     }
 
     #[test]

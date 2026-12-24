@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::api::BackendPlan;
 use super::state::{Ctx, Entry, Pool, R, fault};
 use crate::accounts::{AccountRegistry, ResolvedAccountSession, SetTabSelectionRequest};
 use crate::agent::stock_tail::MAIL_CUSTOM_TYPE;
@@ -412,52 +411,6 @@ pub(super) async fn apply_selection(
     Change::reserve(ctx, win, tab, target, token)?
         .apply(&registry)
         .await
-}
-
-pub(crate) async fn switch_backend(win: i64, tab: String, backend: BackendId) -> R<bool> {
-    super::on_pool(None, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = ctx else { return Ok(false) };
-            let _selection = match queue(&ctx, win, &tab, None).await {
-                Ok(guard) => guard,
-                Err(err) if err.code == "tab_not_found" => return Ok(false),
-                Err(err) => return Err(err),
-            };
-            let (registry, target) = match ctx.backend_plan(win, &tab, backend)? {
-                BackendPlan::Refused => return Ok(false),
-                BackendPlan::Unchanged => return Ok(true),
-                BackendPlan::Switch {
-                    accounts_override,
-                    target,
-                } => (
-                    accounts_override.unwrap_or_else(crate::accounts::shared_registry),
-                    target,
-                ),
-            };
-            let Some(target) = target else {
-                // Even a pool opened before profile configuration cannot spawn an
-                // unbound CLI under the host's credentials.
-                return Ok(false);
-            };
-            let choice = Choice::new(
-                backend,
-                target.account_id,
-                target.model_id,
-                target.sub_provider,
-            );
-            let change = match Change::reserve(&ctx, win, &tab, choice, None) {
-                Ok(change) => change,
-                Err(err) if err.code == "tab_not_found" => return Ok(false),
-                Err(err) => return Err(err),
-            };
-            match change.apply(&registry).await.map_err(Fault::from) {
-                Ok(()) => Ok(true),
-                Err(err) if matches!(err.code.as_ref(), "account_disabled" | "busy") => Err(err),
-                Err(_) => Ok(false),
-            }
-        })
-    })
-    .await?
 }
 
 fn check<'a>(pool: &'a Pool, win: i64, tab: &str, token: Option<u64>) -> R<&'a Entry> {

@@ -682,6 +682,20 @@ pub fn move_wake_session(file: &Path, from: &str, to: &str) -> Result<bool, Stri
     Ok(true)
 }
 
+/// The chats `file`'s Slack threads wake (none while the schedules are not open).
+pub(crate) fn thread_chats(file: &Path) -> Vec<String> {
+    service_for_file(file)
+        .map(|service| service.engine.relock().thread_chats())
+        .unwrap_or_default()
+}
+
+/// `chats` became home chats: no Slack thread of `file` has them any more.
+pub(crate) fn release_threads(file: &Path, chats: &[String]) {
+    if let Some(service) = service_for_file(file) {
+        service.with(|engine| engine.release_threads(chats));
+    }
+}
+
 /// Closes every service whose events go to `events`' output, or to none any more. `serve` calls it when its input
 /// ended: a main that died never asks, and the request it keeps open on each service would keep the core alive.
 pub async fn close_all(events: &Events) {

@@ -1370,7 +1370,13 @@ async fn serve(
                 .await
                 .map_err(Into::into);
             }
-            let request = json!({"tabId":tab,"command":cmd,"timeoutMs":params["timeoutMs"]});
+            let mut request = json!({"tabId":tab,"command":cmd,"timeoutMs":params["timeoutMs"]});
+            if cmd["type"] == "set_subagent_subscription"
+                && let Some(level) = cmd["level"].as_str()
+            {
+                let view = super::state::LevelKey::View(id);
+                request["command"]["level"] = json!(ctx.note_subagent_level(&tab, view, level));
+            }
             if cmd["type"] == "login_cancel"
                 && !ctx.with(|p| {
                     p.entry(&tab).is_some_and(|e| {

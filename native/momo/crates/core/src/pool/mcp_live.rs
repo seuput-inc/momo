@@ -4,10 +4,9 @@
 //! was restarted (the user's report, 21 Oct 2026: Higgsfield signed in, `No such tool: xd://mcp__…` in the session
 //! that asked).
 //!
-//! Main's local MCP handlers (`local/extensions.ts`, `local/agent-host.ts`) call `pool.mcpChanged` once a change
-//! succeeded. The core makes it an extension apply plan (`ExtensionApplyPlan.mcp`): main's pool applies it to its tabs
-//! (`apply_extension_update`: a ready tab gets the bridge's `mcp_sync` at once, a tab in a turn when its turn ends),
-//! and the `hostExtensionPlan` item hands the same plan to the tabs this computer hosts for paired devices. A paired
+//! The MCP handlers call it once a change succeeded. The core makes it an extension apply plan
+//! (`ExtensionApplyPlan.mcp`) and applies it to the pool's tabs, those it runs for paired devices included
+//! (`apply_extension_update`: a ready tab gets the bridge's `mcp_sync` at once, a tab in a turn when its turn ends). A paired
 //! host's tab runs its handlers on the host, so the host's sessions follow there.
 
 use serde_json::{Value, json};
@@ -37,12 +36,11 @@ pub(super) fn plan_of(change: &Value) -> Option<Value> {
 }
 
 impl Ctx {
-    /// One session's MCP change: the tabs this computer hosts for paired devices, then the pool's own.
+    /// One session's MCP change, for every tab this computer runs.
     pub(super) async fn mcp_changed(&self, change: &Value) -> R<()> {
         let Some(plan) = plan_of(change) else {
             return Ok(());
         };
-        self.push(&json!({"k": "hostExtensionPlan", "plan": plan}));
         self.apply_extension_update(&plan).await.map(|_| ())
     }
 }

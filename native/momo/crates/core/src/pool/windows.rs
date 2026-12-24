@@ -609,6 +609,7 @@ impl Ctx {
     pub(super) async fn window_closed(&self, win: i64) -> R<()> {
         crate::ipc::terminal::window_closed(win);
         crate::fs::media::release_owner(win);
+        crate::stats::window_closed(win);
         let Some(window) = self.with(|pool| pool.windows.remove(&win)) else {
             return Ok(());
         };
@@ -2568,6 +2569,39 @@ mod switched_bot_tests {
                 assert_eq!(bot.superseded_sessions.is_empty(), user);
                 assert!(ctx.detach_viewer(7, "held").await.unwrap());
             }
+        }
+        service::test_unregister(PORT);
+        ctl.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn what_is_typed_in_a_home_chat_is_never_mirrored() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let ctl = bot_control(&events, PORT, dir.path(), "/s/home.jsonl");
+        let mirrors = crate::hub::desktop::mirrors;
+        assert!(!mirrors(Some(&ctl), "/s/home.jsonl"));
+        assert!(mirrors(Some(&ctl), "/s/thread.jsonl"));
+        // Without the registry nobody can tell which chat is a home.
+        assert!(!mirrors(None, "/s/thread.jsonl"));
+        ctl.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn a_turn_typed_in_a_window_reaches_who_waits_on_its_tab() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let (dir, _ctx) = test_desktop_without_omp();
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let ctl = bot_control(&events, PORT, dir.path(), "/s/home.jsonl");
+        service::test_register(PORT, ctl.clone());
+        for (typed, arrived) in [(false, 0), (true, 1)] {
+            crate::pool::desktop_push(
+                crate::pool::DESKTOP,
+                json!({"k":"pageTurn","typed":typed,"tab":"held","command":{"message":"hi"}}),
+            );
+            crate::hub::run_here();
+            assert_eq!(ctl.arrivals("held"), arrived);
         }
         service::test_unregister(PORT);
         ctl.host.port().close();

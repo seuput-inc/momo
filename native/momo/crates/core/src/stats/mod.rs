@@ -9,6 +9,7 @@ mod model_setup;
 mod page;
 mod paired_runs;
 mod runners;
+pub(crate) use runners::window_closed;
 
 use std::collections::HashMap;
 use std::io;

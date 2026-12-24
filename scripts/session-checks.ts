@@ -6,7 +6,7 @@
  *   bun scripts/session-checks.ts [--days N] [--failures] [--json <file>]
  *
  * Per folder group (this repository's checkouts against everything else): active time, time inside tool calls and how
- * much of it a check was running for (`pace()`, `src/main/session-pace.ts`: the Pace line's own numbers), the time
+ * much of it a check was running for (`pace()`, `resources/gui-bridge/session-pace-core.ts`: the Pace line's own numbers), the time
  * blocked in `wait` split by what was waited for (a check, a subagent, both, another job, no job), and every check run
  * by family. Then what a count of runs cannot say:
  *   - what each wide run (`check:changed`, `vitest related`, a whole suite) failed on, per failed test file: a timeout

@@ -1056,6 +1056,25 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat
         assert_eq!(bot.home.as_deref(), home["path"].as_str());
         assert!(bot.has_session(side["path"].as_str().unwrap()));
         assert_eq!(bot.sessions.len(), 2);
+        // A Slack thread wakes a chat of its own, never the Home, and gets a new one only once that is gone.
+        let thread = reopened.thread_chat(cwd, None).await.unwrap();
+        let bot = reopened.bots().find(ADA).unwrap().clone();
+        assert_eq!(bot.home.as_deref(), home["path"].as_str());
+        assert!(bot.sessions[2..] == [thread.clone()]);
+        if backend == BackendId::Omp {
+            let again = reopened.thread_chat(cwd, Some(&thread)).await;
+            assert_eq!(again.unwrap(), thread);
+            std::fs::remove_file(&thread).unwrap();
+            let next = reopened.thread_chat(cwd, Some(&thread)).await.unwrap();
+            assert!(next != thread && Path::new(&next).is_file());
+        }
+        let stranger = root.path().join("other");
+        assert!(
+            reopened
+                .thread_chat(stranger.to_str().unwrap(), None)
+                .await
+                .is_err()
+        );
     }
 }
 
@@ -1251,6 +1270,78 @@ async fn new_chat_on_a_bot_without_a_home_becomes_its_home() {
             .await
             .is_err()
     );
+    host.host.port().close();
+}
+
+/// #1022 review: what a person types in a bot's home chat never reaches Slack, however the chat became the Home.
+#[tokio::test]
+async fn a_thread_chat_made_home_never_posts_to_slack() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = tempfile::tempdir().unwrap();
+    home_accounts(root.path(), &[("owner", crate::agent::BackendId::Omp)]);
+    let cwd = root.path().to_str().unwrap();
+    let seq = AtomicUsize::new(0);
+    let host = rig(
+        98430,
+        json!({}),
+        Files {
+            bots: Some(root.path().join("bots.json")),
+            ..Files::default()
+        },
+        move |method, args| {
+            if method == "bots.stockHomes" {
+                return Ok(json!([]));
+            }
+            if method != "bots.createHome" {
+                return Ok(Value::Null);
+            }
+            let id = format!("chat-{}", seq.fetch_add(1, Ordering::Relaxed));
+            let cwd = args["cwd"].as_str().unwrap();
+            let path = Path::new(cwd).join(format!("{id}.jsonl"));
+            header(path.to_str().unwrap(), cwd, &id);
+            Ok(json!({"path":path,"id":id}))
+        },
+    )
+    .0;
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        backend: Some(crate::agent::BackendId::Omp),
+        ..Default::default()
+    });
+    // A bot without a Home gets one first: the thread's chat is not it.
+    let first = host.thread_chat(cwd, None).await.unwrap();
+    let home = host.bots().find(ADA).unwrap().home.clone().unwrap();
+    assert_ne!(first, home);
+    assert!(host.is_home_chat(&home) && !host.is_home_chat(&first));
+
+    let file = root.path().join("schedules.json");
+    let stored = json!({
+        "schedules": [{
+            "id":"slack-1","name":"slack","prompt":"Answer","cwd":cwd,"model":null,"autoApprove":false,
+            "enabled":true,"createdAt":"2026-11-01T09:00:00.000Z","wakeSession":home,
+            "frequency":{"kind":"event","event":{"source":"slack","account":"slack-a","from":["U1"]}},
+        }],
+        "threads": {"slack-1":[
+            {"key":"slack-a:C1:5.1","session":first,"at":"2026-11-01T09:00:00.000Z","mirror":true,"external":false},
+        ]},
+    });
+    let schedules = crate::schedules::open_for_test(&file, &stored);
+    host.bots_changed();
+    assert_eq!(crate::schedules::thread_chats(&file), [first.as_str()]);
+
+    // The person makes the thread's chat the Home: the thread no longer has it, and its next ask opens another.
+    host.set_home_chat(ADA, &first).await.unwrap();
+    assert!(host.is_home_chat(&first));
+    assert!(crate::schedules::thread_chats(&file).is_empty());
+    let next = host.thread_chat(cwd, Some(&first)).await.unwrap();
+    assert_ne!(next, first);
+
+    // Another chat is the Home again: the former one does not go back to its thread.
+    host.set_home_chat(ADA, &home).await.unwrap();
+    assert!(crate::schedules::thread_chats(&file).is_empty());
+    crate::schedules::close_for_test(&schedules);
     host.host.port().close();
 }
 

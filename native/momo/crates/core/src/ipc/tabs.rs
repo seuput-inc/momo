@@ -295,29 +295,6 @@ pub(super) fn ipc_set_active(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// `{tabId, backend}`: false without a window, a tab id or a backend the core knows. The pool refuses a tab the window
-/// does not show (false), finds nothing to change (true) or a turn or switch in flight (`busy`). For a real
-/// switch the pool snapshots the history and waits for the replacement lane to settle.
-pub(super) fn ipc_set_backend(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let payload = args.first().cloned().unwrap_or(Value::Null);
-        let tab = payload
-            .get("tabId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let backend = payload
-            .get("backend")
-            .cloned()
-            .and_then(|value| serde_json::from_value::<crate::agent::BackendId>(value).ok());
-        let (Some(win), Some(tab), Some(backend)) = (ctx.caller.window, tab, backend) else {
-            return Ok(Some(Value::Bool(false)));
-        };
-        crate::pool::switch_backend(win, tab, backend)
-            .await
-            .map(|ok| Some(json!(ok)))
-    })
-}
-
 /// A desktop view update that leaves the user's focused tab and split layout intact.
 pub(crate) struct WindowVisibility {
     pub win: i64,
@@ -706,30 +683,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_backend_switch_or_close_the_pool_refuses_is_false_and_main_never_hears() {
+    async fn a_close_the_pool_refuses_is_false() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        // No port: any ask of main would fault, and none of these makes one.
-        let omp = json!({"kind": "omp"});
-        for (caller, call) in [
-            (
-                ctx(None, Some("conn-b")),
-                json!({"tabId": "tabs-rs-a", "backend": omp}),
-            ),
-            (ctx(Some(2), None), json!({"backend": omp})),
-            (
-                ctx(Some(2), None),
-                json!({"tabId": "tabs-rs-a", "backend": {"kind": "nope"}}),
-            ),
-            (
-                ctx(Some(2), None),
-                json!({"tabId": "tabs-rs-unknown", "backend": omp}),
-            ),
-        ] {
-            assert_eq!(
-                ipc_set_backend(caller, vec![call]).await.unwrap(),
-                Some(Value::Bool(false))
-            );
-        }
         for call in [
             json!({"tab": "tabs-rs-a"}),
             json!({"win": 2}),

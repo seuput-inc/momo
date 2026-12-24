@@ -15,6 +15,7 @@ import { UNQUEUED_METHODS as HISTORY_UNQUEUED, methods as history } from "./hist
 import { methods as images } from "./images";
 import { methods as memory } from "./memory";
 import { UNQUEUED_METHODS as MODELS_UNQUEUED, methods as models } from "./models";
+import { methods as pace } from "./pace";
 import { methods as search } from "./search";
 import { UNQUEUED_METHODS as SESSIONS_UNQUEUED, methods as sessions } from "./sessions";
 import { disposeTerminals, methods as terminals } from "./terminals";
@@ -39,6 +40,7 @@ const methods: HelperMethods = terminalWorker
 				...history,
 				...memory,
 				...folder,
+				...pace,
 			};
 const input = createInterface({ input: process.stdin });
 if (terminalWorker) process.on("exit", disposeTerminals);

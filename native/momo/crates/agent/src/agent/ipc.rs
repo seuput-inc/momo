@@ -1,9 +1,5 @@
-//! Direct `Route::Core` IPC and core JSON-RPC handlers for [`AgentBackendService`].
-//!
-//! Serves `agent:list-backends`, `agent:detect-backends`, `agent:resolve-backend`, and
-//! `agent:health-check` directly inside `momo-core` (`tauri-shell -> momo-core`, zero Node
-//! main hop), plus matching core RPC methods (`agent.listBackends`, `agent.detectBackends`,
-//! `agent.resolveBackend`, `agent.healthCheck`).
+//! The process-wide [`AgentBackendService`] and its core JSON-RPC handlers: a tab's saved conversation, read before
+//! its lane starts (`agent.persistedHistory`, `agent.keepSavedSession`).
 
 use crate::relock::{Relock, RelockRw};
 use std::collections::{BTreeSet, HashMap};
@@ -14,11 +10,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::registry::AdapterRegistry;
-use super::service::{
-    AgentBackendService, DetectBackendsRequest, ResolveBackendRequest, redact_secrets,
-};
-use super::types::{AgentError, BackendId};
-use crate::ipc::{Handled, IpcContext};
+use super::service::AgentBackendService;
+use super::types::BackendId;
 use crate::server::{Answer, Call, Fault, Registry, Reply};
 
 static SERVICE: LazyLock<RwLock<Option<Arc<AgentBackendService>>>> =
@@ -50,10 +43,6 @@ pub fn shared_service() -> Arc<AgentBackendService> {
 
 /// Registers `agent.*` JSON-RPC methods on the core [`Registry`].
 pub fn register(registry: &mut Registry) {
-    registry.add("agent.listBackends", rpc_list_backends);
-    registry.add("agent.detectBackends", rpc_detect_backends);
-    registry.add("agent.resolveBackend", rpc_resolve_backend);
-    registry.add("agent.healthCheck", rpc_health_check);
     registry.add("agent.persistedHistory", rpc_persisted_history);
     registry.add("agent.keepSavedSession", rpc_keep_saved_session);
     super::prompt_history::register(registry);
@@ -170,214 +159,4 @@ fn rpc_persisted_history(call: Call) -> Answer {
         .map_err(|error| Fault::new("internal", error.to_string()))?;
         Reply::json(&serde_json::json!({ "messages": messages }))
     })
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum HealthCheckArg {
-    Wrapped { backend: BackendId },
-    Direct(BackendId),
-}
-
-impl HealthCheckArg {
-    fn into_backend(self) -> BackendId {
-        match self {
-            Self::Wrapped { backend } | Self::Direct(backend) => backend,
-        }
-    }
-}
-
-fn map_agent_error(error: AgentError) -> Fault {
-    Fault::new(error.code(), redact_secrets(&error.to_string()))
-}
-
-fn parse_optional_arg<T>(args: &[Value], fallback: T) -> Result<T, Fault>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    match args.first() {
-        None | Some(Value::Null) => Ok(fallback),
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|error| Fault::new("invalid_params", error.to_string())),
-    }
-}
-
-fn parse_health_check_backend(args: &[Value]) -> Result<BackendId, Fault> {
-    let Some(arg) = args.first().filter(|v| !v.is_null()) else {
-        return Err(Fault::new(
-            "invalid_params",
-            "health-check requires a backend identifier",
-        ));
-    };
-    serde_json::from_value::<HealthCheckArg>(arg.clone())
-        .map(HealthCheckArg::into_backend)
-        .map_err(|error| Fault::new("invalid_params", error.to_string()))
-}
-
-fn to_ipc_value<T: serde::Serialize>(value: &T) -> Result<Option<Value>, Fault> {
-    serde_json::to_value(value)
-        .map(Some)
-        .map_err(|error| Fault::new("internal", error.to_string()))
-}
-
-// ---- direct core IPC handlers (`crates/core/src/ipc/mod.rs`) ----
-
-pub fn ipc_list_backends(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let response = shared_service().list_backends().await;
-        to_ipc_value(&response)
-    })
-}
-
-pub fn ipc_detect_backends(_ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let request = parse_optional_arg(&args, DetectBackendsRequest::default())?;
-        let response = shared_service().detect_backends_with(&request).await;
-        to_ipc_value(&response)
-    })
-}
-
-pub fn ipc_resolve_backend(_ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let request = parse_optional_arg(&args, ResolveBackendRequest::default())?;
-        let response = shared_service()
-            .resolve_backend(&request)
-            .await
-            .map_err(map_agent_error)?;
-        to_ipc_value(&response)
-    })
-}
-
-pub fn ipc_health_check(_ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let backend = parse_health_check_backend(&args)?;
-        let response = shared_service()
-            .health_check(backend)
-            .await
-            .map_err(map_agent_error)?;
-        to_ipc_value(&response)
-    })
-}
-
-// ---- core JSON-RPC methods (`agent.*`) ----
-
-fn rpc_list_backends(_call: Call) -> Answer {
-    Box::pin(async move {
-        let response = shared_service().list_backends().await;
-        Reply::json(&response)
-    })
-}
-
-fn rpc_detect_backends(call: Call) -> Answer {
-    Box::pin(async move {
-        let request: DetectBackendsRequest = call
-            .params::<Option<DetectBackendsRequest>>()?
-            .unwrap_or_default();
-        let response = shared_service().detect_backends_with(&request).await;
-        Reply::json(&response)
-    })
-}
-
-fn rpc_resolve_backend(call: Call) -> Answer {
-    Box::pin(async move {
-        let request: ResolveBackendRequest = call
-            .params::<Option<ResolveBackendRequest>>()?
-            .unwrap_or_default();
-        let response = shared_service()
-            .resolve_backend(&request)
-            .await
-            .map_err(map_agent_error)?;
-        Reply::json(&response)
-    })
-}
-
-fn rpc_health_check(call: Call) -> Answer {
-    Box::pin(async move {
-        let backend = call.params::<HealthCheckArg>()?.into_backend();
-        let response = shared_service()
-            .health_check(backend)
-            .await
-            .map_err(map_agent_error)?;
-        Reply::json(&response)
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::agent::types::{DirectApiProvider, ProviderCliKind};
-    use crate::test_ipc_context;
-
-    #[tokio::test]
-    async fn ipc_list_and_detect_return_all_registered_backends() {
-        let listed = ipc_list_backends(test_ipc_context(Some(1), None), vec![])
-            .await
-            .expect("list_backends succeeds")
-            .expect("list_backends returns JSON payload");
-        let backends = listed["backends"].as_array().expect("backends is an array");
-        assert!(backends.len() >= 8);
-        assert!(listed["defaultPreferenceOrder"].is_array());
-
-        let detected = ipc_detect_backends(
-            test_ipc_context(Some(1), None),
-            vec![json!({ "probeVersions": false, "timeoutMs": 500 })],
-        )
-        .await
-        .expect("detect_backends succeeds")
-        .expect("detect_backends returns JSON payload");
-        assert_eq!(
-            detected["backends"].as_array().unwrap().len(),
-            backends.len()
-        );
-        assert!(detected["scannedAtMs"].as_u64().unwrap_or(0) > 0);
-    }
-
-    #[tokio::test]
-    async fn ipc_resolve_and_health_check_validate_arguments_and_serialize_wire_contract() {
-        // Resolve without requiring install succeeds deterministically for Direct API.
-        let resolved = ipc_resolve_backend(
-            test_ipc_context(Some(1), None),
-            vec![json!({
-                "preferred": { "kind": "direct_api", "provider": "anthropic" },
-                "requireInstalled": false,
-                "allowFallback": false
-            })],
-        )
-        .await
-        .expect("resolve_backend succeeds")
-        .expect("resolve_backend returns JSON payload");
-        assert_eq!(resolved["backend"]["kind"], "direct_api");
-        assert_eq!(resolved["backend"]["provider"], "anthropic");
-        assert_eq!(resolved["fallbackUsed"], false);
-
-        // Health check accepts both bare BackendId and { backend: BackendId }.
-        let direct_arg = serde_json::to_value(BackendId::DirectApi(DirectApiProvider::OpenAi))
-            .expect("serialize backend id");
-        let health = ipc_health_check(test_ipc_context(Some(1), None), vec![direct_arg])
-            .await
-            .expect("health_check direct succeeds")
-            .expect("health_check returns JSON payload");
-        assert_eq!(health["backend"]["provider"], "open_ai");
-        assert!(health["checkedAtMs"].as_u64().unwrap_or(0) > 0);
-
-        let wrapped = ipc_health_check(
-            test_ipc_context(Some(1), None),
-            vec![json!({ "backend": { "kind": "provider_cli", "provider": "claude_code" } })],
-        )
-        .await
-        .expect("health_check wrapped succeeds")
-        .expect("health_check returns JSON payload");
-        assert_eq!(
-            wrapped["backend"],
-            serde_json::to_value(BackendId::ProviderCli(ProviderCliKind::ClaudeCode)).unwrap()
-        );
-
-        // Missing argument returns invalid_params.
-        let err = ipc_health_check(test_ipc_context(Some(1), None), vec![])
-            .await
-            .expect_err("missing backend must fail");
-        assert_eq!(err.code, "invalid_params");
-    }
 }

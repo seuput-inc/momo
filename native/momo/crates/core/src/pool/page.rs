@@ -374,6 +374,15 @@ pub(super) fn stock_process(lane: &str) -> Option<(u32, u64)> {
     })
 }
 
+/// The lane reads as one whose omp runs as `pid` under spawn `spawn`.
+#[cfg(test)]
+pub(super) fn test_stock_process(lane: &str, pid: u32, spawn: u64) {
+    with_stream(lane, |stream| {
+        stream.omp_pid = Some(pid);
+        stream.stock_spawn = Some(spawn);
+    });
+}
+
 pub(super) fn forget_lane(pool: u64, tab: &str, lane: &str) {
     LANES.with(|lanes| {
         let mut lanes = lanes.borrow_mut();

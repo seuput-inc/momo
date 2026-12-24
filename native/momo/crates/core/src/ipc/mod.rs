@@ -143,22 +143,6 @@ const OWNED: &[Owned] = &[
         handler: crate::accounts::ipc::ipc_accounts_verify,
     },
     Owned {
-        channel: "agent:detect-backends",
-        handler: crate::agent::ipc::ipc_detect_backends,
-    },
-    Owned {
-        channel: "agent:health-check",
-        handler: crate::agent::ipc::ipc_health_check,
-    },
-    Owned {
-        channel: "agent:list-backends",
-        handler: crate::agent::ipc::ipc_list_backends,
-    },
-    Owned {
-        channel: "agent:resolve-backend",
-        handler: crate::agent::ipc::ipc_resolve_backend,
-    },
-    Owned {
         channel: "ai-memory:cancel-handoff",
         handler: crate::aimemory::ipc::ipc_cancel_handoff,
     },
@@ -989,10 +973,6 @@ const OWNED: &[Owned] = &[
     Owned {
         channel: "tab:set-active",
         handler: tabs::ipc_set_active,
-    },
-    Owned {
-        channel: "tab:set-backend",
-        handler: tabs::ipc_set_backend,
     },
     Owned {
         channel: "tab:set-view",

@@ -339,7 +339,7 @@ pub(super) struct Saver {
 
 impl Default for Saver {
     fn default() -> Self {
-        // `previewMemorySaverPolicy(undefined, undefined)`: on, after four hours hidden.
+        // Until the prefs are read (`saver_prefs`): on, after four hours hidden.
         Self {
             enabled: true,
             idle_ms: 4 * 3_600_000,

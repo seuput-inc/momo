@@ -37,7 +37,6 @@ export type HostPrompt =
 			resolve: (result: { saved: boolean; error?: string }) => void;
 	  }
 	| { kind: "editor"; content: string; host: HostActions; resolve: (result: EditorResult) => void }
-	| { kind: "models"; host: HostActions; resolve: (result: { path: string; opened: boolean }) => void }
 	| { kind: "quit"; resolve: (confirmed: boolean) => void }
 	| { kind: "update"; resolve: (confirmed: boolean) => void }
 	/** The menu steps for installing the page as an app (the browser has no install dialog to call). */

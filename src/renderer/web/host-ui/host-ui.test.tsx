@@ -20,7 +20,6 @@ import { ConfirmSheet } from "./ConfirmSheet";
 import { EditorSheet } from "./EditorSheet";
 import { HostBrowserSheet } from "./HostBrowserSheet";
 import { type HostPrompt, useHostUiStore } from "./host-ui-store";
-import { ModelsConfigSheet } from "./ModelsConfigSheet";
 import { PathActionsSheet } from "./PathActionsSheet";
 import { SaveImageSheet } from "./SaveImageSheet";
 import { WebHostUi } from "./WebHostUi";
@@ -87,16 +86,8 @@ function hostActions(overrides: Partial<HostActions> = {}): HostActions {
 		openPathOnComputer: vi.fn(async () => ({ ok: true as const })),
 		revealPathOnComputer: vi.fn(async () => ({ ok: true as const })),
 		editOnComputer: vi.fn(async () => ({ ok: true, unavailable: false, text: "from the computer" })),
-		openModelsConfigOnComputer: vi.fn(async () => ({ path: "/agent/models.yml", opened: true })),
 		listDirs: vi.fn(async () => listing("/home/u", [])),
 		saveToHost: vi.fn(async () => ({ ok: true as const, path: "/home/u/Pictures/shot.png" })),
-		modelsConfigRead: vi.fn(async () => ({
-			path: "/agent/models.yml",
-			text: "providers: {}",
-			exists: true,
-			stamp: "s1",
-		})),
-		modelsConfigWrite: vi.fn(async () => ({ ok: true as const, stamp: "s2" })),
 		downloadToPhone: vi.fn(async () => ({ ok: true as const })),
 		saveBytesToPhone: vi.fn(async () => ({ saved: true })),
 		pickPhoneFiles: vi.fn(async () => ["/uploads/a.txt"]),
@@ -472,104 +463,6 @@ describe("EditorSheet", () => {
 		expect($("[data-host-sheet-error]")?.textContent).toBe("No $EDITOR");
 		expect($("[data-host-editor-waiting]")).toBeNull();
 		expect(resolve).not.toHaveBeenCalled();
-	});
-});
-
-describe("ModelsConfigSheet", () => {
-	const prompt = (host: HostActions, resolve = vi.fn()): Extract<HostPrompt, { kind: "models" }> => ({
-		kind: "models",
-		host,
-		resolve,
-	});
-
-	it("loads the file and saves the edited text against the stamp it was read at", async () => {
-		const host = hostActions();
-		const resolve = vi.fn();
-		const onSettled = vi.fn();
-		await mount(<ModelsConfigSheet onSettled={onSettled} prompt={prompt(host, resolve)} />);
-		await settle();
-		expect(text()).toContain("/agent/models.yml");
-		await click("[data-fake-editor]");
-		await clickText(translate("hostUi.models.save"));
-		expect(host.modelsConfigWrite).toHaveBeenCalledWith({ text: "providers: {} edited", stamp: "s1" });
-		expect(resolve).toHaveBeenCalledWith({ path: "/agent/models.yml", opened: true });
-		expect(onSettled).toHaveBeenCalledTimes(1);
-		expect(useToastStore.getState().toasts.map(toast => toast.message)).toContain(translate("hostUi.models.saved"));
-	});
-
-	it("shows the parser's reason under the editor and keeps the sheet open", async () => {
-		const host = hostActions({
-			modelsConfigWrite: vi.fn(async () => ({
-				ok: false as const,
-				error: "models.yml: Nested mappings are not allowed",
-			})),
-		});
-		const resolve = vi.fn();
-		await mount(<ModelsConfigSheet onSettled={() => {}} prompt={prompt(host, resolve)} />);
-		await settle();
-		await clickText(translate("hostUi.models.save"));
-		expect($("[data-host-sheet-error]")?.textContent).toBe("models.yml: Nested mappings are not allowed");
-		expect(resolve).not.toHaveBeenCalled();
-	});
-
-	it("a file that changed on the computer blocks the save until it is reloaded", async () => {
-		const read = vi
-			.fn()
-			.mockResolvedValueOnce({ path: "/agent/models.yml", text: "a: 1", exists: true, stamp: "s1" })
-			.mockResolvedValueOnce({ path: "/agent/models.yml", text: "a: 2", exists: true, stamp: "s9" });
-		const host = hostActions({
-			modelsConfigRead: read,
-			modelsConfigWrite: vi.fn(async () => ({
-				ok: false as const,
-				error: "/agent/models.yml changed on disk since it was opened. Nothing was written; reopen it.",
-			})),
-		});
-		await mount(<ModelsConfigSheet onSettled={() => {}} prompt={prompt(host)} />);
-		await settle();
-		await clickText(translate("hostUi.models.save"));
-		const save = [...document.querySelectorAll("button")].find(
-			button => button.textContent?.trim() === translate("hostUi.models.save"),
-		);
-		expect(save?.hasAttribute("disabled")).toBe(true);
-		await clickText(translate("hostUi.models.reload"));
-		expect(read).toHaveBeenCalledTimes(2);
-		expect($("[data-fake-editor]")?.getAttribute("data-fake-editor")).toBe("a: 2");
-		expect(document.querySelector("[data-host-sheet-error]")).toBeNull();
-	});
-
-	it("says so when the file could not be read", async () => {
-		const host = hostActions({
-			modelsConfigRead: vi.fn(async () => {
-				throw codedError("web_forbidden", "settings-write is off");
-			}),
-		});
-		await mount(<ModelsConfigSheet onSettled={() => {}} prompt={prompt(host)} />);
-		await settle();
-		expect($("[data-host-sheet-error]")?.textContent).toContain(translate("hostUi.computerOff"));
-	});
-
-	it("notes a file that does not exist yet", async () => {
-		const host = hostActions({
-			modelsConfigRead: vi.fn(async () => ({
-				path: "/agent/models.yml",
-				text: "providers: {}\n",
-				exists: false,
-				stamp: "missing",
-			})),
-		});
-		await mount(<ModelsConfigSheet onSettled={() => {}} prompt={prompt(host)} />);
-		await settle();
-		expect(text()).toContain(translate("hostUi.models.missing"));
-	});
-
-	it("edits on the computer through the desktop handler", async () => {
-		const host = hostActions();
-		const resolve = vi.fn();
-		await mount(<ModelsConfigSheet onSettled={() => {}} prompt={prompt(host, resolve)} />);
-		await settle();
-		await clickText(translate("hostUi.models.onComputer"));
-		expect(host.openModelsConfigOnComputer).toHaveBeenCalledTimes(1);
-		expect(resolve).toHaveBeenCalledWith({ path: "/agent/models.yml", opened: true });
 	});
 });
 

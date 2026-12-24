@@ -148,7 +148,6 @@ export interface SessionRpcClient {
 	setFastMode(enabled: boolean): Promise<RpcResponse>;
 	setSlowMode(enabled: boolean): Promise<RpcResponse>;
 	setSteeringMode(mode: "all" | "one-at-a-time"): Promise<RpcResponse>;
-	setFollowUpMode(mode: "all" | "one-at-a-time"): Promise<RpcResponse>;
 	setInterruptMode(mode: "immediate" | "wait"): Promise<RpcResponse>;
 	compact(customInstructions?: string): Promise<RpcResponse>;
 	setAutoCompaction(enabled: boolean): Promise<RpcResponse>;
@@ -183,7 +182,6 @@ export interface SessionRpcClient {
 	getSettingsSchema(): Promise<RpcResponse>;
 	getSettings(paths?: string[]): Promise<RpcResponse>;
 	setSetting(path: string, value: unknown): Promise<RpcResponse>;
-	getProviders(forceRefresh?: boolean): Promise<RpcResponse>;
 	getModelRoles(): Promise<RpcResponse>;
 	setModelRole(role: string, modelId: string | null): Promise<RpcResponse>;
 	getModelRoleMetadata(): Promise<RpcResponse>;
@@ -255,7 +253,6 @@ export interface SessionRpcClient {
 	getSessionTree(): Promise<RpcResponse>;
 	getThemeColors(name: string): Promise<RpcResponse>;
 	getTranscript(): Promise<RpcResponse>;
-	getTranscriptPage(cursor?: string, limit?: number, fromEnd?: boolean): Promise<RpcResponse>;
 	getGoal(): Promise<RpcResponse>;
 	guidedGoal(initial?: string): Promise<RpcResponse>;
 	setAgentsPaused(enabled: boolean): Promise<RpcResponse>;
@@ -288,9 +285,6 @@ export interface SessionRpcClient {
 		scope?: "user" | "project",
 	): Promise<RpcResponse>;
 	setTodos(phases: TodoPhase[]): Promise<RpcResponse>;
-	setSubagentSubscription(level: "off" | "progress" | "events"): Promise<RpcResponse>;
-	getSubagents(): Promise<RpcResponse>;
-	getSubagentMessages(subagentId?: string, sessionFile?: string, fromByte?: number): Promise<RpcResponse>;
 	// Voice (speech in/out): audio is canonical PCM16 mono 16 kHz WAV, base64.
 	transcribeAudio(audioBase64: string, mimeType: string, requestId?: string): Promise<RpcResponse>;
 	transcribeCancel(requestId: string): Promise<RpcResponse>;
@@ -550,7 +544,6 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		setFastMode: enabled => rpcCommand({ type: "set_fast_mode", enabled }),
 		setSlowMode: enabled => rpcCommand({ type: "set_slow_mode", enabled }),
 		setSteeringMode: mode => rpcCommand({ type: "set_steering_mode", mode }),
-		setFollowUpMode: mode => rpcCommand({ type: "set_follow_up_mode", mode }),
 		setInterruptMode: mode => rpcCommand({ type: "set_interrupt_mode", mode }),
 		compact: customInstructions => rpcCommand({ type: "compact", customInstructions }),
 		setAutoCompaction: enabled => rpcCommand({ type: "set_auto_compaction", enabled }),
@@ -581,7 +574,6 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		getSettingsSchema: () => rpcCommand({ type: "get_settings_schema" }),
 		getSettings: paths => rpcCommand({ type: "get_settings", paths }),
 		setSetting: (path, value) => rpcCommand({ type: "set_setting", path, value }),
-		getProviders: forceRefresh => rpcCommand({ type: "get_providers", forceRefresh }),
 		// Each candidate model once on the wire (a host with many providers sent a paired device 882 KB of repeats).
 		getModelRoles: async () => {
 			const response = await rpcCommand({ type: "get_model_roles", compact: true });
@@ -650,8 +642,6 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		getSessionTree: () => rpcCommand({ type: "get_session_tree" }),
 		getThemeColors: name => rpcCommand({ type: "get_theme_colors", name }),
 		getTranscript: () => fetchTranscript(rpcCommand),
-		getTranscriptPage: (cursor, limit, fromEnd) =>
-			rpcCommand({ type: "get_transcript_page", cursor, limit, fromEnd }),
 		getDesktopSlot: () => rpcCommand({ type: "get_desktop_slot" }),
 		stopDesktopSlot: () => rpcCommand({ type: "desktop_slot_stop" }),
 		retryDesktopSlot: () => rpcCommand({ type: "desktop_slot_retry" }),
@@ -673,10 +663,6 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		mcpAction: (name, action, scope) =>
 			rpcCommand({ type: "mcp_action", name, action, scope }, action === "adopt" ? 60_000 : undefined),
 		setTodos: phases => rpcCommand({ type: "set_todos", phases }),
-		setSubagentSubscription: level => rpcCommand({ type: "set_subagent_subscription", level }),
-		getSubagents: () => rpcCommand({ type: "get_subagents" }),
-		getSubagentMessages: (subagentId, sessionFile, fromByte) =>
-			rpcCommand({ type: "get_subagent_messages", subagentId, sessionFile, fromByte }),
 		// Voice — AgentVoice region; keep at the end of the rpc object. Generous timeouts: the first call
 		// on a fresh sidecar loads the STT/TTS model into the worker, far beyond the default 8s RPC timeout.
 		// A take sent to the person's service waits a minute plus its length (`transcribeDeadlineMs`): up to 11 minutes.

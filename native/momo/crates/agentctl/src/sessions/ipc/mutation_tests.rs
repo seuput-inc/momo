@@ -15,6 +15,8 @@ const FILE: &str = "2026-12-23T10-00-00-000Z_sess-988.jsonl";
 
 /// What the fake stock helper saw while it moved a session: whether both ends were claimed.
 static MOVES: Mutex<Vec<(bool, bool)>> = Mutex::new(Vec::new());
+/// What was hidden from agents while the fake stock helper moved a session.
+static HIDDEN: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
 
 /// Stock's file operations over a temporary sessions root: a project's sessions live in the folder of its name.
 fn stock_fake(method: &str, params: &Value) -> Result<Value, Fault> {
@@ -36,6 +38,13 @@ fn stock_fake(method: &str, params: &Value) -> Result<Value, Fault> {
             let moved = folder().join(file.file_name().unwrap());
             let claimed = |path: &Path| deleted::mutating(path.to_str().unwrap(), None);
             MOVES.relock().push((claimed(file), claimed(&moved)));
+            let prefs = root.with_file_name("prefs.json");
+            HIDDEN
+                .relock()
+                .push(peer::hidden_paths(prefs.to_str().unwrap()).unwrap());
+            if root.join("refuse").exists() {
+                return Err(Fault::new("port_error", "refused"));
+            }
             fs::create_dir_all(folder()).map_err(Fault::io)?;
             fs::rename(file, &moved).map_err(Fault::io)?;
             Ok(json!({"sessionPath":moved}))
@@ -62,6 +71,7 @@ impl World {
         // The pool every test of this module shares; the first one installed stays.
         drop(tests::worker_delete(Path::new("/"), Value::Null));
         MOVES.relock().clear();
+        HIDDEN.relock().clear();
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().canonicalize().unwrap();
         for folder in ["sessions/one", "one", "two"] {
@@ -265,6 +275,51 @@ async fn a_session_on_its_way_to_another_computer_never_moves_to_another_project
     let moved = world.move_to(&path, "two").await.unwrap();
     assert_eq!(moved, Some(json!(world.file("two"))));
     assert_eq!(*MOVES.relock(), [(true, true)], "both ends are claimed");
+}
+
+/// #1022 review: a bot's rename moves its chats' files (and a failed one moves them back). One the person hid from
+/// agents stays hidden the whole way, and one they did not stays visible.
+#[tokio::test]
+async fn a_hidden_chat_stays_hidden_when_its_bots_folder_moves_and_moves_back() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let prefs = world.profile.join("prefs.json");
+    let prefs = prefs.to_str().unwrap();
+    let hide =
+        |paths: &[&str]| crate::prefs::set(prefs, "sidebar.agentHidden", json!(paths)).unwrap();
+    let hidden = || peer::hidden_paths(prefs).unwrap();
+    let cwd = |name: &str| world.profile.join(name).to_str().unwrap().to_owned();
+    let ctx = world.ctx(None);
+    let (one, two) = (world.write("one"), world.file("two"));
+
+    hide(&["/s/other.jsonl", &one]);
+    let moved = move_bot_session(&ctx, &one, &cwd("two")).await.unwrap();
+    assert_eq!(moved, two);
+    assert_eq!(hidden(), ["/s/other.jsonl", &two]);
+    let back = move_bot_session(&ctx, &two, &cwd("one")).await.unwrap();
+    assert_eq!(back, one);
+    assert_eq!(hidden(), ["/s/other.jsonl", &one]);
+    // Already hidden under the new path while the file was on its way.
+    assert_eq!(
+        *HIDDEN.relock(),
+        [
+            ["/s/other.jsonl", &one, &two],
+            ["/s/other.jsonl", &two, &one]
+        ]
+    );
+
+    // A move that did not happen leaves the entry as it was.
+    fs::write(world.profile.join("sessions/refuse"), "").unwrap();
+    assert!(move_bot_session(&ctx, &one, &cwd("two")).await.is_err());
+    assert_eq!(hidden(), ["/s/other.jsonl", &one]);
+    fs::remove_file(world.profile.join("sessions/refuse")).unwrap();
+
+    // The person's own move keeps it as well, and a visible session is hidden by none of this.
+    world.move_to(&one, "two").await.unwrap();
+    assert_eq!(hidden(), ["/s/other.jsonl", &two]);
+    hide(&["/s/other.jsonl"]);
+    move_bot_session(&ctx, &two, &cwd("one")).await.unwrap();
+    assert_eq!(hidden(), ["/s/other.jsonl"]);
 }
 
 #[tokio::test]
@@ -490,4 +545,44 @@ async fn a_session_that_landed_or_moved_is_known_to_the_next_removal() {
     assert!(came("one") && !came("two"));
     world.move_to(&world.file("one"), "two").await.unwrap();
     assert!(came("two"));
+}
+
+/// A bot's folder move takes its chats along, though a tab holds them: the move itself stopped that tab's omp.
+#[tokio::test]
+async fn a_bot_chats_file_goes_where_the_plan_said() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let path = world.write("one");
+    let cwd = world.profile.join("two");
+    let cwd = cwd.to_str().unwrap();
+    let planned = plan_bot_session_move(&path, cwd).await.unwrap();
+    assert_eq!(planned, world.file("two"));
+    assert!(Path::new(&path).exists(), "a plan moves nothing");
+    // Somebody deletes or hands it over meanwhile: it stays.
+    let claim = Mutation::begin(&path, None).unwrap();
+    assert!(
+        move_bot_session(&world.ctx(None), &path, cwd)
+            .await
+            .is_err()
+    );
+    drop(claim);
+    let moved = move_bot_session(&world.ctx(None), &path, cwd).await;
+    assert_eq!(moved.unwrap(), planned);
+    assert!(Path::new(&planned).exists() && !Path::new(&path).exists());
+}
+
+#[tokio::test]
+async fn a_session_a_paired_computer_moved_stays_pinned_here() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let path = world.write("one");
+    let file = world.profile.join("prefs.json");
+    let file = file.to_str().unwrap();
+    let pinned = json!({"pinnedSessions":[path]});
+    crate::prefs::set(file, "sidebar", pinned).unwrap();
+    let params = json!({"sessionPath":path,"cwd":world.profile.join("two")});
+    let moved = world.peer_asks("sessions.move", params).await.unwrap();
+    assert_eq!(moved, json!(world.file("two")));
+    let sidebar = crate::prefs::get(file, "sidebar").unwrap().unwrap();
+    assert_eq!(sidebar["pinnedSessions"], json!([moved]));
 }

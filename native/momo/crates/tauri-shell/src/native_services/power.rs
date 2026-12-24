@@ -26,6 +26,7 @@ thread_local! {
 
 fn event(name: &str) {
     crate::native_services::watchdog::power(name);
+    crate::preview::tabs::power(name);
     crate::native_sink::emit("power.event", json!({ "name": name }));
 }
 

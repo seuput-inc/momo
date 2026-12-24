@@ -58,6 +58,7 @@ fn action(quit_approved: bool, macos: bool, close_to_tray: bool) -> Action {
 pub fn prefs_changed(data: &Value) {
     if let Some(values) = data.get("values") {
         told(&PREFS, &CHANGES, values);
+        crate::preview::tabs::saver_prefs(values);
     }
 }
 
@@ -80,10 +81,13 @@ pub fn load() {
     let before = CHANGES.load(Ordering::SeqCst);
     match crate::cores::call(
         "prefs.watch",
-        json!({"file": file, "keys": [CLOSE_TO_TRAY_PREF, "themeSource"]}),
+        json!({"file": file, "keys": [CLOSE_TO_TRAY_PREF, "themeSource", "previewMemorySaver",
+            "previewMemorySaverHours"]}),
     ) {
         Ok(read) => {
-            read_answered(&PREFS, &CHANGES, before, &read);
+            if read_answered(&PREFS, &CHANGES, before, &read) {
+                crate::preview::tabs::saver_prefs(&read);
+            }
         }
         Err(error) => crate::log::log("prefs.watch_failed", json!({"error": error.message})),
     }

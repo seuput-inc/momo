@@ -31,8 +31,6 @@ const config = {
 		[host.OPEN_EXTERNAL]: { dir: "invoke", permission: "desktop-control" },
 		[host.BLOB_OPEN]: { dir: "invoke", permission: "workspace" },
 		[host.BLOB_RELEASE]: { dir: "send", permission: "workspace" },
-		[host.MODELS_CONFIG_READ]: { dir: "invoke", permission: "settings-write" },
-		[host.MODELS_CONFIG_WRITE]: { dir: "invoke", permission: "settings-write" },
 		[device.UI_PREFS_GET]: { dir: "invoke", permission: "device-self" },
 		[device.UI_PREFS_SET]: { dir: "invoke", permission: "device-self" },
 	},

@@ -284,7 +284,7 @@ impl Services {
                     hub::post(move || session_list::invalidate(&key, true));
                 }
             }
-            "remote.client.state" => self.link_event(data),
+            "remote.client.state" => self.link_event(pending, data),
             "remote.client.notice" => self.client_notice(pending, data),
             _ => {}
         }
@@ -311,7 +311,7 @@ impl Services {
         broadcast("sessions:changed", notice);
     }
 
-    fn link_event(&self, data: &Value) {
+    fn link_event(&self, pending: &mut JoinSet<()>, data: &Value) {
         let (Some(id), Some(device)) = (data["client"].as_u64(), data["host"]["deviceId"].as_str())
         else {
             return;
@@ -325,6 +325,21 @@ impl Services {
             let events = self.events.clone();
             hub::post(move || session_list::attach(key, events));
             ipc::resume_handoffs(device);
+            // Its notices follow changes only: what changed while the link was down is read once it is up.
+            let host = device.to_owned();
+            pending.spawn(async move {
+                let request = json!({"request":{"action":"get"}});
+                let read =
+                    devices::host_call::request(&host, "host.projects.command", request, None)
+                        .await
+                        .and_then(|reply| crate::routines::sidebar_projects::state(&reply));
+                match read {
+                    Ok(state) => crate::pool::close_finished_tabs(Some(host), &state),
+                    Err(fault) => {
+                        eprintln!("momo-core: a host's projects were not read: {}", fault.code)
+                    }
+                }
+            });
             broadcast("remote:accounts-changed", json!({"device":device}));
         } else {
             if links.get(device).is_none_or(|(client, _)| *client != id) {
@@ -375,6 +390,7 @@ impl Services {
                         "sidebar-projects:state",
                         json!({"device":device,"state":state}),
                     );
+                    crate::pool::close_finished_tabs(Some(device), &state);
                 }
             }
             Some("accounts") => broadcast("remote:accounts-changed", json!({"device":device})),
