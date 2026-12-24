@@ -6,7 +6,9 @@
 //!
 //! - **Which folder**: beside each tracked `Cargo.toml`, a `target/` of the main checkout or of a linked worktree on
 //!   the worktree's own volume (a clone cannot leave its volume, and the main checkout may be on another one). Per
-//!   profile the first free one wins: the same `Cargo.lock` first, then the one built last.
+//!   profile the first free one wins: the same `Cargo.lock` first, then the one built last. Another `Cargo.lock` is
+//!   still worth taking: a package's version and source are in its unit's hash, so cargo reuses the packages both
+//!   lock and builds the others. No link is followed below the checkout: it may lead into another project.
 //! - **What**: a profile's `build`, `deps` and `.fingerprint`, without the units of any package this repository
 //!   holds. Those are judged by file times, which a checkout made before the other's build ended would pass with
 //!   another branch's code in it, and their tests hold the other checkout's path (`CARGO_BIN_EXE_*`,
@@ -154,9 +156,12 @@ fn wanted(tree: &Path, manifests: &[String], checkouts: &[PathBuf]) -> Option<Wa
         let mut found: Vec<(String, bool, SystemTime, PathBuf)> = Vec::new();
         for checkout in &others {
             let from = checkout.join(&target);
-            // `target` as a link may lead to another volume or to a folder many projects share. The tag says it is
-            // cargo's, and comes along: disk care gives back only a build folder it can tell.
-            if !is_folder(&from) || !same_volume(&from, &real) || !from.join(TAG).is_file() {
+            // A link, at `target` or on the way to it, may lead to another project or to a folder many projects share.
+            // The tag says it is cargo's, and comes along: disk care gives back only a build folder it can tell.
+            if !holds_folder(checkout, &target)
+                || !same_volume(&from, &real)
+                || !from.join(TAG).is_file()
+            {
                 continue;
             }
             let same =
@@ -211,6 +216,15 @@ fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
+/// Whether `root` itself holds the folder at `relative`: no part of the way below `root` is a link.
+fn holds_folder(root: &Path, relative: &str) -> bool {
+    let mut at = root.to_owned();
+    Path::new(relative).components().all(|part| {
+        at.push(part);
+        is_folder(&at)
+    })
+}
+
 #[cfg(unix)]
 fn same_volume(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -249,6 +263,9 @@ fn profiles(target: &Path) -> Vec<(String, SystemTime)> {
     let mut found = Vec::new();
     let mut add = |name: String| {
         let folder = target.join(&name);
+        if !is_folder(&folder) {
+            return;
+        }
         let built = UNITS
             .iter()
             .filter_map(|unit| fs::metadata(folder.join(unit)).ok()?.modified().ok())
@@ -387,7 +404,8 @@ fn clone_units(
         for unit in fs::read_dir(&units)? {
             let unit = unit?;
             let name = unit.file_name();
-            if is_own(&name.to_string_lossy(), own) {
+            // cargo makes no link here, and `clonefile` would take what one leads to.
+            if is_own(&name.to_string_lossy(), own) || unit.file_type()?.is_symlink() {
                 continue;
             }
             in_time(deadline)?;
@@ -622,6 +640,65 @@ mod tests {
         assert_eq!(world.clone(&tree, plain).await.len(), 1);
         let taken = tree.join("native/target/debug/deps/libserde-0a.rlib");
         assert_eq!(fs::read_to_string(taken).unwrap(), "same");
+
+        // Another lockfile alone is still taken: cargo reuses the packages both lock.
+        for built in [&tree, &world.at("repo")] {
+            fs::remove_dir_all(built.join("native/target")).unwrap();
+        }
+        let cloned = world.clone(&tree, plain).await;
+        assert_eq!(cloned.len(), 1);
+        assert_eq!(Path::new(&cloned[0].from), sibling);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn follows_no_link_out_of_a_checkout() {
+        use std::os::unix::fs::symlink;
+        let world = World::new("links");
+        let outside = world.at("outside");
+        build(&outside, "debug", "another project");
+        write(&outside.join("native/Cargo.toml"), "[workspace]\n");
+        let sibling = world.worktree("sibling");
+        let tree = world.worktree("fresh");
+        let native = sibling.join("native");
+
+        // On the way to `target`.
+        fs::remove_dir_all(&native).unwrap();
+        symlink(outside.join("native"), &native).unwrap();
+        assert_eq!(world.clone(&tree, plain).await, []);
+
+        // `target` itself.
+        fs::remove_file(&native).unwrap();
+        fs::create_dir(&native).unwrap();
+        symlink(outside.join("native/target"), native.join("target")).unwrap();
+        assert_eq!(world.clone(&tree, plain).await, []);
+
+        // A profile, beside a triple's tag.
+        fs::remove_file(native.join("target")).unwrap();
+        write(&native.join("target").join(TAG), "tag");
+        write(&native.join("target/wasm32").join(TAG), "tag");
+        let profile = outside.join("native/target/debug");
+        symlink(&profile, native.join("target/wasm32/debug")).unwrap();
+        assert_eq!(world.clone(&tree, plain).await, []);
+        assert!(!tree.join("native/target").exists());
+
+        // One package's folder: the rest of the build is taken.
+        fs::remove_dir_all(native.join("target")).unwrap();
+        build(&sibling, "debug", "sibling");
+        symlink(
+            profile.join("build/serde"),
+            native.join("target/debug/build/linked"),
+        )
+        .unwrap();
+        assert_eq!(world.clone(&tree, plain).await.len(), 1);
+        assert_eq!(files(&tree.join("native/target/debug")), TAKEN);
+
+        // The new worktree's own folder: nothing is written into the other project.
+        let second = world.worktree("second");
+        fs::remove_dir_all(outside.join("native/target")).unwrap();
+        fs::remove_dir_all(second.join("native")).unwrap();
+        symlink(outside.join("native"), second.join("native")).unwrap();
+        assert_eq!(world.clone(&second, plain).await, []);
+        assert!(!outside.join("native/target").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]

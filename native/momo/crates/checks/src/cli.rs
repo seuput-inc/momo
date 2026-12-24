@@ -157,7 +157,7 @@ pub const LOCAL_SPECS: &[LocalSpec] = &[
             "            whose inputs are unchanged; survives Momo restarts. `check status [ID] [--all] [--json]`,\n",
             "            `check attach [ID]`, `check cancel ID`.\n",
             "            `check affected [BASE] [--run] [--dependents] [--json]` picks the tests this checkout's changes since\n",
-            "            BASE reach (cargo -p, vitest related, jest, pytest, go test); --run runs each as a check.\n",
+            "            BASE reach (cargo -p, vitest related, jest, pytest, go test); --run runs each as a check and takes no --json.\n",
         ),
     },
     LocalSpec {
