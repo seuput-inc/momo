@@ -44,6 +44,14 @@ impl<V> OrderedMap<V> {
         removed
     }
 
+    /// Keeps the `newest` keys set last, whatever was read since.
+    pub fn trim(&mut self, newest: usize) {
+        let old = self.order.len().saturating_sub(newest);
+        for key in self.order.drain(..old) {
+            self.values.remove(&key);
+        }
+    }
+
     /// The values in insertion order.
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.order.iter().filter_map(|key| self.values.get(key))
@@ -159,5 +167,28 @@ pub mod join {
         })
         .await;
         results.into_iter().flatten().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trimmed_map_keeps_the_newest_keys_and_stays_whole() {
+        let mut map = OrderedMap::default();
+        for at in 0..1000 {
+            map.set(&at.to_string(), at);
+            map.trim(10);
+        }
+        assert_eq!(
+            map.values().copied().collect::<Vec<_>>(),
+            (990..1000).collect::<Vec<_>>()
+        );
+        assert_eq!((map.order.len(), map.values.len()), (10, 10));
+        assert_eq!((map.get("989"), map.get("990")), (None, Some(&990)));
+        map.delete("990");
+        map.trim(9);
+        assert_eq!(map.get("991"), Some(&991));
     }
 }

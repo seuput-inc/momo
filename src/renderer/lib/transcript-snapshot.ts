@@ -127,6 +127,18 @@ export function reuseSeededRows(fetched: AgentMessage[], current: readonly Agent
 	});
 }
 
+/** The tab that showed this session closed: the page's memory keeps no copy of its rows (`SnapshotCache.release`). */
+export function releaseTranscriptSnapshot(tab: TabIdentity): void {
+	const key = transcriptKey(tab);
+	if (key) snapshots().release("transcript", snapshotNs(tab.device), snapshotKey(tab, key));
+}
+
+/** The session was deleted: its rows go from the storage too. */
+export function removeTranscriptSnapshot(tab: TabIdentity): void {
+	const key = transcriptKey(tab);
+	if (key) snapshots().remove("transcript", snapshotNs(tab.device), snapshotKey(tab, key));
+}
+
 /**
  * Coalesced, idle-time write of the tab's newest rows; the key is read when it runs (the path may be new by then).
  * Returns the key written under, or null when nothing was written.

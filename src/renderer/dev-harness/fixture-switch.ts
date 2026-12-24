@@ -140,6 +140,16 @@ export function withSwitchLoad(transport: OmpTransport, emit: (channel: string, 
 			const rows = JSON.parse(page(idOf(payload.sessionPath))) as Record<string, unknown>[];
 			return rows.slice(-120).map(({ entryId: _live, ...row }) => row);
 		}
+		if (channel === IPC_COMMANDS.CLOSE_TAB) {
+			const id = typeof args[0] === "string" ? args[0] : String(payload?.tabId);
+			const closed = tabs.get(id);
+			if (closed) {
+				tabs.delete(id);
+				// The fixture's own copy must not read as the page's leak.
+				pages.delete(closed.sessionId ?? "");
+				return true;
+			}
+		}
 		if (channel === IPC_COMMANDS.SPAWN_TAB && typeof payload?.sessionPath === "string") {
 			await wait(RTT + OPEN);
 			const path = payload.sessionPath;

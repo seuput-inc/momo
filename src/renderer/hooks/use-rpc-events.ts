@@ -58,6 +58,7 @@ import { type SessionStore, useSessionStore } from "../stores/session";
 import {
 	activeTabCommand,
 	focusedSessionRuntime,
+	onSessionRuntimeReleased,
 	sessionRuntime,
 	sessionRuntimeStore,
 	type TabCommand,
@@ -297,6 +298,10 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 		/** When each tab's omp last sent a frame, and how many liveness probes in a row it has missed since. */
 		const lastEventAt = new Map<string, number>();
 		const missedProbes = new Map<string, number>();
+		const stopForgetting = onSessionRuntimeReleased(tabId => {
+			lastEventAt.delete(tabId);
+			missedProbes.delete(tabId);
+		});
 		const isHiddenTab = (tabId: string): boolean => {
 			if (!tabId) return false;
 			const state = useTabsStore.getState();
@@ -1121,6 +1126,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 
 		return () => {
 			disposed = true;
+			stopForgetting();
 			if (observeVisibility === observe) observeVisibility = undefined;
 			stopHeartbeat();
 			document.removeEventListener("visibilitychange", checkWindow);

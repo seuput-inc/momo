@@ -717,7 +717,8 @@ impl AgentControl {
                 Some(known) => (known.clone(), false),
                 None => {
                     let turn: Flight<Result<Value, Fail>> = Flight::new();
-                    mem.closed_turns.insert(place.clone(), turn.clone());
+                    mem.closed_turns.set(&place, turn.clone());
+                    mem.closed_turns.trim(super::super::CLOSED_TURNS_KEPT);
                     (turn, true)
                 }
             }
@@ -734,7 +735,7 @@ impl AgentControl {
             };
             let read = self.stored_edits(&row, &child.cwd).await;
             if read.is_err() {
-                self.mem().closed_turns.remove(&place);
+                self.mem().closed_turns.delete(&place);
             }
             turn.settle(read);
             drop(guard);

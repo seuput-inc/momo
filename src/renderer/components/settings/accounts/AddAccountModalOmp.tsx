@@ -17,8 +17,8 @@ import type { useAccountsStore as localAccountsStore } from "../../../stores/acc
 import { useModelStore } from "../../../stores/model";
 import { useFocusedTabDevice } from "../../../stores/remote";
 import {
-	deleteSessionRuntime,
 	isSessionReplaced,
+	releaseSessionRuntime,
 	SessionRuntimeProvider,
 	useTabSessionRuntime,
 } from "../../../stores/session-runtime-context";
@@ -130,7 +130,7 @@ async function closeOmpSignInTab(tabId: string): Promise<void> {
 		if (useTabsStore.getState().tabs.some(tab => tab.id === tabId)) await useTabsStore.getState().closeTab(tabId);
 		else {
 			await window.omp.tabs.close(tabId);
-			deleteSessionRuntime(tabId);
+			releaseSessionRuntime(tabId);
 		}
 	} catch {
 		// The session ends with the app at the latest; nothing of it shows.

@@ -4,7 +4,7 @@
  * match, so the bar can show the match it steps to.
  */
 import { type RefObject, useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { onSessionRuntimeReleased, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { countIn } from "./find-text";
 
 /** Each tab's query: a split window can have a Find bar open in every pane. */
@@ -22,6 +22,8 @@ export function setFindQuery(tabId: string | null, query: string): void {
 export function tabFindQuery(tabId: string | null): string {
 	return queries.get(tabId) ?? "";
 }
+
+onSessionRuntimeReleased(tabId => setFindQuery(tabId, ""));
 
 function subscribe(listener: () => void): () => void {
 	listeners.add(listener);

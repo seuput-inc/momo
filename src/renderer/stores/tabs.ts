@@ -98,6 +98,7 @@ import {
 } from "../lib/tab-routing";
 import { isSessionHeld } from "../lib/tab-signal";
 import { flushTabSnapshot, limitTabs, readTabSnapshot, rememberTabs, tabSnapshotEntry } from "../lib/tab-snapshot";
+import { removeTranscriptSnapshot } from "../lib/transcript-snapshot";
 import { readUnreadMarks, restoredUnread, writeUnreadMarks } from "../lib/unread-marks";
 import { webRuntime } from "../web/runtime";
 import {
@@ -116,7 +117,7 @@ import type { QueueStore } from "./queue";
 import { sessionPathOptionsForDevice } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
 import {
-	deleteSessionRuntime,
+	releaseSessionRuntime,
 	type SessionRuntime,
 	sessionRuntime,
 	sessionRuntimeStore,
@@ -442,6 +443,15 @@ let ratioFlushTimer: ReturnType<typeof setTimeout> | null = null;
  * to a shared tab can bring back the owner's id after a fresh list confirms it.
  */
 const closedTabIds = new Set<string>();
+/** A frame of a tab closed this many tabs ago is long delivered. */
+export const CLOSED_TAB_IDS_KEPT = 1000;
+
+function noteTabClosed(id: string): void {
+	closedTabIds.delete(id);
+	closedTabIds.add(id);
+	const [oldest] = closedTabIds;
+	if (closedTabIds.size > CLOSED_TAB_IDS_KEPT && oldest !== undefined) closedTabIds.delete(oldest);
+}
 
 export function isTabClosed(tabId: string): boolean {
 	return closedTabIds.has(tabId);
@@ -516,7 +526,7 @@ const lastStatusPush = new Map<string, number>();
  * it), so a long-lived window keeps no entry per tab it ever had.
  */
 function forgetTabRuntime(id: string): void {
-	deleteSessionRuntime(id);
+	releaseSessionRuntime(id);
 	lastStatusPush.delete(id);
 }
 
@@ -947,7 +957,7 @@ async function focusTab(
 		const snapshot = await readTabList();
 		if (version !== switchVersion || isTabClosed(id)) return;
 		if (snapshot && !snapshot.listed.some(info => info.tabId === id)) {
-			closedTabIds.add(id);
+			noteTabClosed(id);
 			useTabsStore.setState(state => ({ tabs: state.tabs.filter(tab => tab.id !== id) }));
 			forgetTabRuntime(id);
 			await useTabsStore.getState().reconcileTabs({ snapshot });
@@ -2171,7 +2181,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					closedTabs,
 				};
 			});
-			closedTabIds.add(id);
+			noteTabClosed(id);
 		};
 		if (!rejectIfBusy) {
 			const held = useUiStore.getState().pendingFileSwitch;
@@ -2211,7 +2221,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				if (failure !== null) toastError({ title: translate("tabs.closeFailed"), error: failure });
 				return;
 			}
-			closedTabIds.add(id);
+			noteTabClosed(id);
 		}
 		if (rejectIfBusy) {
 			const leaving = leaveView();
@@ -2260,7 +2270,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			if (rejectIfBusy && (tab.status === "running" || tab.compacting === true)) return false;
 			if (tab.ghost) {
 				if (rejectIfBusy) return false;
-				closedTabIds.add(tab.id);
+				noteTabClosed(tab.id);
 				dropTab(tab.id);
 				if (get().tabs.length === 0)
 					await get()
@@ -2270,7 +2280,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				useUiStore.getState().holdTabClose(tab.id);
 				return false;
 			} else if (alreadyClosedOnHost) {
-				closedTabIds.add(tab.id);
+				noteTabClosed(tab.id);
 				if (liveTabCount(get().tabs) <= 1 && (await get().openTab(START_TAB)) === null) {
 					closedTabIds.delete(tab.id);
 					return false;
@@ -2290,7 +2300,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					if (failure !== null) toastError({ title: translate("tabs.closeFailed"), error: failure });
 					return false;
 				}
-				closedTabIds.add(tab.id);
+				noteTabClosed(tab.id);
 				dropTab(tab.id);
 				let spawnError: unknown = null;
 				const openReplacement = () =>
@@ -2311,7 +2321,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					}
 				}
 			} else {
-				closedTabIds.add(tab.id);
+				noteTabClosed(tab.id);
 				if (liveTabCount(get().tabs) <= 1 && (await get().openTab(START_TAB)) === null) {
 					closedTabIds.delete(tab.id);
 					return false;
@@ -2323,6 +2333,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				}
 			}
 		}
+		if (sessionPath && !alreadyClosedOnHost) removeTranscriptSnapshot({ sessionPath, device: tab?.device });
 		// The same path on another computer is another session (without a tab, the path's on any).
 		set(current => ({
 			closedTabs: current.closedTabs.filter(
@@ -2431,7 +2442,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				});
 			// Main closed it before this window listed it (a paired host refused a tab `openTab` is still adding): the
 			// open finds it gone instead of adding a tab main no longer has.
-			else if (!tab) closedTabIds.add(id);
+			else if (!tab) noteTabClosed(id);
 		}
 		const known = new Map(get().tabs.map(tab => [tab.id, tab]));
 		const unseen = list.some(info => !known.has(info.tabId) && !isTabClosed(info.tabId));

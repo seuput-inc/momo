@@ -92,10 +92,24 @@ export function sessionRuntimeStore<T>(tabId: string | null, key: RuntimeStoreKe
 	return (sessionRuntime(tabId)?.stores.get(key) as StoreApi<T> | undefined) ?? null;
 }
 
+const releaseListeners = new Set<(tabId: string) => void>();
+
+/** Called for each tab that left this window: a module that keeps something by tab id forgets it there. */
+export function onSessionRuntimeReleased(listener: (tabId: string) => void): () => void {
+	releaseListeners.add(listener);
+	return () => releaseListeners.delete(listener);
+}
+
 export function deleteSessionRuntime(tabId: string): void {
 	runtimes.delete(tabId);
 	notifyRegistryChange();
 	if (focusedTabId === tabId) setFocusedSessionRuntime(null);
+}
+
+/** `deleteSessionRuntime` for a tab that left this window for good; a replaced runtime keeps what stands by its tab id. */
+export function releaseSessionRuntime(tabId: string): void {
+	deleteSessionRuntime(tabId);
+	for (const listener of releaseListeners) listener(tabId);
 }
 
 /** Called after a tab's runtime is created, replaced or closed. */

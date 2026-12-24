@@ -1033,6 +1033,50 @@ async fn a_closed_tab_s_id_keeps_naming_its_session_and_a_delete_says_so() {
     control.host.port().close();
 }
 
+/// What the service remembers of a tab ends with it, however many come and go.
+#[tokio::test]
+async fn a_thousand_closed_sessions_leave_nothing_or_a_bounded_rest_behind() {
+    let state = state_with(
+        vec![session_tab("caller", "/s/2026_sid-cccc.jsonl")],
+        &[("caller", "w")],
+    );
+    let (control, _) = rig(state, Files::default(), plain_main);
+    let opener = control.host.state().tabs[0].clone();
+    for at in 0..1200 {
+        let id = format!("tab-{at}");
+        {
+            let mut mem = control.mem();
+            mem.bot_unsupported.insert(id.clone());
+            mem.memory_runs.insert(id.clone(), Some(at));
+            mem.collected.insert(id.clone());
+        }
+        let mut closed = opener.clone();
+        closed.tab_id.clone_from(&id);
+        closed.session_path = Some(format!("/s/{at}.jsonl"));
+        control.remember_closed(&closed, Some(&opener), "agent");
+        control.released(&id, None);
+    }
+    {
+        let mem = control.mem();
+        assert!(mem.bot_unsupported.is_empty());
+        assert!(mem.memory_runs.is_empty());
+        assert!(mem.collected.is_empty());
+        assert_eq!(
+            mem.closed_openers.values().count(),
+            super::CLOSED_OPENERS_KEPT
+        );
+        let opened = |at: u64| {
+            let key = crate::agentctl::journal::send_outbox::receiver_key(
+                &format!("/s/{at}.jsonl"),
+                None,
+            );
+            mem.closed_openers.get(&key).cloned()
+        };
+        assert_eq!((opened(0), opened(1199)), (None, Some("caller".into())));
+    }
+    control.host.port().close();
+}
+
 #[tokio::test]
 async fn a_device_is_found_by_id_name_or_a_unique_part_and_waited_for_while_it_connects() {
     let mut state = state_with(vec![], &[]);

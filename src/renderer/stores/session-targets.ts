@@ -108,6 +108,28 @@ const askedArtwork = new Map<string, Lookup>();
 /** The rows each computer's views hold, for the ask on focus. */
 const held = new Set<{ device: string | undefined; rows: readonly SessionTargetRow[] }>();
 const hydrated = new Set<string>();
+/** Rows no view holds any more are kept for a view that comes back, up to this many in all. */
+export const TARGETS_KEPT = 2000;
+
+/** The oldest rows no view holds go once there are more than `TARGETS_KEPT`: sessions come and go for as long as the app runs. */
+function forgetUnheld(): void {
+	const known = useSessionTargets.getState().targets;
+	const keys = Object.keys(known);
+	if (keys.length <= TARGETS_KEPT) return;
+	const shown = new Set<string>();
+	for (const { device, rows } of held) for (const row of rows) shown.add(targetKey(device, row.sessionPath));
+	const targets = { ...known };
+	// Well under the limit, so a session more does not do this again.
+	let over = keys.length - TARGETS_KEPT * 0.8;
+	for (const key of keys) {
+		if (over <= 0) break;
+		if (shown.has(key)) continue;
+		asked.delete(key);
+		delete targets[key];
+		over--;
+	}
+	useSessionTargets.setState({ targets });
+}
 
 interface Persisted {
 	targets: Record<string, SessionTarget | null>;
@@ -270,6 +292,7 @@ export function requestSessionTargets(device: string | undefined, rows: readonly
 	if (!held.size) window.addEventListener?.("focus", refreshSessionTargets);
 	held.add(view);
 	loadTargets(device, rows);
+	forgetUnheld();
 	return () => {
 		if (held.delete(view) && !held.size) window.removeEventListener?.("focus", refreshSessionTargets);
 	};

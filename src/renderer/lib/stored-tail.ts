@@ -9,21 +9,46 @@ import type { AgentMessage } from "../../shared/rpc-types";
 
 /** How long an answer serves the tab its read was started for: the open answers later on a slow link. */
 export const TAIL_KEEP_MS = 10_000;
+/** Answers are at most 200 KiB each (`sessions/tail.rs`), so these hold at most 1.6 MiB however fast sessions are picked. */
+export const TAIL_KEPT = 8;
 
-const reads = new Map<string, Promise<AgentMessage[] | null>>();
+interface Read {
+	rows: Promise<AgentMessage[] | null>;
+	timer?: ReturnType<typeof setTimeout>;
+}
+
+/** Oldest first. */
+const reads = new Map<string, Read>();
+
+const keyOf = (sessionPath: string, device?: string) => `${device ?? ""}\u0000${sessionPath}`;
+
+function forget(key: string): void {
+	clearTimeout(reads.get(key)?.timer);
+	reads.delete(key);
+}
 
 /** The session's newest rows, or null when nothing can be read (no file yet, a bot's chat, a host without the method). */
 export function storedTail(sessionPath: string, device?: string): Promise<AgentMessage[] | null> {
-	const key = `${device ?? ""}\u0000${sessionPath}`;
+	const key = keyOf(sessionPath, device);
 	const running = reads.get(key);
-	if (running) return running;
-	const read = fetchTail(sessionPath, device);
+	if (running) return running.rows;
+	const read: Read = { rows: fetchTail(sessionPath, device) };
 	reads.set(key, read);
-	const forget = () => {
-		if (reads.get(key) === read) reads.delete(key);
-	};
-	void read.then(rows => (rows ? setTimeout(forget, TAIL_KEEP_MS) : forget()), forget);
-	return read;
+	for (const oldest of reads.keys()) {
+		if (reads.size <= TAIL_KEPT) break;
+		forget(oldest);
+	}
+	void read.rows.then(rows => {
+		if (reads.get(key) !== read) return;
+		if (rows) read.timer = setTimeout(() => forget(key), TAIL_KEEP_MS);
+		else forget(key);
+	});
+	return read.rows;
+}
+
+/** The tab closed: nobody waits for its rows. */
+export function forgetStoredTail(sessionPath: string, device?: string): void {
+	forget(keyOf(sessionPath, device));
 }
 
 async function fetchTail(sessionPath: string, device?: string): Promise<AgentMessage[] | null> {
@@ -38,5 +63,7 @@ async function fetchTail(sessionPath: string, device?: string): Promise<AgentMes
 }
 
 export function resetStoredTailsForTest(): void {
-	reads.clear();
+	for (const key of [...reads.keys()]) forget(key);
 }
+
+export const storedTailsForTest = (): number => reads.size;

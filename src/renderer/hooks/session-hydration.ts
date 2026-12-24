@@ -16,8 +16,9 @@ import { workTurnStartedAt } from "../components/chat/work/work-turn";
 import { MODEL_WRITE_DELAY_MS, type ModelSeedBatch, seedModelStore, writeModelSnapshot } from "../lib/model-snapshot";
 import { recoverPromptPictures } from "../lib/prompt-images";
 import { reportRuntimeError } from "../lib/runtime-errors";
-import { storedTail } from "../lib/stored-tail";
+import { forgetStoredTail, storedTail } from "../lib/stored-tail";
 import {
+	releaseTranscriptSnapshot,
 	reuseSeededRows,
 	seedStoredRows,
 	seedTranscript,
@@ -1017,10 +1018,32 @@ export function installTranscriptSeeding(): () => void {
 			seedFromSnapshot(tab, runtimeStores(tab.id), catalogs);
 		}
 	};
+	/** What this module keeps by tab id, or for the session a closed tab showed, goes with the tab. */
+	const forgetClosed = (tabs: readonly SessionTab[], previous: readonly SessionTab[]) => {
+		const open = new Set(tabs.map(tab => tab.id));
+		const gone = previous.filter(tab => !open.has(tab.id));
+		if (gone.length === 0) return;
+		const sessionOf = (tab: SessionTab) => `${tab.device ?? ""}\0${transcriptKey(snapshotIdentity(tab))}`;
+		const shown = new Set(tabs.map(sessionOf));
+		for (const tab of gone) {
+			done.delete(tab.id);
+			transcriptProbe.delete(tab.id);
+			retryPendingTabs.delete(tab.id);
+			// Another tab of the same session still wants its rows.
+			if (shown.has(sessionOf(tab))) continue;
+			const identity = snapshotIdentity(tab);
+			releaseTranscriptSnapshot(identity);
+			for (const path of [identity.sessionPath, tab.sessionPath, tab.pendingSessionPath])
+				if (path) forgetStoredTail(path, tab.device);
+		}
+	};
 	run(useTabsStore.getState().tabs);
 	readJournals();
 	return useTabsStore.subscribe((state, previous) => {
-		if (state.tabs !== previous.tabs) run(state.tabs);
+		if (state.tabs !== previous.tabs) {
+			run(state.tabs);
+			forgetClosed(state.tabs, previous.tabs);
+		}
 		if (state.tabs !== previous.tabs || state.activeTabId !== previous.activeTabId || state.split !== previous.split)
 			readJournals();
 	});

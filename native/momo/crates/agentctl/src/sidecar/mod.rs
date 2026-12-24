@@ -185,11 +185,15 @@ pub fn subscribe(tab: &str) -> mpsc::Receiver<LaneEvent> {
 
 fn subscribe_with_capacity(tab: &str, capacity: usize) -> mpsc::Receiver<LaneEvent> {
     let (sender, receiver) = mpsc::channel(capacity.max(1));
-    TAPS.relock()
-        .entry(tab.to_owned())
-        .or_default()
-        .push(sender);
+    let mut taps = TAPS.relock();
+    let senders = taps.entry(tab.to_owned()).or_default();
+    // A quiet lane sends nothing that would drop the subscribers that left: the next one does.
+    let before = senders.len();
+    senders.retain(|sender| !sender.is_closed());
+    let left = before - senders.len();
+    senders.push(sender);
     TAPPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    TAPPED.fetch_sub(left, std::sync::atomic::Ordering::SeqCst);
     receiver
 }
 
