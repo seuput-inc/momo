@@ -35,7 +35,14 @@ import { hydrateDisplayPreferences, readDisplayPreference, setDisplayPreference 
 import { exportSessionHtml } from "./lib/export-session";
 import { translate, useT } from "./lib/i18n";
 import { isImeKeyEvent } from "./lib/ime";
-import { chordFromEvent, compileKeymap, KEYMAP_ACTION_BY_ID, KEYMAP_ACTIONS, type KeymapActionId } from "./lib/keymap";
+import {
+	chordFromEvent,
+	compileKeymap,
+	KEYMAP_ACTION_BY_ID,
+	KEYMAP_ACTIONS,
+	type KeymapActionId,
+	keymapActionHeld,
+} from "./lib/keymap";
 import { restoreQueuedMessages, stopFromEscape } from "./lib/messages";
 import { subscribeOmpUpdated } from "./lib/omp-update";
 import { loadOnDemandDialogs } from "./lib/on-demand-dialogs";
@@ -857,8 +864,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					ui.quickOpenOpen ||
 					ui.tabOverviewOpen ||
 					ui.projectPickerIntent !== null);
-			const overlayOpen =
-				onDemandOpen || ui.destination !== "session" || ui.benchmarkOpen || ui.modelSetupOpen || ui.tabSwitcherOpen;
+			const overlayOpen = onDemandOpen || ui.benchmarkOpen || ui.modelSetupOpen || ui.tabSwitcherOpen;
 			if (event.key === "Escape") {
 				if (!onDemandLoaded.current && ui.btwRequest !== null) {
 					ui.closeBtw();
@@ -872,6 +878,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					acceptsActiveTabEvents() &&
 					!event.defaultPrevented &&
 					!overlayOpen &&
+					ui.destination === "session" &&
 					!document.querySelector('[role="dialog"]')
 				)
 					stopFromEscape();
@@ -879,7 +886,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 			}
 
 			// Remappable chords (B3): one O(1) lookup in the compiled keymap. The
-			// overlayOpen / defaultPrevented / [role=dialog] guards apply exactly
+			// keymapActionHeld (what is on screen) / defaultPrevented / [role=dialog] guards apply exactly
 			// as the pre-B3 hardcoded chains — overlay-safe actions (the old
 			// unguarded ⌘ block: palette, settings, sidebar, panel, hotkeys, ⌃P)
 			// still fire anywhere, the rest stay suppressed.
@@ -892,7 +899,8 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				dispatchKeymapAction(actionId);
 				return;
 			}
-			if (!overlayOpen && !event.defaultPrevented && !document.querySelector('[role="dialog"]')) {
+			const held = keymapActionHeld(KEYMAP_ACTION_BY_ID[actionId], { destination: ui.destination, overlayOpen });
+			if (!held && !event.defaultPrevented && !document.querySelector('[role="dialog"]')) {
 				event.preventDefault();
 				dispatchKeymapAction(actionId);
 			}

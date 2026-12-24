@@ -20,7 +20,7 @@ import { type SessionTab, START_TAB, stripTabsOf, tabOwnsUnsavedEdits, useTabsSt
 import { toast, toastError } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { translate } from "./i18n";
-import { closePageTab, focusStripItem } from "./strip-tabs";
+import { closePageTab, focusStripItem, pageTabUnsaved } from "./strip-tabs";
 import { tabSignalPresentation } from "./tab-signal";
 
 /** The ids of the review notes `tab`'s session has not sent. */
@@ -73,14 +73,13 @@ export function performTabClose(tab: SessionTab, options?: { rejectIfBusy?: bool
  * ⌘W / File → Close Tab: close the active tab under the shared rules. The window closes only at a known single-tab
  * floor: main's tab list applied (`listed`) and no ghost of last launch left. Before that one live tab beside ghosts is
  * a tab whose status push beat the list, not the last tab, so the press goes to the tab (never the window). A page tab
- * on screen (a group's room, a bot's page) just closes, and while one is open the window's only session stays.
+ * on screen (a group's room, a bot's page) closes, one with unsaved edits asks first (`"armed"`), and while one is open the window's only session stays.
  */
 export function closeActiveTab(): TabCloseOutcome {
 	if (dismissSelectedTabs()) return "closed";
 	const { destination, pageTab } = useUiStore.getState();
 	if (destination === "tab" && pageTab !== null) {
-		closePageTab(pageTab);
-		return "closed";
+		return closePageTab(pageTab) ? "closed" : "armed";
 	}
 	const { tabs, activeTabId, listed } = useTabsStore.getState();
 	if (!activeTabId || !tabs.some(tab => tab.id === activeTabId)) return "nothing";
@@ -211,7 +210,7 @@ export function closeOtherTabs(keepId: string): Promise<number> {
  * Close the tabs a scope names around `keepId` in the strip's order (Orca's `useTabGroupCloseScopeCommands`): every
  * other one, or those to its left or right. `keepId` takes the focus first. A tab that needs its own decision stays:
  * a live run, a worktree checkout, unsent review notes, the Files editor's unsaved edits (its discard confirm is for one
- * close at a time). Page tabs go with them; beside a page tab kept alone the window's session stays. Returns how many
+ * close at a time), a bot's page with unsaved edits of the bot's files. Page tabs go with them; beside a page tab kept alone the window's session stays. Returns how many
  * tabs with a decision of their own stayed.
  */
 export async function closeTabsInScope(keepId: string, scope: CloseScope): Promise<number> {
@@ -242,8 +241,12 @@ export async function closeTabsInScope(keepId: string, scope: CloseScope): Promi
 	);
 	if (keepsPage) await focusStripItem(keepId);
 	else if (store.activeTabId !== keepId) await store.switchTab(keepId);
-	for (const item of items) if (isPageTab(item) && named.has(item.id)) closePageTab(item.id);
 	let kept = others.length - closable.length;
+	for (const item of items) {
+		if (!isPageTab(item) || !named.has(item.id)) continue;
+		if (pageTabUnsaved(item.id)) kept++;
+		else closePageTab(item.id);
+	}
 	for (const tab of closable) {
 		// A page tab runs nothing: the session under it is the window's, and stays.
 		if (keepsPage && tab.id === store.activeTabId) continue;

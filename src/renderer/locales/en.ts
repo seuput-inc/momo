@@ -307,7 +307,7 @@ export const en: Record<string, string> = {
 	"lastExchange.reply": "Reply: {text}",
 	"sidebar.revealFailed": "Couldn't show the session file",
 	"ipcError.session_open_in_tab": "The session is open in a tab. Move it from that tab, or close the tab first.",
-	"tabs.closeOthersKept": "Running tabs stay open: {count}",
+	"tabs.closeOthersKept": "Tabs with unfinished work stay open: {count}",
 	"quickOpen.title": "Go to file",
 	"quickOpen.placeholder": "Search files by name",
 	"quickOpen.loading": "Listing files…",

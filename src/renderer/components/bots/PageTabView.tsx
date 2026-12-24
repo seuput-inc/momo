@@ -2,7 +2,7 @@
 import { Bot as BotIcon, UsersRound } from "lucide-react";
 import { useEffect } from "react";
 import { useT } from "../../lib/i18n";
-import { closePageTab } from "../../lib/strip-tabs";
+import { closePageTab, discardPageTab } from "../../lib/strip-tabs";
 import { ensureBots, useBotsStore } from "../../stores/bots";
 import { type PageTab, setPageTabView } from "../../stores/page-tabs";
 import { Button, EmptyState } from "../common";
@@ -44,7 +44,7 @@ function BotTab({ tab }: { tab: PageTab }) {
 		<BotPane
 			bot={bot}
 			facts={fact}
-			onDeleted={() => closePageTab(tab.id)}
+			onDeleted={() => discardPageTab(tab.id)}
 			onTab={view => setPageTabView(tab.id, view)}
 			tab={botPageView(bot, tab.view)}
 		/>

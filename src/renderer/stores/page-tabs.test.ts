@@ -7,9 +7,10 @@ import type { Room } from "../../shared/bots";
 import { installPageTabs } from "../lib/page-tab-keeper";
 import { readPageTabs, writePageTabs } from "../lib/page-tab-memory";
 import { moveStripItems } from "../lib/strip-move";
-import { closePageTab, focusStripAt, focusStripItem, stepStrip } from "../lib/strip-tabs";
-import { closeActiveTab, closeTabsInScope } from "../lib/tab-close";
+import { closePageTab, discardPageTab, focusStripAt, focusStripItem, stepStrip } from "../lib/strip-tabs";
+import { closeActiveTab, closeTabsInScope, dismissSelectedTabs } from "../lib/tab-close";
 import { installTabHistory, navigateHistory, useTabHistoryStore } from "../lib/tab-history";
+import { setBotFileDraft, unsavedBotFiles, useBotFileDrafts } from "./bot-file-drafts";
 import { useBotsStore } from "./bots";
 import { openPageTab, pageTabId, stripItemsOf, usePageTabs } from "./page-tabs";
 import { type SessionTab, useTabsStore } from "./tabs";
@@ -270,6 +271,69 @@ describe("focus and close", () => {
 		closePageTab("room:r1");
 		await navigateHistory(-1);
 		expect(shown()).toBe("a");
+	});
+
+	it("goes back to the page tab left for another session, not to the session that stood under it", async () => {
+		stops.push(installTabHistory());
+		openPageTab("room", "r1");
+		await focusStripItem("b");
+		expect(shown()).toBe("b");
+		await navigateHistory(-1);
+		expect(shown()).toBe("room:r1");
+		await navigateHistory(-1);
+		expect(shown()).toBe("a");
+		await navigateHistory(1);
+		await navigateHistory(1);
+		expect(shown()).toBe("b");
+		// The session under it, picked for itself, is a step of its own.
+		openPageTab("room", "r1");
+		await focusStripItem("b");
+		await focusStripItem("a");
+		await navigateHistory(-1);
+		expect(shown()).toBe("b");
+	});
+});
+
+describe("unsaved edits of a bot's files", () => {
+	const base = { exists: true, content: "Kind.", mtimeMs: 1, topics: [], history: [] };
+	const edit = (bot: string) => setBotFileDraft(bot, "SOUL.md", { base, content: "Kind and brief." });
+	const asked = () => useBotFileDrafts.getState().closing;
+
+	it("keep their tab through every close, until the person says Discard", async () => {
+		openPageTab("bot", "bot-1");
+		openPageTab("room", "r1");
+		edit("bot-1");
+		await focusStripItem("a");
+		// Close others leaves it with the tabs that need a decision, and asks nothing.
+		expect(await closeTabsInScope("a", "others")).toBe(1);
+		expect(strip()).toEqual(["a", "bot:bot-1"]);
+		expect(asked()).toBeNull();
+		// Its ✕, ⌘W and a close of the picked tabs bring it into view and ask.
+		expect(closePageTab("bot:bot-1")).toBe(false);
+		expect([shown(), asked()]).toEqual(["bot:bot-1", "bot:bot-1"]);
+		useBotFileDrafts.setState({ closing: null });
+		expect(closeActiveTab()).toBe("armed");
+		expect(asked()).toBe("bot:bot-1");
+		useBotFileDrafts.setState({ closing: null });
+		openPageTab("room", "r2");
+		useTabsStore.setState({ stripSelection: new Set(["bot:bot-1", "room:r2"]) });
+		dismissSelectedTabs();
+		expect(strip()).toEqual(["a", "bot:bot-1"]);
+		expect(asked()).toBe("bot:bot-1");
+		expect(unsavedBotFiles("bot-1")).toEqual(["SOUL.md"]);
+
+		discardPageTab("bot:bot-1");
+		expect(strip()).toEqual(["a"]);
+		expect([asked(), unsavedBotFiles("bot-1")]).toEqual([null, []]);
+	});
+
+	it("hold no tab once the text is the file's again, nor another bot's", () => {
+		openPageTab("bot", "bot-1");
+		openPageTab("bot", "bot-2");
+		edit("bot-1");
+		expect(closePageTab("bot:bot-2")).toBe(true);
+		setBotFileDraft("bot-1", "SOUL.md", { base, content: base.content });
+		expect(closePageTab("bot:bot-1")).toBe(true);
 	});
 });
 

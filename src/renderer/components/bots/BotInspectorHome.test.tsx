@@ -1,7 +1,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
 import meters from "../../../../native/momo/crates/agentctl/src/sidecar/tests/item-rates.json";
 import type { Bot, BotsRequest, BotsState, BotWorker, Item } from "../../../shared/bots";
 import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
@@ -10,6 +10,7 @@ import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
+import { setBotFileDraft, unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotQuestionsUi } from "../../stores/bot-questions";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
 import { usePageTabs, useShownPageTab } from "../../stores/page-tabs";
@@ -21,11 +22,14 @@ import { PanelContainer, preloadPanelViews } from "../layout/PanelContainer";
 import { PanelToggle } from "../layout/PanelToggle";
 import { loadSidebar } from "../layout/sidebar-chunk";
 import { BotInspectorHome } from "./BotInspectorHome";
-import { botPageTab, openBotPage, useBotFileRequest } from "./bot-page";
+import { botPageTab, openBotFile, openBotPage, useBotFileRequest } from "./bot-page";
 import { itemParticleField } from "./item-particles";
 import { itemPlace, panelItemsOwner, showBotItemInPanel } from "./items/item-place";
 import { useItemsUi } from "./items/item-store";
 import { PageTabView } from "./PageTabView";
+
+// CodeMirror takes the document it loads in, and each test here makes its own.
+vi.mock("../common/TextEditor", () => ({ TextEditor: ({ value }: { value: string }) => <pre>{value}</pre> }));
 
 const AT = "2026-12-01T00:00:00Z";
 const bot: Bot = {
@@ -2403,6 +2407,45 @@ it("opens a bot on Items with only Items and Settings, and Chats while it has no
 	await act(async () => openBotPage(bot.id));
 	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
 	expect(usePageTabs.getState().tabs).toHaveLength(1);
+});
+
+it("keeps an unsaved SOUL.md edit when the bot's page turns to Items or its tab is drawn anew (#1019)", async () => {
+	const onDisk = { exists: true, content: "Kind.", mtimeMs: 1, topics: [], history: [] };
+	const file = vi.fn(async (request: { content?: string }) =>
+		request.content === undefined ? onDisk : { ...onDisk, content: request.content, mtimeMs: 2 },
+	);
+	Object.assign(window.omp.bots, { file });
+	onTestFinished(() => useBotFileDrafts.setState(useBotFileDrafts.getInitialState()));
+	const page = () => document.querySelector('[data-bot-file="SOUL.md"]');
+	const draw = () =>
+		act(async () =>
+			root.render(
+				<I18nProvider>
+					<ShownPageTab />
+				</I18nProvider>,
+			),
+		);
+	openBotFile(bot.id, "soul");
+	await draw();
+	// The settings and their pages scroll inside the tab (they were cut at its foot).
+	expect(page()?.closest("[data-bot-pane-scroll]")?.className).toContain("overflow-y-auto");
+	await act(async () => setBotFileDraft(bot.id, "SOUL.md", { base: onDisk, content: "Kind and brief." }));
+	expect(page()?.textContent).toContain("Unsaved");
+	await click('[data-bot-pane-tabs] [data-tab-id="items"]');
+	expect(page()).toBeNull();
+	await click('[data-bot-pane-tabs] [data-tab-id="settings"]');
+	expect(page()?.textContent).toContain("Unsaved");
+	await act(async () => root.render(null));
+	await draw();
+	expect(page()?.textContent).toContain("Unsaved");
+	expect(page()?.querySelector("pre")?.textContent).toBe("Kind and brief.");
+	const save = [...(page()?.querySelectorAll("button") ?? [])].find(button => button.textContent === "Save");
+	await act(async () => save?.dispatchEvent(new globalThis.Event("click", { bubbles: true })));
+	expect(file).toHaveBeenLastCalledWith(
+		expect.objectContaining({ content: "Kind and brief.", expectedMtimeMs: 1, file: "SOUL.md" }),
+	);
+	expect(unsavedBotFiles(bot.id)).toEqual([]);
+	expect(page()?.textContent).toContain("Saved");
 });
 
 it("edits either axis of a legacy face in bot settings without overwriting the other", async () => {

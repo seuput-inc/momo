@@ -185,8 +185,9 @@ export function TabOverviewDialog() {
 								label={t("tabOverview.close", { title: labelOf(tab) })}
 								onClick={e => {
 									e.stopPropagation();
-									if (isPageTab(tab)) closePageTab(tab.id);
-									else performTabClose(tab);
+									if (!isPageTab(tab)) performTabClose(tab);
+									// Unsaved edits: the tab comes into view with its question.
+									else if (!closePageTab(tab.id)) close();
 								}}
 								size="sm"
 							/>

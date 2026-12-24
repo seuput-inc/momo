@@ -4,6 +4,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
+import { setBotFileDraft, unsavedBotFiles } from "../../stores/bot-file-drafts";
 import { openPageTab, type PageTab, usePageTabs } from "../../stores/page-tabs";
 import { useUiStore } from "../../stores/ui";
 
@@ -58,6 +59,27 @@ it("keeps a bot's page mounted behind the other tabs, and a group's room only wh
 	expect($('[data-view="room:r1"]')).toBeNull();
 	await act(async () => openPageTab("bot", "ada"));
 	expect($('[data-view="bot:ada"]')?.textContent).toBe(first);
+});
+
+it("asks before ✕ drops a bot's unsaved edits: Cancel keeps them, Discard closes the tab", async () => {
+	const base = { exists: true, content: "Kind.", mtimeMs: 1, topics: [], history: [] };
+	const button = (name: string) =>
+		[...document.querySelectorAll('[role="dialog"] button')].find(
+			known => known.textContent === name,
+		) as unknown as HTMLElement;
+	await draw(false);
+	await act(async () => openPageTab("bot", "ada"));
+	await act(async () => setBotFileDraft("ada", "SOUL.md", { base, content: "Brief." }));
+	await act(async () => $("[data-page-tab-close]")?.click());
+	expect($('[role="dialog"]')?.textContent).toContain("SOUL.md");
+	await act(async () => button("Cancel").click());
+	expect($('[role="dialog"]')).toBeNull();
+	expect(usePageTabs.getState().tabs).toHaveLength(1);
+	expect(unsavedBotFiles("ada")).toEqual(["SOUL.md"]);
+	await act(async () => $("[data-page-tab-close]")?.click());
+	await act(async () => button("Discard").click());
+	expect(usePageTabs.getState().tabs).toEqual([]);
+	expect(unsavedBotFiles("ada")).toEqual([]);
 });
 
 it("gives a page without the strip the list's button and the tab's ✕", async () => {

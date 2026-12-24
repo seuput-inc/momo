@@ -1,7 +1,7 @@
 /**
  * The page tab on screen (`stores/page-tabs.ts`): a bot group's room or a bot's page, in the session's place beside the
- * session list. A bot's page stays mounted once shown, so an unsaved SOUL.md edit survives a look at another tab as a
- * session's draft does; a group's room keeps its words itself and is drawn while shown. All of it is one chunk, which the
+ * session list. A bot's page stays mounted once shown, so it is as it was left after a look at another tab, as a
+ * session is; an unsaved SOUL.md or MEMORY.md edit makes its close ask first (`stores/bot-file-drafts.ts`). A group's room keeps its words itself and is drawn while shown. All of it is one chunk, which the
  * shell (`AppShell`) loads with the first page tab. A paired page and a phone have no strip: their bar carries the list's button and the tab's ✕, and a room's the side panel's too.
  */
 import { Menu, PanelLeft, X } from "lucide-react";
@@ -10,13 +10,14 @@ import { useDrawerMode } from "../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { useT } from "../../lib/i18n";
 import { actionShortcut } from "../../lib/keymap";
-import { closePageTab } from "../../lib/strip-tabs";
+import { closePageTab, discardPageTab } from "../../lib/strip-tabs";
+import { unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotsStore } from "../../stores/bots";
 import { pageTabId, usePageTabs, useShownPageTab } from "../../stores/page-tabs";
 import { useUiStore } from "../../stores/ui";
 import { PageTabView } from "../bots/PageTabView";
 import { GroupFaces, roomAnswering, roomBots } from "../bots/rooms/room-faces";
-import { IconButton } from "../common";
+import { ConfirmDialog, IconButton } from "../common";
 import { PanelToggle } from "./PanelToggle";
 import { usePageTabName } from "./page-tab-name";
 import { WebLinkStatus } from "./SessionChrome";
@@ -73,6 +74,25 @@ function PageTabBar({ id }: { id: string }) {
 	);
 }
 
+/** The close of a bot's page that holds unsaved edits (`closePageTab`): Discard, or back to them. */
+function DiscardEdits() {
+	const t = useT();
+	const closing = useBotFileDrafts(s => s.closing);
+	const name = usePageTabName(closing);
+	const tab = usePageTabs(s => s.tabs.find(known => known.id === closing));
+	const files = tab ? unsavedBotFiles(tab.key).join(", ") : "";
+	return (
+		<ConfirmDialog
+			confirmLabel={t("fileViewer.discard")}
+			consequence={t("fileViewer.discardMessage", { name: `${name} ${files}` })}
+			onCancel={() => useBotFileDrafts.setState({ closing: null })}
+			onConfirm={() => tab && discardPageTab(tab.id)}
+			open={tab !== undefined}
+			title={t("fileViewer.discardTitle")}
+		/>
+	);
+}
+
 /** Names the section `AppShell` puts around it (`aria-labelledby`), which stands before this chunk does. */
 const PAGE_TAB_NAME_ID = "page-tab-name";
 
@@ -97,6 +117,7 @@ export function PageTabArea({ desktopChrome }: { desktopChrome: boolean }) {
 						<PageTabView tab={tab} />
 					</div>
 				))}
+			<DiscardEdits />
 		</>
 	);
 }

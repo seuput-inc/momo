@@ -8,7 +8,7 @@ import { entryOf, type PageTab, stripItemsOf, usePageTabs } from "../stores/page
 import { tabSessionKeys, useTabsStore } from "../stores/tabs";
 import { useUiStore } from "../stores/ui";
 import { type PageTabMemory, readPageTabs, windowSlot, writePageTabs } from "./page-tab-memory";
-import { closePageTab } from "./strip-tabs";
+import { discardPageTab } from "./strip-tabs";
 
 /**
  * Keeps the order as the strip draws it, and the tabs over a restart. The order is read again only from the core's own
@@ -73,7 +73,7 @@ export function installPageTabs(): () => void {
 		for (const tab of usePageTabs.getState().tabs) {
 			const here = listed(tab);
 			if (here) known.add(tab.id);
-			else if (here === false && known.delete(tab.id)) closePageTab(tab.id);
+			else if (here === false && known.delete(tab.id)) discardPageTab(tab.id);
 		}
 	};
 	const offKeep = keepPageTabs(saved);

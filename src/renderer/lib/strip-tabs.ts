@@ -2,6 +2,7 @@
  * What the strip does with its two kinds of tab alike, the sessions' (`stores/tabs.ts`) and the page tabs
  * (`stores/page-tabs.ts`): focus, close, step and go to a place. Reordering them is `strip-move.ts`.
  */
+import { dropBotFileDrafts, unsavedBotFiles, useBotFileDrafts } from "../stores/bot-file-drafts";
 import { dropPageTab, stripItemsOf, usePageTabs } from "../stores/page-tabs";
 import { focusSessionTab, useTabsStore } from "../stores/tabs";
 import { useUiStore } from "../stores/ui";
@@ -12,9 +13,35 @@ export async function focusStripItem(id: string): Promise<void> {
 	else await focusSessionTab(id);
 }
 
-/** Closes a page tab. The one on screen gives way to the tab focused before it, else to the window's session. */
-export function closePageTab(id: string): void {
+/** A bot's page tab with unsaved edits of the bot's files: only the person's "Discard" closes it. */
+export function pageTabUnsaved(id: string): boolean {
+	const tab = usePageTabs.getState().tabs.find(known => known.id === id);
+	return tab?.kind === "bot" && unsavedBotFiles(tab.key).length > 0;
+}
+
+/**
+ * Closes a page tab, unless it holds unsaved edits: then it comes into view and `PageTabArea` asks whether to discard
+ * them. Returns whether it closed.
+ */
+export function closePageTab(id: string): boolean {
+	if (pageTabUnsaved(id)) {
+		useUiStore.getState().showPageTab(id);
+		useBotFileDrafts.setState({ closing: id });
+		return false;
+	}
+	discardPageTab(id);
+	return true;
+}
+
+/**
+ * Closes a page tab with whatever was unsaved in it (the person said Discard, or its bot is gone). The one on screen
+ * gives way to the tab focused before it, else to the window's session.
+ */
+export function discardPageTab(id: string): void {
 	const { mru } = useTabHistoryStore.getState();
+	const closed = usePageTabs.getState().tabs.find(tab => tab.id === id);
+	if (closed?.kind === "bot") dropBotFileDrafts(closed.key);
+	if (useBotFileDrafts.getState().closing === id) useBotFileDrafts.setState({ closing: null });
 	dropPageTab(id);
 	const ui = useUiStore.getState();
 	if (ui.pageTab !== id) return;

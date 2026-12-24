@@ -39,6 +39,7 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
+import { type BotDraftFile, setBotFileDraft, unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
 import { toastError } from "../../stores/toast";
@@ -86,7 +87,12 @@ export function BotSettings({
 	page?: string | null;
 }) {
 	const t = useT();
-	const [page, setPage] = useState<Page>("root");
+	const key = botPageKey(bot.id, bot.device);
+	// Unsaved edits show again where they were left.
+	const [page, setPage] = useState<Page>(() => {
+		const [file] = unsavedBotFiles(key);
+		return file ? (file === "SOUL.md" ? "soul" : "memory") : "root";
+	});
 	// A file asked for from the side panel's Identity rows opens here, once.
 	const wanted = useBotFileRequest(state => (state.forPage === own ? state.filePage : null));
 	useEffect(() => {
@@ -110,11 +116,11 @@ export function BotSettings({
 				}}
 			>
 				<PageHead onBack={back} title={t("bots.learning.title")} />
-				<BotLearning bot={bot} key={botPageKey(bot.id, bot.device)} />
+				<BotLearning bot={bot} key={key} />
 			</div>
 		);
-	if (page === "soul") return <BotFilePage bot={bot} file="SOUL.md" onBack={back} />;
-	if (page === "memory") return <BotFilePage bot={bot} file="MEMORY.md" onBack={back} />;
+	if (page === "soul") return <BotFilePage bot={bot} file="SOUL.md" key={`${key}:soul`} onBack={back} />;
+	if (page === "memory") return <BotFilePage bot={bot} file="MEMORY.md" key={`${key}:memory`} onBack={back} />;
 	if (page === "access") return <BotAccessPage bot={bot} onBack={back} />;
 	return <BotSettingsRoot bot={bot} onDeleted={onDeleted} onPage={setPage} />;
 }
@@ -457,23 +463,28 @@ function PageHead({ title, onBack }: { title: string; onBack: () => void }) {
 	);
 }
 
-/** Its SOUL.md or MEMORY.md: read, edit and save; a file changed on disk under an edit is the owner's call. */
-function BotFilePage({ bot, file, onBack }: { bot: Bot; file: "SOUL.md" | "MEMORY.md"; onBack: () => void }) {
+/**
+ * Its SOUL.md or MEMORY.md: read, edit and save; a file changed on disk under an edit is the owner's call. The edit is
+ * kept in `stores/bot-file-drafts.ts` until it is saved, so leaving the page never loses it.
+ */
+function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBack: () => void }) {
 	const t = useT();
-	const [read, setRead] = useState<BotFile | null>(null);
-	const [mode, setMode] = useState<"read" | "edit">("read");
-	const [draft, setDraft] = useState("");
+	const key = botPageKey(bot.id, bot.device);
+	const kept = useBotFileDrafts(s => s.drafts[key]?.[file]);
+	const [loaded, setLoaded] = useState<BotFile | null>(null);
+	const read = kept?.base ?? loaded;
+	const draft = kept?.content ?? loaded?.content ?? "";
+	const [mode, setMode] = useState<"read" | "edit">(kept ? "edit" : "read");
 	const [conflict, setConflict] = useState<BotFile | null>(null);
-	const [status, setStatus] = useState<"saved" | "saving" | "unsaved" | null>(null);
+	const [saving, setSaving] = useState<"saving" | "saved" | null>(null);
+	const status = saving === "saving" ? "saving" : kept ? "unsaved" : saving;
 	const [topic, setTopic] = useState<{ name: string; content: string } | null>(null);
 	useEffect(() => {
 		let live = true;
 		window.omp.bots
 			.file({ id: bot.id, file })
 			.then(found => {
-				if (!live) return;
-				setRead(found);
-				setDraft(found.content);
+				if (live) setLoaded(found);
 			})
 			.catch((error: unknown) => toastError({ title: t("bots.file.readFailed", { file }), error }));
 		return () => {
@@ -482,7 +493,7 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: "SOUL.md" | "MEMOR
 	}, [bot.id, file, t]);
 	const save = async (force = false) => {
 		if (!read) return;
-		setStatus("saving");
+		setSaving("saving");
 		try {
 			const saved = await window.omp.bots.file({
 				id: bot.id,
@@ -493,13 +504,16 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: "SOUL.md" | "MEMOR
 			});
 			if (saved.changed) {
 				setConflict(saved);
-				setStatus("unsaved");
+				setSaving(null);
 				return;
 			}
-			setRead(saved);
-			setStatus("saved");
+			setLoaded(saved);
+			// What was typed while it saved stays an edit, now of the saved file.
+			const now = useBotFileDrafts.getState().drafts[key]?.[file];
+			setBotFileDraft(key, file, now && now.content !== draft ? { base: saved, content: now.content } : null);
+			setSaving("saved");
 		} catch (error) {
-			setStatus("unsaved");
+			setSaving(null);
 			toastError({ title: t("bots.file.saveFailed", { file }), error });
 		}
 	};
@@ -551,10 +565,10 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: "SOUL.md" | "MEMOR
 							</Button>
 							<Button
 								onClick={() => {
-									setRead(conflict);
-									setDraft(conflict.content);
+									setLoaded(conflict);
+									setBotFileDraft(key, file, null);
 									setConflict(null);
-									setStatus(null);
+									setSaving(null);
 								}}
 								size="sm"
 								variant="ghost"
@@ -585,8 +599,8 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: "SOUL.md" | "MEMOR
 					className="min-h-64"
 					language="markdown"
 					onChange={value => {
-						setDraft(value);
-						setStatus("unsaved");
+						if (read) setBotFileDraft(key, file, { base: read, content: value });
+						setSaving(now => (now === "saved" ? null : now));
 					}}
 					onSave={() => void save()}
 					value={draft}

@@ -308,7 +308,7 @@ export const ko: Record<string, string> = {
 	"lastExchange.reply": "답: {text}",
 	"sidebar.revealFailed": "세션 파일을 보여 주지 못했어요",
 	"ipcError.session_open_in_tab": "세션이 탭에 열려 있어요. 그 탭에서 옮기거나 먼저 탭을 닫아 주세요.",
-	"tabs.closeOthersKept": "실행 중인 탭 {count}개는 열어 두었어요",
+	"tabs.closeOthersKept": "끝나지 않은 작업이 있는 탭 {count}개는 열어 두었어요",
 	"quickOpen.title": "파일로 이동",
 	"quickOpen.placeholder": "파일 이름으로 검색",
 	"quickOpen.loading": "파일 목록을 불러오는 중…",

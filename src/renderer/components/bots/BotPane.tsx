@@ -162,9 +162,15 @@ export function BotPane({
 						}
 					/>
 				)}
-				{tab === "chats" && <BotChats bot={bot} />}
-				{tab === "settings" && (
-					<BotSettings bot={bot} onDeleted={onDeleted} page={botPageKey(bot.id, bot.device)} />
+				{/* Items scrolls its own list; these two are as tall as they are, as in the side panel. */}
+				{tab !== "items" && (
+					<div className="min-h-0 flex-1 overflow-y-auto" data-bot-pane-scroll key={tab}>
+						{tab === "chats" ? (
+							<BotChats bot={bot} />
+						) : (
+							<BotSettings bot={bot} onDeleted={onDeleted} page={botPageKey(bot.id, bot.device)} />
+						)}
+					</div>
 				)}
 			</div>
 		</div>

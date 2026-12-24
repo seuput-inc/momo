@@ -47,6 +47,11 @@ let navigating = false;
 
 export function installTabHistory(): () => void {
 	let last = currentEntry();
+	/**
+	 * A page or page tab was just left for the session under it. Going to another session's tab leaves first and switches
+	 * in the same task (`focusSessionTab`): the session in between was never on screen, so it is no step back.
+	 */
+	let passing = false;
 	const seed = useTabsStore.getState();
 	useTabHistoryStore.setState({
 		mru: [
@@ -73,8 +78,14 @@ export function installTabHistory(): () => void {
 			if (navigating || sameEntry(next, last)) {
 				return mru.length === state.mru.length && mru.every((id, i) => id === state.mru[i]) ? state : { mru };
 			}
+			if (passing && next.destination === "session") return { mru };
 			return { mru, back: [...state.back, last].slice(-HISTORY_LIMIT), forward: [] };
 		});
+		passing = last.destination !== "session" && next.destination === "session" && next.tabId === last.tabId;
+		if (passing)
+			queueMicrotask(() => {
+				passing = false;
+			});
 		last = next;
 	};
 	const unsubscribeTabs = useTabsStore.subscribe((next, previous) => {
