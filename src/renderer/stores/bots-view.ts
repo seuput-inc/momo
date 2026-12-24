@@ -4,8 +4,12 @@
  * their chats and the person's own order. Device-local: kept in this page's `localStorage`, as a phone's folds are
  * its own.
  */
+import { useMemo } from "react";
 import { create } from "zustand";
+import type { Bot, Room } from "../../shared/bots";
+import { type BotChatsView, memberChatsKey } from "../components/bots/bot-projection";
 import { BOT_SORTS, type BotSort } from "../components/bots/bot-view";
+import { useBotsStore } from "./bots";
 
 const STORAGE_KEY = "omp.botsView";
 /** Entries each list keeps (bots unfolded, the order). */
@@ -15,7 +19,9 @@ interface BotsView {
 	sort: BotSort;
 	hidePaused: boolean;
 	folded: boolean;
-	/** Bot ids unfolded to their chats. */
+	/** The Bot groups section above it, folded. */
+	groupsFolded: boolean;
+	/** Bot ids unfolded to their chats, group ids unfolded to their members, and members' chats (`memberChatsKey`). */
 	open: string[];
 	/** Bot ids in the person's order. */
 	order: string[];
@@ -25,14 +31,24 @@ interface BotsViewStore extends BotsView {
 	setSort: (sort: BotSort) => void;
 	setHidePaused: (hide: boolean) => void;
 	setFolded: (folded: boolean) => void;
+	setGroupsFolded: (folded: boolean) => void;
 	setOpen: (id: string, open: boolean) => void;
-	/** Every bot unfolded (`ids`) or folded (`[]`). */
-	setAllOpen: (ids: readonly string[]) => void;
+	/** A member's chats under `room`: unfolded there, they fold under every other group of the bot. */
+	setMemberOpen: (room: Pick<Room, "id">, bot: Pick<Bot, "id">, open: boolean) => void;
+	/** All of `ids` unfolded, or folded. */
+	setAllOpen: (ids: readonly string[], open: boolean) => void;
 	setOrder: (ids: readonly string[]) => void;
 	reset: () => void;
 }
 
-const DEFAULTS: BotsView = { sort: "manual", hidePaused: false, folded: false, open: [], order: [] };
+const DEFAULTS: BotsView = {
+	sort: "manual",
+	hidePaused: false,
+	folded: false,
+	groupsFolded: false,
+	open: [],
+	order: [],
+};
 
 const strings = (value: unknown) =>
 	Array.isArray(value) ? value.filter((id): id is string => typeof id === "string").slice(0, LIST_LIMIT) : [];
@@ -45,6 +61,7 @@ function read(): BotsView {
 			sort: BOT_SORTS.includes(saved.sort as BotSort) ? (saved.sort as BotSort) : DEFAULTS.sort,
 			hidePaused: saved.hidePaused === true,
 			folded: saved.folded === true,
+			groupsFolded: saved.groupsFolded === true,
 			open: strings(saved.open),
 			order: strings(saved.order),
 		};
@@ -56,9 +73,9 @@ function read(): BotsView {
 export const useBotsView = create<BotsViewStore>()((set, get) => {
 	const edit = (patch: Partial<BotsView>) => {
 		set(patch);
-		const { sort, hidePaused, folded, open, order } = get();
+		const { sort, hidePaused, folded, groupsFolded, open, order } = get();
 		try {
-			localStorage.setItem(STORAGE_KEY, JSON.stringify({ sort, hidePaused, folded, open, order }));
+			localStorage.setItem(STORAGE_KEY, JSON.stringify({ sort, hidePaused, folded, groupsFolded, open, order }));
 		} catch {
 			// A full or refused storage keeps the view for this page only.
 		}
@@ -68,10 +85,27 @@ export const useBotsView = create<BotsViewStore>()((set, get) => {
 		setSort: sort => edit({ sort }),
 		setHidePaused: hidePaused => edit({ hidePaused }),
 		setFolded: folded => edit({ folded }),
+		setGroupsFolded: groupsFolded => edit({ groupsFolded }),
 		setOpen: (id, open) =>
 			edit({ open: open ? [id, ...get().open.filter(known => known !== id)] : get().open.filter(k => k !== id) }),
-		setAllOpen: ids => edit({ open: ids.slice(0, LIST_LIMIT) }),
+		setMemberOpen: (room, bot, open) => {
+			const rest = get().open.filter(key => !key.endsWith(memberChatsKey({ id: "" }, bot)));
+			edit({ open: open ? [memberChatsKey(room, bot), ...rest] : rest });
+		},
+		setAllOpen: (ids, open) => {
+			const rest = get().open.filter(key => !ids.includes(key));
+			edit({ open: open ? [...ids, ...rest].slice(0, LIST_LIMIT) : rest });
+		},
 		setOrder: ids => edit({ order: ids.slice(0, LIST_LIMIT) }),
 		reset: () => set(DEFAULTS),
 	};
 });
+
+/** The two sections' folds with the groups they draw, for the sidebar's projection (`sidebarBotProjection`). */
+export function useBotChatsView(): BotChatsView {
+	const folded = useBotsView(s => s.folded);
+	const groupsFolded = useBotsView(s => s.groupsFolded);
+	const open = useBotsView(s => s.open);
+	const rooms = useBotsStore(s => s.state.rooms);
+	return useMemo(() => ({ folded, groupsFolded, open, rooms }), [folded, groupsFolded, open, rooms]);
+}

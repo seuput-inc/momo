@@ -15,7 +15,8 @@ function asksFor(tabId: string): boolean {
 	);
 }
 
-function useFirstAsking(tabIds: readonly string[]): string | null {
+/** The first of `tabIds` whose session waits on a card of its own. */
+export function useFirstAsking(tabIds: readonly string[]): string | null {
 	const key = tabIds.join("\u0000");
 	const [asking, setAsking] = useState<string | null>(null);
 	useEffect(() => {

@@ -6,6 +6,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useSessionRuntime } from "../../../stores/session-runtime-context";
 
+/** The dock another view lends a session's card, and whose card it is (`from`, empty where that view says so itself). */
 export const ForeignPrompt = createContext<{ dockTabId: string; from: string } | null>(null);
 
 type DockPlace = "above" | "below";
@@ -19,8 +20,9 @@ const subscribe = (listener: () => void) => {
 	return () => listeners.delete(listener);
 };
 
-function useDockRegistration(place: DockPlace) {
-	const tabId = useSessionRuntime()?.tabId ?? null;
+function useDockRegistration(place: DockPlace, id?: string) {
+	const runtimeTabId = useSessionRuntime()?.tabId ?? null;
+	const tabId = id ?? runtimeTabId;
 	const ref = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
 		const element = ref.current;
@@ -141,6 +143,11 @@ export function AskDockSlot() {
 		};
 	}, [ref]);
 	return <div className="omp-ask-dock" ref={ref} />;
+}
+
+/** A dock of its own (`id`, a `ForeignPrompt.dockTabId`): where a view that is no session's pane shows a session's card. */
+export function AskDock({ id }: { id: string }) {
+	return <div className="omp-ask-dock" ref={useDockRegistration("above", id)} />;
 }
 
 export function BelowEditorDockSlot() {

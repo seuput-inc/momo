@@ -111,7 +111,9 @@ export function PromptCard({
 	const runtimeTabId = useSessionRuntime()?.tabId;
 	const paneTabId = foreign?.dockTabId ?? runtimeTabId;
 	const focusPane = () => {
-		if (paneTabId) void useTabsStore.getState().switchTab(paneTabId);
+		// A bot group's room shows a member's card in a dock that is no tab's pane.
+		const { tabs, switchTab } = useTabsStore.getState();
+		if (paneTabId && tabs.some(tab => tab.id === paneTabId)) void switchTab(paneTabId);
 	};
 	const cardRef = useRef<HTMLDivElement>(null);
 	const stripRef = useRef<HTMLButtonElement>(null);
@@ -222,7 +224,7 @@ export function PromptCard({
 				title={<span id={labelId}>{label}</span>}
 				trailing={
 					<>
-						{foreign && (
+						{foreign?.from && (
 							<span className="inline-flex min-w-0" data-prompt-from-child>
 								<Badge className="max-w-48 truncate" variant="info">
 									{t("extDialog.fromChild", { title: foreign.from })}

@@ -244,6 +244,7 @@ pub fn legacy_read(viewer: Viewer) -> Result<(), Fault> {
 
 /// The viewer's window reloaded or closed, or its page's connection ended.
 pub fn forget(viewer: &Viewer) {
+    super::room_feeds::forget(viewer);
     let mut feeds = FEEDS.relock();
     feeds.viewers.remove(viewer);
     if feeds.legacy.remove(viewer) && feeds.legacy.is_empty() {
@@ -285,7 +286,7 @@ pub fn without_legacy_peer_request(state: &Value) -> Value {
 }
 
 /// Never under `FEEDS`: a page's push takes the router's lock, which ends connections and so calls `forget`.
-fn send(viewer: &Viewer, channel: &str, data: &Value) {
+pub(super) fn send(viewer: &Viewer, channel: &str, data: &Value) {
     match viewer {
         Viewer::Window(window) => crate::pages::send(&[*window], channel, data),
         Viewer::Page(conn) => {

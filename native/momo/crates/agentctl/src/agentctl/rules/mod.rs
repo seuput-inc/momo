@@ -8,6 +8,7 @@ pub mod child_watch;
 pub mod custody;
 pub mod mail;
 pub mod pickup;
+pub mod rooms;
 pub mod tab_close;
 
 #[cfg(test)]

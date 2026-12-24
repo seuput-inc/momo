@@ -5,13 +5,7 @@
  * `bot-collapsed-preview.ts:24-33` (the folded faces' order), re-implemented on Momo's rows.
  */
 
-import {
-	type BotRowOwners,
-	botFolderNamed,
-	botFolderOf,
-	botRowOwners,
-	inBotRoot,
-} from "../../../shared/bot-row-owners";
+import { type BotRowOwners, botFolderOf, botRowOwners } from "../../../shared/bot-row-owners";
 import { type Bot, type BotWorker, type BotWorkerLive, linkedWorkerIndex } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
@@ -25,7 +19,7 @@ import {
 } from "../../../shared/session-path-match";
 import type { SessionSummary } from "../../../shared/session-summary";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
-import type { RowGroup, RowSession } from "../../../shared/sidebar-rows";
+import type { RowSession } from "../../../shared/sidebar-rows";
 import { botTabPath, indexBotChatTabs } from "../../lib/bot-session";
 import { reorderProjects } from "../../lib/project-order";
 import { sessionHasContent } from "../../lib/session-title";
@@ -548,13 +542,13 @@ export function botTree<T extends SessionInfo & { liveTabId?: string }>(
 }
 
 /** The worker lookup includes project rows even when no chat in the project belongs to a bot. */
-interface BotListing<T> {
+export interface BotListing<T> {
 	available: Map<string, T>;
 	chats: T[];
 	archived: Set<string>;
 }
 
-function availableBotRows<T extends RowSession>(
+export function availableBotRows<T extends RowSession>(
 	rows: readonly T[],
 	device: string | undefined,
 	facts: BotTreeFacts,
@@ -639,7 +633,7 @@ function unlistedChat(bot: Bot, path: string, previous?: SessionInfo): RowSessio
  * Use the tab while the feed catches up and prefer a listed row when one exists. Never infer a CLI ID
  * from a journal filename (it can be a hash), or put these bot-only rows in the global session list.
  */
-function buildBotTree<T extends RowSession>(
+export function buildBotTree<T extends RowSession>(
 	bot: Bot,
 	listing: BotListing<T>,
 	facts: BotTreeFacts,
@@ -706,110 +700,6 @@ function buildBotTree<T extends RowSession>(
 	if (!children.size) return { all, chats: all, children };
 	const nested = new Set([...children.values()].flat().map(row => row.path));
 	return { all, chats: all.filter(row => !nested.has(row.path)), children };
-}
-
-/** How the person left the Bots section on this viewer: the whole section folded, and which bots are unfolded. */
-export interface BotChatsView {
-	folded: boolean;
-	open: readonly string[];
-}
-
-/** The bots the Bots section lists: none while it is hidden, a paused one only while shown or searched for. */
-export function sidebarListedBots(
-	bots: readonly Bot[],
-	{ shown, hidePaused, query }: { shown: boolean; hidePaused: boolean; query: string },
-): Bot[] {
-	return shown ? bots.filter(bot => !bot.paused || !hidePaused || query.length > 0) : [];
-}
-
-/**
- * Whether the Bots section draws `bot`'s workers under its chats now (`SidebarBots`: the section and the bot unfolded,
- * or a filter that finds the bot by name). Only then does a worker leave its project: one under a folded bot, a folded
- * section or a bot the filter did not find by name stays in its project, so no session is ever drawn nowhere.
- */
-export function botChatsDrawn(bot: Bot, view: BotChatsView, query: string): boolean {
-	if (!botMatches(bot, query)) return false;
-	return query.length > 0 || (!view.folded && view.open.includes(bot.id));
-}
-
-/** The sidebar's one projection of a computer's rows and bots (`sidebarBotProjection`). */
-export interface SidebarBotProjection<G, T> {
-	/** The projects: the computer's groups without its bots' folders and without the workers a drawn bot holds. */
-	groups: G[];
-	/** Each listed bot's tree by its id; a bot whose chats are not drawn holds no worker (`botChatsDrawn`). */
-	trees: Map<string, BotTree<T>>;
-	/** Rows a drawn bot holds under its chats: no row of their project. */
-	nested: ReadonlySet<string>;
-}
-
-/**
- * The projects and Bots-section trees of one computer, for every viewer of it: its own sidebar (local) and a paired
- * device's section of it and Bots section (remote) call this with the same kind of inputs, so given the same host data
- * and the same view they draw the same projects and bots, and a worker leaves its project only for a bot that draws it.
- */
-export function sidebarBotProjection<G extends RowGroup, T extends SessionInfo & { liveTabId?: string }>(input: {
-	groups: readonly G[];
-	/** Every bot of the computer (`botRowOwners`): their folders are no projects, listed or not. */
-	owners: BotRowOwners;
-	/** The bots its Bots section lists (`sidebarListedBots`). */
-	bots: readonly Bot[];
-	rows: readonly T[];
-	facts: BotTreeFacts;
-	options?: SessionPathMatchOptions;
-	query: string;
-	view: BotChatsView;
-}): SidebarBotProjection<G, T> {
-	const trees = new Map<string, BotTree<T>>();
-	const nested = new Set<string>();
-	// Check ordinary project rows once per host, retaining each bot's own membership check for
-	// aliases and for registered chats whose working folder changed.
-	const listings = new Map<string | undefined, BotListing<T>>();
-	for (const bot of input.bots) {
-		let listing = listings.get(bot.device);
-		if (!listing) {
-			listing = availableBotRows(input.rows, bot.device, input.facts);
-			if (input.bots.length > 1) {
-				listing.chats = listing.chats.filter(
-					row =>
-						botFolderOf(input.owners, row, input.facts.botsRoot) !== undefined ||
-						(row.viewPath && input.owners.chats.has(normalizeSessionPathKey(row.viewPath, input.options))),
-				);
-			}
-			listings.set(bot.device, listing);
-		}
-		const tree = buildBotTree(bot, listing, input.facts, input.options, input.query);
-		if (!botChatsDrawn(bot, input.view, input.query)) tree.children = new Map();
-		for (const workers of tree.children.values()) for (const worker of workers) nested.add(worker.path);
-		trees.set(bot.id, tree);
-	}
-	return {
-		groups: withoutBotWorkers(withoutBotFolders(input.groups, input.owners, input.facts.botsRoot), nested),
-		trees,
-		nested,
-	};
-}
-
-/** A device's project groups without its bots' folders (each bot's chats list under it in the Bots section). */
-export function withoutBotFolders<T extends { cwd: string }>(
-	groups: readonly T[],
-	owners: BotRowOwners,
-	root?: string,
-): T[] {
-	return groups.filter(
-		group => !inBotRoot(group.cwd, root, owners.options) && botFolderNamed(owners, group.cwd) === undefined,
-	);
-}
-
-function withoutBotWorkers<G extends RowGroup>(groups: G[], nested: ReadonlySet<string>): G[] {
-	if (!nested.size) return groups;
-	return groups.flatMap(group => {
-		const sessions = group.sessions.filter(row => !nested.has(row.path));
-		const folded = group.folded.filter(row => !nested.has(row.path));
-		if (sessions.length === group.sessions.length && folded.length === group.folded.length) return [group];
-		return sessions.length || folded.length || group.listed || group.open
-			? [{ ...group, sessions, folded, sleeping: group.sleeping.filter(path => !nested.has(path)) }]
-			: [];
-	});
 }
 
 /** A free name: `name`, else `name 2`, `name 3`… (Orca's `freeBotName`). */

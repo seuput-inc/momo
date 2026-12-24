@@ -1245,8 +1245,20 @@ impl Host {
     /// `reach {sessionPath}`: the tab holding a session this computer runs, started when it is asleep; with none, the
     /// session is opened in a background tab of the front window. The tab that held it before (None: it is opening).
     pub async fn reach(&self, session_path: &str) -> R<Option<String>> {
-        self.ask("reach", json!({ "sessionPath": session_path }))
-            .await
+        self.reach_with(session_path, None).await
+    }
+
+    /// `reach` with the resume handle of a chat made just now: no journal names its provisional id before its first turn.
+    pub async fn reach_with(
+        &self,
+        session_path: &str,
+        handle: Option<&Value>,
+    ) -> R<Option<String>> {
+        let mut args = json!({ "sessionPath": session_path });
+        if let Some(handle) = handle {
+            args["resumeHandle"] = handle.clone();
+        }
+        self.ask("reach", args).await
     }
 
     /// `command(tabId, command, timeoutMs)`: a command through the GUI's RPC dispatcher.

@@ -7,7 +7,7 @@
  *   many it holds and how many are new). Each shows five rows, then Show N more; Needs you shows them all.
  * - A row: its status glyph (a checkbox on hover, or while any row is checked), `#n` and title, the new mark and its
  *   age (a snoozed row its wake time); hover or focus swaps the age for Done, Snooze and More. Its question or what it
- *   waits on is the row's tooltip. A group's list puts each row's bot face before its title.
+ *   waits on is the row's tooltip. An item whose work runs in a project carries that project's name (the core's `project`). A group's list puts each row's bot face before its title.
  * - The new mark: rows changed by anyone but the owner since the tab was last opened. The mark is taken as the tab
  *   opens from the core's live read, and a bot's own tab then moves it (`itemsOpened`), so it is shared by every window
  *   and device; the dots stay while the tab stays open. A group's list reads its members' marks and moves none.
@@ -25,6 +25,7 @@ import { cx, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from "../../../stores/bots";
 import {
+	Badge,
 	Button,
 	Checkbox,
 	Chip,
@@ -756,7 +757,16 @@ function ItemRow({
 							<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">#{item.number}</span>
 							<span className={cx("min-w-0 truncate", tone && "font-medium")}>{item.title}</span>
 						</span>
-						{review && <ItemReviewBadge label={review} />}
+						{(item.project || review) && (
+							<span className="flex min-w-0 max-w-full items-center gap-1.5">
+								{item.project && (
+									<Badge className="max-w-40" data-bot-item-project title={item.project} truncate>
+										{item.project}
+									</Badge>
+								)}
+								{review && <ItemReviewBadge label={review} />}
+							</span>
+						)}
 					</span>
 				}
 				tooltip={tip}

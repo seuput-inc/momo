@@ -94,7 +94,10 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             ));
         }
         "wakeDone" => crate::hub::desktop::wake_done(args),
-        "reach" => return reach(ctx, args["sessionPath"].as_str().ok_or_else(gone)?).await,
+        "reach" => {
+            let session = args["sessionPath"].as_str().ok_or_else(gone)?;
+            return reach(ctx, session, &args["resumeHandle"]).await;
+        }
         "bots.restartSelf" => {
             // The tool resolved the authenticated chat. Recheck the exact local binding on the
             // pool thread before reserving its ordered restart. Never follow a replacement tab.
@@ -498,7 +501,8 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
 
 /// Like the hosted wake, an existing holder keeps its window. Let the ordinary
 /// tab opener check the catalog, the folder and concurrent opens of the file.
-async fn reach(ctx: &Ctx, session: &str) -> R<Value> {
+/// `fresh`: the resume handle of a chat made just now, whose provisional id no journal names yet.
+async fn reach(ctx: &Ctx, session: &str, fresh: &Value) -> R<Value> {
     if let Some((tab, asleep)) = ctx.with(|pool| {
         let entry = pool.owner_entry(None, session)?;
         Some((entry.tab_id.clone(), entry.status == "asleep"))
@@ -517,11 +521,15 @@ async fn reach(ctx: &Ctx, session: &str) -> R<Value> {
         .ok_or_else(no_desktop)?;
     let mut payload = json!({"sessionPath":session});
     if crate::schedules::rules::native_session_id(session) {
-        let handle = crate::hub::call_desktop(
-            "sessions.wakeResume",
-            json!({"profile":profile,"bots":bots,"sessionRef":session}),
-        )
-        .await?;
+        let handle = if fresh.is_object() {
+            fresh.clone()
+        } else {
+            crate::hub::call_desktop(
+                "sessions.wakeResume",
+                json!({"profile":profile,"bots":bots,"sessionRef":session}),
+            )
+            .await?
+        };
         if handle["nativeId"] != session || !handle["backend"].is_object() {
             return Err(gone());
         }

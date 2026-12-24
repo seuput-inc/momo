@@ -30,7 +30,7 @@ function producers() {
 			if (!path.endsWith(".rs") || /(?:^|[/\\_])tests?(?:[/\\_.]|$)/.test(path)) continue;
 			const file = readFileSync(join(dir, path), "utf8");
 			const pool = name === "core" && /^pool[/\\]/.test(path);
-			if (!pool && !file.includes("broadcast") && !file.includes("pages::send")) continue;
+			if (!pool && !/broadcast|pages::send|item_feeds::send/.test(file)) continue;
 			const code = file.split(/#\[cfg\(test\)\]\s*mod tests\s*\{/)[0].replace(/^\s*\/\/.*$/gm, "");
 			if (pool) {
 				for (const [, key] of code.matchAll(/\.send(?:_shown)?\(\s*[^,;]+,\s*"([A-Z_0-9]+)"\s*,/g))
@@ -55,8 +55,8 @@ function producers() {
 			for (const [, arg] of code.matchAll(/pages::send\(\s*&(?:\[[^\]]+\]|\w+),\s*("[^"]+"|[A-Z_0-9]+)\s*,/g)) {
 				targeted.add(channel(arg));
 			}
-			// Item feeds select either the calling window or one paired socket.
-			if (path.endsWith("item_feeds.rs")) {
+			// Item and room feeds select either the calling window or one paired socket.
+			if (/(?:item|room)_feeds\.rs$/.test(path)) {
 				for (const [, arg] of code.matchAll(/\bsend\(\s*&viewer,\s*([A-Z_0-9]+),/g)) targeted.add(channel(arg));
 			}
 		}

@@ -22,6 +22,8 @@ use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
 use super::bot_package;
 use super::bots_share::Kind;
 use super::items::item_store_error;
+use super::room_asked::AwayAsk;
+use super::room_runs::RoomAsk;
 use super::schedule::is_absolute;
 use crate::agent::ResumeHandle;
 use crate::agentctl::journal::attachments::sha256_hex;
@@ -152,9 +154,15 @@ struct OutboxTabs<'a> {
     control: &'a AgentControl,
 }
 
+/// A mail that starts a turn whatever its kind: an idle chat starts its turn, a running one reads it at its next step.
+pub(super) const WAKING: MailDelivery = MailDelivery {
+    trigger_turn: true,
+    aside: true,
+};
+
 /// The tab may switch sessions even after reach returns. The receiver checks
 /// the path at delivery and echoes it when acknowledging the journal entry.
-fn session_mail_details(mail: &Mail, session: &str) -> Value {
+pub(super) fn session_mail_details(mail: &Mail, session: &str) -> Value {
     let mut details = mail_details(mail);
     details["itemSession"] = json!(session);
     details
@@ -178,6 +186,17 @@ impl RedeliverDeps for OutboxTabs<'_> {
 
     async fn send(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
         let host = &self.control.host;
+        // Withdrawn since this pass listed it (a stop, a deleted bot).
+        if !host.outbox()?.holds(&mail.id) {
+            return None;
+        }
+        // A group's question goes in under its room's gate, and only while the room still waits for it.
+        if let Some(ask) = RoomAsk::of(mail) {
+            return self.control.room_redeliver(ask, tab_id, mail).await;
+        }
+        if let Some(asked) = AwayAsk::of(mail) {
+            return self.control.away_redeliver(&asked, tab_id, mail).await;
+        }
         let pin = host.pin_at(tab_id, &mail.session_path, mail.device.as_deref());
         for_session(pin, self.hand(tab_id, mail)).await
     }
@@ -533,6 +552,8 @@ impl AgentControl {
                 let workers = std::mem::take(&mut bot.workers);
                 let mut pins = std::mem::take(&mut bot.chat_pins);
                 let mut aliases = std::mem::take(&mut bot.superseded_sessions);
+                let room_chats: HashSet<String> =
+                    std::mem::take(&mut bot.room_chats).into_iter().collect();
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;
@@ -583,7 +604,7 @@ impl AgentControl {
                         .iter()
                         .filter(|pin| bot.home.as_ref() == Some(&pin.path))
                         .chain(&pins)
-                        .find(|pin| !deleted(&pin.path));
+                        .find(|pin| !room_chats.contains(&pin.path) && !deleted(&pin.path));
                     if native_home {
                         fields.insert("chatHome".into(), json!(bot.home));
                     } else if let Some(home) = live_pin {
@@ -595,9 +616,11 @@ impl AgentControl {
                         fields.insert("sessions".into(), json!(live_sessions));
                     }
                     if bot.home.as_deref().is_some_and(deleted) {
-                        let replacement = live_pin
-                            .map(|pin| pin.path.as_str())
-                            .or_else(|| live_sessions.first().map(|path| path.as_str()));
+                        let replacement = live_pin.map(|pin| pin.path.as_str()).or_else(|| {
+                            let mut chats = live_sessions.iter();
+                            let own = chats.find(|path| !room_chats.contains(path.as_str()));
+                            own.map(|path| path.as_str())
+                        });
                         fields.insert("home".into(), json!(replacement));
                     }
                     // The ordinary catalog omits native bot chats. Resolve only registered
@@ -659,8 +682,7 @@ impl AgentControl {
         let mut metadata = json!({});
         metadata["bots"] = Value::Array(bots_json);
         if view != BotView::Peer {
-            metadata["rooms"] =
-                serde_json::to_value(self.rooms().all()).unwrap_or_else(|_| json!([]));
+            metadata["rooms"] = self.rooms_view();
         }
         metadata
     }
@@ -984,6 +1006,7 @@ impl AgentControl {
         }
         self.items().remove_bot(id).map_err(item_store_error)?;
         self.rooms().remove_bot(id);
+        crate::routines::room_feeds::release(None, Some(id));
         if let Some(dir) = &self.bot_config_dir
             && let Err(error) = std::fs::remove_file(dir.join(format!("{id}.yml")))
             && error.kind() != std::io::ErrorKind::NotFound
@@ -1016,44 +1039,64 @@ impl AgentControl {
     /// whatever its kind (`triggerTurn`, as an aside: an idle chat starts its turn, a running one reads it at its next
     /// step; a plain note would only be shown on an idle chat, re-review W2-1); otherwise it goes by its kind to the tab
     /// that holds the session, or is kept until one does.
-    pub async fn mail_session(&self, session_path: &str, mut mail: Mail, wake: bool) {
-        let delivery = if wake {
-            MailDelivery {
-                trigger_turn: true,
-                aside: true,
-            }
-        } else {
-            delivery_for(mail.kind)
-        };
-        let holder = |state: &super::super::host::HostState| {
-            state
-                .tabs
-                .iter()
-                .find(|tab| {
-                    tab.session_path.as_deref() == Some(session_path) && tab.device.is_none()
-                })
-                .map(|tab| tab.tab_id.clone())
-        };
-        let tab = if wake {
-            match self.host.reach(session_path).await {
-                Ok(Some(tab)) => {
-                    // A tab can change sessions during reach. Follow the path
-                    // in the latest snapshot, never a reused id. A newly opened
-                    // tab may not have appeared in the snapshot yet.
-                    let state = self.host.state();
-                    holder(&state).or_else(|| {
-                        (!state.tabs.iter().any(|row| row.tab_id == tab)).then_some(tab)
-                    })
-                }
-                Ok(None) => None,
+    pub async fn mail_session(&self, session_path: &str, mail: Mail, wake: bool) {
+        let (tab, delivery) = if wake {
+            let tab = match self.reach_chat(session_path, None).await {
+                Ok(tab) => tab,
                 Err(error) => {
                     eprintln!("[bots] could not reach {session_path}: {}", error.message());
                     None
                 }
-            }
+            };
+            (tab, WAKING)
         } else {
-            holder(&self.host.state())
+            (
+                self.chat_tab(session_path).map(|tab| tab.tab_id),
+                delivery_for(mail.kind),
+            )
         };
+        self.mail_chat(session_path, tab, mail, delivery).await;
+    }
+
+    /// The tab of this computer that holds the chat `session_path` now.
+    pub(super) fn chat_tab(&self, session_path: &str) -> Option<ControlTab> {
+        let state = self.host.state();
+        state
+            .tabs
+            .iter()
+            .find(|tab| tab.session_path.as_deref() == Some(session_path) && tab.device.is_none())
+            .cloned()
+    }
+
+    /// Wakes the chat `session_path`: an asleep tab is started, one no tab holds opens in the background (`handle`: of
+    /// a chat made just now, which no journal names yet). Its tab, None while that one is still opening.
+    pub(super) async fn reach_chat(
+        &self,
+        session_path: &str,
+        handle: Option<&Value>,
+    ) -> R<Option<String>> {
+        let Some(tab) = self.host.reach_with(session_path, handle).await? else {
+            return Ok(None);
+        };
+        // A tab can change sessions during reach. Follow the path in the latest snapshot, never a reused id. A newly
+        // opened tab may not have appeared in the snapshot yet.
+        Ok(self
+            .chat_tab(session_path)
+            .map(|held| held.tab_id)
+            .or_else(|| {
+                let state = self.host.state();
+                (!state.tabs.iter().any(|row| row.tab_id == tab)).then_some(tab)
+            }))
+    }
+
+    /// Hands `mail` to `tab`, which holds the chat `session_path`; with none it is kept for the tab that opens it.
+    pub(super) async fn mail_chat(
+        &self,
+        session_path: &str,
+        tab: Option<String>,
+        mut mail: Mail,
+        delivery: MailDelivery,
+    ) {
         let details = session_mail_details(&mail, session_path);
         if let Some(tab) = tab {
             mail.to = tab.clone();
@@ -1195,6 +1238,7 @@ impl AgentControl {
                 self.finish_moves().await;
                 self.memory_pass().await;
             }
+            self.settle_rooms().await;
             self.drain_item_mail().await;
             self.recover_queue().await;
             {
@@ -2274,7 +2318,7 @@ impl AgentControl {
 
     /// A paired device's change to one of this computer's bots (`host.bots.command`): what the owner does on the bot
     /// page, apart from importing, handing over a session (R91) and this computer's groups; and its own group's question
-    /// to one of them (`roomAsk`, `roomAskStop`). Answers this computer's copy, a file, the delete preview or the proposed folder.
+    /// to one of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this computer's copy, a file, the delete preview or the proposed folder.
     pub async fn bots_from(
         &self,
         request: Value,
@@ -2289,6 +2333,7 @@ impl AgentControl {
             .to_owned();
         match action.as_str() {
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
+            "roomAskState" => return self.room_ask_state(&request).await,
             "roomAskStop" => return self.room_ask_stop(&request).await,
             _ => {}
         }

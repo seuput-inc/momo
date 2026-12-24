@@ -305,6 +305,8 @@ impl AgentControl {
                 }
                 b.home = Some(path.to_owned());
                 b.home_handle = handle;
+                // It is the bot's own chat from here on: its group asks the bot in another one.
+                b.room_chats.retain(|chat| chat != path);
                 if !b.sessions.iter().any(|known| known == path) {
                     b.sessions.push(path.to_owned());
                 }
@@ -315,6 +317,15 @@ impl AgentControl {
     }
 
     pub async fn open_home_chat(&self, id: &str, rotate: bool) -> R<Value> {
+        self.open_chat(id, rotate, false).await
+    }
+
+    /// A new chat of the bot for a group's room (`BotRecord.room_chats`): never its Home, also when it has none.
+    pub(super) async fn open_room_chat(&self, id: &str) -> R<Value> {
+        self.open_chat(id, true, true).await
+    }
+
+    async fn open_chat(&self, id: &str, rotate: bool, room: bool) -> R<Value> {
         // Folder moves and deletion need exclusive access. Unrelated Homes may resolve concurrently.
         let _lifecycle = self.bot_moves.read().await;
         let gate = self
@@ -393,7 +404,8 @@ impl AgentControl {
                 .chain(bot.sessions.iter().rev())
                 .chain(bot.chat_pins.iter().rev().map(|p| &p.path))
             {
-                if bot.superseded(path, Some(&profile), Some(&state))
+                if bot.is_room_chat(path)
+                    || bot.superseded(path, Some(&profile), Some(&state))
                     || state.deleted_at_path(path, None).is_some()
                     || crate::sessions::deleted::has(path, None)
                 {
@@ -435,7 +447,8 @@ impl AgentControl {
                 };
                 let session = handle.as_ref().map_or(path, |h| &h.native_id);
                 if session != path
-                    && (state.deleted_at_path(session, None).is_some()
+                    && (bot.is_room_chat(session)
+                        || state.deleted_at_path(session, None).is_some()
                         || crate::sessions::deleted::has(session, None))
                 {
                     continue;
@@ -494,7 +507,8 @@ impl AgentControl {
                     BackendId::Omp => continue,
                 };
                 let path = handle.native_id.clone();
-                if bot.superseded(&path, Some(&profile), Some(&state))
+                if bot.is_room_chat(&path)
+                    || bot.superseded(&path, Some(&profile), Some(&state))
                     || state.deleted_at_path(&path, None).is_some()
                     || crate::sessions::deleted::has(&path, None)
                     || self
@@ -599,6 +613,7 @@ impl AgentControl {
                         rows.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
                         rows.into_iter().find(|row| {
                             row.device.is_none()
+                                && !bot.is_room_chat(&row.path)
                                 && !bot.superseded(&row.path, Some(&profile), Some(&state))
                                 && same_bot_cwd(&row.cwd, &bot.folder)
                                 && row.bot_chat_id.as_ref().is_none_or(|owner| owner == id)
@@ -649,9 +664,12 @@ impl AgentControl {
                 && !crate::sessions::deleted::has(home, None)
         });
         drop(state);
-        if rotate && live_home {
+        if room || rotate && live_home {
             self.bots()
                 .change_peer(id, |b| {
+                    if room {
+                        b.room_chats.push(path.clone());
+                    }
                     if !b.sessions.contains(&path) {
                         b.sessions.push(path.clone());
                     }

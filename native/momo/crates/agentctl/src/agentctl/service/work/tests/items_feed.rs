@@ -2479,3 +2479,51 @@ async fn switched_bot_shared_original_is_never_aliased_and_explicit_open_rejoins
     assert_eq!(record.sessions, [b, a]);
     host.host.port().close();
 }
+
+#[tokio::test]
+async fn a_row_names_the_project_its_work_runs_in_and_no_other_row_has_a_label() {
+    let root = Scratch::new();
+    let mut world = bot_world(root.0.to_str().unwrap());
+    let work = world["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|tab| tab["tabId"] == "work1")
+        .unwrap();
+    work["cwd"] = json!("/u/momo/workspaces/shop/agent-1");
+    work["worktree"] = json!({
+        "name": "agent-1", "branch": "agent-1", "baseCwd": "/code/shop", "path": "/u/momo/workspaces/shop/agent-1",
+    });
+    let (host, _) = rig(
+        world,
+        Caps::default(),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    own_rows(&host, &root, "In a project");
+    host.bots().change("b", |bot| {
+        bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+            session: "/s/work.jsonl".into(),
+            cwd: "/u/momo/workspaces/shop/agent-1".into(),
+            ..Default::default()
+        });
+    });
+    host.items()
+        .add(ItemRecord {
+            id: "plain".into(),
+            bot: "b".into(),
+            number: 2,
+            status: "planned".into(),
+            session: "/s/bot.jsonl".into(),
+            title: "No project".into(),
+            version: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    let feed = peer_feed(&host, None);
+    let row = |id: &str| {
+        let rows = feed["open"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == id).unwrap().clone()
+    };
+    assert_eq!(row("collision")["project"], "shop");
+    assert!(row("plain").get("project").is_none());
+}

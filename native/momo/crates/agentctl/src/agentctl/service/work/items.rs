@@ -395,6 +395,19 @@ pub(super) fn work_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a 
     (!work.released).then(|| worker_tab(state, work)).flatten()
 }
 
+/// The open tab a session link of `item` names. The item's own worker is looked up on its computer, also after the
+/// assignment was released.
+pub(super) fn linked_tab<'a>(
+    state: &'a HostState,
+    item: &ItemRecord,
+    target: &str,
+) -> Option<&'a ControlTab> {
+    match &item.work {
+        Some(work) if managed_target(work, target) => worker_tab(state, work),
+        _ => link_tab(state, target),
+    }
+}
+
 /// The session file or native id a tab's links may name: none while it has no session or only a placeholder.
 fn settled_path(tab: &ControlTab) -> Option<&str> {
     tab.session_path

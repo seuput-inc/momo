@@ -1,0 +1,114 @@
+/**
+ * Opt-in captures of a bot group (`MOMO_BOT_GROUP_SHOTS=<dir>`, #1013), on the dev harness (`vite.harness.config.ts`,
+ * `?quiet=bot-group`, `fixture-bot-group.ts`): the sidebar's groups, New group and Edit group, the room with two members
+ * answering at once,, its `@` list, items and members; 1280×860 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
+ * Behaviour is covered by `BotRoom.test.tsx` and `service/work/tests/rooms.rs`.
+ */
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { type Browser, chromium, expect, test } from "@playwright/test";
+import { createServer, type ViteDevServer } from "vite";
+
+const SHOTS = process.env.MOMO_BOT_GROUP_SHOTS;
+
+let server: ViteDevServer | undefined;
+let origin = "";
+let browser: Browser | undefined;
+
+test.skip(!SHOTS, "captures only: set MOMO_BOT_GROUP_SHOTS=<dir>");
+
+test.beforeAll(async () => {
+	if (!SHOTS) return;
+	await fs.mkdir(SHOTS, { recursive: true });
+	server = await createServer({
+		configFile: path.resolve("vite.harness.config.ts"),
+		server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false },
+		logLevel: "error",
+	});
+	await server.listen();
+	const address = server.httpServer?.address();
+	origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+	browser = await chromium.launch();
+});
+
+test.afterAll(async () => {
+	await browser?.close();
+	await server?.close();
+});
+
+const SIZES = { desktop: { width: 1280, height: 860 }, mobile: { width: 390, height: 844 } } as const;
+
+for (const theme of ["light", "dark"] as const)
+	for (const size of ["desktop", "mobile"] as const)
+		test(`bot group ${size} ${theme}`, async () => {
+			test.setTimeout(180_000);
+			if (!browser || !SHOTS) return;
+			const mobile = size === "mobile";
+			const context = await browser.newContext({
+				viewport: SIZES[size],
+				reducedMotion: "reduce",
+				deviceScaleFactor: 2,
+				hasTouch: mobile,
+			});
+			const page = await context.newPage();
+			const shot = async (view: string) => {
+				await page.evaluate(() => window.__stores?.toast?.setState({ toasts: [] }));
+				await page.waitForTimeout(400);
+				await page.screenshot({ path: path.join(SHOTS, `bot-group-${view}-${size}-${theme}.png`) });
+			};
+			const drawer = async () => {
+				if (mobile) await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
+				await page.locator("[data-bot-groups]").scrollIntoViewIfNeeded();
+			};
+			try {
+				await page.goto(`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group${mobile ? "&web=1" : ""}`);
+				await page.locator("#root > *").first().waitFor({ timeout: 90_000 });
+				// Headless Chromium draws no backdrop blur: the app's own look for a computer without a GPU.
+				await page.evaluate(() => document.documentElement.setAttribute("data-gpu", "software"));
+				await drawer();
+				await expect(page.locator("[data-bot-group-row]")).toContainText("릴리스 팀");
+				await shot("list");
+				// The members under their group; Bots keeps only the bot in no group.
+				await page.locator("[data-bot-group-fold]").click();
+				await expect(page.locator("[data-bot-group-members] [data-bot-row]")).toHaveCount(3);
+				await expect(page.locator("[data-sidebar-bots] [data-bot-row]")).toHaveCount(1);
+				await shot("members");
+				await page.locator("[data-bot-group-fold]").click();
+
+				await page.locator("[data-bot-group-new]").click();
+				const dialog = page.locator("[data-bot-group-dialog]");
+				await dialog.waitFor();
+				await dialog.locator('input:not([type="checkbox"])').fill("배포 팀");
+				for (const bot of ["ada", "rex", "mina"]) await dialog.locator(`[data-bot-group-member="${bot}"]`).click();
+				await shot("new");
+				await page.keyboard.press("Escape");
+				await dialog.waitFor({ state: "detached" });
+
+				await drawer();
+				await page.locator("[data-bot-group-row]").click();
+				const room = page.locator("[data-bot-room]");
+				await expect(room.locator('[data-bot-room-live="ada"]')).toContainText("남은 일은 두 가지예요");
+				await expect(room.locator('[data-bot-room-live="rex"]')).toContainText("bash");
+				await shot("room");
+
+				await room.locator("textarea").pressSequentially("@");
+				await expect(room.getByRole("option")).toHaveCount(4);
+				await page.keyboard.press("ArrowDown");
+				await shot("mention");
+				await page.keyboard.press("Enter");
+				await expect(room.locator("textarea")).toHaveValue("@렉스 ");
+
+				await room.getByRole("tab").nth(1).click();
+				await expect(room.locator("[data-bot-item-project]").first()).toBeVisible();
+				await shot("items");
+
+				await room.locator("[data-bot-room-header]").getByRole("button", { name: "멤버" }).click();
+				await page.getByRole("menu").waitFor();
+				await shot("member-menu");
+				await page.getByRole("menu").getByText("그룹 편집").click();
+				await dialog.waitFor();
+				await shot("edit");
+			} finally {
+				await context.close();
+			}
+		});

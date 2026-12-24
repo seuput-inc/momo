@@ -704,6 +704,11 @@ impl MailOutbox {
         self.remove(id, true);
     }
 
+    /// Whether the report `id` still waits for its receiver's journal.
+    pub fn holds(&self, id: &str) -> bool {
+        self.state().entries.iter().any(|(held, _)| held.id == id)
+    }
+
     pub(crate) fn discard(&self, id: &str) {
         self.remove(id, false);
     }

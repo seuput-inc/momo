@@ -454,6 +454,7 @@ impl AgentControl {
             Self::map_bot_sessions(record, &actual);
             record.moving = None;
         })?;
+        self.rooms().move_threads(id, &actual);
         if restored {
             let mut back = bot;
             back.home = moved_home;
@@ -540,6 +541,7 @@ impl AgentControl {
             record.moving = None;
             record.renamed_from = None;
         })?;
+        self.rooms().move_threads(id, &moved);
         Ok(())
     }
 
@@ -611,7 +613,7 @@ impl AgentControl {
             .map(|(old, current)| (map(&old), map(&current)))
             .filter(|(old, current)| old != current)
             .collect();
-        for session in &mut record.sessions {
+        for session in record.sessions.iter_mut().chain(&mut record.room_chats) {
             *session = map(session.as_str());
         }
         for pin in &mut record.chat_pins {
