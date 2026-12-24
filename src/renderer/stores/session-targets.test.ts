@@ -370,6 +370,15 @@ describe("session targets", () => {
 			expect(Object.keys(saved?.targets ?? {}).length).toBeLessThanOrEqual(TARGETS_KEPT);
 		});
 
+		it("stays within the limits when the pictures asked for after it left are never answered", async () => {
+			artwork.mockImplementation(() => new Promise(() => {}));
+			// The last answer is the one that goes over: no later one trims after it.
+			requestSessionTargets("host", rows.slice(0, 9 * SESSION_TARGET_BATCH))();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(artwork.mock.calls.flatMap(([roots]) => roots).length).toBeGreaterThan(ARTWORKS_KEPT);
+			within();
+		});
+
 		it("asks again for a picture whose ask was let go of before it was answered", async () => {
 			let answered = false;
 			artwork.mockImplementation(async roots => {

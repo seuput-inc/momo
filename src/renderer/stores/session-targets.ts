@@ -310,6 +310,8 @@ function loadTargets(device: string | undefined, rows: readonly SessionTargetRow
 					device,
 					[...missing].filter(root => known[targetKey(device, root)] === undefined),
 				);
+				// Those picture asks count too, and may never be answered.
+				forgetUnheld();
 			})
 			.catch(() => {
 				const retryAt = Date.now() + TARGETS_RETRY_MS;
