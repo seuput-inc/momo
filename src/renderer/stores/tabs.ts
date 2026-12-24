@@ -91,7 +91,7 @@ import {
 	shownSessionName,
 	type TitleParts,
 } from "../lib/session-title";
-import { storedTail, tailMayBeOf } from "../lib/stored-tail";
+import { storedTail } from "../lib/stored-tail";
 import { useTabHistoryStore } from "../lib/tab-history";
 import {
 	acceptsActiveTabEvents,
@@ -448,12 +448,27 @@ function carryGhostComposer(ghostId: string, tabId: string): void {
 // Focus routing is window-global. Serialize changes so rapid tab clicks cannot
 // resolve out of order and leave main targeting the wrong sidecar.
 let switchVersion = 0;
+/** The newest `switchVersion` main has answered a route for: until it is the window's, main's lists show an older view. */
+let routedVersion = 0;
+/** The person's own picks of a tab: what main brings forward for an older one gives way (`applyTabList`). */
+let picks = 0;
+/** What the window turns to by itself (a closed tab's neighbour, a finished open) is no pick of the person's. */
+function unpicked<T>(turn: () => T): T {
+	const before = picks;
+	try {
+		return turn();
+	} finally {
+		picks = before;
+	}
+}
 /** A session on its way in (`SessionTab.opening`), by the id its tab is shown under. */
 interface Opening {
 	/** The tab the person came from: a refused or cancelled open gives the window back to it. */
 	from: string | null;
 	/** The person closed the tab before main answered: what main opened closes too. */
 	cancelled: boolean;
+	/** The session, as `tabSessionKeys` names it. */
+	key?: string;
 	/** The open itself; a second pick of the session joins it. */
 	done?: Promise<string | null>;
 }
@@ -519,16 +534,13 @@ function leaveTabView(get: () => TabsStore, id: string): Promise<void | boolean>
 			.map(tab => tab.id),
 	);
 	// Never promote a hidden runtime through the history fallback when the last visible session closes.
-	if (!open.size)
-		return get()
-			.openTab(START_TAB)
-			.then(opened => opened !== null);
+	if (!open.size) return unpicked(() => get().openTab(START_TAB)).then(opened => opened !== null);
 	const idx = current.tabs.findIndex(tab => tab.id === id);
 	const next =
 		useTabHistoryStore.getState().mru.find(tabId => open.has(tabId)) ??
 		current.tabs.slice(idx + 1).find(tab => open.has(tab.id))?.id ??
 		[...current.tabs.slice(0, idx)].reverse().find(tab => open.has(tab.id))?.id;
-	return next ? get().switchTab(next) : undefined;
+	return next ? unpicked(() => get().switchTab(next)) : undefined;
 }
 
 /**
@@ -569,12 +581,15 @@ export function statusPushTabsForTest(): string[] {
 interface TabListSnapshot {
 	listed: IpcTabInfo[];
 	pushesBefore: number;
+	/** The window's selection main knew when it was asked; -1 while it had not heard of the newest one. */
+	selection?: number;
 }
 
 async function readTabList(): Promise<TabListSnapshot | null> {
 	const pushesBefore = statusPushes;
+	const selection = routedVersion === switchVersion ? switchVersion : -1;
 	const listed = await window.omp.tabs.list().catch(() => null);
-	return listed && { listed, pushesBefore };
+	return listed && { listed, pushesBefore, selection };
 }
 
 /** A viewer may have left before. Only a fresh list confirming shared membership can reopen that tab id. */
@@ -632,6 +647,7 @@ async function confirmTabGone(id: string, undo?: { tab: SessionTab; index: numbe
 let mainRemembersSplits = false;
 
 function routeTabView(focusedTabId: string, visibleTabIds: string[], split?: SplitLayout | null): Promise<boolean> {
+	const version = switchVersion;
 	const request = routingChain.then(async () => {
 		// Read when the call runs: a ratio flush or a queued switch carries the latest list.
 		const remembered = useTabsStore.getState().rememberedSplits;
@@ -642,10 +658,10 @@ function routeTabView(focusedTabId: string, visibleTabIds: string[], split?: Spl
 		if (routed) mainRemembersSplits = remembered.length > 0;
 		return routed;
 	});
-	routingChain = request.then(
-		() => undefined,
-		() => undefined,
-	);
+	const answered = () => {
+		routedVersion = Math.max(routedVersion, version);
+	};
+	routingChain = request.then(answered, answered);
 	return request;
 }
 
@@ -737,9 +753,11 @@ function tabSessionChanged(previous: SessionTab | undefined, info: IpcTabStatusP
 	if (info.sessionPath === null)
 		return sessionId === undefined || sessionId !== info.sessionId || previous.accountId !== info.accountId;
 	if (sameSessionPath(sessionPath, info.sessionPath, sessionPathOptionsForDevice(previous.device))) return false;
-	const named = sessionId === undefined && sessionPath === previous.openedAs;
+	if (sessionId !== undefined || sessionPath !== previous.openedAs) return true;
 	// The reference led on to another conversation than the one whose rows were read for it (a model switch).
-	return !named || !tailMayBeOf(sessionPath, info.sessionPath, previous.device);
+	const read = sessionRuntime(previous.id)?.readAs;
+	const options = sessionPathOptionsForDevice(read?.device);
+	return read !== undefined && !read.sessionPaths.some(name => sameSessionPath(name, info.sessionPath, options));
 }
 
 /** What a tab list (GET_TABS, TAB_LIST_CHANGED) says about who else shows a tab; absent = nobody. */
@@ -1116,7 +1134,7 @@ async function abandonOpening(id: string): Promise<void> {
 	const from = openings.get(id)?.from;
 	if (activeTabId !== id || !from) return dropOpening(id);
 	if (tabs.some(entry => entry.id === from && !entry.stripHidden)) {
-		const back = switchTab(from);
+		const back = unpicked(() => switchTab(from));
 		dropOpening(id);
 		return back;
 	}
@@ -1130,9 +1148,21 @@ async function handOpeningTo(id: string, tabId: string): Promise<void> {
 	if (!tabs.some(tab => tab.id === id && tab.opening)) return;
 	ensureTabRuntime(tabId);
 	carryGhostComposer(id, tabId);
-	const shown = activeTabId === id ? switchTab(tabId) : undefined;
+	const shown = activeTabId === id ? unpicked(() => switchTab(tabId)) : undefined;
 	dropOpening(id);
 	await shown;
+}
+
+/**
+ * The person closed the tab before main had it: what this open made there goes too. A tab this window already held
+ * (`tabId` null, or a view it had) stays as it is, and so does one the person turned to meanwhile.
+ */
+async function letGo(result: IpcSpawnTabResult | null): Promise<null> {
+	if (!result?.tabId || (result.attached && !result.joined)) return null;
+	if (visibleTabIds(useTabsStore.getState()).includes(result.tabId)) return null;
+	dropOpening(result.tabId);
+	await window.omp.tabs.close(result.tabId).catch(() => undefined);
+	return null;
 }
 
 /**
@@ -1176,14 +1206,7 @@ async function openInMain(
 		if (!opening.cancelled) toastError({ title: translate("tabs.newFailed"), error });
 		return null;
 	}
-	if (opening.cancelled) {
-		// Closed before main had it. A tab this window already held (`tabId` null, or a view of one) stays as it is.
-		if (result?.tabId && !result.attached) {
-			noteTabClosed(result.tabId);
-			void window.omp.tabs.close(result.tabId).catch(() => undefined);
-		}
-		return null;
-	}
+	if (opening.cancelled) return letGo(result);
 	if (!result) {
 		toast({ variant: "error", message: translate("tabs.newFailed") });
 		return null;
@@ -1209,7 +1232,7 @@ async function openInMain(
 				return ownerTabId;
 			}
 			if (ownerTabId === get().activeTabId) useUiStore.getState().closeDestination();
-			await get().switchTab(ownerTabId);
+			await unpicked(() => get().switchTab(ownerTabId));
 			return ownerTabId;
 		}
 		// A web page has no other window to bring forward: its "open in a new window" opens a tab here again,
@@ -1231,11 +1254,13 @@ async function openInMain(
 	if (result.attached) {
 		// Keep the owner's session identity, never switch it to the caller's catalog reference.
 		const snapshot = await readAttachment(tabId);
+		if (opening.cancelled) return letGo(result);
 		if (!snapshot) {
 			toast({ variant: "error", message: translate("tabs.newFailed") });
 			return null;
 		}
 		await get().reconcileTabs({ snapshot });
+		if (opening.cancelled) return letGo(result);
 		if (isTabClosed(tabId) || !get().tabs.some(tab => tab.id === tabId && !tab.ghost)) return null;
 		// The person went on to another tab meanwhile: the newest pick stays on screen.
 		if (shownAs && tabId !== shownAs) {
@@ -1243,7 +1268,7 @@ async function openInMain(
 			return tabId;
 		}
 		if (shownAs && get().activeTabId !== tabId) return tabId;
-		await get().switchTab(tabId);
+		await unpicked(() => get().switchTab(tabId));
 		return get().activeTabId === tabId ? tabId : null;
 	}
 	// This window already let the tab go while main answered (the start tab gave way to a real tab the list pushed
@@ -1343,7 +1368,7 @@ async function openInMain(
 			beginTabRoute(activeTabId, tabId);
 			await routeShownTab(tabId, split, { version: ++switchVersion, stopLive: null });
 		}
-	} else await get().switchTab(tabId);
+	} else await unpicked(() => get().switchTab(tabId));
 	if (isTabClosed(tabId)) return null;
 	return args?.localBot === undefined || get().activeTabId === tabId ? tabId : null;
 }
@@ -1894,14 +1919,18 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const eligible = new Set(
 				tabs.filter(tab => !tab.stripHidden && tab.stripVisible !== false).map(tab => tab.id),
 			);
+			// What the person picked since main wrote this list is not in it: the window's own selection and layout hold.
+			const picked = state.tabs.find(tab => tab.id === state.activeTabId);
+			const ahead =
+				picked !== undefined &&
+				eligible.has(picked.id) &&
+				(picked.opening === true ||
+					(!picked.ghost && snapshot.selection !== undefined && snapshot.selection !== switchVersion));
 			const mainActiveTabId = list.find(info => info.active && eligible.has(info.tabId))?.tabId;
 			// A ghost's selection is the snapshot's, written after a quiet moment (a quit right after a pick leaves the
 			// one before it): main's restored layout wins; it holds only when main names no active tab.
-			const selected = tabs.find(tab => tab.id === state.activeTabId);
-			const ghostSelected =
-				!selected?.opening && state.tabs.find(tab => tab.id === state.activeTabId)?.ghost === true;
 			const wantedActive =
-				ghostSelected && mainActiveTabId
+				picked?.ghost && !ahead && mainActiveTabId
 					? mainActiveTabId
 					: (state.activeTabId && adopted.get(state.activeTabId)) || state.activeTabId;
 			let activeTabId =
@@ -1912,13 +1941,13 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 						null);
 			const mainVisible = list.filter(info => info.visible).map(info => info.tabId);
 			// Main's split can still name a tab it is closing; only one whose panes are all known holds.
-			// A session still opening shows alone, whatever main still shows behind it.
-			const restoredSplit = selected?.opening
+			const restoredSplit = ahead
 				? null
 				: (list.find(info => info.split && splitTabIds(info.split).every(id => eligible.has(id)))?.split ?? null);
 			const split =
 				restoredSplit ??
-				(state.split && splitTabIds(state.split).every(id => eligible.has(id) && mainVisible.includes(id))
+				(state.split &&
+				splitTabIds(state.split).every(id => eligible.has(id) && (ahead || mainVisible.includes(id)))
 					? state.split
 					: null);
 			if (split) {
@@ -1942,7 +1971,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			});
 			const fromMain = list.flatMap(info => (info.rememberedSplit ? [info.rememberedSplit] : []));
 			const rememberedSplits = readRememberedSplits(
-				fromMain.length > 0 ? fromMain : state.rememberedSplits,
+				fromMain.length > 0 && !ahead ? fromMain : state.rememberedSplits,
 				id => (eligible.has(id) ? id : null),
 				claimed,
 			);
@@ -1995,6 +2024,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	openTab: args => {
+		picks += 1;
 		const device = args?.device;
 		const sessionPath = args?.sessionPath ?? args?.expects;
 		// A session this window already shows gets its tab back, never a second one beside it (one chip per session).
@@ -2026,7 +2056,10 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// A stored session shows in the frame of the pick, with the rows its journal has. Main answers later: up to
 		// seconds on a busy computer or a slow link, with nothing on screen until then (#1009).
 		const id = sessionPath && !args?.restoreSaved ? newTabId() : undefined;
-		const opening: Opening = { from: get().activeTabId, cancelled: false };
+		const key = sessionPath && tabSessionKeys({ sessionPath, device })[0];
+		const opening: Opening = { from: get().activeTabId, cancelled: false, key };
+		// Closed and picked again before main answered: the first answer closes what it made, so main is asked after it.
+		const calledOff = [...openings.values()].findLast(other => other.cancelled && key && other.key === key)?.done;
 		if (args && id && sessionPath) {
 			// Its last rows are read beside the open: the tab paints them while its agent starts (session-hydration.ts).
 			if (args.localBot === undefined && !args.botHome) void storedTail(sessionPath, device);
@@ -2052,7 +2085,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		}
 		const done = (async () => {
 			try {
-				return await openInMain(args, cwd, id, opening);
+				if (calledOff) await calledOff.catch(() => null);
+				return opening.cancelled ? null : await openInMain(args, cwd, id, opening);
 			} finally {
 				// Whatever ended it, no picture stays behind.
 				if (id) {
@@ -2067,6 +2101,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	switchTab: async id => {
+		picks += 1;
 		const before = get();
 		if (id === before.activeTabId && (acceptsActiveTabEvents() || pendingPick?.id === id)) {
 			const current = before.tabs.find(tab => tab.id === id);
@@ -2108,6 +2143,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	splitTab: async (id, placement, targetKey) => {
+		picks += 1;
 		const state = get();
 		const activeTabId = state.activeTabId;
 		// The row menu's Split right/below and an agent's split go beside the pane in focus.
@@ -2544,16 +2580,13 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				if (rejectIfBusy) return false;
 				noteTabClosed(tab.id);
 				dropTab(tab.id);
-				if (get().tabs.length === 0)
-					await get()
-						.openTab(START_TAB)
-						.catch(() => null);
+				if (get().tabs.length === 0) await unpicked(() => get().openTab(START_TAB)).catch(() => null);
 			} else if (tabOwnsUnsavedEdits(tab.id)) {
 				useUiStore.getState().holdTabClose(tab.id);
 				return false;
 			} else if (alreadyClosedOnHost) {
 				noteTabClosed(tab.id);
-				if (liveTabCount(get().tabs) <= 1 && (await get().openTab(START_TAB)) === null) {
+				if (liveTabCount(get().tabs) <= 1 && (await unpicked(() => get().openTab(START_TAB))) === null) {
 					closedTabIds.delete(tab.id);
 					return false;
 				}
@@ -2704,6 +2737,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	applyTabList: async (list, closed, shown) => {
+		const before = get();
+		const asked = picks;
+		const calledOff = closed?.some(isTabClosed);
 		for (const id of closed ?? []) {
 			const tab = get().tabs.find(entry => entry.id === id);
 			if (tab && !tab.shared)
@@ -2749,13 +2785,33 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		}
 		if (!shown) return;
 		if ("tabId" in shown) {
-			if (!get().tabs.some(tab => tab.id === shown.tabId)) {
-				const snapshot = await readAttachment(shown.tabId);
+			const { tabId } = shown;
+			const known = before.tabs.some(tab => tab.id === tabId);
+			if (!get().tabs.some(tab => tab.id === tabId)) {
+				const snapshot = await readAttachment(tabId);
 				if (!snapshot) return;
 				await get().reconcileTabs({ snapshot });
 			}
-			useUiStore.getState().closeDestination();
-			await get().switchTab(shown.tabId);
+			const { activeTabId, tabs } = get();
+			const holder = tabs.find(tab => tab.id === tabId);
+			const active = tabs.find(tab => tab.id === activeTabId);
+			const inStrip = before.tabs.some(tab => closed?.includes(tab.id));
+			// An older host closed it under an id of its own: this window may show the session as a picture still opening.
+			const picture = tabs.find(
+				tab => tab.opening && holder && openSessionTab([holder], tabSessionPath(tab) ?? "", tab.device),
+			);
+			const waits =
+				!closed?.length ||
+				closed.includes(before.activeTabId ?? "") ||
+				(!inStrip && !calledOff && (picture ? picture === active : !active?.opening));
+			if (picks === asked && waits) {
+				useUiStore.getState().closeDestination();
+				await unpicked(() => get().switchTab(tabId));
+			} else if (inStrip)
+				// The person went on to another tab: this one takes the closed one's place in the strip only.
+				set(state => ({ tabs: state.tabs.map(tab => (tab.id === tabId ? revealedTab(tab) : tab)) }));
+			// Nobody waits for it: the person closed the tab it stands for before main knew who holds the session.
+			else if (calledOff && !known && holder?.shared) await letGo({ tabId });
 			return;
 		}
 		const { host: device, holder, sessionPath, kind } = shown;
@@ -2810,6 +2866,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 
 	reset: () => {
 		switchVersion += 1;
+		routedVersion = switchVersion;
 		pendingPick = null;
 		openings.clear();
 		unopenedDrafts.clear();

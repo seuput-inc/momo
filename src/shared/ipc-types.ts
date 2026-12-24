@@ -2323,6 +2323,8 @@ export interface IpcSpawnTabResult {
 	saved?: IpcSavedFolder;
 	/** The session was already open in another window's tab, and this window now views that tab (`tabId`). */
 	attached?: true;
+	/** With `attached`: this open made the window's view, which an open called off meanwhile lets go of again. */
+	joined?: true;
 }
 
 export interface IpcFileEditReportPayload {

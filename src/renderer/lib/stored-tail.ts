@@ -15,8 +15,6 @@ export const TAIL_KEPT = 8;
 
 interface Read {
 	answer: Promise<IpcStoredTail | null>;
-	/** The answer once it is here, for a reader that cannot wait. */
-	rows?: IpcStoredTail;
 	timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -48,20 +46,10 @@ export function storedTail(sessionPath: string, device?: string, botId?: string)
 	void read.answer.then(answer => {
 		if (reads.get(key) !== read) return;
 		if (answer) {
-			read.rows = answer;
 			read.timer = setTimeout(() => forget(key), TAIL_KEEP_MS);
 		} else forget(key);
 	});
 	return read.answer;
-}
-
-/**
- * Whether the rows read for `reference` can be those of the session main now names `sessionPath`: false only when the
- * host said they are another conversation's.
- */
-export function tailMayBeOf(reference: string, sessionPath: string, device?: string): boolean {
-	const rows = reads.get(keyOf(reference, device))?.rows;
-	return !rows || isTailOf(rows, { sessionPath });
 }
 
 /** The tab closed: nobody waits for its rows. */

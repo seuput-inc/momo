@@ -332,7 +332,44 @@ describe("rows on screen", () => {
 		}
 	});
 
-	it("go when the session really is empty: cleared, another one, or empty however often it is asked", async () => {
+	it("of a run that just ended outlive the empty page of a restarted agent", async () => {
+		vi.useFakeTimers();
+		try {
+			sessionRuntimeStore<MessagesStore>("t", "messages")!.setState({ messages: [], liveMessages: live });
+			keepRowsForRestart("t");
+			const fewest = watch();
+			state = { sessionId: "sid", messageCount: 0 };
+			await read([]);
+			expect(messages().liveMessages).toHaveLength(3);
+			answered = { messages: live, version: "w" };
+			await vi.advanceTimersByTimeAsync(600);
+			expect(fewest()).toBe(3);
+			expect(texts()).toEqual(["e-0", "e-1", "e-2"]);
+			expect(messages().liveMessages).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("never go for an empty page the session's own count speaks against, however often it comes", async () => {
+		await read(page200(100, 50), "older");
+		const store = sessionRuntimeStore<MessagesStore>("t", "messages")!;
+		store.getState().prependPage({ messages: page200(50, 50), prevCursor: "oldest" } as never);
+		const fewest = watch();
+		for (const said of [3, 3, 3, undefined, 3]) {
+			state = { sessionId: "sid", messageCount: said };
+			await read([]);
+		}
+		expect(fewest()).toBe(100);
+		// It reads as the failure it is, and the probe goes on asking.
+		expect(messages().pageError).not.toBeNull();
+		expect(showsUnreadRows(messages())).toBe(true);
+		await read(page200(100, 51), "older");
+		expect(texts()).toHaveLength(101);
+		expect(messages()).toMatchObject({ restoredAt: null, pageError: null, prevCursor: "oldest" });
+	});
+
+	it("go when the session really is empty: cleared, another one, or empty by both answers after a restart", async () => {
 		await read(live);
 		state = { sessionId: "sid", messageCount: 0 };
 		await read([]);
@@ -345,6 +382,8 @@ describe("rows on screen", () => {
 
 		state = { sessionId: "other", messageCount: 3 };
 		await read(live);
+		keepRowsForRestart("t");
+		state = { sessionId: "other", messageCount: 0 };
 		for (const kept of [3, 3, 0]) {
 			await read([]);
 			expect(messages().messages).toHaveLength(kept);

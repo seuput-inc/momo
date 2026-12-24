@@ -10,6 +10,7 @@ import type { AgentMessage, RpcCommand } from "../../shared/rpc-types";
 import { installTranscriptSeeding } from "../hooks/session-hydration";
 import { resetSnapshotsForTest } from "../lib/snapshot-cache";
 import { resetStoredTailsForTest } from "../lib/stored-tail";
+import { writeTranscriptSnapshot } from "../lib/transcript-snapshot";
 import type { ComposerStore } from "./composer";
 import type { MessagesStore } from "./messages";
 import { focusedSessionRuntime, sessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
@@ -256,6 +257,167 @@ describe("a session no tab holds", () => {
 	});
 });
 
+describe("the person's newest pick", () => {
+	const real = (tabId: string, patch: Partial<IpcTabInfo> = {}): IpcTabInfo => ({
+		tabId,
+		cwd: "/p",
+		status: "starting",
+		kind: "agent",
+		...patch,
+	});
+	const layout = { axis: "columns", ratio: 0.5, first: { tabId: "home" }, second: { tabId: "side" } } as const;
+
+	it("stays on screen when a list already holds its real tab and still names the one before it", async () => {
+		const first = open("/s/a.jsonl");
+		const a = active().id;
+		answers[0]?.resolve({ tabId: a, cwd: "/p" });
+		await first;
+		void open("/s/b.jsonl");
+		const b = active().id;
+		list = [real("home"), real(a, { active: true, visible: true }), real(b, { sessionPath: "/s/b.jsonl" })];
+		await state().reconcileTabs();
+		expect(state().activeTabId).toBe(b);
+		expect(active().opening).toBeUndefined();
+		// The tab is real now, and main's next list may still be from before it was routed.
+		await state().reconcileTabs();
+		expect(state().activeTabId).toBe(b);
+	});
+
+	it("keeps its own layout over a list asked before main heard of it, and takes main's afterwards", async () => {
+		useTabsStore.setState(now => ({
+			tabs: [
+				...now.tabs,
+				...["side", "next"].map(
+					(id): SessionTab => ({ id, cwd: "/p", status: "ready", kind: "agent", unreadDone: false }),
+				),
+			],
+		}));
+		const seen = { visible: true, split: layout };
+		list = [real("home", { active: true, ...seen }), real("side", { visible: true }), real("next")];
+		const asked = Promise.withResolvers<IpcTabInfo[]>();
+		vi.spyOn(window.omp.tabs, "list").mockReturnValueOnce(asked.promise);
+		const reading = state().reconcileTabs();
+		await state().switchTab("next");
+		asked.resolve(list);
+		await reading;
+		expect(state()).toMatchObject({ activeTabId: "next", split: null });
+		// Asked with nothing on its way, main's layout is the one that holds.
+		await state().reconcileTabs();
+		expect(state().split).toMatchObject(layout);
+	});
+
+	it("is not left for the owner's tab of an older pick a host refused, which takes the closed one's chip", async () => {
+		const first = open("/s/a.jsonl");
+		const a = active().id;
+		answers[0]?.resolve({ tabId: a, cwd: "/p" });
+		await first;
+		void open("/s/b.jsonl");
+		const b = active().id;
+		list = [real("home"), real("owner", { shared: true, sessionPath: "/s/a.jsonl" })];
+		await state().applyTabList(list, [a], { tabId: "owner" });
+		expect(state().activeTabId).toBe(b);
+		expect(ids()).toEqual(["home", b, "owner"]);
+		expect(state().tabs.find(tab => tab.id === "owner")?.stripVisible).toBe(true);
+	});
+
+	it("is not left either when it is made while the owner's tab is read", async () => {
+		const first = open("/s/a.jsonl");
+		const a = active().id;
+		list = [real("home"), real("owner", { shared: true, sessionPath: "/s/a.jsonl" })];
+		const asked = Promise.withResolvers<IpcTabInfo[]>();
+		vi.spyOn(window.omp.tabs, "list").mockReturnValueOnce(asked.promise).mockReturnValueOnce(asked.promise);
+		const applied = state().applyTabList(list, [a], { tabId: "owner" });
+		await settle();
+		void open("/s/b.jsonl");
+		const b = active().id;
+		asked.resolve(list);
+		await applied;
+		expect(state().activeTabId).toBe(b);
+		answers[0]?.resolve({ tabId: a, cwd: "/p" });
+		await first;
+		expect(state().activeTabId).toBe(b);
+	});
+
+	it("goes to the owner's tab when the refused pick is the one on screen", async () => {
+		const first = open("/s/a.jsonl");
+		const a = active().id;
+		answers[0]?.resolve({ tabId: a, cwd: "/p" });
+		await first;
+		list = [real("home"), real("owner", { shared: true, sessionPath: "/s/a.jsonl" })];
+		await state().applyTabList(list, [a], { tabId: "owner" });
+		expect(state().activeTabId).toBe("owner");
+
+		// An older host opened it under an id of its own, which this window never listed.
+		void open("/s/c.jsonl");
+		list = [...list, real("other", { shared: true, sessionPath: "/s/c.jsonl" })];
+		await state().applyTabList(list, ["host-id"], { tabId: "other" });
+		expect(state().activeTabId).toBe("other");
+	});
+});
+
+describe("an open called off that led to another window's tab", () => {
+	const owner = { tabId: "owner", cwd: "/p", status: "ready", kind: "agent", shared: true } as const;
+	beforeEach(() => {
+		list = [...list, { ...owner, sessionPath: "/s/a.jsonl" }];
+	});
+
+	it("lets go of the view it made, and of no other", async () => {
+		for (const [joined, closed] of [
+			[true, [["owner"]]],
+			[undefined, []],
+		] as const) {
+			close.mockClear();
+			const opened = open("/s/a.jsonl");
+			await state().closeTab(active().id);
+			answers.at(-1)?.resolve({ tabId: "owner", attached: true, ...(joined ? { joined } : {}) });
+			expect(await opened).toBeNull();
+			expect(close.mock.calls).toEqual(closed);
+			expect(state().activeTabId).toBe("home");
+		}
+	});
+
+	it("lets go of it when it is called off while the tab is read in", async () => {
+		const opened = open("/s/a.jsonl");
+		const { id } = active();
+		const asked = Promise.withResolvers<IpcTabInfo[]>();
+		vi.spyOn(window.omp.tabs, "list").mockReturnValueOnce(asked.promise);
+		answers[0]?.resolve({ tabId: "owner", attached: true, joined: true });
+		await settle();
+		await state().closeTab(id);
+		asked.resolve(list);
+		expect(await opened).toBeNull();
+		expect(close).toHaveBeenCalledExactlyOnceWith("owner");
+		expect(ids()).toEqual(["home"]);
+		expect(useToastStore.getState().toasts).toEqual([]);
+	});
+
+	it("lets go of the view a refused host's push made for it", async () => {
+		void open("/s/a.jsonl");
+		const { id } = active();
+		await state().closeTab(id);
+		await state().applyTabList(list, [id], { tabId: "owner" });
+		expect(close).toHaveBeenCalledExactlyOnceWith("owner");
+		expect(state().activeTabId).toBe("home");
+		expect(ids()).toEqual(["home"]);
+	});
+
+	it("is through before the same session is asked for again", async () => {
+		void open("/s/a.jsonl");
+		await state().closeTab(active().id);
+		const again = open("/s/a.jsonl");
+		expect(active().opening).toBe(true);
+		expect(spawn).toHaveBeenCalledTimes(1);
+		answers[0]?.resolve({ tabId: "owner", attached: true, joined: true });
+		await settle();
+		expect(close).toHaveBeenCalledExactlyOnceWith("owner");
+		expect(spawn).toHaveBeenCalledTimes(2);
+		answers[1]?.resolve({ tabId: "owner", attached: true, joined: true });
+		expect(await again).toBe("owner");
+		expect(state().activeTabId).toBe("owner");
+		expect(close).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe("the same conversation under another name", () => {
 	const ref = "momo-journal:codex:11111111-1111-4111-8111-111111111111";
 	async function shown(sessionPath: string) {
@@ -279,6 +441,38 @@ describe("the same conversation under another name", () => {
 	it("drops them when the reference led on to another conversation", async () => {
 		names = [ref];
 		const tab = await shown(ref);
+		push(tab.id, { sessionId: "thread-2", sessionPath: "thread-2" });
+		expect(sessionRuntime(tab.id)).not.toBe(tab.runtime);
+		expect(rows(tab.id)).toEqual([]);
+	});
+
+	it("is still told from another one long after its rows were read", async () => {
+		names = [ref];
+		const tab = await shown(ref);
+		// The answer is let go of: other sessions were read since, and its time is over.
+		resetStoredTailsForTest();
+		push(tab.id, { sessionId: "thread-2", sessionPath: "thread-2" });
+		expect(sessionRuntime(tab.id)).not.toBe(tab.runtime);
+		expect(rows(tab.id)).toEqual([]);
+	});
+
+	it("is told by the read also when a snapshot painted the rows", async () => {
+		const kept = new Map<string, string>();
+		vi.stubGlobal("localStorage", {
+			get length() {
+				return kept.size;
+			},
+			key: (at: number) => [...kept.keys()][at] ?? null,
+			getItem: (key: string) => kept.get(key) ?? null,
+			setItem: (key: string, value: string) => void kept.set(key, value),
+			removeItem: (key: string) => void kept.delete(key),
+		});
+		resetSnapshotsForTest();
+		writeTranscriptSnapshot({ sessionPath: ref }, [row("last time's rows")]);
+		names = [ref];
+		const tab = await shown(ref);
+		expect(tab.rows).toEqual(["last time's rows"]);
+		resetStoredTailsForTest();
 		push(tab.id, { sessionId: "thread-2", sessionPath: "thread-2" });
 		expect(sessionRuntime(tab.id)).not.toBe(tab.runtime);
 		expect(rows(tab.id)).toEqual([]);

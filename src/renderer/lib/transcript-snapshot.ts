@@ -121,6 +121,21 @@ export function seedStoredRows(
 	return true;
 }
 
+/** What a row shows beside its `content`, by role: a seed can hold a long one cut to its end. */
+const SHOWN = [
+	"command",
+	"code",
+	"output",
+	"summary",
+	"shortSummary",
+	"errorMessage",
+	"details",
+	"files",
+] as const satisfies (keyof AgentMessage)[];
+
+const sameRow = (left: AgentMessage, right: AgentMessage): boolean =>
+	sameMessageContent(left, right) && SHOWN.every(key => JSON.stringify(left[key]) === JSON.stringify(right[key]));
+
 /**
  * `fetched` with the seeded row's object wherever the content is the same, so unchanged rows do not re-render. A row
  * seeded from a journal has no entry id yet (lib/stored-tail.ts): it is found by its identity and takes the page's id.
@@ -137,7 +152,7 @@ export function reuseSeededRows(fetched: AgentMessage[], current: readonly Agent
 	return fetched.map(message => {
 		const named = message.entryId ? byId.get(message.entryId) : undefined;
 		const old = named ?? (unnamed.size > 0 ? unnamed.get(messageIdentity(message) ?? "") : undefined);
-		if (!old || !sameMessageContent(old, message)) return message;
+		if (!old || !sameRow(old, message)) return message;
 		if (!named) {
 			// Two rows that share an identity are two rows: the object stands for one of them.
 			unnamed.delete(messageIdentity(message) ?? "");

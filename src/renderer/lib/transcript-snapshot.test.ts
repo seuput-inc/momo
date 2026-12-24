@@ -141,4 +141,28 @@ describe("transcript snapshot", () => {
 		expect(merged[1]).toBe(live[1]);
 		expect(merged[2]).toBe(live[2]);
 	});
+
+	it("gives a row whose text outside its content was cut the page's whole one, and keeps the others", () => {
+		const tab = { sessionId: "s" };
+		const row = (n: number, fields: object): AgentMessage => ({ timestamp: n, ...fields }) as AgentMessage;
+		const long = "x".repeat(40_000);
+		const cut = `…${long.slice(-16_000)}`;
+		for (const [role, field] of [
+			["bashExecution", "output"],
+			["pythonExecution", "output"],
+			["compactionSummary", "summary"],
+			["branchSummary", "summary"],
+		] as const) {
+			writeTranscriptSnapshot(tab, [row(1, { role, [field]: cut }), row(2, { role, [field]: "short" })]);
+			const store = createMessagesStore();
+			seedTranscript(store, tab);
+			const seeded = store.getState().messages;
+			const live = [row(1, { role, [field]: long, entryId: "a" }), row(2, { role, [field]: "short", entryId: "b" })];
+			const merged = reuseSeededRows(live, seeded);
+			expect(merged[0]).toBe(live[0]);
+			expect(merged[1]).toBe(seeded[1]);
+			resetSnapshotsForTest();
+			storage.map.clear();
+		}
+	});
 });

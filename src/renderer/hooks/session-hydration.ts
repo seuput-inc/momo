@@ -665,36 +665,35 @@ interface HydrationCommit {
 	applyEventlessState: (wire: RpcSessionState, selectionUntouched: boolean) => void;
 }
 
-/** Empty pages in a row over rows a store shows, before one is taken at its word. */
+/** Empty pages in a row over rows a store shows that are asked for again at once. */
 const EMPTY_PAGES_DOUBTED = 2;
 const emptyPages = new WeakMap<StoreApi<MessagesStore>, number>();
 
 /**
- * An empty page never blanks the conversation on screen by itself (#1009). It is believed when the state read beside it
- * says the session holds nothing (cleared, rewound) or is another one. Over rows still waiting for their first read (a
- * restarted agent may answer before it replayed the journal they came from), or against a state that counts messages
- * or failed, it is asked again first.
+ * What an empty page over a conversation on screen means (#1009). `empty`: the state read beside it says the session
+ * holds nothing (cleared, rewound) or is another one. Over rows waiting for a read (a restarted agent may answer before
+ * it replayed the journal they came from) both have to say so again first. `unread`: the state counts messages, or
+ * could not be read. However often that comes, it is a read that failed, and never takes the rows away.
  */
-function doubtsEmptyPage(
+function judgeEmptyPage(
 	messages: StoreApi<MessagesStore>,
 	wire: RpcSessionState | null,
 	before: HydrationBaseline,
-): boolean {
+): "empty" | "ask" | "unread" {
 	const shown = messages.getState();
-	const anotherSession = !!wire && !!before.sessionId && wire.sessionId !== before.sessionId;
-	const settled = wire?.messageCount === 0 && shown.restoredAt === null;
+	// Rows of a run that ended are on screen too before a page brings them.
+	if (shown.messages.length === 0 && shown.liveMessages.every(isWaitingEcho)) return "empty";
+	if (wire && before.sessionId && wire.sessionId !== before.sessionId) return "empty";
 	const asked = emptyPages.get(messages) ?? 0;
-	if (shown.messages.length === 0 || anotherSession || settled || asked >= EMPTY_PAGES_DOUBTED) {
-		emptyPages.delete(messages);
-		return false;
-	}
+	const saysEmpty = wire?.messageCount === 0;
+	if (saysEmpty && (shown.restoredAt === null || asked >= EMPTY_PAGES_DOUBTED)) return "empty";
 	emptyPages.set(messages, asked + 1);
-	return true;
+	return asked < EMPTY_PAGES_DOUBTED ? "ask" : "unread";
 }
 
 /**
  * Land a `get_state` + transcript-tail pair: the one commit path for tab and legacy hydration. False when the page has
- * to be asked for again (`doubtsEmptyPage`): the rows on screen stay until it comes.
+ * to be asked for again (`judgeEmptyPage`): the rows on screen stay until it comes.
  */
 function commitHydration({
 	stores: { messages, session, tools, model },
@@ -765,7 +764,13 @@ function commitHydration({
 	// a restarted agent's page or not.
 	const restored = !!messages && showsUnreadRows(messages.getState());
 	const guessed = restored && !messages.getState().historyRead;
-	if (messagesResult.status !== "fulfilled" || !messagesResult.value.success) {
+	const emptyPage =
+		messages && page && !unchanged && !page.messages?.length ? judgeEmptyPage(messages, wire, before) : null;
+	if (messages && emptyPage === "ask") {
+		if (messages.getState().restoredAt === null) messages.setState({ restoredAt: Date.now() });
+		return false;
+	}
+	if (messagesResult.status !== "fulfilled" || !messagesResult.value.success || emptyPage === "unread") {
 		const failed = messagesResult.status === "fulfilled" ? messagesResult.value : null;
 		const reason =
 			messagesResult.status === "rejected"
@@ -782,13 +787,12 @@ function commitHydration({
 		// The "updating" hint never outlives the read. No page of the transcript is on screen: the failure is shown with
 		// Retry, never an empty session and never a seed's last rows as the whole conversation. The liveness probe asks
 		// again too (`showsUnreadRows`).
-		if (messages && (restored || messages.getState().messages.length === 0))
+		if (messages && emptyPage)
+			// Still waiting for their read, so the probe asks again, and pages the reader loaded stay with them.
+			messages.setState({ pageError: reason });
+		else if (messages && (restored || messages.getState().messages.length === 0))
 			messages.setState({ restoredAt: null, historyRead: false, pageError: reason });
 		return true;
-	}
-	if (messages && !unchanged && !page?.messages?.length && doubtsEmptyPage(messages, wire, before)) {
-		if (messages.getState().restoredAt === null) messages.setState({ restoredAt: Date.now() });
-		return false;
 	}
 	if (messages) emptyPages.delete(messages);
 	// Only rows with no read error and no seed asked `ifVersion`: an unchanged answer has nothing to clear.
@@ -1063,7 +1067,9 @@ async function seedFromJournal(tab: SessionTab, key: string): Promise<void> {
 	]);
 	const now = useTabsStore.getState().tabs.find(entry => entry.id === tab.id);
 	if (!answer || !now || isTabClosed(tab.id) || sessionRuntime(tab.id) !== runtime) return;
-	if (transcriptKey(snapshotIdentity(now)) !== key || !isTailOf(answer, now)) return;
+	if (transcriptKey(snapshotIdentity(now)) !== key) return;
+	runtime.readAs = { sessionPaths: answer.sessionPaths, device: tab.device };
+	if (!isTailOf(answer, now)) return;
 	const rows = answer.messages;
 	const { messages, session, tools } = runtimeStores(tab.id);
 	if (!messages || session?.getState().isStreaming || !seedStoredRows(messages, rows)) return;
@@ -1099,7 +1105,8 @@ export function installTranscriptSeeding(): () => void {
 			const key = transcriptKey(snapshotIdentity(tab));
 			if (!key || asked.get(tab.id) === key) continue;
 			asked.set(tab.id, key);
-			if (awaitsTranscript(tab) && !runtimeStores(tab.id).messages?.getState().messages.length)
+			// Rows a snapshot painted do not say where a reference leads: the read does (`SessionRuntime.readAs`).
+			if (awaitsTranscript(tab) && (tab.openedAs || !runtimeStores(tab.id).messages?.getState().messages.length))
 				void seedFromJournal(tab, key);
 		}
 	};

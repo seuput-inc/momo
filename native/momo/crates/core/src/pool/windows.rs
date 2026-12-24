@@ -371,11 +371,11 @@ impl Ctx {
             if !self.admit_window(win).await? {
                 return Ok(None);
             }
-            if self.attach_viewer(win, &tab).await? {
+            if let Some(view) = self.join_tab(win, &tab).await? {
                 if user_open {
                     self.use_bot_chat(&tab);
                 }
-                return Ok(Some(json!({"tabId": tab, "attached": true})));
+                return Ok(Some(view));
             }
         }
         Ok(Some(
@@ -1681,6 +1681,18 @@ impl Ctx {
 
     // ---- viewers ----------------------------------------------------------------------------------------------
 
+    /// What an open answers with tab `tab` of another window shown in `win`. `joined`: this open made the view, so a page
+    /// that no longer wants the tab lets it go; a view the window had before is not the open's to end. None when the tab
+    /// is unknown.
+    async fn join_tab(&self, win: i64, tab: &str) -> R<Option<Value>> {
+        let had = self.with(|pool| pool.entry(tab).is_some_and(|entry| entry.shown_in(win)));
+        let mut view = json!({"tabId":tab,"attached":true});
+        if !had {
+            view["joined"] = json!(true);
+        }
+        Ok(self.attach_viewer(win, tab).await?.then_some(view))
+    }
+
     /// `attachViewer`: show another window's tab in `win` too. False when the tab is unknown.
     pub(super) async fn attach_viewer(&self, win: i64, tab: &str) -> R<bool> {
         enum Step {
@@ -2021,12 +2033,12 @@ pub(crate) async fn attach_catalog(win: i64, tab: String, owner: String) -> R<Va
                             .0 == owner
                     })
                 })
-                || !ctx.attach_viewer(win, &tab).await?
             {
                 return Err(ended());
             }
+            let view = ctx.join_tab(win, &tab).await?.ok_or_else(ended)?;
             ctx.use_bot_chat(&tab);
-            Ok(json!({"tabId":tab,"attached":true}))
+            Ok(view)
         })
     })
     .await?
@@ -2074,7 +2086,7 @@ pub(crate) async fn attach_hosted(
                     )
                     .await?
             {
-                return Ok(json!({"tabId":tab,"attached":true}));
+                return Ok(json!({"tabId":tab,"attached":true,"joined":true}));
             }
             ctx.ask("dispose", json!({"tab":tab,"hosted":true})).await?;
             Ok(if mismatch {
@@ -2138,10 +2150,12 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
         {
             return Ok(occupied());
         }
-        return Ok(if ctx.attach_viewer(win, tab).await? {
-            json!({"tabId":tab,"attached":true,"cwd":cwd})
-        } else {
-            Value::Null
+        return Ok(match ctx.join_tab(win, tab).await? {
+            Some(mut view) => {
+                view["cwd"] = json!(cwd);
+                view
+            }
+            None => Value::Null,
         });
     }
     let port = launch["botChatPort"].as_u64().ok_or_else(denied)?;
@@ -2187,11 +2201,13 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
             return Ok(occupied());
         }
         if current {
-            return Ok(if ctx.attach_viewer(win, &tab).await? {
-                ctx.use_bot_chat(&tab);
-                json!({"tabId":tab,"attached":true,"cwd":cwd})
-            } else {
-                Value::Null
+            return Ok(match ctx.join_tab(win, &tab).await? {
+                Some(mut view) => {
+                    ctx.use_bot_chat(&tab);
+                    view["cwd"] = json!(cwd);
+                    view
+                }
+                None => Value::Null,
             });
         }
         if let Some(path) = path {
@@ -2401,6 +2417,13 @@ mod switched_bot_tests {
                         let answer = open_bot_in(Some(ctx.clone()), 7, held, true).await.unwrap();
                         assert_eq!(answer["tabId"], "held");
                         assert_eq!(answer["attached"], true);
+                        assert_eq!(answer["joined"], true);
+                        // A second open finds the view: it is not that open's to end.
+                        let again = open_bot_in(Some(ctx.clone()), 7, launch().unwrap(), true)
+                            .await
+                            .unwrap();
+                        assert_eq!(again["attached"], true);
+                        assert!(again.get("joined").is_none());
                         ctx.with(|p| {
                             assert_eq!(p.entries.len(), 1);
                             let held = p.entry("held").unwrap();
@@ -2534,6 +2557,12 @@ mod switched_bot_tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(result["attached"], true);
+                assert_eq!(result["joined"], true);
+                let again = ctx
+                    .reopen_held_file(7, &a, None, true, false)
+                    .await
+                    .unwrap();
+                assert!(again.unwrap().get("joined").is_none());
                 let bot = ctl.bot_named("ada").unwrap();
                 assert_eq!(bot.sessions.len(), if user { 2 } else { 1 });
                 assert_eq!(bot.superseded_sessions.is_empty(), user);
