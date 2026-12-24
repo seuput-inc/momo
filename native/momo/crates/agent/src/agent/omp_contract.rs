@@ -474,6 +474,8 @@ fn translate_message_end(obj: &Map<String, Value>) -> OmpFrameTranslation {
         reasoning_tokens: value_as_u64(usage_obj.get("reasoning")),
         cost_usd,
         context_tokens: None,
+        context_estimated: false,
+        compact_at: None,
         context_window: None,
     };
     if usage.is_empty() {
@@ -773,6 +775,8 @@ mod tests {
                     reasoning_tokens: 0,
                     cost_usd: Some(0.004),
                     context_tokens: None,
+                    context_estimated: false,
+                    compact_at: None,
                     context_window: None,
                 },
             }])

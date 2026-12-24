@@ -425,22 +425,41 @@ pub struct ContextReading {
     pub tokens: Option<u64>,
     pub window: Option<u64>,
     pub compacted_at_ms: Option<u64>,
+    /// `tokens` is what the backend estimates its compaction left; no request measured it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimated: bool,
+    /// Where the backend compacts by itself ([`TokenUsage::compact_at`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<u64>,
 }
 
 impl ContextReading {
-    const JOURNAL_KEY: &'static str = "momo-context-reading";
+    pub(in crate::agent) const JOURNAL_KEY: &'static str = "momo-context-reading";
+
+    /// What a compaction left, `tokens` as the backend estimates it, before the next request measures it.
+    pub(in crate::agent) fn left_by_compaction(tokens: u64, now_ms: u64) -> Self {
+        Self {
+            tokens: Some(tokens),
+            compacted_at_ms: Some(now_ms),
+            estimated: true,
+            ..Self::default()
+        }
+    }
 
     pub fn observe(&mut self, usage: &TokenUsage) {
         if let Some(window) = usage.context_window.filter(|&w| w > 0) {
             self.window = Some(window);
         }
+        self.compact_at = usage.compact_at.or(self.compact_at);
         if let Some(tokens) = usage.context_tokens {
             self.tokens = Some(tokens);
+            self.estimated = usage.context_estimated;
         }
     }
 
     pub fn on_compacted(&mut self, now_ms: u64) {
         self.tokens = None;
+        self.estimated = false;
         self.compacted_at_ms = Some(now_ms);
     }
 }
@@ -2399,6 +2418,20 @@ fn apply_entry(
             snapshot.usage_timestamps.push(timestamp_ms);
             snapshot.last_seq = snapshot.last_seq.max(seq);
             accumulate_usage(&mut snapshot.total_usage, &usage);
+            // Direct API records a reading only for what a compaction left: the calls after it move it on.
+            if matches!(snapshot.backend, Some(BackendId::DirectApi(_)))
+                && let Some(prior) = snapshot.context_reading()
+            {
+                let mut reading = prior;
+                reading.observe(&usage);
+                if reading != prior
+                    && let Ok(value) = serde_json::to_string(&reading)
+                {
+                    snapshot
+                        .metadata
+                        .insert(ContextReading::JOURNAL_KEY.into(), value);
+                }
+            }
             if replay == Replay::State
                 && let Some(backend) = snapshot.backend
             {
@@ -2826,6 +2859,10 @@ pub struct CliTranscriptJournal {
     turn_open: bool,
     /// The lane's generation of the latest input: events tagged with another are a replaced turn's.
     turn_gen: Option<u64>,
+    /// A turn that only compacts runs ([`Self::begin_compaction`]).
+    compaction: bool,
+    /// The CLI compacts now, by itself or as asked: the call that writes the summary is billed, but is no reply's.
+    compacting: bool,
 }
 
 impl CliTranscriptJournal {
@@ -2879,6 +2916,8 @@ impl CliTranscriptJournal {
             pending_checkpoints: Vec::new(),
             turn_open: false,
             turn_gen: None,
+            compaction: false,
+            compacting: false,
         };
         if let Some(native_id) = initial_native_id.map(str::trim).filter(|id| !id.is_empty()) {
             let jid = cli_journal_id(backend, native_id);
@@ -3150,6 +3189,19 @@ impl CliTranscriptJournal {
         Ok(())
     }
 
+    /// A turn that only has the CLI compact (`turn_gen`: the lane's id of it) says nothing in the conversation: no
+    /// message, no steps, no turn a restart would take up again. What it spent and how full it left the context count.
+    pub fn begin_compaction(&mut self, turn_gen: Option<u64>) -> Result<(), AgentError> {
+        self.commit_pending_items();
+        self.finish_turn(TurnCheckpointOutcome::Aborted);
+        self.codex_delivery = None;
+        self.turn_gen = turn_gen;
+        self.next_reply = ReplyMeta::default();
+        self.turn_input = None;
+        self.compaction = true;
+        self.flush_to_disk()
+    }
+
     /// Records the person's message as the input of a new turn (`turn_id`, `turn_gen`: the lane's ids of it). A turn
     /// still open is the one this message replaces: it ends first (aborted, with what it said so far), so the new
     /// turn has its own input record and the old one's late end never closes it.
@@ -3164,6 +3216,7 @@ impl CliTranscriptJournal {
         self.finish_turn(TurnCheckpointOutcome::Aborted);
         self.codex_delivery = None;
         self.turn_gen = turn_gen;
+        self.compaction = false;
         self.next_reply = ReplyMeta::default();
         let index = self.history.len();
         self.turn_input = Some(index);
@@ -3251,7 +3304,7 @@ impl CliTranscriptJournal {
         outcome: TurnCheckpointOutcome,
         turn_gen: Option<u64>,
     ) -> Result<(), AgentError> {
-        if self.is_stale(turn_gen) {
+        if self.is_stale(turn_gen) || self.compaction {
             return Ok(());
         }
         self.commit_pending_items();
@@ -3287,6 +3340,22 @@ impl CliTranscriptJournal {
             return Ok(());
         }
         match event {
+            AgentEvent::SessionStateChanged {
+                state: super::SessionLifecycleState::Running,
+                detail,
+            } => self.compacting = detail.as_deref() == Some(super::turn_state::DETAIL_COMPACTING),
+            AgentEvent::TurnFinished { .. } => self.compacting = false,
+            _ => {}
+        }
+        match event {
+            AgentEvent::TextDelta { .. }
+            | AgentEvent::ToolCallStarted { .. }
+            | AgentEvent::ToolCallDelta { .. }
+            | AgentEvent::ToolCallFinished { .. }
+                if self.compaction =>
+            {
+                Ok(())
+            }
             AgentEvent::TurnStarted {
                 model,
                 resume_handle,
@@ -3316,7 +3385,7 @@ impl CliTranscriptJournal {
                     }
                     self.calls.push((now_unix_ms(), reading));
                 }
-                if let Some(fields) = fields {
+                if let Some(fields) = fields.filter(|_| !self.compaction && !self.compacting) {
                     // A final cost event can follow the last tool result.
                     let reply = self
                         .pending
@@ -3338,7 +3407,7 @@ impl CliTranscriptJournal {
                 self.flush_to_disk()
             }
             AgentEvent::SessionStateChanged { detail, .. }
-                if (self.turn_open || self.codex_delivery.is_some())
+                if (self.turn_open || self.compaction || self.codex_delivery.is_some())
                     && detail.as_deref() == Some(super::turn_state::DETAIL_COMPACTED) =>
             {
                 self.codex_delivery = None;
@@ -6124,6 +6193,69 @@ mod tests {
             .unwrap();
         interrupted.flush_checkpoint("thread").unwrap();
         assert_eq!(open("a", "thread").codex_instructions("t1"), None);
+    }
+
+    #[test]
+    fn the_call_that_writes_a_summary_is_billed_and_is_no_replys() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let state = |detail: &str| AgentEvent::SessionStateChanged {
+            state: crate::agent::SessionLifecycleState::Running,
+            detail: Some(detail.into()),
+        };
+        let call = |input_tokens, output_tokens| AgentEvent::Usage {
+            usage: TokenUsage {
+                input_tokens,
+                output_tokens,
+                context_tokens: Some(input_tokens),
+                ..TokenUsage::default()
+            },
+        };
+        let mut journal = open_cli(&store);
+        journal
+            .record_user("go", &[], Some("turn-1"), Some(1))
+            .unwrap();
+        for event in [
+            text("done"),
+            call(900, 9),
+            state(crate::agent::turn_state::DETAIL_COMPACTING),
+            call(1_000, 200),
+            state(crate::agent::turn_state::DETAIL_COMPACTED),
+            turn_end(TurnFinishReason::Completed),
+        ] {
+            journal.observe_event(&event, Some(1)).unwrap();
+        }
+        // One asked for between two turns, whose call the next reply must not take over either.
+        journal.begin_compaction(Some(2)).unwrap();
+        for event in [
+            call(1_000, 200),
+            text("a summary nobody reads"),
+            turn_end(TurnFinishReason::Completed),
+        ] {
+            journal.observe_event(&event, Some(2)).unwrap();
+        }
+        journal
+            .record_user("again", &[], Some("turn-3"), Some(3))
+            .unwrap();
+        for event in [
+            text("done too"),
+            call(300, 3),
+            turn_end(TurnFinishReason::Completed),
+        ] {
+            journal.observe_event(&event, Some(3)).unwrap();
+        }
+        journal.flush_checkpoint(CRASH_NATIVE_ID).unwrap();
+
+        let id = cli_journal_id(crash_backend(), CRASH_NATIVE_ID);
+        let kept = store.load(&id).unwrap();
+        assert_eq!(kept.messages.len(), 4);
+        assert_eq!(kept.usage_records.len(), 4);
+        let outputs: Vec<_> = kept
+            .messages
+            .iter()
+            .filter_map(|message| message.reply.as_ref()?.usage.get("output")?.as_u64())
+            .collect();
+        assert_eq!(outputs, [9, 3]);
     }
 
     /// B1: a message sent while a turn runs replaces it (every CLI runs it as a new turn). The new turn gets its own

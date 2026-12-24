@@ -13,6 +13,7 @@ pub mod attachments;
 pub mod backends;
 pub mod bot_guard;
 pub mod cli_manager;
+pub mod context_window;
 pub mod default_backend;
 pub mod effort;
 pub mod image_generation;

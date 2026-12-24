@@ -1030,6 +1030,18 @@ pub fn app_server_turn_start_frame(
     })
 }
 
+/// JSON-RPC 2.0 `thread/compact/start` frame: Codex compacts the thread in a turn of its own (`turn/started`, its
+/// `contextCompaction` item, `turn/completed`) and answers the request at once with nothing. It takes no words on what
+/// to keep (codex-cli 0.180.0).
+fn app_server_compact_frame(request_id: u64, thread_id: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "thread/compact/start",
+        "params": { "threadId": thread_id },
+    })
+}
+
 /// JSON-RPC 2.0 `turn/interrupt` frame requesting cooperative turn cancellation.
 pub fn app_server_turn_interrupt_frame(
     request_id: u64,
@@ -1669,6 +1681,8 @@ struct CodexSessionRuntime {
     /// (`inject_momo_mcp_thread_config`): a loaded thread keeps them, so a different one before a turn (a server
     /// added, signed in to or refreshed since) reopens it on a fresh server (#186).
     thread_user_mcp: StdMutex<Option<String>>,
+    /// [`compact_limit`] of the config the open thread runs under, once Codex answered.
+    compact_limit: StdMutex<Option<u64>>,
     /// Repair a lost local MCP transport at the next turn boundary. A failed
     /// invocation may have committed a mutation and must never be replayed here.
     reconnect_momo: AtomicBool,
@@ -1715,6 +1729,7 @@ impl CodexSessionRuntime {
             event_tx,
             thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
             thread_user_mcp: StdMutex::new(None),
+            compact_limit: StdMutex::new(None),
             reconnect_momo: AtomicBool::new(false),
             journal: CliJournal::new(resume, transcript),
             active_cancel: TurnCancelSlot::new(),
@@ -2203,7 +2218,7 @@ impl CodexSessionRuntime {
 
     /// Opens (`thread/start`) or resumes (`thread/resume`) this session's thread on the leased
     /// shared `codex app-server` under the session's policy, checked against the server's reply.
-    async fn open_app_server_thread(&self) -> Result<Option<ResumeHandle>, AgentError> {
+    async fn open_app_server_thread(self: &Arc<Self>) -> Result<Option<ResumeHandle>, AgentError> {
         let lease = self.current_lease().ok_or(AgentError::SessionNotReady {
             state: SessionLifecycleState::Stopped,
         })?;
@@ -2249,6 +2264,7 @@ impl CodexSessionRuntime {
         lease.bind_thread(&thread_id);
         *self.thread_id.relock() = Some(thread_id);
         *self.thread_user_mcp.relock() = Some(user_mcp);
+        self.read_compact_limit(lease);
         // codex-cli 0.173.0 answers `thread/resume` without applying changed `developerInstructions`: only a new
         // thread is known to hold them, and a resumed one gets them with its next turn's message.
         self.journal
@@ -2267,6 +2283,24 @@ impl CodexSessionRuntime {
             }
         }
         Ok(handle)
+    }
+
+    /// Learns when the thread will compact by itself. Nothing waits for it.
+    fn read_compact_limit(self: &Arc<Self>, lease: Arc<CodexServerLease>) {
+        let runtime = Arc::clone(self);
+        tokio::spawn(async move {
+            let answer = lease
+                .request(json!({
+                    "jsonrpc": "2.0",
+                    "id": lease.next_id(),
+                    "method": "config/read",
+                    "params": {"cwd": runtime.spec.cwd},
+                }))
+                .await;
+            *runtime.compact_limit.relock() = answer
+                .ok()
+                .and_then(|answer| compact_limit(&answer["config"]));
+        });
     }
 
     /// Open an unused thread with the initial developer instructions. Return true
@@ -2710,7 +2744,15 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                                         tx_bg.send((generation, AgentEvent::failed(&error))).await;
                                 }
                             }
-                            for event in events {
+                            for mut event in events {
+                                if let AgentEvent::Usage { usage } = &mut event
+                                    && let Some(window) = usage.context_window
+                                {
+                                    usage.compact_at = runtime_bg
+                                        .compact_limit
+                                        .relock()
+                                        .map(|limit| compaction_point(window, limit));
+                                }
                                 let event_gen =
                                     runtime_bg.resolve_app_server_turn_gen(&line, &event);
                                 if let Some((id, total)) = parser.changed_total() {
@@ -2773,6 +2815,24 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
         }
     });
     *runtime.app_server_task.relock() = Some(task_handle);
+}
+
+/// The limit a Codex `config` sets for its own compaction, `u64::MAX` where it sets none. `None` where the limit is
+/// charged against a part of the context only, which no occupancy can be compared with.
+fn compact_limit(config: &Value) -> Option<u64> {
+    let config = config.as_object()?;
+    let scope = config.get("model_auto_compact_token_limit_scope");
+    if !scope.is_none_or(|scope| scope.is_null() || scope == "total") {
+        return None;
+    }
+    let limit = config.get("model_auto_compact_token_limit");
+    Some(limit.and_then(Value::as_u64).unwrap_or(u64::MAX))
+}
+
+/// Where Codex compacts a thread by itself. It sends no such number: this is `ModelInfo::auto_compact_token_limit` of
+/// codex-rs 0.180.0, the config's limit within 90% of the model's window, of which Codex reports 95%.
+fn compaction_point(reported_window: u64, limit: u64) -> u64 {
+    limit.min(reported_window.saturating_mul(90) / 95)
 }
 
 fn set_unelevated_sandbox(frame: &mut Value) {
@@ -2952,6 +3012,21 @@ impl AgentAdapter for CodexCliAdapter {
             } else {
                 runtime.current_transport_mode()
             };
+            if input.compact.is_some() {
+                // `codex exec` has no such command.
+                if transport_mode != CodexTransportMode::AppServer {
+                    return Err(AgentError::UnsupportedCapability {
+                        backend,
+                        capability: "compact".to_owned(),
+                    });
+                }
+                // Codex would pay for a summary of an empty thread.
+                if runtime.journal.current_resume_handle().is_none() {
+                    super::finish_uncompacted(&runtime.event_tx, input.turn_gen, input.turn_id)
+                        .await;
+                    return Ok(());
+                }
+            }
             // Crash recovery: if the shared `codex app-server` exited between turns, transparently
             // lease a fresh server from the pool and re-open / resume this session's thread.
             // The same when the person's MCP servers changed since the thread was opened (one added, signed in to or
@@ -2990,6 +3065,17 @@ impl AgentAdapter for CodexCliAdapter {
             let my_gen = input.turn_gen;
             runtime.journal.record_user(&input)?;
             let launched = async {
+                if input.compact.is_some() {
+                    let thread_id = runtime.thread_id().ok_or(AgentError::SessionNotReady {
+                        state: SessionLifecycleState::Starting,
+                    })?;
+                    let rpc_id = runtime.next_id();
+                    let frame = app_server_compact_frame(rpc_id, &thread_id);
+                    runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
+                    return runtime
+                        .send_app_server_frame(&frame)
+                        .inspect_err(|_| runtime.cancel_app_server_turn(rpc_id));
+                }
                 let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
                 let effective_prompt =
                     crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
@@ -5829,6 +5915,50 @@ echo '{"type":"turn.completed"}'
     }
 
     #[tokio::test]
+    async fn a_threads_config_and_window_say_where_codex_compacts() {
+        // codex-cli 0.180.0 reports 258,400 for a 272,000 window and compacts at 244,800.
+        let at =
+            |config: Value| compact_limit(&config).map(|limit| compaction_point(258_400, limit));
+        assert_eq!(at(json!({})), Some(244_800));
+        assert_eq!(
+            at(json!({"model_auto_compact_token_limit": null})),
+            Some(244_800)
+        );
+        assert_eq!(
+            at(json!({"model_auto_compact_token_limit": 100_000})),
+            Some(100_000)
+        );
+        assert_eq!(
+            at(json!({"model_auto_compact_token_limit": 900_000})),
+            Some(244_800)
+        );
+        assert_eq!(
+            at(json!({"model_auto_compact_token_limit_scope": "body_after_prefix"})),
+            None
+        );
+        assert_eq!(at(Value::Null), None);
+
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        state.lock().unwrap().token_updates = vec![json!({
+            "total": {"inputTokens": 500}, "last": {"inputTokens": 500},
+            "modelContextWindow": 258_400,
+        })];
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen_tx);
+        let spec = SessionSpec::new("compaction-point", "/repo");
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        next_seen(&mut seen, |f| f["method"] == "config/read").await;
+        send_text(&adapter, &session, "go").await;
+        let usage = next_event(&mut events, |e| matches!(e, AgentEvent::Usage { .. })).await;
+        let AgentEvent::Usage { usage } = usage else {
+            unreachable!()
+        };
+        assert_eq!(usage.compact_at, Some(244_800));
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn cold_worker_resume_skips_only_the_confirmed_contract() {
         let dir = tempfile::tempdir().unwrap();
         let state = Arc::new(StdMutex::new(FakeCodex::default()));
@@ -6141,6 +6271,41 @@ after restart"
         read_only.approval_mode = ApprovalMode::ReadOnly;
         let resumed = adapter.resume(hibernated.clone(), read_only).await.unwrap();
         assert_eq!(resumed.resume_handle(), Some(&hibernated));
+    }
+
+    #[tokio::test]
+    async fn a_compaction_is_a_turn_of_its_own_though_its_answer_names_none() {
+        assert_eq!(
+            app_server_compact_frame(5, "thr-1"),
+            json!({"jsonrpc":"2.0","id":5,"method":"thread/compact/start","params":{"threadId":"thr-1"}})
+        );
+        let (tx, mut rx) = mpsc::channel(32);
+        let runtime = app_server_runtime("tab-codex-compact", None, tx.clone());
+        runtime.enqueue_app_server_turn(5, Some(7), Some("turn-7".to_owned()));
+        pump_codex_stream_inner(
+            BufReader::new(Cursor::new(include_str!(
+                "fixtures/codex/manual_compaction.ndjson"
+            ))),
+            &mut CodexStreamParser::new(),
+            &mut CodexStreamEnd::Missing,
+            |raw| runtime.observe_app_server_line(raw),
+            |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
+            &runtime,
+            CodexTransportMode::AppServer,
+        )
+        .await
+        .unwrap();
+        drop(tx);
+        drop(runtime);
+        let mut ended = false;
+        while let Some((turn_gen, event)) = rx.recv().await {
+            // The thread's own status (active, idle) is no turn's.
+            let status = matches!(&event, AgentEvent::SessionStateChanged { detail, .. }
+                if !detail.as_deref().is_some_and(|d| d.starts_with("compact")));
+            assert_eq!(turn_gen, (!status).then_some(7), "{event:?}");
+            ended |= matches!(event, AgentEvent::TurnFinished { .. });
+        }
+        assert!(ended);
     }
 
     #[tokio::test]

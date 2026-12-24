@@ -389,6 +389,8 @@ impl DirectSseParser {
                 reasoning_tokens: value_as_u64(usage_obj.get("thoughtsTokenCount")),
                 cost_usd: None,
                 context_tokens: (ctx > 0).then_some(ctx),
+                context_estimated: false,
+                compact_at: None,
                 context_window: None,
             };
             if !usage.is_empty() {
@@ -824,6 +826,8 @@ fn parse_openai_usage(usage: &Map<String, Value>) -> TokenUsage {
         reasoning_tokens,
         cost_usd,
         context_tokens: (ctx > 0).then_some(ctx),
+        context_estimated: false,
+        compact_at: None,
         context_window: None,
     }
 }
@@ -1016,6 +1020,8 @@ mod tests {
                     reasoning_tokens: 0,
                     cost_usd: None,
                     context_tokens: Some(133),
+                    context_estimated: false,
+                    compact_at: None,
                     context_window: None,
                 },
             }
@@ -1098,6 +1104,8 @@ mod tests {
                     reasoning_tokens: 15,
                     cost_usd: None,
                     context_tokens: Some(270),
+                    context_estimated: false,
+                    compact_at: None,
                     context_window: None,
                 },
             }

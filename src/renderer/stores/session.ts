@@ -79,6 +79,8 @@ export interface SessionStore {
 	compactionRuns: CompactionRun[];
 	status: SidecarStatus;
 	contextUsage: ContextUsage | null;
+	/** Whether the tab's backend compacts when the person asks. */
+	canCompact: boolean;
 	/** Identity of the latest native usage notification applied, including a compaction that cleared the reading. */
 	nativeUsageUpdate: { sessionId: string } | null;
 	/** Bumped every time a get_state snapshot actually carries fresh context
@@ -141,6 +143,7 @@ const initialState = {
 	compactionRuns: [] as CompactionRun[],
 	status: "starting" as SidecarStatus,
 	contextUsage: null,
+	canCompact: true,
 	nativeUsageUpdate: null,
 	statsPulse: 0,
 	messageCount: 0,
@@ -214,6 +217,7 @@ export const createSessionStore = () =>
 				...(state.isStreaming ? {} : { retryInfo: null, awaitingModelSince: null }),
 				...(state.isCompacting ? {} : { compactionInfo: null }),
 				contextUsage: state.contextUsage ?? null,
+				canCompact: state.turnState?.capabilities?.compact !== "unsupported",
 				messageCount: state.messageCount,
 				queuedMessageCount: state.queuedMessageCount,
 				...snapshotModeState(state),

@@ -563,6 +563,28 @@ describe("ModelPicker pick", () => {
 		},
 	);
 
+	it("switches to a smaller model at once when the tab's agent compacts on no request", async () => {
+		const compact = vi.fn(async () => ok({}));
+		Reflect.set(window.omp.rpc, "compact", compact);
+		try {
+			await mount(MODELS.map(model => ({ ...model, contextWindow: 100 })));
+			await act(async () =>
+				useSessionStore.setState({
+					canCompact: false,
+					contextUsage: { tokens: 200, contextWindow: 400, percent: 50 },
+				}),
+			);
+			await switchProvider("openai");
+			const option = document.querySelector('[data-model-group="recent"] [role="option"]') as unknown as HTMLElement;
+			await act(async () => option.click());
+			expect(compact).not.toHaveBeenCalled();
+			expect(setModel).toHaveBeenCalledExactlyOnceWith("openai", "gpt-5");
+		} finally {
+			useSessionStore.setState({ canCompact: true });
+			Reflect.deleteProperty(window.omp.rpc, "compact");
+		}
+	});
+
 	it("defers a stock OMP pick until the turn ends", async () => {
 		await mount();
 		await act(async () => useSessionStore.setState({ isStreaming: true }));

@@ -83,6 +83,8 @@ pub fn parse_anthropic_usage(usage: &Map<String, Value>) -> TokenUsage {
         reasoning_tokens: 0,
         cost_usd: None,
         context_tokens: None,
+        context_estimated: false,
+        compact_at: None,
         context_window: None,
     }
 }
@@ -91,7 +93,8 @@ pub fn parse_anthropic_usage(usage: &Map<String, Value>) -> TokenUsage {
 pub fn map_anthropic_stop_reason(reason: Option<&str>) -> TurnFinishReason {
     match reason {
         Some("end_turn" | "stop_sequence") => TurnFinishReason::Completed,
-        Some("max_tokens") => TurnFinishReason::MaxTokens,
+        // The second is the model's own: its window filled up before `max_tokens` did.
+        Some("max_tokens" | "model_context_window_exceeded") => TurnFinishReason::MaxTokens,
         Some("tool_use") => TurnFinishReason::ToolUse,
         Some("aborted" | "interrupted" | "cancelled") => TurnFinishReason::Interrupted,
         Some("refusal" | "error") => TurnFinishReason::Error,

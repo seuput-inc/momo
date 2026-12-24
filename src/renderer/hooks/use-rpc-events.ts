@@ -530,7 +530,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 									...(ran ? { compactionRuns: withCompactionRun(state.compactionRuns, info) } : {}),
 								}));
 							}
-							if (event.result != null) {
+							if (event.result != null && event.transcriptRewritten === false) {
+								void refreshNativeUsage(tabId);
+							} else if (event.result != null) {
 								void (tabId && sessionRuntime(tabId) ? hydrateTabSession(tabId) : hydrateSession());
 								bumpVersion = true;
 							}

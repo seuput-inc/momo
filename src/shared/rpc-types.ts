@@ -1970,6 +1970,8 @@ export interface ContextUsage {
 	tokens: number;
 	contextWindow: number;
 	percent: number;
+	/** Where a native lane's backend compacts by itself, as far as it says and does. */
+	compactAt?: number;
 }
 
 /** Per-million-token rate card, as carried by the catalog model on the wire. */
@@ -3419,7 +3421,15 @@ export type AgentSessionEvent =
 	  }
 	/** One pair per manual compaction (RPC `compact`, `/compact`, a handoff, an extension's `ctx.compact()`), whoever asked. */
 	| { type: "manual_compaction_start"; mode?: string }
-	| { type: "manual_compaction_end"; result?: unknown; aborted: boolean; skipped?: boolean; errorMessage?: string }
+	| {
+			type: "manual_compaction_end";
+			result?: unknown;
+			aborted: boolean;
+			skipped?: boolean;
+			errorMessage?: string;
+			/** `false`: as `auto_compaction_end`'s. */
+			transcriptRewritten?: boolean;
+	  }
 	| {
 			type: "auto_retry_start";
 			attempt: number;

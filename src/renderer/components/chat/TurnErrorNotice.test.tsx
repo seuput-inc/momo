@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClaudeApiRoute, UsageReport } from "../../../shared/rpc-types";
 import { formatClock } from "../../lib/format";
-import { I18nProvider } from "../../lib/i18n";
+import { I18nProvider, translate } from "../../lib/i18n";
 import { useMessagesStore } from "../../stores/messages";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
@@ -100,6 +100,16 @@ describe("TurnErrorNotice usage limit", () => {
 		await mount(7);
 		expect(container.querySelector("[data-quota-reset]")).toBeNull();
 		expect(container.querySelector("[data-quota-resume]")).toBeNull();
+	});
+
+	it("offers Compact only where the backend takes it", async () => {
+		const labels = () => Array.from(container.querySelectorAll("button"), button => button.textContent);
+		const overflow = "context_length_exceeded: the prompt is too long";
+		await mount(7, overflow);
+		expect(labels()).toContain(translate("turnError.action.compact"));
+		await act(async () => useSessionStore.setState({ canCompact: false }));
+		expect(labels()).not.toContain(translate("turnError.action.compact"));
+		await act(async () => useSessionStore.setState({ canCompact: true }));
 	});
 
 	it("marks a card that stacks the raw text or a countdown, so its actions take their own row", async () => {

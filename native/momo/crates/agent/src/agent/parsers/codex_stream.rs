@@ -68,6 +68,8 @@ pub struct CodexStreamParser {
     turn_seen: bool,
     /// Codex may send the reason in an error notification and leave the failed turn empty.
     reported_error: bool,
+    /// What Codex estimates its compaction left in the context, said just before the compaction's end.
+    left: Option<u64>,
 }
 
 impl CodexStreamParser {
@@ -350,7 +352,7 @@ impl CodexStreamParser {
                 }
             }
             // The app-server's own word that the thread's context was compacted.
-            "thread/compacted" => events.push(compaction_event(DETAIL_COMPACTED)),
+            "thread/compacted" => self.push_compacted(events),
             "item/completed" => {
                 if let Some(item) = params_obj
                     .and_then(|map| map.get("item"))
@@ -364,6 +366,13 @@ impl CodexStreamParser {
                     .and_then(|map| map.get("tokenUsage"))
                     .and_then(Value::as_object);
                 let counts = |key| token_usage?.get(key)?.as_object().map(parse_codex_usage);
+                // A last "call" with a total and no parts is no call: Codex's estimate of the compacted context
+                // (codex-cli 0.180.0, `agent/backends/fixtures/codex/manual_compaction.ndjson`).
+                if let Some(last) = token_usage.and_then(|usage| usage.get("last")?.as_object())
+                    && parse_codex_usage(last).context_tokens.is_none()
+                {
+                    self.left = last.get("totalTokens").and_then(Value::as_u64);
+                }
                 // A window refresh or a last-only update cannot erase the last known total.
                 // The model's context window is not part of this counter.
                 let total = counts("total").map(|counts| TokenUsage {
@@ -527,6 +536,7 @@ impl CodexStreamParser {
             return;
         };
         if is_compaction_item(item_type) {
+            self.left = None;
             events.push(compaction_event(DETAIL_COMPACTING));
             return;
         }
@@ -590,13 +600,22 @@ impl CodexStreamParser {
         }
     }
 
+    fn push_compacted(&mut self, events: &mut Vec<AgentEvent>) {
+        events.push(compaction_event(DETAIL_COMPACTED));
+        if let Some(tokens) = self.left.take().filter(|&tokens| tokens > 0) {
+            events.push(AgentEvent::Usage {
+                usage: TokenUsage::left_by_compaction(tokens),
+            });
+        }
+    }
+
     fn handle_item_completed(&mut self, item: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
         let Some(item_type) = non_empty_str(item, "type") else {
             return;
         };
         let id = item_id(item);
         match item_type {
-            ty if is_compaction_item(ty) => events.push(compaction_event(DETAIL_COMPACTED)),
+            ty if is_compaction_item(ty) => self.push_compacted(events),
             "agent_message" | "agentMessage" => {
                 if !self.streamed_deltas.contains(&id)
                     && let Some(text) = codex_item_text(item)
@@ -949,6 +968,8 @@ fn parse_codex_usage(usage: &Map<String, Value>) -> TokenUsage {
         reasoning_tokens,
         cost_usd: None,
         context_tokens: (ctx > 0).then_some(ctx),
+        context_estimated: false,
+        compact_at: None,
         context_window: usage
             .get("modelContextWindow")
             .or_else(|| usage.get("model_context_window"))
@@ -977,6 +998,38 @@ fn compute_suffix_delta(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// codex-cli 0.180.0's answer to `thread/compact/start`, from a stand-in API.
+    #[test]
+    fn a_compaction_leaves_codexs_estimate_not_the_call_that_wrote_the_summary() {
+        let mut parser = CodexStreamParser::new();
+        let events: Vec<_> = include_str!("../backends/fixtures/codex/manual_compaction.ndjson")
+            .lines()
+            .flat_map(|line| parser.parse_line(line).unwrap())
+            .collect();
+        let at = events
+            .iter()
+            .position(|event| *event == compaction_event(DETAIL_COMPACTED))
+            .unwrap();
+        let usage = TokenUsage::left_by_compaction(6_637);
+        assert_eq!(events[at + 1], AgentEvent::Usage { usage });
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Completed,
+                ..
+            })
+        ));
+        // The summary's own call is billed once.
+        let billed: u64 = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Usage { usage } => Some(usage.output_tokens),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(billed, 600, "the prior call (300) and the summary (300)");
+    }
 
     #[test]
     fn tool_output_payload_is_omitted_only_from_the_local_archive_call() {

@@ -144,6 +144,7 @@ function LegacyOmpModelPicker() {
 	const supportsThinking = useModelStore(s => pickerLevels(s).length > 0);
 	const refreshProviders = useModelStore(s => s.refreshProviders);
 	const contextUsage = useSessionStore(s => s.contextUsage);
+	const canCompact = useSessionStore(s => s.canCompact);
 	const sidecarReady = useSessionStore(s => s.status) === "ready";
 	const compactionPoints = useCompactionPoints(open);
 
@@ -383,8 +384,9 @@ function LegacyOmpModelPicker() {
 	);
 	const indexByKey = useMemo(() => new Map(flatOptions.map((o, i) => [o.key, i])), [flatOptions]);
 
-	const isOverContext = (m: ModelInfo, usage = contextUsage) =>
-		(m.contextWindow ?? 0) > 0 && (usage?.tokens ?? 0) > (m.contextWindow ?? 0);
+	/** The conversation outgrows this model, so it is compacted first. A backend that takes no such request makes its own room. */
+	const isOverContext = (m: ModelInfo, state = { contextUsage, canCompact }) =>
+		state.canCompact && (m.contextWindow ?? 0) > 0 && (state.contextUsage?.tokens ?? 0) > (m.contextWindow ?? 0);
 
 	const describeModel = (m: ModelInfo): string => {
 		const isCurrent = current?.provider === m.provider && current.id === m.id;
@@ -430,7 +432,7 @@ function LegacyOmpModelPicker() {
 		const apply = async (signal: AbortSignal) => {
 			// The last answer may have filled the destination's context since the pick.
 			const session = sessionRuntimeStore<SessionStore>(tabId, "session") ?? useSessionStore;
-			const overContext = target !== undefined && isOverContext(target, session.getState().contextUsage);
+			const overContext = target !== undefined && isOverContext(target, session.getState());
 			if (overContext) {
 				const {
 					response: compactRes,

@@ -1911,6 +1911,23 @@ describe("useRpcEvents awaiting-model marker", () => {
 		expect(useSessionStore.getState().isCompacting).toBe(false);
 		expect(useSessionStore.getState().compactionInfo).toBeNull();
 		expect(omp.rpc.getTranscriptPage.mock.calls.length).toBe(reads);
+
+		// One asked for on another device leaves it unchanged too.
+		await act(async () => emitBatch([{ type: "manual_compaction_start", mode: "compact" }]));
+		expect(useSessionStore.getState().compactionInfo).toMatchObject({ reason: "manual", action: "compact" });
+		await act(async () =>
+			emitBatch([
+				{
+					type: "manual_compaction_end",
+					result: { source: "backend" },
+					aborted: false,
+					skipped: false,
+					transcriptRewritten: false,
+				},
+			]),
+		);
+		expect(useSessionStore.getState().compactionInfo).toBeNull();
+		expect(omp.rpc.getTranscriptPage.mock.calls.length).toBe(reads);
 	});
 
 	it("keeps how long a finished compaction took, measured from its start to its end", async () => {

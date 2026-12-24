@@ -69,6 +69,7 @@ impl AgentBackend {
             || self.judge.waiting()
             || self.judge.booting
             || !self.active_turn_in_flight()
+            || self.compacts_on_request()
             || !self.turn_observer.can_interrupt_for_steer(generation)
         {
             return false;

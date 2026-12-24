@@ -2181,6 +2181,8 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
             .or_else(|| obj.get("costUsd"))
             .and_then(Value::as_f64),
         context_tokens: None,
+        context_estimated: false,
+        compact_at: None,
         context_window: obj
             .get("context_window")
             .or_else(|| obj.get("contextWindow"))
@@ -6745,6 +6747,8 @@ mod tests {
                 reasoning_tokens: 48,
                 cost_usd: None,
                 context_tokens: Some(19_728),
+                context_estimated: false,
+                compact_at: None,
                 context_window: None,
             }]
         );

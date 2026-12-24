@@ -12,7 +12,9 @@ use super::{
     extract_text_content, map_anthropic_stop_reason, non_empty_str, parse_anthropic_usage,
     value_as_u32,
 };
-use crate::agent::turn_state::DETAIL_COMPACTED;
+use crate::agent::turn_state::{
+    COMPACTION_FAILED, DETAIL_COMPACTED, DETAIL_COMPACTING, NOTHING_TO_COMPACT,
+};
 use crate::agent::types::{
     AgentError, AgentEvent, ApprovalKind, BackendId, ProviderCliKind, ResumeHandle,
     SessionLifecycleState, TokenUsage, TurnFinishReason,
@@ -23,6 +25,11 @@ const SCHEDULE_WAKEUP_TOOL: &str = "ScheduleWakeup";
 /// Momo's MCP tools whose call waits on the person, not on work: an interactive `momo_a2ui` card holds its call open
 /// until they press a button or skip it, however long that takes.
 const PERSON_WAIT_TOOLS: &[&str] = &["mcp__momo__momo_a2ui"];
+/// Momo's question to Claude Code how it fills its context ([`ClaudeStreamParser::take_context_question`]).
+const CONTEXT_QUESTION: &str = "momo-context";
+/// The first Claude Code known to answer it from its own estimate (`detail: summary`). One that does not know the word
+/// counts every part of the prompt with the API instead, 25 requests a turn.
+const CONTEXT_ANSWER_SINCE: (u32, u32, u32) = (2, 1, 358);
 const WAKEUP_MIN_SECS: u64 = 60;
 const WAKEUP_MAX_SECS: u64 = 3600;
 
@@ -82,6 +89,20 @@ pub struct ClaudeStreamParser {
     /// Claude Code compacted the conversation since the last model call: the `result`'s readings (the summary
     /// request reads the whole conversation before it) no longer say what the context holds.
     compacted_since_step: bool,
+    /// Claude Code writes a summary now, and says nothing until it is done.
+    compacting: bool,
+    /// The turn is only `/compact` ([`Self::for_compaction`]).
+    compaction_only: bool,
+    /// The compaction's outcome was told already: `status: null` says it just before the `compact_boundary` does
+    /// (Claude Code 2.1.358, `agent/backends/fixtures/claude/compact.ndjson`).
+    compaction_told: bool,
+    /// The question of [`Self::take_context_question`] stands to be sent.
+    ask_context: bool,
+    /// What Claude Code's instructions and tools take of every request, which a compaction leaves as it is and its
+    /// `post_tokens` does not count.
+    fixed_tokens: u64,
+    /// Why Claude Code could not compact, in its own words.
+    compact_error: Option<String>,
     /// The main model of the session (`init`, then each top-level call's `message.model`), whose `modelUsage`
     /// entry names the window: a turn's `modelUsage` also lists the small model Claude Code uses on the side.
     model: Option<String>,
@@ -100,6 +121,69 @@ pub fn claude_cost_delta(previous: &mut Option<f64>, total: f64) -> Option<f64> 
 impl ClaudeStreamParser {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A turn that only compacts: Claude Code answers a `/compact` it could not do like a prompt that went well, with
+    /// the reason as its text, so the turn ends with that reason as its error.
+    pub(crate) fn for_compaction() -> Self {
+        Self {
+            compaction_only: true,
+            ..Self::default()
+        }
+    }
+
+    /// The line that asks Claude Code where it compacts by itself (a setting, the plan and the model decide), once per
+    /// process that can answer it for free.
+    pub(crate) fn take_context_question(&mut self) -> Option<String> {
+        std::mem::take(&mut self.ask_context).then(|| {
+            let question = serde_json::json!({
+                "type": "control_request",
+                "request_id": CONTEXT_QUESTION,
+                "request": {"subtype": "get_context_usage", "detail": "summary"},
+            });
+            format!("{question}\n")
+        })
+    }
+
+    /// Kept between the processes of a session: a `/compact` turn's own cannot be asked in time.
+    pub(crate) fn fixed_tokens(&self) -> u64 {
+        self.fixed_tokens
+    }
+
+    pub(crate) fn with_fixed_tokens(mut self, tokens: u64) -> Self {
+        self.fixed_tokens = tokens;
+        self
+    }
+
+    /// Claude Code's answer to [`Self::take_context_question`].
+    fn handle_context_answer(&mut self, answer: &Value, events: &mut Vec<AgentEvent>) {
+        let fixed = answer["categories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| {
+                // The skills' list is a message, counted with those.
+                part["kind"] == "used"
+                    && !matches!(part["id"].as_str(), Some("messages" | "skills"))
+            })
+            .filter_map(|part| part["tokens"].as_u64())
+            .sum();
+        if fixed > 0 {
+            self.fixed_tokens = fixed;
+        }
+        let compact_at = match answer["isAutoCompactEnabled"].as_bool() {
+            Some(true) => answer["autoCompactThreshold"].as_u64(),
+            Some(false) => Some(0),
+            None => None,
+        };
+        if compact_at.is_some() {
+            events.push(AgentEvent::Usage {
+                usage: TokenUsage {
+                    compact_at,
+                    ..TokenUsage::default()
+                },
+            });
+        }
     }
 
     pub(crate) fn restore_cost(&mut self, native_id: &str, total: f64) {
@@ -121,9 +205,10 @@ impl ClaudeStreamParser {
             .map(|id| ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::ClaudeCode), id))
     }
 
-    /// Whether Claude Code currently has one or more tool calls in flight (used to pick a longer stream idle bound).
-    pub fn has_active_tool_calls(&self) -> bool {
-        !self.running_tool_ids.is_empty()
+    /// Whether a tool call or a compaction is in flight, either of which may take minutes without a word (used to pick
+    /// a longer stream idle bound).
+    pub fn works_in_silence(&self) -> bool {
+        self.compacting || !self.running_tool_ids.is_empty()
     }
 
     /// Whether a running tool call waits on the person (an interactive `momo_a2ui` card), so a long silence is theirs
@@ -185,6 +270,7 @@ impl ClaudeStreamParser {
         self.pending_step_usage = TokenUsage::default();
         self.streamed_step_usage = false;
         self.compacted_since_step = false;
+        self.compacting = false;
     }
 
     /// Parses one NDJSON line from Claude Code stdout into zero or more normalized events.
@@ -216,7 +302,9 @@ impl ClaudeStreamParser {
             Some("control_request") => self.handle_control_request(obj, &mut events),
             Some("control_response") => {
                 let response = &value["response"];
-                if response["subtype"] == "success"
+                if response["request_id"] == CONTEXT_QUESTION {
+                    self.handle_context_answer(&response["response"], &mut events);
+                } else if response["subtype"] == "success"
                     && let Some((_, level)) = response["request_id"]
                         .as_str()
                         .and_then(|id| id.strip_prefix("momo-effort-"))
@@ -283,9 +371,28 @@ impl ClaudeStreamParser {
         });
     }
 
+    /// The conversation was folded: what the calls before it read says nothing of the context any more.
+    fn compacted(&mut self, events: &mut Vec<AgentEvent>) {
+        self.last_step_prompt_tokens = None;
+        self.last_step_context_tokens = None;
+        self.compacted_since_step = true;
+        self.compaction_only = false;
+        self.compacting = false;
+        events.push(AgentEvent::SessionStateChanged {
+            state: SessionLifecycleState::Running,
+            detail: Some(DETAIL_COMPACTED.to_owned()),
+        });
+    }
+
     fn handle_system(&mut self, obj: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
         match non_empty_str(obj, "subtype") {
             Some("init") => {
+                self.ask_context = non_empty_str(obj, "claude_code_version")
+                    .and_then(|version| {
+                        let mut parts = version.splitn(3, '.').map(|part| part.parse::<u32>().ok());
+                        Some((parts.next()??, parts.next()??, parts.next()??))
+                    })
+                    .is_some_and(|version| version >= CONTEXT_ANSWER_SINCE);
                 let model = non_empty_str(obj, "model").map(str::to_owned);
                 if model.is_some() {
                     self.model.clone_from(&model);
@@ -297,6 +404,17 @@ impl ClaudeStreamParser {
             }
             Some("status") => {
                 let status = non_empty_str(obj, "status").map(str::to_owned);
+                self.compacting = status.as_deref() == Some(DETAIL_COMPACTING);
+                if status.is_some() {
+                    self.compaction_told = false;
+                } else if let Some(outcome) = non_empty_str(obj, "compact_result") {
+                    self.compact_error = non_empty_str(obj, "compact_error").map(str::to_owned);
+                    if outcome == "success" {
+                        self.compacted(events);
+                        self.compaction_told = true;
+                        return;
+                    }
+                }
                 events.push(AgentEvent::SessionStateChanged {
                     state: SessionLifecycleState::Running,
                     detail: status,
@@ -305,13 +423,19 @@ impl ClaudeStreamParser {
             // Claude Code's mark that the conversation was compacted (manual or automatic): `status: compacting` above
             // said it began.
             Some("compact_boundary") => {
-                self.last_step_prompt_tokens = None;
-                self.last_step_context_tokens = None;
-                self.compacted_since_step = true;
-                events.push(AgentEvent::SessionStateChanged {
-                    state: SessionLifecycleState::Running,
-                    detail: Some(DETAIL_COMPACTED.to_owned()),
-                });
+                if !std::mem::take(&mut self.compaction_told) {
+                    self.compacted(events);
+                }
+                if let Some(left) = obj
+                    .get("compact_metadata")
+                    .and_then(|meta| meta.get("post_tokens"))
+                    .and_then(Value::as_u64)
+                    .filter(|&tokens| tokens > 0)
+                {
+                    events.push(AgentEvent::Usage {
+                        usage: TokenUsage::left_by_compaction(left + self.fixed_tokens),
+                    });
+                }
             }
             Some("api_retry") => {
                 let message = non_empty_str(obj, "error")
@@ -821,7 +945,28 @@ impl ClaudeStreamParser {
             });
         }
 
-        let reason = if is_error {
+        let mut failed = is_error;
+        if std::mem::take(&mut self.compaction_only) && !is_error {
+            let said = self
+                .compact_error
+                .take()
+                .or_else(|| non_empty_str(obj, "result").map(str::to_owned))
+                .unwrap_or_else(|| "Claude Code did not compact the conversation".to_owned());
+            // "No messages to compact", "Not enough messages to compact."
+            failed = !said.contains("messages to compact");
+            events.push(AgentEvent::Error {
+                code: if failed {
+                    COMPACTION_FAILED
+                } else {
+                    NOTHING_TO_COMPACT
+                }
+                .to_owned(),
+                message: said.trim_start_matches("Error: ").to_owned(),
+                retryable: false,
+            });
+        }
+
+        let reason = if failed {
             TurnFinishReason::Error
         } else {
             match subtype {
@@ -1164,6 +1309,148 @@ mod tests {
             ],
         );
         assert_eq!(next[0].context_tokens, Some(12_001));
+    }
+
+    /// Both captures are Claude Code 2.1.358's answers to `/compact` over stream-json, from a stand-in API.
+    #[test]
+    fn a_compaction_asked_for_ends_once_with_what_it_left_or_with_why_it_did_nothing() {
+        let done = include_str!("../backends/fixtures/claude/compact.ndjson");
+        let nothing = include_str!("../backends/fixtures/claude/compact_nothing.ndjson");
+        let events = |mut parser: ClaudeStreamParser, capture: &str| -> Vec<AgentEvent> {
+            capture
+                .lines()
+                .flat_map(|line| parser.parse_line(line).unwrap())
+                .collect()
+        };
+        let mut silent = ClaudeStreamParser::for_compaction();
+        let waits: Vec<_> = done
+            .lines()
+            .map(|line| {
+                silent.parse_line(line).unwrap();
+                silent.works_in_silence()
+            })
+            .collect();
+        let summary = waits.iter().filter(|wait| **wait).count();
+        assert!(summary > 0 && waits[0] && !waits[summary], "{waits:?}");
+        let compacted = events(ClaudeStreamParser::for_compaction(), done);
+        let details: Vec<_> = compacted
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::SessionStateChanged {
+                    state: SessionLifecycleState::Running,
+                    detail,
+                } => detail.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(details, ["compacting", DETAIL_COMPACTED]);
+        let left: Vec<_> = compacted
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Usage { usage } => {
+                    Some((usage.context_tokens, usage.context_estimated))
+                }
+                _ => None,
+            })
+            .collect();
+        // The `result` after it bills the summary's cost and reads no context.
+        assert_eq!(left, [(Some(2_973), true), (None, false)]);
+        assert!(
+            !compacted
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Error { .. }))
+        );
+        assert!(matches!(
+            compacted.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Completed,
+                ..
+            })
+        ));
+
+        let refused = events(ClaudeStreamParser::for_compaction(), nothing);
+        assert!(matches!(
+            &refused[refused.len() - 2..],
+            [
+                AgentEvent::Error { code, message, .. },
+                AgentEvent::TurnFinished { reason: TurnFinishReason::Completed, .. },
+            ] if code == NOTHING_TO_COMPACT && message == "No messages to compact"
+        ));
+        let failed = nothing.replace(
+            "Error: No messages to compact",
+            "Error during compaction: Could not compact",
+        );
+        let failed = events(ClaudeStreamParser::for_compaction(), &failed);
+        assert!(matches!(
+            &failed[failed.len() - 2..],
+            [
+                AgentEvent::Error { code, .. },
+                AgentEvent::TurnFinished { reason: TurnFinishReason::Error, .. },
+            ] if code == COMPACTION_FAILED
+        ));
+        // A `/compact` typed as a prompt keeps Claude Code's own words as its answer.
+        assert!(
+            !events(ClaudeStreamParser::new(), nothing)
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Error { .. }))
+        );
+    }
+
+    #[test]
+    fn claude_code_says_where_it_compacts_and_what_a_compaction_cannot_free() {
+        let init = |version: &str| {
+            json!({"type": "system", "subtype": "init", "claude_code_version": version}).to_string()
+        };
+        for (version, asked) in [
+            ("2.1.357", false),
+            ("2.1.358", true),
+            ("2.2.0", true),
+            ("next", false),
+        ] {
+            let mut parser = ClaudeStreamParser::new();
+            assert!(parser.take_context_question().is_none());
+            parser.parse_line(&init(version)).unwrap();
+            assert_eq!(parser.take_context_question().is_some(), asked, "{version}");
+            assert!(parser.take_context_question().is_none());
+        }
+
+        let mut parser = ClaudeStreamParser::new();
+        let mut answer = |enabled: bool| {
+            let answer = json!({"type": "control_response", "response": {
+                "subtype": "success", "request_id": "momo-context", "response": {
+                    "isAutoCompactEnabled": enabled, "autoCompactThreshold": 967_000,
+                    "categories": [
+                        {"id": "system_prompt", "kind": "used", "tokens": 3_000},
+                        {"id": "system_tools", "kind": "used", "tokens": 9_000},
+                        {"id": "system_tools_deferred", "kind": "deferred", "tokens": 7_000},
+                        {"id": "skills", "kind": "used", "tokens": 500},
+                        {"id": "messages", "kind": "used", "tokens": 80_000},
+                    ],
+                },
+            }});
+            match parser.parse_line(&answer.to_string()).unwrap().as_slice() {
+                [AgentEvent::Usage { usage }] => {
+                    assert_eq!((usage.context_tokens, usage.context_window), (None, None));
+                    usage.compact_at
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(answer(true), Some(967_000));
+        assert_eq!(answer(false), Some(0));
+        let fixed = parser.fixed_tokens();
+        assert_eq!(fixed, 12_000);
+
+        // The `/compact` turn's own process adds what the last one said.
+        let mut compaction = ClaudeStreamParser::for_compaction().with_fixed_tokens(fixed);
+        let left = include_str!("../backends/fixtures/claude/compact.ndjson")
+            .lines()
+            .flat_map(|line| compaction.parse_line(line).unwrap())
+            .find_map(|event| match event {
+                AgentEvent::Usage { usage } => usage.context_tokens,
+                _ => None,
+            });
+        assert_eq!(left, Some(14_973));
     }
 
     #[test]
