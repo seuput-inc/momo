@@ -13,6 +13,7 @@ import {
 	refreshSessionModes,
 	refreshSessionState,
 	retryPendingTabs,
+	showsOwnSeed,
 	syncCheckoutPeers,
 	syncGoal,
 	withLatestUsage,
@@ -863,9 +864,11 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				if (payload.reconnecting && statusTabId !== "") reattaching.add(statusTabId);
 				else if (!boot) {
 					reattaching.delete(statusTabId);
+					// A saved session just opened may show its stored rows before its first start is announced.
 					const wakingSeeded =
-						sessionRuntimeStore<SessionStore>(statusTabId, "session")?.getState().status === "asleep" &&
-						sessionRuntimeStore<MessagesStore>(statusTabId, "messages")?.getState().restoredAt !== null;
+						showsOwnSeed(statusTabId) ||
+						(sessionRuntimeStore<SessionStore>(statusTabId, "session")?.getState().status === "asleep" &&
+							awaitsLiveRows(statusTabId));
 					withSessionRuntime(statusTabId, () => {
 						if (!wakingSeeded) {
 							useMessagesStore.getState().reset();

@@ -16,8 +16,10 @@ import { workTurnStartedAt } from "../components/chat/work/work-turn";
 import { MODEL_WRITE_DELAY_MS, type ModelSeedBatch, seedModelStore, writeModelSnapshot } from "../lib/model-snapshot";
 import { recoverPromptPictures } from "../lib/prompt-images";
 import { reportRuntimeError } from "../lib/runtime-errors";
+import { storedTail } from "../lib/stored-tail";
 import {
 	reuseSeededRows,
+	seedStoredRows,
 	seedTranscript,
 	TRANSCRIPT_WRITE_DELAY_MS,
 	transcriptKey,
@@ -49,9 +51,10 @@ import { type SettingsStore, useSettingsStore } from "../stores/settings";
 import { useSubagentGraphStore } from "../stores/subagent-graph";
 import { type SubagentsStore, useSubagentsStore } from "../stores/subagents";
 import { ensureTabRuntime } from "../stores/tab-runtime";
-import { isTabClosed, type SessionTab, sagaRetryInfo, useTabsStore } from "../stores/tabs";
+import { isTabClosed, type SessionTab, sagaRetryInfo, useTabsStore, visibleTabIds } from "../stores/tabs";
 import { useTodoStore } from "../stores/todo";
 import { type ToolsStore, useToolsStore } from "../stores/tools";
+import { webRuntime } from "../web/runtime";
 
 /**
  * Tabs with an auto-retry outstanding. `AgentSession` defers/coalesces the
@@ -566,6 +569,8 @@ export async function loadOlderTranscript(
 }
 
 const hydrationVersions = new WeakMap<SessionRuntime, number>();
+/** The newest hydration's baseline, which rows seeded while it is in flight move (`seedFromJournal`). */
+const hydrationBaselines = new WeakMap<SessionRuntime, HydrationBaseline>();
 /** Bumped by `supersedeTabHydration`: a read answered by the process before it may not land. */
 const restartGenerations = new WeakMap<SessionRuntime, number>();
 let legacyHydrationVersion = 0;
@@ -929,6 +934,57 @@ export const transcriptProbe = new Map<
 	{ seeded?: { key: string; found: boolean; at: number }; written?: { key: string; at: number } }
 >();
 
+/** The rows on screen are the guess seeded for the session this tab is on now, so a new start of its agent keeps them. */
+export function showsOwnSeed(tabId: string): boolean {
+	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+	const key = tab && transcriptKey(snapshotIdentity(tab));
+	return (
+		!!key &&
+		runtimeStores(tabId).messages?.getState().restoredAt != null &&
+		transcriptProbe.get(tabId)?.seeded?.key === key
+	);
+}
+
+/**
+ * Its agent does not answer yet, so its transcript cannot either. A ready tab's own read waits only for the route, which
+ * is a round trip of its own when the host is another computer.
+ */
+const awaitsTranscript = (tab: SessionTab): boolean =>
+	tab.ghost === true ||
+	tab.status === "starting" ||
+	tab.status === "asleep" ||
+	(tab.status === "ready" && (tab.device !== undefined || webRuntime() !== null));
+
+/**
+ * A tab on screen that waits for its transcript and shows nothing (no snapshot knew its session) paints its newest stored
+ * rows (lib/stored-tail.ts), as a snapshot's seed does: `restoredAt` set, never `historyRead`, replaced by the live
+ * page. Rows that arrive once the tab closed, moved to another session or was read are dropped (#996).
+ */
+async function seedFromJournal(tab: SessionTab, key: string): Promise<void> {
+	const { sessionPath } = snapshotIdentity(tab);
+	const runtime = sessionRuntime(tab.id);
+	if (!sessionPath || !runtime) return;
+	// The open asked by the reference it was given; the tab may know its session by another name already.
+	const rows = await storedTail(tab.pendingSessionPath ?? sessionPath, tab.device);
+	const now = useTabsStore.getState().tabs.find(entry => entry.id === tab.id);
+	if (!rows || !now || isTabClosed(tab.id) || sessionRuntime(tab.id) !== runtime) return;
+	if (transcriptKey(snapshotIdentity(now)) !== key) return;
+	const { messages, session, tools } = runtimeStores(tab.id);
+	if (!messages || session?.getState().isStreaming || !seedStoredRows(messages, rows)) return;
+	transcriptProbe.set(tab.id, {
+		...transcriptProbe.get(tab.id),
+		seeded: { key, found: true, at: Date.now() },
+	});
+	tools?.getState().hydrateMessages(rows, { turnIsLive: false });
+	// A read already in flight took its baseline before these rows: against it they would look like rows a live event
+	// appended meanwhile, and their tool cards like fresher ones.
+	const before = hydrationBaselines.get(runtime);
+	if (before && before.messages.length === 0) {
+		before.messages = rows;
+		before.toolsRevision = tools?.getState().revision;
+	}
+}
+
 /**
  * Seed every tab the store lists as soon as it (or its session file) is known, not when its omp is ready: a tab
  * a relaunch restored, a session opened from the sidebar and a web page's tabs show their last rows at once.
@@ -936,6 +992,21 @@ export const transcriptProbe = new Map<
  */
 export function installTranscriptSeeding(): () => void {
 	const done = new Map<string, string>();
+	/** The session each tab on screen came with: asked once per showing, and never for a restart under the reader. */
+	const asked = new Map<string, string>();
+	const readJournals = () => {
+		const state = useTabsStore.getState();
+		const shown = new Set(visibleTabIds(state));
+		for (const id of asked.keys()) if (!shown.has(id)) asked.delete(id);
+		for (const tab of state.tabs) {
+			if (!shown.has(tab.id) || isTabClosed(tab.id)) continue;
+			const key = transcriptKey(snapshotIdentity(tab));
+			if (!key || asked.get(tab.id) === key) continue;
+			asked.set(tab.id, key);
+			if (awaitsTranscript(tab) && !runtimeStores(tab.id).messages?.getState().messages.length)
+				void seedFromJournal(tab, key);
+		}
+	};
 	const run = (tabs: readonly SessionTab[]) => {
 		const catalogs: ModelSeedBatch = new Map();
 		for (const tab of tabs) {
@@ -947,8 +1018,11 @@ export function installTranscriptSeeding(): () => void {
 		}
 	};
 	run(useTabsStore.getState().tabs);
+	readJournals();
 	return useTabsStore.subscribe((state, previous) => {
 		if (state.tabs !== previous.tabs) run(state.tabs);
+		if (state.tabs !== previous.tabs || state.activeTabId !== previous.activeTabId || state.split !== previous.split)
+			readJournals();
 	});
 }
 
@@ -996,6 +1070,7 @@ async function loadTabSession(
 	if (tab) seedFromSnapshot(tab, stores);
 	watchTranscript(tabId, runtime, stores);
 	const before = captureHydrationBaseline(stores);
+	hydrationBaselines.set(runtime, before);
 
 	const coreResult = Promise.allSettled([
 		runtime.command({ type: "get_state", brief: true }),

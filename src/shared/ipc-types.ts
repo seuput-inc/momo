@@ -345,6 +345,8 @@ export const IPC_COMMANDS = {
 	SESSIONS_SEARCH: "sessions:search",
 	/** One stored session's messages along its persisted leaf, read without an omp (the missing-folder sheet's transcript) */
 	SESSIONS_MESSAGES: "sessions:messages",
+	/** The newest rows of one stored session, read without an omp: what a tab shows while its agent still starts */
+	SESSIONS_TAIL: "sessions:tail",
 	/** Move a stored session (no tab holds it) to another project folder */
 	SESSIONS_MOVE: "sessions:move",
 	/** Hand a stored session of this computer to a paired computer (`IpcSessionsHandOffPayload` → its path there) */
@@ -3385,6 +3387,8 @@ export interface OmpApi {
 		search(query: string, scope: "local" | "global", device?: string): Promise<SessionContentMatch[]>;
 		/** One stored session's messages along its persisted leaf, read with no omp (this computer's journal, or `device`'s). */
 		messages(sessionPath: string, device?: string): Promise<AgentMessage[]>;
+		/** The newest rows of `messages`, bounded in rows and bytes and without picture bytes: a guess to paint, never a page. */
+		tail(sessionPath: string, device?: string): Promise<AgentMessage[]>;
 		/** Move a stored session to `cwd`; resolves with its new path. */
 		move(sessionPath: string, cwd: string, device?: string): Promise<string>;
 		/**

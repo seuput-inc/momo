@@ -86,6 +86,32 @@ pub(crate) struct PageTab {
     pub backend: Option<crate::agent::BackendId>,
 }
 
+/// Where a paired host's stock file belongs. A restore puts its worktree back first.
+async fn host_folder<F: Future<Output = R<Value>>>(
+    path: &str,
+    restore: bool,
+    ask: impl Fn(&'static str, Value, Option<u64>) -> F,
+) -> R<Value> {
+    let params = json!({"sessionPath":path,"restore":restore});
+    // WORKTREE_PREPARE_BUDGET_MS: three git calls and the setup hook.
+    ask("sessions.folder", params, restore.then_some(300_000)).await
+}
+
+/// The kind of a paired host's stock file, and its folder asked beside it: two reads of one row cost one round trip.
+/// A restore writes, so its folder is left for the caller to ask once the kind allows it.
+async fn host_row<F: Future<Output = R<Value>>>(
+    path: &str,
+    restore: bool,
+    ask: impl Fn(&'static str, Value, Option<u64>) -> F,
+) -> R<(Value, Option<R<Value>>)> {
+    let kind = ask("sessions.kindFor", json!({"sessionPath":path}), None);
+    if restore {
+        return Ok((kind.await?, None));
+    }
+    let (kind, folder) = tokio::join!(kind, host_folder(path, false, &ask));
+    Ok((kind?, Some(folder)))
+}
+
 /// The same acquire as restore and New Window: reserve the entry before asking for its mirror.
 pub(crate) async fn spawn_page_tab(
     id: Option<u64>,
@@ -103,13 +129,13 @@ pub(crate) async fn spawn_page_tab(
                 // Provider conversation ids and issued WSL references are resolved by tab.open.
                 // Only a stock file has a stamped kind and a recorded folder to check first.
                 if crate::sessions::ipc::stock_file(path) {
-                    let kind = crate::remote::devices::host_call::page_request(
-                        device,
-                        "sessions.kindFor",
-                        json!({"sessionPath":path}),
-                        None,
-                    )
-                    .await?;
+                    let ask = |method: &'static str, params, budget| {
+                        crate::remote::devices::host_call::page_request(
+                            device, method, params, budget,
+                        )
+                    };
+                    let restore = request.restore_saved;
+                    let (kind, asked) = host_row(path, restore, ask).await?;
                     let chat = kind == "chat";
                     if request.explicit_kind && chat != request.chat {
                         return Ok(Some(json!({"tabId":null,"refusal":"kind-mismatch"})));
@@ -117,18 +143,9 @@ pub(crate) async fn spawn_page_tab(
                     request.chat = chat;
                     // A peer too old for the folder probe still checks its folder at tab.open.
                     if !chat {
-                        let state = crate::remote::devices::host_call::page_request(
-                            device,
-                            "sessions.folder",
-                            json!({"sessionPath":path,"restore":request.restore_saved}),
-                            // WORKTREE_PREPARE_BUDGET_MS: three git calls and the setup hook.
-                            request.restore_saved.then_some(300_000),
-                        )
-                        .await;
-                        let state = if request.restore_saved {
-                            state?
-                        } else {
-                            state.unwrap_or_default()
+                        let state = match asked {
+                            Some(state) => state.unwrap_or_default(),
+                            None => host_folder(path, restore, ask).await?,
                         };
                         if let Some(refused) = missing_folder(&state) {
                             return Ok(Some(refused));
@@ -2250,6 +2267,54 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
         }
         json!({"tabId":id,"cwd":cwd})
     }))
+}
+
+#[cfg(test)]
+mod host_row_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[tokio::test]
+    async fn a_paired_file_s_kind_and_folder_share_one_round_trip_and_a_restore_waits_for_the_kind()
+    {
+        for restore in [false, true] {
+            let asked = RefCell::new(vec![]);
+            let ask = |method: &'static str, params: Value, budget: Option<u64>| {
+                asked
+                    .borrow_mut()
+                    .push((method, params["restore"] == true, budget));
+                let both = !restore;
+                let asked = &asked;
+                async move {
+                    // The host answers neither read until it holds both.
+                    while both && asked.borrow().len() < 2 {
+                        tokio::task::yield_now().await;
+                    }
+                    if method == "sessions.kindFor" {
+                        Ok(json!("agent"))
+                    } else {
+                        Err(Fault::new("unknown_method", "an older host"))
+                    }
+                }
+            };
+            let row = host_row("/s/a.jsonl", restore, ask);
+            let (kind, folder) = tokio::time::timeout(std::time::Duration::from_secs(5), row)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(kind, "agent");
+            // The folder's failure stays its own: the kind still answers.
+            assert_eq!(folder.is_some_and(|state| state.is_err()), !restore);
+            let kind = ("sessions.kindFor", false, None);
+            if restore {
+                assert_eq!(*asked.borrow(), [kind]);
+                host_folder("/s/a.jsonl", true, ask).await.unwrap_err();
+                assert_eq!(asked.borrow()[1], ("sessions.folder", true, Some(300_000)));
+            } else {
+                assert_eq!(*asked.borrow(), [kind, ("sessions.folder", false, None)]);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ use crate::server::{Events, Fault, Registry, Reply, Scope};
 pub use listing::read_shared;
 pub use listing::{
     Identity, catalog_row, hosted_lanes, hosted_opening, install_publications, label_lane,
-    summary_facts,
+    opening_row, summary_facts,
 };
 pub use opening::{
     bot_launch, native_resume, restore_folder, stock_file, stock_lease_params, stock_occupied,
@@ -495,6 +495,15 @@ pub fn ipc_sessions_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    stored_transcript(ctx, args, false)
+}
+
+/// The newest rows of `sessions:messages`, for a tab whose agent does not answer yet.
+pub fn ipc_sessions_tail(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    stored_transcript(ctx, args, true)
+}
+
+fn stored_transcript(ctx: IpcContext, args: Vec<Value>, tail: bool) -> Handled {
     Box::pin(async move {
         let payload = args.first().unwrap_or(&Value::Null);
         let path = payload["sessionPath"]
@@ -502,26 +511,37 @@ pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .ok_or_else(|| Fault::new("port_error", "A session path is required."))?;
         if let Some(device) = device(payload) {
             let params = serde_json::json!({"sessionPath": path});
+            let method = if tail {
+                "sessions.tail"
+            } else {
+                "sessions.messages"
+            };
             return Ok(Some(
-                crate::remote::devices::host_call::request(
-                    device,
-                    "sessions.messages",
-                    params,
-                    None,
-                )
-                .await?,
+                crate::remote::devices::host_call::request(device, method, params, None).await?,
             ));
         }
-        messages(ctx, path, vec![]).await.map(Some)
+        messages(ctx, path, vec![], tail).await.map(Some)
     })
 }
 
-async fn messages(ctx: IpcContext, path: &str, hidden: Vec<String>) -> Result<Value, Fault> {
+async fn messages(
+    ctx: IpcContext,
+    path: &str,
+    hidden: Vec<String>,
+    tail: bool,
+) -> Result<Value, Fault> {
     // Only the hosted-tab registry owns transient live aliases. It supplies
     // a path, never transcript contents and never the trusted storage root.
     let live;
     let path = if path.starts_with("momo-live:") {
-        live = listing::catalog_lane(ctx.clone(), path).await?;
+        live = if tail {
+            listing::opening_row(ctx.clone(), path).await?["path"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            listing::catalog_lane(ctx.clone(), path).await?
+        };
         &live
     } else {
         path
@@ -536,7 +556,10 @@ async fn messages(ctx: IpcContext, path: &str, hidden: Vec<String>) -> Result<Va
     }
     require_file(path)?;
     let index = binding();
-    if path.starts_with("momo-journal:") {
+    // A tab the last run left names a native conversation by its id alone.
+    if path.starts_with("momo-journal:")
+        || (tail && crate::schedules::rules::native_session_id(path))
+    {
         let (Some(profile), Some(bots)) = (&ctx.user_data, index.bots) else {
             return Err(Fault::new(
                 "sessions_unavailable",
@@ -547,7 +570,14 @@ async fn messages(ctx: IpcContext, path: &str, hidden: Vec<String>) -> Result<Va
             json!({"profile":profile,"bots":bots,"sessionRef":path, "hidden":hidden}),
         )
         .map_err(Fault::invalid_params)?;
-        let messages = super::blocking(move || super::catalog::history(input)).await?;
+        let messages = super::blocking(move || {
+            if tail {
+                super::catalog::tail(input)
+            } else {
+                super::catalog::history(input)
+            }
+        })
+        .await?;
         return Ok(Value::Array(messages));
     }
     // A restored worker must prove from the same journal that nobody
@@ -557,11 +587,15 @@ async fn messages(ctx: IpcContext, path: &str, hidden: Vec<String>) -> Result<Va
     let Some(index) = lifecycle::stock_index(index, ctx.user_data.as_deref(), &path)? else {
         return Ok(json!([]));
     };
-    let messages = stock(&index, "sessions.messages", &path, None).await?;
-    Ok(if messages.is_array() {
-        messages
+    let method = if tail {
+        "sessions.tail"
     } else {
-        json!([])
+        "sessions.messages"
+    };
+    Ok(match stock(&index, method, &path, None).await? {
+        Value::Array(rows) if tail => Value::Array(super::tail::newest(rows)),
+        messages @ Value::Array(_) => messages,
+        _ => json!([]),
     })
 }
 
@@ -1118,8 +1152,8 @@ pub(super) mod tests {
                     fs::remove_file(path).map_err(Fault::io)?;
                     return Ok(Value::Null);
                 }
-                assert_eq!(method, "sessions.messages");
-                Ok(json!([{"content":path.file_stem().unwrap().to_str().unwrap()}]))
+                assert!(matches!(method, "sessions.messages" | "sessions.tail"));
+                Ok(json!([{"method":method,"content":path.file_stem().unwrap().to_str().unwrap()}]))
             }),
             ..Default::default()
         };
@@ -1145,15 +1179,20 @@ pub(super) mod tests {
         let mut owner = ctx();
         owner.user_data = Some(profile.clone());
         let previous = INDEX.relock().replace(config);
-        let hidden = messages(owner.clone(), &a, vec![a.clone()]).await;
-        let visible = messages(owner, &b, vec![]).await;
+        let hidden = messages(owner.clone(), &a, vec![a.clone()], false).await;
+        let hidden_tail = messages(owner.clone(), &a, vec![a.clone()], true).await;
+        let tail = messages(owner.clone(), &b, vec![], true).await;
+        let visible = messages(owner, &b, vec![], false).await;
         let removed = worker_delete(&profile, json!({"sessionPath":b})).await;
         *INDEX.relock() = previous;
         assert_eq!(shown["listed"].as_array().unwrap().len(), 2);
         assert_eq!(hits[0]["path"], a);
         assert!(restricted.is_empty());
         assert_eq!(hidden.unwrap_err().code, "session_hidden");
-        assert_eq!(visible.unwrap(), json!([{"content":"replacement"}]));
+        assert_eq!(hidden_tail.unwrap_err().code, "session_hidden");
+        let read = |method| json!([{"method":method,"content":"replacement"}]);
+        assert_eq!(visible.unwrap(), read("sessions.messages"));
+        assert_eq!(tail.unwrap(), read("sessions.tail"));
         removed.unwrap();
         assert!(PathBuf::from(a).exists());
         assert!(!PathBuf::from(b).exists());

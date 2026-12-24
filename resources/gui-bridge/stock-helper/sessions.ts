@@ -300,6 +300,17 @@ export function withImageRefs<T>(messages: T): T {
 	});
 }
 
+/** The messages of the stored session `params` names, along its persisted leaf (`sessions.messages`). */
+async function storedMessages(params: unknown): Promise<unknown[]> {
+	const { sessionPath } = paths(params);
+	if (!sessionPath) throw new Error("Invalid session path");
+	const loader = await loadOmpModule<Record<string, unknown>>("pi-coding-agent/session/session-loader");
+	const read = loader.loadSessionMessagesReadOnly;
+	if (typeof read !== "function")
+		throw new Error("This omp cannot read stored sessions (loadSessionMessagesReadOnly).");
+	return (await (read as (path: string) => Promise<unknown[]>)(sessionPath)) ?? [];
+}
+
 export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 	"sessions.parseDates": async groups => {
 		if (!Array.isArray(groups)) throw new Error("Invalid session date groups");
@@ -452,17 +463,16 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 	 * file a live omp writes), the messages along the persisted leaf. The control tools' `momo_session_read` pages it.
 	 */
 	"sessions.messages": async params => {
-		const { sessionPath } = paths(params);
-		if (!sessionPath) throw new Error("Invalid session path");
-		const loader = await loadOmpModule<Record<string, unknown>>("pi-coding-agent/session/session-loader");
-		const read = loader.loadSessionMessagesReadOnly;
-		if (typeof read !== "function")
-			throw new Error("This omp cannot read stored sessions (loadSessionMessagesReadOnly).");
-		const messages = (await (read as (path: string) => Promise<unknown[]>)(sessionPath)) ?? [];
+		const messages = await storedMessages(params);
 		return typeof params === "object" && params !== null && "imageRefs" in params && params.imageRefs === true
 			? withImageRefs(messages)
 			: messages;
 	},
+	/**
+	 * The end of `sessions.messages`, for a tab to paint while its omp starts: only these rows cross the pipe. The core
+	 * bounds them further (`sessions/tail.rs`, whose `ROWS` this is).
+	 */
+	"sessions.tail": async params => (await storedMessages(params)).slice(-120),
 	/**
 	 * Where stock keeps a handed-over session on this computer (`sessions/ipc/lifecycle.rs` `hand_off`): the blob store
 	 * (`getBlobsDir`) and, for `cwd`, the session folder stock would open there (`SessionManager.getDefaultSessionDir`,

@@ -589,7 +589,7 @@ async fn acquire_or_join(
     if let Some(reference) = path
         && (reference.starts_with("momo-live:") || reference.starts_with("momo-journal:"))
     {
-        let row = crate::sessions::ipc::catalog_row(caller.clone(), reference).await?;
+        let row = crate::sessions::ipc::opening_row(caller.clone(), reference).await?;
         if let Some(live) = row["ownerTabId"]
             .as_str()
             .filter(|_| row["liveRef"].is_string())

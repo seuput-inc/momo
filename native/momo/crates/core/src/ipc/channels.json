@@ -195,6 +195,7 @@
 		"sessions:search",
 		"sessions:stop",
 		"sessions:summaries",
+		"sessions:tail",
 		"sessions:targets",
 		"setup:cancel",
 		"setup:get-state",

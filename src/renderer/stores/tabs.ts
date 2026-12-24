@@ -86,6 +86,7 @@ import {
 	shownSessionName,
 	type TitleParts,
 } from "../lib/session-title";
+import { storedTail } from "../lib/stored-tail";
 import { useTabHistoryStore } from "../lib/tab-history";
 import {
 	acceptsActiveTabEvents,
@@ -1642,6 +1643,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					args?.cwd ??
 					(inheritCwd ? lifecycleSource || runtimeCwd || activeTab?.cwd || useSessionStore.getState().cwd : "");
 				const kind = args?.kind ?? "agent";
+				// Its last rows are read beside the open: the tab paints them while its agent starts (session-hydration.ts).
+				if (args?.sessionPath && args.localBot === undefined && !args.botHome)
+					void storedTail(args.sessionPath, device);
 				let result: IpcSpawnTabResult | null;
 				try {
 					result =
