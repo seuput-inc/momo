@@ -6275,6 +6275,35 @@ mod tests {
         );
     }
 
+    /// #1007 showed `折` after `NO_REPLY`. The reader neither makes nor repeats a character, however the pipe cuts
+    /// its bytes: such a token is the model's own.
+    #[tokio::test]
+    async fn a_reply_keeps_its_exact_characters_when_the_pipe_cuts_them() {
+        let reply = "NO_REPLY 折\n\n折\n\n折 완료 𠀀";
+        let mut stream = String::new();
+        for delta in reply.chars() {
+            let line = json!({"event":"step_update", "step_update":{
+                "step_type":"agent_response", "text_delta":delta.to_string()
+            }});
+            stream.push_str(&format!("{line}\n"));
+        }
+        let done = json!({"event":"result", "result":{"status":"SUCCESS", "response":reply}});
+        stream.push_str(&format!("{done}\n"));
+        for size in [1, 2, 3, 4096] {
+            let reader = BufReader::with_capacity(size, Cursor::new(stream.clone()));
+            let (tx, mut rx) = mpsc::channel(256);
+            pump_antigravity_stream(reader, &mut AntigravityStreamParser::new(), &tx)
+                .await
+                .unwrap();
+            drop(tx);
+            let mut events = Vec::new();
+            while let Some(event) = rx.recv().await {
+                events.push(event);
+            }
+            assert_eq!(reply_text(&events), reply, "{size}-byte reads");
+        }
+    }
+
     #[tokio::test]
     async fn pumps_antigravity_stream_json_and_acp_notifications() {
         let stream = concat!(
