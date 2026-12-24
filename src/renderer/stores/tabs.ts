@@ -1976,6 +1976,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const split =
 				restoredSplit ??
 				(state.split &&
+				// Two panes of one tab are visible to main as the tab alone too: without a split of its own it has neither.
+				(ahead || list.some(info => info.split)) &&
 				splitTabIds(state.split).every(id => eligible.has(id) && (ahead || mainVisible.includes(id)))
 					? state.split
 					: null);

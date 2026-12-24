@@ -360,6 +360,16 @@ describe("the person's newest pick", () => {
 		}
 	});
 
+	it("shows the tab alone again when main refused its first view pane, and asks for that pane no more", async () => {
+		list = [real("home", { active: true, visible: true })];
+		await state().reconcileTabs();
+		const setView = vi.spyOn(window.omp.tabs, "setView").mockResolvedValueOnce(false);
+		await state().openPaneView("files", "right");
+		expect(setView).toHaveBeenCalledTimes(1);
+		expect(setView.mock.calls[0]?.[2]).toBeDefined();
+		expect(state()).toMatchObject({ activeTabId: "home", split: null });
+	});
+
 	it("is not left for a start tab when the last real tab goes on the host while it opens", async () => {
 		const opened = open("/s/b.jsonl");
 		const b = active().id;
