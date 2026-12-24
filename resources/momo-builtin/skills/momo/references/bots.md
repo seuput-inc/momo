@@ -55,7 +55,7 @@ While every linked session waits for a usage limit the item says until when. Act
 
 ## `momo_room` (a bot's chat only)
 
-A group is bots the owner put together; its room is where the owner posts and its members answer. A post asks the members the group's reply mode names (all, only those it @mentions, or one bot): you get a message with the post and the room's earlier posts since you last read it. `action`:
-- `post` — `room` (id or group name), `text`: your answer in the room. `@Name` asks that member to answer too (a short chain only). Post nothing when you have nothing to add.
+A group is bots the owner put together; its room is where the owner posts and its members answer. A post asks the members it @mentions (`@all` for everyone), or with no mention those the group's reply mode names (all, nobody, or its leader). You are asked in a chat of your own for that group, never in your home chat: the message holds the post, who is in the group and the room's posts you have not read. Your last words become your post, so answer plainly; end with `NO_REPLY` when you have nothing to add. `@Name` in your answer asks that member next, within the group's limits; to gather results, ask members to end with your `@name`. `action`:
+- `post` — `room` (id or group name), `text`: a post before your answer ends, or from another of your chats.
 - `read` — `room`, `limit` (newest posts, default 20).
 - `list` — your groups.
