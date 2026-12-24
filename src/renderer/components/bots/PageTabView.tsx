@@ -7,7 +7,7 @@ import { ensureBots, useBotsStore } from "../../stores/bots";
 import { type PageTab, setPageTabView } from "../../stores/page-tabs";
 import { Button, EmptyState } from "../common";
 import { BotPane } from "./BotPane";
-import { botPageKey, botPageTab } from "./bot-page";
+import { botPageKey, botPageView } from "./bot-page";
 import { BotRoom } from "./rooms/BotRoom";
 import { useBotFacts } from "./use-bot-facts";
 
@@ -46,7 +46,7 @@ function BotTab({ tab }: { tab: PageTab }) {
 			facts={fact}
 			onDeleted={() => closePageTab(tab.id)}
 			onTab={view => setPageTabView(tab.id, view)}
-			tab={botPageTab(tab.view)}
+			tab={botPageView(bot, tab.view)}
 		/>
 	);
 }

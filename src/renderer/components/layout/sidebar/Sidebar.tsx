@@ -143,7 +143,13 @@ import { BotAvatar } from "../../bots/BotAvatar";
 import { BotHomeIcon, BotHomeRow } from "../../bots/BotHomeRow";
 import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
 import { botPageKey } from "../../bots/bot-page";
-import { botChatsDrawn, botChatsPlace, sidebarBotProjection, sidebarListedBots } from "../../bots/bot-projection";
+import {
+	botChatsDrawn,
+	botChatsPlace,
+	groupedBots,
+	sidebarBotProjection,
+	sidebarListedBots,
+} from "../../bots/bot-projection";
 import {
 	type BotChatFacts,
 	type BotTreeFacts,
@@ -152,7 +158,9 @@ import {
 	botTree,
 	botTreeFacts,
 	botWorkRuns,
+	sortBots,
 } from "../../bots/bot-view";
+import { GroupFaces, roomBots } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
 	anchorFromMenuKey,
@@ -451,6 +459,8 @@ export function Sidebar({
 	const botsState = useBotsStore(state => state.state);
 	const bots = botsState.bots;
 	const hidePausedBots = useBotsView(state => state.hidePaused);
+	const botSort = useBotsView(state => state.sort);
+	const botOrder = useBotsView(state => state.order);
 	const botChatsView = useBotChatsView();
 	useEffect(() => {
 		if (botsShown) ensureBots();
@@ -3239,23 +3249,42 @@ export function Sidebar({
 			</span>
 		),
 	});
+	const railRooms = botsState.rooms ?? [];
+	const railGrouped = groupedBots(railRooms);
+	const railBots =
+		drawer && botsShown
+			? sortBots(
+					bots.filter(bot => !railGrouped.has(bot.id)),
+					botSort,
+					botOrder,
+					new Map(botEntries.map(({ bot, facts }) => [botPageKey(bot.id, bot.device), facts])),
+					hidePausedBots,
+				)
+			: [];
 	const scopeItems: { id: DrawerScope; label: string; icon: ReactNode }[] = drawer
 		? [
 				deviceItem(LOCAL_DEVICE, selfName || t("remote.sidebar.thisDevice")),
 				...sectionHosts.map(host => deviceItem(host.deviceId, host.name)),
+				// As the list has them: each group, then the bots in none.
 				...(botsShown
-					? bots
-							.filter(bot => !hidePausedBots || !bot.paused)
-							.map(bot => ({
+					? [
+							...railRooms.map(room => ({
+								id: `room:${room.id}` as const,
+								label: room.name,
+								icon: <GroupFaces bots={roomBots(room, bots)} count={false} size={16} />,
+							})),
+							...railBots.map(bot => ({
 								id: `bot:${botPageKey(bot.id, bot.device)}` as const,
 								label: bot.name,
 								icon: <BotAvatar bot={bot} size={22} />,
-							}))
+							})),
+						]
 					: []),
 			]
 		: [];
 	const selected = scopeItems.find(item => item.id === drawerScope);
 	const botScope = selected?.id.startsWith("bot:");
+	const roomScope = selected?.id.startsWith("room:") ? selected.id.slice(5) : undefined;
 	return (
 		<>
 			{drawer && (
@@ -3268,6 +3297,10 @@ export function Sidebar({
 							setFilter("");
 							if (scope?.startsWith("device:"))
 								useSidebarFolds.getState().setDeviceFolded(scope.slice(7), false);
+							if (scope?.startsWith("room:")) {
+								useBotsView.getState().setGroupsFolded(false);
+								useBotsView.getState().setOpen(scope.slice(5), true);
+							}
 							listRef.current?.scrollTo(0, 0);
 						},
 					}}
@@ -3373,12 +3406,12 @@ export function Sidebar({
 					<SidebarHoldContext.Provider value={pointing}>
 						{botScope &&
 							botEntries.find(({ bot }) => `bot:${botPageKey(bot.id, bot.device)}` === selected?.id)?.chats}
-						{!selected && botsShown && (
-							<SidebarBots entries={botEntries} filtering={query.length > 0} query={query} />
+						{(!selected || roomScope !== undefined) && botsShown && (
+							<SidebarBots entries={botEntries} filtering={query.length > 0} only={roomScope} query={query} />
 						)}
 						{/* One tree whether or not a host is paired, so pairing (or the host list's first read at launch)
 					    never remounts this device's list. */}
-						{!botScope && (
+						{!botScope && roomScope === undefined && (
 							<SidebarDeviceSections
 								sections={[
 									{

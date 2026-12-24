@@ -5998,6 +5998,88 @@ describe("Sidebar device sections", () => {
 			expect(useTabsStore.getState().tabs.map(tab => tab.sessionPath)).toContain(a);
 		});
 
+		it("lists a group and not its members in the drawer's rail, and narrows the list to that group (#1019)", async () => {
+			const chat = session("/s/ada.jsonl", "/bots/ada", { title: "Ada chat" });
+			installMockOmp([chat]);
+			seedStores();
+			const bots = ["ada", "rex", "solo"].map(id =>
+				botOf({
+					id,
+					name: id,
+					folder: `/bots/${id}`,
+					...(id === "ada" && { home: chat.path, sessions: [chat.path] }),
+				}),
+			);
+			const room: Room = {
+				id: "crew",
+				name: "Crew",
+				members: ["ada", "rex"],
+				replyMode: "all",
+				createdAt: chat.created,
+				messages: [],
+				lastSeq: 0,
+				seen: {},
+				threads: {},
+			};
+			const { available } = useBotsFeature.getState();
+			onTestFinished(() => {
+				useBotsFeature.setState({ available });
+				useBotsView.getState().reset();
+			});
+			useBotsFeature.setState({ available: true });
+			useBotsStore.setState({ state: { bots, items: [], rooms: [room] } });
+			useBotsView.getState().setGroupsFolded(true);
+			await mount(<Sidebar drawer />);
+			// linkedom has no scrolling.
+			Object.assign(container.querySelector(".omp-sidebar-list")!, { scrollTo: vi.fn() });
+			const scopes = () => [
+				...container.querySelectorAll(
+					'.omp-drawer-scopes [data-app-rail-item]:not([data-app-rail-item^="device:"])',
+				),
+			];
+			expect(scopes().map(item => item.getAttribute("data-app-rail-item"))).toEqual(["room:crew", "bot:solo"]);
+			expect(scopes()[0].getAttribute("aria-label")).toBe("Crew");
+			expect(scopes()[0].querySelectorAll("[data-bot-group-faces] > span")).toHaveLength(2);
+
+			// The group alone, unfolded to its members and their chats: no Bots, no projects.
+			await fire(scopes()[0], "onClick");
+			expect(scopes()[0].getAttribute("aria-current")).toBe("page");
+			const rows = () =>
+				[...container.querySelectorAll('[data-bot-group-members="crew"] [data-bot-row]')].map(row =>
+					row.getAttribute("data-bot-row"),
+				);
+			expect(rows()).toEqual(["ada", "rex"]);
+			expect(useBotsView.getState()).toMatchObject({ groupsFolded: false, open: ["crew"] });
+			expect(container.querySelector("[data-sidebar-bots], [data-sidebar-local-device]")).toBeNull();
+			await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
+			expect(container.querySelector('[data-bot-chats="ada"]')?.textContent).toContain(translate("bots.chats.home"));
+			// A search stays inside the group and shows what it finds there.
+			const search = (value: string) =>
+				act(async () =>
+					reactProps<{ onChange: (e: unknown) => void }>(
+						container.querySelector("[data-sidebar-filter]")!,
+					).onChange({ target: { value }, currentTarget: { value } }),
+				);
+			await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
+			await search("ada");
+			expect(rows()).toEqual(["ada"]);
+			expect(container.querySelector('[data-bot-chats="ada"]')?.textContent).toContain(translate("bots.chats.home"));
+			expect(container.querySelector("[data-sidebar-bots]")).toBeNull();
+			await search("");
+
+			// The group gone, its bots are back on the rail, in the list's order, and the whole list shows.
+			act(() => {
+				useBotsView.getState().setOrder(["solo", "rex", "ada"]);
+				useBotsStore.setState({ state: { bots, items: [], rooms: [] } });
+			});
+			expect(scopes().map(item => item.getAttribute("data-app-rail-item"))).toEqual([
+				"bot:solo",
+				"bot:rex",
+				"bot:ada",
+			]);
+			expect(container.querySelector("[data-sidebar-bots]")).not.toBeNull();
+		});
+
 		async function nativeBotList() {
 			const omp = installMockOmp([]);
 			seedStores();

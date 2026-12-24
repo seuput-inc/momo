@@ -2126,12 +2126,12 @@ describe("the panel beside a bot chat", () => {
 		expect(preview?.className).toContain("[--hit-gap-x:2px]!");
 	}
 
-	it("shows the bot page's three tabs, Items, Chats and Settings, and each view in the panel (#559)", async () => {
+	it("shows the bot's three tabs, Items, Chats and Settings, and each view in the panel (#559)", async () => {
 		await mountPanel();
 		const doc = globalThis.document;
 		const tabs = () => [...doc.querySelectorAll("[data-bot-views] [data-tab-id]")];
 		const chosen = () => tabs().find(tab => tab.getAttribute("aria-selected") === "true");
-		// The same strip as the bot's page: its three tabs in its order, the question count on Items.
+		// The bot page's strip with Chats: three tabs in its order, the question count on Items.
 		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "chats", "settings"]);
 		expect(tabs().map(tab => tab.textContent)).toEqual(["Items1", "Chats", "Settings"]);
 		expect(chosen()?.getAttribute("data-tab-id")).toBe("items");
@@ -2365,7 +2365,7 @@ function ShownPageTab() {
 }
 const shownView = () => usePageTabs.getState().tabs.find(tab => tab.id === useUiStore.getState().pageTab)?.view;
 
-it("opens a bot on Items with only Items, Chats and Settings, including legacy Activity state", async () => {
+it("opens a bot on Items with only Items and Settings, and Chats while it has no home chat (#1019)", async () => {
 	expect(botPageTab("activity")).toBe("items");
 	openBotPage(bot.id, "settings");
 	openBotPage(bot.id);
@@ -2378,9 +2378,24 @@ it("opens a bot on Items with only Items, Chats and Settings, including legacy A
 		),
 	);
 	const tabs = [...document.querySelectorAll("[data-bot-pane-tabs] [data-tab-id]")];
-	expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "chats", "settings"]);
+	expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "settings"]);
 	expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
+	// A tab left on Chats by an earlier version shows Items; without a home chat Chats is the way to the bot's chats.
+	await act(async () => openBotPage(bot.id, "chats"));
+	expect(document.querySelector('[data-bot-pane-tabs] [aria-selected="true"]')?.getAttribute("data-tab-id")).toBe(
+		"items",
+	);
+	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
+	const { state } = useBotsStore.getState();
+	await act(async () =>
+		useBotsStore.setState({ state: { ...state, bots: state.bots.map(known => ({ ...known, home: null })) } }),
+	);
+	expect(document.querySelector('[data-bot-pane-tabs] [aria-selected="true"]')?.getAttribute("data-tab-id")).toBe(
+		"chats",
+	);
+	expect(document.querySelector("[data-bot-chats-panel]")).not.toBeNull();
+	await act(async () => useBotsStore.setState({ state }));
 	await click('[data-bot-pane-tabs] [data-tab-id="settings"]');
 	expect(document.querySelector("[data-bot-settings] [data-bot-automations]")).not.toBeNull();
 	// The view is the tab's own: a look at the home chat and back finds it as it was; opening the bot again goes to Items.

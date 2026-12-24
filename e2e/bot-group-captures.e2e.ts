@@ -1,6 +1,6 @@
 /**
  * Opt-in captures of a bot group (`MOMO_BOT_GROUP_SHOTS=<dir>`, #1013), on the dev harness (`vite.harness.config.ts`,
- * `?quiet=bot-group`, `fixture-bot-group.ts`): the sidebar's groups, New group and Edit group, the room with two members
+ * `?quiet=bot-group`, `fixture-bot-group.ts`): the sidebar's groups (and a phone drawer's rail), New group and Edit group, the room with two members
  * answering at once beside its side panel (the group's items and its members; a phone's sheet), its `@` list, and the
  * group's and a bot's tabs in the strip (#1019); 1440×900 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
  * Behaviour is covered by `BotRoom.test.tsx` and `service/work/tests/rooms.rs`.
@@ -78,6 +78,17 @@ for (const theme of ["light", "dark"] as const)
 				await expect(page.locator("[data-sidebar-bots] [data-bot-row]")).toHaveCount(3);
 				await shot("members");
 				await page.locator("[data-bot-group-fold]").click();
+				// The drawer's rail follows the list: the group, then the bots in none; the group narrows the list to itself.
+				if (mobile) {
+					const rail = page.locator("[data-app-rail]");
+					await expect(rail.locator('[data-app-rail-item^="bot:"]')).toHaveCount(3);
+					await rail.locator('[data-app-rail-item^="room:"]').click();
+					await expect(page.locator("[data-bot-group-members] [data-bot-row]")).toHaveCount(3);
+					await expect(page.locator("[data-sidebar-bots]")).toHaveCount(0);
+					await shot("rail-group");
+					await rail.locator('[data-app-rail-item="sessions"]').click();
+					await page.locator("[data-bot-group-fold]").click();
+				}
 
 				await page.locator("[data-bot-group-new]").click();
 				const dialog = page.locator("[data-bot-group-dialog]");
@@ -122,6 +133,7 @@ for (const theme of ["light", "dark"] as const)
 				await members.getByRole("button", { name: "렉스 설정" }).click();
 				await expect(page.locator('[data-bot-settings="rex"]')).toBeVisible();
 				if (!mobile) await expect(page.locator("[data-page-tab-chip]")).toHaveCount(2);
+				await expect(page.locator("[data-bot-pane-tabs] [data-tab-id]")).toHaveCount(2);
 				await shot("tab-settings");
 				await drawer();
 				const bot = await openBotTab(page, "doc");

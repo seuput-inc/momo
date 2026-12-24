@@ -1,8 +1,8 @@
 /**
  * One bot's page, the body of its tab (Orca's bot panel, `BotActivityPanel.tsx:52-100`, `BotPanelHeader.tsx:143-276`, `BotPausedBanner`):
  * its header (face with its exception mark, name renamed in place, its now line, Open home chat, the gear for its
- * settings and More: pause or resume, copy its folder) and three tabs: Items (its count of what needs the
- * person; FK-B35), Chats and Settings (FK-B12, B08).
+ * settings and More: pause or resume, copy its folder) and two tabs: Items (its count of what needs the person;
+ * FK-B35) and Settings (FK-B12, B08), with Chats between them only while the bot has no home chat to open.
  * A paused bot says so across the top with Resume (FK-B25).
  */
 import { House, Settings2 } from "lucide-react";
@@ -136,6 +136,7 @@ export function BotPane({
 			<BotTabs
 				activeId={tab}
 				bot={bot}
+				chats={!bot.home}
 				className="border-b border-(--sc-line) px-4 pt-1"
 				data-bot-pane-tabs
 				onChange={onTab}

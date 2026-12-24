@@ -131,7 +131,7 @@ export function SidebarRail({
 					: id === "sessions" && !drawer
 						? actionKbd("sidebar.toggle", keymapOverrides)
 						: undefined;
-		const controlsList = id === "sessions" || id.startsWith("device:") || id.startsWith("bot:");
+		const controlsList = id === "sessions" || /^(?:device|room|bot):/.test(id);
 		const counted = id === "board" || id === "questions";
 		return (
 			<span className="omp-app-rail-slot" key={id}>

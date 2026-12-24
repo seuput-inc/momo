@@ -117,7 +117,7 @@ const PROJECT_VIEWS = [
 	{ id: "diff", labelKey: "panel.inspector.sourceControl", icon: GitBranch },
 	{ id: "checks", labelKey: "chat.work.copy.checks", icon: ListChecks },
 ] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
-/** A bot chat's views: the bot page's three tabs (`PanelStrip`), each with the mark the phone's thumb bar draws. */
+/** A bot chat's views: its Items, Chats and Settings (`PanelStrip`), each with the mark the phone's thumb bar draws. */
 const BOT_VIEWS = [
 	{ id: "bot-home", labelKey: "bots.pane.items", icon: ClipboardList },
 	{ id: "bot-chats", labelKey: "bots.pane.chats", icon: MessagesSquare },

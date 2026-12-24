@@ -1,5 +1,5 @@
 /**
- * The strip on the head's line of a docked panel beside a bot's chat (its page's three tabs, `BotTabs`) or a bot group's
+ * The strip on the head's line of a docked panel beside a bot's chat (its Items, Chats and Settings, `BotTabs`) or a bot group's
  * room (Items and Members). It travels with the views (`PanelViews`): a phone, whose panel names its views in the bar
  * under the thumb, never draws it.
  */
