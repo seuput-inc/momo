@@ -10,13 +10,6 @@
  */
 
 /**
- * Who started a pass. `launch` and `scheduled` are the timer's, `repair` is the bridge compatibility check's
- * (an omp that lacks what the bridge needs): nobody asked for those, so they run only under the pref and install
- * only an omp they may (`held`). `manual` is a person's "Update now", here or from a paired device.
- */
-export type OmpUpdateTrigger = "launch" | "scheduled" | "repair" | "manual";
-
-/**
  * Why a newer omp is not installed on its own (always newer than the installed one: an omp at or past it holds nothing):
  * - `untested`: it is not the omp this release was tested with, in the tested major (a minor or patch above it), or
  *   its major cannot be read.

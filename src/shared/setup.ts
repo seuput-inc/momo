@@ -25,11 +25,6 @@ export function setupItemRequired(item: SetupItemId, platform: SetupPlatform): b
 	return item === "bun" || item === "omp" || (item === "git" && platform === "win32");
 }
 
-/** Whether setup may install `item` without being asked (at launch, in the background). Tailscale is only ever asked for. */
-export function setupItemAutomatic(item: SetupItemId): boolean {
-	return item !== "tailscale";
-}
-
 export type SetupPlatform = "darwin" | "win32" | "other";
 
 /**

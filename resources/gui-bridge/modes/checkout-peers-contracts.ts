@@ -86,8 +86,6 @@ export const CHECKOUT_TASK_MAX = 120;
  */
 export const CHECKOUT_PEERS_EVENT = "checkout_peers";
 export const CHECKOUT_PEERS_GET = "checkout_peers.get";
-/** How many changed files a session remembers and reports. */
-export const CHECKOUT_FILES_MAX = 40;
 /**
  * Bridge → main frame `{type}`: this session's agents changed a file they had not changed before, so main runs a pass
  * now instead of at its next sweep (the others' guards learn of it within a pass, not ten seconds).

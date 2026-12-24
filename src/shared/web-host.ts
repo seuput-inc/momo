@@ -5,7 +5,6 @@
  * over `/blob/<token>`. The page reaches them as `inv` frames like any channel; each needs its permission.
  */
 import type { IpcErrorCode } from "./ipc-error-codes";
-import type { IpcOpenPathResult } from "./ipc-types";
 
 export const WEB_HOST_CHANNELS = {
 	/** `WebHostListRequest` → `WebHostListing`: one level of the host's disk. */
@@ -83,8 +82,6 @@ export interface WebHostSaveRequest {
 }
 
 export type WebHostSaveResult = { ok: true; path: string } | { ok: false; error: string; code?: IpcErrorCode };
-
-export type WebHostOpenResult = IpcOpenPathResult;
 
 export interface WebBlobOpenRequest {
 	/** Absolute, `~/…`, or relative to the tab's folder. */

@@ -64,11 +64,6 @@ export interface SessionArchive {
 	subagentError?: string;
 }
 
-/** `discard_session_archive` answer: whether the host still had the archive it produced. */
-export interface SessionArchiveDiscard {
-	removed: boolean;
-}
-
 /** The longest session-title part of a default file name. */
 const TITLE_CHARS = 40;
 

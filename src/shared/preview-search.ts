@@ -86,8 +86,3 @@ export function previewHomePage(stored: unknown): string | null {
 	const text = stored.trim();
 	return text && text.length <= ADDRESS_MAX ? previewUrl(text) : null;
 }
-
-/** Whether `value` may be stored as the home page pref: `""` (none) or an http(s) address. */
-export function isPreviewHomePage(value: unknown): value is string {
-	return value === "" || (typeof value === "string" && previewHomePage(value) === value);
-}

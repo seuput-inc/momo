@@ -1466,19 +1466,6 @@ export interface IpcSessionsListPayload {
 	versioned?: true;
 }
 
-export interface IpcSessionsDeletePayload {
-	sessionPath: string;
-	device?: string;
-	backend?: IpcAgentBackendId;
-	resumeHandle?: unknown;
-}
-
-export interface IpcSessionsRenamePayload {
-	sessionPath: string;
-	name: string;
-	device?: string;
-}
-
 export interface IpcSessionsHandOffPayload {
 	/** A stored session of this computer. */
 	sessionPath: string;

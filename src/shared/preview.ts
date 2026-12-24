@@ -39,8 +39,6 @@ export const PREVIEW_STREAM_INPUT = "preview:stream-input";
 export const PREVIEW_STREAM_DIALOG = "preview:stream-dialog";
 export const PREVIEW_STREAM_COPY = "preview:stream-copy";
 export const PREVIEW_STREAM_PDF = "preview:stream-pdf";
-/** Pages the agent's `gui_visualize` tool shows load from this scheme (main/preview/visuals.ts). */
-export const VISUAL_SCHEME = "omp-visual";
 
 export interface PreviewBounds {
 	x: number;
