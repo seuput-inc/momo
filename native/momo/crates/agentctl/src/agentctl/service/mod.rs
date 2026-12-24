@@ -205,7 +205,7 @@ pub struct Mem {
     /// Each session's last read cost and split (`#lastSpend`).
     pub last_spend: HashMap<String, Spend>,
     /// Closed children's last turns (`familyEdits`), by device, session file and close (`#closedTurns`): the newest
-    /// `CLOSED_TURNS_KEPT`, whose edits they hold whole. An older one is read from its file again.
+    /// `CLOSED_TURNS_KEPT` and those being read, whose edits they hold whole. An older one is read from its file again.
     pub closed_turns: OrderedMap<Shared<Value>>,
     /// What each opened child's opener was told beyond the child's own reports (`rules::child_watch`).
     pub watched: HashMap<String, crate::agentctl::rules::child_watch::ChildWatch>,

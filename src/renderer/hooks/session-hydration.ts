@@ -16,7 +16,7 @@ import { workTurnStartedAt } from "../components/chat/work/work-turn";
 import { MODEL_WRITE_DELAY_MS, type ModelSeedBatch, seedModelStore, writeModelSnapshot } from "../lib/model-snapshot";
 import { recoverPromptPictures } from "../lib/prompt-images";
 import { reportRuntimeError } from "../lib/runtime-errors";
-import { forgetStoredTail, storedTail } from "../lib/stored-tail";
+import { forgetStoredTail, isTailOf, storedTail } from "../lib/stored-tail";
 import {
 	releaseTranscriptSnapshot,
 	reuseSeededRows,
@@ -27,7 +27,7 @@ import {
 	writeTranscriptSnapshot,
 } from "../lib/transcript-snapshot";
 import { useAccountsStore } from "../stores/accounts";
-import { type MessagesStore, mergeFetchedTranscript, useMessagesStore } from "../stores/messages";
+import { type MessagesStore, mergeFetchedTranscript, showsUnreadRows, useMessagesStore } from "../stores/messages";
 import {
 	chosenModelOf,
 	type ModelSelection,
@@ -570,8 +570,12 @@ export async function loadOlderTranscript(
 }
 
 const hydrationVersions = new WeakMap<SessionRuntime, number>();
-/** The newest hydration's baseline, which rows seeded while it is in flight move (`seedFromJournal`). */
+/**
+ * The newest hydration's baseline while its read is in flight, which rows seeded meanwhile move (`seedFromJournal`). It
+ * holds the rows the tab showed: kept longer, a hidden tab whose rows were let go (lib/tab-dehydration.ts) keeps them.
+ */
 const hydrationBaselines = new WeakMap<SessionRuntime, HydrationBaseline>();
+export const holdsHydrationBaselineForTest = (runtime: SessionRuntime): boolean => hydrationBaselines.has(runtime);
 /** Bumped by `supersedeTabHydration`: a read answered by the process before it may not land. */
 const restartGenerations = new WeakMap<SessionRuntime, number>();
 let legacyHydrationVersion = 0;
@@ -699,11 +703,10 @@ function commitHydration({
 	}
 
 	if (!focusUnchanged) return;
-	// The rows a snapshot seeded are a guess, not loaded history: the live page replaces them (rows with the
-	// same content keep their objects) whatever happened to the read, so the "updating" hint never outlives it.
-	const restored = messages?.getState().restoredAt != null;
+	// The rows a snapshot seeded are a guess, not loaded history, also after a read of theirs failed: the live page
+	// replaces them (rows with the same content keep their objects).
+	const restored = !!messages && showsUnreadRows(messages.getState());
 	if (messagesResult.status !== "fulfilled" || !messagesResult.value.success) {
-		if (restored) messages?.setState({ restoredAt: null });
 		const failed = messagesResult.status === "fulfilled" ? messagesResult.value : null;
 		const reason =
 			messagesResult.status === "rejected"
@@ -712,12 +715,16 @@ function commitHydration({
 					: String(messagesResult.reason)
 				: (failed && !failed.success && failed.error) || "Transcript page could not be loaded";
 		// The cause goes to gui-runtime.jsonl, as a history page's does: a paired host's 18.4 MB tail page refused by
-		// the link left nothing but the banner on the Windows PC (4 Nov 2026).
-		reportRuntimeError("background-task", messagesResult.status === "rejected" ? messagesResult.reason : reason, {
-			details: { task: "transcript-tail", code: (failed && !failed.success && failed.code) || null },
-		});
-		// Nothing of the transcript is on screen: the failure is shown with Retry, never an empty session.
-		if (messages && messages.getState().messages.length === 0) messages.setState({ pageError: reason });
+		// the link left nothing but the banner on the Windows PC (4 Nov 2026). The probe asks again while it fails: said once.
+		if (messages?.getState().pageError !== reason)
+			reportRuntimeError("background-task", messagesResult.status === "rejected" ? messagesResult.reason : reason, {
+				details: { task: "transcript-tail", code: (failed && !failed.success && failed.code) || null },
+			});
+		// The "updating" hint never outlives the read. No page of the transcript is on screen: the failure is shown with
+		// Retry, never an empty session and never a seed's last rows as the whole conversation. The liveness probe asks
+		// again too (`showsUnreadRows`).
+		if (messages && (restored || messages.getState().messages.length === 0))
+			messages.setState({ restoredAt: null, pageError: reason });
 		return;
 	}
 	// Only rows with no read error and no seed asked `ifVersion`: an unchanged answer has nothing to clear.
@@ -883,6 +890,7 @@ export function supersedeTabHydration(tabId: string): void {
 	const runtime = sessionRuntime(tabId);
 	if (!runtime) return;
 	hydrationVersions.set(runtime, (hydrationVersions.get(runtime) ?? 0) + 1);
+	hydrationBaselines.delete(runtime);
 	restartGenerations.set(runtime, (restartGenerations.get(runtime) ?? 0) + 1);
 	inFlightHydrations.delete(runtime);
 }
@@ -966,10 +974,11 @@ async function seedFromJournal(tab: SessionTab, key: string): Promise<void> {
 	const runtime = sessionRuntime(tab.id);
 	if (!sessionPath || !runtime) return;
 	// The open asked by the reference it was given; the tab may know its session by another name already.
-	const rows = await storedTail(tab.pendingSessionPath ?? sessionPath, tab.device);
+	const answer = await storedTail(tab.pendingSessionPath ?? sessionPath, tab.device);
 	const now = useTabsStore.getState().tabs.find(entry => entry.id === tab.id);
-	if (!rows || !now || isTabClosed(tab.id) || sessionRuntime(tab.id) !== runtime) return;
-	if (transcriptKey(snapshotIdentity(now)) !== key) return;
+	if (!answer || !now || isTabClosed(tab.id) || sessionRuntime(tab.id) !== runtime) return;
+	if (transcriptKey(snapshotIdentity(now)) !== key || !isTailOf(answer, now)) return;
+	const rows = answer.messages;
 	const { messages, session, tools } = runtimeStores(tab.id);
 	if (!messages || session?.getState().isStreaming || !seedStoredRows(messages, rows)) return;
 	transcriptProbe.set(tab.id, {
@@ -1123,6 +1132,8 @@ async function loadTabSession(
 		settings?.syncApproval(),
 	]);
 	const [stateResult, messagesResult] = await coreResult;
+	// Nothing moves the baseline from here on: the commit below runs in this task. A newer read's own stays.
+	if (hydrationBaselines.get(runtime) === before) hydrationBaselines.delete(runtime);
 	if (!isCurrent()) return false;
 	const stateData =
 		stateResult.status === "fulfilled" && stateResult.value.success ? stateResult.value.data : undefined;

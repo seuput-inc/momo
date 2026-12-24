@@ -133,10 +133,16 @@ export function releaseTranscriptSnapshot(tab: TabIdentity): void {
 	if (key) snapshots().release("transcript", snapshotNs(tab.device), snapshotKey(tab, key));
 }
 
-/** The session was deleted: its rows go from the storage too. */
-export function removeTranscriptSnapshot(tab: TabIdentity): void {
-	const key = transcriptKey(tab);
-	if (key) snapshots().remove("transcript", snapshotNs(tab.device), snapshotKey(tab, key));
+/**
+ * The session is deleted on its computer (`device` undefined: this one), and said so: its rows go from the storage too.
+ * `names` are all a tab may have shown it by; a delete that was refused or failed keeps them for the reopening.
+ */
+export function removeTranscriptSnapshots(names: readonly (string | null | undefined)[], device?: string): void {
+	for (const name of new Set(names)) {
+		if (!name) continue;
+		for (const tab of [{ sessionPath: name }, { sessionId: name }])
+			snapshots().remove("transcript", snapshotNs(device), snapshotKey(tab, transcriptKey(tab) ?? ""));
+	}
 }
 
 /**

@@ -6,6 +6,7 @@
  */
 import type { BotDeletedSession } from "../../shared/bots";
 import { sameSessionPath, sessionPathOptionsForPlatform } from "../../shared/session-path-match";
+import { removeTranscriptSnapshots } from "../lib/transcript-snapshot";
 import type { ClosedTab, SessionTab, TabsStore } from "./tabs";
 
 export interface DeletedBotPruneTarget {
@@ -31,6 +32,8 @@ export async function pruneDeletedBotTabs(
 				(item.device ?? bot.device) === entry.device &&
 				(entry.sessionPath ? sameSessionPath(item.path, entry.sessionPath, pathOptions) : item.path === entry.id),
 		);
+	// The host names these as deleted for good, by whichever computer asked.
+	for (const item of bot.deleted) removeTranscriptSnapshots([item.path], item.device ?? bot.device);
 	const matching = get()
 		.tabs.filter(confirmed)
 		.map(tab => tab.id);

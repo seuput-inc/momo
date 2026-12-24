@@ -2870,6 +2870,12 @@ export interface HostView {
 	remoteOpened?: RemoteOpenedTab[];
 }
 
+/** `sessions.tail`: the names a tab may hold the conversation read by (its file or journal, its native id), and its rows. */
+export interface IpcStoredTail {
+	sessionPaths: string[];
+	messages: AgentMessage[];
+}
+
 /**
  * The `sessions:changed` push: whose session list changed. `device` absent = this computer's own; a paired host's id
  * otherwise. Each list reads again only for its own machine: both computers of a pair write their journals all the
@@ -3388,7 +3394,7 @@ export interface OmpApi {
 		/** One stored session's messages along its persisted leaf, read with no omp (this computer's journal, or `device`'s). */
 		messages(sessionPath: string, device?: string): Promise<AgentMessage[]>;
 		/** The newest rows of `messages`, bounded in rows and bytes and without picture bytes: a guess to paint, never a page. */
-		tail(sessionPath: string, device?: string): Promise<AgentMessage[]>;
+		tail(sessionPath: string, device?: string): Promise<IpcStoredTail>;
 		/** Move a stored session to `cwd`; resolves with its new path. */
 		move(sessionPath: string, cwd: string, device?: string): Promise<string>;
 		/**

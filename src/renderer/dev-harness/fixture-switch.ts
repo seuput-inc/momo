@@ -138,7 +138,10 @@ export function withSwitchLoad(transport: OmpTransport, emit: (channel: string, 
 		if (channel === IPC_COMMANDS.SESSIONS_TAIL && typeof payload?.sessionPath === "string") {
 			await wait(RTT + TAIL);
 			const rows = JSON.parse(page(idOf(payload.sessionPath))) as Record<string, unknown>[];
-			return rows.slice(-120).map(({ entryId: _live, ...row }) => row);
+			return {
+				sessionPaths: [payload.sessionPath],
+				messages: rows.slice(-120).map(({ entryId: _live, ...row }) => row),
+			};
 		}
 		if (channel === IPC_COMMANDS.CLOSE_TAB) {
 			const id = typeof args[0] === "string" ? args[0] : String(payload?.tabId);

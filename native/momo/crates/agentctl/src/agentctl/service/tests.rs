@@ -1033,6 +1033,62 @@ async fn a_closed_tab_s_id_keeps_naming_its_session_and_a_delete_says_so() {
     control.host.port().close();
 }
 
+/// A read under way is never let go of (the next ask would read the file beside it), and one that fails takes only
+/// itself along, not the read that took its place.
+#[tokio::test]
+async fn closed_turns_keep_the_reads_under_way_and_a_failed_one_removes_only_itself() {
+    let (control, _) = rig(state_with(vec![], &[]), Files::default(), plain_main);
+    let done = || Ok(json!({ "files": [] }));
+    let failed = || Err(Fail::other("offline"));
+    let mut mem = control.mem();
+    let (slow, first) = mem.closed_turn("slow");
+    assert!(first);
+    for at in 0..super::CLOSED_TURNS_KEPT * 3 {
+        let place = format!("closed-{at}");
+        let (turn, _) = mem.closed_turn(&place);
+        turn.settle(done());
+        mem.closed_turn_read(&place, &turn, false);
+    }
+    assert_eq!(mem.closed_turns.values().count(), super::CLOSED_TURNS_KEPT);
+    let (joined, first) = mem.closed_turn("slow");
+    assert!(joined.same(&slow) && !first);
+
+    // Many at once: all stay until they settle, and then only the newest do.
+    let many: Vec<_> = (0..super::CLOSED_TURNS_KEPT * 2)
+        .map(|at| {
+            let place = format!("many-{at}");
+            let turn = mem.closed_turn(&place).0;
+            (place, turn)
+        })
+        .collect();
+    assert_eq!(mem.closed_turns.values().count(), many.len() + 1);
+    slow.settle(done());
+    mem.closed_turn_read("slow", &slow, false);
+    for (place, turn) in &many {
+        turn.settle(done());
+        mem.closed_turn_read(place, turn, false);
+    }
+    assert_eq!(mem.closed_turns.values().count(), super::CLOSED_TURNS_KEPT);
+
+    let (old, _) = mem.closed_turn("again");
+    mem.closed_turns.delete("again");
+    let (new, first) = mem.closed_turn("again");
+    assert!(first && !new.same(&old));
+    old.settle(failed());
+    mem.closed_turn_read("again", &old, true);
+    assert!(mem.closed_turn("again").0.same(&new));
+    new.settle(failed());
+    mem.closed_turn_read("again", &new, true);
+    assert!(mem.closed_turns.get("again").is_none());
+
+    // A reader that went away is no answer: the next ask reads again.
+    let (left, _) = mem.closed_turn("left");
+    drop(left.guard());
+    assert!(mem.closed_turn("left").1);
+    drop(mem);
+    control.host.port().close();
+}
+
 /// What the service remembers of a tab ends with it, however many come and go.
 #[tokio::test]
 async fn a_thousand_closed_sessions_leave_nothing_or_a_bounded_rest_behind() {

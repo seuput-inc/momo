@@ -7,11 +7,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage, RpcCommand } from "../../shared/rpc-types";
 import { resetSnapshotsForTest } from "../lib/snapshot-cache";
 import { resetStoredTailsForTest } from "../lib/stored-tail";
-import type { MessagesStore } from "../stores/messages";
-import { deleteSessionRuntime, sessionRuntimeStore, setFocusedSessionRuntime } from "../stores/session-runtime-context";
+import { dehydrateTab } from "../lib/tab-dehydration";
+import { type MessagesStore, showsUnreadRows } from "../stores/messages";
+import {
+	deleteSessionRuntime,
+	sessionRuntime,
+	sessionRuntimeStore,
+	setFocusedSessionRuntime,
+} from "../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../stores/tabs";
 import type { ToolsStore } from "../stores/tools";
-import { hydrateTabSession, installTranscriptSeeding, showsOwnSeed } from "./session-hydration";
+import {
+	holdsHydrationBaselineForTest,
+	hydrateTabSession,
+	installTranscriptSeeding,
+	showsOwnSeed,
+	supersedeTabHydration,
+} from "./session-hydration";
 
 const PATH = "/s/saved.jsonl";
 
@@ -38,7 +50,14 @@ const live = stored("saved").map((row, index) => ({ ...row, entryId: `e-${index}
 
 let tail = Promise.withResolvers<AgentMessage[]>();
 let page = Promise.withResolvers<void>();
-const readTail = vi.fn((_path: string, _device?: string) => tail.promise);
+/** Who the host says the rows belong to: the session asked for, unless its reference led to another. */
+let names: string[] | undefined;
+/** What the live page answers with; an `Error`: the read fails. */
+let answered: { messages: AgentMessage[]; version: string; prevCursor?: string } | Error;
+const readTail = vi.fn(async (path: string, _device?: string) => {
+	const messages = await tail.promise;
+	return { sessionPaths: names ?? [path], messages };
+});
 let uninstall = () => {};
 
 const tab = (patch: Partial<SessionTab> = {}): SessionTab => ({
@@ -61,6 +80,8 @@ async function settle(): Promise<void> {
 beforeEach(() => {
 	tail = Promise.withResolvers();
 	page = Promise.withResolvers();
+	names = undefined;
+	answered = { messages: live, version: "v" };
 	readTail.mockClear();
 	resetSnapshotsForTest();
 	resetStoredTailsForTest();
@@ -69,7 +90,8 @@ beforeEach(() => {
 		if (cmd.type === "get_state") return answer({ sessionId: "sid", isStreaming: false, todoPhases: [] });
 		if (cmd.type !== "get_transcript_page") return answer({});
 		await page.promise;
-		return answer({ messages: live, version: "v" });
+		if (answered instanceof Error) return { ...answer(undefined), success: false, error: answered.message };
+		return answer(answered);
 	});
 	vi.stubGlobal("window", {
 		omp: { sessions: { tail: readTail }, rpc: { command: vi.fn(async () => ({ success: true })), commandForTab } },
@@ -177,5 +199,115 @@ describe("a saved session's stored rows while its agent starts", () => {
 		tail.reject(new Error("Unknown session method"));
 		await settle();
 		expect(messages()).toMatchObject({ messages: [], restoredAt: null, pageError: null });
+	});
+
+	it("stay a guess when the page fails: the failure shows, and the next read brings the whole transcript", async () => {
+		show();
+		tail.resolve(stored("saved"));
+		await settle();
+		show({ status: "ready" });
+		answered = new Error("refused");
+		page.resolve();
+		await hydrateTabSession("t");
+		// The last rows stay readable, never as the whole conversation: a failure with Retry, and still owed a read.
+		expect(messages()).toMatchObject({ restoredAt: null, pageError: "refused", historyRead: false });
+		expect(messages().messages).toHaveLength(3);
+		expect(showsUnreadRows(messages())).toBe(true);
+
+		// The page starts inside the seeded rows and names what lies above: the seed never stands in for it.
+		answered = { messages: live.slice(1), version: "v", prevCursor: "older" };
+		await hydrateTabSession("t");
+		expect(texts()).toEqual(["e-1", "e-2"]);
+		expect(messages()).toMatchObject({ pageError: null, historyRead: true, prevCursor: "older" });
+		expect(showsUnreadRows(messages())).toBe(false);
+
+		// A read transcript whose next read fails keeps its rows without a word, as before.
+		answered = new Error("refused");
+		await hydrateTabSession("t");
+		expect(messages()).toMatchObject({ pageError: null, historyRead: true, prevCursor: "older" });
+	});
+
+	it("of the conversation before a model switch never paint in the tab of the one after it", async () => {
+		// The sidebar's reference still names journal A; the host resolved the open to B's own id.
+		const reference = "momo-journal:codex:a";
+		const b = { sessionPath: "native-b", pendingSessionPath: reference };
+		names = [reference, "native-a"];
+		show(b);
+		expect(readTail).toHaveBeenCalledWith(reference, undefined);
+		tail.resolve(stored("a"));
+		await settle();
+		expect(messages().messages).toEqual([]);
+
+		resetStoredTailsForTest();
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+		names = ["momo-journal:claude_code:b", "native-b"];
+		show(b);
+		await settle();
+		expect(messages().messages).toHaveLength(3);
+	});
+});
+
+describe("the rows a read started from", () => {
+	const ids = Array.from({ length: 40 }, (_, i) => `hidden-${i}`);
+	const held = () =>
+		ids.filter(id => {
+			const runtime = sessionRuntime(id);
+			return runtime !== null && holdsHydrationBaselineForTest(runtime);
+		});
+	const open = () => {
+		page = Promise.withResolvers();
+		useTabsStore.setState({
+			tabs: [
+				tab({ id: "front", status: "ready", sessionPath: "/s/front.jsonl", pendingSessionPath: undefined }),
+				...ids.map(id =>
+					tab({ id, status: "ready", sessionPath: `/s/${id}.jsonl`, pendingSessionPath: undefined }),
+				),
+			],
+			activeTabId: "front",
+		});
+	};
+	afterEach(() => {
+		for (const id of [...ids, "front"]) deleteSessionRuntime(id);
+	});
+
+	it("are let go of once it landed or failed, so hidden tabs that gave up their rows hold none", async () => {
+		open();
+		for (const result of [answered, new Error("refused")]) {
+			answered = result;
+			page = Promise.withResolvers();
+			const reads = ids.map(id => hydrateTabSession(id));
+			await settle();
+			expect(held()).toHaveLength(ids.length);
+			page.resolve();
+			await Promise.all(reads);
+			expect(held()).toEqual([]);
+		}
+		for (const id of ids) {
+			expect(dehydrateTab(id)).toBe(true);
+			expect(sessionRuntimeStore<MessagesStore>(id, "messages")!.getState().messages).toEqual([]);
+		}
+		expect(held()).toEqual([]);
+	});
+
+	it("go with a read that is called off, and an older read never takes a newer one's", async () => {
+		open();
+		const [first = "", second = ""] = ids;
+		const off = hydrateTabSession(first);
+		await settle();
+		supersedeTabHydration(first);
+		expect(held()).toEqual([]);
+
+		const older = page;
+		const old = hydrateTabSession(second);
+		await settle();
+		page = Promise.withResolvers();
+		const newer = hydrateTabSession(second);
+		await settle();
+		older.resolve();
+		await Promise.all([off, old]);
+		expect(held()).toEqual([second]);
+		page.resolve();
+		await newer;
+		expect(held()).toEqual([]);
 	});
 });

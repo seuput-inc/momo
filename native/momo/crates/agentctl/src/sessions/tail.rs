@@ -6,15 +6,16 @@ use serde_json::Value;
 pub(super) const ROWS: usize = 120;
 const BYTES: usize = 200 * 1024;
 
-/// The newest of `rows` that fit, without picture bytes: the live page brings those. A newest row longer than the budget
-/// comes alone, unless it is out of all proportion.
+/// The newest of `rows` that fit in [`BYTES`], without picture bytes: the live page brings those, and a newest row longer
+/// than the whole budget too.
 pub(super) fn newest(rows: Vec<Value>) -> Vec<Value> {
     let mut kept = Vec::new();
     let mut size = 0;
     for mut row in rows.into_iter().rev().take(ROWS) {
         drop_pictures(&mut row);
-        size += row.to_string().len();
-        if size > BYTES && (!kept.is_empty() || size > BYTES * 4) {
+        // The comma between two rows, or the brackets around them.
+        size += row.to_string().len() + 1;
+        if size >= BYTES {
             break;
         }
         kept.push(row);
@@ -56,11 +57,16 @@ mod tests {
     }
 
     #[test]
-    fn a_long_newest_row_comes_alone_and_a_huge_one_not_at_all() {
-        let kept = newest(vec![row(0, "above"), row(1, &"x".repeat(BYTES * 2))]);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0]["timestamp"], 1);
-        assert!(newest(vec![row(0, &"x".repeat(BYTES * 5))]).is_empty());
+    fn no_answer_is_longer_than_the_budget_whatever_one_row_holds() {
+        let empty = row(1, "").to_string().len();
+        for over in 0..4 {
+            let text = "x".repeat(BYTES - empty - over);
+            let kept = newest(vec![row(0, "above"), row(1, &text)]);
+            assert!(Value::Array(kept.clone()).to_string().len() <= BYTES);
+            // Rows are never skipped: the ones above a row too long would read as the end.
+            assert_eq!(kept.len(), usize::from(over >= 2), "{over}");
+        }
+        assert!(newest(vec![row(0, "above"), row(1, &"x".repeat(BYTES * 2))]).is_empty());
     }
 
     #[test]

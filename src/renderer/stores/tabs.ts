@@ -98,7 +98,6 @@ import {
 } from "../lib/tab-routing";
 import { isSessionHeld } from "../lib/tab-signal";
 import { flushTabSnapshot, limitTabs, readTabSnapshot, rememberTabs, tabSnapshotEntry } from "../lib/tab-snapshot";
-import { removeTranscriptSnapshot } from "../lib/transcript-snapshot";
 import { readUnreadMarks, restoredUnread, writeUnreadMarks } from "../lib/unread-marks";
 import { webRuntime } from "../web/runtime";
 import {
@@ -2333,7 +2332,6 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				}
 			}
 		}
-		if (sessionPath && !alreadyClosedOnHost) removeTranscriptSnapshot({ sessionPath, device: tab?.device });
 		// The same path on another computer is another session (without a tab, the path's on any).
 		set(current => ({
 			closedTabs: current.closedTabs.filter(

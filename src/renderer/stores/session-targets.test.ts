@@ -8,11 +8,14 @@ import type { SessionArtworks, SessionTargetQuery, SessionTargets } from "../../
 import { resolveRowTarget } from "../components/layout/sidebar/session-row-target";
 import { lastRead, resetLastReadForTest } from "../lib/last-read";
 import {
+	ARTWORKS_KEPT,
 	FOCUS_REFRESH_MS,
 	requestSessionTargets,
 	resetSessionTargetsForTest,
+	TARGETS_KEPT,
 	TARGETS_RETRY_MS,
 	targetKey,
+	targetSizesForTest,
 	useSessionTargets,
 } from "./session-targets";
 
@@ -234,5 +237,58 @@ describe("session targets", () => {
 		expect(useSessionTargets.getState().artworks).toBe(before.artworks);
 		unsubscribe();
 		release();
+	});
+
+	it("keeps each of its maps bounded over sessions and repositories that come and go, and never what is shown", async () => {
+		const repo = (path: string) => path.replace("/s/", "/repo/").replace(".jsonl", "");
+		targets.mockImplementation(async rows =>
+			Object.fromEntries(
+				rows.map(({ sessionPath }) => [
+					sessionPath,
+					{ path: "/w", repository: { root: repo(sessionPath), name: "r" }, head: null },
+				]),
+			),
+		);
+		artwork.mockImplementation(async roots =>
+			Object.fromEntries(roots.map(root => [root, { src: PNG, source: "owner" as const }])),
+		);
+		const row = (name: string) => ({ sessionPath: `/s/${name}.jsonl`, cwd: "/w", stamp: "1" });
+		const first = row("first");
+		requestSessionTargets("host", [row("shown")]);
+		requestSessionTargets("host", [first])();
+		await vi.advanceTimersByTimeAsync(0);
+		for (let turn = 0; turn < 60; turn++) {
+			requestSessionTargets(
+				"host",
+				Array.from({ length: 48 }, (_, i) => row(`${turn}-${i}`)),
+			)();
+			await vi.advanceTimersByTimeAsync(0);
+		}
+		// Asks that fail leave no row or picture behind them, only the ask.
+		targets.mockRejectedValue(new Error("offline"));
+		for (let turn = 0; turn < 60; turn++) {
+			requestSessionTargets(
+				"host",
+				Array.from({ length: 48 }, (_, i) => row(`lost-${turn}-${i}`)),
+			)();
+			await vi.advanceTimersByTimeAsync(0);
+		}
+		const sizes = targetSizesForTest();
+		expect(sizes.targets).toBeLessThanOrEqual(TARGETS_KEPT);
+		expect(sizes.asked).toBeLessThanOrEqual(TARGETS_KEPT);
+		expect(sizes.artworks).toBeLessThanOrEqual(ARTWORKS_KEPT);
+		expect(sizes.askedArtwork).toBeLessThanOrEqual(ARTWORKS_KEPT);
+		const shown = useSessionTargets.getState();
+		expect(shown.targets[targetKey("host", "/s/shown.jsonl")]).toBeTruthy();
+		expect(shown.artworks[targetKey("host", "/repo/shown")]).toBeTruthy();
+
+		// A view that comes back to a row let go of finds its picture again.
+		targets.mockResolvedValue({
+			[first.sessionPath]: { path: "/w", repository: { root: "/repo/first", name: "r" }, head: null },
+		});
+		expect(shown.artworks[targetKey("host", "/repo/first")]).toBeUndefined();
+		requestSessionTargets("host", [first]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useSessionTargets.getState().artworks[targetKey("host", "/repo/first")]).toBeTruthy();
 	});
 });

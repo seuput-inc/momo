@@ -102,6 +102,13 @@ export interface MessagesStore {
 	reset: () => void;
 }
 
+/**
+ * The rows shown are only what a seed or this run's events put there: no read of the transcript landed under them, so
+ * more may lie above. They wait for the live page (`restoredAt`), or its read failed and is still owed.
+ */
+export const showsUnreadRows = (state: Pick<MessagesStore, "historyRead" | "messages" | "restoredAt">): boolean =>
+	state.restoredAt !== null || (!state.historyRead && state.messages.length > 0);
+
 export const EMPTY_MESSAGE_STREAM = {
 	streamingMessage: null as AgentMessage | null,
 	streamingText: "",

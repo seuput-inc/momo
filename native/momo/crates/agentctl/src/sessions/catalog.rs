@@ -832,8 +832,12 @@ pub(super) fn journal_names(profile: &Path, reference: &str) -> Vec<String> {
     let Some(header) = referenced_header(&store, reference) else {
         return Vec::new();
     };
-    let pending = verified_pending_alias(&store, &header).map(|(pending, _, _)| pending.to_owned());
-    journal_native_id(&header)
+    header_names(&store, &header)
+}
+
+fn header_names(store: &JournalStore, header: &JournalHeader) -> Vec<String> {
+    let pending = verified_pending_alias(store, header).map(|(pending, _, _)| pending.to_owned());
+    journal_native_id(header)
         .into_iter()
         .chain(pending)
         .collect()
@@ -987,15 +991,19 @@ fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fa
     Ok((audience, store, header))
 }
 
+/// The file was opened again to read its rows: they count only when it still is the conversation `header` was checked for.
+fn read_of(snapshot: &crate::agent::journal::JournalSnapshot, header: &JournalHeader) -> bool {
+    snapshot.backend == Some(header.backend) && snapshot.cwd == header.cwd
+}
+
 pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
     let missing = || unavailable("Saved conversation unavailable");
     let (_, store, header) = verified(input)?;
     let snapshot = store
         .catalog_history(&header.journal_id)
-        .map_err(|_| missing())?;
-    if snapshot.backend != Some(header.backend) || snapshot.cwd != header.cwd {
-        return Err(missing());
-    }
+        .ok()
+        .filter(|read| read_of(read, &header))
+        .ok_or_else(missing)?;
     Ok(conversation_messages_to_omp_transcript_with_timestamps(
         snapshot.messages,
         &snapshot.message_timestamps,
@@ -1003,8 +1011,9 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
 }
 
 /// `history` from the journal's end only, as the lane that reopens it will show it. A tab restored from the last run
-/// names its session by the native id alone.
-pub(super) fn tail(input: Lookup) -> Result<Vec<Value>, Fault> {
+/// names its session by the native id alone. With them the names a tab may hold this conversation by, never another one
+/// that led to it.
+pub(super) fn tail(input: Lookup) -> Result<(Vec<String>, Vec<Value>), Fault> {
     let missing = || unavailable("Saved conversation unavailable");
     let input = if input.session_ref.starts_with(JOURNAL) {
         input
@@ -1016,16 +1025,21 @@ pub(super) fn tail(input: Lookup) -> Result<Vec<Value>, Fault> {
             ..input
         }
     };
+    let reference = input.session_ref.clone();
     let (_, store, header) = verified(input)?;
     let snapshot = store
         .catalog_tail(&header.journal_id)
-        .map_err(|_| missing())?;
-    Ok(super::tail::newest(crate::sidecar::stored_rows(
+        .ok()
+        .filter(|read| read_of(read, &header))
+        .ok_or_else(missing)?;
+    let rows = super::tail::newest(crate::sidecar::stored_rows(
         conversation_messages_to_omp_transcript_with_timestamps(
             snapshot.messages,
             &snapshot.message_timestamps,
         ),
-    )))
+    ));
+    let names = header_names(&store, &header);
+    Ok((std::iter::once(reference).chain(names).collect(), rows))
 }
 
 pub(super) fn native_resume(input: Lookup) -> Result<Reply, Fault> {
@@ -1448,6 +1462,28 @@ pub(super) fn register(registry: &mut Registry) {
     });
 }
 
+/// A saved conversation that says its own native id; its reference.
+#[cfg(test)]
+pub(super) fn saved_for_test(profile: &Path, backend: BackendId, native: &str) -> String {
+    use crate::agent::backends::direct_api::ConversationMessage;
+    use crate::agent::journal::{JournalEntry, cli_journal_id};
+    let store = JournalStore::new(profile.join("agent-journals"));
+    let id = cli_journal_id(backend, native);
+    let mut header = JournalHeader::new(&id, backend);
+    header.cwd = Some(profile.to_owned());
+    header
+        .metadata
+        .insert("catalogNativeId".into(), native.into());
+    store.create_new(&header).unwrap();
+    let said = JournalEntry::Message {
+        seq: 1,
+        timestamp_ms: 1,
+        message: ConversationMessage::user(native),
+    };
+    store.append_entry(&id, &said).unwrap();
+    journal_ref(backend, &id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1821,12 +1857,42 @@ mod tests {
         };
         let reference = "momo-journal:anthropic:first";
         let whole = history(query(reference, &[])).unwrap();
-        let end = tail(query(reference, &[])).unwrap();
+        let (names, end) = tail(query(reference, &[])).unwrap();
+        assert_eq!(names, [reference, "direct:first"]);
         assert_eq!(end.len(), super::super::tail::ROWS);
         assert_eq!(end, whole[whole.len() - end.len()..]);
         assert!(tail(query(reference, &[reference])).is_err());
         assert!(tail(query("momo-journal:openai:first", &[])).is_err());
         assert!(tail(query("direct:unknown", &[])).is_err());
+    }
+
+    /// Between the check and the read another file can take the journal's name: its rows are nobody's here.
+    #[test]
+    fn rows_count_only_from_the_journal_whose_header_was_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let checked = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let store = journal(root, checked, "same");
+        message(&store, "same");
+        let header = store.header("same").unwrap().unwrap();
+        assert!(read_of(&store.catalog_tail("same").unwrap(), &header));
+        for (backend, cwd) in [
+            (
+                BackendId::DirectApi(DirectApiProvider::OpenAi),
+                header.cwd.clone(),
+            ),
+            (checked, Some(root.join("elsewhere"))),
+        ] {
+            std::fs::remove_file(store.path_for("same").unwrap()).unwrap();
+            let mut other = header.clone();
+            other.backend = backend;
+            other.cwd = cwd;
+            store.create_new(&other).unwrap();
+            message(&store, "same");
+            for read in [store.catalog_tail("same"), store.catalog_history("same")] {
+                assert!(!read_of(&read.unwrap(), &header));
+            }
+        }
     }
 
     #[test]

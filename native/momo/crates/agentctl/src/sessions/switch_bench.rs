@@ -161,7 +161,7 @@ fn opening_a_saved_conversation_among_many() {
     });
     assert_eq!(opened, Some(reference.clone()));
     let end = timed("stored tail (sessions.tail)", 5, || {
-        super::catalog::tail(lookup()).unwrap()
+        super::catalog::tail(lookup()).unwrap().1
     });
     println!(
         "SWITCH {}",

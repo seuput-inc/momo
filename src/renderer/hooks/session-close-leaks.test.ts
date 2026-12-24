@@ -3,6 +3,7 @@
  * copies by session (#1006): what a module keeps goes with the tab, at once.
  */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SessionInfo } from "../../shared/ipc-types";
 import type { AgentMessage } from "../../shared/rpc-types";
 import { setFindQuery, tabFindQuery } from "../components/chat/viewport/find-query";
 import { resetSnapshotsForTest, SPILL_ENTRIES, SPILL_MAX_CHARS, snapshots } from "../lib/snapshot-cache";
@@ -10,6 +11,7 @@ import { resetStoredTailsForTest, storedTail, storedTailsForTest, TAIL_KEPT } fr
 import { askTabAccount, resetTabAccounts, useTabAccounts } from "../lib/tab-accounts";
 import { readTranscriptSnapshot, writeTranscriptSnapshot } from "../lib/transcript-snapshot";
 import { useAccountsStore } from "../stores/accounts";
+import { sessionListFeed } from "../stores/session-list";
 import { sessionRuntime } from "../stores/session-runtime-context";
 import { CLOSED_TAB_IDS_KEPT, isTabClosed, type SessionTab, useTabsStore } from "../stores/tabs";
 import { installTranscriptSeeding, retryPendingTabs, transcriptProbe } from "./session-hydration";
@@ -46,8 +48,10 @@ beforeEach(() => {
 	vi.stubGlobal("window", {
 		addEventListener: () => {},
 		removeEventListener: () => {},
+		setTimeout,
+		clearTimeout,
 		omp: {
-			sessions: { tail: vi.fn(async (path: string) => rows(path)) },
+			sessions: { tail: vi.fn(async (path: string) => ({ sessionPaths: [path], messages: rows(path) })) },
 			tabs: { close: vi.fn(async () => true), list: vi.fn(async () => ({ tabs: [] })) },
 			rpc: {
 				command: vi.fn(async () => ({ success: true })),
@@ -127,10 +131,39 @@ it("holds the memory copies of many open sessions under both limits", async () =
 	expect(held.chars).toBeGreaterThan(SPILL_MAX_CHARS / 2);
 });
 
-it("forgets a deleted session's rows altogether", async () => {
-	const [gone = ""] = await round("gone", 1);
-	await useTabsStore.getState().closeDeletedSession(`/s/${gone}.jsonl`, gone);
-	expect(readTranscriptSnapshot(identity(gone))).toBeNull();
+it("forgets a deleted session's rows on its own computer, and only once it is deleted", async () => {
+	const path = "/s/gone.jsonl";
+	const here = { sessionPath: path };
+	const there = { sessionPath: path, device: "host" };
+	for (const each of [here, there]) writeTranscriptSnapshot(each, rows("gone"));
+	const remove = vi.fn(async () => {});
+	Object.assign(window.omp.sessions, { delete: remove, listShared: vi.fn(async () => ({ sessions: [] })) });
+	const feed = sessionListFeed("global", "host");
+
+	// No tab holds it: the close says nothing of the computer, and a refused delete keeps the rows.
+	remove.mockRejectedValueOnce(new Error("[session_running] busy"));
+	await useTabsStore.getState().closeDeletedSession(path, undefined);
+	await expect(feed.deleteSession(path)).rejects.toThrow("busy");
+	expect(readTranscriptSnapshot(here)).not.toBeNull();
+	expect(readTranscriptSnapshot(there)).not.toBeNull();
+
+	await feed.deleteSession(path);
+	expect(remove).toHaveBeenLastCalledWith(path, "host");
+	expect(readTranscriptSnapshot(there)).toBeNull();
+	expect(readTranscriptSnapshot(here)).not.toBeNull();
+});
+
+it("forgets a deleted conversation under every name a tab showed it by", async () => {
+	const native = { sessionPath: "native-1", device: "names" };
+	writeTranscriptSnapshot(native, rows("named"));
+	Object.assign(window.omp.sessions, {
+		delete: vi.fn(async () => {}),
+		listShared: vi.fn(async () => ({ sessions: [] })),
+	});
+	const feed = sessionListFeed("global", "names");
+	feed.store.setState({ sessions: [{ path: "momo-journal:codex:j", id: "native-1" } as SessionInfo] });
+	await feed.deleteSession("momo-journal:codex:j");
+	expect(readTranscriptSnapshot(native)).toBeNull();
 });
 
 it("remembers the newest closed tabs only", async () => {

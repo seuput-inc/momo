@@ -50,7 +50,7 @@ import { backgroundThrottle } from "../lib/tab-dehydration-state";
 import { useUsageSignal } from "../lib/usage-reports";
 import { useDesktopSlotStore } from "../stores/desktop-slot";
 import { useExtensionUiStore } from "../stores/extension-ui";
-import { type MessagesStore, useMessagesStore } from "../stores/messages";
+import { type MessagesStore, showsUnreadRows, useMessagesStore } from "../stores/messages";
 import { useModelStore } from "../stores/model";
 import { useNextPromptStore } from "../stores/next-prompt";
 import { useQueueStore } from "../stores/queue";
@@ -264,9 +264,10 @@ export async function syncDesktopVisibility(resync = false): Promise<boolean> {
 	return promise;
 }
 
-/** The tab's rows are still the snapshot's guess: the live read that replaces them has not landed. */
+/** The tab's rows are still a guess: the live read that replaces them has not landed, or it failed. */
 function awaitsLiveRows(tabId: string): boolean {
-	return sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState().restoredAt != null;
+	const messages = sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState();
+	return !!messages && showsUnreadRows(messages);
 }
 
 /**

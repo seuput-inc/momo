@@ -5,7 +5,8 @@
  *
  * It only fetches: `hooks/session-hydration.ts` decides whether the rows may still be painted when they arrive.
  */
-import type { AgentMessage } from "../../shared/rpc-types";
+import type { IpcStoredTail } from "../../shared/ipc-types";
+import { sameSessionPath, sessionPathOptionsForPlatform } from "../../shared/session-path-match";
 
 /** How long an answer serves the tab its read was started for: the open answers later on a slow link. */
 export const TAIL_KEEP_MS = 10_000;
@@ -13,7 +14,7 @@ export const TAIL_KEEP_MS = 10_000;
 export const TAIL_KEPT = 8;
 
 interface Read {
-	rows: Promise<AgentMessage[] | null>;
+	answer: Promise<IpcStoredTail | null>;
 	timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -28,22 +29,22 @@ function forget(key: string): void {
 }
 
 /** The session's newest rows, or null when nothing can be read (no file yet, a bot's chat, a host without the method). */
-export function storedTail(sessionPath: string, device?: string): Promise<AgentMessage[] | null> {
+export function storedTail(sessionPath: string, device?: string): Promise<IpcStoredTail | null> {
 	const key = keyOf(sessionPath, device);
 	const running = reads.get(key);
-	if (running) return running.rows;
-	const read: Read = { rows: fetchTail(sessionPath, device) };
+	if (running) return running.answer;
+	const read: Read = { answer: fetchTail(sessionPath, device) };
 	reads.set(key, read);
 	for (const oldest of reads.keys()) {
 		if (reads.size <= TAIL_KEPT) break;
 		forget(oldest);
 	}
-	void read.rows.then(rows => {
+	void read.answer.then(answer => {
 		if (reads.get(key) !== read) return;
-		if (rows) read.timer = setTimeout(() => forget(key), TAIL_KEEP_MS);
+		if (answer) read.timer = setTimeout(() => forget(key), TAIL_KEEP_MS);
 		else forget(key);
 	});
-	return read.rows;
+	return read.answer;
 }
 
 /** The tab closed: nobody waits for its rows. */
@@ -51,15 +52,28 @@ export function forgetStoredTail(sessionPath: string, device?: string): void {
 	forget(keyOf(sessionPath, device));
 }
 
-async function fetchTail(sessionPath: string, device?: string): Promise<AgentMessage[] | null> {
+async function fetchTail(sessionPath: string, device?: string): Promise<IpcStoredTail | null> {
 	try {
 		// A web page can be newer than the host that answers it.
-		const rows = await window.omp.sessions?.tail?.(sessionPath, device);
-		return Array.isArray(rows) && rows.length > 0 ? rows : null;
+		const answer = await window.omp.sessions?.tail?.(sessionPath, device);
+		return Array.isArray(answer?.sessionPaths) && Array.isArray(answer.messages) && answer.messages.length > 0
+			? answer
+			: null;
 	} catch {
 		// Only the early paint is lost: the tab's own read follows and reports its failure.
 		return null;
 	}
+}
+
+/**
+ * The rows are those of the session the tab is on. A reference can lead to another conversation than its own (a model
+ * switch goes on in a new journal), so the host names the one it read. A tab that knows only the reference it asked by
+ * is opened by the same rule.
+ */
+export function isTailOf(answer: IpcStoredTail, tab: { sessionPath?: string; pendingSessionPath?: string }): boolean {
+	if (!tab.sessionPath || tab.sessionPath === tab.pendingSessionPath) return true;
+	const options = sessionPathOptionsForPlatform();
+	return answer.sessionPaths.some(name => sameSessionPath(name, tab.sessionPath, options));
 }
 
 export function resetStoredTailsForTest(): void {

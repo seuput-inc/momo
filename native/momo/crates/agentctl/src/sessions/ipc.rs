@@ -498,7 +498,9 @@ pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
     stored_transcript(ctx, args, false)
 }
 
-/// The newest rows of `sessions:messages`, for a tab whose agent does not answer yet.
+/// The newest rows of `sessions:messages`, for a tab whose agent does not answer yet: `{sessionPaths, messages}`, the
+/// names being those of the conversation read, which a continued reference leads to (`ipc::tabs::opening` resolves it
+/// alike), so the page can tell the rows are its tab's.
 pub fn ipc_sessions_tail(ctx: IpcContext, args: Vec<Value>) -> Handled {
     stored_transcript(ctx, args, true)
 }
@@ -532,21 +534,23 @@ async fn messages(
 ) -> Result<Value, Fault> {
     // Only the hosted-tab registry owns transient live aliases. It supplies
     // a path, never transcript contents and never the trusted storage root.
-    let live;
-    let path = if path.starts_with("momo-live:") {
-        live = if tail {
-            listing::opening_row(ctx.clone(), path).await?["path"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned()
-        } else {
-            listing::catalog_lane(ctx.clone(), path).await?
-        };
-        &live
+    let owned;
+    let asked = path;
+    let path = if tail && (path.starts_with("momo-live:") || path.starts_with("momo-journal:")) {
+        owned = listing::opening_row(ctx.clone(), path).await?["path"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        &owned
+    } else if path.starts_with("momo-live:") {
+        owned = listing::catalog_lane(ctx.clone(), path).await?;
+        &owned
     } else {
         path
     };
-    if hidden.iter().any(|hidden| hidden == path)
+    if hidden
+        .iter()
+        .any(|hidden| hidden == path || hidden == asked)
         || (!hidden.is_empty() && opening::stock_file(path) && hidden_stock(&hidden, path))
     {
         return Err(Fault::new(
@@ -570,22 +574,30 @@ async fn messages(
             json!({"profile":profile,"bots":bots,"sessionRef":path, "hidden":hidden}),
         )
         .map_err(Fault::invalid_params)?;
-        let messages = super::blocking(move || {
+        return super::blocking(move || {
             if tail {
                 super::catalog::tail(input)
+                    .map(|(names, rows)| json!({"sessionPaths":names,"messages":rows}))
             } else {
-                super::catalog::history(input)
+                super::catalog::history(input).map(Value::Array)
             }
         })
-        .await?;
-        return Ok(Value::Array(messages));
+        .await;
     }
     // A restored worker must prove from the same journal that nobody
     // took it over before retirement can delete it.
+    let file = path;
     let path = opening::local_file(path, cfg!(windows))
         .ok_or_else(|| Fault::new("invalid_session_path", "Invalid session path"))?;
+    let answer = |rows: Vec<Value>| {
+        if tail {
+            json!({"sessionPaths":[file],"messages":super::tail::newest(rows)})
+        } else {
+            Value::Array(rows)
+        }
+    };
     let Some(index) = lifecycle::stock_index(index, ctx.user_data.as_deref(), &path)? else {
-        return Ok(json!([]));
+        return Ok(answer(vec![]));
     };
     let method = if tail {
         "sessions.tail"
@@ -593,9 +605,8 @@ async fn messages(
         "sessions.messages"
     };
     Ok(match stock(&index, method, &path, None).await? {
-        Value::Array(rows) if tail => Value::Array(super::tail::newest(rows)),
-        messages @ Value::Array(_) => messages,
-        _ => json!([]),
+        Value::Array(rows) => answer(rows),
+        _ => answer(vec![]),
     })
 }
 
@@ -1192,10 +1203,61 @@ pub(super) mod tests {
         assert_eq!(hidden_tail.unwrap_err().code, "session_hidden");
         let read = |method| json!([{"method":method,"content":"replacement"}]);
         assert_eq!(visible.unwrap(), read("sessions.messages"));
-        assert_eq!(tail.unwrap(), read("sessions.tail"));
+        assert_eq!(
+            tail.unwrap(),
+            json!({"sessionPaths":[b],"messages":read("sessions.tail")})
+        );
         removed.unwrap();
         assert!(PathBuf::from(a).exists());
         assert!(!PathBuf::from(b).exists());
+    }
+
+    /// A model switch goes on in a new journal while the sidebar keeps the first one's reference: the stored rows are
+    /// those of the conversation the open reaches, and say so.
+    #[tokio::test]
+    async fn a_continued_reference_reads_the_tail_of_the_conversation_its_open_reaches() {
+        use crate::agent::{BackendId, ProviderCliKind};
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap();
+        let bots = json!({"root":profile.join("bots"),"file":profile.join("bots.json")});
+        let [before, after] = [
+            (ProviderCliKind::Codex, "before"),
+            (ProviderCliKind::ClaudeCode, "after"),
+        ]
+        .map(|(kind, native)| {
+            super::super::catalog::saved_for_test(&profile, BackendId::ProviderCli(kind), native)
+        });
+        // The lane that switched closed: only the references the list kept know where the first one leads.
+        let lane = json!({"ownerRef":"momo-live:one","tabId":"tab","cwd":profile,"kind":"agent",
+            "backend":BackendId::ProviderCli(ProviderCliKind::ClaudeCode),"sessionPath":"after","stamp":0,
+            "status":"ready","continuedFrom":[before]});
+        for lanes in [json!([]), json!([lane]), json!([])] {
+            super::super::catalog::list(
+                serde_json::from_value(json!({"profile":profile,"bots":bots,"device":"local",
+                    "stock":[],"lanes":lanes}))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        let previous = INDEX.relock().replace(Binding {
+            profile: Some(profile.clone()),
+            index: Some("continued-tail".into()),
+            bots: Some(bots),
+            ..Default::default()
+        });
+        install_test_pool();
+        let mut owner = ctx();
+        owner.user_data = Some(profile.clone());
+        let reached = opening_row(owner.clone(), &before).await;
+        let read = messages(owner.clone(), &before, vec![], true).await;
+        let hidden = messages(owner, &before, vec![after.clone()], true).await;
+        *INDEX.relock() = previous;
+        assert_eq!(reached.unwrap()["path"], after);
+        let read = read.unwrap();
+        assert_eq!(read["sessionPaths"], json!([after, "after"]));
+        assert_eq!(read["messages"][0]["content"][0]["text"], "after");
+        assert_eq!(hidden.unwrap_err().code, "session_hidden");
     }
 
     #[tokio::test]

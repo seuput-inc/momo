@@ -108,27 +108,58 @@ const askedArtwork = new Map<string, Lookup>();
 /** The rows each computer's views hold, for the ask on focus. */
 const held = new Set<{ device: string | undefined; rows: readonly SessionTargetRow[] }>();
 const hydrated = new Set<string>();
-/** Rows no view holds any more are kept for a view that comes back, up to this many in all. */
+/**
+ * What no view holds any more is kept for a view that comes back, up to this many rows, and pictures (each a small PNG's
+ * data URL), in all. Rows on screen always stay.
+ */
 export const TARGETS_KEPT = 2000;
+export const ARTWORKS_KEPT = 200;
 
-/** The oldest rows no view holds go once there are more than `TARGETS_KEPT`: sessions come and go for as long as the app runs. */
+/** The oldest of `keys` nobody holds, once there are more than `limit`: well under it, so one more does not do this again. */
+function unheld(keys: Iterable<string>, limit: number, holds: (key: string) => boolean): string[] {
+	const all = [...keys];
+	if (all.length <= limit) return [];
+	const over = all.length - limit * 0.8;
+	return all.filter(key => !holds(key)).slice(0, over);
+}
+
+/** Sessions and repositories come and go for as long as the app runs: each map here lets go of what no view holds. */
 function forgetUnheld(): void {
-	const known = useSessionTargets.getState().targets;
-	const keys = Object.keys(known);
-	if (keys.length <= TARGETS_KEPT) return;
+	const known = useSessionTargets.getState();
+	const targetKeys = Object.keys(known.targets);
+	const artworkKeys = Object.keys(known.artworks);
+	if (
+		Math.max(targetKeys.length, asked.size) <= TARGETS_KEPT &&
+		Math.max(artworkKeys.length, askedArtwork.size) <= ARTWORKS_KEPT
+	)
+		return;
+	const rootOf = (key: string) => {
+		const root = known.targets[key]?.repository?.root;
+		return root && `${key.slice(0, key.indexOf("\n"))}\n${root}`;
+	};
 	const shown = new Set<string>();
-	for (const { device, rows } of held) for (const row of rows) shown.add(targetKey(device, row.sessionPath));
-	const targets = { ...known };
-	// Well under the limit, so a session more does not do this again.
-	let over = keys.length - TARGETS_KEPT * 0.8;
-	for (const key of keys) {
-		if (over <= 0) break;
-		if (shown.has(key)) continue;
-		asked.delete(key);
-		delete targets[key];
-		over--;
-	}
-	useSessionTargets.setState({ targets });
+	const shownRoots = new Set<string>();
+	for (const { device, rows } of held)
+		for (const row of rows) {
+			const key = targetKey(device, row.sessionPath);
+			shown.add(key);
+			const root = rootOf(key);
+			if (root) shownRoots.add(root);
+		}
+	const rows = new Set(unheld(targetKeys, TARGETS_KEPT, key => shown.has(key)));
+	const pictures = new Set(unheld(artworkKeys, ARTWORKS_KEPT, key => shownRoots.has(key)));
+	for (const key of rows) asked.delete(key);
+	for (const key of pictures) askedArtwork.delete(key);
+	// A row's answer asks for its picture: one whose picture went is asked about again when a view comes back to it.
+	if (pictures.size > 0)
+		for (const key of targetKeys) if (!shown.has(key) && pictures.has(rootOf(key) ?? "")) asked.delete(key);
+	// Asks that never got an answer have no row or picture above.
+	for (const key of unheld(asked.keys(), TARGETS_KEPT, key => shown.has(key))) asked.delete(key);
+	for (const key of unheld(askedArtwork.keys(), ARTWORKS_KEPT, key => shownRoots.has(key))) askedArtwork.delete(key);
+	if (rows.size === 0 && pictures.size === 0) return;
+	const without = <T>(record: Readonly<Record<string, T>>, gone: ReadonlySet<string>) =>
+		gone.size === 0 ? record : Object.fromEntries(Object.entries(record).filter(([key]) => !gone.has(key)));
+	useSessionTargets.setState({ targets: without(known.targets, rows), artworks: without(known.artworks, pictures) });
 }
 
 interface Persisted {
@@ -314,6 +345,13 @@ function refreshSessionTargets(): void {
 	}
 	for (const [device, rows] of byDevice) loadTargets(device, [...rows.values()], true);
 }
+
+export const targetSizesForTest = () => ({
+	targets: Object.keys(useSessionTargets.getState().targets).length,
+	artworks: Object.keys(useSessionTargets.getState().artworks).length,
+	asked: asked.size,
+	askedArtwork: askedArtwork.size,
+});
 
 /** Tests: forget everything. */
 export function resetSessionTargetsForTest(): void {

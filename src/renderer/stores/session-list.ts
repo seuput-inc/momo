@@ -34,6 +34,7 @@ import {
 	type VersionedSessionList,
 } from "../../shared/session-list-delta";
 import { snapshotNs, snapshots } from "../lib/snapshot-cache";
+import { removeTranscriptSnapshots } from "../lib/transcript-snapshot";
 
 export type SessionListScope = "local" | "global";
 
@@ -375,11 +376,14 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			if (holders > 0) refresh();
 		},
 		deleteSession: async (path, target) => {
+			// Its other names, before a push takes the row off the list.
+			const row = store.getState().sessions.find(session => session.path === path);
 			if (target?.backend !== undefined || target?.resumeHandle !== undefined) {
 				await window.omp.sessions.delete(path, device, target);
 			} else {
 				await (device === undefined ? window.omp.sessions.delete(path) : window.omp.sessions.delete(path, device));
 			}
+			removeTranscriptSnapshots([path, row?.sessionRef, row?.viewPath, row?.id], device);
 			// Every list of this device drops it now, held or not, and so does each one's last-known copy: a list nobody
 			// shows would otherwise paint the deleted row again on its next mount (or the next launch) until its read.
 			for (const each of ["local", "global"] as const) {
