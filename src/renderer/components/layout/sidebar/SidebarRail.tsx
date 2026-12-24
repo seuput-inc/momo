@@ -22,7 +22,7 @@ import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
 import { actionKbd, ariaKeyShortcut } from "../../../lib/keymap";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
-import { useUiStore } from "../../../stores/ui";
+import { showsStripTab, useUiStore } from "../../../stores/ui";
 import { anchorFromEvent, IconButton, MenuButton } from "../../common";
 import { useListFocusHandoff } from "./list-focus-handoff";
 import { SIDEBAR_NAV_ROWS, type SidebarNavRow, useOfferedNavRows, useSidebarNavMenu } from "./SidebarNav";
@@ -59,7 +59,7 @@ export function SidebarRail({
 	const t = useT();
 	const destination = useUiStore(s => s.destination);
 	const settingsTab = useUiStore(s => s.settingsTab);
-	const listShown = useUiStore(s => s.sidebarVisible && (drawer !== undefined || s.destination === "session"));
+	const listShown = useUiStore(s => s.sidebarVisible && (drawer !== undefined || showsStripTab(s)));
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const hidden = useSidebarFolds(s => s.navHidden);
 	const offered = useOfferedNavRows();
@@ -131,7 +131,7 @@ export function SidebarRail({
 					: id === "sessions" && !drawer
 						? actionKbd("sidebar.toggle", keymapOverrides)
 						: undefined;
-		const controlsList = id === "sessions" || id.startsWith("device:") || id.startsWith("bot:");
+		const controlsList = id === "sessions" || /^(?:device|room|bot):/.test(id);
 		const counted = id === "board" || id === "questions";
 		return (
 			<span className="omp-app-rail-slot" key={id}>

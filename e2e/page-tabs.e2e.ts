@@ -1,0 +1,125 @@
+/**
+ * A bot group's and a bot's tab in the real app shell (#1019), on the dev harness (`?quiet=bot-group`): the bot's settings
+ * scroll to their last row on a desktop window and a phone, the tab shortcuts work there as on a session, and an unsaved
+ * SOUL.md edit outlives another tab and Close other tabs, and is asked about before its tab closes. The rules themselves
+ * are covered by `page-tabs.test.ts` and `keymap.test.ts`; layout and key events need a browser.
+ */
+import * as path from "node:path";
+import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
+import { createServer, type ViteDevServer } from "vite";
+import { openBotTab } from "./bot-tab";
+import { freePort } from "./fixture/test-ports";
+
+// A cold Vite dev server can reload once while it optimizes dependencies; a second try is that, not a flake.
+test.describe.configure({ retries: 1 });
+
+let server: ViteDevServer | undefined;
+let origin = "";
+let browser: Browser | undefined;
+
+test.beforeAll(async () => {
+	const port = await freePort();
+	server = await createServer({
+		configFile: path.resolve("vite.harness.config.ts"),
+		server: { host: "127.0.0.1", port, strictPort: true },
+		logLevel: "error",
+	});
+	await server.listen();
+	origin = `http://127.0.0.1:${port}`;
+	browser = await chromium.launch();
+});
+
+test.afterAll(async () => {
+	await browser?.close();
+	await server?.close();
+});
+
+async function open(phone = false): Promise<Page> {
+	if (!browser) throw new Error("no browser");
+	const context = await browser.newContext({
+		viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+		hasTouch: phone,
+		reducedMotion: "reduce",
+	});
+	const page = await context.newPage();
+	await page.goto(
+		`${origin}/harness.html?theme=light&lang=en&quiet=bot-group${phone ? "&web=1" : "&platform=darwin"}`,
+	);
+	await page.locator("#root > *").first().waitFor({ timeout: 60_000 });
+	if (phone) await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
+	await expect(page.locator("[data-bot-group-row]")).toBeVisible({ timeout: 30_000 });
+	return page;
+}
+
+for (const phone of [false, true])
+	test(`a bot's settings scroll to their last row (${phone ? "phone" : "desktop"})`, async () => {
+		const page = await open(phone);
+		const bot = await openBotTab(page, "doc", "settings");
+		const last = bot.locator("[data-bot-settings] > button").last();
+		await expect(last).toHaveText("Delete bot…");
+		await expect(last).not.toBeInViewport();
+		await bot.locator("[data-bot-pane-scroll]").hover();
+		await page.mouse.wheel(0, 10_000);
+		await expect(last).toBeInViewport({ ratio: 1 });
+		// The header and its tabs stay.
+		await expect(bot.locator("[data-bot-pane-tabs]")).toBeInViewport();
+		await page.context().close();
+	});
+
+test("the tab shortcuts work on a group's and a bot's tab", async () => {
+	const page = await open();
+	const chosen = page.locator('[role="tab"][data-session-tab][aria-selected="true"]');
+	const tabs = page.locator('[role="tab"][data-session-tab]');
+	await page.locator("[data-bot-group-row]").click();
+	await expect(page.locator("[data-bot-room]")).toBeVisible();
+	await openBotTab(page, "doc", "settings");
+	const ids = await tabs.evaluateAll(all => all.map(tab => tab.getAttribute("data-session-tab") ?? ""));
+	const [first] = ids;
+	const [room, bot] = ids.slice(-2);
+	const expectChosen = (id: string) => expect(chosen).toHaveAttribute("data-session-tab", id);
+	await expectChosen(bot);
+	await page.keyboard.press("Meta+Shift+BracketLeft");
+	await expectChosen(room);
+	await page.keyboard.press("Meta+Shift+BracketRight");
+	await expectChosen(bot);
+	await page.keyboard.press("Meta+1");
+	await expectChosen(first);
+	await page.keyboard.press("Meta+9");
+	await expectChosen(bot);
+	// The switcher opens on the tab before this one, and ⌃ let go takes it.
+	await page.keyboard.down("Control");
+	await page.keyboard.press("Tab");
+	await expect(page.getByRole("listbox", { name: "Open tabs, most recent first" })).toBeVisible();
+	await page.keyboard.up("Control");
+	await expectChosen(first);
+	await page.keyboard.press("Meta+BracketLeft");
+	await expectChosen(bot);
+	await page.context().close();
+});
+
+test("an unsaved SOUL.md edit outlives other tabs and Close other tabs, and its tab's close asks", async () => {
+	const page = await open();
+	const chip = page.locator('[data-page-tab-chip="bot"]');
+	const bot = await openBotTab(page, "doc", "settings");
+	await bot.getByRole("button", { name: "Soul", exact: true }).click();
+	await bot.locator('[data-bot-file-mode="edit"]').click();
+	await bot.locator(".cm-content, textarea").first().click();
+	await page.keyboard.type("Kind and brief.");
+	await expect(bot.locator("[data-bot-file]")).toContainText("Unsaved");
+	await page.keyboard.press("Meta+1");
+	await expect(bot).toBeHidden();
+	await page.locator('[role="tab"][data-session-tab]').first().click({ button: "right" });
+	await page.getByRole("menuitem", { name: "Close other tabs" }).click();
+	await expect(page.getByText("Tabs with unfinished work stay open")).toBeVisible();
+	await expect(chip).toHaveCount(1);
+	await chip.click();
+	await expect(bot.locator("[data-bot-file]")).toContainText("Kind and brief.");
+	await page.keyboard.press("Meta+w");
+	const ask = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+	await ask.getByRole("button", { name: "Cancel" }).click();
+	await expect(bot.locator("[data-bot-file]")).toContainText("Kind and brief.");
+	await page.keyboard.press("Meta+w");
+	await ask.getByRole("button", { name: "Discard" }).click();
+	await expect(chip).toHaveCount(0);
+	await page.context().close();
+});

@@ -1468,7 +1468,7 @@
 }
 
 /* A saved size keeps both the original UI scale and its transcript proportions. */
-:root:not([data-custom-font-size]) .omp-transcript-editorial :is(.omp-user-text, .omp-assistant-turn) {
+:root:not([data-custom-font-size]) .omp-transcript-editorial :is(.omp-user-text, .omp-assistant-turn, .omp-room-text) {
 	--sc-chat-font-size: 13px;
 	--sc-chat-code-size: 12px;
 }
@@ -3280,7 +3280,7 @@ html[data-input="touch"] .omp-tool-field {
 
 /* Reading body: the answer is the most prominent thing on screen, set a shade off the text color (Orca's chat body,
    88 % of the text over the page; lib/theme-contrast.ts "chat body" holds it to the floor). */
-.omp-transcript-editorial .omp-assistant-turn .markdown-body,
+.omp-transcript-editorial :is(.omp-assistant-turn, .omp-room-text) .markdown-body,
 .omp-transcript-editorial .omp-assistant-turn .omp-streaming-tail {
 	font-size: var(--sc-chat-font-size, var(--sc-font-lg));
 	line-height: var(--sc-leading-normal);
@@ -3288,7 +3288,7 @@ html[data-input="touch"] .omp-tool-field {
 }
 
 /* Hangul paragraphs read better with a little more air. */
-:root:lang(ko) .omp-transcript-editorial .omp-assistant-turn .markdown-body,
+:root:lang(ko) .omp-transcript-editorial :is(.omp-assistant-turn, .omp-room-text) .markdown-body,
 :root:lang(ko) .omp-transcript-editorial .omp-assistant-turn .omp-streaming-tail {
 	line-height: var(--sc-leading-relaxed);
 }
@@ -3394,7 +3394,7 @@ html[data-input="touch"] .omp-tool-field {
 .omp-transcript-editorial .omp-streaming > .omp-streaming-block:first-child > .markdown-body > :first-child,
 .omp-transcript-editorial .omp-streaming > .omp-streaming-tail:first-child > .markdown-body > :first-child,
 .omp-transcript-editorial
-	:is(.omp-user-bubble, .omp-tool-body, .omp-thinking-body, .omp-custom-turn, .omp-context-turn)
+	:is(.omp-user-bubble, .omp-tool-body, .omp-thinking-body, .omp-custom-turn, .omp-context-turn, .omp-room-text)
 	.markdown-body
 	> :first-child {
 	margin-top: 0;
@@ -3402,14 +3402,14 @@ html[data-input="touch"] .omp-tool-field {
 
 .omp-transcript-editorial .omp-transcript-content > .markdown-body:last-child > :last-child,
 .omp-transcript-editorial
-	:is(.omp-user-bubble, .omp-tool-body, .omp-thinking-body, .omp-custom-turn, .omp-context-turn)
+	:is(.omp-user-bubble, .omp-tool-body, .omp-thinking-body, .omp-custom-turn, .omp-context-turn, .omp-room-text)
 	.markdown-body
 	> :last-child {
 	margin-bottom: 0;
 }
 
 /* Hangul wraps at word boundaries; overlong tokens (paths, URLs) still break. */
-:root:lang(ko) .omp-transcript-editorial :is(.omp-assistant-turn .markdown-body, .omp-user-bubble .markdown-body) {
+:root:lang(ko) .omp-transcript-editorial :is(.omp-assistant-turn, .omp-room-text, .omp-user-bubble) .markdown-body {
 	word-break: keep-all;
 	overflow-wrap: anywhere;
 }

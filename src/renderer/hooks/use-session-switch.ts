@@ -365,6 +365,8 @@ export function requestSessionSwitch(session: SessionInfo): void {
 		useUiStore.getState().closeDestination();
 		return;
 	}
+	// The picked session shows, not the page tab over it: its own change of session says nothing there.
+	if (useUiStore.getState().destination === "tab") useUiStore.getState().closeDestination();
 	if ((isStreaming || isCompacting) && !opensInOwnTab(session)) {
 		useUiStore.getState().requestSessionSwitch(session);
 		return;

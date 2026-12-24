@@ -1,7 +1,7 @@
 /**
  * The sidebar's Bot groups section, above Bots, there while a group exists: its header folds it, "+" makes a group.
  * A row: the members' faces, the group's name and its newest post, or who answers now, or which member waits on the
- * person (in the room or in its own chats). A click opens the room; the arrow unfolds the members, each the row it has
+ * person (in the room or in its own chats). A click opens the room in a tab of the strip; the arrow unfolds the members, each the row it has
  * under Bots (its chats, its menu). A bot in a group is listed here and not under Bots.
  */
 import { ChevronDown, PanelRight, Pencil, Plus, Square, Trash2, UsersRound } from "lucide-react";
@@ -13,10 +13,10 @@ import { sessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
+import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
 import { useTabsStore } from "../../../stores/tabs";
-import { useUiStore } from "../../../stores/ui";
 import { openBotDialog, toastFailure } from "../../bots/bot-launch";
-import { openRoomPage, useBotPage } from "../../bots/bot-page";
+import { openRoomPage } from "../../bots/bot-page";
 import { DeleteGroup } from "../../bots/rooms/DeleteGroup";
 import { GroupFaces, memberChat, roomAnswering, roomBots, roomPreview } from "../../bots/rooms/room-faces";
 import {
@@ -61,8 +61,7 @@ function GroupRow({
 	const asking = useAskingMember(room, members) ?? own.find(entry => entry.facts.needsYou > 0)?.bot;
 	const open = useBotsView(s => s.open.includes(room.id));
 	const setOpen = useBotsView(s => s.setOpen);
-	const chosen = useBotPage(s => s.roomId === room.id);
-	const shown = useUiStore(s => s.destination === "bots") && chosen;
+	const shown = useShownPageTab() === pageTabId("room", room.id);
 	const names = members.filter(bot => answering.has(bot.id)).map(bot => bot.name);
 	return (
 		<div data-bot-group={room.id}>

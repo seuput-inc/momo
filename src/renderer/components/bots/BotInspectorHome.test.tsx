@@ -1,7 +1,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
 import meters from "../../../../native/momo/crates/agentctl/src/sidecar/tests/item-rates.json";
 import type { Bot, BotsRequest, BotsState, BotWorker, Item } from "../../../shared/bots";
 import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
@@ -10,8 +10,10 @@ import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
+import { setBotFileDraft, unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotQuestionsUi } from "../../stores/bot-questions";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
+import { usePageTabs, useShownPageTab } from "../../stores/page-tabs";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
@@ -20,11 +22,14 @@ import { PanelContainer, preloadPanelViews } from "../layout/PanelContainer";
 import { PanelToggle } from "../layout/PanelToggle";
 import { loadSidebar } from "../layout/sidebar-chunk";
 import { BotInspectorHome } from "./BotInspectorHome";
-import { BotsPage } from "./BotsPage";
-import { botPageTab, openBotPage, useBotPage } from "./bot-page";
+import { botPageTab, openBotFile, openBotPage, useBotFileRequest } from "./bot-page";
 import { itemParticleField } from "./item-particles";
 import { itemPlace, panelItemsOwner, showBotItemInPanel } from "./items/item-place";
 import { useItemsUi } from "./items/item-store";
+import { PageTabView } from "./PageTabView";
+
+// CodeMirror takes the document it loads in, and each test here makes its own.
+vi.mock("../common/TextEditor", () => ({ TextEditor: ({ value }: { value: string }) => <pre>{value}</pre> }));
 
 const AT = "2026-12-01T00:00:00Z";
 const bot: Bot = {
@@ -143,7 +148,8 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(async () => root.unmount());
 	resetShellModeForTests();
-	useBotPage.setState(useBotPage.getInitialState());
+	useBotFileRequest.setState(useBotFileRequest.getInitialState());
+	usePageTabs.setState({ tabs: [], order: [] });
 	useItemsUi.setState({ open: {}, pending: {} });
 	useUiStore.setState(initialUi);
 	resetBotsForTest();
@@ -823,9 +829,9 @@ describe("the bot Home's operations", () => {
 		]);
 		// The panel's own Settings tab takes the file: the chat stays in view.
 		await click('[data-bot-identity="memory"] button');
-		expect(useBotPage.getState().filePage).toBe("memory");
+		expect(useBotFileRequest.getState().filePage).toBe("memory");
 		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-settings", destination: "session" });
-		useBotPage.setState({ filePage: null });
+		useBotFileRequest.setState({ filePage: null });
 	});
 
 	it("draws the sheet's own parts in place: the head over the sections, the chat's work over the folded lines (#121)", async () => {
@@ -860,9 +866,9 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		await click('[data-bot-identity="soul"] button');
-		expect(useBotPage.getState().filePage).toBe("soul");
+		expect(useBotFileRequest.getState().filePage).toBe("soul");
 		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-settings", destination: "session" });
-		useBotPage.setState({ filePage: null });
+		useBotFileRequest.setState({ filePage: null });
 		useUiStore.setState({ panelTab: "bot-home" });
 
 		await act(async () =>
@@ -873,9 +879,14 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		await click('[data-bot-identity="soul"] button');
-		expect(useBotPage.getState()).toMatchObject({ tab: "settings", filePage: "soul" });
-		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-home", destination: "bots" });
-		useBotPage.setState({ filePage: null });
+		expect(useBotFileRequest.getState()).toEqual({ filePage: "soul", forPage: bot.id });
+		expect(usePageTabs.getState().tabs).toEqual([{ id: "bot:maple", kind: "bot", key: "maple", view: "settings" }]);
+		expect(useUiStore.getState()).toMatchObject({
+			panelTab: "bot-home",
+			destination: "tab",
+			pageTab: "bot:maple",
+		});
+		useBotFileRequest.setState({ filePage: null });
 	});
 });
 
@@ -2119,12 +2130,12 @@ describe("the panel beside a bot chat", () => {
 		expect(preview?.className).toContain("[--hit-gap-x:2px]!");
 	}
 
-	it("shows the bot page's three tabs, Items, Chats and Settings, and each view in the panel (#559)", async () => {
+	it("shows the bot's three tabs, Items, Chats and Settings, and each view in the panel (#559)", async () => {
 		await mountPanel();
 		const doc = globalThis.document;
 		const tabs = () => [...doc.querySelectorAll("[data-bot-views] [data-tab-id]")];
 		const chosen = () => tabs().find(tab => tab.getAttribute("aria-selected") === "true");
-		// The same strip as the bot's page: its three tabs in its order, the question count on Items.
+		// The bot page's strip with Chats: three tabs in its order, the question count on Items.
 		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "chats", "settings"]);
 		expect(tabs().map(tab => tab.textContent)).toEqual(["Items1", "Chats", "Settings"]);
 		expect(chosen()?.getAttribute("data-tab-id")).toBe("items");
@@ -2350,27 +2361,91 @@ describe("the bot chat's item chip", () => {
 	);
 });
 
-it("opens a bot on Items with only Items, Chats and Settings, including legacy Activity state", async () => {
-	expect(useBotPage.getState().tab).toBe("items");
+/** The page tab on screen, as the main area draws it. */
+function ShownPageTab() {
+	const id = useShownPageTab();
+	const tab = usePageTabs(s => s.tabs.find(known => known.id === id));
+	return tab ? <PageTabView tab={tab} /> : null;
+}
+const shownView = () => usePageTabs.getState().tabs.find(tab => tab.id === useUiStore.getState().pageTab)?.view;
+
+it("opens a bot on Items with only Items and Settings, and Chats while it has no home chat (#1019)", async () => {
 	expect(botPageTab("activity")).toBe("items");
 	openBotPage(bot.id, "settings");
 	openBotPage(bot.id);
-	expect(useBotPage.getState().tab).toBe("items");
+	expect(shownView()).toBe("items");
 	await act(async () =>
 		root.render(
 			<I18nProvider>
-				<BotsPage />
+				<ShownPageTab />
 			</I18nProvider>,
 		),
 	);
 	const tabs = [...document.querySelectorAll("[data-bot-pane-tabs] [data-tab-id]")];
-	expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "chats", "settings"]);
+	expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "settings"]);
 	expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
+	// A tab left on Chats by an earlier version shows Items; without a home chat Chats is the way to the bot's chats.
+	await act(async () => openBotPage(bot.id, "chats"));
+	expect(document.querySelector('[data-bot-pane-tabs] [aria-selected="true"]')?.getAttribute("data-tab-id")).toBe(
+		"items",
+	);
+	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
+	const { state } = useBotsStore.getState();
+	await act(async () =>
+		useBotsStore.setState({ state: { ...state, bots: state.bots.map(known => ({ ...known, home: null })) } }),
+	);
+	expect(document.querySelector('[data-bot-pane-tabs] [aria-selected="true"]')?.getAttribute("data-tab-id")).toBe(
+		"chats",
+	);
+	expect(document.querySelector("[data-bot-chats-panel]")).not.toBeNull();
+	await act(async () => useBotsStore.setState({ state }));
 	await click('[data-bot-pane-tabs] [data-tab-id="settings"]');
 	expect(document.querySelector("[data-bot-settings] [data-bot-automations]")).not.toBeNull();
-	await click("[data-bots-page-detail]");
-	expect(useBotPage.getState().tab).toBe("items");
+	// The view is the tab's own: a look at the home chat and back finds it as it was; opening the bot again goes to Items.
+	expect(shownView()).toBe("settings");
+	await act(async () => openBotPage(bot.id));
+	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
+	expect(usePageTabs.getState().tabs).toHaveLength(1);
+});
+
+it("keeps an unsaved SOUL.md edit when the bot's page turns to Items or its tab is drawn anew (#1019)", async () => {
+	const onDisk = { exists: true, content: "Kind.", mtimeMs: 1, topics: [], history: [] };
+	const file = vi.fn(async (request: { content?: string }) =>
+		request.content === undefined ? onDisk : { ...onDisk, content: request.content, mtimeMs: 2 },
+	);
+	Object.assign(window.omp.bots, { file });
+	onTestFinished(() => useBotFileDrafts.setState(useBotFileDrafts.getInitialState()));
+	const page = () => document.querySelector('[data-bot-file="SOUL.md"]');
+	const draw = () =>
+		act(async () =>
+			root.render(
+				<I18nProvider>
+					<ShownPageTab />
+				</I18nProvider>,
+			),
+		);
+	openBotFile(bot.id, "soul");
+	await draw();
+	// The settings and their pages scroll inside the tab (they were cut at its foot).
+	expect(page()?.closest("[data-bot-pane-scroll]")?.className).toContain("overflow-y-auto");
+	await act(async () => setBotFileDraft(bot.id, "SOUL.md", { base: onDisk, content: "Kind and brief." }));
+	expect(page()?.textContent).toContain("Unsaved");
+	await click('[data-bot-pane-tabs] [data-tab-id="items"]');
+	expect(page()).toBeNull();
+	await click('[data-bot-pane-tabs] [data-tab-id="settings"]');
+	expect(page()?.textContent).toContain("Unsaved");
+	await act(async () => root.render(null));
+	await draw();
+	expect(page()?.textContent).toContain("Unsaved");
+	expect(page()?.querySelector("pre")?.textContent).toBe("Kind and brief.");
+	const save = [...(page()?.querySelectorAll("button") ?? [])].find(button => button.textContent === "Save");
+	await act(async () => save?.dispatchEvent(new globalThis.Event("click", { bubbles: true })));
+	expect(file).toHaveBeenLastCalledWith(
+		expect.objectContaining({ content: "Kind and brief.", expectedMtimeMs: 1, file: "SOUL.md" }),
+	);
+	expect(unsavedBotFiles(bot.id)).toEqual([]);
+	expect(page()?.textContent).toContain("Saved");
 });
 
 it("edits either axis of a legacy face in bot settings without overwriting the other", async () => {
@@ -2378,7 +2453,7 @@ it("edits either axis of a legacy face in bot settings without overwriting the o
 	await act(async () =>
 		root.render(
 			<I18nProvider>
-				<BotsPage />
+				<ShownPageTab />
 			</I18nProvider>,
 		),
 	);
@@ -2392,14 +2467,14 @@ function HomeTitle() {
 	return <h1>{useCurrentSessionTitle().title}</h1>;
 }
 
-it("names an unindexed Home in the title bar and opens it directly from the Bots list", async () => {
+it("names an unindexed Home in the title bar and opens it directly from the bot's own tab", async () => {
 	const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue(botTab.id);
 	try {
 		await act(async () =>
 			root.render(
 				<I18nProvider>
 					<HomeTitle />
-					<BotsPage />
+					<PageTabView tab={{ id: "bot:maple", kind: "bot", key: "maple", view: "items" }} />
 					<BotToolCard
 						kind="botOffers"
 						toolName="momo_bot"
@@ -2420,7 +2495,7 @@ it("names an unindexed Home in the title bar and opens it directly from the Bots
 		expect(document.querySelector("h1")?.textContent).toBe("Maple Home chat");
 		await act(async () => vi.dynamicImportSettled());
 		const openFromEverySurface = async () => {
-			await click('[data-bots-page-row="maple"]');
+			await click("[data-bot-open-home]");
 			for (const [group, text] of [
 				["botOffers", "Maple"],
 				["botRequests", "Maple"],

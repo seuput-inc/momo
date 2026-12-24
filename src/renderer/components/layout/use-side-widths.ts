@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { RAIL_PX } from "../../../shared/boot-shell-geometry";
 import { useDrawerMode, useShellInput } from "../../hooks/use-shell-mode";
 import { readSidebarWidth } from "../../lib/sidebar-width";
-import { useUiStore } from "../../stores/ui";
+import { showsStripTab, useUiStore } from "../../stores/ui";
 import { initialPanelWidth } from "./panel-dock-width";
 import { fitSides, PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH, type SideFit } from "./side-widths";
 
@@ -50,7 +50,7 @@ export function useWindowWidth(): number {
 export function useSideFit(own: { list?: number; panel?: number } = {}): SideFit {
 	const windowWidth = useWindowWidth();
 	const chosen = useChosenWidths();
-	const listShown = useUiStore(s => s.sidebarVisible && s.destination === "session");
+	const listShown = useUiStore(s => s.sidebarVisible && showsStripTab(s));
 	const drawer = useDrawerMode();
 	const touch = useShellInput() === "touch";
 	const listDocked = listShown && !drawer;

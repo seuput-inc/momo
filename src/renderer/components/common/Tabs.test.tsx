@@ -6,7 +6,7 @@
 import { parseHTML } from "linkedom";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { type TabItem, Tabs, type TabsVariant } from "./Tabs";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -304,6 +304,32 @@ describe("Tabs", () => {
 		await press("ArrowRight");
 		await press("Home");
 		expect(change).not.toHaveBeenCalled();
+	});
+
+	it("scrolls a chosen tab into view together with its ✕", async () => {
+		const width = (value: number) => ({ configurable: true, get: () => value });
+		Object.defineProperties(HTMLElement.prototype, {
+			scrollWidth: width(300),
+			clientWidth: width(200),
+			scrollLeft: { configurable: true, writable: true, value: 0 },
+		});
+		const box = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+			const role = this.getAttribute("role");
+			return { left: 0, right: role === "tablist" ? 200 : role === "presentation" ? 230 : 205 } as DOMRect;
+		});
+		onTestFinished(() => {
+			box.mockRestore();
+			for (const key of ["scrollWidth", "clientWidth", "scrollLeft"])
+				Reflect.deleteProperty(HTMLElement.prototype, key);
+		});
+		await mount(
+			<Host
+				initial="b"
+				items={[{ id: "b", label: "B", closeLabel: "Close B", onClose: () => {} }]}
+				onChange={() => {}}
+			/>,
+		);
+		expect(document.querySelector('[role="tablist"]')?.scrollLeft).toBe(30);
 	});
 
 	it("closes a tab from its ✕ or with Delete on it, and keeps the ✕ out of the tab list's reading and Tab order", async () => {

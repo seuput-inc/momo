@@ -12,10 +12,12 @@ import { LiveAgents } from "../agents/LiveAgents";
 
 // The docked column travels with the views (PanelContainer loads both at once): a phone never docks the panel.
 export { PanelDockControls } from "./PanelDock";
+export { PanelStrip } from "./PanelStrip";
 
 import { BotChats } from "../bots/BotChats";
 import { BotInspectorHome } from "../bots/BotInspectorHome";
 import { BotSettings } from "../bots/BotSettings";
+import { RoomPanel } from "../bots/rooms/RoomPanel";
 import { EmptyState, ErrorDetail, SkeletonRows } from "../common";
 import { DiffPanel } from "../panels/DiffPanel";
 import { FilesPanel } from "../panels/FilesPanel";
@@ -65,6 +67,7 @@ export function PanelView({ panelTab, subagent, plugin = null }: PanelViewProps)
 					{panelTab === "bot-chats" ? <BotChats bot={bot} /> : <BotSettings bot={bot} />}
 				</div>
 			)}
+			{(panelTab === "room-items" || panelTab === "room-members") && <RoomPanel view={panelTab} />}
 			{panelTab === "subagent" && <SubagentPanel subagent={subagent} />}
 			{panelTab === "plugin" && <PluginPanelSlot panel={plugin} />}
 		</>

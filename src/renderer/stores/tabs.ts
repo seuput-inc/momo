@@ -456,6 +456,8 @@ let routedVersion = 0;
 /** The person's own picks of a tab: what main brings forward for an older one gives way (`applyTabList`). */
 let picks = 0;
 let turningItself = false;
+/** How many picks the person made so far: a session on screen that changed with no new one is the window's own turn. */
+export const tabPicks = (): number => picks;
 function countPick(): void {
 	if (!turningItself) picks += 1;
 }
@@ -1733,8 +1735,6 @@ export interface TabsStore {
 	/** Reopen the most recently closed tab's session where it ran. The entry stays when the
 	 * reopen fails, so the user can retry. Returns the tab id, or null. */
 	reopenClosedTab: () => Promise<string | null>;
-	/** Focus the tab at a 1-based strip position (⌘1…⌘8) or the last one (⌘9). */
-	switchTabAt: (position: number | "last") => Promise<void>;
 	/** Insert tabs in their current order at a 0-based index after removing them; main keeps the order for ⌘1…⌘9 and the saved layout. */
 	moveTab: (id: string | readonly string[], toIndex: number) => Promise<void>;
 	reset: () => void;
@@ -2723,12 +2723,6 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		await saveTabOrder(tabs);
 	},
 
-	switchTabAt: async position => {
-		const strip = stripTabsOf(get());
-		const target = position === "last" ? strip.at(-1) : strip[position - 1];
-		if (target) await get().switchTab(target.id);
-	},
-
 	applyTabStatus: payload => {
 		if (isTabClosed(payload.tabId)) return;
 		statusPushes += 1;
@@ -3260,7 +3254,7 @@ export function useSessionTabs(): void {
 	}, []);
 }
 
-/** Leave any open destination page (Settings, Bots, Inbox, etc.) and focus `tabId` in this window. */
+/** Leave any open page (Settings, the inbox, a group's or a bot's tab) and focus `tabId` in this window. */
 export const focusSessionTab = (tabId: string): Promise<void> => {
 	useUiStore.getState().closeDestination();
 	return useTabsStore.getState().switchTab(tabId);

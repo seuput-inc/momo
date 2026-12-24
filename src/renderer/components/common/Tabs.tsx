@@ -218,14 +218,14 @@ export function Tabs({
 		});
 	};
 
-	// The chosen tab stays in view when the row scrolls.
+	// The chosen tab stays in view when the row scrolls, its ✕ included.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: re-runs when the chosen tab changes.
 	useEffect(() => {
 		const list = listRef.current;
 		const tab = list?.querySelector<HTMLElement>('[aria-selected="true"]');
 		if (!list || !tab || list.scrollWidth <= list.clientWidth) return;
 		const box = list.getBoundingClientRect();
-		const at = tab.getBoundingClientRect();
+		const at = (tab.closest('[role="tablist"] > [role="presentation"]') ?? tab).getBoundingClientRect();
 		if (at.left < box.left) list.scrollLeft -= box.left - at.left;
 		else if (at.right > box.right) list.scrollLeft += at.right - box.right;
 	}, [activeId]);

@@ -1,12 +1,21 @@
 import { useLayoutEffect, useRef } from "react";
-import { type Bot, itemsNeedingYou } from "../../shared/bots";
+import { type Bot, itemsNeedingYou, type Room } from "../../shared/bots";
 import { useBotsAvailable } from "../lib/bots-source";
+import { pageTabId } from "../lib/page-tab-memory";
 import { botOfFolder, botOfSession, listedBotItems, useBotsStore } from "../stores/bots";
 import { useTabsStore } from "../stores/tabs";
-import { type PanelView, PROJECT_DEFAULT_VIEW, panelEditorDirty, useUiStore } from "../stores/ui";
+import { type PanelView, PROJECT_DEFAULT_VIEW, panelEditorDirty, shownRoom, useUiStore } from "../stores/ui";
 
+/** The page tab of the bot group the panel follows (`room:<id>`), whether or not its room was read yet; else null. */
+export const useInspectorRoom = (): string | null => useUiStore(s => (panelEditorDirty(s) ? null : shownRoom(s)));
+
+const roomOf = (rooms: readonly Room[] | undefined, tab: string) =>
+	rooms?.find(room => pageTabId("room", room.id) === tab);
+
+/** The bot whose chat the panel follows; none beside a group's room or a project's session. */
 export function useInspectorBot() {
-	const enabled = useBotsAvailable();
+	const room = useInspectorRoom();
+	const enabled = useBotsAvailable() && !room;
 	// The panel pins to the tab whose unsaved Files edits it draws; a Files pane of the split keeps its own.
 	const pinned = useUiStore(s => (panelEditorDirty(s) ? s.fileEditTabId : null));
 	const tab = useTabsStore(s => s.tabs.find(tab => tab.id === (pinned ?? s.activeTabId)));
@@ -19,14 +28,26 @@ export function useInspectorBot() {
 
 /**
  * The bot items waiting on the owner's answer in the chat the panel follows (Orca's `useBotNeedsYouCount`): the count
- * the panel's toggle carries while the panel is closed, the same rule as the sidebar's bot row (`useBotFacts`).
+ * the panel's toggle carries while the panel is closed, the same rule as the sidebar's bot row (`useBotFacts`). A
+ * group's room counts all its members'.
  */
 export function useInspectorNeedsYou(): number {
 	const bot = useInspectorBot();
-	return useBotsStore(s =>
-		bot ? itemsNeedingYou(listedBotItems(s.state, bot.device, bot.id), null, Date.now()).length : 0,
-	);
+	const room = useInspectorRoom();
+	return useBotsStore(s => {
+		const members = room && roomOf(s.state.rooms, room)?.members;
+		const bots = members ? s.state.bots.filter(entry => members.includes(entry.id)) : bot ? [bot] : [];
+		return bots.reduce(
+			(count, { device, id }) =>
+				count + itemsNeedingYou(listedBotItems(s.state, device, id), null, Date.now()).length,
+			0,
+		);
+	});
 }
+
+/** The view the panel opens on, by what it follows (`useChatInspector`'s key). */
+const firstView = (key: string): PanelView =>
+	key.startsWith("room:") ? "room-items" : key ? "bot-home" : PROJECT_DEFAULT_VIEW;
 
 const inspectorKey = (bot: Pick<Bot, "id" | "device"> | undefined) => (bot ? `${bot.device ?? ""}\u0000${bot.id}` : "");
 
@@ -51,10 +72,13 @@ export function revealBotPanel(bot: Pick<Bot, "id" | "device">): void {
 	} else wantedKey = key;
 }
 
-/** The shell stays mounted when the panel is closed. Keep its view and fold for each bot, apart from ordinary chats. */
+/**
+ * The shell stays mounted when the panel is closed. Keep its view and fold for each bot and each bot group, apart from
+ * ordinary chats.
+ */
 export function useChatInspector(compact: boolean) {
 	const bot = useInspectorBot();
-	const key = inspectorKey(bot);
+	const key = useInspectorRoom() ?? inspectorKey(bot);
 	const dirty = useUiStore(panelEditorDirty);
 	const previous = useRef("");
 	const choices = useRef(new Map<string, { panelTab: PanelView; panelVisible: boolean }>());
@@ -64,13 +88,11 @@ export function useChatInspector(compact: boolean) {
 		if (key === previous.current) return;
 		const { panelTab, panelVisible } = useUiStore.getState();
 		choices.current.set(previous.current, {
-			panelTab: panelTab === "subagent" ? (previous.current ? "bot-home" : PROJECT_DEFAULT_VIEW) : panelTab,
+			panelTab: panelTab === "subagent" ? firstView(previous.current) : panelTab,
 			panelVisible,
 		});
 		previous.current = key;
-		useUiStore.setState(
-			choices.current.get(key) ?? { panelTab: key ? "bot-home" : PROJECT_DEFAULT_VIEW, panelVisible: !compact },
-		);
+		useUiStore.setState(choices.current.get(key) ?? { panelTab: firstView(key), panelVisible: !compact });
 		// A request for this bot's panel made while another chat was shown; another bot's chat drops it (a chat that
 		// is no bot's, such as a tab on its way to the bot's chat, keeps it).
 		if (key && wantedKey === key) showBotHome();

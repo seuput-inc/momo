@@ -1,5 +1,5 @@
 /**
- * Every bot's facts (`botFacts`) for the surfaces outside the sidebar (the Bots page, the palette, the composer's
+ * Every bot's facts (`botFacts`) for the surfaces outside the sidebar (a bot's tab, the palette, the composer's
  * `@` list): its chats from the session list, each read by the one run rule (`sessionRun` over the computer's
  * summaries, as the sidebar's rows read them), and its items set to Needs you.
  */

@@ -111,13 +111,19 @@ it("keeps native caption actions available while setup disables app controls", a
 	expect(native.minimize).toHaveBeenCalledOnce();
 });
 
-it("navigates destination history and offers panel opening only for a session with a closed panel", async () => {
+it("navigates destination history and offers panel opening only beside a chat with a closed panel", async () => {
 	const unsubscribe = installTabHistory();
 	try {
 		await show();
 		expect(button("hotkeys.row.navBack").disabled).toBe(true);
 		await act(async () => useUiStore.setState({ destination: "settings" }));
 		expect(document.querySelector("[data-tour=panel]")).toBeNull();
+		// A group's room is a chat with a panel of its own; a bot's page is those views itself.
+		await act(async () => useUiStore.setState({ destination: "tab", pageTab: "bot:ada" }));
+		expect(document.querySelector("[data-tour=panel]")).toBeNull();
+		await act(async () => useUiStore.setState({ pageTab: "room:r1" }));
+		expect(document.querySelector("[data-tour=panel]")).not.toBeNull();
+		await act(async () => useUiStore.setState({ destination: "settings", pageTab: null }));
 		await act(async () => button("hotkeys.row.navBack").click());
 		expect(useUiStore.getState().destination).toBe("session");
 		await act(async () => button("titlebar.sidePanel").click());

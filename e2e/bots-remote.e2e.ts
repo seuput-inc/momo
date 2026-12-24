@@ -13,6 +13,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { openBotTab } from "./bot-tab";
 import { initRepo } from "./fixture/test-repos";
 import { controlToolCaller, cssString, exitApp, openedSessions, untilAnswered } from "./harness";
 import {
@@ -161,12 +162,10 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 		await expect(row.getByRole("button", { name: "Courier Home chat", exact: true })).toBeVisible();
 		await expect(b.locator(`[data-device-group=${JSON.stringify(courier.folder)}]`)).toHaveCount(0);
 		await b.screenshot({ path: "test-results/bots-remote-listed.png", scale: "css", animations: "disabled" });
-		await b.locator("[data-sidebar-bots-open]").click();
-		const pageRow = b.locator(`[data-bots-page-row="${courier.id}"]`);
-		await expect(pageRow.locator(`[data-bot-owner="${deviceId}"]`)).toHaveText("Studio");
+		await expect(await openBotTab(b, courier.id)).toContainText("Studio");
 
 		// Its chat opens on A, as a tab of A on the bot's home chat.
-		await pageRow.click();
+		await row.locator(`[data-bot-row="${courier.id}"]`).click();
 		await until(
 			async () =>
 				(await b.evaluate(() => window.omp.tabs.list())).some(
@@ -205,13 +204,12 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 		);
 		const offline = await b.evaluate(() => window.omp.bots.command({ action: "get" }));
 		expect(offline.remote?.[0]?.bots.map(known => known.id).sort()).toEqual([courier.id, old.id].sort());
-		await b.locator("[data-sidebar-bots-open]").click();
-		await expect(pageRow.locator("[data-bot-offline]")).toHaveText("Studio · offline");
+		const pane = await openBotTab(b, courier.id);
+		await expect(pane.locator("[data-bot-offline-banner]")).toBeVisible();
 		await expect(
 			b.evaluate(id => window.omp.bots.command({ action: "update", id, paused: true }), courier.id),
 		).rejects.toThrow(/offline/);
 		await b.screenshot({ path: "test-results/bots-remote-offline.png", scale: "css", animations: "disabled" });
-		await b.getByRole("button", { name: "Back to session", exact: true }).click();
 		await expect(row.locator("[data-bot-offline]")).toBeVisible();
 		await proxy.restore();
 		const legacyRow = b.locator(`[data-bot-entry="${old.id}"]`);

@@ -524,6 +524,10 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // of a pick on the first screen, so none of it can load later: measured 2,343,824 locally (+7,279 bytes over 2,336,545).
 // The guards its review asked for (a newest pick over a late list, a called-off open's view) are on that path too; what
 // saves and copies a picture (lib/image-bytes.ts) loads with the first use instead: measured 2,342,287 locally.
+// A bot group's room and a bot's page as tabs of the strip (#1019, 25 Dec 2026), in place of the Bots page: which are open
+// and their places (`stores/page-tabs.ts`, `lib/strip-tabs.ts`) are read by ⌘W, the tab keys and the history, all on the
+// first screen. What they show (`PageTabArea.tsx`), their keeper and the reorder load later: measured 2,343,516 locally,
+// inside the budget, which stays.
 const WEB_FIRST_SCREEN_JS_BYTES = 2_344_000;
 
 // out/preload/tauri.js is a classic script the Tauri host injects into every page before its own
