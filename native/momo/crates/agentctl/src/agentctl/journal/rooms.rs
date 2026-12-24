@@ -2,15 +2,16 @@
 //! a named set of bots and the one room they talk in with the owner. Kept in `<userData>/rooms.json` beside the items
 //! (mode 0o600, one JSON array, written whole on every change); a room keeps its newest `MESSAGES_KEPT` posts.
 //!
-//! A post records which members it asked to reply (`turns`) and how each one went; a member's own chat is its bot's
-//! home chat, so `seen` says up to which post each member has been shown the room.
+//! A post records which members it asked to reply (`turns`) and how each one went. A member answers in a chat of its
+//! own for this room (`threads`), never its home chat; `seen` says up to which post that chat has been shown the room.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use super::{read_array, write_text};
+use crate::agentctl::rules::rooms::{DEPTH_DEFAULT, HANDOFFS_DEFAULT};
 
 /// Posts a room keeps.
 pub const MESSAGES_KEPT: usize = 200;
@@ -25,11 +26,34 @@ pub struct RoomTurn {
     pub bot: String,
     /// Its name when it was asked.
     pub name: String,
-    /// `asked`, `replied`, `stopped` or `failed`.
+    /// `asked`, `replied`, `passed` (nothing to add), `stopped` or `failed`.
     pub state: String,
     pub at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The question reached its chat; until then an `asked` turn waits (for its earlier turn, or a relaunch).
+    #[serde(skip_serializing_if = "is_false")]
+    pub delivered: bool,
+    /// It posted with `momo_room` in this turn, so its final words are not posted again.
+    #[serde(skip_serializing_if = "is_false")]
+    pub posted: bool,
+    /// Members this turn handed to, in all its posts.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub handed: u32,
+}
+
+impl RoomTurn {
+    pub fn open(&self) -> bool {
+        self.state == "asked"
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -46,30 +70,56 @@ pub struct RoomMessage {
     pub text: String,
     /// The members this post asked to reply.
     pub turns: Vec<RoomTurn>,
-    /// Hand-offs from the owner's post to this one: a bot's @mention asks another member only while it is under
-    /// `HOPS_MAX`, so two bots never call each other forever.
+    /// Replies from the owner's post to this one; `rules::rooms::Budget` ends the chain by it.
     pub hops: u32,
+    /// The `seq` of the post its chain began with (its own for the owner's); 0 on a post from before chains.
+    #[serde(skip_serializing_if = "is_none_seq")]
+    pub root: u64,
 }
 
-/// Hand-offs one owner post may set off.
-pub const HOPS_MAX: u32 = 3;
+fn is_none_seq(value: &u64) -> bool {
+    *value == 0
+}
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RoomRecord {
     pub id: String,
     pub name: String,
     /// Its bots' ids.
     pub members: Vec<String>,
-    /// Who replies to the owner's post: `all`, `mentions` (only those it @mentions) or `bot:<id>` (that one, and any
-    /// it @mentions).
+    /// Who replies to an owner's post that mentions nobody: `all`, `mentions` (nobody) or `bot:<id>` (the leader).
     pub reply_mode: String,
     pub created_at: String,
     pub messages: Vec<RoomMessage>,
     /// The newest `seq` given.
     pub last_seq: u64,
-    /// Per member (bot id): the newest post it has been shown.
+    /// Per member (bot id): the newest post its chat for this room has been shown.
     pub seen: BTreeMap<String, u64>,
+    /// Per member of this computer (bot id): its chat for this room, made on its first question.
+    pub threads: BTreeMap<String, String>,
+    /// How many times in a row one bot may call the next (`rules::rooms::DEPTH_MAX` at most, 0: never).
+    pub max_handoff_depth: u32,
+    /// Members one turn may call (`rules::rooms::HANDOFFS_MAX` at most).
+    pub max_handoffs_per_turn: u32,
+}
+
+impl Default for RoomRecord {
+    fn default() -> RoomRecord {
+        RoomRecord {
+            id: String::new(),
+            name: String::new(),
+            members: Vec::new(),
+            reply_mode: String::new(),
+            created_at: String::new(),
+            messages: Vec::new(),
+            last_seq: 0,
+            seen: BTreeMap::new(),
+            threads: BTreeMap::new(),
+            max_handoff_depth: DEPTH_DEFAULT,
+            max_handoffs_per_turn: HANDOFFS_DEFAULT,
+        }
+    }
 }
 
 impl RoomRecord {
@@ -77,10 +127,62 @@ impl RoomRecord {
     pub fn post(&mut self, mut message: RoomMessage) -> u64 {
         self.last_seq += 1;
         message.seq = self.last_seq;
+        if message.root == 0 {
+            message.root = message.seq;
+        }
         self.messages.push(message);
         let extra = self.messages.len().saturating_sub(MESSAGES_KEPT);
         self.messages.drain(..extra);
         self.last_seq
+    }
+
+    /// The turns still open, newest post last; `bot`: only that member's.
+    pub fn open_turns<'a>(
+        &'a self,
+        bot: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'a RoomMessage, &'a RoomTurn)> {
+        self.messages.iter().flat_map(move |message| {
+            message
+                .turns
+                .iter()
+                .filter(move |turn| turn.open() && bot.is_none_or(|bot| turn.bot == bot))
+                .map(move |turn| (message, turn))
+        })
+    }
+
+    pub fn open_turns_mut<'a>(
+        &'a mut self,
+        bot: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a mut RoomTurn> {
+        self.messages
+            .iter_mut()
+            .flat_map(|message| message.turns.iter_mut())
+            .filter(move |turn| turn.open() && bot.is_none_or(|bot| turn.bot == bot))
+    }
+
+    /// Asks the bots made in the chain that began at `root`.
+    pub fn chain_asks(&self, root: u64) -> usize {
+        self.messages
+            .iter()
+            .filter(|message| message.root == root && message.author != "owner")
+            .map(|message| message.turns.len())
+            .sum()
+    }
+
+    /// Forgets what the room kept for a member that left; the group's leader falls to the first member left.
+    pub fn drop_member(&mut self, bot: &str) {
+        self.members.retain(|member| member != bot);
+        self.seen.remove(bot);
+        self.threads.remove(bot);
+        for turn in self.open_turns_mut(Some(bot)) {
+            turn.state = "stopped".to_owned();
+        }
+        if self.reply_mode == format!("bot:{bot}") {
+            self.reply_mode = self
+                .members
+                .first()
+                .map_or_else(|| "all".to_owned(), |first| format!("bot:{first}"));
+        }
     }
 }
 
@@ -91,7 +193,8 @@ pub struct Rooms {
 }
 
 impl Rooms {
-    /// Loads `file` (None: memory only); a record without an id or a name is left out.
+    /// Loads `file` (None: memory only); a record without an id or a name is left out. A question an older Momo put in
+    /// a home chat is not followed here: its turn reads stopped.
     pub fn new(file: Option<PathBuf>) -> Rooms {
         let rooms = file
             .as_deref()
@@ -100,6 +203,14 @@ impl Rooms {
             .into_iter()
             .filter_map(|room| serde_json::from_value::<RoomRecord>(room).ok())
             .filter(|room| !room.id.is_empty() && !room.name.is_empty())
+            .map(|mut room| {
+                for message in room.messages.iter_mut().filter(|message| message.root == 0) {
+                    for turn in message.turns.iter_mut().filter(|turn| turn.open()) {
+                        turn.state = "stopped".to_owned();
+                    }
+                }
+                room
+            })
             .collect();
         Rooms { file, rooms }
     }
@@ -139,16 +250,30 @@ impl Rooms {
         Some(removed)
     }
 
+    /// The chats of `bot` moved with its folder: its room chats follow.
+    pub fn move_threads(&mut self, bot: &str, moved: &HashMap<String, String>) {
+        let mut changed = false;
+        for thread in self
+            .rooms
+            .iter_mut()
+            .filter_map(|room| room.threads.get_mut(bot))
+        {
+            if let Some(new) = moved.get(thread) {
+                thread.clone_from(new);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save();
+        }
+    }
+
     /// A deleted bot leaves every group it was in.
     pub fn remove_bot(&mut self, bot: &str) {
         let mut changed = false;
         for room in &mut self.rooms {
             if room.members.iter().any(|member| member == bot) {
-                room.members.retain(|member| member != bot);
-                room.seen.remove(bot);
-                if room.reply_mode == format!("bot:{bot}") {
-                    room.reply_mode = "all".to_owned();
-                }
+                room.drop_member(bot);
                 changed = true;
             }
         }

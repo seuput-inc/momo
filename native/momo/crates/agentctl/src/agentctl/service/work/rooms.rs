@@ -1,16 +1,17 @@
 //! Bot groups and their rooms (Orca's bot groups, `BotGroupChat.tsx`, `BotGroupReplyPicker.tsx`,
 //! `BotGroupMembersDialog.tsx`, `shared/bots/bot-group.ts`, re-implemented; control-tools.md › Bots, items and rooms).
 //!
-//! - The owner makes a group of bots (`roomCreate {name, bots}`), renames it, changes its members or who replies
-//!   (`roomUpdate {id, name?, bots?, replyMode?}`) and deletes it (`roomDelete`): the bots and their chats stay.
-//! - The owner's post (`roomPost {id, text, messageId}`; a repeat of one message id posts once) asks the members its
-//!   reply mode names: all of them, only those it @mentions, or one bot and any it @mentions. A member is asked in
-//!   its bot's home chat by a mail that starts a turn, carrying the room's posts since that member last read it
-//!   (`CONTEXT_MAX` characters, the oldest dropped first).
-//! - A member answers with `momo_room {"action":"post"}` from its bot's chat, or posts nothing when it has nothing
-//!   to add. Its post @mentioning another member asks that one too, while the chain from the owner's post is under
-//!   `HOPS_MAX` hand-offs, so two bots never call each other forever.
-//! - Stop (`roomStop {id}`) ends every ask still open; a member chat at work is stopped.
+//! - The owner makes a group of bots (`roomCreate {name, bots, replyMode?, maxHandoffDepth?, maxHandoffsPerTurn?}`),
+//!   changes any of these (`roomUpdate {id, …}`) and deletes it (`roomDelete`): the bots and their chats stay.
+//! - The owner's post (`roomPost {id, text, messageId}`; a repeat of one message id posts once) asks exactly the members
+//!   it @mentions, everyone on `@all` / `@전체`, and with no mention who the reply mode names (`rules::rooms`). They are
+//!   asked together, each in its own chat for the room (`room_runs.rs`), with the room's posts since that chat last
+//!   read it (`CONTEXT_MAX` characters, the oldest dropped first).
+//! - A member's answer is its turn's last words; `momo_room {"action":"post"}` posts at any other time. A member it
+//!   @mentions is asked next, while `rules::rooms::Budget` lasts, so bots never call each other forever.
+//! - Stop (`roomStop {id, bot?}`) ends every ask still open, or that bot's.
+
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -20,41 +21,34 @@ use super::super::host::Deadline;
 use super::super::types::{ControlTab, RoomArgs};
 use super::bots::new_id;
 use super::bots_share::AskedRoom;
-use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::rooms::{HOPS_MAX, MEMBERS_MAX, RoomMessage, RoomRecord, RoomTurn};
+use super::room_runs::Said;
+use crate::agentctl::journal::bots::{BotRecord, specialty};
+use crate::agentctl::journal::rooms::{MEMBERS_MAX, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
+use crate::agentctl::rules::rooms::{
+    DEPTH_DEFAULT, DEPTH_MAX, HANDOFFS_DEFAULT, HANDOFFS_MAX, mentions, repliers,
+};
 use crate::aimemory::value::iso;
 
 /// A group's name, at most.
 const NAME_MAX: usize = 80;
 /// One post, at most.
-const POST_MAX: usize = 20_000;
+pub(super) const POST_MAX: usize = 20_000;
 /// The room's earlier posts a member is shown with an ask, at most (Orca's `BOT_GROUP_CONTEXT_MAX`).
 const CONTEXT_MAX: usize = 24_000;
 /// Posts `read` shows unless told otherwise, and at most.
 const READ_DEFAULT: usize = 20;
 const READ_MAX: usize = 200;
 
-/// Whether `text` names `name` as `@name` (any case), not as the start of a longer word.
-fn mentions(text: &str, name: &str) -> bool {
-    let text = text.to_lowercase();
-    let needle = format!("@{}", name.to_lowercase());
-    text.match_indices(&needle).any(|(at, _)| {
-        text[at + needle.len()..]
-            .chars()
-            .next()
-            .is_none_or(|next| !next.is_alphanumeric())
-    })
-}
-
 /// A group's member: one of this computer's bots, or a paired host's from the copy kept of it (`device`; orca-bots-
 /// remote, Orca's `bot-group-remote.ts:57-140`: a group with another computer's bots lives on this one).
 #[derive(Clone, Debug)]
-struct Member {
-    id: String,
-    name: String,
-    home: Option<String>,
-    device: Option<String>,
+pub(super) struct Member {
+    pub id: String,
+    pub name: String,
+    pub device: Option<String>,
+    /// What it is for, in one line (`SOUL.md`'s first paragraph).
+    pub role: Option<String>,
 }
 
 impl Member {
@@ -62,8 +56,8 @@ impl Member {
         Member {
             id: bot.id.clone(),
             name: bot.name.clone(),
-            home: bot.home.clone(),
             device: None,
+            role: specialty(Path::new(&bot.folder)),
         }
     }
 
@@ -72,25 +66,10 @@ impl Member {
         Some(Member {
             id: text("id")?,
             name: text("name")?,
-            home: text("home"),
             device: Some(device.to_owned()),
+            role: text("specialty").filter(|role| !role.is_empty()),
         })
     }
-}
-
-/// Who replies to the owner's post under `mode` (`all`, `mentions`, `bot:<id>`).
-fn repliers<'a>(mode: &str, members: &'a [Member], text: &str) -> Vec<&'a Member> {
-    members
-        .iter()
-        .filter(|member| match mode {
-            "all" => true,
-            "mentions" => mentions(text, &member.name),
-            other => {
-                other.strip_prefix("bot:") == Some(member.id.as_str())
-                    || mentions(text, &member.name)
-            }
-        })
-        .collect()
 }
 
 /// A post as one line of the room's history.
@@ -118,13 +97,109 @@ fn fit(lines: Vec<String>) -> String {
     kept.join("\n")
 }
 
-/// A group's question to a member's home chat: a mail that starts a turn and says how to answer in the room.
-fn room_mail(id: &str, room: &str, from: &str, text: &str, now: f64) -> Mail {
-    let mut mail = Mail::new(id, "momo", from, "", MailKind::Question, text, now);
-    mail.instruction = Some(format!(
-        "Answer in the room with momo_room {{\"action\":\"post\",\"room\":\"{room}\",\"text\":…}}; post nothing when you have nothing to add."
-    ));
-    mail
+/// Who is in the group, one line each: the name, who leads, what it is for. The leader is also told how to share work
+/// out, since the owner's words come to it first.
+fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
+    let leads = |member: &Member| room.reply_mode == format!("bot:{}", member.id);
+    let mut lines = vec!["Members:".to_owned()];
+    for member in members {
+        let mut marks = Vec::new();
+        if member.id == bot.id {
+            marks.push("you");
+        }
+        if leads(member) {
+            marks.push("leads");
+        }
+        let marks = if marks.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", marks.join(", "))
+        };
+        let role = member.role.as_deref().map(|role| format!(": {role}"));
+        lines.push(format!(
+            "- {}{marks}{}",
+            member.name,
+            role.unwrap_or_default()
+        ));
+    }
+    if leads(bot) && members.len() > 1 && room.max_handoff_depth > 0 {
+        lines.push(format!(
+            "You lead: do your own part yourself, and give a part that fits another member's role to it by writing \
+             @its name and the task in your answer. When you need its result to sum up for the owner, ask it to end \
+             with @{}.",
+            bot.name
+        ));
+    }
+    lines.join("\n")
+}
+
+/// What a member is told with the question of post `seq`: the post, who is in the group (each time: members, the leader
+/// and roles change), and the room since it last read it. None once the room no longer keeps the post. `chat`: its own
+/// chat for the room, whose first question also brings its own earlier posts, which a chat made anew never saw.
+pub(super) fn ask_text(
+    room: &RoomRecord,
+    seq: u64,
+    bot: &Member,
+    members: &[Member],
+    chat: bool,
+) -> Option<String> {
+    let post = room.messages.iter().find(|message| message.seq == seq)?;
+    let seen = room.seen.get(&bot.id).copied();
+    let first = chat && seen.is_none();
+    let earlier = fit(room
+        .messages
+        .iter()
+        .filter(|message| {
+            message.seq > seen.unwrap_or(0)
+                && message.seq < seq
+                && (first || message.author != bot.id)
+        })
+        .map(line_of)
+        .collect());
+    let mut text = format!(
+        "In the group “{}” (room {}), {}\n\n{}",
+        room.name,
+        room.id,
+        line_of(post),
+        roster(room, bot, members)
+    );
+    if !earlier.is_empty() {
+        text.push_str(&format!(
+            "\n\nEarlier in the room since you last read it:\n{earlier}"
+        ));
+    }
+    Some(text)
+}
+
+/// A group's question to a member: a mail that starts a turn.
+pub(super) fn room_mail(id: &str, from: &str, text: &str, now: f64) -> Mail {
+    Mail::new(id, "momo", from, "", MailKind::Question, text, now)
+}
+
+/// A whole number of the owner's between 0 (`least`) and `most`; None when the request leaves it out.
+fn limit_of(request: &Value, key: &str, least: u32, most: u32) -> R<Option<u32>> {
+    let Some(value) = request.get(key).filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    match value.as_u64().and_then(|value| u32::try_from(value).ok()) {
+        Some(value) if (least..=most).contains(&value) => Ok(Some(value)),
+        _ => fail(format!("{key} is a whole number from {least} to {most}.")),
+    }
+}
+
+/// The reply mode the owner picked, checked against the group's members.
+fn mode_of(mode: Option<String>, members: &[String]) -> R<Option<String>> {
+    let Some(mode) = mode else { return Ok(None) };
+    let valid = mode == "all"
+        || mode == "mentions"
+        || mode
+            .strip_prefix("bot:")
+            .is_some_and(|bot| members.iter().any(|member| member == bot));
+    if valid {
+        Ok(Some(mode))
+    } else {
+        fail("replyMode is all, mentions or bot:<a member's id>.")
+    }
 }
 
 impl AgentControl {
@@ -189,6 +264,8 @@ impl AgentControl {
                 .iter()
                 .any(|room| room.id != except && room.name.to_lowercase() == name.to_lowercase())
         };
+        let depth = limit_of(request, "maxHandoffDepth", 0, DEPTH_MAX)?;
+        let handoffs = limit_of(request, "maxHandoffsPerTurn", 1, HANDOFFS_MAX)?;
         match request.get("action").and_then(Value::as_str).unwrap_or("") {
             "roomCreate" => {
                 let Some(name) = name else {
@@ -203,11 +280,16 @@ impl AgentControl {
                     .cloned()
                     .unwrap_or_default();
                 let members = self.room_members(&keys)?;
+                // The first bot picked leads: it answers what the owner asks nobody by name.
+                let reply_mode = mode_of(text("replyMode"), &members)?
+                    .unwrap_or_else(|| format!("bot:{}", members[0]));
                 self.rooms().add(RoomRecord {
                     id: new_id("room"),
                     name,
                     members,
-                    reply_mode: "all".to_owned(),
+                    reply_mode,
+                    max_handoff_depth: depth.unwrap_or(DEPTH_DEFAULT),
+                    max_handoffs_per_turn: handoffs.unwrap_or(HANDOFFS_DEFAULT),
                     created_at: iso(self.now().max(0.0) as u64),
                     ..RoomRecord::default()
                 });
@@ -225,56 +307,54 @@ impl AgentControl {
                     Some(keys) => Some(self.room_members(keys)?),
                     None => None,
                 };
-                let mode = text("replyMode");
-                if let Some(mode) = &mode {
-                    let known = members.as_ref().unwrap_or(&room.members);
-                    let valid = mode == "all"
-                        || mode == "mentions"
-                        || mode
-                            .strip_prefix("bot:")
-                            .is_some_and(|bot| known.iter().any(|member| member == bot));
-                    if !valid {
-                        return fail("replyMode is all, mentions or bot:<a member's id>.");
-                    }
+                let mode = mode_of(text("replyMode"), members.as_ref().unwrap_or(&room.members))?;
+                let leaving: Vec<String> = members.as_ref().map_or_else(Vec::new, |members| {
+                    let gone = room.members.iter().filter(|bot| !members.contains(bot));
+                    gone.cloned().collect()
+                });
+                for bot in &leaving {
+                    self.stop_turns(&room, Some(bot)).await;
                 }
                 self.rooms().change(&room.id, |record| {
                     if let Some(name) = name {
                         record.name = name;
                     }
                     if let Some(members) = members {
-                        record.seen.retain(|bot, _| members.contains(bot));
-                        if record
-                            .reply_mode
-                            .strip_prefix("bot:")
-                            .is_some_and(|bot| !members.iter().any(|member| member == bot))
-                        {
-                            record.reply_mode = "all".to_owned();
-                        }
                         record.members = members;
+                        for bot in &leaving {
+                            record.drop_member(bot);
+                        }
                     }
                     if let Some(mode) = mode {
                         record.reply_mode = mode;
                     }
+                    if let Some(depth) = depth {
+                        record.max_handoff_depth = depth;
+                    }
+                    if let Some(handoffs) = handoffs {
+                        record.max_handoffs_per_turn = handoffs;
+                    }
                 });
             }
             "roomDelete" => {
-                if self.rooms().remove(&id).is_none() {
+                let Some(room) = self.rooms().find(&id).cloned() else {
                     return fail("That group is gone.");
-                }
+                };
+                self.stop_turns(&room, None).await;
+                self.rooms().remove(&room.id);
             }
             "roomPost" => {
-                self.room_post(&id, &text("text").unwrap_or_default(), text("messageId"))
-                    .await?;
+                self.room_post(&id, &text("text").unwrap_or_default(), text("messageId"))?;
             }
-            "roomStop" => self.room_stop(&id).await?,
+            "roomStop" => self.room_stop(&id, text("bot").as_deref()).await?,
             other => return fail(format!("bots: no action {other}")),
         }
         self.bots_changed();
         Ok(())
     }
 
-    /// The owner's post: kept, then each member its reply mode names is asked.
-    async fn room_post(&self, id: &str, text: &str, message_id: Option<String>) -> R<()> {
+    /// The owner's post: kept, then each member it names, or the reply mode does, is asked.
+    fn room_post(&self, id: &str, text: &str, message_id: Option<String>) -> R<()> {
         if text.is_empty() {
             return fail("A post needs text.");
         }
@@ -302,15 +382,17 @@ impl AgentControl {
             ..RoomMessage::default()
         };
         let members = self.room_members_of(&room);
-        let asked: Vec<Member> = repliers(&room.reply_mode, &members, text)
+        let ids: Vec<&str> = members.iter().map(|member| member.id.as_str()).collect();
+        let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
+        let asked = repliers(&room.reply_mode, &ids, &mentions(text, &names))
             .into_iter()
-            .cloned()
+            .map(|index| members[index].clone())
             .collect();
-        self.room_ask(&room.id, message, &asked, now).await
+        self.room_ask(&room.id, message, asked)
     }
 
     /// The room's members, in member order: this computer's bots, and a paired host's from the copy kept of it.
-    fn room_members_of(&self, room: &RoomRecord) -> Vec<Member> {
+    pub(super) fn room_members_of(&self, room: &RoomRecord) -> Vec<Member> {
         room.members
             .iter()
             .filter_map(|member| {
@@ -323,138 +405,10 @@ impl AgentControl {
             .collect()
     }
 
-    /// Posts `message` and asks each of `asked` to reply to it.
-    async fn room_ask(
-        &self,
-        room_id: &str,
-        message: RoomMessage,
-        asked: &[Member],
-        now: f64,
-    ) -> R<()> {
-        let Some(room) = self.rooms().change(room_id, |record| {
-            record.post(message);
-        }) else {
-            return fail("That group is gone.");
-        };
-        let Some(posted) = room.messages.last().cloned() else {
-            return Ok(());
-        };
-        let mut turns: Vec<RoomTurn> = Vec::new();
-        for member in asked {
-            turns.push(self.ask_member(&room, member, &posted, now).await);
-        }
-        if !turns.is_empty() {
-            self.rooms().change(room_id, |record| {
-                for turn in &turns {
-                    if turn.state == "asked" {
-                        record.seen.insert(turn.bot.clone(), posted.seq);
-                    }
-                }
-                if let Some(message) = record
-                    .messages
-                    .iter_mut()
-                    .find(|message| message.seq == posted.seq)
-                {
-                    message.turns.extend(turns);
-                }
-            });
-        }
-        Ok(())
-    }
-
-    /// Asks one member, in its bot's home chat, to reply to `post`: the room's posts since it last read it go along. A
-    /// paired host's bot is asked on its host (`roomAsk`), which hands the same question to its home chat there.
-    async fn ask_member(
-        &self,
-        room: &RoomRecord,
-        bot: &Member,
-        post: &RoomMessage,
-        now: f64,
-    ) -> RoomTurn {
-        let mut turn = RoomTurn {
-            bot: bot.id.clone(),
-            name: bot.name.clone(),
-            state: "asked".to_owned(),
-            at: iso(now.max(0.0) as u64),
-            error: None,
-        };
-        let Some(home) = bot.home.clone() else {
-            turn.state = "failed".to_owned();
-            turn.error = Some(format!(
-                "{} has no chat yet: open its home chat once.",
-                bot.name
-            ));
-            return turn;
-        };
-        let seen = room.seen.get(&bot.id).copied().unwrap_or(0);
-        let earlier = fit(room
-            .messages
-            .iter()
-            .filter(|message| {
-                message.seq > seen && message.seq < post.seq && message.author != bot.id
-            })
-            .map(line_of)
-            .collect());
-        let mut text = format!(
-            "In the group “{}” (room {}), {}",
-            room.name,
-            room.id,
-            line_of(post)
-        );
-        if !earlier.is_empty() {
-            text.push_str(&format!(
-                "\n\nEarlier in the room since you last read it:\n{earlier}"
-            ));
-        }
-        let mail_id = format!("room-{}-{}-{}", room.id, post.seq, bot.id);
-        if let Some(device) = &bot.device {
-            let (online, host) = self
-                .across()
-                .copies
-                .host(device)
-                .map_or((false, device.clone()), |copy| {
-                    (copy.online, copy.name.clone())
-                });
-            let asked: R<Value> = if online {
-                self.host
-                    .bots_on(
-                        device,
-                        &json!({
-                            "action": "roomAsk",
-                            "id": bot.id,
-                            "room": room.id,
-                            "roomName": room.name,
-                            "mailId": mail_id,
-                            "text": text,
-                        }),
-                    )
-                    .await
-            } else {
-                fail(format!("{host} is offline: {} was not asked.", bot.name))
-            };
-            if let Err(error) = asked {
-                turn.state = "failed".to_owned();
-                turn.error = Some(error.message().to_string());
-            }
-            return turn;
-        }
-        let from = format!("the group {}", room.name);
-        self.mail_session(
-            &home,
-            room_mail(&mail_id, &room.id, &from, &text, now),
-            true,
-        )
-        .await;
-        turn
-    }
-
-    /// Stops the turn the chat `home` of this computer runs, if one does.
-    async fn stop_home(&self, home: &str) {
-        let state = self.host.state();
-        let Some(tab) = state.tabs.iter().find(|tab| {
-            tab.device.is_none() && tab.session_path.as_deref() == Some(home) && tab.busy
-        }) else {
-            return;
+    /// Stops the turn the chat `home` of this computer runs; whether one did.
+    pub(super) async fn stop_home(&self, home: &str) -> bool {
+        let Some(tab) = self.chat_tab(home).filter(|tab| tab.busy) else {
+            return false;
         };
         let _ = self
             .host
@@ -464,44 +418,7 @@ impl AgentControl {
                 Deadline::Ms(self.tuning.state_timeout_ms),
             )
             .await;
-    }
-
-    /// Stops the room: every ask still open ends, and a member chat at work is stopped.
-    async fn room_stop(&self, id: &str) -> R<()> {
-        let Some(room) = self.rooms().find(id).cloned() else {
-            return fail("That group is gone.");
-        };
-        let open: Vec<String> = room
-            .messages
-            .iter()
-            .flat_map(|message| message.turns.iter())
-            .filter(|turn| turn.state == "asked")
-            .map(|turn| turn.bot.clone())
-            .collect();
-        self.rooms().change(&room.id, |record| {
-            for turn in record
-                .messages
-                .iter_mut()
-                .flat_map(|message| message.turns.iter_mut())
-                .filter(|turn| turn.state == "asked")
-            {
-                turn.state = "stopped".to_owned();
-            }
-        });
-        for member in self.room_members_of(&room) {
-            if !open.contains(&member.id) {
-                continue;
-            }
-            match (&member.device, member.home.as_deref()) {
-                (Some(device), _) => {
-                    let stop = json!({ "action": "roomAskStop", "id": member.id });
-                    let _ = self.host.bots_on(device, &stop).await;
-                }
-                (None, Some(home)) => self.stop_home(home).await,
-                (None, None) => {}
-            }
-        }
-        Ok(())
+        true
     }
 
     /// `momo_room`: a bot's chat lists its groups, reads a room and posts in it. A paired host's chat this computer
@@ -591,6 +508,9 @@ impl AgentControl {
                 "You are in no group \"{key}\". momo_room {{\"action\":\"list\"}} lists yours."
             ));
         };
+        // The chat it answers this room in, or another of the bot's.
+        let own =
+            caller.session_path.is_some() && self.room_chat(&room, &bot.id) == caller.session_path;
         match args.action.as_str() {
             "read" => {
                 let limit = args
@@ -603,9 +523,11 @@ impl AgentControl {
                     .skip(room.messages.len().saturating_sub(limit))
                     .map(|message| format!("#{} {}", message.seq, line_of(message)))
                     .collect();
-                self.rooms().change(&room.id, |record| {
-                    record.seen.insert(bot.id.clone(), record.last_seq);
-                });
+                if own {
+                    self.rooms().change(&room.id, |record| {
+                        record.seen.insert(bot.id.clone(), record.last_seq);
+                    });
+                }
                 if shown.is_empty() {
                     return Ok(format!("Nothing was posted in {} yet.", room.name));
                 }
@@ -613,7 +535,12 @@ impl AgentControl {
             }
             "post" => {
                 let text = post_text(args.text.as_deref())?;
-                let handed = self.member_post(&room, &bot, text, None).await?;
+                let said = match (&bot.device, own) {
+                    (Some(_), _) => Said::Remote,
+                    (None, true) => Said::During,
+                    (None, false) => Said::Unasked,
+                };
+                let handed = self.member_post(&room.id, &bot, text, None, said)?;
                 Ok(match handed.len() {
                     0 => format!("Posted in {}.", room.name),
                     _ => format!(
@@ -661,68 +588,6 @@ impl AgentControl {
         }
     }
 
-    /// A member's post: the asks it answers end, the post is kept (once by its `id`) and a member it @mentions is asked
-    /// next while the chain is short enough. The members asked.
-    async fn member_post(
-        &self,
-        room: &RoomRecord,
-        bot: &Member,
-        text: &str,
-        id: Option<String>,
-    ) -> R<Vec<Member>> {
-        if let Some(id) = &id
-            && room.messages.iter().any(|message| message.id == *id)
-        {
-            return Ok(Vec::new());
-        }
-        // The post it answers: the newest that asked this bot and is still open.
-        let hops = room
-            .messages
-            .iter()
-            .rev()
-            .find(|message| {
-                message
-                    .turns
-                    .iter()
-                    .any(|turn| turn.bot == bot.id && turn.state == "asked")
-            })
-            .map_or(0, |message| message.hops + 1);
-        self.rooms().change(&room.id, |record| {
-            for turn in record
-                .messages
-                .iter_mut()
-                .flat_map(|message| message.turns.iter_mut())
-                .filter(|turn| turn.bot == bot.id && turn.state == "asked")
-            {
-                turn.state = "replied".to_owned();
-            }
-        });
-        let now = self.now();
-        let message = RoomMessage {
-            id: id.unwrap_or_else(|| new_id("post")),
-            at: iso(now.max(0.0) as u64),
-            author: bot.id.clone(),
-            name: bot.name.clone(),
-            text: text.to_owned(),
-            hops,
-            ..RoomMessage::default()
-        };
-        let handed: Vec<Member> = if hops < HOPS_MAX {
-            self.room_members_of(room)
-                .into_iter()
-                .filter(|member| member.id != bot.id && mentions(text, &member.name))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.room_ask(&room.id, message, &handed, now).await?;
-        self.rooms().change(&room.id, |record| {
-            record.seen.insert(bot.id.clone(), record.last_seq);
-        });
-        self.bots_changed();
-        Ok(handed)
-    }
-
     /// A paired host's bot posted in one of this computer's groups (`host.bots.roomPost`, told by main as
     /// `botsRoomPost {device, room, bot, text, id}`): kept as that member's post, once by its id.
     pub async fn bots_room_post(&self, post: &Value) -> R<Value> {
@@ -737,7 +602,7 @@ impl AgentControl {
         };
         let body = post_text(Some(text("text")))?;
         let id = Some(text("id").to_owned()).filter(|id| !id.is_empty());
-        self.member_post(&room, &member, body, id).await?;
+        self.member_post(&room.id, &member, body, id, Said::Remote)?;
         Ok(json!({ "posted": true }))
     }
 
@@ -765,7 +630,10 @@ impl AgentControl {
             device_name: device_name.to_owned(),
         });
         let from = format!("the group {name} on {device_name}");
-        let mail = room_mail(text("mailId"), room, &from, text("text"), self.now());
+        let mut mail = room_mail(text("mailId"), &from, text("text"), self.now());
+        mail.instruction = Some(format!(
+            "Answer in the room with momo_room {{\"action\":\"post\",\"room\":\"{room}\",\"text\":…}}; post nothing when you have nothing to add."
+        ));
         self.mail_session(home, mail, true).await;
         Ok(json!({ "asked": true }))
     }
@@ -797,35 +665,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_at_name_mentions_a_bot_only_as_a_whole_name() {
-        assert!(mentions("ask @Ada please", "ada"));
-        assert!(mentions("@ada.", "Ada"));
-        assert!(!mentions("@adam", "Ada"));
-        assert!(!mentions("Ada", "Ada"));
-        assert!(mentions("hi @Ada Lovelace!", "Ada Lovelace"));
-    }
-
-    #[test]
-    fn the_reply_mode_picks_who_answers_the_owner() {
-        let bot = |id: &str, name: &str| {
-            Member::local(&BotRecord {
-                id: id.into(),
+    fn a_question_brings_the_room_since_the_chat_last_read_it() {
+        let member = |id: &str, name: &str| Member {
+            id: id.into(),
+            name: name.into(),
+            device: None,
+            role: (id == "b2").then(|| "Reviews changes.".into()),
+        };
+        let members = [member("b1", "Ada"), member("b2", "Bo")];
+        let mut room = RoomRecord {
+            id: "r".into(),
+            name: "Team".into(),
+            ..RoomRecord::default()
+        };
+        for (author, name, text) in [
+            ("owner", "", "Plans?"),
+            ("b1", "Ada", "Mine."),
+            ("b2", "Bo", "His."),
+            ("owner", "", "And now?"),
+        ] {
+            room.post(RoomMessage {
+                author: author.into(),
                 name: name.into(),
-                ..BotRecord::default()
-            })
-        };
-        let bots = vec![bot("b1", "Ada"), bot("b2", "Bo")];
-        let ids = |mode: &str, text: &str| {
-            repliers(mode, &bots, text)
-                .into_iter()
-                .map(|bot| bot.id.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ids("all", "hi"), ["b1", "b2"]);
-        assert_eq!(ids("mentions", "hi"), Vec::<String>::new());
-        assert_eq!(ids("mentions", "hi @bo"), ["b2"]);
-        assert_eq!(ids("bot:b1", "hi"), ["b1"]);
-        assert_eq!(ids("bot:b1", "hi @Bo"), ["b1", "b2"]);
+                text: text.into(),
+                ..RoomMessage::default()
+            });
+        }
+        let ask = |room: &RoomRecord, chat| ask_text(room, 4, &members[0], &members, chat).unwrap();
+        // A chat made for the room starts with who is in it and everything said, its own words too.
+        let first = ask(&room, true);
+        assert!(first.starts_with("In the group “Team” (room r), Owner: And now?"));
+        assert!(first.contains("Members:\n- Ada (you)\n- Bo: Reviews changes.\n\nEarlier"));
+        assert!(first.contains("Owner: Plans?\nAda: Mine.\nBo: His."));
+        // Later: only what it has not read, never its own.
+        room.seen.insert("b1".into(), 1);
+        let next = ask(&room, true);
+        assert!(!next.contains("Plans?") && !next.contains("Mine."));
+        assert!(next.ends_with("since you last read it:\nBo: His."));
+        room.seen.insert("b1".into(), 3);
+        assert!(!ask(&room, true).contains("Earlier"));
+        // The leader is told who does what and how to share it out; the others only who leads.
+        room.reply_mode = "bot:b1".into();
+        let leader = ask(&room, true);
+        assert!(leader.contains("- Ada (you, leads)\n- Bo: Reviews changes.\nYou lead:"));
+        assert!(leader.ends_with("ask it to end with @Ada."), "{leader}");
+        let other = ask_text(&room, 4, &members[1], &members, true).unwrap();
+        assert!(
+            other.contains("- Ada (leads)\n- Bo (you): Reviews") && !other.contains("You lead")
+        );
+        assert!(ask_text(&room, 9, &members[0], &members, true).is_none());
     }
 
     #[test]

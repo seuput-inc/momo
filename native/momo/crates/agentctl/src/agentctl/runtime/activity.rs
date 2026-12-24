@@ -86,6 +86,8 @@ impl Runtime {
         }
         // A bot chat's tab came or changed: it joins its bot, and bot chats hear what changed.
         self.control.schedule_bots_tick();
+        // A member of a bot group started or ended its turn: its room hears the answer at once.
+        self.control.schedule_rooms_settle();
         if let Some(parent) = &parent {
             let stopped = activity.kind == ActivityKind::Idle
                 && matches!(

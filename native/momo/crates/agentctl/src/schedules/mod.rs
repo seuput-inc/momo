@@ -36,7 +36,7 @@
 mod agent_run;
 mod cron;
 mod draft;
-mod engine;
+pub(crate) mod engine;
 mod follow_up;
 pub use follow_up::FollowUp;
 

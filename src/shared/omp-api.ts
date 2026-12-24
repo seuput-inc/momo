@@ -40,6 +40,7 @@ import {
 	ITEMS_V2_CHANGE,
 	ITEMS_V2_CHANGED,
 	ITEMS_V2_QUERY,
+	ROOM_LIVE,
 } from "./bots";
 import { VMS_CHANGED, VMS_COMMAND, type VmsApi } from "./ephemeral-vms";
 import {
@@ -309,6 +310,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			itemsV2: call(ITEMS_V2_QUERY),
 			itemChange: call(ITEMS_V2_CHANGE),
 			onItemsV2Changed: on(ITEMS_V2_CHANGED),
+			watchRoom: id => transport.invoke(BOTS_COMMAND, { action: "roomWatch", id }),
+			onRoomLive: on(ROOM_LIVE),
 			command: async request => {
 				if (request.action !== "delete") return transport.invoke<BotsState>(BOTS_COMMAND, request);
 				const state = await transport.invoke<BotsState>(BOTS_COMMAND, {

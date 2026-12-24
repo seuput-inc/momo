@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::list::{Catalog, Folders, Inputs, List, Roots, refuse_foreign};
+use crate::agentctl::service::sessions::worktrees::path_key;
 use crate::ipc::IpcContext;
 use crate::prefs::{self, sidebar::layout};
 use crate::profiles::{Profiles, Release};
@@ -36,6 +37,105 @@ struct Service {
     foreign: Vec<String>,
 }
 
+/// The list as it stands, for readers that must not wait for it (the item feed names projects by it).
+#[derive(Clone, Debug, Default, Hash)]
+pub struct Listed {
+    /// Folder keys (`path_key`) and the name each shows, the longest first.
+    names: Vec<(String, String)>,
+    /// The chats without a project.
+    chats: Vec<String>,
+    bots: Vec<String>,
+}
+
+static LISTED: Mutex<Option<Arc<Listed>>> = Mutex::new(None);
+
+/// The projects of the sidebar as last read or changed.
+pub fn listed() -> Arc<Listed> {
+    LISTED.relock().clone().unwrap_or_default()
+}
+
+fn below(key: &str, folder: &str) -> bool {
+    key.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+impl Listed {
+    fn new(
+        projects: &[String],
+        worktrees: impl IntoIterator<Item = (String, String)>,
+        alias: impl Fn(&str) -> Option<String>,
+        roots: &Roots,
+    ) -> Listed {
+        let shown = |path: &str| {
+            alias(path).unwrap_or_else(|| {
+                let name = path.split(['/', '\\']).rfind(|part| !part.is_empty());
+                name.unwrap_or(path).to_owned()
+            })
+        };
+        let trees = worktrees
+            .into_iter()
+            .map(|(tree, of)| (path_key(&tree), shown(&of)));
+        let mut names: Vec<_> = projects
+            .iter()
+            .map(|path| (path_key(path), shown(path)))
+            .chain(trees)
+            .collect();
+        names.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
+        let bots = roots.bots_root.iter().flat_map(|root| {
+            crate::paths::managed_bot_roots(std::path::Path::new(root))
+                .into_iter()
+                .map(|root| path_key(&root.to_string_lossy()))
+        });
+        Listed {
+            names,
+            chats: roots.chats.iter().map(|chat| path_key(chat)).collect(),
+            bots: bots.collect(),
+        }
+    }
+
+    /// The name of the project `folder` is in: the nearest listed folder at or above it.
+    pub fn name(&self, folder: &str) -> Option<String> {
+        let key = path_key(folder);
+        let found = self.names.iter().find(|(path, _)| below(&key, path))?;
+        Some(found.1.clone())
+    }
+
+    /// Momo's own ground, no project: a bot's folder or a chat without one.
+    pub fn is_home_ground(&self, folder: &str) -> bool {
+        let key = path_key(folder);
+        self.chats
+            .iter()
+            .chain(&self.bots)
+            .any(|root| below(&key, root))
+    }
+
+    pub fn same(&self, one: &str, other: &str) -> bool {
+        path_key(one) == path_key(other)
+    }
+
+    #[cfg(test)]
+    pub fn of(
+        projects: &[&str],
+        worktrees: &[(&str, &str)],
+        aliases: &[(&str, &str)],
+        chats: &[&str],
+    ) -> Listed {
+        let own = |pair: &(&str, &str)| (pair.0.to_owned(), pair.1.to_owned());
+        Listed::new(
+            &projects
+                .iter()
+                .map(|&path| path.to_owned())
+                .collect::<Vec<_>>(),
+            worktrees.iter().map(own),
+            |path| Some(aliases.iter().find(|(of, _)| *of == path)?.1.to_owned()),
+            &Roots {
+                chats: chats.iter().map(|&chat| chat.to_owned()).collect(),
+                bots_root: None,
+            },
+        )
+    }
+}
+
 type Shared = Arc<tokio::sync::Mutex<Service>>;
 static LIVE: Mutex<Option<(Events, Shared)>> = Mutex::new(None);
 
@@ -55,6 +155,7 @@ fn attach(open: Open, events: Events) {
         layout: None,
         foreign: vec![],
     };
+    service.show();
     *slot = Some((events, Arc::new(tokio::sync::Mutex::new(service))));
 }
 
@@ -148,6 +249,16 @@ async fn run(
 }
 
 impl Service {
+    fn show(&self) {
+        let aliases = self.layout.as_ref().map(|layout| &layout["groupAliases"]);
+        *LISTED.relock() = Some(Arc::new(Listed::new(
+            &self.open.list.paths(),
+            self.open.list.worktrees.clone(),
+            |path| Some(aliases?.get(path)?.as_str()?.to_owned()),
+            &self.open.roots,
+        )));
+    }
+
     fn sight(&self) -> Result<layout::Sight, Fault> {
         let list = &self.open.list;
         let mut sessions = vec![];
@@ -250,6 +361,7 @@ impl Service {
             self.layout = Some(next);
         }
         let mut state = json!(list);
+        self.show();
         if let Some(root) = &self.open.roots.bots_root {
             state["botsRoot"] = json!(root);
         }

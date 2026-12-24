@@ -259,6 +259,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("bots:itemsChange", Risk::Never(DENY)),
     ("bots:state", Risk::Never(PUSH)),
     ("bots:itemsV2Changed", Risk::Never(PUSH)),
+    ("bots:roomLive", Risk::Never(PUSH)),
     // A bot's Slack apps and Google sign-ins hold the person's tokens; a bot asks for one with momo_bot offer.
     ("bot-connectors:command", Risk::Never(CREDENTIALS)),
     (

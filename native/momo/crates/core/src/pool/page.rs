@@ -1225,6 +1225,8 @@ impl Ctx {
     /// window's own slimming; windows that stand at the same message get one push. The batch is changed where it
     /// stands and copied only for windows that need a slimming of their own.
     fn send_events(&self, tab: &str, mut events: Vec<Value>) {
+        // A bot group's member answers in this tab: its room follows the turn, whether or not a window shows the tab.
+        crate::routines::room_feeds::observe(tab, &events);
         type Group = (Vec<i64>, Option<std::sync::Arc<Vec<Value>>>);
         let groups = self.with(|pool| {
             let index = pool.index(tab)?;
