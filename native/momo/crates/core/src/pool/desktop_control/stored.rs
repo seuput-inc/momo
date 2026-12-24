@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 pub(super) const CLOSED: &str = "agentClosedChildren";
 
-pub(super) fn profile(ctx: &Ctx) -> R<IpcContext> {
+pub(in crate::pool) fn profile(ctx: &Ctx) -> R<IpcContext> {
     let root = ctx
         .with(|p| p.desktop.as_ref().map(|d| d.profile.clone()))
         .ok_or_else(no_desktop)?;

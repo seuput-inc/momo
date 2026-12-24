@@ -19,7 +19,6 @@ use crate::server::Registry;
 
 pub fn register(registry: &mut Registry) {
     app::register(registry);
-    bot_folder::register(registry);
     runtime::register(registry);
     service::register(registry);
 }

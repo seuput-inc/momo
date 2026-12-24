@@ -10,8 +10,8 @@
 //!   sidecar emitted it. Every call carries main's clock (`now`) and whether main's layout hook is installed (`wt`).
 //! - Items the core pushes (their effects need nothing back): `send` (a window send, by `IPC_EVENTS` key), `wireFull`
 //!   and `unwireFull`, `listenClosed`, `command` (a command to a sidecar whose answer nobody reads), `emitView`,
-//!   `log` (a runtime-log line, `settle_watch.rs`), `modelWaitLocal` (`model_wait.rs`), `hostExtensionPlan`
-//!   (`mcp_live.rs`), `turnStop`, `reloadExtensions`, `immediate` (a tick run by main's event loop)
+//!   `log` (a runtime-log line, `settle_watch.rs`), `modelWaitLocal` (`model_wait.rs`),
+//!   `turnStop`, `immediate` (a tick run by main's event loop)
 //!   and `settle` (the end of a method that was `async`).
 //! - Questions the core asks (the collaborator answers at once, `ask`): `blocked`, `spawn`, `acquired`,
 //!   `facts`, `window`, `start`, `restart`, `sleep`, `adoptCwd`, `sideChannel`, `endViews`, `dispose`, `disposeSidecars`,
@@ -42,6 +42,7 @@ pub(crate) use desktop_control::test_invoke;
 mod desktop_events;
 mod desktop_gui;
 mod desktop_watch;
+pub(crate) use desktop_watch::close_finished_tabs;
 mod desktop_worktree;
 pub(crate) mod peer;
 pub(crate) use desktop_gui::repository::sweep_artifacts;
@@ -60,7 +61,10 @@ mod turn_media;
 mod turn_uploads;
 #[cfg(test)]
 use turn::reserve_turn;
-pub(crate) use turn::{PageTarget, TurnTicket, page_service, page_state, page_target};
+pub(crate) use turn::{
+    PageTarget, TurnTicket, mode_command_done, page_service, page_state, page_target,
+    shared_command,
+};
 mod later;
 pub(crate) use later::rename_peer;
 pub mod layout;
@@ -79,7 +83,7 @@ mod run;
 mod selection;
 mod session_prefs;
 pub(crate) use api::{begin_sign_in, credentials_changed, end_sign_in};
-pub(crate) use selection::{paired_worker_backend, set_selection, switch_backend};
+pub(crate) use selection::{paired_worker_backend, set_selection};
 mod settle_watch;
 mod split;
 mod state;
@@ -980,6 +984,7 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                 sessions_changed();
                 Ok(Value::Null)
             }
+            "quotaStopped" => Ok(json!(rotation::stopped_text(&ctx, &item["reset"]).await?)),
             "endViews" => { peer::ended(tab); Ok(Value::Null) }
             "selfDevice" => Ok(ctx.with(|p|p.desktop.as_ref().map(|d|d.paired.identity()).unwrap_or_default())),
             _ => Err(Fault::new("unsupported", format!("No desktop owner for {q}"))),
@@ -995,15 +1000,54 @@ fn desktop_push(id: u64, item: Value) {
     desktop_control::push(id, &item);
     desktop_paired::push(id, &item);
     peer::push(&item);
+    if item["k"] == "pageTurn" && item["typed"] == true {
+        desktop_control::typed(id, &item);
+    }
     if item["k"] == "command"
         && let Some(tab) = item["tab"].as_str()
-        && let Some(lane) =
-            ctx_of(id).and_then(|ctx| ctx.with(|pool| pool.entry(tab)?.local_lane.clone()))
+        && let Some(ctx) = ctx_of(id)
+        && let Some(lane) = ctx.with(|pool| pool.entry(tab)?.local_lane.clone())
     {
+        // Stock has no draft command: like a window's own report, it goes to the bridge or the adapter.
+        if matches!(
+            item["command"]["type"].as_str(),
+            Some("set_next_prompt_draft" | "set_idle_compaction_draft")
+        ) {
+            let tab = tab.to_owned();
+            spawn(async move {
+                let _ = desktop_gui::page(&ctx, &tab, &json!({"command":item["command"]})).await;
+            });
+            return;
+        }
         let command = crate::sidecar::LocalCommand::internal(item["command"].clone());
         spawn(async move {
             let _ = lane
                 .command(command, std::time::Duration::from_secs(30))
+                .await;
+        });
+    }
+    // The receipt in the session's own file: which request was answered, and by whom.
+    if item["k"] == "workAnswer"
+        && let Some(tab) = item["tab"].as_str()
+        && let Some(ctx) = ctx_of(id)
+        && let Some(lane) = ctx.with(|pool| {
+            let entry = pool.entry(tab)?;
+            entry
+                .backend
+                .as_ref()
+                .is_none_or(|backend| backend.kind() == crate::agent::BackendKind::Omp)
+                .then(|| entry.local_lane.clone())?
+        })
+    {
+        let receipt = json!({"target": tab, "requestId": item["requestId"], "actor": item["actor"],
+            "at": momo_base::clock::now_ms() as i64});
+        spawn(async move {
+            let _ = lane
+                .bridge(
+                    "agent_control.workAnswer",
+                    &receipt,
+                    crate::sidecar::COMMAND_TIMEOUT,
+                )
                 .await;
         });
     }
@@ -2038,7 +2082,7 @@ pub(crate) async fn ipc_selection_refusal(
     .await
 }
 
-/// `tab:set-backend`'s pool half: whether switching `tab` of window `win` to `backend` is a refusal (`Some(false)`:
+/// What `setTabBackend` finds before it reserves anything: whether switching `tab` of window `win` to `backend` is a refusal (`Some(false)`:
 /// not shown there), a no-op (`Some(true)`), or a real switch main's sidecar must make (`None`). A turn or switch in
 /// flight is a `busy` fault, a backend without an enabled account `no_account_for_backend`. No pool yet: a refusal.
 #[cfg(test)]
@@ -2602,10 +2646,6 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }),
         "startTab" => later(async move { Ok(Value::from(ctx.start_tab(&p.s("tab")?).await?)) }),
         "ensureStarted" => later(async move { done(ctx.ensure_started(&p.s("tab")?).await) }),
-        "closeAsleepTabsIn" => later(async move {
-            ctx.close_asleep_tabs_in(p.os("device").as_deref(), &p.strings("folders"))
-                .await
-        }),
         "deviceSessionFiles" => now(ctx.device_session_files(&p.s("device").unwrap_or_default())),
         "closeHostDeletedSessions" => later(async move {
             // `backend`: whose native session ids the paths are; the tombstones then block only that backend's.

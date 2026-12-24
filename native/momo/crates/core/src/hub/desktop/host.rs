@@ -124,25 +124,6 @@ impl Services {
                 .await?;
             return Ok(None);
         }
-        let dir = fs::path::omp_agent_dir();
-        if *ch == host["MODELS_CONFIG_READ"] {
-            return self.call("models.text", json!({"dir":dir})).await.map(Some);
-        }
-        if *ch == host["MODELS_CONFIG_WRITE"] {
-            let raw = request["text"]
-                .as_str()
-                .filter(|s| s.encode_utf16().count() <= 512 * 1024)
-                .ok_or_else(invalid)?;
-            let stamp = text(&request["stamp"], 256)?;
-            let (host, events) = crate::stock::desktop()
-                .ok_or_else(|| Fault::new("stock_closed", "No stock host"))?;
-            let params = json!({"dir":dir,"text":raw,"stamp":stamp,"host":host});
-            let result = super::super::dispatch("models.saveText", params, events).await;
-            return Ok(Some(match result {
-                Ok(stamp) => json!({"ok":true,"stamp":stamp}),
-                Err(e) => json!({"ok":false,"error":e.message,"code":"invalid_content"}),
-            }));
-        }
         Err(forbidden("Unknown web channel"))
     }
 

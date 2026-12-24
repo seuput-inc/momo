@@ -2,6 +2,7 @@
 
 use super::driver::{App, Driver, Job, Reply};
 use super::table::{TAB_LIMIT, Tabs, loopback_url, preview_url, visual_destination};
+use super::{core_asks, saver_policy};
 use crate::registry::Identity;
 use crate::wire::WireError;
 use serde_json::{Value, json};
@@ -443,4 +444,26 @@ fn addresses_follow_main_s_rules() {
         None
     );
     assert_eq!(visual_destination(Some(id), "https://example.com/"), None);
+}
+
+#[test]
+fn memory_saver_follows_the_stored_setting() {
+    let policy = |values: Value| saver_policy(&values);
+    let hour = 3_600_000;
+    assert_eq!(policy(json!({})), (true, 4 * hour));
+    assert_eq!(
+        policy(json!({"previewMemorySaver":null,"previewMemorySaverHours":null})),
+        (true, 4 * hour)
+    );
+    assert_eq!(
+        policy(json!({"previewMemorySaver":false,"previewMemorySaverHours":12})),
+        (false, 12 * hour)
+    );
+    for (stored, hours) in [(0.0, 1), (2.6, 3), (1000.0, 168)] {
+        assert_eq!(
+            policy(json!({"previewMemorySaverHours":stored})),
+            (true, hours * hour)
+        );
+    }
+    assert!(core_asks("previewTabs.memory"));
 }

@@ -5,6 +5,7 @@
 //!
 //! - `macPermissions.status {agentDesktop?}` → the status object, or null off macOS.
 //! - `macPermissions.request {permission, paneOnly?, agentDesktop?}` → the status after the ask and the pane.
+//! - `macPermissions.openPane {pane}` → null once the pane is on its way: `ui.open_system_privacy` for an agent.
 //! - `macPermissions.askMissing {agentDesktop?}` → `{asked}`: what this automatic pass asked macOS for.
 //!
 //! `agentDesktop` is the executable sessions run (bundled, or a newer managed copy; main picks it through the core's
@@ -93,17 +94,23 @@ fn parse_agent_desktop(stdout: &str) -> Option<ComputerUse> {
     })
 }
 
-/// The System Settings pane with `permission`'s switch (`privacyPaneUrl`, `src/shared/agent-control.ts`).
-fn pane_url(permission: &str) -> String {
-    let anchor = match permission {
+/// The System Settings pane with a permission's switch, by Settings' name for it or the one `ui.open_system_privacy`
+/// lists (`agentctl/app/catalog.rs`). None for a name neither has.
+fn pane_url(name: &str) -> Option<String> {
+    let anchor = match name {
         "accessibility" => "Privacy_Accessibility",
-        "screen" => "Privacy_ScreenCapture",
+        "screen" | "screen_recording" => "Privacy_ScreenCapture",
+        "input_monitoring" => "Privacy_ListenEvent",
         "automation" => "Privacy_Automation",
         "full_disk_access" => "Privacy_AllFiles",
         "files_and_folders" => "Privacy_FilesAndFolders",
-        _ => "Privacy_Microphone",
+        "microphone" => "Privacy_Microphone",
+        "camera" => "Privacy_Camera",
+        _ => return None,
     };
-    format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")
+    Some(format!(
+        "x-apple.systempreferences:com.apple.preference.security?{anchor}"
+    ))
 }
 
 /// Accessibility and Screen & System Audio Recording for computer use. Both engines run under Momo, so macOS checks
@@ -184,7 +191,9 @@ pub(crate) fn request(
             return status(mac, agent_desktop);
         }
     }
-    mac.open_pane(&pane_url(permission));
+    if let Some(url) = pane_url(permission) {
+        mac.open_pane(&url);
+    }
     status(mac, agent_desktop)
 }
 
@@ -250,6 +259,17 @@ fn agent_desktop_param(params: &Value) -> Option<&Path> {
 
 /// Settings and a hosted tab use the same worker-side implementation. Only the launch path asks automatically.
 pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError> {
+    if method == "macPermissions.openPane" {
+        let url = params["pane"]
+            .as_str()
+            .and_then(pane_url)
+            .ok_or_else(|| WireError::invalid("Unknown Privacy & Security pane"))?;
+        #[cfg(target_os = "macos")]
+        os::Os.open_pane(&url);
+        #[cfg(not(target_os = "macos"))]
+        let _ = url;
+        return Ok(Value::Null);
+    }
     let permission = match method {
         "macPermissions.status" => None,
         "macPermissions.request" => Some(
@@ -279,7 +299,10 @@ pub fn handle(call: Call) {
     let method = call.method.clone();
     if !matches!(
         method.as_str(),
-        "macPermissions.status" | "macPermissions.request" | "macPermissions.askMissing"
+        "macPermissions.status"
+            | "macPermissions.request"
+            | "macPermissions.openPane"
+            | "macPermissions.askMissing"
     ) {
         call.unsupported();
         return;
@@ -719,5 +742,26 @@ mod tests {
             *a.panes.borrow(),
             vec!["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]
         );
+    }
+
+    #[test]
+    fn an_agent_opens_only_a_listed_pane() {
+        for (pane, anchor) in [
+            ("accessibility", "Privacy_Accessibility"),
+            ("screen_recording", "Privacy_ScreenCapture"),
+            ("input_monitoring", "Privacy_ListenEvent"),
+            ("automation", "Privacy_Automation"),
+            ("full_disk_access", "Privacy_AllFiles"),
+            ("files_and_folders", "Privacy_FilesAndFolders"),
+            ("microphone", "Privacy_Microphone"),
+            ("camera", "Privacy_Camera"),
+        ] {
+            assert!(pane_url(pane).unwrap().ends_with(anchor), "{pane}");
+        }
+        assert!(ALL.into_iter().all(|name| pane_url(name).is_some()));
+        for pane in [json!({}), json!({"pane":"x-apple.systempreferences:other"})] {
+            let refused = core_ask("macPermissions.openPane", &pane).unwrap_err();
+            assert_eq!(refused.code, "invalid");
+        }
     }
 }

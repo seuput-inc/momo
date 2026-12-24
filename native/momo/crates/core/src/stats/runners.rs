@@ -89,17 +89,12 @@ pub(super) fn register(registry: &mut Registry) {
                 .and_then(|p| Reply::json(&model_setup::status(&p.caller))),
         )
     });
-    registry.add("stats.windowClosed", |call| {
-        #[derive(Deserialize)]
-        struct Closed {
-            window: i64,
-        }
-        at_once(call.params::<Closed>().and_then(|p| {
-            let caller = window_key(p.window);
-            benchmark::abort_for(&caller);
-            model_setup::abort(&caller);
-            super::paired_runs::window_closed(p.window);
-            Reply::json(&Value::Null)
-        }))
-    });
+}
+
+/// A window closed or a phone's pairing ended: the benchmark and the model research it started end with it.
+pub(crate) fn window_closed(window: i64) {
+    let caller = window_key(window);
+    benchmark::abort_for(&caller);
+    model_setup::abort(&caller);
+    super::paired_runs::window_closed(window);
 }

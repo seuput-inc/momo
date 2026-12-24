@@ -1252,8 +1252,6 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			case IPC_COMMANDS.SET_ACTIVE_TAB:
 				activeTabId = (payload as TabPayload).tabId;
 				return true;
-			case IPC_COMMANDS.SET_TAB_BACKEND:
-				return true;
 			case TABS_SET_SELECTION: {
 				const req = payload as AccountsTabSelectionRequest;
 				const account = fixtureAccounts.find(item => item.id === req?.accountId);

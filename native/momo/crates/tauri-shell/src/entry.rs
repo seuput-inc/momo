@@ -379,6 +379,20 @@ fn open_initial_windows() -> Result<(), crate::wire::WireError> {
     if previous.is_object() {
         crate::native_sink::write_runtime_line(previous);
     }
+    let safe = crate::LAUNCH
+        .get()
+        .is_some_and(|l| l.lock().expect("launch protection").safe());
+    // In prefs before the first window, which offers it once.
+    if let Some(incident) =
+        crate::launch_protection::incident(&reports, safe, crate::wall_clock_ms())
+        && let Some(file) = crate::core_ipc::prefs_file()
+        && let Err(error) = crate::cores::call(
+            "prefs.update",
+            json!({"file":file,"key":"launchIncident","value":incident}),
+        )
+    {
+        log::log("launch.incident_failed", json!({"error":error.message}));
+    }
     if let Value::Array(reports) = reports {
         for report in reports {
             crate::native_sink::write_runtime_line(report);

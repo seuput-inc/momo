@@ -22,12 +22,6 @@ import {
 	REMOTE_ACCOUNTS,
 	TABS_SET_SELECTION,
 } from "./account-channels";
-import {
-	AGENT_DETECT_BACKENDS,
-	AGENT_HEALTH_CHECK,
-	AGENT_LIST_BACKENDS,
-	AGENT_RESOLVE_BACKEND,
-} from "./agent-backend-channels";
 import { AGENT_CONTROL_APP, AGENT_CONTROL_REVIEW, AGENT_CONTROL_VIEW } from "./agent-control";
 import { BOT_CONNECTORS_COMMAND } from "./bot-connector-channels";
 import type { BotConnectorsApi } from "./bot-connectors";
@@ -705,7 +699,6 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				if (switched) activeTabId = tabId;
 				return switched;
 			},
-			setBackend: (tabId, backend) => transport.invoke(IPC_COMMANDS.SET_TAB_BACKEND, { tabId, backend }),
 			setSelection: call(TABS_SET_SELECTION),
 			syncWindowVisibility: windowVisible => transport.invoke(IPC_COMMANDS.SET_TAB_VIEW, { windowVisible }),
 			setView: async (focusedTabId, visibleTabIds, split, rememberedSplits) => {
@@ -813,7 +806,6 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			upsertProvider: call(IPC_COMMANDS.MODELS_PROVIDER_UPSERT),
 			deleteProvider: call(IPC_COMMANDS.MODELS_PROVIDER_DELETE),
 			setModelOverride: call(IPC_COMMANDS.MODELS_OVERRIDE_SET),
-			openConfig: call(IPC_COMMANDS.MODELS_CONFIG_OPEN),
 		},
 
 		accountRotation: {
@@ -897,13 +889,6 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		},
 
 		projectOrigins: { get: call(IPC_COMMANDS.PROJECT_ORIGINS_GET) },
-
-		agentBackends: {
-			list: call(AGENT_LIST_BACKENDS),
-			detect: call(AGENT_DETECT_BACKENDS),
-			resolve: call(AGENT_RESOLVE_BACKEND),
-			healthCheck: call(AGENT_HEALTH_CHECK),
-		},
 
 		...accountTarget(),
 		accountTarget,

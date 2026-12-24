@@ -6013,15 +6013,14 @@ async fn a_paired_host_s_own_count_stands_for_the_tabs_it_runs() {
 }
 
 #[tokio::test]
-async fn one_session_s_mcp_change_reaches_the_pool_s_tabs_and_the_tabs_this_computer_hosts() {
+async fn one_session_s_mcp_change_reaches_the_pool_s_tabs() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, None, false).await;
-    let hosted = |main: &Main| -> Vec<Value> {
-        main.items
+    let asked = |main: &Main| {
+        main.asked
             .iter()
-            .filter(|item| item["k"] == "hostExtensionPlan")
-            .map(|item| item["plan"].clone())
-            .collect()
+            .filter(|(q, item)| q == "restartFacts" && item["tab"] == "a")
+            .count()
     };
     let told = tokio::spawn(crate::pool::mcp_changed(
         Some(main.instance),
@@ -6032,26 +6031,14 @@ async fn one_session_s_mcp_change_reaches_the_pool_s_tabs_and_the_tabs_this_comp
         tokio::task::yield_now().await;
     }
     told.await.unwrap().unwrap();
-    assert_eq!(
-        hosted(&main),
-        vec![
-            json!({"reload": false, "restart": false, "reconnect": [], "mcp": {"names": ["higgsfield"]}})
-        ]
-    );
-    // The pool's own tab was asked whether it takes the plan now.
-    assert!(
-        main.asked
-            .iter()
-            .any(|(q, item)| q == "restartFacts" && item["tab"] == "a"),
-        "{:?}",
-        main.asked
-    );
+    // The tab was asked whether it takes the plan now.
+    assert_eq!(asked(&main), 1, "{:?}", main.asked);
     // A change that names nothing reaches nobody; without a pool there is nothing to follow.
     crate::pool::mcp_changed(Some(main.instance), json!({"names": []}))
         .await
         .unwrap();
     main.request("hub.sync", json!({})).await;
-    assert_eq!(hosted(&main).len(), 1);
+    assert_eq!(asked(&main), 1);
     crate::pool::mcp_changed(Some(u64::MAX), json!({"names": ["x"]}))
         .await
         .unwrap();

@@ -23,15 +23,6 @@ import type {
 	AccountsUpdateRequest,
 	AccountsVerifyRequest,
 } from "./accounts";
-import type {
-	BackendId,
-	DetectBackendsRequest,
-	DetectBackendsResponse,
-	HealthCheckResponse,
-	ListBackendsResponse,
-	ResolveBackendRequest,
-	ResolveBackendResponse,
-} from "./agent-backends";
 import type { AgentAppEvent, AgentCloseAnswer, AgentControlViewEvent, AgentReviewEvent } from "./agent-control";
 import type {
 	AiMemoryCareSummary,
@@ -424,7 +415,6 @@ export const IPC_COMMANDS = {
 	MODELS_PROVIDER_DELETE: "models:provider-delete",
 	MODELS_OVERRIDE_SET: "models:override-set",
 	/** Open the agent's models.yml in the system editor (created when missing; falls back to revealing it in the file manager) */
-	MODELS_CONFIG_OPEN: "models:config-open",
 	/** The account-rotation pref of a machine (a paired host, or this device) and whether its omp supports even mode */
 	ACCOUNT_ROTATION_GET: "account-rotation:get",
 	/** Store the account-rotation pref there; its live sessions follow from their next prompt */
@@ -493,7 +483,6 @@ export const IPC_COMMANDS = {
 	/** Move full event forwarding to the window's active tab */
 	SET_ACTIVE_TAB: "tab:set-active",
 	/** Switch a tab's execution backend (OMP, Provider CLI, or Direct LLM API) and persist it per tab */
-	SET_TAB_BACKEND: "tab:set-backend",
 	/** Atomically set the focused tab and the one or two tabs receiving full event streams. */
 	SET_TAB_VIEW: "tab:set-view",
 	/** Reorder the calling window's tabs (tab overview drag); the saved layout follows */
@@ -3494,7 +3483,6 @@ export interface OmpApi {
 		/** Move full event forwarding to this tab. False when unknown or foreign. */
 		setActive(tabId: string): Promise<boolean>;
 		/** Switch this tab's execution backend and persist it in the window's tab layout. */
-		setBackend(tabId: string, backend: IpcAgentBackendId): Promise<boolean>;
 		/** Atomically switch a tab's registered account + coordinator model (`error: "busy"` while streaming). */
 		setSelection(request: AccountsTabSelectionRequest): Promise<AccountsTabSelectionResponse>;
 		/** Desktop only. The pool also checks the native window before resuming its streams. */
@@ -3646,7 +3634,6 @@ export interface OmpApi {
 			accountId?: string,
 		): Promise<void>;
 		/** Opens this device's file only; a paired host's fails with code `remote_path_native`. */
-		openConfig(device?: string): Promise<{ path: string; opened: boolean }>;
 	};
 	/** How omp spreads sessions over a provider's accounts on `device` (a paired host; absent = this device). */
 	accountRotation: {
@@ -3734,13 +3721,6 @@ export interface OmpApi {
 	/** The project each folder belongs to (the main checkout a linked worktree was cut from), read from git on this computer. */
 	projectOrigins: {
 		get(cwds: string[]): Promise<Record<string, ProjectOrigin | null>>;
-	};
-	/** 3-backend multi-agent runtime discovery, capability resolution, and health checks (direct `Route::Core`). */
-	agentBackends: {
-		list(): Promise<ListBackendsResponse>;
-		detect(request?: DetectBackendsRequest): Promise<DetectBackendsResponse>;
-		resolve(request?: ResolveBackendRequest): Promise<ResolveBackendResponse>;
-		healthCheck(backend: BackendId): Promise<HealthCheckResponse>;
 	};
 	/** Account-First 1:N multi-account registry (direct `Route::Core` after Rust merge). */
 	accountTarget?(device: string): Pick<OmpApi, "accounts" | "orchestration"> & {

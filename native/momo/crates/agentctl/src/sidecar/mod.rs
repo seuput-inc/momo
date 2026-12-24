@@ -398,6 +398,13 @@ impl LocalLane {
         answer.await.unwrap_or(false)
     }
 
+    /// Once the omp this lane stopped has exited; false when that cannot be confirmed.
+    pub async fn when_exited(&self, id: &str, seq: u64) -> bool {
+        let (reply, answer) = oneshot::channel();
+        self.enqueue(id, seq, Command::WhenExited(reply));
+        answer.await.unwrap_or(false)
+    }
+
     fn enqueue(&self, id: &str, seq: u64, command: Command) {
         let mut tabs = TABS.relock();
         if let Some(entry) = tabs.live.get_mut(id)
@@ -1236,6 +1243,27 @@ pub fn register_test_command_lane_shared(
                     seen.send(serde_json::from_str(command.get()).unwrap())
                         .unwrap();
                     let _ = reply.send(Ok(()));
+                }
+                // Only a test that says so reads the lane's own starts and stops.
+                Msg::Seq(_, command) if state.as_ref().is_some_and(|s| s["lifecycle"] == true) => {
+                    let row = match command {
+                        Command::SleepStock { spawn, reply } => {
+                            let _ = reply.send(true);
+                            serde_json::json!({"lifecycle":"sleep","spawn":spawn})
+                        }
+                        Command::WhenExited(reply) => {
+                            let _ = reply.send(true);
+                            serde_json::json!({"lifecycle":"exited"})
+                        }
+                        Command::Restart {
+                            cwd,
+                            resume_session_path,
+                        } => {
+                            serde_json::json!({"lifecycle":"restart","cwd":cwd,"session":resume_session_path})
+                        }
+                        _ => continue,
+                    };
+                    let _ = seen.send(row);
                 }
                 _ => {}
             }

@@ -34,8 +34,6 @@ import {
 	WEB_HOST_CHANNELS,
 	type WebHostListing,
 	type WebHostSaveResult,
-	type WebModelsText,
-	type WebModelsWriteResult,
 } from "../../shared/web-host";
 import { translate } from "../lib/i18n";
 import { beginPromptUpload } from "../lib/prompt-images";
@@ -122,12 +120,8 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		openPathOnComputer: (path, tabId) => transport.invoke(C.SYSTEM_OPEN_PATH, path, tabId),
 		revealPathOnComputer: (path, tabId) => transport.invoke(C.SYSTEM_REVEAL_PATH, path, tabId),
 		editOnComputer: content => transport.invoke<EditorResult>(C.EDITOR_OPEN_EXTERNAL, { content }),
-		openModelsConfigOnComputer: device => transport.invoke(C.MODELS_CONFIG_OPEN, device),
 		listDirs: request => transport.invoke<WebHostListing>(WEB_HOST_CHANNELS.LIST_DIRS, request),
 		saveToHost: request => transport.invoke<WebHostSaveResult>(WEB_HOST_CHANNELS.SAVE, request),
-		modelsConfigRead: () => transport.invoke<WebModelsText>(WEB_HOST_CHANNELS.MODELS_CONFIG_READ),
-		modelsConfigWrite: request =>
-			transport.invoke<WebModelsWriteResult>(WEB_HOST_CHANNELS.MODELS_CONFIG_WRITE, request),
 		downloadToPhone: (path, tabId) => viewOnPhone(path, tabId),
 		saveBytesToPhone: (name, mime, base64) => saveImagePhone(name, mime, base64),
 		pickPhoneFiles: filters => pickPhoneFiles(filters),
@@ -397,11 +391,6 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			const content = (payload as { content?: string } | undefined)?.content ?? "";
 			const open = hooks().openEditor;
 			return open ? open(content, host) : Promise.resolve({ ok: false, unavailable: true, text: null });
-		},
-		[C.MODELS_CONFIG_OPEN]: async (device: unknown) => {
-			const open = hooks().openModelsConfig;
-			if (!open || typeof device === "string") return host.openModelsConfigOnComputer(device as string | undefined);
-			return open(host);
 		},
 		[C.SIDECAR_SELECT_PROJECT]: async () => {
 			const pick = hooks().selectProject;

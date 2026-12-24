@@ -1056,6 +1056,25 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat
         assert_eq!(bot.home.as_deref(), home["path"].as_str());
         assert!(bot.has_session(side["path"].as_str().unwrap()));
         assert_eq!(bot.sessions.len(), 2);
+        // A Slack thread wakes a chat of its own, never the Home, and gets a new one only once that is gone.
+        let thread = reopened.thread_chat(cwd, None).await.unwrap();
+        let bot = reopened.bots().find(ADA).unwrap().clone();
+        assert_eq!(bot.home.as_deref(), home["path"].as_str());
+        assert!(bot.sessions[2..] == [thread.clone()]);
+        if backend == BackendId::Omp {
+            let again = reopened.thread_chat(cwd, Some(&thread)).await;
+            assert_eq!(again.unwrap(), thread);
+            std::fs::remove_file(&thread).unwrap();
+            let next = reopened.thread_chat(cwd, Some(&thread)).await.unwrap();
+            assert!(next != thread && Path::new(&next).is_file());
+        }
+        let stranger = root.path().join("other");
+        assert!(
+            reopened
+                .thread_chat(stranger.to_str().unwrap(), None)
+                .await
+                .is_err()
+        );
     }
 }
 

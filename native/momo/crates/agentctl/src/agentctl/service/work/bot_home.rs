@@ -325,6 +325,50 @@ impl AgentControl {
         self.open_chat(id, true, true).await
     }
 
+    /// The chat a Slack thread's run wakes, in the folder of the bot whose connector it came through: `saved`, by the
+    /// id its session goes by now, or a new chat beside the bot's Home when the thread has none or it is gone.
+    pub async fn thread_chat(&self, folder: &str, saved: Option<&str>) -> R<String> {
+        let (bot, profile) = {
+            let bots = self.bots();
+            let bot = bots
+                .all()
+                .iter()
+                .find(|bot| same_bot_cwd(&bot.folder, folder))
+                .cloned()
+                .ok_or_else(|| Fail::Tool("The bot of this Slack connector is gone.".into()))?;
+            let profile = bots.profile().map(Path::to_path_buf);
+            (
+                bot,
+                profile.ok_or_else(|| Fail::Tool("Missing bot registry".into()))?,
+            )
+        };
+        if let Some(saved) = saved {
+            let chat = crate::sessions::wake_session(&profile, saved)
+                .await
+                .map_err(|error| Fail::Tool(error.message))?;
+            let state = self.host.state();
+            let gone = state.deleted_at_path(&chat, None).is_some()
+                || crate::sessions::deleted::has(&chat, None);
+            let kept = self.chat_tab(&chat).is_some()
+                || if native_session_id(&chat) {
+                    stored_native(&profile, &bot, &chat).is_some()
+                } else {
+                    Path::new(&chat).is_file()
+                };
+            if kept && !gone {
+                return Ok(chat);
+            }
+        }
+        let made = self.open_home_chat(&bot.id, true).await?;
+        let chat = made["path"]
+            .as_str()
+            .ok_or_else(|| Fail::Tool(format!("{} could not open a chat.", bot.name)))?;
+        // No journal names a provider's new chat yet: its tab is opened with the handle made for it.
+        let handle = Some(&made["resumeHandle"]).filter(|handle| !handle.is_null());
+        self.reach_chat(chat, handle).await?;
+        Ok(chat.to_owned())
+    }
+
     async fn open_chat(&self, id: &str, rotate: bool, room: bool) -> R<Value> {
         // Folder moves and deletion need exclusive access. Unrelated Homes may resolve concurrently.
         let _lifecycle = self.bot_moves.read().await;

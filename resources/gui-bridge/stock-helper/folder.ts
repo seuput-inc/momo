@@ -1,12 +1,12 @@
 /**
  * A folder's omp data read from disk, without a session: what the app's pages ask a tab on another backend (Claude
- * Code, Codex CLI, Antigravity, a direct API) when no omp tab of this computer runs in that tab's folder
- * (`src/main/local/agent-host.ts`). Each read is scoped to the asking tab's own folder (`cwd`): its settings with that
- * folder's project layer (`Settings.loadReadOnly`), the skills, hooks and instruction files stock would
- * discover there, and the security scans stored for its repository (`SecurityStore.openForCwd`). Rows are built as the live bridge builds them (`settings-core.ts`,
- * `extensions/discovery-core.ts`, `security-core.ts`).
+ * Code, Codex CLI, Antigravity, a direct API), which runs no omp (`core/src/pool/desktop_gui.rs` `helper_method`).
+ * Each read is scoped to the asking tab's own folder (`cwd`): the skills, hooks and instruction files stock would
+ * discover there under the folder's settings (`Settings.loadReadOnly`), and the security scans stored for its
+ * repository (`SecurityStore.openForCwd`). Rows are built as the live bridge builds them
+ * (`extensions/discovery-core.ts`, `security-core.ts`). omp's settings themselves are not read here: Settings shows
+ * them only on an omp tab.
  */
-import { existsSync } from "node:fs";
 import * as path from "node:path";
 import type { SecurityScanBundle } from "@oh-my-pi/pi-coding-agent/security/contracts";
 import {
@@ -18,19 +18,7 @@ import {
 } from "../extensions/discovery-core";
 import { loadOmpModule } from "../omp-package";
 import { projectFinding, projectScan } from "../security-core";
-import {
-	type SettingsLayers,
-	type StockSettingHandle,
-	type StockSettingsCatalog,
-	settingsSchemaOf,
-	settingValuesOf,
-} from "../settings-core";
-import {
-	applyThinkingDefault,
-	asThinkingDefaultSetting,
-	configuredIn,
-	GUI_THINKING_DEFAULTS,
-} from "../thinking-default-core";
+import type { SettingsLayers } from "../settings-core";
 import type { HelperMethods } from "./dispatch";
 
 const MAX_SKILL_DETAIL_BYTES = 256_000;
@@ -45,8 +33,6 @@ interface SourceMeta {
 export interface StockSettings extends SettingsLayers {
 	extensionsSourceLevel(): "user" | "project";
 	getAgentDir(): string;
-	getGlobalSettings?(): unknown;
-	getProjectSettings?(): unknown;
 }
 interface SettingsModule {
 	Settings: { loadReadOnly(options: { cwd: string }): Promise<StockSettings> };
@@ -98,8 +84,6 @@ interface SecurityStore {
 	getBundle(id: string): Promise<SecurityScanBundle | null>;
 }
 interface UtilsModule {
-	getAgentDir(): string;
-	MAIN_CONFIG_FILENAMES: readonly string[];
 	parseFrontmatter(text: string, options: { source: string }): { body: string };
 }
 
@@ -136,80 +120,6 @@ export async function withSettings<T>(cwd: string, fn: (settings: StockSettings)
 	} finally {
 		release();
 	}
-}
-
-/** The folder's settings as an omp session there reads them: Momo's held defaults over a layer that sets none. */
-async function folderSettings(cwd: string): Promise<StockSettings> {
-	const [settingsModule, registry] = await Promise.all([
-		loadOmpModule<SettingsModule>("pi-coding-agent/config/settings", "Settings"),
-		loadOmpModule<RegistryModule>("pi-coding-agent/config/registry", "lookup"),
-	]);
-	const settings = await settingsModule.Settings.loadReadOnly({ cwd });
-	for (const id of Object.keys(GUI_THINKING_DEFAULTS)) {
-		const setting = asThinkingDefaultSetting(registry.lookup(id));
-		if (!setting) continue;
-		const persisted =
-			configuredIn(settings.getGlobalSettings?.(), setting.segments) ||
-			configuredIn(settings.getProjectSettings?.(), setting.segments);
-		try {
-			applyThinkingDefault(setting, settings, persisted);
-		} catch {
-			// A read-only instance that takes no runtime value shows stock's.
-		}
-	}
-	return settings;
-}
-
-async function globalConfigPath(): Promise<string> {
-	const utils = await loadOmpModule<UtilsModule>("pi-utils", "getAgentDir", "MAIN_CONFIG_FILENAMES");
-	const files = utils.MAIN_CONFIG_FILENAMES.map(name => path.join(utils.getAgentDir(), name));
-	return files.find(file => existsSync(file)) ?? (files[0] as string);
-}
-
-async function settingsSchema(params: unknown) {
-	const cwd = cwdOf(params);
-	const [settings, all, defs, pages, globalPath] = await Promise.all([
-		folderSettings(cwd),
-		loadOmpModule<Pick<StockSettingsCatalog, "orderedSettings">>(
-			"pi-coding-agent/config/all-settings",
-			"orderedSettings",
-		),
-		loadOmpModule<Pick<StockSettingsCatalog, "SETTING_TABS" | "TAB_GROUPS">>(
-			"pi-coding-agent/config/settings-defs",
-			"SETTING_TABS",
-			"TAB_GROUPS",
-		),
-		loadOmpModule<Pick<StockSettingsCatalog, "SETTINGS_PAGES">>(
-			"pi-coding-agent/ui/overlays/settings/pages",
-			"SETTINGS_PAGES",
-		),
-		globalConfigPath(),
-	]);
-	const catalog: StockSettingsCatalog = {
-		orderedSettings: all.orderedSettings,
-		SETTING_TABS: defs.SETTING_TABS,
-		TAB_GROUPS: defs.TAB_GROUPS,
-		SETTINGS_PAGES: pages.SETTINGS_PAGES,
-	};
-	return settingsSchemaOf(catalog, settings, globalPath, {});
-}
-
-async function settingValues(params: unknown) {
-	const cwd = cwdOf(params);
-	const raw = (params as { paths?: unknown }).paths;
-	const [settings, registry, all, globalPath] = await Promise.all([
-		folderSettings(cwd),
-		loadOmpModule<RegistryModule>("pi-coding-agent/config/registry", "lookup"),
-		loadOmpModule<Pick<StockSettingsCatalog, "orderedSettings">>(
-			"pi-coding-agent/config/all-settings",
-			"orderedSettings",
-		),
-		globalConfigPath(),
-	]);
-	const ids = Array.isArray(raw)
-		? raw.filter((id): id is string => typeof id === "string")
-		: all.orderedSettings().map(setting => setting.id);
-	return settingValuesOf(ids, id => registry.lookup(id) as StockSettingHandle | undefined, settings, globalPath);
 }
 
 // ─── Skills, hooks, instruction files, MCP servers ─────────────────────────────────────────────────────────
@@ -390,17 +300,17 @@ async function openStore(cwd: string): Promise<SecurityStore> {
 /** The scans stored for the folder's repository. No session runs a scan here, so none is under way. */
 async function securityDashboard(params: unknown) {
 	const cwd = cwdOf(params);
-	const [store, settings, registry] = await Promise.all([
+	const [store, { Settings }, registry] = await Promise.all([
 		openStore(cwd),
-		folderSettings(cwd),
+		loadOmpModule<SettingsModule>("pi-coding-agent/config/settings", "Settings"),
 		loadOmpModule<RegistryModule>("pi-coding-agent/config/registry", "lookup"),
 	]);
 	const bundles = (await Promise.all((await store.listScans()).map(summary => store.getBundle(summary.id)))).filter(
 		(bundle): bundle is SecurityScanBundle => bundle !== null,
 	);
-	const enabled = registry.lookup("security.enabled") as StockSettingHandle | undefined;
+	const enabled = registry.lookup("security.enabled") as Handle<unknown> | undefined;
 	return {
-		enabled: enabled?.get(settings) === true,
+		enabled: enabled?.get(await Settings.loadReadOnly({ cwd })) === true,
 		modelReady: false,
 		repositoryRoot: store.repositoryRoot,
 		scans: bundles.map(projectScan),
@@ -419,8 +329,6 @@ async function securityScan(params: unknown) {
 }
 
 export const methods: HelperMethods = {
-	"folder.settingsSchema": settingsSchema,
-	"folder.settings": settingValues,
 	"folder.skills": async params => ({ skills: await folderSkills(cwdOf(params)) }),
 	"folder.skillDetail": skillDetail,
 	"folder.hooks": hooks,

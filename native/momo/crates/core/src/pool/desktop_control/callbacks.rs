@@ -15,6 +15,7 @@ use std::time::Duration;
 
 mod attachment;
 mod bot_delete;
+mod bot_move;
 
 fn gone() -> Fault {
     Fault::new("tab_closed", service::TAB_GONE)
@@ -64,6 +65,9 @@ pub(crate) fn invoke(method: &str, args: Value) -> desktop::Response {
                         | "bots.cleanupSession"
                         | "bots.closeHosted"
                         | "bots.closeNative"
+                        | "bots.release"
+                        | "bots.relocate"
+                        | "bots.restartTabs"
                 ) {
                     refresh(&ctx).await?;
                 }
@@ -74,7 +78,7 @@ pub(crate) fn invoke(method: &str, args: Value) -> desktop::Response {
     })
 }
 
-async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
+pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
     let tab = args["tabId"].as_str().unwrap_or_default();
     let caller = args["callerTabId"].as_str().unwrap_or_default();
     match method {
@@ -126,6 +130,9 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         | "bots.closeNative"
         | "bots.cleanupSession"
         | "bots.forgetProject" => return Box::pin(bot_delete::dispatch(ctx, method, args)).await,
+        "bots.release" | "bots.relocate" | "bots.restoreSession" | "bots.restartTabs" => {
+            return Box::pin(bot_move::dispatch(ctx, method, args)).await;
+        }
         "botsShared" | "botsRoomPostTo" | "botsChanged" | "itemsV2Changed" => {
             return Ok(crate::hub::desktop::bots::notify(method, args));
         }
@@ -198,6 +205,23 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                 )
                 .await?
             ));
+        }
+        "endWorkerProcesses" => {
+            // The control side ends the processes themselves (`procs::finish_closed_worker`). Only the pool knows
+            // whether the tab still is the worker they were started for.
+            let same = |value: &Option<String>, name: &str| {
+                value.is_some() && value.as_deref() == args[name].as_str()
+            };
+            return Ok(json!(ctx.with(|pool| {
+                pool.entry(args["tab"].as_str().unwrap_or_default())
+                    .is_some_and(|e| {
+                        e.device.is_none()
+                            && !e.hosted_view
+                            && same(&e.page.lane, "lane")
+                            && same(&e.process_tag, "tag")
+                            && (args["session"].is_null() || same(&e.session_file, "session"))
+                    })
+            })));
         }
         "escalateAsk" => {
             let chat = args["chatTabId"].as_str().map(str::to_owned);
@@ -424,6 +448,27 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             let value=ipc(ctx,"ipc.call",json!({"caller":{"key":format!("agent-{win}"),"window":win,"nativeWindow":false},"dir":dir,"channel":channel,"args":params})).await?;
             return Ok(value["value"].clone());
         }
+        "appPorts.openPrivacyPane" => {
+            if !cfg!(target_os = "macos") {
+                return Err(Fault::new(
+                    "unsupported",
+                    "Privacy & Security panes exist only on macOS.",
+                ));
+            }
+            return crate::ipc::shell_request("macPermissions.openPane", args).await;
+        }
+        "sessionPace" => {
+            let path = args["path"].as_str().unwrap_or_default();
+            return crate::sessions::ipc::session_pace(path).await;
+        }
+        "connectorCredential" => {
+            let service = args["service"].as_str().unwrap_or_default();
+            let runner = match service {
+                "github" => crate::gh::auth::natives::default_runner().await,
+                _ => None,
+            };
+            return connector_credential(service, runner);
+        }
         "workerReport" => return pool::peer::report(tab, &args["args"]).await,
         "mail" => {
             if runtime::is_outside(tab) {
@@ -497,6 +542,17 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         _ => return Err(unsupported(method)),
     }
     Ok(Value::Null)
+}
+
+/// One reply through a bot's GitHub connector runs this computer's own `gh`, for that post only. A Slack app's token
+/// and a Linear account never get here (`routines::accounts::connector_credential`).
+fn connector_credential(service: &str, runner: Option<crate::run::Runner>) -> R<Value> {
+    if service != "github" {
+        return Err(Fault::new("unsupported", format!("No connector {service}")));
+    }
+    let runner =
+        runner.ok_or_else(|| Fault::new("gh_missing", "the GitHub CLI (gh) is not installed"))?;
+    Ok(json!({"home":crate::gh::auth::natives::home(),"runner":runner}))
 }
 
 /// Like the hosted wake, an existing holder keeps its window. Let the ordinary
@@ -1207,6 +1263,23 @@ async fn bot_restart_self_rechecks_the_binding_and_reserves_one_ordered_restart(
     });
     ctx.name_lane("held", None);
     crate::sidecar::unregister_test_lane(lane);
+}
+
+#[test]
+fn only_the_github_connector_answers_with_this_computers_own_gh() {
+    use crate::run::Runner;
+    let missing = connector_credential("github", None).unwrap_err();
+    assert_eq!(missing.code, "gh_missing");
+    let slack = connector_credential("slack", None).unwrap_err();
+    assert_eq!(slack.code, "unsupported");
+    let runner: Runner = serde_json::from_value(
+        json!({"bin":"/opt/gh","args":[],"env":{},"timeoutMs":1000,"maxBytes":1024}),
+    )
+    .unwrap();
+    let answer = connector_credential("github", Some(runner)).unwrap();
+    assert!(answer["home"].is_string());
+    let back: Runner = serde_json::from_value(answer["runner"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(back).unwrap(), answer["runner"]);
 }
 
 #[tokio::test]

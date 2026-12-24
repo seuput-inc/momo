@@ -80,17 +80,13 @@ if (query.get("host") === "1") {
 		],
 		truncated: false,
 	};
-	const done = { path: "/Users/dev/.omp/agent/models.yml", opened: true };
 	const host: HostActions = {
 		openExternalOnComputer: async () => {},
 		openPathOnComputer: async () => ({ ok: true }),
 		revealPathOnComputer: async () => ({ ok: true }),
 		editOnComputer: async () => ({ ok: true, unavailable: false, text: null }),
-		openModelsConfigOnComputer: async () => done,
 		listDirs: async () => listing,
 		saveToHost: async () => ({ ok: true, path: "/Users/dev/projects/image.png" }),
-		modelsConfigRead: async () => ({ ...done, text: "providers: {}\n", exists: true, stamp: "1" }),
-		modelsConfigWrite: async () => ({ ok: true, stamp: "2" }),
 		downloadToPhone: async () => ({ ok: true }),
 		saveBytesToPhone: async () => ({ saved: true }),
 		pickPhoneFiles: async () => null,

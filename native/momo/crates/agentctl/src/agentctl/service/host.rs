@@ -1542,8 +1542,8 @@ impl Host {
         Ok(self.state().stored_rows(device, query, rows))
     }
 
-    /// `sessionPace(session)`: how a session spent its time, as `session-pace.ts` reads it; None when unreadable.
-    /// Always None where main has no pace (`caps.sessionPace` false).
+    /// `sessionPace(session)`: how a session spent its time (`sessions/pace.rs`); None when unreadable. Always None
+    /// where the host has no pace (`caps.sessionPace` false) or a paired computer's app is too old to answer.
     pub async fn session_pace(&self, path: &str, device: Option<&str>) -> R<Option<Value>> {
         if !self.caps.session_pace {
             return Ok(None);

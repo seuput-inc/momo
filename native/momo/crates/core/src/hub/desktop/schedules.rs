@@ -103,6 +103,20 @@ pub(crate) async fn routine_activity(activity: Value, tab: Value) {
     }
 }
 
+/// The owner typed `text` in `session`. The engine posts it when that is a Slack thread's chat set to post, and the
+/// chat's card shows what became of it.
+pub(crate) async fn mirror_typed(session: &str, text: &str) {
+    let services = active().filter(|services| !services.scope.cancelled());
+    if let Some(services) = services {
+        let _ = services
+            .call(
+                "schedules.mirror",
+                json!({"service":SERVICE,"session":session,"text":text}),
+            )
+            .await;
+    }
+}
+
 fn shell() -> Value {
     let (bin, args) = if cfg!(windows) {
         (
@@ -340,6 +354,14 @@ impl Services {
                 self.runs.active.relock().remove(run);
                 return Err(error);
             }
+            if let Some(session) = launch.opened {
+                let _ = self
+                    .call(
+                        "schedules.threadChat",
+                        json!({"service":SERVICE,"run":run,"session":session}),
+                    )
+                    .await;
+            }
             let _ = self
                 .call("schedules.started", json!({"service":SERVICE,"run":run}))
                 .await;
@@ -371,6 +393,8 @@ struct Launch {
     params: Value,
     worktree: Option<String>,
     usage: Option<String>,
+    /// The chat this run opened, or found under a new id, for its Slack thread.
+    opened: Option<String>,
 }
 
 fn selected(
@@ -515,10 +539,22 @@ impl Services {
             let control = self.control().ok_or_else(|| {
                 Fault::new("wake_unavailable", "Waking a session is not available here")
             })?;
-            let session = schedule["wakeSession"].as_str().ok_or_else(|| {
+            let saved = schedule["wakeSession"].as_str();
+            // A Slack thread wakes a chat of its own, opened for its first ask. The engine keeps it for that thread.
+            let thread = schedule["thread"].is_string();
+            let chat = if thread {
+                let folder = schedule["cwd"].as_str().unwrap_or_default();
+                let chat = control.thread_chat(folder, saved).await;
+                Some(chat.map_err(|error| Fault::new("wake_session", error.message()))?)
+            } else {
+                None
+            };
+            let opened = chat.clone().filter(|chat| Some(chat.as_str()) != saved);
+            let session = chat.as_deref().or(saved).ok_or_else(|| {
                 Fault::new("wake_session", "This schedule has no saved session to wake")
             })?;
-            if !crate::schedules::rules::native_session_id(session)
+            if !thread
+                && !crate::schedules::rules::native_session_id(session)
                 && !tokio::fs::metadata(session)
                     .await
                     .is_ok_and(|m| m.is_file())
@@ -540,6 +576,7 @@ impl Services {
                 params,
                 worktree: None,
                 usage: None,
+                opened,
             });
         }
         let files = &data["files"];
@@ -586,6 +623,7 @@ impl Services {
                 params,
                 worktree,
                 usage: None,
+                opened: None,
             });
         };
         let mut args = vec!["-p".to_owned()];
@@ -647,6 +685,7 @@ impl Services {
             params,
             worktree,
             usage: Some(usage),
+            opened: None,
         })
     }
 }

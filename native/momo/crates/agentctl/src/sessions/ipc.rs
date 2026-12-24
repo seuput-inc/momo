@@ -569,16 +569,7 @@ async fn messages(
     } else {
         path
     };
-    if hidden
-        .iter()
-        .any(|hidden| hidden == path || hidden == asked)
-        || (!hidden.is_empty() && opening::stock_file(path) && hidden_stock(&hidden, path))
-    {
-        return Err(Fault::new(
-            "session_hidden",
-            "The user hid that session from agents.",
-        ));
-    }
+    refuse_hidden(&hidden, path, asked)?;
     require_file(path)?;
     let index = binding();
     // A tab the last run left names a native conversation by its id alone.
@@ -637,6 +628,21 @@ async fn messages(
         Value::Array(rows) => answer(rows),
         _ => answer(vec![]),
     })
+}
+
+/// A session the person hid from agents, by the file `path` or the reference `asked` it was reached by.
+fn refuse_hidden(hidden: &[String], path: &str, asked: &str) -> Result<(), Fault> {
+    if hidden
+        .iter()
+        .any(|hidden| hidden == path || hidden == asked)
+        || (!hidden.is_empty() && opening::stock_file(path) && hidden_stock(hidden, path))
+    {
+        return Err(Fault::new(
+            "session_hidden",
+            "The user hid that session from agents.",
+        ));
+    }
+    Ok(())
 }
 
 fn hidden_stock(hidden: &[String], file: &str) -> bool {
@@ -739,6 +745,97 @@ async fn stock(
         })
 }
 
+/// How long this computer's session `path` took and on what (`Pace`); null for one whose conversation is no omp journal.
+pub async fn session_pace(path: &str) -> Result<Value, Fault> {
+    if !opening::stock_file(path) {
+        return Ok(Value::Null);
+    }
+    super::pace::of(std::path::Path::new(path)).await
+}
+
+/// Held until the file is at its new path: a tombstone names one path, so a session that moved while another
+/// computer may own it would run on both.
+fn claim_move(path: &str) -> Result<super::deleted::Mutation, Fault> {
+    let claim = super::deleted::Mutation::begin(path, None)?;
+    if super::deleted::has(path, None) {
+        return Err(Fault::new(
+            "session_deleted",
+            "The session was deleted or handed to another computer",
+        ));
+    }
+    Ok(claim)
+}
+
+fn open_in_tab() -> Fault {
+    Fault::new("session_open_in_tab", "Session is open in a tab")
+}
+
+async fn plan_move(index: &Binding, source: &str, target: &str) -> Result<String, Fault> {
+    stock(index, "sessions.planMove", source, Some(target))
+        .await?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Fault::new("port_error", "Expected a session path"))
+}
+
+/// This computer's file `path` moved to the project folder `cwd`; its path now.
+async fn move_file(
+    ctx: &IpcContext,
+    path: &str,
+    cwd: &str,
+    mut claim: super::deleted::Mutation,
+) -> Result<String, Fault> {
+    let index = binding();
+    let name = index
+        .index
+        .clone()
+        .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
+    let source = index.stock_path(path)?;
+    let target = index.resolve(cwd);
+    if !tokio::fs::metadata(&target).await.is_ok_and(|m| m.is_dir()) {
+        return Err(Fault::new(
+            "not_a_directory",
+            format!("Not a directory: {target}"),
+        ));
+    }
+    lifecycle::settle_landed(ctx).await?;
+    let planned = plan_move(&index, &source, &target).await?;
+    claim.extend(&planned, None)?;
+    // A removal that has the folder, or took it since the look above, keeps the session where it is.
+    momo_base::disk::arriving(std::path::Path::new(&target)).await?;
+    // The session may have left this path before, handed away or moved. The disk forgets that first: a tombstone
+    // that came back after a restart would hide the session, or let a landing take its file for a leftover.
+    super::deleted::forget(&planned)?;
+    let answer = stock(&index, "sessions.move", &source, Some(&target)).await?;
+    let moved = answer["sessionPath"]
+        .as_str()
+        .ok_or_else(|| Fault::new("port_error", "Expected a moved session path"))?;
+    // The same path, unless stock changed how it names a project's folder.
+    super::deleted::clear(moved);
+    super::forget_text(super::ChangedPaths {
+        index: name.clone(),
+        paths: vec![source, moved.to_owned()],
+    });
+    emit("sessions.changed", json!({"index":name,"names":null}));
+    Ok(moved.to_owned())
+}
+
+/// Where a bot chat's file goes once the bot's folder is at `cwd`. The folder is not there yet.
+pub async fn plan_bot_session_move(path: &str, cwd: &str) -> Result<String, Fault> {
+    movable(path)?;
+    let index = binding();
+    plan_move(&index, &index.stock_path(path)?, &index.resolve(cwd)).await
+}
+
+/// A bot's folder moved to `cwd` and its chat's file follows. The person's Move refuses a chat a tab holds; this one
+/// does not look, since the folder's move stopped the omp of every chat there first (`bots.release`) and starts them
+/// again on the moved files.
+pub async fn move_bot_session(ctx: &IpcContext, path: &str, cwd: &str) -> Result<String, Fault> {
+    movable(path)?;
+    let claim = claim_move(path)?;
+    move_file(ctx, path, cwd, claim).await
+}
+
 pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let path = session_path(&args)?;
@@ -748,25 +845,15 @@ pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .filter(|cwd| device.is_some() || absolute(cwd))
             .ok_or_else(|| Fault::new("not_absolute_path", "Not an absolute path"))?;
         movable(path)?;
-        // Held until the file is at its new path: a tombstone names one path, so a session that moved while another
-        // computer may own it would run on both.
-        let mut claim = match device {
+        let claim = match device {
             Some(_) => None,
-            None => Some(super::deleted::Mutation::begin(path, None)?),
+            None => Some(claim_move(path)?),
         };
-        if device.is_none() && super::deleted::has(path, None) {
-            return Err(Fault::new(
-                "session_deleted",
-                "The session was deleted or handed to another computer",
-            ));
-        }
         if owner(path, device).await?.is_some() {
-            return Err(Fault::new(
-                "session_open_in_tab",
-                "Session is open in a tab",
-            ));
+            return Err(open_in_tab());
         }
-        if let Some(device) = device {
+        let Some(claim) = claim else {
+            let device = device.unwrap_or_default();
             let moved = crate::remote::devices::host_call::request(
                 device,
                 "sessions.move",
@@ -776,45 +863,10 @@ pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .await?;
             emit("sessions.hostStale", json!({"device":device}));
             return Ok(Some(moved));
-        }
-        let index = binding();
-        let name = index
-            .index
-            .clone()
-            .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
-        let source = index.stock_path(path)?;
-        let target = index.resolve(cwd);
-        if !tokio::fs::metadata(&target).await.is_ok_and(|m| m.is_dir()) {
-            return Err(Fault::new(
-                "not_a_directory",
-                format!("Not a directory: {target}"),
-            ));
-        }
-        lifecycle::settle_landed(&ctx).await?;
-        let planned = stock(&index, "sessions.planMove", &source, Some(&target)).await?;
-        let planned = planned
-            .as_str()
-            .ok_or_else(|| Fault::new("port_error", "Expected a session path"))?;
-        if let Some(claim) = &mut claim {
-            claim.extend(planned, None)?;
-        }
-        // A removal that has the folder, or took it since the look above, keeps the session where it is.
-        momo_base::disk::arriving(std::path::Path::new(&target)).await?;
-        // The session may have left this path before, handed away or moved. The disk forgets that first: a tombstone
-        // that came back after a restart would hide the session, or let a landing take its file for a leftover.
-        super::deleted::forget(planned)?;
-        let answer = stock(&index, "sessions.move", &source, Some(&target)).await?;
-        let moved = answer["sessionPath"]
-            .as_str()
-            .ok_or_else(|| Fault::new("port_error", "Expected a moved session path"))?;
-        // The same path, unless stock changed how it names a project's folder.
-        super::deleted::clear(moved);
-        super::forget_text(super::ChangedPaths {
-            index: name.clone(),
-            paths: vec![source, moved.to_owned()],
-        });
-        emit("sessions.changed", json!({"index":name,"names":null}));
-        Ok(Some(json!(moved)))
+        };
+        move_file(&ctx, path, cwd, claim)
+            .await
+            .map(|moved| Some(json!(moved)))
     })
 }
 

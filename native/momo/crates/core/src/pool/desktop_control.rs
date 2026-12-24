@@ -19,6 +19,8 @@ mod stored;
 #[cfg(test)]
 pub(super) use stored::LISTED;
 
+pub(super) use stored::profile;
+
 pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
     let rows = stored::list(ctx, &Value::Null).await?;
     rows.as_array()
@@ -213,10 +215,13 @@ async fn snapshot_with(
                     Some(h.backend) == e.backend
                         && e.session_file.as_deref() == Some(h.native_id.as_str())
                 });
+                let status = e.status_payload().unwrap_or_default();
+                let omp = e.page.lane.as_deref().and_then(super::page::stock_process);
                 Some((
                     json!({"window":win.to_string(),"opener":opener(pool, e), "prompted":e.prompted!=0,
                     "laneTab":e.page.lane,"sessionGeneration":e.session_generation,"viewing":e.hosted_view,"nativeHandle":handle,
-                    "sessionHeld":e.local_status.as_ref().is_some_and(|v|v["sessionHeld"]==true),
+                    "sessionHeld":status["sessionHeld"] == true,"reconnecting":status["reconnecting"] == true,
+                    "processTag":e.process_tag,"ompPid":omp.map(|(pid, _)| pid),
                     "parentKnown":e.opened_by.is_some() && e.agent_opened}),
                     e.worker_setup.is_some(),
                 ))
@@ -311,6 +316,33 @@ pub(super) async fn refresh(ctx: &Ctx) -> R<()> {
     static REVISION: AtomicU64 = AtomicU64::new(1);
     let seq = REVISION.fetch_add(1, Ordering::Relaxed);
     desktop::publish(seq, snapshot(ctx).await?).await
+}
+
+/// A person typed this turn in a window: whoever waits on the tab hears it, the cleanups its agent was refused are
+/// listed to it, and a bot's Slack thread chat posts the words to its thread. Nothing here holds the turn back.
+pub(super) fn typed(id: u64, item: &Value) {
+    if id != DESKTOP {
+        return;
+    }
+    let item = item.clone();
+    super::spawn(async move {
+        let Some(tab) = item["tab"].as_str() else {
+            return;
+        };
+        if let Ok(control) = service::instance(PORT) {
+            // The delivery runs on: the turn does not wait for it.
+            drop(control.person_typed(tab));
+        }
+        // The control tools never close a session a person wrote to.
+        if let Some(ctx) = ctx_of(DESKTOP) {
+            let _ = refresh(&ctx).await;
+        }
+        let text = item["command"]["message"].as_str().unwrap_or_default();
+        // A paired host's tab names no session: its bots post from that computer.
+        if let Some(session) = item["session"].as_str().filter(|_| !text.is_empty()) {
+            crate::hub::desktop::mirror_typed(session, text).await;
+        }
+    });
 }
 
 /// Never borrow the pool in the synchronous part of a push. The writer can still hold it.
@@ -654,4 +686,39 @@ async fn paired_snapshot_uses_the_owner_name_online_schedules_and_only_known_sum
     assert_eq!(state.summaries(Some("b"))[0].status.as_str(), "ready");
     assert_eq!(state.summaries(Some("other"))[0].status.as_str(), "running");
     assert_eq!(state.summaries(Some("other"))[1].status.as_str(), "waiting");
+}
+
+/// The control side reads a worker's ports and builds, and confirms its end, by the tag its processes carry.
+#[cfg(test)]
+#[tokio::test]
+async fn a_worker_is_ended_only_as_the_tab_its_processes_belong_to() {
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    let lane = "end-worker";
+    ctx.name_lane("held", Some(lane.into()));
+    super::page::test_stock_process(lane, 4711, 1);
+    ctx.with(|p| {
+        p.desktop.as_mut().unwrap().inputs = json!({"prefs":profile.path().join("prefs.json")});
+        let entry = p.entry_mut("held").unwrap();
+        entry.process_tag = Some("tag".into());
+        entry.session_file = Some("/s/worker.jsonl".into());
+    });
+    let wire = snapshot_with(&ctx, vec![], |_| Value::Null).await.unwrap();
+    let state: service::host::HostState = serde_json::from_value(wire).unwrap();
+    let tab = state.tabs.iter().find(|t| t.tab_id == "held").unwrap();
+    assert_eq!(tab.process_tag.as_deref(), Some("tag"));
+    assert_eq!(tab.omp_pid, Some(4711));
+    assert!(!tab.reconnecting);
+
+    for (lane, tag, session, ended) in [
+        (lane, "tag", json!("/s/worker.jsonl"), true),
+        (lane, "tag", Value::Null, true),
+        (lane, "tag", json!("/s/next.jsonl"), false),
+        (lane, "other", Value::Null, false),
+        ("next-lane", "tag", Value::Null, false),
+    ] {
+        let args = json!({"tab":"held","lane":lane,"tag":tag,"session":session});
+        let answer = callbacks::dispatch(&ctx, "endWorkerProcesses", &args).await;
+        assert_eq!(answer.unwrap(), json!(ended), "{args}");
+    }
+    ctx.name_lane("held", None);
 }

@@ -661,6 +661,7 @@ pub(crate) fn core_asks(method: &str) -> bool {
             | "previewTabs.page"
             | "previewTabs.pageTarget"
             | "previewTabs.closeProfileTabs"
+            | "previewTabs.memory"
             | "previewTabs.visual"
     )
 }
@@ -670,8 +671,7 @@ pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError>
     tokio::runtime::Handle::current().block_on(ask(method, params.clone()))
 }
 
-/// Main calls for Memory Saver's policy and clock
-/// and (the stream fixture, which has no core) the core's own asks.
+/// The core's own asks, from the stream fixture, which has no core.
 pub(crate) fn main_asks(method: &str) -> bool {
     method.starts_with("previewTabs.")
 }
@@ -710,7 +710,11 @@ async fn ask(method: &str, params: Value) -> Result<Value, WireError> {
             with(move |tabs| tabs.close_profile_tabs(&id)).await?;
             Ok(Value::Null)
         }
-        "previewTabs.memory" => memory_call(params).await,
+        // The core's memory watch read a critical level: one long-hidden page goes early.
+        "previewTabs.memory" => {
+            with(|tabs| tabs.memory_sample(Some("critical"))).await?;
+            Ok(Value::Null)
+        }
         "previewTabs.visual" => visual(params).await,
         _ => Err(WireError::new(
             "unsupported",
@@ -719,21 +723,29 @@ async fn ask(method: &str, params: Value) -> Result<Value, WireError> {
     }
 }
 
-async fn memory_call(params: Value) -> Result<Value, WireError> {
-    with(move |tabs| match params["op"].as_str() {
-        Some("configure") => {
-            let enabled = params["enabled"] != false;
-            let idle = params["idleMs"].as_i64().unwrap_or(4 * 3_600_000);
-            tabs.memory_configure(enabled, idle);
-        }
-        Some(kind @ ("suspend" | "resume")) => tabs.memory_change(kind),
-        Some("sample") => {
-            tabs.memory_sample((params["pressure"] == "critical").then_some("critical"))
-        }
-        _ => {}
-    })
-    .await?;
-    Ok(Value::Null)
+/// Memory Saver's setting as stored (`src/shared/preview-memory-saver.ts`): on unless stored `false`, whole hours
+/// hidden from 1 to 168, 4 by default.
+fn saver_policy(values: &Value) -> (bool, i64) {
+    let hours = values["previewMemorySaverHours"]
+        .as_f64()
+        .map_or(4, |hours| hours.round().clamp(1.0, 168.0) as i64);
+    (values["previewMemorySaver"] != false, hours * 3_600_000)
+}
+
+/// The prefs the shell watches (`last_close.rs`) were read or changed.
+pub(crate) fn saver_prefs(values: &Value) {
+    let (enabled, idle_ms) = saver_policy(values);
+    run(Box::new(move |tabs| {
+        tabs.memory_configure(enabled, idle_ms)
+    }));
+}
+
+/// The computer sleeps or woke: a page's hidden time counts awake hours only.
+pub(crate) fn power(name: &str) {
+    if let kind @ ("suspend" | "resume") = name {
+        let kind = kind.to_owned();
+        run(Box::new(move |tabs| tabs.memory_change(&kind)));
+    }
 }
 
 async fn command(owner: i64, params: Value) -> Result<Value, WireError> {

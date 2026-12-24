@@ -491,3 +491,43 @@ async fn a_session_that_landed_or_moved_is_known_to_the_next_removal() {
     world.move_to(&world.file("one"), "two").await.unwrap();
     assert!(came("two"));
 }
+
+/// A bot's folder move takes its chats along, though a tab holds them: the move itself stopped that tab's omp.
+#[tokio::test]
+async fn a_bot_chats_file_goes_where_the_plan_said() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let path = world.write("one");
+    let cwd = world.profile.join("two");
+    let cwd = cwd.to_str().unwrap();
+    let planned = plan_bot_session_move(&path, cwd).await.unwrap();
+    assert_eq!(planned, world.file("two"));
+    assert!(Path::new(&path).exists(), "a plan moves nothing");
+    // Somebody deletes or hands it over meanwhile: it stays.
+    let claim = Mutation::begin(&path, None).unwrap();
+    assert!(
+        move_bot_session(&world.ctx(None), &path, cwd)
+            .await
+            .is_err()
+    );
+    drop(claim);
+    let moved = move_bot_session(&world.ctx(None), &path, cwd).await;
+    assert_eq!(moved.unwrap(), planned);
+    assert!(Path::new(&planned).exists() && !Path::new(&path).exists());
+}
+
+#[tokio::test]
+async fn a_session_a_paired_computer_moved_stays_pinned_here() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let path = world.write("one");
+    let file = world.profile.join("prefs.json");
+    let file = file.to_str().unwrap();
+    let pinned = json!({"pinnedSessions":[path]});
+    crate::prefs::set(file, "sidebar", pinned).unwrap();
+    let params = json!({"sessionPath":path,"cwd":world.profile.join("two")});
+    let moved = world.peer_asks("sessions.move", params).await.unwrap();
+    assert_eq!(moved, json!(world.file("two")));
+    let sidebar = crate::prefs::get(file, "sidebar").unwrap().unwrap();
+    assert_eq!(sidebar["pinnedSessions"], json!([moved]));
+}

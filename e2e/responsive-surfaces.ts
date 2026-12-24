@@ -3740,15 +3740,6 @@ export const SURFACES: readonly Surface[] = [
 			hostPrompt(page, { kind: "saveImage", name: "diagram.png", mime: "image/png", base64: "iVBORw0KGgo=" }),
 	},
 	{
-		id: "host-models-config",
-		area: "B",
-		title: "Host sheet: the agent's models file",
-		query: "&host=1",
-		when: webPage,
-		open: page => hostPrompt(page, { kind: "models" }),
-		settle: 700,
-	},
-	{
 		id: "host-quit",
 		area: "B",
 		title: "Host sheet: quit confirmation",

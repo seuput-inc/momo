@@ -13,7 +13,7 @@ See [native process ownership](../rust-node-removal.md) for packaging boundaries
 
 ## 2. Discovery, accounts and orchestration
 
-The [shared schema](../../src/shared/agent-backends.ts) mirrors [Rust wire types](../../native/momo/crates/agent/src/agent/types.rs). The [channel constants](../../src/shared/agent-backend-channels.ts) keep validation code out of the startup path. The [backend service](../../native/momo/crates/agent/src/agent/service.rs) exposes listing, detection, resolution and health checks. Detecting a binary or a credential never registers a user's account.
+The [shared schema](../../src/shared/agent-backends.ts) mirrors [Rust wire types](../../native/momo/crates/agent/src/agent/types.rs). The [backend service](../../native/momo/crates/agent/src/agent/service.rs) holds the one adapter registry every session shares. A backend is chosen through the registered accounts (`accounts:*`, `tabs:set-selection`), never by listing or probing backends from the page. Detecting a binary or a credential never registers a user's account.
 
 - **New sessions.** [Default selection](../../native/momo/crates/agent/src/agent/default_backend.rs) returns no backend with zero enabled accounts. Otherwise it prefers the enabled default coordinator's backend, then a saved backend with an enabled account, then the first enabled account's backend.
 - **Adapter lookup.** The [registry](../../native/momo/crates/agent/src/agent/registry.rs) can resolve a preferred ID or family against required capabilities and installation status. A strict request disables fallback. Inspect the skipped candidates when diagnosing a resolution failure. The registry's preference order serves that query only.

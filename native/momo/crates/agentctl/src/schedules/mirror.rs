@@ -1,6 +1,7 @@
 //! A bot's Slack thread chats as main reaches them (`routines/slack_mirror.rs` holds the rules):
-//! - `schedules.threadChat {service, run, session}`: the chat main opened for a thread's first ask.
-//! - `schedules.mirror {service, session, text, slackApp}`: the owner typed `text` in `session`; when it is a thread's
+//! - `schedules.threadChat {service, run, session}`: the chat the desktop opened for a thread's first ask
+//!   (`AgentControl::thread_chat`).
+//! - `schedules.mirror {service, session, text}`: the owner typed `text` in `session`; when it is a thread's
 //!   chat set to post, it posts there (checking Slack Connect before each post). Answers
 //!   `{posted: bool}`. The bot token is read from the core's vault for this one call (`routines::accounts`, #408).
 //! - `schedules.command {request: {action: "mirror", id, key, op, post?, on?}}`: the owner's `set` (the chat's switch),
@@ -32,11 +33,6 @@ struct ThreadChatParams {
 struct MirrorParams {
     session: String,
     text: String,
-    /// The bot's Slack app (`slack-…`), whose bot token the core's vault keeps (#408).
-    #[serde(default)]
-    slack_app: Option<String>,
-    #[serde(default)]
-    bot_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -51,11 +47,10 @@ struct ActionParams {
     on: Option<bool>,
 }
 
-/// The bot token a post goes with: the one handed in, else the kept app's (`routines::accounts`).
-fn bot_token(given: Option<String>, app: Option<&str>) -> Option<String> {
-    given
-        .filter(|token| !token.is_empty())
-        .or_else(|| crate::routines::accounts::slack_tokens(app?).map(|tokens| tokens.bot_token))
+/// The bot token a post goes with: the kept one of the Slack app routine `id` listens to (`routines::accounts`, #408).
+fn bot_token(service: &Service, id: &str) -> Option<String> {
+    let app = service.engine.relock().slack_app(id)?.to_owned();
+    crate::routines::accounts::slack_tokens(&app).map(|tokens| tokens.bot_token)
 }
 
 fn post_row(id: &str, text: &str, state: &str, now: i64) -> Object {
@@ -138,7 +133,7 @@ async fn mirror(call: Call) -> Result<Reply, Fault> {
         return Reply::json(&json!({ "posted": false }));
     }
     // A vault that cannot be read now posts nothing; its card says so once the owner opens the bot's page.
-    let Some(token) = bot_token(params.bot_token, params.slack_app.as_deref()) else {
+    let Some(token) = bot_token(&service, &id) else {
         return Reply::json(&json!({ "posted": false }));
     };
     let post_id = format!("post-{now}-{}", super::uuid());
@@ -159,12 +154,7 @@ pub(super) async fn action(service: &Arc<Service>, request: Value) -> Result<Val
         .as_deref()
         .and_then(|post| slack_mirror::post_of(&row, post))
         .cloned();
-    let app = service
-        .engine
-        .relock()
-        .slack_app(&params.id)
-        .map(str::to_owned);
-    let token = bot_token(None, app.as_deref());
+    let token = bot_token(service, &params.id);
     if token.is_none() && params.op != "set" && params.op != "dismiss" {
         return Err(Fault::new(
             "schedule_error",

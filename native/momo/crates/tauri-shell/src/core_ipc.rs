@@ -1085,7 +1085,7 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         "fs.videoFrames" => (AskThread::Blocking, |_, params| {
             crate::os_thumbnail::frames(params)
         }),
-        "macPermissions.status" | "macPermissions.request" => {
+        "macPermissions.status" | "macPermissions.request" | "macPermissions.openPane" => {
             (AskThread::Blocking, crate::mac_permissions::core_ask)
         }
         "diagnostics.facts" => (AskThread::Blocking, |_, _| {
@@ -1707,6 +1707,7 @@ mod tests {
             "net.online",
             "macPermissions.status",
             "macPermissions.request",
+            "macPermissions.openPane",
             "diagnostics.facts",
             "diagnosticBundle.destination",
             "sidecar.pickFolder",
@@ -1734,6 +1735,7 @@ mod tests {
             "fs.osThumbnail",
             "fs.videoFrames",
             "macPermissions.request",
+            "macPermissions.openPane",
         ] {
             let (_, run) = port_ask(method).unwrap();
             assert_eq!(run(method, &json!({})).unwrap_err().code, "invalid");

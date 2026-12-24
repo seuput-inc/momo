@@ -123,8 +123,8 @@ pub(super) async fn login_env() -> BTreeMap<String, String> {
     crate::run::over_spawn_env(&own).await
 }
 
-/// The sign-in's working folder: the person's home.
-pub(super) fn home() -> String {
+/// The person's home: the working folder of the sign-in and of a bot's reply through its GitHub connector.
+pub fn home() -> String {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var(var).unwrap_or_default()
 }

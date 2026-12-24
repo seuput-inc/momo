@@ -90,7 +90,6 @@ function WebHostSheets() {
 				saveImage: (name, mime, base64, host) =>
 					ask(resolve => ({ kind: "saveImage", name, mime, base64, host, resolve })),
 				openEditor: (content, host) => ask(resolve => ({ kind: "editor", content, host, resolve })),
-				openModelsConfig: host => ask(resolve => ({ kind: "models", host, resolve })),
 				confirmQuit: () => ask<boolean>(resolve => ({ kind: "quit", resolve })),
 				confirmUpdateApply: () => ask<boolean>(resolve => ({ kind: "update", resolve })),
 			}),

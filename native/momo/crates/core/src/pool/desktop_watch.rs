@@ -96,6 +96,10 @@ pub(super) fn start(ctx: &Ctx) {
                     .flatten(),
             };
             let Some(reading) = reading else { continue };
+            if reading.pressure == memory::Pressure::Critical {
+                // The Preview's Memory Saver gives up one long-hidden page.
+                let _ = crate::ipc::shell_request::<Value>("previewTabs.memory", &json!({})).await;
+            }
             let now = momo_base::clock::now_ms();
             let short = memory::hibernate::is_memory_short(
                 Some(&reading),
@@ -152,6 +156,48 @@ fn owners(ctx: &Ctx) -> Value {
         }
         json!({"owners":owners,"tabs":tabs})
     })
+}
+
+/// The project list of this computer (`device` none) or of paired `device` names folders that are gone. A Momo worktree
+/// among them is finished (disk care removed it once its work landed, or it was discarded): its session never comes
+/// back through a tab a relaunch restored and nobody has shown since. The tab closes; the session stays.
+pub(crate) fn close_finished_tabs(device: Option<String>, state: &Value) {
+    let folders: Vec<String> = state["gone"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|folder| crate::git::project::is_momo_worktree_folder(folder))
+        .map(str::to_owned)
+        .collect();
+    if folders.is_empty() {
+        return;
+    }
+    crate::hub::post(move || {
+        super::spawn(async move {
+            if let Some(ctx) = super::ctx_of(super::DESKTOP) {
+                close_finished(&ctx, device.as_deref(), &folders).await;
+            }
+        });
+    });
+}
+
+async fn close_finished(ctx: &Ctx, device: Option<&str>, folders: &[String]) {
+    let Ok(closed) = ctx.close_asleep_tabs_in(device, folders).await else {
+        return;
+    };
+    let tabs = closed.as_array().map_or(0, Vec::len);
+    if tabs > 0
+        && let Some(profile) =
+            ctx.with(|pool| pool.desktop.as_ref().map(|desktop| desktop.profile.clone()))
+    {
+        log(
+            &profile,
+            "tab-layout",
+            "closed restored tabs of finished worktrees",
+            json!({"level":"info","device":device.unwrap_or("local"),"tabs":tabs}),
+        );
+    }
 }
 
 async fn release(
@@ -255,4 +301,35 @@ fn only_the_low_memory_reading_requests_release() {
         );
     }
     assert!(fixture_reading(json!({"totalGb":16,"availableGb":-1,"pressure":"normal"})).is_none());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_restored_tab_nobody_showed_goes_with_its_finished_worktree() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    let gone = "/Users/me/momo/workspaces/app/fix";
+    ctx.with(|pool| {
+        for (seq, tab, status, cwd) in [
+            (2, "restored", "asleep", gone),
+            (3, "used", "ready", gone),
+            (
+                4,
+                "elsewhere",
+                "asleep",
+                "/Users/me/momo/workspaces/app/other",
+            ),
+        ] {
+            let mut entry = Entry::new(seq, tab.into(), 6, "agent".into(), status.into());
+            entry.cwd = Some(cwd.into());
+            pool.entries.push(entry);
+        }
+    });
+    close_finished(&ctx, None, &[gone.to_owned()]).await;
+    let left = ctx.with(|pool| {
+        pool.entries
+            .iter()
+            .map(|entry| entry.tab_id.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(left, ["held", "used", "elsewhere"]);
 }

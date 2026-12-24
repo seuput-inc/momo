@@ -1,6 +1,6 @@
 /**
  * Where a session's wall time went: model generation against tool execution, by tool, with call and error counts.
- * The rules live in `src/main/session-pace.ts` (the same ones behind the `Pace:` line of a child's done report).
+ * The rules live in `resources/gui-bridge/session-pace-core.ts` (the same ones behind the `Pace:` line of a child's done report).
  *
  *   bun scripts/session-pace.ts <session.jsonl> [more.jsonl…]
  *   bun scripts/session-pace.ts --latest [N]        the N (default 3) most recently changed sessions under ~/.omp

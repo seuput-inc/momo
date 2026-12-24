@@ -186,9 +186,6 @@ pub fn register(registry: &mut Registry) {
     registry.add("sessions.journalWait", |call| {
         Box::pin(blocking(move || journal_wait::read(call.params()?)))
     });
-    registry.add("sessions.pacePage", |call| {
-        Box::pin(blocking(move || pace::read(call.params()?)))
-    });
     registry.add_push("sessions.forgetText", |push| {
         if let Ok(change) = serde_json::from_str::<ChangedPaths>(push.params.get()) {
             forget_text(change);

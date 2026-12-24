@@ -328,6 +328,25 @@ pub fn ipc_update_sidebar(ctx: IpcContext, args: Vec<Value>) -> Handled {
     )
 }
 
+/// A paired computer moved this computer's session file: its pin follows, and every window here hears of it.
+pub async fn sidebar_session_moved(
+    ctx: &IpcContext,
+    from: String,
+    to: String,
+) -> Result<(), Fault> {
+    let moved = with_file(ctx.clone(), move |file| {
+        super::sidebar::move_pin(file, &from, &to)
+    })
+    .await?;
+    if moved {
+        changed(
+            ctx,
+            json!({"key": super::sidebar::KEY, "refreshProjects": true, "log": null}),
+        );
+    }
+    Ok(())
+}
+
 fn device(payload: &Value) -> Option<&str> {
     momo_remote::remote::devices::machine::device(payload.get("device"))
 }

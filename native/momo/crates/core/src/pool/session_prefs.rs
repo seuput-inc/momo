@@ -24,6 +24,8 @@ use crate::sidecar::{self, LocalCommand, LocalLane};
 /// A bridge that takes longer gets everything again at its next connect.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+const STREAM_METADATA: &str = "stream_metadata.start";
+
 /// The settings an open omp follows, by pref key.
 const KEYS: &[&str] = &[
     "replyLanguage",
@@ -201,7 +203,8 @@ pub(super) fn changed(ctx: &Ctx, file: &str, key: &str) {
     }
 }
 
-/// The tab's omp bridge connected, or its chat on another backend is ready: everything, once.
+/// The tab's omp bridge connected, or its chat on another backend is ready: everything, once. An omp also starts to
+/// report what its own frames leave out, the token rate and how its `read` calls group (`stream-metadata.ts`).
 pub(super) fn connected(ctx: &Ctx, tab: &str, omp: bool) {
     let Some(prefs) = read(ctx) else { return };
     let Some(tab) = ctx
@@ -217,7 +220,11 @@ pub(super) fn connected(ctx: &Ctx, tab: &str, omp: bool) {
         .map(|key| (*key).to_owned())
         .collect();
     super::spawn(async move {
-        tokio::join!(send_shown(&tab), send(&tab, prefs, keys));
+        tokio::join!(send_shown(&tab), send(&tab, prefs, keys), async {
+            if tab.omp {
+                tell(&tab.lane, STREAM_METADATA, &json!({})).await;
+            }
+        });
     });
 }
 
@@ -319,7 +326,8 @@ mod tests {
 
         connected(&ctx, "held", true);
         let mut sent = std::collections::BTreeMap::new();
-        for _ in 0..=KEYS.len() {
+        // Each setting, whether it is shown, and the start of its stream metadata.
+        for _ in 0..KEYS.len() + 2 {
             let (method, params) = next(&mut calls).await;
             assert!(
                 sent.insert(method.clone(), params).is_none(),
@@ -334,6 +342,7 @@ mod tests {
             json!(sent),
             json!({
                 "next_prompt_shown": {"shown":false},
+                "stream_metadata.start": {},
                 "reply_language_set": {"language":"Korean"},
                 "user_profile_set": {"name":"Fixture","experience":"junior"},
                 "next_prompt_set": {"suggestions":true,"inline":true},

@@ -19,6 +19,8 @@ pub(super) fn config() -> &'static Value {
 pub(super) struct Host {
     registration: tokio::sync::Mutex<()>,
     windows: Mutex<HashMap<String, i64>>,
+    /// Window ids handed out so far: one a removed device had is never another device's.
+    made: std::sync::atomic::AtomicI64,
     publication: tokio::sync::Mutex<Option<Value>>,
     awake: OnceLock<u64>,
     tailnet: OnceLock<u64>,
@@ -273,6 +275,40 @@ impl Services {
         }
     }
 
+    /// A phone or browser is paired no more (removed, or its pairing ran out): its window goes as a closed one does,
+    /// and so does what this computer kept for it, its tabs to restore, uploads, file links and draft pictures.
+    pub(super) async fn device_removed(&self, device: &str) {
+        if device.is_empty() {
+            return;
+        }
+        let win = {
+            let _register = self.web.registration.lock().await;
+            self.web.windows.relock().remove(device)
+        };
+        if let Some(win) = win {
+            let _ = pool("windowClosed", json!({"win":win})).await;
+            self.push("web.window", json!({"win":win}), None);
+        }
+        if let Err(fault) =
+            crate::web::layouts::save_desktop(&self.profile, device.to_owned(), &Value::Null)
+        {
+            eprintln!(
+                "momo-core: a removed device's tabs stay stored: {}",
+                fault.code
+            );
+        }
+        let owned = json!({"userData":self.profile,"deviceId":device});
+        self.push("web.blobs.releaseDevice", owned.clone(), None);
+        let pictures = json!({"root":self.profile.join("draft-pictures"),"deviceId":device});
+        let (uploads, pictures) = tokio::join!(
+            self.call("web.uploads.removeDevice", owned),
+            self.call("draftPictures.removeDevice", pictures),
+        );
+        for fault in [uploads, pictures].into_iter().filter_map(Result::err) {
+            eprintln!("momo-core: a removed device's files stay: {}", fault.code);
+        }
+    }
+
     pub(super) fn resync(self: &Arc<Self>, pending: &mut JoinSet<()>, data: Value) {
         let svc = self.clone();
         pending.spawn(async move {
@@ -289,7 +325,11 @@ impl Services {
                 let layout = checked_layout(svc.profile.clone(), device)
                     .await
                     .unwrap_or_default();
-                let win = -(svc.web.windows.relock().len() as i64) - 1;
+                let win = -1
+                    - svc
+                        .web
+                        .made
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 svc.push(
                     "web.window",
                     json!({"host":1,"win":win,"device":device}),
@@ -537,6 +577,50 @@ pub(super) fn peer_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_removed_phone_leaves_no_files_behind() {
+        let _registry = crate::server::registry();
+        let profile = tempfile::tempdir().unwrap();
+        let (frames, _rx) = mpsc::unbounded_channel();
+        let events = Events::new(&frames);
+        let svc = Services::new(events, profile.path().to_owned(), json!({}), &frames);
+        let user = json!(profile.path());
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let root = profile.path().join("draft-pictures");
+        for device in ["gone", "kept"] {
+            svc.call(
+                "draftPictures.put",
+                json!({"root":root,"owner":device,"id":id,"content":{"type":"image","data":"aGk=","mimeType":"image/png"}}),
+            )
+            .await
+            .unwrap();
+            dispatch_bin(
+                "web.uploads.store",
+                json!({"userData":user,"deviceId":device,"name":"a.txt"}),
+                Some(b"hi".to_vec()),
+                svc.events.clone(),
+            )
+            .await
+            .unwrap();
+        }
+        let left = async |device: &str| {
+            let picture = svc
+                .call(
+                    "draftPictures.read",
+                    json!({"root":root,"owner":device,"id":id}),
+                )
+                .await
+                .unwrap();
+            let uploaded = std::fs::read_dir(profile.path().join("web-uploads").join(device));
+            (!picture["data"].is_null(), uploaded.is_ok())
+        };
+        assert_eq!(left("gone").await, (true, true));
+        svc.device_removed("").await;
+        svc.device_removed("gone").await;
+        assert_eq!(left("gone").await, (false, false));
+        assert_eq!(left("kept").await, (true, true));
+    }
 
     #[tokio::test]
     async fn computer_picker_returns_only_matching_folders_with_their_host_paths() {

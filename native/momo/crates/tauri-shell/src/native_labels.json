@@ -395,10 +395,6 @@
 		"en": "Open project",
 		"ko": "프로젝트 열기"
 	},
-	"recovery.stuckTab": {
-		"en": "This session's agent did not come back after Momo's background process restarted. Press Restart.",
-		"ko": "Momo 백그라운드 프로세스가 다시 시작된 뒤 이 세션의 에이전트가 돌아오지 않았어요. 다시 시작을 눌러 주세요."
-	},
 	"terminal.restored": {
 		"about": "The line a side-panel terminal shows between its saved output and the new shell after Momo restarted.",
 		"en": "Restored after a restart: earlier output above, a new shell below",
@@ -465,49 +461,9 @@
 		"en": "Agent changed: {what} → {value}",
 		"ko": "에이전트가 바꿈: {what} → {value}"
 	},
-	"omp.bunTooOld": {
-		"en": "omp at {bin} needs Bun {minimum} or newer, but {bun} is {bunVersion}. Momo is upgrading Bun on its own; this tab starts once it is done.",
-		"ko": "{bin}의 omp는 Bun {minimum} 이상이 필요한데 {bun}은 {bunVersion}이에요. Momo가 알아서 Bun을 업그레이드하고 있어요. 끝나면 이 탭이 시작돼요."
-	},
-	"omp.cannotRun": {
-		"en": "omp at {bin} could not run ({detail}). Momo is reinstalling it on its own; this tab starts once it is done.",
-		"ko": "{bin}의 omp를 실행할 수 없어요 ({detail}). Momo가 알아서 다시 설치하고 있어요. 끝나면 이 탭이 시작돼요."
-	},
 	"omp.compiled": {
 		"en": "omp at {bin} is a standalone build, which Momo can't load its features into. Momo is reinstalling it as the package on its own; this tab starts once it is done.",
 		"ko": "{bin}의 omp는 단독 실행 파일 빌드라서 Momo 기능을 불러올 수 없어요. Momo가 알아서 패키지로 다시 설치하고 있어요. 끝나면 이 탭이 시작돼요."
-	},
-	"omp.notFound": {
-		"en": "omp is not installed. Momo is installing it on its own; this tab starts once it is done.",
-		"ko": "omp가 설치되어 있지 않아요. Momo가 알아서 설치하고 있어요. 끝나면 이 탭이 시작돼요."
-	},
-	"omp.sessionOwned": {
-		"en": "This session is still open in another omp (a terminal, or Momo's last launch closing). Opening it here too would split it into a second file. Close the other one: it opens here by itself then, or press Restart.",
-		"ko": "이 세션이 아직 다른 omp(터미널, 또는 닫히는 중인 이전 Momo)에 열려 있어요. 여기서도 열면 세션이 두 파일로 갈라져요. 다른 쪽을 닫으면 여기서 알아서 열려요. 다시 시작을 눌러도 돼요."
-	},
-	"wsl.fallback.notRegistered": {
-		"en": "This project's WSL 2 distribution is no longer registered. This session will run on Windows.",
-		"ko": "이 프로젝트의 WSL 2 배포판 등록을 찾지 못해 이 세션은 Windows에서 실행해요."
-	},
-	"wsl.fallback.notReady": {
-		"en": "Git, Bun or omp is not ready in this project's WSL distribution. This session will run on Windows.",
-		"ko": "이 프로젝트의 WSL 배포판에서 Git, Bun 또는 omp를 사용할 수 없어 이 세션은 Windows에서 실행해요."
-	},
-	"wsl.fallback.noAuth": {
-		"en": "The selected guest model has no usable sign-in. This session will run on Windows.",
-		"ko": "WSL에서 선택한 모델의 로그인을 확인할 수 없어 이 세션은 Windows에서 실행해요."
-	},
-	"wsl.fallback.unavailable": {
-		"en": "Momo could not verify the WSL host for this session. This session will run on Windows.",
-		"ko": "이 세션의 WSL 실행 환경을 확인할 수 없어 Windows에서 실행해요."
-	},
-	"omp.overrideMissing": {
-		"en": "MOMO_OMP points at a missing file ({path}). Fix or unset it, then press Restart.",
-		"ko": "MOMO_OMP가 가리키는 파일이 없어요 ({path}). 값을 고치거나 지운 뒤 다시 시작을 눌러 주세요."
-	},
-	"omp.tooOld": {
-		"en": "omp {version} is too old; this app needs {minimum} or newer. Momo is updating it on its own; this tab starts once it is done.",
-		"ko": "omp {version}은 너무 오래된 버전이에요. 이 앱은 {minimum} 이상이 필요해요. Momo가 알아서 업데이트하고 있어요. 끝나면 이 탭이 시작돼요."
 	},
 	"quit.keepWorking": {
 		"en": "Keep working",
@@ -575,10 +531,6 @@
 	"updates.noResult": {
 		"en": "The update check ended without a result. Try again in a moment.",
 		"ko": "업데이트 확인이 결과 없이 끝났어요. 잠시 후 다시 시도해 주세요."
-	},
-	"updates.openInstallerFailed": {
-		"en": "The installer was downloaded, but macOS could not open it.",
-		"ko": "설치 프로그램을 다운로드했지만 macOS에서 열 수 없어요."
 	},
 	"updates.releaseInvalid": {
 		"en": "The latest release has no valid update information, so Momo can't update from it.",

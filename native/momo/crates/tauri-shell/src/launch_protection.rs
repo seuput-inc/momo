@@ -51,7 +51,7 @@ fn change(before: &Value, after: &Value) -> Option<&'static str> {
     }
 }
 
-fn marker_ms(value: &Value) -> f64 {
+pub(crate) fn marker_ms(value: &Value) -> f64 {
     value
         .as_f64()
         .or_else(|| {
@@ -205,6 +205,40 @@ fn report(message: impl Into<String>, details: Value) -> Value {
 
 fn effect(log: Value) -> Value {
     json!({"log":log})
+}
+
+/// What this launch offers to report (`src/shared/launch-incident.ts`, which reads it back): the hang the watchdog's
+/// marker told of, else safe mode after launches that kept failing. `reports` are the watchdog's runtime-log lines.
+pub(crate) fn incident(reports: &Value, safe: bool, now: i64) -> Option<Value> {
+    let hang = reports
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rfind(|report| report["source"] == "main-thread-hang");
+    if let Some(hang) = hang {
+        let details = &hang["details"];
+        let mut detail = format!(
+            "main-thread-hang\n{}",
+            hang["message"].as_str().unwrap_or_default()
+        );
+        for key in ["detectedAt", "phase", "steps", "unresponsiveMs"] {
+            let value = match &details[key] {
+                Value::String(text) => text.clone(),
+                Value::Number(number) => number.to_string(),
+                _ => continue,
+            };
+            detail.push_str(&format!("\n{key}: {value}"));
+        }
+        let at = match marker_ms(&details["detectedAt"]) {
+            0.0 => now,
+            at => at as i64,
+        };
+        return Some(json!({"kind":"hang","at":at,"detail":detail}));
+    }
+    safe.then(|| {
+        json!({"kind":"unstable","at":now,"detail":
+            "launch-guard\nThree launches in a row ended within 10 minutes; this launch started in safe mode."})
+    })
 }
 
 impl LaunchProtection {
@@ -422,6 +456,31 @@ impl LaunchProtection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_offers_the_last_hang_before_safe_mode_and_nothing_after_a_clean_one() {
+        let reports = json!([
+            {"source":"machine-state","message":"hang during"},
+            {"source":"main-thread-hang","message":"Main thread stalled for 12s and never recovered",
+             "details":{"detectedAt":"2026-11-26T01:02:03.000Z","phase":"running","steps":"a > b",
+                "unresponsiveMs":12000.0,"selfRecovered":false}},
+        ]);
+        let hang = incident(&reports, true, 5).unwrap();
+        assert_eq!(hang["kind"], "hang");
+        assert_eq!(hang["at"], 1_795_654_923_000_i64);
+        let detail = hang["detail"].as_str().unwrap();
+        assert!(detail.starts_with("main-thread-hang\nMain thread stalled for 12s"));
+        assert!(detail.contains("\nsteps: a > b\n"), "{detail}");
+        let safe = incident(&json!([]), true, 5).unwrap();
+        assert_eq!(
+            (&safe["kind"], &safe["at"]),
+            (&json!("unstable"), &json!(5))
+        );
+        assert_eq!(
+            incident(&json!([{"source":"machine-state"}]), false, 5),
+            None
+        );
+    }
 
     #[test]
     fn captured_marker_trials() {

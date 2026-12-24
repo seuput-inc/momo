@@ -110,6 +110,21 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// What a tab on another backend is answered from its folder, by omp's own modules in the stock helper
+/// (`stock-helper/folder.ts`): it runs no omp and no bridge. omp's settings are not among them (Settings shows none
+/// there). A session pin goes into omp's pins file, which is the person's, not a session's.
+fn helper_method(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "get_skills" => "folder.skills",
+        "get_skill_detail" => "folder.skillDetail",
+        "get_hooks" => "folder.hooks",
+        "get_context_files" => "folder.contextFiles",
+        "get_security_dashboard" => "folder.securityDashboard",
+        "get_security_scan" => "folder.securityScan",
+        "set_session_pinned" => "sessions.setPinned",
+        _ => return None,
+    })
+}
 mod dictation;
 pub(super) mod mcp;
 pub(super) mod repository;
@@ -427,6 +442,18 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             omp,
         )
         .await;
+    }
+    if !omp && let Some(method) = helper_method(kind) {
+        if kind != "set_session_pinned" {
+            params["cwd"] = json!(folder()?);
+        }
+        return match stock(method, params).await {
+            // No omp, so no pins file to keep in step: the sidebar's own pin is all there is.
+            Err(fault) if kind == "set_session_pinned" && fault.code == "omp_unavailable" => {
+                Ok(json!({"pinned": command["pinned"] == true}))
+            }
+            answer => answer,
+        };
     }
     if !omp && let Some(request) = session::adapter_request(kind, command) {
         let response = lane
@@ -774,6 +801,24 @@ async fn model_roles_use_only_a_supported_bridge_and_review_stays_available() {
         .await
         .unwrap();
     assert_eq!(roles["data"], json!({"roles":[]}), "{roles}");
+    // Its folder's rows and a session's pin come from the stock helper, never the lane's bridge (it has none).
+    ctx.with(|pool| pool.entry_mut("held").unwrap().cwd = Some("/work".into()));
+    for (kind, method) in [
+        ("get_skills", "folder.skills"),
+        ("get_skill_detail", "folder.skillDetail"),
+        ("get_hooks", "folder.hooks"),
+        ("get_context_files", "folder.contextFiles"),
+        ("get_security_dashboard", "folder.securityDashboard"),
+        ("get_security_scan", "folder.securityScan"),
+        ("set_session_pinned", "sessions.setPinned"),
+    ] {
+        assert_eq!(helper_method(kind), Some(method));
+        let asked = page(&ctx, "held", &json!({"command":{"type":kind}}))
+            .await
+            .unwrap();
+        // No stock helper runs in this test: the refusal is its own.
+        assert_eq!(asked["code"], "no_instance", "{asked}");
+    }
     assert!(calls.try_recv().is_err());
     ctx.with(|pool| {
         let status = pool.tab_status(pool.entry("held").unwrap(), "/work");
@@ -850,6 +895,53 @@ async fn agent_and_settings_share_the_native_mcp_store_and_sync_the_live_bridge(
             .unwrap(),
         ("mcp_sync".into(), json!({"names":["docs"]}))
     );
+    // An updated extension: plugin state, the servers of its package, then the configuration.
+    let seq = ctx.with(|pool| pool.entry("held").unwrap().seq);
+    ctx.apply_extension_plan(
+        "held",
+        seq,
+        &json!({"reload":true,"restart":false,"reconnect":["docs"],"mcp":{"names":[],"all":true}}),
+    )
+    .await
+    .unwrap();
+    for expected in [
+        ("extension_update.reload", json!({})),
+        ("extension_update.reconnect", json!({"names":["docs"]})),
+        ("mcp_sync", json!({})),
+    ] {
+        let sent = tokio::time::timeout(Duration::from_secs(2), calls.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((sent.0.as_str(), sent.1), expected);
+    }
+    // The receipt of an answered card goes into the session's own file.
+    super::desktop_push(
+        super::DESKTOP,
+        json!({"k":"workAnswer","tab":"held","requestId":"r1","actor":"person"}),
+    );
+    crate::hub::run_here();
+    let (method, receipt) = tokio::time::timeout(Duration::from_secs(2), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(method, "agent_control.workAnswer");
+    assert_eq!(receipt["target"], "held");
+    assert_eq!(receipt["requestId"], "r1");
+    assert_eq!(receipt["actor"], "person");
+    assert!(receipt["at"].is_i64());
     ctx.name_lane("held", None);
-    task.await.unwrap();
+    // The receipt's own hub task holds the lane until its answer is read.
+    let mut task = task;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            crate::hub::run_here();
+            tokio::select! {
+                ended = &mut task => return ended.unwrap(),
+                () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
 }

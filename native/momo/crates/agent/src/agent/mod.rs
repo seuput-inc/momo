@@ -84,12 +84,7 @@ pub use registry::{
     AdapterRegistry, DEFAULT_PREFERENCE_ORDER, ResolutionOutcome, ResolutionRequest, SkipReason,
     SkippedCandidate, discovery_status_for, select_preferred_install,
 };
-pub use service::{
-    AgentBackendService, AuthReadiness, BackendSummary, DetectBackendsRequest,
-    DetectBackendsResponse, HealthCheckResponse, HealthStatus, ListBackendsResponse,
-    ResolveBackendRequest, ResolveBackendResponse, SkipReasonDto, SkippedBackendReport,
-    backend_display_name, redact_secrets,
-};
+pub use service::{AgentBackendService, backend_display_name, redact_secrets};
 pub use speed::{SpeedMode, SpeedSupport, speed_support};
 pub use tools::{LocalToolExecutor, LocalToolPolicy, builtin_tool_schemas, resolve_confined_path};
 pub use types::{

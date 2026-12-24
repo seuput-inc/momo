@@ -1,12 +1,10 @@
-//! The agent's `models.yml` (was `src/main/models-config.ts`): the Settings page's provider list, its edits and the
-//! in-app text editor's read and save. Main passes the agent folder and its stock helper's `host`.
+//! The agent's `models.yml` (was `src/main/models-config.ts`): the Settings page's provider list and its
+//! edits. The caller passes the agent folder and its stock helper's `host`.
 //!
 //! - `models.list {dir, host}` → the providers' views, keys masked.
 //! - `models.upsert {dir, host, input, onlyIfAbsent?}` → whether it wrote (false: `onlyIfAbsent` found the id).
 //! - `models.extend {dir, host, stamp, additions}` appends discovered models to existing routes at that file stamp.
 //! - `models.delete {dir, host, id}`, `models.override {dir, host, provider, model, input|null}`.
-//! - `models.text {dir}` → `{path, text, exists, stamp}`; `models.saveText {dir, host, text, stamp}` → the new stamp.
-//! - `models.path {dir, create?}` → `{path}`, the skeleton written first when `create` finds no file.
 //!
 //! Stock owns what the file means: it reads models.yml with Bun.YAML and normalizes it with ModelsConfigSchema, so
 //! every read asks the stock lane (`models.validate {text}` → `{raw, config}`) and the views come from the normalized
@@ -34,8 +32,6 @@ use crate::server::{Call, Events, Fault, Registry, Reply};
 use crate::yaml;
 use view::Roster;
 
-/// A file the editor opens while none exists.
-const SKELETON: &str = "# Custom model providers.\nproviders: {}\n";
 /// Permissions of a models file the app creates.
 const NEW_FILE_MODE: u32 = 0o600;
 /// A stock request not answered in this long fails, as `stockHelperRequest`'s default.
@@ -106,7 +102,7 @@ pub fn register(registry: &mut Registry) {
                     })?;
                 models.extend(extra);
             }
-            Reply::json(&stamp(Some(&save(&stock, &loaded, Some(&intended)).await?)))
+            Reply::json(&stamp(Some(&save(&stock, &loaded, &intended).await?)))
         })
     });
     registry.add("models.delete", |call| {
@@ -139,44 +135,6 @@ pub fn register(registry: &mut Registry) {
             )
             .await?;
             Reply::json(&Value::Null)
-        })
-    });
-    registry.add("models.text", |call| {
-        Box::pin(async move {
-            let dir = dir(&call)?;
-            Reply::json(&blocking(move || text(&dir)).await?)
-        })
-    });
-    registry.add("models.saveText", |call| {
-        Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Params {
-                text: String,
-                stamp: String,
-            }
-            let params: Params = call.params()?;
-            Reply::json(&save_text(&lane(&call)?, &dir(&call)?, params.text, &params.stamp).await?)
-        })
-    });
-    registry.add("models.path", |call| {
-        Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Params {
-                #[serde(default)]
-                create: bool,
-            }
-            let create = call.params::<Params>()?.create;
-            let dir = dir(&call)?;
-            Reply::json(
-                &blocking(move || {
-                    let file = models_path(&dir);
-                    if create && read(&file)?.is_none() {
-                        write(&file, None, SKELETON.as_bytes())?;
-                    }
-                    Ok(json!({ "path": file }))
-                })
-                .await?,
-            )
         })
     });
 }
@@ -450,7 +408,7 @@ async fn save_provider(
     };
     let entry = view::provider_entry(existing.as_ref(), input);
     let intended = with_provider(&loaded.raw, id, Some(entry));
-    save(stock, &loaded, Some(&intended)).await?;
+    save(stock, &loaded, &intended).await?;
     Ok(true)
 }
 
@@ -468,7 +426,7 @@ pub(super) async fn delete(stock: &impl Stock, dir: &Path, id: &str) -> Result<(
         return Ok(());
     }
     let intended = with_provider(&loaded.raw, id, None);
-    save(stock, &loaded, Some(&intended)).await.map(drop)
+    save(stock, &loaded, &intended).await.map(drop)
 }
 
 /// One model's `modelOverrides` entry under any provider, built-in ones included; a built-in provider's entry left
@@ -491,77 +449,10 @@ pub(super) async fn set_override(
         None if before.is_some() => with_provider(&loaded.raw, provider, None),
         None => loaded.raw.clone(),
     };
-    save(stock, &loaded, Some(&intended)).await.map(drop)
+    save(stock, &loaded, &intended).await.map(drop)
 }
 
-#[derive(serde::Serialize)]
-struct Text {
-    path: PathBuf,
-    text: String,
-    exists: bool,
-    stamp: String,
-}
-
-fn text(dir: &Path) -> Result<Text, Fault> {
-    let file = models_path(dir);
-    let bytes = read(&file)?;
-    Ok(Text {
-        stamp: stamp(bytes.as_deref()),
-        exists: bytes.is_some(),
-        text: bytes.map_or_else(
-            || SKELETON.to_owned(),
-            |bytes| String::from_utf8_lossy(&bytes).into_owned(),
-        ),
-        path: file,
-    })
-}
-
-/// Text an editor produced, through the same checks and writer as every edit. Every refusal is `invalid_content`
-/// with its reason, for the editor to show.
-async fn save_text(
-    stock: &impl Stock,
-    dir: &Path,
-    text: String,
-    given: &str,
-) -> Result<String, Fault> {
-    let _edit = EDITS.lock().await;
-    let invalid = |message: String| Fault::new("invalid_content", message);
-    let file = models_path(dir);
-    let bytes = {
-        let file = file.clone();
-        blocking(move || read(&file)).await?
-    };
-    if stamp(bytes.as_deref()) != given {
-        return Err(invalid(format!(
-            "{} changed on disk since it was opened. Nothing was written; reopen it.",
-            file.display()
-        )));
-    }
-    yaml::parse(&text).map_err(|error| invalid(format!("models.yml: {error}")))?;
-    let Checked { raw, config } = stock
-        .check(&text)
-        .await
-        .map_err(|fault| invalid(fault.message))?;
-    let loaded = Loaded {
-        file,
-        bytes,
-        text,
-        raw,
-        config,
-    };
-    let written = save(stock, &loaded, None)
-        .await
-        .map_err(|fault| invalid(fault.message))?;
-    Ok(stamp(Some(&written)))
-}
-
-/// Writes `loaded`'s text edited to read as `intended` (`None`: as it is), with stock's normalization written back.
-/// Answers the bytes written.
-async fn save(
-    stock: &impl Stock,
-    loaded: &Loaded,
-    intended: Option<&Value>,
-) -> Result<Vec<u8>, Fault> {
+async fn save(stock: &impl Stock, loaded: &Loaded, intended: &Value) -> Result<Vec<u8>, Fault> {
     let unchanged = || {
         Fault::new(
             "models_edit",
@@ -576,23 +467,11 @@ async fn save(
             Fault::new("models_edit", format!("{}: {error}", loaded.file.display()))
         })
     };
-    let (edited, read_as) = match intended {
-        Some(intended) => {
-            let edited = edit(&loaded.text, &loaded.raw, intended)?;
-            let read_as = stock.check(&edited).await?;
-            if !same(&read_as.raw, intended) {
-                return Err(unchanged());
-            }
-            (edited, read_as)
-        }
-        None => (
-            loaded.text.clone(),
-            Checked {
-                raw: loaded.raw.clone(),
-                config: loaded.config.clone(),
-            },
-        ),
-    };
+    let edited = edit(&loaded.text, &loaded.raw, intended)?;
+    let read_as = stock.check(&edited).await?;
+    if !same(&read_as.raw, intended) {
+        return Err(unchanged());
+    }
     let normalized = edit(&edited, &read_as.raw, &read_as.config)?;
     if normalized != edited && !same(&stock.check(&normalized).await?.raw, &read_as.config) {
         return Err(unchanged());

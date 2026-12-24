@@ -3,7 +3,6 @@ import { EditorSheet } from "./EditorSheet";
 import { HostBrowserSheet } from "./HostBrowserSheet";
 import type { HostPrompt } from "./host-ui-store";
 import { InstallSheet } from "./InstallSheet";
-import { ModelsConfigSheet } from "./ModelsConfigSheet";
 import { PathActionsSheet } from "./PathActionsSheet";
 import { SaveImageSheet } from "./SaveImageSheet";
 
@@ -39,8 +38,6 @@ export default function HostPromptSheet({
 			return <SaveImageSheet onSettled={onSettled} open={open} prompt={prompt} />;
 		case "editor":
 			return <EditorSheet onSettled={onSettled} open={open} prompt={prompt} />;
-		case "models":
-			return <ModelsConfigSheet onSettled={onSettled} open={open} prompt={prompt} />;
 		case "quit":
 		case "update":
 			return <ConfirmSheet onSettled={onSettled} open={open} prompt={prompt} />;

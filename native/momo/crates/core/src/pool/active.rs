@@ -17,7 +17,7 @@ impl Entry {
         crate::remote::devices::tabs::entry_tab(id).ok()
     }
 
-    fn status_payload(&self) -> Option<Value> {
+    pub(super) fn status_payload(&self) -> Option<Value> {
         if let Some(tab) = self.remote_tab() {
             return Some(tab.status_payload());
         }

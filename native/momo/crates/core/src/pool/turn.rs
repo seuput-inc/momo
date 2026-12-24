@@ -392,13 +392,14 @@ impl TurnTicket {
                     Some(self.token),
                 )
                 .await?;
+                super::rotation::say_switched(ctx, &self.tab, &decision).await;
                 return Ok(None);
             }
             if ctx
                 .set_tab_selection(self.win, &self.tab, account, model, provider)
                 .await?
             {
-                ctx.push(&json!({"k":"turnSwitched","tab":self.tab,"label":decision["label"]}));
+                super::rotation::say_switched(ctx, &self.tab, &decision).await;
                 return Ok(None);
             }
         }
@@ -636,6 +637,75 @@ fn agent_control_turn_requires_a_page_ticket_and_a_typed_prompt() {
         page.typed_note(&json!({"type":"prompt","message":wrapped}), false)
             .is_null()
     );
+}
+
+/// The one omp of a tab hears what all its windows say together: a composer draft is empty once each window's is, and
+/// the subagent stream runs at the highest level any of them asked for. The command to send in place of `command`.
+pub(crate) async fn shared_command(
+    win: i64,
+    tab: &str,
+    command: &Value,
+) -> Result<Option<Value>, Fault> {
+    let kind = command["type"].as_str().unwrap_or_default();
+    let draft = matches!(kind, "set_next_prompt_draft" | "set_idle_compaction_draft");
+    if !(draft && command["empty"].is_boolean()
+        || kind == "set_subagent_subscription" && command["level"].is_string())
+    {
+        return Ok(None);
+    }
+    let (tab, command) = (tab.to_owned(), command.clone());
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            Some(match ctx {
+                Some(ctx) => said_together(&ctx, win, &tab, command),
+                None => command,
+            })
+        })
+    })
+    .await
+}
+
+fn said_together(ctx: &Ctx, win: i64, tab: &str, mut command: Value) -> Value {
+    if let Some(empty) = command["empty"].as_bool() {
+        let kind = command["type"].as_str().unwrap_or_default();
+        command["empty"] = json!(ctx.note_draft(tab, win, kind, empty));
+    } else {
+        let level = command["level"].as_str().unwrap_or_default();
+        let window = super::state::LevelKey::Window(win);
+        command["level"] = json!(ctx.note_subagent_level(tab, window, level));
+    }
+    command
+}
+
+/// Stock tells nobody that a composer mode changed, so the tab's other windows are told to read them again.
+pub(crate) async fn mode_command_done(
+    win: i64,
+    tab: &str,
+    kind: &str,
+    answer: &Value,
+) -> Result<(), Fault> {
+    if answer["success"] != true
+        || !matches!(
+            kind,
+            "set_prewalk"
+                | "set_agents_paused"
+                | "set_goal"
+                | "set_fast_mode"
+                | "set_slow_mode"
+                | "set_ultrafast_mode"
+        )
+    {
+        return Ok(());
+    }
+    let tab = tab.to_owned();
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            if let Some(ctx) = ctx {
+                ctx.note_mode_changed(&tab, win);
+            }
+        })
+    })
+    .await
 }
 
 /// Host services still bound to a mirror (login, desktop slot,
@@ -2098,6 +2168,7 @@ impl Ctx {
                 request.exclude_routes.push(route);
                 continue;
             }
+            super::rotation::say_switched(self, tab, &decision).await;
             let lane = self
                 .with(|p| p.entry(tab)?.local_lane.clone())
                 .ok_or_else(disconnected)?;
@@ -2163,4 +2234,49 @@ fn quota_continuation_yields_to_stop_a_new_prompt_or_session_change() {
     pool.entries[0].prompted = 0;
     pool.entries[0].touched = 1;
     assert!(blocked(&pool));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_tabs_omp_hears_what_all_its_windows_say_together() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    let lane = "shared-commands";
+    let (_task, mut seen) = crate::sidecar::register_test_bridge_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    ctx.with(|p| {
+        let entry = p.entry_mut("held").unwrap();
+        entry.local_lane = crate::sidecar::local_lane(lane);
+        entry.viewers.push(7);
+        entry.full = Some(vec![6, 7]);
+    });
+    let draft = |empty: bool| json!({"type":"set_next_prompt_draft","empty":empty});
+    let told = |win, command: Value| said_together(&ctx, win, "held", command);
+    // A draft in either window keeps the session's timers and its idle release back.
+    assert_eq!(told(7, draft(false))["empty"], false);
+    assert_eq!(told(6, draft(true))["empty"], false);
+    assert!(ctx.has_draft("held"));
+    let level = |level: &str| json!({"type":"set_subagent_subscription","level":level});
+    assert_eq!(told(7, level("events"))["level"], "events");
+    assert_eq!(told(6, level("off"))["level"], "events");
+    for other in [
+        json!({"type":"get_state"}),
+        json!({"type":"set_next_prompt_draft"}),
+    ] {
+        assert!(shared_command(6, "held", &other).await.unwrap().is_none());
+    }
+
+    // The window with the draft leaves: nothing waits for it any more.
+    ctx.forget_drafts("held", 7).await.unwrap();
+    assert!(!ctx.has_draft("held"));
+    crate::hub::run_here();
+    let said = tokio::time::timeout(Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        said,
+        ("next_prompt_draft".to_owned(), json!({"empty":true}))
+    );
+    ctx.name_lane("held", None);
+    crate::sidecar::unregister_test_lane(lane);
 }

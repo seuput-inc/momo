@@ -19,7 +19,7 @@ mod disk;
 mod memory;
 mod schedules;
 pub(crate) use memory::memory_launch;
-pub(crate) use schedules::{routine_activity, wake_done};
+pub(crate) use schedules::{mirror_typed, routine_activity, wake_done};
 mod managed;
 pub(crate) use managed::{check_peer_item, item_receipt, require_item_peer};
 mod peer_services;
@@ -417,6 +417,13 @@ impl Services {
                 }
                 "web.call" => self.web_call(&mut pending, data, bin),
                 "web.resync" => self.resync(&mut pending, data),
+                "web.devices.revoked" => {
+                    let svc = self.clone();
+                    pending.spawn(async move {
+                        svc.device_removed(data["deviceId"].as_str().unwrap_or_default())
+                            .await;
+                    });
+                }
                 name if name.starts_with("schedules.") => self.schedule(&mut pending, name, data),
                 "remote.ask" | "mobileWeb.ask" | "web.ask" | "memsync.ask" => {
                     let svc = self.clone();
@@ -505,6 +512,7 @@ pub(crate) fn projects_changed(shell: &Events, state: &Value) {
         );
     }
     broadcast("sidebar-projects:state", json!({"state":state}));
+    crate::pool::close_finished_tabs(None, state);
 }
 
 pub(crate) fn omp_update_changed(state: &Value) {
