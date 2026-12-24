@@ -167,6 +167,7 @@ impl SetAside {
 
 /// Whether a name says that a person's data or secrets are in the file: an environment file, a local database (its
 /// journals too), and outside installed packages, whose tests ship some, a key. A `.git` is a repository of its own.
+#[cfg(unix)]
 fn personal(name: &str, reason: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let end = name.rsplit_once('.').map_or("", |(_, end)| end);
@@ -181,6 +182,7 @@ fn personal(name: &str, reason: &str) -> bool {
 }
 
 /// Whether a link at `entry` in the checkout, read by its words alone, leads out of the checkout.
+#[cfg(unix)]
 fn leads_out(worktree: &Path, entry: &Path, to: &Path) -> bool {
     use std::path::Component;
     let inside = to.strip_prefix(worktree);

@@ -1381,6 +1381,7 @@ mod tests {
     }
 
     /// The turn `tab` had ended, as the service read it.
+    #[cfg(unix)]
     fn ended_turn(ctx: &crate::pool::state::Ctx, tab: &str) -> Value {
         ctx.with(|p| json!({"pool":p.epoch,"entry":p.entry(tab).unwrap().seq,"turn":0}))
     }

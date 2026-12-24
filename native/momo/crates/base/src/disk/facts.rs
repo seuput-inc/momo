@@ -718,6 +718,7 @@ fn read_process_folders() -> Option<Vec<String>> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    #[cfg(unix)]
     use super::super::aside::SetAside;
     use super::*;
 
@@ -740,12 +741,14 @@ pub(super) mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn at_stage(name: &'static str, worktree: &Path, hook: impl FnOnce() + Send + 'static) {
         let mut hooks = STAGES.lock().unwrap();
         hooks.push((name, worktree.to_owned(), Box::new(hook)));
     }
 
     /// Judged, moved out and looked at again, as the callers do it.
+    #[cfg(unix)]
     async fn set_aside(
         git: &Git,
         primary: &str,
@@ -972,6 +975,7 @@ pub(super) mod tests {
         assert!(tree.join("node_modules/next/patched.js").exists());
     }
 
+    #[cfg(unix)]
     const NEXT: &str =
         r#"{"pages":{},"devFiles":[],"polyfillFiles":[],"lowPriorityFiles":[],"rootMainFiles":[]}"#;
 
