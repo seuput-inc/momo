@@ -8,10 +8,6 @@
  * branch goes with its workspace; an unmerged one stays.
  */
 
-/** Orca's `STARTUP_DELAY_MS`, `HOURLY_MS` and `SETTINGS_DEBOUNCE_MS`. */
-export const AUTO_CLEANUP_STARTUP_DELAY_MS = 2 * 60_000;
-export const AUTO_CLEANUP_INTERVAL_MS = 60 * 60_000;
-export const AUTO_CLEANUP_SETTINGS_DEBOUNCE_MS = 10_000;
 export const AUTO_CLEANUP_MIN_DAYS = 1;
 export const AUTO_CLEANUP_MAX_DAYS = 3650;
 

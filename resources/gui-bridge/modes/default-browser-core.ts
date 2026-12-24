@@ -31,11 +31,6 @@ export function browserSection(browser: AgentBrowser): string | undefined {
 
 let current: AgentBrowser = parseAgentBrowserEnv(process.env[DEFAULT_BROWSER_ENV]);
 
-/** The browser agents are pointed at right now. */
-export function currentDefaultBrowser(): AgentBrowser {
-	return current;
-}
-
 /** `{browser: AgentBrowser}`; anything else is refused rather than silently switching the section off. */
 export function setDefaultBrowser(params: unknown): { browser: AgentBrowser } {
 	const value = typeof params === "object" && params !== null && "browser" in params ? params.browser : undefined;

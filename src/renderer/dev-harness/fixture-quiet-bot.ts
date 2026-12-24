@@ -5,8 +5,11 @@ import type { ItemsV2Reply } from "../../shared/items-v2";
 
 export const quietScenario = typeof location !== "undefined" ? new URLSearchParams(location.search).get("quiet") : null;
 export const isBotItemsScenario = quietScenario === "bot-items" || quietScenario === "bot-items-remote";
-/** `?quiet=bot-ask`, and `?quiet=bot-asks`: the same chat with three questions waiting, long quick replies among them. */
-const isBotAskScenario = quietScenario === "bot-ask" || quietScenario === "bot-asks";
+/**
+ * `?quiet=bot-ask`; `?quiet=bot-asks`: the same chat with three questions waiting, long quick replies among them;
+ * `?quiet=bot-steps`: with an item that asks three questions at once.
+ */
+const isBotAskScenario = quietScenario === "bot-ask" || quietScenario === "bot-asks" || quietScenario === "bot-steps";
 
 /**
  * `?quiet=bot-items&review`: another session reviews #755's finished branch in that worker's checkout, opened without
@@ -429,7 +432,48 @@ export function quietItems(bot: string, session: string): Item[] {
 						version: 2,
 					},
 				]
-			: [];
+			: quietScenario === "bot-steps"
+				? [
+						{
+							bot,
+							id: "ask-7",
+							number: 7,
+							session,
+							title: ko ? "0.19 릴리스 준비" : "Prepare release 0.19",
+							status: "needs_you",
+							question: {
+								id: 71,
+								text: ko ? "릴리스 전에 세 가지만 정해 주세요." : "Three things to settle before the release.",
+								options: [],
+								decisions: [
+									{
+										question: ko ? "언제 배포할까요?" : "When should it go out?",
+										options: ko ? ["오늘 오후", "내일 오전"] : ["This afternoon", "Tomorrow morning"],
+										recommended: 1,
+									},
+									{
+										question: ko ? "어떤 검사를 돌릴까요?" : "Which checks should run?",
+										options: ko
+											? ["스모크 테스트", "전체 E2E", "실기기 페어링"]
+											: ["Smoke tests", "Full E2E", "Pairing on real devices"],
+										multi: true,
+									},
+									{
+										question: ko
+											? "변경 기록 첫 줄에 무엇을 넣을까요?"
+											: "What should the changelog open with?",
+										options: [],
+									},
+								],
+							},
+							links: [],
+							events: [{ id: 71, at, actor: "bot", kind: "asked", text: "release" }],
+							createdAt: at,
+							updatedAt: at,
+							version: 2,
+						},
+					]
+				: [];
 	return [
 		{
 			bot,

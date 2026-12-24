@@ -1,13 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import {
-	isBillingCap,
-	isLimitWording,
-	QUOTA_FALLBACK_MS,
-	quotaResetAt,
-	quotaWaitUntil,
-	retryAfterMs,
-} from "./quota-reset";
+import { isBillingCap, isLimitWording, quotaResetAt, retryAfterMs } from "./quota-reset";
 import type { UsageReport } from "./rpc-types";
 
 function report(provider: string, resetAt?: number): UsageReport {
@@ -25,14 +18,6 @@ describe("quotaResetAt", () => {
 		expect(quotaResetAt([report("anthropic", 9_000), report("anthropic")], "anthropic", now)).toBeUndefined();
 		expect(quotaResetAt([report("openai", 9_000)], "anthropic", now)).toBeUndefined();
 		expect(quotaResetAt([report("anthropic", 500)], "anthropic", now)).toBeUndefined();
-	});
-});
-
-describe("quotaWaitUntil", () => {
-	it("is that reset, and the fallback when no report names one", () => {
-		expect(quotaWaitUntil([report("anthropic", 9_000)], "anthropic", 1_000)).toBe(9_000);
-		expect(quotaWaitUntil([report("anthropic")], "anthropic", 1_000)).toBe(1_000 + QUOTA_FALLBACK_MS);
-		expect(quotaWaitUntil([], undefined, 1_000)).toBe(1_000 + QUOTA_FALLBACK_MS);
 	});
 });
 

@@ -11,7 +11,6 @@ import {
 	recallSplit,
 	rememberedSplitOf,
 	rememberSplit,
-	removeSplitLeaf,
 	type SplitLayout,
 	type SplitLeaf,
 	splitLeaves,
@@ -155,9 +154,8 @@ describe("a split past four panes, with a tab's views as panes", () => {
 		).toEqual(["a", "a#terminal", "b", "b#terminal", "a#files"]);
 	});
 
-	it("takes a pane out, and a tab out with every pane of it", () => {
+	it("takes a tab out with every pane of it", () => {
 		const node: SplitLayout = { axis: "columns", ratio: 0.5, first: pair("a", "b"), second: files };
-		expect(removeSplitLeaf(node, "a")).toEqual({ axis: "columns", ratio: 0.5, first: { tabId: "b" }, second: files });
 		expect(withoutSplitTab(node, "a")).toBeNull();
 		expect(forgetSplitTab([node], "a")).toEqual([]);
 	});

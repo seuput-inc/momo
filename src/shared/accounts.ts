@@ -402,8 +402,3 @@ export function accountDisplayIdentity(
 		length++;
 	return `${name} · #${account.id.slice(-length)}`;
 }
-
-/** Validate a wire `accounts:list` response against the exact Rust serde schema. */
-export function parseAccountsListResponse(raw: unknown): AccountsListResponse {
-	return AccountsListResponseSchema.parse(raw);
-}

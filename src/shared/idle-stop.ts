@@ -18,9 +18,3 @@ export const IDLE_STOP_MINUTE_CHOICES: readonly number[] = [15, 30, 60, 120, 240
 export function idleStopMinutes(stored: unknown): number {
 	return typeof stored === "number" && Number.isFinite(stored) && stored >= 0 ? stored : DEFAULT_IDLE_STOP_MINUTES;
 }
-
-/** The core's proactive idle window for the stored minutes; null never stops an idle agent. */
-export function idleStopQuietMs(stored: unknown): number | null {
-	const minutes = idleStopMinutes(stored);
-	return minutes === IDLE_STOP_NEVER ? null : minutes * 60_000;
-}

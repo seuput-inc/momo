@@ -11,10 +11,6 @@ export type MacPermission = (typeof MAC_PERMISSIONS)[number];
 /** A null field needs checking in System Settings. A null response means the target does not run macOS. */
 export type MacPermissionStatus = Readonly<Record<MacPermission, boolean | null>>;
 
-export function isMacPermission(value: unknown): value is MacPermission {
-	return typeof value === "string" && (MAC_PERMISSIONS as readonly string[]).includes(value);
-}
-
 export function canRequestMacPermission(permission: MacPermission): boolean {
 	return permission === "accessibility" || permission === "screen" || permission === "microphone";
 }

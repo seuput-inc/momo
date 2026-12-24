@@ -49,11 +49,6 @@ export function dispatchMark(dispatch: string): string {
 	return `[momo dispatch ${dispatch}:`;
 }
 
-/** The marker of a message sent with a request id (`[momo request <id>]`): it names that one message. */
-export function requestMark(id: string): string {
-	return `[momo request ${id}]`;
-}
-
 /**
  * The `marks` a session's journal holds in a prompt it took (a stock user message entry, `{type: "message", message:
  * {role: "user", content}}`): what tells main a message it sent arrived, whichever omp of the session took it.
@@ -83,10 +78,6 @@ export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 /** The pictures a model reads inline (stock `prompt.images`, a mail's image blocks); any other file is landed by path. */
 export const ATTACHMENT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 export type AttachmentImageType = (typeof ATTACHMENT_IMAGE_TYPES)[number];
-
-export function isAttachmentImageType(type: string): type is AttachmentImageType {
-	return (ATTACHMENT_IMAGE_TYPES as readonly string[]).includes(type);
-}
 
 /** The picture type a file's first bytes name (its extension may lie), or undefined for anything else. */
 export function sniffImageType(head: Uint8Array): AttachmentImageType | undefined {

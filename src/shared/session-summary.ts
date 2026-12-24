@@ -6,6 +6,7 @@
  * when it holds none or missed a change. Dependency-free: main, the renderer and the paired link share it.
  */
 import type { AgentSource, SidecarRestartProgress, SubagentSnapshot } from "./rpc-types";
+import { olderSessionListVersion } from "./session-list-delta";
 
 /** A tab's status as a row reads it: the sidecar's, `running` while a turn or its background work runs. */
 export type SummaryStatus = "asleep" | "starting" | "ready" | "running" | "exited" | "error" | "restarting" | "waiting";
@@ -159,13 +160,6 @@ export interface SummariesChanged {
 	change: SummaryDelta | VersionedSummaries;
 }
 
-/** Whether version `a` comes before `b` of the same run; versions of two runs are never compared. */
-export function olderSummaryVersion(a: string, b: string): boolean {
-	const [epochA, nA] = a.split(".");
-	const [epochB, nB] = b.split(".");
-	return epochA === epochB && Number(nA) < Number(nB);
-}
-
 /**
  * The copy a receiver holds after `change`: the whole set as given, a delta applied on the version it was made from,
  * else null (a delta on another version: the receiver missed a change and reads the whole set again).
@@ -174,7 +168,7 @@ export function applySummaryChange(
 	held: VersionedSummaries | null,
 	change: SummaryDelta | VersionedSummaries,
 ): VersionedSummaries | null {
-	if ("sessions" in change) return held && olderSummaryVersion(change.version, held.version) ? held : change;
+	if ("sessions" in change) return held && olderSessionListVersion(change.version, held.version) ? held : change;
 	if (!held || held.version !== change.base) return null;
 	const byPath = new Map(held.sessions.map(session => [session.sessionPath, session]));
 	for (const path of change.remove) byPath.delete(path);

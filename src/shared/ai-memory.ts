@@ -9,14 +9,6 @@
  */
 import source from "../../native/memory/momo.json" with { type: "json" };
 
-/**
- * Whether the user connected their plain terminal `omp` too (`true`), disconnected it (`false`), or never decided
- * (absent). Only Settings › Memory's button sets `true`: that is the one thing here that writes to the person's own omp
- * config, so it stays a choice (default off). The first launch with an absent value moves the global wiring an earlier
- * build wrote (ai-memory's extension and MCP entry in omp's agent dir, run from Momo's staged binary) to the
- * app-owned root and stores `false`. Memory itself and learning have no switch (29 Oct 2026).
- */
-export const AI_MEMORY_TERMINAL_PREF = "aiMemoryTerminal";
 /** The ai-memory version the app builds and ships (`native/memory/momo.json`, equal to its Cargo workspace version). */
 export const AI_MEMORY_VERSION: string = source.version;
 /** The shipped binary's file name per `<process.platform>-<process.arch>`: the two builds Momo makes. */

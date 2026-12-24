@@ -16,16 +16,9 @@
  * paired host's tabs follow the host's own pref.
  */
 
-/** prefs key (electron-store `prefs`). */
-export const ACCOUNT_ROTATION_PREF = "accountRotation";
-
 export const ACCOUNT_ROTATION_MODES = ["quota", "drain"] as const;
 
 export type AccountRotationMode = (typeof ACCOUNT_ROTATION_MODES)[number];
-
-export function isAccountRotationMode(value: unknown): value is AccountRotationMode {
-	return value === "quota" || value === "drain";
-}
 
 /** A stored pref; legacy `"even"` maps to `"drain"`, missing or unknown reads as `"quota"`. */
 export function parseAccountRotationPref(value: unknown): AccountRotationMode {
@@ -42,6 +35,3 @@ export interface AccountRotationState {
 	 */
 	evenSupported: boolean | null;
 }
-
-/** File (in userData) where every local omp's bridge records rotation state. */
-export const ACCOUNT_ROTATION_LEDGER_FILE = "account-rotation.json";

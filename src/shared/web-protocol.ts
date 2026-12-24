@@ -88,17 +88,6 @@ export interface WebUploadedImage {
 	upload: string;
 }
 
-export function isWebUploadedImage(value: unknown): value is WebUploadedImage {
-	if (typeof value !== "object" || value === null) return false;
-	const block = value as Record<string, unknown>;
-	return (
-		block.type === "image" &&
-		typeof block.mimeType === "string" &&
-		typeof block.upload === "string" &&
-		block.data === undefined
-	);
-}
-
 /** How deep a call's arguments are searched for image blocks (a prompt's images sit 4 levels down). */
 const BLOCK_SEARCH_DEPTH = 8;
 

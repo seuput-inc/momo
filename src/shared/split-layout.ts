@@ -94,11 +94,6 @@ export function splitForPlacement(
 	};
 }
 
-/** `node` with the pane `key` taken out; a split left with one pane is that pane (null: nothing left). */
-export function removeSplitLeaf(node: SplitNode, key: string): SplitNode | null {
-	return mapSplitLeaves(node, leaf => (leafKey(leaf) === key ? null : leaf));
-}
-
 /**
  * `leaf` placed beside the pane `targetKey` on its `placement` side, the target's track split in half. A pane already
  * in the tree moves there (the same pane, never a copy); a window-single view's other leaf leaves first. Unchanged
