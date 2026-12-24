@@ -378,6 +378,83 @@ async fn nothing_outside_the_groups_files_is_reached_through_them() {
 }
 
 #[tokio::test]
+async fn a_file_not_posted_yet_is_read_only_by_the_device_that_attached_it() {
+    use crate::web::uploads::{self, LOCAL_DEVICE, Limits};
+    let profile = tempdir().unwrap();
+    let desktop = ctx(profile.path());
+    let mut phone = desktop.clone();
+    phone.caller.window = Some(-406);
+    phone.caller.conn_id = Some("conn".into());
+    phone.caller.device_id = Some("phone".into());
+    phone.caller.native_window = Some(false);
+    let mut nameless = phone.clone();
+    nameless.caller.device_id = None;
+    let store = uploads::open(profile.path());
+    let now = crate::clock::now_ms() as i64;
+    let mut kept = Vec::new();
+    for device in [LOCAL_DEVICE, "phone"] {
+        let put = store.store(now, Limits::default(), device, "a.txt", b"kept".to_vec());
+        kept.push(put.await.map_err(|refused| refused.message).unwrap().path);
+    }
+    let ask = |path: &str| vec![json!({"tabId":"~rooms","path":path})];
+    let answers = async |ctx: &IpcContext, path: &str| {
+        [
+            read(ctx.clone(), ask(path)).await.unwrap(),
+            stat(ctx.clone(), ask(path)).await.unwrap(),
+            file_preview(ctx.clone(), ask(path)).await.unwrap(),
+            read_binary(ctx.clone(), ask(path), None).await.unwrap().0,
+        ]
+        .map(Option::unwrap)
+    };
+    for (own, other, ctx) in [(0, 1, &desktop), (1, 0, &phone)] {
+        for shown in answers(ctx, &kept[own]).await {
+            assert_eq!(shown["ok"], true, "{shown}");
+        }
+        for refused in answers(ctx, &kept[other]).await {
+            assert_eq!(refused["code"], "path_escapes_workspace", "{refused}");
+        }
+    }
+    let listed = list(desktop.clone(), ask(&kept[0])).await.unwrap().unwrap();
+    assert_eq!(listed["ok"], false, "{listed}");
+    // Nothing else, wherever it lies and however it is spelled.
+    let mine = std::path::Path::new(&kept[0]);
+    let (folder, name) = (mine.parent().unwrap(), "a.txt");
+    let private = profile.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::write(private.join(name), "private").unwrap();
+    let id = folder.file_name().unwrap();
+    let mut others = vec![
+        private.join(name),
+        folder.to_owned(),
+        folder.join("..").join(id).join(name),
+    ];
+    let link = folder.join("link.txt");
+    if crate::fs::disk::test_symlink(&private.join(name), &link) {
+        others.push(link);
+    }
+    for other in others {
+        for refused in answers(&desktop, &other.to_string_lossy()).await {
+            assert_eq!(refused["code"], "path_escapes_workspace", "{refused}");
+        }
+    }
+    // A connection that names no device has no uploads.
+    for path in &kept {
+        for refused in answers(&nameless, path).await {
+            assert_eq!(refused["code"], "path_escapes_workspace", "{refused}");
+        }
+    }
+    // The device's folder itself may lead elsewhere.
+    let device = folder.parent().unwrap();
+    let moved = profile.path().join("moved");
+    std::fs::rename(device, &moved).unwrap();
+    if crate::fs::disk::test_symlink(&moved, device) {
+        for refused in answers(&desktop, &kept[0]).await {
+            assert_eq!(refused["code"], "path_escapes_workspace", "{refused}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn open_uses_the_shell_and_reveals_launchers_and_unassociated_files() {
     use crate::ipc::windows;
     use crate::server::Events;

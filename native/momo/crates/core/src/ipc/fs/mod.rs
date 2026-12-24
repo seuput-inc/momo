@@ -18,6 +18,7 @@ use crate::server::{Fault, Scope};
 use momo_base::relock::Relock;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Component, Path};
 use std::sync::{LazyLock, Mutex};
 
 /// The copies "Save a copy" wrote on this computer: only these are revealed for `fs:reveal-copy` (its toast's "Reveal
@@ -89,7 +90,8 @@ fn window_of(ctx: &IpcContext) -> Option<i64> {
 
 /// The workspace the file `request.path` of the tab `request.tabId` is read in. A group's file is only ever one that
 /// really lies in the groups' folder, named relative to it (`workspace::confined`): `request.path` is its real path
-/// from here on. The inner error is the answer to a path that is none.
+/// from here on. A file attached and not posted yet is still the caller's own upload ([`own_upload`]). The inner error
+/// is the answer to a path that is neither.
 async fn locate(ctx: &IpcContext, request: &mut Value) -> Result<Result<Workspace, Fault>, Fault> {
     let tab = request["tabId"].as_str();
     if tab != Some(ROOMS_TAB) {
@@ -99,6 +101,9 @@ async fn locate(ctx: &IpcContext, request: &mut Value) -> Result<Result<Workspac
         return Ok(Err(workspace::no_workspace()));
     };
     let root = profile.join(crate::agentctl::journal::rooms::FILES_FOLDER);
+    if let Some(folder) = own_upload(ctx, profile, &request["path"]).await {
+        return Ok(Ok(Workspace::Local(Some(folder))));
+    }
     let path = request["path"].take();
     let found = crate::server::on_pool(
         move || workspace::confined(&root.to_string_lossy(), &path),
@@ -109,6 +114,34 @@ async fn locate(ctx: &IpcContext, request: &mut Value) -> Result<Result<Workspac
         request["path"] = file.into();
         Workspace::Local(Some(root))
     }))
+}
+
+/// The folder of the upload `path` names, when it is a finished one of the device that asks, which its connection says
+/// and never the page: spelled as the store gave it, with no link on the way from the store.
+async fn own_upload(ctx: &IpcContext, profile: &Path, path: &Value) -> Option<String> {
+    use crate::web::uploads;
+    let device = match &ctx.caller.device_id {
+        Some(device) => device.as_str(),
+        None if ctx.caller.is_desktop_origin() => uploads::LOCAL_DEVICE,
+        None => return None,
+    };
+    let path = path.as_str()?;
+    let file = Path::new(path);
+    let plain = |part| !matches!(part, Component::ParentDir | Component::CurDir);
+    if !file.is_absolute() || !file.components().all(plain) {
+        return None;
+    }
+    if !uploads::open(profile).holds(device, path).await {
+        return None;
+    }
+    // `holds` looked at the file and its own folder; above them are the device's and the store.
+    for folder in file.ancestors().skip(1).take(3) {
+        let info = tokio::fs::symlink_metadata(folder).await.ok()?;
+        if files::disk::linked(&info) {
+            return None;
+        }
+    }
+    Some(file.parent()?.to_string_lossy().into_owned())
 }
 
 pub(super) async fn workspace(ctx: &IpcContext, tab: Option<&str>) -> Result<Workspace, Fault> {
