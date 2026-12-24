@@ -8,9 +8,12 @@
 //! - `build-tool-output`: the output directory of a build tool the package depends on and names in one of its
 //!   scripts (or a `--outDir`-style flag a script passes), as that tool's config sets it;
 //! - `next-output`: a `.next…` folder (`distDir` is often computed: `.next-dev`, `.next-e2e`) of a package that depends
-//!   on Next, holding the build manifest Next itself writes there;
+//!   on Next, holding a build manifest as Next itself writes it and, at its top, nothing Next does not write;
 //! - `gitignore-build-section`: the tracked `.gitignore` line that ignores it sits under a comment saying it is build
 //!   output, artifacts, generated files, a cache or dependencies.
+//!
+//! A pass nobody asked for (`Evidence::strict`, `facts::judge_artifacts`) counts less as proof: no `.gitignore` heading,
+//! and of a script only what one command says by itself (`Evidence::commanded_outputs`).
 //!
 //! The TypeScript's regular expressions are matched by hand here, as JavaScript read them: `\s` is JavaScript's
 //! white space (`is_js_space`), `\b` and `\w` are ASCII, `i` folds ASCII only. Tested against 273 scenarios captured
@@ -42,7 +45,7 @@ pub trait Source {
     fn cache_dir_tagged(&self, relative: &str) -> bool;
     /// Every file under the directory ends with `.pyc` (false past `BYTECODE_SCAN_LIMIT` entries).
     fn only_bytecode(&self, relative: &str) -> bool;
-    /// The directory holds the manifest a Next build or dev server writes.
+    /// The directory holds a manifest of a Next build or dev server and, at its top, only what Next writes.
     fn next_manifest(&self, _relative: &str) -> bool {
         false
     }
@@ -55,6 +58,8 @@ pub struct Evidence<S> {
     /// `git check-ignore -v` per ignored path: the file and line of the pattern that ignores it.
     pub ignored_by: HashMap<String, (String, u64)>,
     pub source: S,
+    /// What is proven goes without anybody having asked for it.
+    pub strict: bool,
 }
 
 const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -86,9 +91,50 @@ const BUILD_SECTION: [&str; 16] = [
     "dist",
 ];
 const BYTECODE_SCAN_LIMIT: usize = 5000;
-/// Where Next (checked in 13.5, 14.2, 15.3 and 16.0) writes its `BUILD_MANIFEST` below `distDir`: a build and, before
-/// 16, a dev server at the top; Next 16's dev server in a folder of its own.
-const NEXT_MANIFESTS: [&str; 2] = ["build-manifest.json", "dev/build-manifest.json"];
+/// Where Next (checked in 13.5, 14.2, 15.3 and 16.0) writes its `build-manifest.json` below `distDir`: a build and,
+/// before 16, a dev server at the top; Next 16's dev server in a folder of its own.
+const NEXT_MANIFESTS: [&str; 2] = ["", "dev"];
+/// What else those versions write at the top of `distDir`, besides `…-manifest.json`, `…-manifest.js` and `….nft.json`.
+const NEXT_WRITES: [&str; 23] = [
+    "BUILD_ID",
+    "analyze",
+    "build",
+    "cache",
+    "dev",
+    "diagnostics",
+    "export",
+    "export-detail.json",
+    "export-marker.json",
+    "lock",
+    "logs",
+    "node_modules",
+    "package.json",
+    "required-server-files.js",
+    "required-server-files.json",
+    "server",
+    "standalone",
+    "static",
+    "trace",
+    "trace-build",
+    "turbopack",
+    "types",
+    // The Finder's.
+    ".DS_Store",
+];
+/// Options that send a build's output or its project elsewhere: what the command writes is not known then.
+const ELSEWHERE: [&str; 11] = [
+    "-b",
+    "-c",
+    "-p",
+    "-r",
+    "--build",
+    "--config",
+    "--dir",
+    "--dist-dir",
+    "--project",
+    "--projectDir",
+    "--root",
+];
 
 /// How a script invokes a tool's build: `first` (any of) then, when given, white space and `second` (any of).
 /// `dash_before`: a `-` before the first word is allowed (`\b`), where `vite`'s rule refuses one (`(?<![\w-])`), so
@@ -298,40 +344,43 @@ fn word_at(text: &str, at: usize, words: &[&str]) -> Option<usize> {
 impl Tool {
     /// The tool's `build` pattern `.test`s the joined scripts.
     fn invoked(&self, scripts: &str) -> bool {
+        self.invocation_end(scripts).is_some()
+    }
+
+    /// Where the text of the pattern's first match ends.
+    fn invocation_end(&self, scripts: &str) -> Option<usize> {
         let invocation = &self.build;
-        invocation.first.iter().any(|first| {
-            scripts.match_indices(first).any(|(at, _)| {
+        invocation.first.iter().find_map(|first| {
+            scripts.match_indices(first).find_map(|(at, _)| {
                 let starts = match before(scripts, at) {
                     None => true,
                     Some(c) => !is_word(c) && (invocation.dash_before || c != '-'),
                 };
-                let Some(end) = word_at(scripts, at, invocation.first).filter(|_| starts) else {
-                    return false;
-                };
+                let end = word_at(scripts, at, invocation.first).filter(|_| starts)?;
                 let end = match invocation.second {
                     None => end,
                     Some(second) => {
                         let gap = spaces(scripts, end);
                         if gap == end {
-                            return false;
+                            return None;
                         }
-                        match word_at(scripts, gap, second) {
-                            Some(end) => end,
-                            None => return false,
-                        }
+                        word_at(scripts, gap, second)?
                     }
                 };
-                if !word_ends(scripts, end) {
-                    return false;
-                }
                 // `(?![^\n&|;]*--noEmit)`: `--noEmit` before the end of this command.
-                !self.tsc
+                let emits = !self.tsc
                     || !scripts[end..]
                         .split(['\n', '&', '|', ';'])
                         .next()
-                        .is_some_and(|command| command.contains("--noEmit"))
+                        .is_some_and(|command| command.contains("--noEmit"));
+                (word_ends(scripts, end) && emits).then_some(end)
             })
         })
+    }
+
+    /// Whether `--outDir` is this tool's own option.
+    fn takes_out_dir(&self) -> bool {
+        matches!(self.pkg, "electron-vite" | "vite" | "astro" | "typescript")
     }
 }
 
@@ -847,31 +896,12 @@ impl<S: Source> Evidence<S> {
             if !deps.contains(tool.pkg) || !tool.invoked(&scripts) {
                 continue;
             }
-            let mut configured = None;
-            let mut unknown = false;
-            if let Some((config, files)) = tool.config {
-                for file in files {
-                    let config_path = join(dir, file);
-                    if !self.tracked.contains(&config_path) {
-                        continue;
-                    }
-                    let text = self.source.read_text(&config_path).unwrap_or_default();
-                    if let Some(value) = config.value(&text) {
-                        let out = normalize_out(value);
-                        set(
-                            &mut outputs,
-                            out.clone(),
-                            format!("{config_path} sets {}'s output to {value}", tool.pkg),
-                        );
-                        configured = Some(out);
-                        break;
-                    }
-                    if config.names_key(&text) {
-                        unknown = true;
-                    }
-                }
+            let (configured, unknown) = self.configured(tool, dir);
+            let decided = configured.as_ref().is_some_and(|(out, _)| !out.is_empty());
+            if let Some((out, why)) = configured {
+                set(&mut outputs, out, why);
             }
-            if configured.is_some_and(|out| !out.is_empty()) || unknown {
+            if decided || unknown {
                 continue;
             }
             for out in tool.outputs {
@@ -883,6 +913,102 @@ impl<S: Source> Evidence<S> {
             }
         }
         Ok(outputs)
+    }
+
+    /// The literal output the tool's tracked config sets, with the evidence, and whether one sets it any other way.
+    fn configured(&self, tool: &Tool, dir: &str) -> (Option<(String, String)>, bool) {
+        let mut unknown = false;
+        let (config, files) = match tool.config {
+            Some((config, files)) => (config, files),
+            None => return (None, false),
+        };
+        for file in files {
+            let config_path = join(dir, file);
+            if !self.tracked.contains(&config_path) {
+                continue;
+            }
+            let text = self.source.read_text(&config_path).unwrap_or_default();
+            if self.strict && matches!(config, Config::OutDir) && sets_root(&text) {
+                return (None, true);
+            }
+            if let Some(value) = config.value(&text) {
+                let why = format!("{config_path} sets {}'s output to {value}", tool.pkg);
+                return (Some((normalize_out(value), why)), unknown);
+            }
+            unknown |= config.names_key(&text);
+        }
+        (None, unknown)
+    }
+
+    /// `declared_outputs` for a pass nobody asked for: what a build tool the package depends on writes, read from the
+    /// one command that runs it. An `--outDir` of any other program, a script that changes folder or fills in a
+    /// variable, and a build told to work elsewhere (`ELSEWHERE`, a folder as its argument) prove nothing. A command's
+    /// own `--outDir` is where it writes, and not the tool's default.
+    fn commanded_outputs(&self, dir: &str) -> Outputs {
+        let mut outputs = Outputs::new();
+        let manifest_path = join(dir, "package.json");
+        let manifest = self
+            .tracked
+            .contains(&manifest_path)
+            .then(|| self.source.read_text(&manifest_path))
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Manifest>(&text).ok());
+        let Some(Manifest::Object { scripts, deps }) = manifest else {
+            return outputs;
+        };
+        for script in &scripts.0 {
+            let commands: Vec<&str> = script.split(['\n', '&', '|', ';']).collect();
+            let moves = |command: &&str| {
+                let first =
+                    command.trim_start_matches(|c: char| is_js_space(c) || "\"'(".contains(c));
+                matches!(first.split(is_js_space).next(), Some("cd" | "pushd"))
+            };
+            if script.contains(['$', '`', '%', '*', '{']) || commands.iter().any(moves) {
+                continue;
+            }
+            for command in commands {
+                for tool in BUILD_TOOLS.iter().filter(|tool| deps.contains(tool.pkg)) {
+                    let Some(end) = tool.invocation_end(command) else {
+                        continue;
+                    };
+                    let options = &command[end..];
+                    let mut words = options.split(is_js_space).filter(|word| !word.is_empty());
+                    let elsewhere = |word: &str| {
+                        let name = word.split(['=', '.']).next().unwrap_or(word);
+                        ELSEWHERE.contains(&name)
+                    };
+                    let argument = |word: &str| !word.starts_with(['-', '"', '\'', ')']);
+                    if words.clone().next().is_some_and(argument) || words.any(elsewhere) {
+                        continue;
+                    }
+                    let flags = out_flags(options);
+                    if !flags.is_empty() {
+                        for (whole, value) in flags {
+                            if tool.takes_out_dir() {
+                                let whole = js_trim(whole);
+                                let why =
+                                    format!("{manifest_path} builds {} with {whole}", tool.pkg);
+                                set(&mut outputs, normalize_out(value), why);
+                            }
+                        }
+                        continue;
+                    }
+                    let (configured, unknown) = self.configured(tool, dir);
+                    if let Some((out, why)) = configured {
+                        set(&mut outputs, out, why);
+                    } else if !unknown {
+                        for out in tool.outputs {
+                            let why =
+                                format!("{} in {manifest_path}, built by its scripts", tool.pkg);
+                            set(&mut outputs, (*out).to_owned(), why);
+                        }
+                    }
+                }
+            }
+        }
+        outputs
+            .retain(|(out, _)| !out.is_empty() && !out.starts_with("..") && !out.starts_with('/'));
+        outputs
     }
 
     /// Each ignored entry with the first rule that proves it regenerable, or none.
@@ -933,7 +1059,11 @@ impl<S: Source> Evidence<S> {
                         &target[dir.len() + 1..]
                     };
                     if !packages.contains_key(dir) {
-                        let outputs = self.declared_outputs(dir)?;
+                        let outputs = if self.strict {
+                            self.commanded_outputs(dir)
+                        } else {
+                            self.declared_outputs(dir)?
+                        };
                         packages.insert(dir.to_owned(), outputs);
                     }
                     let why = packages[dir]
@@ -960,6 +1090,9 @@ impl<S: Source> Evidence<S> {
                 }
                 dir = parent_of(dir);
             }
+        }
+        if self.strict {
+            return Ok(None);
         }
         let Some((source, line)) = self
             .ignored_by
@@ -1067,10 +1200,48 @@ impl Source for Disk {
 
     fn next_manifest(&self, relative: &str) -> bool {
         let folder = under(&self.root, relative);
-        NEXT_MANIFESTS.iter().any(|name| {
-            std::fs::symlink_metadata(folder.join(name)).is_ok_and(|meta| meta.is_file())
-        })
+        only_next_writes(&folder)
+            && NEXT_MANIFESTS.iter().any(|place| {
+                let dir = folder.join(place);
+                only_next_writes(&dir) && is_next_manifest(&dir.join("build-manifest.json"))
+            })
     }
+}
+
+/// A Vite config with a `root` of its own: its output lies below that.
+fn sets_root(text: &str) -> bool {
+    text.match_indices("root").any(|(at, word)| {
+        let end = at + word.len();
+        let key = after(text, spaces(text, end)).is_some_and(|c| matches!(c, ':' | ',' | '}'));
+        word_starts(text, at) && word_ends(text, end) && key
+    })
+}
+
+/// Every version checked writes these lists into its build manifest, whatever the build holds.
+fn is_next_manifest(path: &Path) -> bool {
+    let manifest = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .and_then(|_| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    manifest.is_some_and(|manifest| {
+        manifest["pages"].is_object()
+            && ["polyfillFiles", "lowPriorityFiles", "rootMainFiles"]
+                .iter()
+                .all(|list| manifest[list].is_array())
+    })
+}
+
+/// Nothing at the top of `dir` but what Next puts there: a file somebody added keeps the folder.
+fn only_next_writes(dir: &Path) -> bool {
+    disk::entries(dir).is_ok_and(|entries| {
+        entries.iter().all(|entry| {
+            NEXT_WRITES.contains(&entry.name.as_str())
+                || ["-manifest.json", "-manifest.js", ".nft.json"]
+                    .iter()
+                    .any(|end| entry.name.ends_with(end))
+        })
+    })
 }
 
 /// Every file under `dir` ends with `.pyc`, within `BYTECODE_SCAN_LIMIT` entries. A folder whose name is not UTF-8
@@ -1147,6 +1318,7 @@ mod tests {
                     .map(|(path, by)| (path.clone(), (by.source.clone(), by.line)))
                     .collect(),
                 source: Table(row),
+                strict: false,
             };
             match (&row.verdicts, &row.error) {
                 (Some(verdicts), _) => assert_eq!(
@@ -1164,6 +1336,105 @@ mod tests {
                 (None, None) => panic!("{} has neither", row.name),
             }
         }
+    }
+
+    /// Nobody asked for the deletion that follows, so a folder counts only as what one command by itself writes.
+    #[test]
+    fn a_pass_nobody_asked_for_takes_a_script_at_its_word_only() {
+        let proven = |scripts: serde_json::Value, config: Option<(&str, &str)>, entry: &str| {
+            let deps = ["vite", "typescript", "next", "electron-builder"].map(|dep| (dep, "1"));
+            let deps: HashMap<_, _> = deps.into_iter().collect();
+            let manifest = serde_json::json!({"scripts":scripts,"dependencies":deps}).to_string();
+            let mut texts = HashMap::from([("package.json".to_owned(), manifest)]);
+            texts.insert(".gitignore".into(), "# build output\n/*/\n".into());
+            if let Some((name, text)) = config {
+                texts.insert(name.to_owned(), text.to_owned());
+            }
+            let row = Row {
+                name: String::new(),
+                entries: Vec::new(),
+                tracked: Vec::new(),
+                ignored_by: Vec::new(),
+                tagged: Vec::new(),
+                bytecode: Vec::new(),
+                verdicts: None,
+                error: None,
+                texts,
+            };
+            let evidence = Evidence {
+                tracked: row.texts.keys().cloned().collect(),
+                ignored_by: HashMap::from([(entry.to_owned(), (".gitignore".to_owned(), 2))]),
+                source: Table(&row),
+                strict: true,
+            };
+            evidence.classify(&[entry.to_owned()]).unwrap()[0].is_some()
+        };
+        let script = |command: &str, entry: &str| {
+            proven(serde_json::json!({ "build": command }), None, entry)
+        };
+        assert!(script("vite build", "dist/"));
+        assert!(script(
+            "tsc --noEmit && vite build --mode production",
+            "dist/"
+        ));
+        assert!(script("vite build --outDir web", "web/"));
+        assert!(script("tsc --outDir lib", "lib/"));
+        assert!(script("next build", ".next/"));
+
+        // Another program's option, or one of a command beside the build.
+        assert!(!script("node export-notes.js --outDir notes", "notes/"));
+        assert!(!script("vite build && ./save --out-dir notes", "notes/"));
+        assert!(!script("next build --outDir notes", "notes/"));
+        // The command writes elsewhere, so whoever made `dist/` it was not this build.
+        assert!(!script("vite build --outDir web", "dist/"));
+        assert!(!script("cd site && vite build", "dist/"));
+        assert!(!script("vite build site", "dist/"));
+        assert!(!script("vite build --config site/vite.config.ts", "dist/"));
+        assert!(!script("vite build --outDir $OUT/web", "dist/"));
+        assert!(!script(
+            "electron-builder -c.directories.output=release",
+            "dist/"
+        ));
+        let config = |text: &str| {
+            let config = Some(("vite.config.ts", text));
+            proven(serde_json::json!({"build":"vite build"}), config, "dist/")
+        };
+        assert!(config("export default {}"));
+        assert!(!config("export default { root: 'site' }"));
+        assert!(!config("export default { build: { outDir: out } }"));
+        // A heading in `.gitignore` is the person's word for a folder, not a tool's.
+        assert!(!script("vite build", "notes/"));
+    }
+
+    /// `.next-notes` beside `.next`: the name proves nothing, and neither does a manifest next to somebody's files.
+    #[test]
+    fn a_next_folder_holds_nexts_own_manifest_and_nothing_else_at_its_top() {
+        let root = tempfile::tempdir().unwrap();
+        let disk = Disk {
+            root: root.path().to_str().unwrap().to_owned(),
+        };
+        let put = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let manifest = r#"{"pages":{"/_app":[]},"devFiles":[],"polyfillFiles":[],"lowPriorityFiles":[],"rootMainFiles":[]}"#;
+        put(".next-e2e/build-manifest.json", manifest);
+        put(".next-e2e/routes-manifest.json", "{}");
+        put(".next-e2e/server/app/page.js", "");
+        put(".next-dev/dev/build-manifest.json", manifest);
+        put(".next-dev/types/routes.d.ts", "");
+        assert!(disk.next_manifest(".next-e2e"));
+        assert!(disk.next_manifest(".next-dev"));
+
+        put(".next-notes/build-manifest.json", "{}");
+        assert!(!disk.next_manifest(".next-notes"));
+        put(".next-notes/build-manifest.json", manifest);
+        put(".next-notes/todo.md", "mine");
+        assert!(!disk.next_manifest(".next-notes"));
+        put(".next-dev/dev/plan.md", "mine");
+        assert!(!disk.next_manifest(".next-dev"));
+        assert!(!disk.next_manifest(".next-gone"));
     }
 
     #[test]

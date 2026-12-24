@@ -789,7 +789,14 @@ impl AgentControl {
             }
         };
         if !removed && assigned && free() {
-            self.reclaim_checkout(worktree, None);
+            let control = self.clone();
+            let (session, path) = (session.to_owned(), row.path.clone());
+            self.reclaim_checkout(worktree, None, move || {
+                control.items().worker_session_finished(None, &session)
+                    && !wanted(&session)
+                    && !wanted(&path)
+                    && !held(&control.host.state().tabs, None, &session, None)
+            });
         }
         removed
     }
@@ -801,20 +808,33 @@ impl AgentControl {
         let Some(tree) = tab.worktree.as_ref().filter(|_| tab.device.is_none()) else {
             return;
         };
-        if tab.user_touched
-            || tab.looked
-            || self.worker_item_finished(tab) != Some(true)
-            || self.moved_from(tab, |now| now.auto_closable && !now.looked)
-        {
-            return;
+        if self.left_finished(tab) {
+            let (control, own) = (self.clone(), tab.clone());
+            let still = move || control.left_finished(&own);
+            self.reclaim_checkout(tree.reference(), Some(tab), still);
         }
-        self.reclaim_checkout(tree.reference(), Some(tab));
+    }
+
+    /// Whether the worker in `tab` is as it was when it was read, its item over: no turn since, nothing typed or owed
+    /// to it, and nobody looks at it.
+    fn left_finished(&self, tab: &ControlTab) -> bool {
+        !tab.user_touched
+            && !tab.looked
+            && self.worker_item_finished(tab) == Some(true)
+            && !self.owed(tab)
+            && !self.moved_from(tab, |now| now.auto_closable && !now.looked)
     }
 
     /// Asks this computer to drop the build output and dependencies of a finished worker's checkout (`tab`: the worker's
     /// own, still open). One that something uses now is asked again later; its files, commits and branch stay either way.
-    /// Deleting takes a while, and neither the item's close nor the pass waits for it.
-    fn reclaim_checkout(&self, worktree: WorktreeRef, tab: Option<&ControlTab>) {
+    /// Deleting takes a while, and neither the item's close nor the pass waits for it. `still`: whether all that made
+    /// the checkout free holds, asked until the folders are out of it (`crate::reclaim`).
+    fn reclaim_checkout(
+        &self,
+        worktree: WorktreeRef,
+        tab: Option<&ControlTab>,
+        still: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
         let now = self.now();
         let turn = tab.and_then(|tab| tab.close_turn.clone());
         let known = (turn.clone(), now + STORED_RECHECK_MS);
@@ -826,11 +846,12 @@ impl AgentControl {
             }
             mem.reclaim_after.insert(worktree.path.clone(), known);
         }
-        let (control, tab) = (self.clone(), tab.map(|tab| tab.tab_id.clone()));
+        let (control, tab) = (self.clone(), tab.cloned());
         tokio::spawn(async move {
+            let ask = crate::reclaim::Ask::begin(still);
             match control
                 .host
-                .reclaim_worktree(&worktree, tab.as_deref())
+                .reclaim_worktree(&worktree, tab.as_ref(), &ask)
                 .await
             {
                 Ok(true) => {

@@ -577,6 +577,97 @@ async fn a_done_items_unmerged_worktree_stays_and_gives_back_its_build_output() 
     assert_eq!(branches, ["finished", "finished", "used"]);
 }
 
+/// Main reads the checkout for a while before it moves anything, and asks again then. Whatever took the worker up
+/// meanwhile answers no, and the ask answers nothing once it is over.
+#[tokio::test]
+async fn a_worker_taken_up_again_answers_no_to_the_reclaim_under_way() {
+    type Change = fn(&AgentControl, &World);
+    let changes: [(&str, Change); 7] = [
+        ("nothing", |_, _| {}),
+        ("item open again", |control, _| {
+            let reopen = |row: &mut ItemRecord| row.status = "working".into();
+            control.items().change("finished", reopen).unwrap();
+        }),
+        ("a new turn", |_, world| {
+            world.change(|world| world["tabs"][1]["closeTurn"]["turn"] = json!(2));
+        }),
+        ("running", |_, world| {
+            world.change(|world| world["tabs"][1]["busy"] = json!(true));
+        }),
+        ("typed into", |_, world| {
+            world.change(|world| world["tabs"][1]["userTouched"] = json!(true));
+        }),
+        ("looked at", |_, world| {
+            world.change(|world| world["tabs"][1]["looked"] = json!(true));
+        }),
+        ("closed", |_, world| {
+            world.change(|world| {
+                world["tabs"].as_array_mut().unwrap().remove(1);
+            });
+        }),
+    ];
+    for (what, change) in changes {
+        let root = Scratch::new();
+        let repo = root.0.join("repo");
+        crate::git::repo_at(&repo);
+        let checkout = momo_worktree(&root, &repo, "finished");
+        std::fs::write(checkout.join("README.md"), "finished").unwrap();
+        crate::git::sh(&checkout, &["commit", "-qam", "finished"]);
+        let during: Arc<Mutex<Option<(AgentControl, World)>>> = Arc::default();
+        let answers: Arc<Mutex<Vec<(u64, bool, bool)>>> = Arc::default();
+        let (rig, heard) = (during.clone(), answers.clone());
+        let reply = main_of(move |method, args| {
+            if method != "reclaimWorktree" {
+                return None;
+            }
+            let ask = args["ask"].as_u64().unwrap();
+            assert_eq!(args["closeTurn"]["turn"], 1);
+            let before = crate::reclaim::still(ask);
+            if let Some((control, world)) = &*rig.lock().unwrap() {
+                change(control, world);
+            }
+            let after = crate::reclaim::still(ask);
+            heard.lock().unwrap().push((ask, before, after));
+            Some(Value::Null)
+        });
+        let world = json!({
+            "enabled": true, "windowOf": { "bot1": "w" },
+            "parents": { "finished": { "callerTabId": "bot1" } },
+            "tabs": [
+                tab("bot1", json!({ "sessionPath": "/s/bot.jsonl" })),
+                tab("finished", json!({
+                    "title": "finished", "cwd": checkout, "sessionPath": "/s/finished.jsonl",
+                    "autoClosable": true, "closeTurn": { "pool": 1, "entry": 2, "turn": 1 },
+                    "worktree": { "path": checkout, "branch": "finished", "baseCwd": repo },
+                    "lastRun": { "id": 1, "stopReason": "stop", "reply": "Merged into test.\nResult: ok" },
+                })),
+            ],
+        });
+        let caps = Caps {
+            services: super::super::super::host::Services::Desktop,
+            ..Caps::default()
+        };
+        let (control, _) = rig_files(world.clone(), caps, &retire_files(&root), reply);
+        let shown = World::new(&control, world);
+        finished_item(
+            &control,
+            "finished",
+            "done",
+            work("/s/finished.jsonl", "finished"),
+        );
+        *during.lock().unwrap() = Some((control.clone(), shown));
+        control.auto_close("bot1").await.unwrap();
+        settle().await;
+        let answers = answers.lock().unwrap().clone();
+        let [(ask, before, after)] = answers[..] else {
+            panic!("{what}: {answers:?}");
+        };
+        assert!(before, "{what}");
+        assert_eq!(after, what == "nothing", "{what}");
+        assert!(!crate::reclaim::still(ask), "{what}: the ask is over");
+    }
+}
+
 /// Workers bound to an item that is still open, or canceled before its worker was released, are never retired.
 #[tokio::test]
 async fn only_every_binding_finished_frees_a_worker_session() {

@@ -462,6 +462,17 @@ impl Entry {
         self.viewers.is_empty() && self.device_views.is_empty()
     }
 
+    /// Nobody has the tab open elsewhere, looked at it since `seen` or left words in its composer.
+    pub(super) fn left_alone(&self, seen: Option<i64>) -> bool {
+        self.unviewed()
+            && self.seen_at == seen
+            && self.unsaved_prompt.is_none()
+            && self
+                .drafts
+                .get(&"set_next_prompt_draft".to_string())
+                .is_none_or(|reports| reports.values().all(|empty| *empty))
+    }
+
     pub(super) fn wired_in(&self, win_id: i64) -> bool {
         self.full
             .as_ref()

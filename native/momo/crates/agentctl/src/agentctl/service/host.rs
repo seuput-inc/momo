@@ -1577,16 +1577,27 @@ impl Host {
         self.ask("removeSafeWorktree", args).await
     }
 
-    /// `reclaimWorktree(worktree, tab)`: a finished worker's checkout on this computer gives back what its project makes
-    /// again; `tab` is the worker's own. False: kept whole for now.
-    pub async fn reclaim_worktree(&self, worktree: &WorktreeRef, tab: Option<&str>) -> R<bool> {
+    /// `reclaimWorktree(worktree, tab, closeTurn, ask)`: a finished worker's checkout on this computer gives back what
+    /// its project makes again; `tab` is the worker's own, with the turn it had ended. `ask` is asked again until
+    /// nothing can come between (`crate::reclaim`). False: kept whole for now.
+    pub async fn reclaim_worktree(
+        &self,
+        worktree: &WorktreeRef,
+        tab: Option<&ControlTab>,
+        ask: &crate::reclaim::Ask,
+    ) -> R<bool> {
         if !self.native_services() {
             return Ok(false);
         }
         let freed: Option<Value> = self
             .ask(
                 "reclaimWorktree",
-                json!({ "worktree": worktree, "tab": tab }),
+                json!({
+                    "worktree": worktree,
+                    "tab": tab.map(|tab| &tab.tab_id),
+                    "closeTurn": tab.and_then(|tab| tab.close_turn.as_ref()),
+                    "ask": ask.id(),
+                }),
             )
             .await?;
         Ok(freed.is_some())

@@ -4,7 +4,7 @@ pub(in crate::pool) mod retired;
 use super::{Fault, R, Value, desktop_launch, json};
 use crate::{
     git::{branches, project::default_git_runner, read, run::Git, worktree},
-    pool::{checkout, removing::Claim},
+    pool::{AutoCloseTurn, checkout, removing::Claim},
     server::{Events, Scope},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -771,9 +771,15 @@ pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Va
 }
 
 /// The checkout of a worker whose item is done or canceled stays while its branch is not landed here or it holds local
-/// changes. It keeps every file of that work and gives back what its project makes again (`set_aside_artifacts`). `tab`:
+/// changes. It keeps every file of that work and gives back what its project makes again (`judge_artifacts`). `tab`:
 /// the worker's own, at rest; any other tab in the checkout keeps it whole. An open that comes meanwhile waits for the
 /// short part under the claim and goes on: the checkout stays. Null: kept whole for now.
+///
+/// Reading the checkout takes a while, and the worker can be taken up again meanwhile. So all that made it free is asked
+/// again right before each folder moves, on the pool's own thread, where no turn begins in between, and once more
+/// before anything is deleted: the service's judgement of the item, the session and the person (`ask`), the turn the
+/// worker had ended (`closeTurn`), and whether somebody looked, typed or opened the folder. At any change all of it goes
+/// back.
 pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value> {
     // No inventory of the folders processes work in: nothing shows the checkout is free.
     if cfg!(windows) {
@@ -797,20 +803,42 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
             return Ok(Value::Null);
         }
         let own = args["tab"].as_str();
-        let Ok(_claim) = claim_beside(ctx, Path::new(&path), true, own).await else {
+        let turn = AutoCloseTurn::parse(&args["closeTurn"]);
+        let seen = ctx.with(|pool| own.and_then(|tab| pool.entry(tab)).map(|e| e.seen_at));
+        let Ok(claim) = claim_beside(ctx, Path::new(&path), true, own).await else {
             return Ok(Value::Null);
         };
-        let working = ctx.with(|pool| {
-            own.and_then(|tab| pool.entry(tab))
-                .is_some_and(|e| e.busy())
-        });
-        if working {
+        let ask = args["ask"].as_u64();
+        let free = || {
+            let rests = ctx.with(|pool| {
+                own.is_none_or(|tab| {
+                    let entry = pool.entry(tab).zip(turn.as_ref());
+                    entry.is_some_and(|(entry, turn)| {
+                        pool.can_release(entry, turn) && entry.left_alone(seen.flatten())
+                    })
+                })
+            });
+            rests && !claim.wanted() && ask.is_some_and(momo_agentctl::reclaim::still)
+        };
+        if !free() {
             return Ok(Value::Null);
         }
-        crate::disk::set_aside_artifacts(&git, &repo, &path, None, &scope).await?
-    };
-    let Some(aside) = aside else {
-        return Ok(Value::Null);
+        let judged = crate::disk::judge_artifacts(&git, &repo, &path, None, &scope).await?;
+        #[cfg(test)]
+        tests::judged(&tree.path).await;
+        let Some(aside) = judged.and_then(|judged| judged.set_aside(&free)) else {
+            return Ok(Value::Null);
+        };
+        let Some(aside) = aside.settle(&scope).await? else {
+            return Ok(Value::Null);
+        };
+        #[cfg(test)]
+        tests::judged(&tree.path).await;
+        if !free() {
+            aside.put_back();
+            return Ok(Value::Null);
+        }
+        aside
     };
     // One at a time: a batch of items closed together would fill the disk's queue.
     static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -823,6 +851,21 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
         );
     }
     Ok(json!({"bytes":bytes, "count":count}))
+}
+
+/// The build output of an idle checkout, out of it. The caller's claim lets nobody in meanwhile.
+async fn idle_artifacts(
+    git: &Git,
+    repo: &str,
+    checkout: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> R<Option<crate::disk::SetAside>> {
+    let judged = crate::disk::judge_artifacts(git, repo, checkout, Some(cutoff), scope).await?;
+    match judged.and_then(|judged| judged.set_aside(&|| !scope.cancelled())) {
+        Some(aside) => aside.settle(scope).await,
+        None => Ok(None),
+    }
 }
 
 /// A disk-care run owns the scope. Work on the pool thread so the claim blocks
@@ -879,8 +922,7 @@ pub(crate) fn sweep_artifacts(
                                 continue;
                             };
                             let _claim = claim.inside();
-                            crate::disk::set_aside_artifacts(&git, repo, wt, Some(cutoff), &scope)
-                                .await
+                            idle_artifacts(&git, repo, wt, cutoff, &scope).await
                         };
                         let freed = match aside {
                             Ok(Some(aside)) => aside.free(&scope).await,
@@ -1293,6 +1335,7 @@ mod tests {
         let home = momo_base::paths::momo_home();
         let ours = momo_base::paths::workspaces_root(&home).join("repo/worker");
         std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
+        let ask = momo_agentctl::reclaim::Ask::begin(|| true);
         let worker = |tree: &Path, branch: &str| {
             let path = tree.to_str().unwrap();
             sh(&base, &["worktree", "add", "-qb", branch, path]);
@@ -1303,10 +1346,13 @@ mod tests {
             let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
             std::fs::write(tree.join("target/CACHEDIR.TAG"), tag).unwrap();
             std::fs::write(tree.join(".env"), "KEY=1").unwrap();
-            json!({"worktree":{"baseCwd":base,"branch":branch,"path":path},"tab":"other"})
+            json!({"worktree":{"baseCwd":base,"branch":branch,"path":path},"tab":"other","ask":ask.id()})
         };
-        let args = worker(&ours, "momo/agent/worker");
         another_tab(&ctx, ours.to_str().unwrap());
+        let mut args = worker(&ours, "momo/agent/worker");
+        // Which turn its worker had ended is not known: it can have begun another one.
+        assert!(reclaim(&ctx, &args).await.unwrap().is_null());
+        args["closeTurn"] = ended_turn(&ctx, "other");
 
         let mut stranger = args.clone();
         stranger["tab"] = Value::Null;
@@ -1332,6 +1378,142 @@ mod tests {
         args["tab"] = Value::Null;
         assert!(reclaim(&ctx, &args).await.unwrap().is_null());
         assert!(theirs.join("target/CACHEDIR.TAG").exists());
+    }
+
+    /// The turn `tab` had ended, as the service read it.
+    fn ended_turn(ctx: &crate::pool::state::Ctx, tab: &str) -> Value {
+        ctx.with(|p| json!({"pool":p.epoch,"entry":p.entry(tab).unwrap().seq,"turn":0}))
+    }
+
+    /// The worker is taken up again while its checkout is read, or once the folders are out of it: whatever tells of it,
+    /// every folder is back in its place and nothing is deleted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_taken_up_again_during_the_reclaim_keeps_its_builds() {
+        use crate::git::{repo_at, sh};
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        if !isolated("a_worker_taken_up_again_during_the_reclaim_keeps_its_builds") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap().join("repo");
+        repo_at(&base);
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let home = momo_base::paths::momo_home();
+        let tree = momo_base::paths::workspaces_root(&home).join("repo/worker");
+        std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let path = tree.to_str().unwrap();
+        sh(&base, &["worktree", "add", "-qb", "worker", path]);
+        std::fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+        std::fs::create_dir(tree.join("target")).unwrap();
+        let tag = tree.join("target/CACHEDIR.TAG");
+        std::fs::write(&tag, "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        another_tab(&ctx, path);
+
+        let finished = Arc::new(AtomicBool::new(true));
+        let item = finished.clone();
+        let ask = momo_agentctl::reclaim::Ask::begin(move || item.load(SeqCst));
+        let args = json!({"worktree":{"baseCwd":base,"branch":"worker","path":path},"tab":"other",
+                          "closeTurn":ended_turn(&ctx, "other"),"ask":ask.id()});
+        let worker = |change: &dyn Fn(&mut crate::pool::state::Entry)| {
+            ctx.with(|p| change(p.entry_mut("other").unwrap()));
+        };
+        let draft = |entry: &mut crate::pool::state::Entry, empty: bool| {
+            let mut reports = crate::pool::omap::OMap::default();
+            reports.insert(1, empty);
+            let command = "set_next_prompt_draft".to_owned();
+            entry.drafts.insert(command, reports);
+        };
+        type Step<'a> = Box<dyn Fn(bool) + 'a>;
+        let changes: [(&str, Step); 5] = [
+            (
+                "the item is open again",
+                Box::new(|on| finished.store(!on, SeqCst)),
+            ),
+            (
+                "a message on its way",
+                Box::new(|on| {
+                    worker(&|entry| {
+                        entry.tracking.run.pending_starts.clear();
+                        if on {
+                            entry.tracking.run.begin_pending_start();
+                        }
+                    });
+                }),
+            ),
+            (
+                "somebody looked",
+                Box::new(|on| worker(&|entry| entry.seen_at = on.then_some(7))),
+            ),
+            (
+                "words in its composer",
+                Box::new(|on| worker(&|entry| draft(entry, !on))),
+            ),
+            (
+                "another window",
+                Box::new(|on| {
+                    worker(&|entry| {
+                        entry.viewers.clear();
+                        if on {
+                            entry.viewers.push(9);
+                        }
+                    });
+                }),
+            ),
+        ];
+        for (what, change) in &changes {
+            // 0: judged, nothing moved yet. 1: the folders are out.
+            for stage in 0..2 {
+                let pauses: Vec<_> = (0..=stage).map(|_| pause(path)).collect();
+                let taken_up = async {
+                    for (at, (reached, go)) in pauses.into_iter().enumerate() {
+                        reached.await.expect("the reclaim never came here");
+                        assert_eq!(tag.exists(), at == 0, "{what}");
+                        if at == stage {
+                            change(true);
+                        }
+                        go.send(()).unwrap();
+                    }
+                };
+                let (kept, ()) = tokio::join!(reclaim(&ctx, &args), taken_up);
+                assert!(kept.unwrap().is_null(), "{what} at {stage}");
+                assert!(tag.exists(), "{what} at {stage}");
+                change(false);
+            }
+        }
+
+        // An open of the folder goes first too, and finds the checkout whole.
+        for stage in 0..2 {
+            let pauses: Vec<_> = (0..=stage).map(|_| pause(path)).collect();
+            let open = async {
+                let mut way = None;
+                for (at, (reached, go)) in pauses.into_iter().enumerate() {
+                    reached.await.expect("the reclaim never came here");
+                    if at < stage {
+                        go.send(()).unwrap();
+                        continue;
+                    }
+                    let mut opening = Box::pin(removing::way(&ctx, path));
+                    let real = disk::real(&tree).await.unwrap();
+                    while !removing::wanted(&ctx, &real) {
+                        tokio::select! {
+                            _ = &mut opening => panic!("the open went into a checkout taken apart"),
+                            () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+                        }
+                    }
+                    go.send(()).unwrap();
+                    way = Some(opening.await);
+                    break;
+                }
+                (way.unwrap(), tag.exists())
+            };
+            let (kept, (way, whole)) = tokio::join!(reclaim(&ctx, &args), open);
+            assert!(kept.unwrap().is_null() && whole, "at {stage}");
+            assert!(matches!(way, removing::Way::Waited), "at {stage}");
+        }
+
+        assert_eq!(reclaim(&ctx, &args).await.unwrap()["count"], 1);
+        assert!(!tag.exists());
     }
 
     /// A caller may know the folder by another name: through a link, or on Windows as `canonicalize` spells it
