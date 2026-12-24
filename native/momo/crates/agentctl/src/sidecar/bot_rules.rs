@@ -866,6 +866,9 @@ mod tests {
             "Stalled worker notice",
             "read it with momo_session_read",
             "Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
+            "Clean up finished work without asking the owner.",
+            "Never ask the owner, set needs_you or hold a merge for it.",
+            "Uncommitted changes, unmerged commits, .env files, local data and sessions the owner typed into stay protected.",
             "put each recipient's draft in its own plain ```text code block with no Markdown formatting",
         ] {
             assert!(text.contains(required), "missing rule: {required}");
