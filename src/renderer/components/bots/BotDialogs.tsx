@@ -5,6 +5,7 @@
 
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import type { BotDeletePreview } from "../../../shared/bots";
+import { lazyChunk } from "../../lib/chunk-load";
 import { translate, useT } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
 import { toastError } from "../../stores/toast";
@@ -14,7 +15,8 @@ import { type BotDialog, useBotDialogs } from "./bot-launch";
 import { HandToBotDialog } from "./HandToBotDialog";
 import { ImportBotDialog } from "./ImportBotDialog";
 import { NewBotDialog } from "./NewBotDialog";
-import { GroupDialog } from "./rooms/GroupDialog";
+
+const GroupDialog = lazyChunk(() => import("./rooms/GroupDialog").then(module => ({ default: module.GroupDialog })));
 
 export function BotDialogs() {
 	const dialog = useBotDialogs(s => s.dialog);

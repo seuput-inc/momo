@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{accounts, item_feeds};
+use super::{accounts, item_feeds, room_feeds};
 use crate::ipc::{Handled, IpcContext};
 use crate::server::Fault;
 
@@ -201,6 +201,13 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
                 if let Some(viewer) = item_feeds::viewer_of(&ctx) {
                     item_feeds::legacy_read(viewer)?;
                 }
+            }
+            // Which group's room the caller shows (none: it left): what its members do is pushed there.
+            Some("roomWatch") => {
+                if let Some(viewer) = item_feeds::viewer_of(&ctx) {
+                    room_feeds::watch(viewer, request["id"].as_str().filter(|id| !id.is_empty()));
+                }
+                return Ok(Some(Value::Null));
             }
             Some("update") if !native && request.get("reach").is_some() => {
                 request["pairedWeb"] = Value::Bool(true);

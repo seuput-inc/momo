@@ -1,18 +1,38 @@
-/** A group's faces and one-line preview: what the sidebar's group rows draw, kept apart from the room's view. */
+/** A group's faces, who of it answers and its one-line preview: what the sidebar's group rows draw, kept apart from the room's view. */
 import type { Bot, Room } from "../../../../shared/bots";
+import { findSessionTab } from "../../../../shared/session-path-match";
+import type { SessionSummary } from "../../../../shared/session-summary";
 import { cx } from "../../../lib/format";
+import { tabSummary, type useHostedSessionsStore } from "../../../stores/hosted-sessions";
+import { sessionPathOptionsForDevice } from "../../../stores/remote";
+import type { SessionTab } from "../../../stores/tabs";
 import { BotAvatar } from "../BotAvatar";
 
-/** Up to three members' faces, overlapped (Orca's `BotGroupFaces.tsx:1-79`). */
-export function GroupFaces({ bots, size = 20 }: { bots: readonly Bot[]; size?: number }) {
-	const shown = bots.slice(0, 3);
+/** Up to three members' faces, overlapped (Orca's `BotGroupFaces.tsx:1-79`), those at work first; more as a count. */
+export function GroupFaces({
+	bots,
+	size = 20,
+	working,
+}: {
+	bots: readonly Bot[];
+	size?: number;
+	working?: ReadonlySet<string>;
+}) {
+	const shown = [...bots]
+		.sort((a, b) => Number(working?.has(b.id) ?? false) - Number(working?.has(a.id) ?? false))
+		.slice(0, 3);
 	return (
 		<span className="flex shrink-0 items-center" data-bot-group-faces>
 			{shown.map((bot, index) => (
 				<span className={cx(index > 0 && "-ml-1.5")} key={bot.id}>
-					<BotAvatar bot={bot} size={size} />
+					<BotAvatar bot={bot} size={size} working={working?.has(bot.id)} />
 				</span>
 			))}
+			{bots.length > shown.length && (
+				<span className="ml-0.5 text-sc-2xs text-(--sc-text-muted) tabular-nums">
+					+{bots.length - shown.length}
+				</span>
+			)}
 		</span>
 	);
 }
@@ -20,6 +40,32 @@ export function GroupFaces({ bots, size = 20 }: { bots: readonly Bot[]; size?: n
 /** A room's members as bots, in member order. */
 export function roomBots(room: Room, bots: readonly Bot[]): Bot[] {
 	return room.members.flatMap(id => bots.find(bot => bot.id === id) ?? []);
+}
+
+/**
+ * The chat `bot` answers `room` in: its own for the room, or a paired host's home chat, with the tab here that holds it
+ * and what its computer says of it. The same path on another computer is another chat.
+ */
+export function memberChat(
+	room: Room,
+	bot: Bot,
+	tabs: readonly SessionTab[],
+	summaries: ReturnType<typeof useHostedSessionsStore.getState>["summaries"],
+): { path?: string; tab?: SessionTab; summary?: SessionSummary } {
+	const path = bot.device ? bot.home : room.threads[bot.id];
+	if (!path) return {};
+	const options = sessionPathOptionsForDevice(bot.device);
+	const tab = findSessionTab(tabs, path, bot.device, options);
+	const summary = tabSummary({ summaries }, tab ?? { id: "", sessionPath: path, device: bot.device }, options);
+	return { path, tab, summary };
+}
+
+/** The members with a question still open. */
+export function roomAnswering(room: Room): Set<string> {
+	const answering = new Set<string>();
+	for (const message of room.messages)
+		for (const turn of message.turns) if (turn.state === "asked") answering.add(turn.bot);
+	return answering;
 }
 
 /** A group row's second line: its newest post, who wrote it (Orca's `BotGroupLatestSchema`), or that it has none. */

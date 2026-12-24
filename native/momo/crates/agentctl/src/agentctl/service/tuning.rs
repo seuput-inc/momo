@@ -67,6 +67,8 @@ pub struct Tuning {
     /// time up to `scope_reconcile_max_ms` (`turn_scope.rs` `reconcile_scope`).
     pub scope_reconcile_ms: u64,
     pub scope_reconcile_max_ms: u64,
+    /// How often a room asks a paired host whether its bot's turn for a question is over (`room_runs.rs` `room_watch`).
+    pub room_watch_ms: u64,
     /// Host worker budget override (`sessions::queue`): a test sets a fixed slot count so opens do not depend on the
     /// runner's RAM, core count, or transient memory pressure; `None` uses the host's live `HostWorkerBudget`.
     pub worker_budget: Option<usize>,
@@ -105,6 +107,7 @@ impl Default for Tuning {
             scope_ask_retry_ms: 500,
             scope_reconcile_ms: 2_000,
             scope_reconcile_max_ms: 30_000,
+            room_watch_ms: 5_000,
             worker_budget: None,
         }
     }

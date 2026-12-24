@@ -254,6 +254,8 @@ pub struct Mem {
     pub memory_tidy_race: Option<(std::path::PathBuf, String)>,
     /// A bot pass runs; another asked meanwhile runs once more when it ends.
     pub bot_ticking: bool,
+    /// The bot groups' questions being answered in this launch (`work/room_runs.rs`).
+    pub room_runs: work::room_runs::RoomRuns,
     pub bot_tick_again: bool,
     /// A mail outbox pass runs (the timer's, a resumed bot's); another asked meanwhile runs once more after it.
     pub redelivering: bool,

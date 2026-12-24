@@ -146,6 +146,8 @@ const fields = {
 	afterNumber: z.optional(number),
 	stale: z.optional(z.boolean()),
 	limitUntil: optionalText,
+	/** The project its work runs in, by the name the sidebar shows. Absent without one, and from older hosts. */
+	project: optionalText,
 };
 const link = z.object({
 	kind: z.enum(["session", "pr", "url", "file", "schedule"]),
@@ -300,6 +302,9 @@ const room = z.object({
 	createdAt: text,
 	lastSeq: nat,
 	seen: z.record(text, nat),
+	threads: z.record(text, text),
+	maxHandoffDepth: nat,
+	maxHandoffsPerTurn: nat,
 	messages: z.array(
 		z.object({
 			id: text,
@@ -312,9 +317,10 @@ const room = z.object({
 				z.object({
 					bot: text,
 					name: text,
-					state: z.enum(["asked", "replied", "stopped", "failed"]),
+					state: z.enum(["asked", "replied", "passed", "stopped", "failed"]),
 					at: text,
 					error: optionalText,
+					delivered: z.optional(z.boolean()),
 				}),
 			),
 			hops: nat,

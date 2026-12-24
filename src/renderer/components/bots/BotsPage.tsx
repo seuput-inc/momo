@@ -6,6 +6,7 @@
  */
 import { Bot as BotIcon, ChevronRight, Download, LayoutTemplate, Plus, UsersRound } from "lucide-react";
 import { useEffect } from "react";
+import { lazyChunk } from "../../lib/chunk-load";
 import { useT } from "../../lib/i18n";
 import { ensureBots, useBotsStore } from "../../stores/bots";
 import { useBotsView } from "../../stores/bots-view";
@@ -18,9 +19,11 @@ import { BotPane } from "./BotPane";
 import { openBotDialog, openBotHome } from "./bot-launch";
 import { botPageKey, useBotPage } from "./bot-page";
 import { sortBots } from "./bot-view";
-import { BotRoom } from "./rooms/BotRoom";
-import { GroupFaces, roomBots, roomPreview } from "./rooms/room-faces";
+import { GroupFaces, roomAnswering, roomBots, roomPreview } from "./rooms/room-faces";
 import { useBotFacts } from "./use-bot-facts";
+
+/** The room's view (its live answers, cards and box) loads when a group is first opened. */
+const BotRoom = lazyChunk(() => import("./rooms/BotRoom").then(module => ({ default: module.BotRoom })));
 
 export function BotsPage() {
 	const t = useT();
@@ -124,6 +127,24 @@ export function BotsPage() {
 						label={t("destination.bots")}
 						list={[
 							<PageBand key="heading" title={t("destination.bots")} count={bots.length} actions={addMenu} />,
+							...(rooms?.length
+								? [
+										<SectionLabel className="mt-3 px-2.5" key="groups-label">
+											{t("bots.groups.section")}
+										</SectionLabel>,
+										...rooms.map(entry => (
+											<ListRow
+												buttonProps={{ "data-bots-page-room": entry.id }}
+												key={entry.id}
+												leading={<GroupFaces bots={roomBots(entry, bots)} working={roomAnswering(entry)} />}
+												onClick={() => useBotPage.setState({ roomId: entry.id })}
+												secondary={<span className="truncate">{roomPreview(entry, bots, t)}</span>}
+												selected={entry.id === room?.id}
+												title={entry.name}
+											/>
+										)),
+									]
+								: []),
 							...sorted.map(item => {
 								const itemFacts = facts.get(botPageKey(item.id, item.device));
 								return (
@@ -172,24 +193,6 @@ export function BotsPage() {
 									/>
 								);
 							}),
-							...(rooms?.length
-								? [
-										<SectionLabel className="mt-3 px-2.5" key="groups-label">
-											{t("bots.groups.section")}
-										</SectionLabel>,
-										...rooms.map(entry => (
-											<ListRow
-												buttonProps={{ "data-bots-page-room": entry.id }}
-												key={entry.id}
-												leading={<GroupFaces bots={roomBots(entry, bots)} />}
-												onClick={() => useBotPage.setState({ roomId: entry.id })}
-												secondary={<span className="truncate">{roomPreview(entry, bots, t)}</span>}
-												selected={entry.id === room?.id}
-												title={entry.name}
-											/>
-										)),
-									]
-								: []),
 						]}
 						onBack={() => useBotPage.setState({ botId: null, roomId: null })}
 						open={Boolean(bot || room)}

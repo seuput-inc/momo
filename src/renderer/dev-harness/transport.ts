@@ -48,6 +48,7 @@ import {
 	ITEMS_V2_CHANGE,
 	ITEMS_V2_CHANGED,
 	ITEMS_V2_QUERY,
+	ROOM_LIVE,
 } from "../../shared/bots";
 import { TOOLS_AUTO_UPDATE_PREF } from "../../shared/desktop-prefs";
 import { EMPTY_GITHUB_AUTH_STATE } from "../../shared/github-auth";
@@ -146,6 +147,7 @@ import {
 	DOCK_WORKERS,
 	familyEdits,
 } from "./fixture-board";
+import { groupLive, groupState } from "./fixture-bot-group";
 import { WAVE_C_WEB_PEEKS } from "./fixture-chat-wave";
 import { createCliToolsFixture } from "./fixture-cli-tools";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
@@ -1651,6 +1653,10 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				// An item's files: none kept, no worker on another computer (the item page's Files section stays empty).
 				if (action === "artifacts") return { artifacts: [], holder: null };
 				if (action === "export") return { file: "" };
+				if (action === "roomWatch") {
+					if (quietScenario === "bot-group" && (payload as { id: string | null }).id) emit(ROOM_LIVE, groupLive());
+					return {};
+				}
 				if (channel === BOTS_COMMAND && harness.bots) return harness.bots(payload as BotsRequest);
 				if (action === "learning") {
 					const { op } = (payload as { request: { op: string } }).request;
@@ -1692,7 +1698,9 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 									},
 								],
 							}
-						: { bots, items };
+						: quietScenario === "bot-group"
+							? groupState()
+							: { bots, items };
 				if (channel === BOTS_COMMAND) return fixture;
 				const device = ItemsV2DeviceSchema.parse(payload);
 				if (channel === ITEMS_V2_CHANGE) {

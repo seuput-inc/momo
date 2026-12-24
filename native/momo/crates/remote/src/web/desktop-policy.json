@@ -1658,6 +1658,11 @@
 			"permission": "extensions-admin",
 			"mode": "pass"
 		},
+		"bots:roomLive": {
+			"dir": "push",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
 		"ssh-tools:state": {
 			"dir": "push",
 			"permission": "extensions-admin",

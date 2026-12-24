@@ -13,7 +13,8 @@ import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-m
 import { type RowGroup, type RowTab, type SidebarFacts, sidebarRows } from "../../../../shared/sidebar-rows";
 import { sessionDisplayTitle, sessionHasContent } from "../../../lib/session-title";
 import { reportLatency } from "../../../test-support/interaction-latency";
-import { type BotChatsView, type BotTreeFacts, botChatsDrawn, sidebarBotProjection } from "../../bots/bot-view";
+import { type BotChatsView, botChatsDrawn, botChatsPlace, sidebarBotProjection } from "../../bots/bot-projection";
+import type { BotTreeFacts } from "../../bots/bot-view";
 
 const HOST = "macbook";
 const HOME = "/Users/seuput";
@@ -166,13 +167,42 @@ const drawn = (shape: ReturnType<typeof project>, view: BotChatsView, query: str
 	...(botChatsDrawn(yuyu(), view, query) ? shape.bots.flatMap(bot => bot.workers.flatMap(([, rows]) => rows)) : []),
 ];
 
+const GROUPED: BotChatsView = {
+	folded: false,
+	groupsFolded: false,
+	open: [],
+	rooms: [
+		{ id: "crew", members: ["yuyu"] },
+		{ id: "ops", members: ["other", "yuyu"] },
+	],
+};
+
 describe("one projection of a computer's sidebar for every viewer (#163)", () => {
+	it("draws a grouped bot's chats in one place, also when two of its groups say they hold them", () => {
+		const bot = { id: "yuyu" };
+		const open = ["crew", "ops", "crew/yuyu", "ops/yuyu", "yuyu"];
+		expect(botChatsPlace(bot, { ...GROUPED, open })).toBe("crew/yuyu");
+		expect(botChatsPlace(bot, { ...GROUPED, open: ["ops", "crew/yuyu", "ops/yuyu"] })).toBe("ops/yuyu");
+		expect(botChatsPlace(bot, { ...GROUPED, open: ["yuyu"] })).toBeUndefined();
+		expect(botChatsPlace(bot, { ...GROUPED, rooms: [], open })).toBe("yuyu");
+	});
+
 	const views: Array<[string, BotChatsView, string]> = [
 		["the bot folded", { folded: false, open: [] }, ""],
 		["the bot unfolded", { folded: false, open: ["yuyu"] }, ""],
 		["the Bots section folded", { folded: true, open: ["yuyu"] }, ""],
 		["a filter finding the bot", { folded: false, open: [] }, "유유"],
 		["a filter finding the worker only", { folded: false, open: ["yuyu"] }, "seuoffice"],
+		// Its row is under its groups (#1013): only what is unfolded there draws its chats.
+		["its group folded", { ...GROUPED, open: ["crew/yuyu"] }, ""],
+		["its group unfolded and the bot folded in it", { ...GROUPED, open: ["crew"] }, ""],
+		["the bot unfolded in its group", { ...GROUPED, open: ["crew", "crew/yuyu"] }, ""],
+		["the bot unfolded in a folded group, the other group open", { ...GROUPED, open: ["ops", "crew/yuyu"] }, ""],
+		["both its groups unfolded", { ...GROUPED, open: ["crew", "ops", "ops/yuyu"] }, ""],
+		["the Bots section folded and its group open", { ...GROUPED, folded: true, open: ["crew", "crew/yuyu"] }, ""],
+		["the Bot groups section folded", { ...GROUPED, groupsFolded: true, open: ["yuyu", "crew", "crew/yuyu"] }, ""],
+		["what it had open under Bots before it joined", { ...GROUPED, open: ["yuyu"] }, ""],
+		["a filter finding a grouped bot", { ...GROUPED, open: ["crew", "crew/yuyu"] }, "유유"],
 	];
 
 	it.each(views)(

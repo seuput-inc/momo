@@ -20,9 +20,11 @@ use super::super::types::{
 use super::super::util::join;
 use super::super::wrap::AGENT_SCHEDULE_PREFIX;
 use super::bots::{BotView, collect_worker_items, new_id, validate_item_batch, worker_tab};
+use super::item_project::item_project;
 use super::items::{item_sessions, item_store_error, read_facts, session_state, work_tab};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
+use crate::routines::sidebar_projects::listed;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 pub const PEER_QUERY: &str = "host.bots.itemsV2";
@@ -343,6 +345,8 @@ impl View {
 // read and the external SOUL files' stamps, not the item table or the host's full snapshot.
 fn dynamic_stamp(state: &HostState, bots: &[BotRecord]) -> u64 {
     let mut hash = DefaultHasher::new();
+    // What the rows call their projects.
+    listed().hash(&mut hash);
     for tab in &state.tabs {
         (
             &tab.tab_id,
@@ -444,6 +448,9 @@ fn decorate(
     now: f64,
     detail: bool,
 ) -> f64 {
+    if let Some(project) = item_project(item, bot, state, &listed()) {
+        row["project"] = Value::String(project);
+    }
     let total = saved_tokens(item);
     if total > 0 {
         row["usageTotal"] = json!(total);

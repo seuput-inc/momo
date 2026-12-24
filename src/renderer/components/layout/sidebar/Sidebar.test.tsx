@@ -14,7 +14,7 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
 import { type AgentReviewItem, wrapAgentMessage } from "../../../../shared/agent-control";
-import type { Bot } from "../../../../shared/bots";
+import type { Bot, Room } from "../../../../shared/bots";
 import { codedError } from "../../../../shared/ipc-error-codes";
 import {
 	type HostView,
@@ -4407,6 +4407,66 @@ describe("Sidebar device sections", () => {
 			expect(nested()?.textContent).toContain("Review build");
 			expect(project(worker)).toBeNull();
 			await search("");
+			// In two groups (#1013) the worker is drawn once, whatever is folded: under the bot, or in its project.
+			const group = (id: string): Room => ({
+				id,
+				name: id,
+				members: [bot.id],
+				replyMode: "all",
+				createdAt: worker.created,
+				messages: [],
+				lastSeq: 0,
+				seen: {},
+				threads: {},
+				maxHandoffDepth: 2,
+				maxHandoffsPerTurn: 3,
+			});
+			const drawnIn = () => [
+				...["crew", "ops"].flatMap(id =>
+					[...container.querySelectorAll(`[data-bot-group-members="${id}"] [data-bot-worker-rows]`)].map(() => id),
+				),
+				...[...container.querySelectorAll("[data-sidebar-bots] [data-bot-worker-rows]")].map(() => "bots"),
+				...(project(worker) ? ["project"] : []),
+			];
+			const press = (selector: string) => fire(container.querySelector(selector), "onClick");
+			const foldIn = (id: string) => press(`[data-bot-group-members="${id}"] [data-bot-fold="ada"]`);
+			await act(async () =>
+				useBotsStore.setState({ state: { bots: [bot], items: [], rooms: [group("crew"), group("ops")] } }),
+			);
+			expect(drawnIn()).toEqual(["project"]);
+			await press('[data-bot-group-fold="crew"]');
+			expect(drawnIn()).toEqual(["project"]);
+			await foldIn("crew");
+			expect(drawnIn()).toEqual(["crew"]);
+			await press('[data-bot-group-fold="ops"]');
+			expect(drawnIn()).toEqual(["crew"]);
+			await foldIn("ops");
+			expect(drawnIn()).toEqual(["ops"]);
+			await press('[data-bot-group-fold="ops"]');
+			expect(drawnIn()).toEqual(["project"]);
+			await press('[data-bot-group-fold="ops"]');
+			await act(async () => useBotsView.getState().setGroupsFolded(true));
+			expect(drawnIn()).toEqual(["project"]);
+			await act(async () => {
+				useBotsView.getState().setGroupsFolded(false);
+				useBotsView.getState().setFolded(true);
+			});
+			expect(drawnIn()).toEqual(["ops"]);
+			await act(async () => useBotsView.getState().setFolded(false));
+			// Bots hides a paused one; its groups list it all the same, and draw its worker alone.
+			const pause = (paused: boolean) =>
+				act(async () => {
+					useBotsStore.setState({
+						state: { bots: [{ ...bot, paused }], items: [], rooms: [group("crew"), group("ops")] },
+					});
+					useBotsView.getState().setHidePaused(paused);
+				});
+			await pause(true);
+			expect(drawnIn()).toEqual(["ops"]);
+			await foldIn("ops");
+			expect(drawnIn()).toEqual(["project"]);
+			await foldIn("ops");
+			await pause(false);
 			await act(async () => useSidebarFolds.getState().setNavHidden("bots", true));
 			expect(nested()).toBeNull();
 			expect(project(worker)).not.toBeNull();

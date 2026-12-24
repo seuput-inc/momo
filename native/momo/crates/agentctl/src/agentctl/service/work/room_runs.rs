@@ -1,0 +1,1361 @@
+//! How a bot group's question is asked and answered (control-tools.md › Bots, items and rooms › Groups and rooms).
+//!
+//! A member of this computer answers in a chat of its own for the room (`RoomRecord.threads`): an ordinary chat in the
+//! bot's folder beside its home chat, so it has the bot's soul, memory, skills, model and permissions, and the home
+//! chat never hears the room (`BotRecord.room_chats`: it never becomes the home chat by itself either). The members a
+//! post asks start together. The turn's last words are the member's post (`settle_rooms`), whichever tools it used;
+//! what it posted itself with `momo_room` is not posted twice, and a quiet result (`NO_REPLY`) ends its turn without
+//! a post.
+//!
+//! One member is asked one question at a time, oldest first (`room_next`, under the room's gate for it): the next goes
+//! in once the turn of the one before it is over, so every run answers exactly one question and spends that question's
+//! budget. A question waits in the mail outbox like any mail, and is `delivered`, with the room `seen` up to it, only
+//! once its chat took it (`room_hand`, also for the outbox's own passes). A stop withdraws it from there; one that was
+//! on its way at that moment is stopped as soon as it arrived.
+//!
+//! A turn is `asked` until its run ends. The run is known by the tab's last outcome (`ControlTab.last_run`) changing
+//! after the question went in, so a relaunch that finds a delivered question without its run waits `LOST_MS` for it to
+//! go on, then says so. A paired host's member is asked on its host (`roomAsk`), one question at a time as well, and
+//! answers with `momo_room` there. Its host says when the turn is over (`room_watch`).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::super::AgentControl;
+use super::super::fail::{R, fail};
+use super::super::host::Deadline;
+use super::super::types::{ControlTab, RunOutcome, TabStatus};
+use super::bots::{WAKING, new_id, session_mail_details};
+use super::rooms::{Member, POST_MAX, ask_text, room_mail};
+use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
+use crate::agentctl::journal::rooms::{RoomMessage, RoomRecord, RoomTurn};
+use crate::agentctl::rules::mail::mail_text;
+use crate::agentctl::rules::rooms::{Budget, Mentions, handoffs, mentions};
+use crate::agentctl::service::host::for_session;
+use crate::aimemory::value::iso;
+use crate::routines::room_feeds;
+use crate::schedules::engine::quiet_result;
+
+/// How long a question whose run is nowhere (a relaunch, a chat that never came back) waits before it reads failed.
+const LOST_MS: f64 = 60_000.0;
+/// How long a stop waits for the chat to start the turn it was just handed.
+pub(super) const STOP_WATCH_MS: u64 = 15_000;
+/// Why a question whose run is nowhere ended.
+pub(super) const INTERRUPTED: &str = "Its turn was interrupted.";
+/// How often a paired host is asked about a turn that has posted, which is about to end, and at most how seldom one
+/// that does not answer.
+const POSTED_WATCH_MS: u64 = 1_000;
+const WATCH_MAX_MS: u64 = 60_000;
+/// The field of a question's mail that names its place (`RoomAsk`).
+const ASK_FIELD: &str = "roomAsk";
+
+/// One asked turn: the room, the post's `seq` and the bot.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RoomAsk {
+    room: String,
+    seq: u64,
+    bot: String,
+}
+
+impl RoomAsk {
+    fn new(room: &str, seq: u64, bot: &str) -> RoomAsk {
+        RoomAsk {
+            room: room.to_owned(),
+            seq,
+            bot: bot.to_owned(),
+        }
+    }
+
+    /// The question `mail` carries, if it is one of a group on this computer.
+    pub(super) fn of(mail: &OutboxMail) -> Option<RoomAsk> {
+        serde_json::from_value(mail.details.get(ASK_FIELD)?.clone()).ok()
+    }
+
+    /// The mail id of the question: handed over again it is the same mail.
+    fn mail_id(&self) -> String {
+        format!("room-{}-{}-{}", self.room, self.seq, self.bot)
+    }
+}
+
+/// A question on its way to its member, or with it, in this launch.
+#[derive(Clone, Debug)]
+pub struct RoomRun {
+    /// The outcome its chat showed before: another one is this question's.
+    before: Option<RunOutcome>,
+    /// It was sent to a tab at least once; until then it only waits in the outbox.
+    sent: bool,
+    /// A tab held the chat since.
+    held: bool,
+    /// Found without its run (after a relaunch).
+    found: bool,
+    /// Its paired host is asked about it (`room_watch`).
+    watched: bool,
+    since: f64,
+}
+
+type Gate = Arc<tokio::sync::Mutex<()>>;
+
+#[derive(Default)]
+pub struct RoomRuns {
+    runs: HashMap<RoomAsk, RoomRun>,
+    /// One question at a time enters a member's chat of a room, in order: two quick posts never make two chats, and a
+    /// question after a stop waits until the stopped one is over.
+    gates: HashMap<(String, String), Gate>,
+    settling: bool,
+    again: bool,
+}
+
+/// What a look at a member's chat says of one question.
+#[derive(Debug, PartialEq)]
+enum Look {
+    Wait,
+    Ended(RunOutcome),
+    Lost(String),
+}
+
+/// A turn that is not over: it goes on by itself.
+pub(super) fn goes_on(tab: &ControlTab) -> bool {
+    tab.resuming || tab.scheduled_retry.is_some() || tab.awaiting_connection
+}
+
+fn look(run: &RoomRun, tab: Option<&ControlTab>, now: f64) -> Look {
+    let late = now - run.since > LOST_MS;
+    let interrupted = || Look::Lost(INTERRUPTED.to_owned());
+    let Some(tab) = tab else {
+        return if run.held {
+            Look::Lost("Its chat was closed.".to_owned())
+        } else if late {
+            interrupted()
+        } else {
+            Look::Wait
+        };
+    };
+    if matches!(tab.status, TabStatus::Error | TabStatus::Exited) {
+        let why = tab.failure.clone().filter(|why| !why.trim().is_empty());
+        return Look::Lost(why.unwrap_or_else(|| "Its chat stopped.".to_owned()));
+    }
+    if goes_on(tab) {
+        return Look::Wait;
+    }
+    if let Some(outcome) = tab
+        .last_run
+        .as_ref()
+        .filter(|now| run.before.as_ref() != Some(*now))
+    {
+        return Look::Ended(outcome.clone());
+    }
+    if tab.cut_off.is_some() || (run.found && !tab.busy && late) {
+        return interrupted();
+    }
+    Look::Wait
+}
+
+/// What a member's post is in reply to.
+#[derive(Clone)]
+struct Base {
+    seq: u64,
+    hops: u32,
+    root: u64,
+    turn: RoomTurn,
+}
+
+fn base_of(message: &RoomMessage, turn: &RoomTurn) -> Base {
+    Base {
+        seq: message.seq,
+        hops: message.hops,
+        root: message.root,
+        turn: turn.clone(),
+    }
+}
+
+/// The question of `bot` on the post `seq`.
+fn ask_at(room: &RoomRecord, bot: &str, seq: u64) -> Option<Base> {
+    let message = room.messages.iter().find(|message| message.seq == seq)?;
+    let turn = message.turns.iter().find(|turn| turn.bot == bot)?;
+    Some(base_of(message, turn))
+}
+
+/// The post whose question to `bot` went out as the mail `mail`.
+pub(super) fn asked_by(room: &RoomRecord, bot: &str, mail: &str) -> Option<u64> {
+    let mut asks = room
+        .messages
+        .iter()
+        .map(|message| RoomAsk::new(&room.id, message.seq, bot));
+    asks.find(|ask| ask.mail_id() == mail).map(|ask| ask.seq)
+}
+
+/// The newest question that reached `bot`, whatever became of it.
+fn newest_ask(room: &RoomRecord, bot: &str) -> Option<Base> {
+    room.messages.iter().rev().find_map(|message| {
+        let mut turns = message.turns.iter();
+        let turn = turns.find(|turn| turn.bot == bot && turn.delivered)?;
+        Some(base_of(message, turn))
+    })
+}
+
+/// Where a member's post comes from, and which of its questions it ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Said {
+    /// Its home chat or another chat of its own: no question of the room's.
+    Unasked,
+    /// A chat that speaks for a group (this room's asks go to another one of its chats), or a home chat answering a
+    /// paired device's group: the post is kept, but it asks nobody. Else two rooms would hand each other a new budget
+    /// without end.
+    Elsewhere,
+    /// `momo_room` in its room chat, while its turn runs: the turn ends by itself.
+    During,
+    /// A paired host's member, in its turn for the question on the post `seq`: the host says when that ends.
+    Answer(u64),
+    /// The same of a host that does not say which question: the oldest open one that reached it, which ends.
+    Remote,
+    /// The last words of the turn that answered the post `seq`.
+    Final(u64),
+}
+
+impl AgentControl {
+    /// The groups as a page reads them: `threads` names each room chat as it is now (a provider confirms its id late),
+    /// and only while it is one.
+    pub(super) fn rooms_view(&self) -> Value {
+        let mut rooms = self.rooms().all().to_vec();
+        for room in &mut rooms {
+            let now: Vec<(String, String)> = room
+                .threads
+                .keys()
+                .filter_map(|bot| Some((bot.clone(), self.room_chat(room, bot)?)))
+                .collect();
+            room.threads = now.into_iter().collect();
+        }
+        serde_json::to_value(rooms).unwrap_or_else(|_| json!([]))
+    }
+
+    /// The chat of `room` that `bot` answers in, as it is named now. None when it has none, also when the owner made
+    /// that chat the bot's home chat: a home chat is never asked, read or stopped for a room.
+    pub(super) fn room_chat(&self, room: &RoomRecord, bot: &str) -> Option<String> {
+        let thread = room.threads.get(bot)?;
+        let bots = self.bots();
+        let bot = bots.find(bot)?;
+        let now = bot.superseded_sessions.get(thread).unwrap_or(thread);
+        (bot.is_room_chat(now) && bot.home.as_ref() != Some(now)).then(|| now.clone())
+    }
+
+    /// Posts `message` and asks each of `asked`, all at once and each in its own task: a slow start holds nobody back.
+    pub(super) fn room_ask(
+        &self,
+        room_id: &str,
+        mut message: RoomMessage,
+        asked: Vec<Member>,
+    ) -> R<()> {
+        message.turns = asked
+            .iter()
+            .map(|member| turn_of(member, &message.at))
+            .collect();
+        if self
+            .rooms()
+            .change(room_id, |record| {
+                record.post(message);
+            })
+            .is_none()
+        {
+            return fail("That group is gone.");
+        }
+        self.room_ask_all(room_id, &asked);
+        Ok(())
+    }
+
+    fn room_ask_all(&self, room_id: &str, asked: &[Member]) {
+        for member in asked {
+            self.room_pump(room_id, &member.id);
+        }
+    }
+
+    pub(super) fn room_gate(&self, room_id: &str, bot: &str) -> Gate {
+        let key = (room_id.to_owned(), bot.to_owned());
+        let mut mem = self.mem();
+        mem.room_runs.gates.entry(key).or_default().clone()
+    }
+
+    /// Asks `bot` what still waits for it in the room, in a task of its own.
+    fn room_pump(&self, room_id: &str, bot: &str) {
+        let (control, room_id, bot) = (self.clone(), room_id.to_owned(), bot.to_owned());
+        tokio::spawn(async move { control.room_next(&room_id, &bot).await });
+    }
+
+    /// Hands `bot` its oldest question once nothing of the room is with it. One that cannot be asked ends with why, and
+    /// the next is tried.
+    async fn room_next(&self, room_id: &str, bot: &str) {
+        let gate = self.room_gate(room_id, bot);
+        let _entry = gate.lock().await;
+        while let Some((seq, member)) = self.room_waiting(room_id, bot) {
+            let ask = RoomAsk::new(room_id, seq, bot);
+            let asked = match &member.device {
+                Some(device) => self.ask_remote(&ask, &member, device).await.map(|()| true),
+                None => self.ask_chat(&ask, &member).await,
+            };
+            let went = match asked {
+                Ok(went) => went,
+                Err(error) => {
+                    let why = error.message().to_string();
+                    // Its answer came all the same.
+                    if self.room_turn(&ask).is_some_and(|turn| turn.posted) {
+                        self.room_end(&ask, "replied", None);
+                    } else {
+                        self.room_end(&ask, "failed", Some(why));
+                    }
+                    true
+                }
+            };
+            self.bots_changed();
+            if !went {
+                return;
+            }
+        }
+    }
+
+    /// The question `bot` is asked next: the oldest that did not reach it. None while an earlier one is with the bot, on
+    /// whichever computer, or on its way.
+    fn room_waiting(&self, room_id: &str, bot: &str) -> Option<(u64, Member)> {
+        let room = self.rooms().find(room_id).cloned()?;
+        let member = self
+            .room_members_of(&room)
+            .into_iter()
+            .find(|member| member.id == bot)?;
+        let (message, turn) = room.open_turns(Some(bot)).next()?;
+        if turn.delivered {
+            return None;
+        }
+        let seq = message.seq;
+        let on_its_way = self
+            .mem()
+            .room_runs
+            .runs
+            .contains_key(&RoomAsk::new(room_id, seq, bot));
+        (!on_its_way).then_some((seq, member))
+    }
+
+    /// The asked turn as the room keeps it now.
+    fn room_turn(&self, ask: &RoomAsk) -> Option<RoomTurn> {
+        ask_at(self.rooms().find(&ask.room)?, &ask.bot, ask.seq).map(|base| base.turn)
+    }
+
+    /// Its member took the question: the turn is `delivered` and the member has seen the room up to it. False when the
+    /// turn was stopped meanwhile (or its group deleted), so what it started must stop too.
+    fn room_accepted(&self, ask: &RoomAsk) -> bool {
+        let mut wanted = false;
+        self.rooms().change(&ask.room, |record| {
+            let turn = record
+                .messages
+                .iter_mut()
+                .filter(|message| message.seq == ask.seq)
+                .flat_map(|message| message.turns.iter_mut())
+                .find(|turn| turn.bot == ask.bot && turn.state != "stopped");
+            if let Some(turn) = turn {
+                turn.delivered = true;
+                wanted = true;
+                let seen = record.seen.entry(ask.bot.clone()).or_default();
+                *seen = ask.seq.max(*seen);
+            }
+        });
+        wanted
+    }
+
+    /// Ends one asked turn: nothing of its question waits any more, and the member's next one can go.
+    fn room_end(&self, ask: &RoomAsk, state: &str, error: Option<String>) {
+        self.rooms().change(&ask.room, |record| {
+            for turn in record
+                .messages
+                .iter_mut()
+                .filter(|message| message.seq == ask.seq)
+                .flat_map(|message| message.turns.iter_mut())
+                .filter(|turn| turn.bot == ask.bot && turn.open())
+            {
+                state.clone_into(&mut turn.state);
+                turn.error.clone_from(&error);
+            }
+        });
+        self.room_forget(ask);
+    }
+
+    /// Drops what this launch kept of a question that ended, its mail included, and the live text once none is left.
+    fn room_forget(&self, ask: &RoomAsk) {
+        if let Some(outbox) = self.host.outbox() {
+            outbox.discard(&ask.mail_id());
+        }
+        let left = {
+            let runs = &mut self.mem().room_runs.runs;
+            runs.remove(ask);
+            runs.keys()
+                .any(|run| run.room == ask.room && run.bot == ask.bot)
+        };
+        if !left {
+            room_feeds::release(Some(&ask.room), Some(&ask.bot));
+        }
+        let waits = self
+            .rooms()
+            .find(&ask.room)
+            .is_some_and(|room| room.open_turns(Some(&ask.bot)).next().is_some());
+        if waits {
+            self.room_pump(&ask.room, &ask.bot);
+        }
+    }
+
+    /// A paired host's bot is asked on its host (`roomAsk`), which hands the same words to its home chat there. The room
+    /// is `seen` only once the host said it took them: what a refused question told is told with the next.
+    async fn ask_remote(&self, ask: &RoomAsk, bot: &Member, device: &str) -> R<()> {
+        let host = self
+            .across()
+            .copies
+            .host(device)
+            .map(|copy| (copy.online, copy.name.clone()));
+        let (online, host) = host.unwrap_or_else(|| (false, device.to_owned()));
+        if !online {
+            return fail(format!("{host} is offline: {} was not asked.", bot.name));
+        }
+        let Some(room) = self.rooms().find(&ask.room).cloned() else {
+            return Ok(());
+        };
+        let Some(text) = ask_text(&room, ask.seq, bot, &self.room_members_of(&room), false) else {
+            return fail("Its question is no longer kept.");
+        };
+        // Its answer can be here before the host's word that it took the question.
+        self.room_sending(ask, None);
+        let taken = self
+            .host
+            .bots_on(
+                device,
+                &json!({
+                    "action": "roomAsk",
+                    "id": bot.id,
+                    "room": room.id,
+                    "roomName": room.name,
+                    "mailId": ask.mail_id(),
+                    "text": text,
+                }),
+            )
+            .await;
+        let taken = taken.and_then(|answer| match answer["refused"].as_str() {
+            Some(why) => fail(why),
+            None => Ok(()),
+        });
+        let wanted = match &taken {
+            Ok(()) => self.room_accepted(ask),
+            Err(_) => self.room_turn(ask).is_some_and(|turn| turn.open()),
+        };
+        if !wanted
+            && self
+                .room_turn(ask)
+                .is_none_or(|turn| turn.state == "stopped")
+        {
+            self.stop_remote(device, ask).await;
+        } else if taken.is_ok() {
+            self.room_watched(ask, device);
+        }
+        taken
+    }
+
+    /// Watches the question `ask`, which is with paired host `device`, until it ends. One watch at a time.
+    fn room_watched(&self, ask: &RoomAsk, device: &str) {
+        if !self.room_turn(ask).is_some_and(|turn| turn.open()) {
+            return;
+        }
+        {
+            let now = self.now();
+            let mut mem = self.mem();
+            let run = mem
+                .room_runs
+                .runs
+                .entry(ask.clone())
+                .or_insert_with(|| RoomRun {
+                    sent: true,
+                    ..waiting_run(now)
+                });
+            if std::mem::replace(&mut run.watched, true) {
+                return;
+            }
+        }
+        let service = Arc::downgrade(&self.0);
+        let (ask, device) = (ask.clone(), device.to_owned());
+        tokio::spawn(async move {
+            let Some(every) = service
+                .upgrade()
+                .map(|service| service.tuning.room_watch_ms)
+            else {
+                return;
+            };
+            let mut wait = every;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                let Some(control) = service.upgrade().map(AgentControl) else {
+                    return;
+                };
+                if control.host.port().is_closed() {
+                    return;
+                }
+                wait = match control.room_watch(&ask, &device).await {
+                    Some(true) => every,
+                    Some(false) => every.min(POSTED_WATCH_MS),
+                    None if control.room_turn(&ask).is_some_and(|turn| turn.open()) => {
+                        (wait * 2).min(WATCH_MAX_MS)
+                    }
+                    None => return,
+                };
+            }
+        });
+    }
+
+    /// Asks `device` whether its bot's turn for the question is over (`roomAskState`) and ends the turn here as it ended
+    /// there: a bot that posted `replied`, one that had nothing to add `passed`, and the next question goes in. While it
+    /// runs: whether it still owes its post. None: it is over, or the host did not say (offline, or an older one, whose
+    /// member ends by its post).
+    async fn room_watch(&self, ask: &RoomAsk, device: &str) -> Option<bool> {
+        self.room_turn(ask).filter(RoomTurn::open)?;
+        let state = json!({
+            "action": "roomAskState",
+            "id": ask.bot,
+            "room": ask.room,
+            "mailId": ask.mail_id(),
+        });
+        let answer = self.host.bots_on(device, &state).await.ok()?;
+        let turn = self.room_turn(ask).filter(RoomTurn::open)?;
+        if !answer["over"].as_bool()? {
+            return Some(!turn.posted);
+        }
+        let error = answer["error"].as_str().map(str::to_owned);
+        match answer["state"].as_str() {
+            Some(state @ ("stopped" | "failed")) => self.room_end(ask, state, error),
+            _ if turn.posted => self.room_end(ask, "replied", None),
+            _ => self.room_end(ask, "passed", None),
+        }
+        self.bots_changed();
+        None
+    }
+
+    /// Takes a question back from a paired host's bot: its mail there, or the turn it runs for it.
+    async fn stop_remote(&self, device: &str, ask: &RoomAsk) {
+        let stop = json!({
+            "action": "roomAskStop",
+            "id": ask.bot,
+            "room": ask.room,
+            "mailId": ask.mail_id(),
+        });
+        let _ = self.host.bots_on(device, &stop).await;
+    }
+
+    /// The question is sent now; whether it was before in this launch.
+    fn room_sending(&self, ask: &RoomAsk, tab: Option<&ControlTab>) -> bool {
+        let now = self.now();
+        let mut mem = self.mem();
+        let run = mem
+            .room_runs
+            .runs
+            .entry(ask.clone())
+            .or_insert_with(|| waiting_run(now));
+        let again = run.sent;
+        if !again {
+            run.sent = true;
+            run.before = tab.and_then(|tab| tab.last_run.clone());
+        }
+        run.held |= tab.is_some();
+        again
+    }
+
+    /// Asks a bot of this computer in its chat for the room. False: the chat still runs a turn (one just stopped, or the
+    /// person's own), and the question goes in after it (`settle_rooms`).
+    async fn ask_chat(&self, ask: &RoomAsk, member: &Member) -> R<bool> {
+        let (chat, handle) = self.room_thread(&ask.room, member).await?;
+        let tab = self.reach_chat(&chat, handle.as_ref()).await?;
+        let _ = self.host.fresh().await;
+        if self.chat_tab(&chat).is_some_and(|tab| tab.busy) {
+            return Ok(false);
+        }
+        let Some(room) = self.rooms().find(&ask.room).cloned() else {
+            return Ok(true);
+        };
+        let members = self.room_members_of(&room);
+        let Some(text) = ask_text(&room, ask.seq, member, &members, true) else {
+            return fail("Its question is no longer kept.");
+        };
+        let mut mail = room_mail(
+            &ask.mail_id(),
+            &format!("the group {}", room.name),
+            &text,
+            self.now(),
+        );
+        mail.instruction = Some(self.room_instruction(&room, ask.seq, member));
+        let mut details = session_mail_details(&mail, &chat);
+        details[ASK_FIELD] = json!(ask);
+        let kept = OutboxMail {
+            id: mail.id.clone(),
+            session_path: chat,
+            device: None,
+            from: None,
+            from_device: None,
+            content: mail_text(&mail),
+            details,
+            delivery: WAKING,
+            attachments: None,
+            attachments_corrupt: false,
+            at: mail.at,
+        };
+        // Kept first and sent from there, now or by a later pass: a stop has one place to take it back from.
+        if !self.room_turn(ask).is_some_and(|turn| turn.open()) {
+            return Ok(true);
+        }
+        let now = self.now();
+        let run = waiting_run(now);
+        self.mem().room_runs.runs.insert(ask.clone(), run);
+        if let Some(outbox) = self.host.outbox() {
+            outbox.keep(kept.clone());
+        }
+        if let Some(tab) = tab {
+            self.room_hand(ask, &tab, &kept).await;
+        }
+        Ok(true)
+    }
+
+    /// The outbox's pass over a question. Another question of the member is being handled now: the next pass is its.
+    pub(super) async fn room_redeliver(
+        &self,
+        ask: RoomAsk,
+        tab_id: &str,
+        mail: &OutboxMail,
+    ) -> Option<MailAnswer> {
+        let gate = self.room_gate(&ask.room, &ask.bot);
+        let _entry = gate.try_lock().ok()?;
+        self.room_hand(&ask, tab_id, mail).await
+    }
+
+    /// Hands a kept question to the tab `tab_id` of its chat, under the member's gate. Its answer, when the chat took it:
+    /// from then on the turn is `delivered`. A turn stopped before is never sent, one stopped meanwhile is stopped now.
+    async fn room_hand(
+        &self,
+        ask: &RoomAsk,
+        tab_id: &str,
+        mail: &OutboxMail,
+    ) -> Option<MailAnswer> {
+        let chat = &mail.session_path;
+        let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
+            self.room_forget(ask);
+            return None;
+        };
+        let thread = {
+            let rooms = self.rooms();
+            let room = rooms.find(&ask.room)?.clone();
+            drop(rooms);
+            self.room_chat(&room, &ask.bot)
+        };
+        if thread.as_ref() != Some(chat) {
+            // The chat is no longer the room's (the owner made it the home chat): asked anew, in another one.
+            if turn.delivered {
+                self.room_end(ask, "failed", Some("Its chat was closed.".to_owned()));
+            } else {
+                self.room_forget(ask);
+            }
+            return None;
+        }
+        if self.host.holds(chat, None) || self.host.start_for_mail(tab_id, mail.delivery) {
+            return None;
+        }
+        let tab = self.chat_tab(chat);
+        let sent = self
+            .mem()
+            .room_runs
+            .runs
+            .get(ask)
+            .is_some_and(|run| run.sent);
+        if !turn.delivered && !sent && tab.as_ref().is_some_and(|tab| tab.busy) {
+            return None;
+        }
+        let again = self.room_sending(ask, tab.as_ref());
+        let before = tab.and_then(|tab| tab.last_run);
+        room_feeds::bind(tab_id, &ask.room, &ask.bot);
+        let pin = self.host.pin_at(tab_id, chat, None);
+        let answer = for_session(
+            pin,
+            self.host
+                .send_mail(tab_id, &mail.content, &mail.details, mail.delivery),
+        )
+        .await;
+        let wanted = match &answer {
+            Ok(Some(_)) => self.room_accepted(ask),
+            _ => self.room_turn(ask).is_some_and(|turn| turn.open()),
+        };
+        if !wanted {
+            self.room_forget(ask);
+            let bot = ask.bot.clone();
+            self.stop_chat_run(chat, before, |control| control.is_no_home(&bot, chat))
+                .await;
+            return None;
+        }
+        let answer = match answer {
+            Ok(answer) => answer?,
+            Err(error) => {
+                eprintln!(
+                    "[rooms] {} not handed over yet: {}",
+                    mail.id,
+                    error.message()
+                );
+                return None;
+            }
+        };
+        if answer.duplicate && !again {
+            // An earlier launch handed it over: its run may be over, or lost with that launch.
+            if let Some(run) = self.mem().room_runs.runs.get_mut(ask) {
+                run.found = true;
+            }
+        }
+        self.bots_changed();
+        // Its turn can have ended before this answer was back.
+        self.schedule_rooms_settle();
+        Some(answer)
+    }
+
+    /// The member's chat for the room and, for one made now, the handle that opens it. A chat that is gone (deleted, or
+    /// given up before its provider named it) is made again and shown the room from its start.
+    async fn room_thread(&self, room_id: &str, member: &Member) -> R<(String, Option<Value>)> {
+        let bot = self.bot_named(&member.id)?;
+        if bot.paused {
+            return fail(format!("{} is paused.", bot.name));
+        }
+        let Some(room) = self.rooms().find(room_id).cloned() else {
+            return fail("That group is gone.");
+        };
+        if let Some(chat) = self.room_chat(&room, &bot.id) {
+            let gone = !bot.has_session(&chat)
+                || self.host.state().deleted_at_path(&chat, None).is_some()
+                || crate::sessions::deleted::has(&chat, None)
+                || (crate::agent::journal::is_pending_native_id(&chat)
+                    && self.chat_tab(&chat).is_none());
+            if !gone {
+                return Ok((chat, None));
+            }
+        }
+        let made = self.open_room_chat(&bot.id).await?;
+        let Some(chat) = made["path"].as_str().map(str::to_owned) else {
+            return fail(format!("{} could not open a chat.", bot.name));
+        };
+        self.rooms().change(room_id, |record| {
+            record.threads.insert(bot.id.clone(), chat.clone());
+            record.seen.remove(&bot.id);
+        });
+        let handle = Some(made["resumeHandle"].clone()).filter(|handle| !handle.is_null());
+        Ok((chat, handle))
+    }
+
+    /// How a room chat answers, and whether it may still call another member.
+    fn room_instruction(&self, room: &RoomRecord, seq: u64, member: &Member) -> String {
+        let mut text = "Momo posts the last words of this turn in the room as your message, so answer the room there and nowhere else. End with a line NO_REPLY when you have nothing to add.".to_owned();
+        let root = room
+            .messages
+            .iter()
+            .find(|message| message.seq == seq)
+            .map_or((0, 0), |message| (message.hops + 1, message.root));
+        let left = Budget {
+            hops: root.0,
+            max_depth: room.max_handoff_depth,
+            handed: 0,
+            max_handoffs: room.max_handoffs_per_turn,
+            chain: room.chain_asks(root.1),
+        }
+        .left();
+        if room.members.iter().any(|id| *id != member.id) {
+            text.push_str(if left > 0 {
+                " Write @Name for a member only when it must answer next: that asks it."
+            } else {
+                " Leave out @names: this answer asks no other member."
+            });
+        }
+        text
+    }
+
+    /// A member's post: kept once by its `id`, its questions end as `said` tells, and the members it @mentions are asked
+    /// next while the budget lasts. The members asked.
+    pub(super) fn member_post(
+        &self,
+        room_id: &str,
+        bot: &Member,
+        text: &str,
+        id: Option<String>,
+        said: Said,
+    ) -> R<Vec<Member>> {
+        let Some(room) = self.rooms().find(room_id).cloned() else {
+            return fail("That group is gone.");
+        };
+        let id = id.unwrap_or_else(|| new_id("post"));
+        let members = self.room_members_of(&room);
+        let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
+        let called = mentions(text, &names);
+        let author = members.iter().position(|member| member.id == bot.id);
+        let at = iso(self.now().max(0.0) as u64);
+        let mut posted = None;
+        let mut ended = Vec::new();
+        // The questions that are with it: a turn can speak before the word that it took its question is back.
+        let with_it: Vec<u64> = {
+            let mem = self.mem();
+            let runs = mem.room_runs.runs.iter();
+            runs.filter(|(ask, run)| ask.room == room.id && ask.bot == bot.id && run.sent)
+                .map(|(ask, _)| ask.seq)
+                .collect()
+        };
+        // One change: members answering at the same moment share the chain's budget.
+        self.rooms().change(&room.id, |record| {
+            if record.messages.iter().any(|message| message.id == id) {
+                return;
+            }
+            let open: Vec<Base> = record
+                .open_turns(Some(&bot.id))
+                .filter(|(message, turn)| turn.delivered || with_it.contains(&message.seq))
+                .map(|(message, turn)| base_of(message, turn))
+                .collect();
+            let base = match said {
+                Said::Unasked | Said::Elsewhere => None,
+                Said::Final(seq) => ask_at(record, &bot.id, seq),
+                Said::Answer(seq) => ask_at(record, &bot.id, seq),
+                Said::Remote => open
+                    .first()
+                    .cloned()
+                    .or_else(|| newest_ask(record, &bot.id)),
+                Said::During => open
+                    .iter()
+                    .max_by_key(|base| (base.hops, base.turn.handed))
+                    .cloned()
+                    .or_else(|| newest_ask(record, &bot.id)),
+            };
+            let handed = if base.is_none() && said != Said::Unasked {
+                Vec::new()
+            } else {
+                hand_over(record, &members, author, &called, base.as_ref())
+            };
+            if let Some(base) = &base {
+                let turn = record
+                    .messages
+                    .iter_mut()
+                    .filter(|message| message.seq == base.seq)
+                    .flat_map(|message| message.turns.iter_mut())
+                    .find(|turn| turn.bot == bot.id);
+                if let Some(turn) = turn {
+                    turn.handed += handed.len() as u32;
+                    turn.posted |= matches!(said, Said::During | Said::Answer(_)) && turn.open();
+                    if matches!(said, Said::Answer(_))
+                        && matches!(turn.state.as_str(), "passed" | "failed")
+                    {
+                        // Its host gave it up too early.
+                        "replied".clone_into(&mut turn.state);
+                        turn.error = None;
+                    }
+                }
+            }
+            let ends: Vec<u64> = match said {
+                Said::Unasked | Said::Elsewhere | Said::During | Said::Answer(_) => Vec::new(),
+                Said::Remote => open.first().map(|base| base.seq).into_iter().collect(),
+                Said::Final(seq) => vec![seq],
+            };
+            for message in &mut record.messages {
+                let seq = message.seq;
+                for turn in message.turns.iter_mut() {
+                    if turn.bot == bot.id && turn.open() && ends.contains(&seq) {
+                        "replied".clone_into(&mut turn.state);
+                        turn.delivered = true;
+                        ended.push(RoomAsk::new(&room.id, seq, &bot.id));
+                    }
+                }
+            }
+            record.post(RoomMessage {
+                id: id.clone(),
+                at: at.clone(),
+                author: bot.id.clone(),
+                name: bot.name.clone(),
+                text: text.to_owned(),
+                hops: base.as_ref().map_or(0, |base| base.hops + 1),
+                root: base.as_ref().map_or(0, |base| base.root),
+                turns: handed.iter().map(|member| turn_of(member, &at)).collect(),
+                ..RoomMessage::default()
+            });
+            posted = Some(handed);
+        });
+        for ask in &ended {
+            self.room_forget(ask);
+        }
+        let Some(handed) = posted else {
+            return Ok(Vec::new());
+        };
+        self.room_ask_all(&room.id, &handed);
+        self.bots_changed();
+        Ok(handed)
+    }
+
+    // ---- how a turn ends ------------------------------------------------------------------------------------------------
+
+    /// Looks at the rooms' running turns shortly, with main's state of this moment. Nothing to do costs nothing.
+    pub fn schedule_rooms_settle(&self) {
+        if !self.rooms_running() {
+            return;
+        }
+        let service = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            if let Some(control) = service.upgrade().map(AgentControl)
+                && !control.host.port().is_closed()
+            {
+                let _ = control.host.fresh().await;
+                control.settle_rooms().await;
+            }
+        });
+    }
+
+    fn rooms_running(&self) -> bool {
+        self.rooms()
+            .all()
+            .iter()
+            .any(|room| room.open_turns(None).next().is_some())
+    }
+
+    /// Ends every turn whose run ended, and posts its last words. Passes never overlap: one asked meanwhile runs once
+    /// more after.
+    pub(super) async fn settle_rooms(&self) {
+        {
+            let runs = &mut self.mem().room_runs;
+            if runs.settling {
+                runs.again = true;
+                return;
+            }
+            runs.settling = true;
+        }
+        loop {
+            if self.rooms_running() {
+                self.settle_rooms_once().await;
+            }
+            let runs = &mut self.mem().room_runs;
+            if !runs.again {
+                runs.settling = false;
+                break;
+            }
+            runs.again = false;
+        }
+    }
+
+    async fn settle_rooms_once(&self) {
+        let rooms: Vec<RoomRecord> = self
+            .rooms()
+            .all()
+            .iter()
+            .filter(|room| room.open_turns(None).next().is_some())
+            .cloned()
+            .collect();
+        for room in rooms {
+            for member in &self.room_members_of(&room) {
+                let first = room.open_turns(Some(&member.id)).next();
+                if let Some((message, turn)) = first {
+                    let ask = RoomAsk::new(&room.id, message.seq, &member.id);
+                    match &member.device {
+                        None => {
+                            self.settle_member(&room, member, &ask, turn.delivered)
+                                .await;
+                        }
+                        // Its host says how it ends, also to a launch after the one that asked.
+                        Some(device) if turn.delivered => self.room_watched(&ask, device),
+                        Some(_) => {}
+                    }
+                }
+                // Questions behind a turn that ended or was stopped, or that a relaunch cut off on their way.
+                if self.room_waiting(&room.id, &member.id).is_some()
+                    && self.room_gate(&room.id, &member.id).try_lock().is_ok()
+                {
+                    self.room_pump(&room.id, &member.id);
+                }
+            }
+        }
+    }
+
+    async fn settle_member(
+        &self,
+        room: &RoomRecord,
+        member: &Member,
+        ask: &RoomAsk,
+        delivered: bool,
+    ) {
+        let now = self.now();
+        let chat = self.room_chat(room, &member.id);
+        let tab = chat.as_ref().and_then(|chat| self.chat_tab(chat));
+        if !delivered {
+            let on_its_way = {
+                let mut mem = self.mem();
+                mem.room_runs.runs.get_mut(ask).map(|run| {
+                    let look = look(run, tab.as_ref(), now);
+                    run.held |= tab.is_some();
+                    (run.sent, look)
+                })
+            };
+            let Some((sent, look)) = on_its_way else {
+                return;
+            };
+            if chat.is_some_and(|chat| self.host.holds(&chat, None)) {
+                let why = format!("{} is paused.", member.name);
+                self.room_end(ask, "failed", Some(why));
+                self.bots_changed();
+            } else if let Look::Lost(why) = look {
+                self.room_end(ask, "failed", Some(why));
+                self.bots_changed();
+            } else if !sent
+                && self
+                    .host
+                    .outbox()
+                    .is_none_or(|outbox| !outbox.holds(&ask.mail_id()))
+                && let Ok(_entry) = self.room_gate(&ask.room, &ask.bot).try_lock()
+            {
+                // Its mail is gone unsent (too many waited): it is asked again.
+                self.mem().room_runs.runs.remove(ask);
+            }
+            return;
+        }
+        if let Some(tab) = &tab {
+            room_feeds::bind(&tab.tab_id, &room.id, &member.id);
+        }
+        let look = {
+            let mut mem = self.mem();
+            let run = mem
+                .room_runs
+                .runs
+                .entry(ask.clone())
+                .or_insert_with(|| RoomRun {
+                    before: tab.as_ref().and_then(|tab| tab.last_run.clone()),
+                    sent: true,
+                    found: true,
+                    ..waiting_run(now)
+                });
+            let look = look(run, tab.as_ref(), now);
+            run.held |= tab.is_some();
+            look
+        };
+        match (look, tab) {
+            (Look::Lost(why), _) => {
+                self.room_end(ask, "failed", Some(why));
+                self.bots_changed();
+            }
+            (Look::Ended(outcome), Some(tab)) => {
+                self.settle_run(member, ask, &outcome, &tab).await;
+            }
+            _ => {}
+        }
+    }
+
+    /// One run ended: its last words are the member's post, a failure says why.
+    async fn settle_run(
+        &self,
+        member: &Member,
+        ask: &RoomAsk,
+        outcome: &RunOutcome,
+        tab: &ControlTab,
+    ) {
+        let end = |state: &str, error: Option<String>| {
+            self.room_end(ask, state, error);
+            self.bots_changed();
+        };
+        match outcome.stop_reason.as_str() {
+            "aborted" => return end("stopped", None),
+            "error" => {
+                let why = outcome
+                    .error_message
+                    .clone()
+                    .filter(|why| !why.trim().is_empty());
+                return end(
+                    "failed",
+                    Some(why.unwrap_or_else(|| "Its turn failed.".to_owned())),
+                );
+            }
+            _ => {}
+        }
+        let words = self.last_words(tab, outcome).await;
+        // A stop that came first keeps its word: nothing is posted for a turn that is no longer open.
+        let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
+            return;
+        };
+        if turn.posted {
+            return end("replied", None);
+        }
+        if words.is_empty() || quiet_result(&words) {
+            return end("passed", None);
+        }
+        let id = format!("reply-{}-{}-{}", ask.room, ask.seq, ask.bot);
+        let said = Said::Final(ask.seq);
+        if let Err(error) = self.member_post(&ask.room, member, &words, Some(id), said) {
+            eprintln!(
+                "[rooms] {}'s answer was not posted: {}",
+                member.name,
+                error.message()
+            );
+        }
+    }
+
+    /// The whole of a turn's last words: the outcome carries their start, the chat has them all.
+    async fn last_words(&self, tab: &ControlTab, outcome: &RunOutcome) -> String {
+        let start = outcome.reply.as_deref().unwrap_or("").trim();
+        if start.is_empty() {
+            return String::new();
+        }
+        let whole = self
+            .host
+            .command(
+                &tab.tab_id,
+                &json!({ "type": "get_last_assistant_text" }),
+                Deadline::Ms(self.tuning.state_timeout_ms),
+            )
+            .await
+            .ok()
+            .and_then(|answer| answer.data)
+            .and_then(|data| data["text"].as_str().map(str::to_owned));
+        // Another turn may have begun: its words are not this one's.
+        let words = whole
+            .as_deref()
+            .map(str::trim)
+            .filter(|whole| whole.starts_with(start))
+            .unwrap_or(start);
+        match words.char_indices().nth(POST_MAX - 1) {
+            Some((cut, last)) if cut + last.len_utf8() < words.len() => {
+                format!("{}…", &words[..cut])
+            }
+            _ => words.to_owned(),
+        }
+    }
+
+    // ---- stop -----------------------------------------------------------------------------------------------------------
+
+    /// Stops the room, or one member of it (`bot`): its open questions end at once, those not handed over yet are never
+    /// asked, and the chats at work stop, all together.
+    pub(super) async fn room_stop(&self, id: &str, bot: Option<&str>) -> R<()> {
+        let Some(room) = self.rooms().find(id).cloned() else {
+            return fail("That group is gone.");
+        };
+        if let Some(bot) = bot
+            && !room.members.iter().any(|member| member == bot)
+        {
+            return fail("That bot is not in the group.");
+        }
+        self.stop_turns(&room, bot).await;
+        Ok(())
+    }
+
+    /// Stops what `room` (the record before a change) had open, for a member leaving or the whole group.
+    pub(super) async fn stop_turns(&self, room: &RoomRecord, bot: Option<&str>) {
+        let open: Vec<(RoomAsk, bool)> = room
+            .open_turns(bot)
+            .map(|(message, turn)| {
+                let ask = RoomAsk::new(&room.id, message.seq, &turn.bot);
+                (ask, turn.delivered)
+            })
+            .collect();
+        // What is with its member, and the outcome its chat showed before. The rest only waited: ending it withdraws it.
+        let mut working: Vec<(RoomAsk, bool, Option<RunOutcome>)> = Vec::new();
+        for (ask, delivered) in open {
+            let run = self.mem().room_runs.runs.get(&ask).cloned();
+            self.room_end(&ask, "stopped", None);
+            if delivered || run.as_ref().is_some_and(|run| run.sent) {
+                working.push((ask, delivered, run.and_then(|run| run.before)));
+            }
+        }
+        self.bots_changed();
+        let members = self.room_members_of(room);
+        let stops = working.into_iter().map(|(ask, delivered, before)| {
+            let device = members
+                .iter()
+                .find(|member| member.id == ask.bot)
+                .and_then(|member| member.device.clone());
+            async move {
+                if let Some(device) = device {
+                    // One still on its way there is taken back once the host answered (`ask_remote`).
+                    if delivered {
+                        // Held meanwhile: the host hears of the member's next question after the stop.
+                        let gate = self.room_gate(&ask.room, &ask.bot);
+                        let _entry = gate.lock().await;
+                        self.stop_remote(&device, &ask).await;
+                    }
+                } else if let Some(chat) = self.room_chat(room, &ask.bot) {
+                    // Held from here on: the member's next question waits until this one is over.
+                    let gate = self.room_gate(&ask.room, &ask.bot);
+                    let held = gate.clone().try_lock_owned().ok();
+                    if self.stop_chat(&chat).await || (!delivered && held.is_none()) {
+                        // One being sent this moment is stopped where it is sent (`room_hand`). One whose sending
+                        // failed may have arrived all the same.
+                        return;
+                    }
+                    let control = self.clone();
+                    tokio::spawn(async move {
+                        let _entry = match held {
+                            Some(held) => held,
+                            None => gate.lock_owned().await,
+                        };
+                        let still = |control: &AgentControl| control.is_no_home(&ask.bot, &chat);
+                        control.stop_chat_run(&chat, before, still).await;
+                    });
+                }
+            }
+        });
+        futures_util::future::join_all(stops).await;
+    }
+
+    /// Stops the turn a question that was just handed to `chat` runs, waiting for it to start: over is a chat that shows
+    /// another outcome than `before`. Under the member's gate, so no other question's turn can be the one it stops.
+    /// `still` is asked at the very moment of the stop: the chat may have become the bot's home meanwhile.
+    pub(super) async fn stop_chat_run(
+        &self,
+        chat: &str,
+        before: Option<RunOutcome>,
+        still: impl Fn(&AgentControl) -> bool,
+    ) {
+        let _ = self.host.fresh().await;
+        let started = self.host.wait_for(Some(STOP_WATCH_MS), |state| {
+            let mut tabs = state.tabs.iter();
+            let tab =
+                tabs.find(|tab| tab.device.is_none() && tab.session_path.as_deref() == Some(chat))?;
+            if tab.busy || goes_on(tab) {
+                Some(true)
+            } else {
+                (tab.last_run != before).then_some(false)
+            }
+        });
+        if started.await == Some(true) && still(self) {
+            self.stop_chat(chat).await;
+        }
+    }
+
+    /// Whether `chat` is not the home of `bot`: a room never stops a home chat, also one it asked before.
+    fn is_no_home(&self, bot: &str, chat: &str) -> bool {
+        let bots = self.bots();
+        bots.find(bot)
+            .is_none_or(|bot| bot.home.as_deref() != Some(chat))
+    }
+}
+
+/// The members `author` hands to, by the budget of the question it answers. A stopped turn hands to nobody.
+fn hand_over(
+    record: &RoomRecord,
+    members: &[Member],
+    author: Option<usize>,
+    called: &Mentions,
+    base: Option<&Base>,
+) -> Vec<Member> {
+    if base.is_some_and(|base| base.turn.state == "stopped") {
+        return Vec::new();
+    }
+    let budget = Budget {
+        hops: base.map_or(0, |base| base.hops + 1),
+        max_depth: record.max_handoff_depth,
+        handed: base.map_or(0, |base| base.turn.handed),
+        max_handoffs: record.max_handoffs_per_turn,
+        chain: base.map_or(0, |base| record.chain_asks(base.root)),
+    };
+    handoffs(members.len(), author, called, budget)
+        .into_iter()
+        .map(|index| members[index].clone())
+        .collect()
+}
+
+fn turn_of(member: &Member, at: &str) -> RoomTurn {
+    RoomTurn {
+        bot: member.id.clone(),
+        name: member.name.clone(),
+        state: "asked".to_owned(),
+        at: at.to_owned(),
+        ..RoomTurn::default()
+    }
+}
+
+/// A question not sent yet.
+fn waiting_run(now: f64) -> RoomRun {
+    RoomRun {
+        before: None,
+        sent: false,
+        held: false,
+        found: false,
+        watched: false,
+        since: now,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ended(id: u64, reply: &str) -> RunOutcome {
+        RunOutcome {
+            id: Some(id),
+            stop_reason: "stop".into(),
+            error_message: None,
+            reply: Some(reply.into()),
+        }
+    }
+
+    fn tab(extra: Value) -> ControlTab {
+        let mut tab = json!({ "tabId": "t", "status": "ready" });
+        for (key, value) in extra.as_object().unwrap() {
+            tab[key] = value.clone();
+        }
+        serde_json::from_value(tab).unwrap()
+    }
+
+    fn run() -> RoomRun {
+        RoomRun {
+            before: Some(ended(1, "old")),
+            sent: true,
+            held: true,
+            found: false,
+            watched: false,
+            since: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_question_ends_with_the_first_outcome_after_it() {
+        let old = json!({ "id": 1, "stopReason": "stop", "reply": "old" });
+        let new = json!({ "id": 2, "stopReason": "stop", "reply": "new" });
+        assert_eq!(
+            look(&run(), Some(&tab(json!({ "lastRun": old }))), 1e9),
+            Look::Wait
+        );
+        assert_eq!(
+            look(&run(), Some(&tab(json!({ "lastRun": new }))), 1.0),
+            Look::Ended(ended(2, "new"))
+        );
+        // A failure that retries by itself, or waits for the network, is not over.
+        for going in [
+            json!({ "lastRun": new, "awaitingConnection": true }),
+            json!({ "lastRun": new, "resuming": true }),
+        ] {
+            assert_eq!(look(&run(), Some(&tab(going)), 1e9), Look::Wait);
+        }
+    }
+
+    #[test]
+    fn a_question_without_its_run_waits_then_says_so() {
+        let found = RoomRun {
+            before: None,
+            held: false,
+            found: true,
+            ..run()
+        };
+        assert_eq!(look(&found, None, 1.0), Look::Wait);
+        assert!(matches!(look(&found, None, LOST_MS + 1.0), Look::Lost(_)));
+        assert_eq!(look(&found, Some(&tab(json!({}))), 1.0), Look::Wait);
+        assert_eq!(
+            look(&found, Some(&tab(json!({ "busy": true }))), 1e9),
+            Look::Wait
+        );
+        assert!(matches!(
+            look(&found, Some(&tab(json!({}))), LOST_MS + 1.0),
+            Look::Lost(_)
+        ));
+        // Its tab closed, or its agent failed to start.
+        assert!(matches!(look(&run(), None, 1.0), Look::Lost(_)));
+        assert_eq!(
+            look(
+                &run(),
+                Some(&tab(
+                    json!({ "status": "error", "failure": "Sign in again." })
+                )),
+                1.0
+            ),
+            Look::Lost("Sign in again.".into())
+        );
+    }
+}

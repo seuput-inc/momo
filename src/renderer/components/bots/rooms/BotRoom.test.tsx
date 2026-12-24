@@ -1,0 +1,533 @@
+/**
+ * A bot group on screen: who answers and what it writes as it writes it, Stop for all and for one, the `@` list's keys,
+ * a member's card answered in the room, making and changing a group, and nothing left listening once the room closes.
+ */
+import { parseHTML } from "linkedom";
+import { act, type ReactNode } from "react";
+import type { Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Bot, BotsRequest, BotsState, Room, RoomLive, RoomMessage, RoomTurn } from "../../../../shared/bots";
+import type { ExtensionUIResponse } from "../../../../shared/rpc-types";
+
+const { document, window, Event, CustomEvent, HTMLElement, HTMLTextAreaElement, Node, MouseEvent } =
+	parseHTML("<html><body></body></html>");
+const globals = globalThis as Record<string, unknown>;
+Object.assign(globals, { document, window, Event, CustomEvent, HTMLElement, Node });
+globals.MouseEvent = MouseEvent ?? Event;
+globals.IS_REACT_ACT_ENVIRONMENT = true;
+globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+globals.CSS ??= { escape: (value: string) => value };
+const elementPrototype = HTMLElement.prototype as unknown as Record<string, unknown>;
+if (typeof elementPrototype.focus !== "function") elementPrototype.focus = () => {};
+if (!("defaultValue" in HTMLTextAreaElement.prototype))
+	Object.defineProperty(HTMLTextAreaElement.prototype, "defaultValue", {
+		configurable: true,
+		get(this: { textContent: string }) {
+			return this.textContent;
+		},
+		set(this: { textContent: string }, value: string) {
+			this.textContent = value;
+		},
+	});
+Object.assign(HTMLTextAreaElement.prototype, { setSelectionRange() {} });
+Object.defineProperty(document, "oninput", { value: null, writable: true, configurable: true });
+
+const { createRoot } = await import("react-dom/client");
+const { I18nProvider } = await import("../../../lib/i18n");
+const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
+const { useBotsStore } = await import("../../../stores/bots");
+const { useTabsStore } = await import("../../../stores/tabs");
+const { useHostedSessionsStore } = await import("../../../stores/hosted-sessions");
+const { ensureTabRuntime } = await import("../../../stores/tab-runtime");
+const { sessionRuntimeStore } = await import("../../../stores/session-runtime-context");
+const { SidebarBotGroups } = await import("../../layout/sidebar/SidebarBotGroups");
+const { BotDialogs } = await import("../BotDialogs");
+const { useBotDialogs } = await import("../bot-launch");
+const { useBotPage } = await import("../bot-page");
+const { BotItems } = await import("../items/BotItems");
+const { BotRoom } = await import("./BotRoom");
+const { flush } = await import("../../../test-support/clock");
+const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
+await Promise.all([import("../../dialogs/prompt/PromptSurface"), import("../../dialogs/prompt/QuestionCard")]);
+await import("./GroupDialog");
+await preloadMarkdownPipeline();
+
+const bot = (id: string, name: string): Bot => ({
+	id,
+	name,
+	folder: `/b/${id}`,
+	home: `/s/${id}-home.jsonl`,
+	sessions: [],
+	paused: false,
+	model: null,
+	autoApprove: false,
+	reach: [],
+	staleDays: null,
+	createdAt: "2026-12-01T00:00:00Z",
+});
+const BOTS = [bot("ada", "Ada"), bot("rex", "Rex"), bot("mina", "Mina")];
+const AT = "2026-12-01T00:00:00Z";
+const turn = (id: string, state: RoomTurn["state"], over: Partial<RoomTurn> = {}): RoomTurn => ({
+	bot: id,
+	name: BOTS.find(entry => entry.id === id)?.name ?? id,
+	state,
+	at: AT,
+	...over,
+});
+const post = (seq: number, author: string, text: string, turns: RoomTurn[] = []): RoomMessage => ({
+	id: `m${seq}`,
+	seq,
+	at: AT,
+	author,
+	name: "",
+	text,
+	turns,
+	hops: 0,
+});
+const room = (over: Partial<Room> = {}): Room => ({
+	id: "r1",
+	name: "Crew",
+	members: ["ada", "rex", "mina"],
+	replyMode: "bot:ada",
+	createdAt: AT,
+	messages: [],
+	lastSeq: 0,
+	seen: {},
+	threads: { ada: "/s/ada-room.jsonl", rex: "/s/rex-room.jsonl" },
+	maxHandoffDepth: 2,
+	maxHandoffsPerTurn: 3,
+	...over,
+});
+
+let answer: BotsState;
+const command = vi.fn(async (_request: BotsRequest): Promise<BotsState> => answer);
+const watchRoom = vi.fn(async (_id: string | null) => {});
+const listeners = new Set<(change: RoomLive) => void>();
+const respondExtensionUi = vi.fn((_response: ExtensionUIResponse, _tabId?: string) => {});
+Reflect.set(window, "omp", {
+	bots: {
+		command,
+		watchRoom,
+		onRoomLive: (listener: (change: RoomLive) => void) => {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		itemsV2: async () => ({ protocol: 2, kind: "seed", version: "desk.1", open: [], counts: {}, bots: [] }),
+		onItemsV2Changed: () => () => {},
+	},
+	ui: { respondExtensionUi, submitWorkQuestion: respondExtensionUi },
+	system: { openExternal: async () => {} },
+});
+
+let container: HTMLElement;
+let root: Root;
+const draw = (node: ReactNode) => act(async () => root.render(<I18nProvider>{node}</I18nProvider>));
+const live = (change: RoomLive) =>
+	act(async () => {
+		for (const listener of listeners) listener(change);
+	});
+const $ = (selector: string) => document.querySelector(selector) as unknown as HTMLElement | null;
+const $$ = (selector: string) => [...document.querySelectorAll(selector)] as unknown as HTMLElement[];
+const button = (label: string) =>
+	$$("button").find(entry => entry.getAttribute("aria-label") === label || entry.textContent?.trim() === label);
+async function click(target: HTMLElement | null | undefined) {
+	if (!target) throw new Error("nothing to click");
+	await act(async () => {
+		target.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }) as never);
+	});
+}
+/** What React holds for `target`: linkedom has no caret, so typing goes through the handlers themselves. */
+function handlers(target: HTMLElement | null): Record<string, (event: object) => void> {
+	const key = Object.keys(target ?? {}).find(name => name.startsWith("__reactProps$"));
+	if (!key) throw new Error("not a React element");
+	return Reflect.get(target as object, key);
+}
+const box = () => $("[data-bot-room-box] textarea");
+const type = (value: string) =>
+	act(async () => handlers(box()).onChange({ target: { value, selectionStart: value.length } }));
+async function key(name: string, over: object = {}) {
+	const event = { key: name, shiftKey: false, nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+	await act(async () => handlers(box()).onKeyDown({ ...event, ...over }));
+	return event;
+}
+const options = () => $$('[data-bot-room-mentions] [role="option"]');
+
+beforeEach(() => {
+	container = document.createElement("div") as unknown as HTMLElement;
+	document.body.appendChild(container as never);
+	root = createRoot(container);
+	answer = { bots: BOTS, items: [], rooms: [room()] };
+	useBotsStore.setState({ state: answer });
+});
+
+afterEach(async () => {
+	await act(async () => root.unmount());
+	for (const node of [...document.body.childNodes]) node.remove();
+	useBotsStore.getState().reset();
+	useBotDialogs.getState().close();
+	useBotPage.setState({ roomId: null });
+	useTabsStore.setState({ tabs: [], activeTabId: null });
+	useHostedSessionsStore.setState({ summaries: {} });
+	for (const spy of [command, watchRoom, respondExtensionUi]) spy.mockClear();
+});
+
+/** Notes what each frame reads of Ada in the room `id`. */
+function LiveReader({ id, seen }: { id: string; seen: string[] }) {
+	seen.push(`${id}:${useLiveRoom(id).ada?.text ?? ""}`);
+	return null;
+}
+
+describe("a room's live answers", () => {
+	it("adds each push from where it starts and asks again when one was missed", () => {
+		const row = { tabId: "t", phase: "writing" as const };
+		const first = applyRoomLive({}, { room: "r1", reset: true, live: [{ ...row, bot: "ada", at: 0, text: "He" }] });
+		expect(first?.ada.text).toBe("He");
+		const more = applyRoomLive(first ?? {}, { room: "r1", live: [{ ...row, bot: "ada", at: 2, text: "llo" }] });
+		expect(more?.ada.text).toBe("Hello");
+		expect(applyRoomLive(more ?? {}, { room: "r1", live: [{ ...row, bot: "ada", at: 9, text: "?" }] })).toBeNull();
+		expect(applyRoomLive(more ?? {}, { room: "r1", ended: ["ada"] })).toEqual({});
+		expect(applyRoomLive(more ?? {}, { room: "r1", reset: true, live: [] })).toEqual({});
+	});
+
+	it("draws every member at work side by side as it writes", async () => {
+		await draw(
+			<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("ada", "asked"), turn("rex", "asked")])] })} />,
+		);
+		expect(watchRoom.mock.calls).toEqual([["r1"]]);
+		expect($$("[data-bot-room-live]").map(row => row.getAttribute("data-bot-room-live"))).toEqual(["ada", "rex"]);
+		expect($("[data-bot-room-activity]")?.textContent).toBe("Ada, Rex answering");
+		await live({
+			room: "r1",
+			reset: true,
+			live: [
+				{ bot: "ada", tabId: "a", phase: "writing", at: 0, text: "First" },
+				{ bot: "rex", tabId: "b", phase: "tool", tool: "bash", at: 0, text: "" },
+			],
+		});
+		await live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at: 5, text: " words" }] });
+		await live({ room: "elsewhere", reset: true, live: [] });
+		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("First words");
+		expect($('[data-bot-room-live="rex"] [data-bot-room-doing]')?.textContent).toContain("Using bash");
+		// A push that skipped some of the text is not drawn; the room is asked for whole.
+		await live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at: 99, text: "x" }] });
+		expect(watchRoom.mock.calls).toEqual([["r1"], ["r1"]]);
+		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("First words");
+	});
+
+	it("never shows the room before it what another room's member was writing", async () => {
+		const asked = (id: string) => room({ id, messages: [post(1, "owner", "go", [turn("ada", "asked")])] });
+		await draw(<BotRoom room={asked("r1")} />);
+		await live({
+			room: "r1",
+			reset: true,
+			live: [{ bot: "ada", tabId: "a", phase: "writing", at: 0, text: "Secret of r1" }],
+		});
+		// What the first frame of the next room reads, before its own feed is asked for.
+		const seen: string[] = [];
+		await draw(
+			<>
+				<LiveReader id="r2" seen={seen} />
+				<BotRoom room={asked("r2")} />
+			</>,
+		);
+		expect(seen.every(line => line === "r2:")).toBe(true);
+		expect($('[data-bot-room-live="ada"]')?.textContent).not.toContain("Secret");
+		// Nor a push of the first room that was still on its way.
+		await live({
+			room: "r1",
+			live: [{ bot: "ada", tabId: "a", phase: "writing", at: 12, text: "!" }],
+		});
+		expect($('[data-bot-room-live="ada"]')?.textContent).not.toContain("!");
+	});
+
+	it("stops one member or all of them", async () => {
+		await draw(
+			<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("ada", "asked"), turn("rex", "asked")])] })} />,
+		);
+		await click(button("Stop Rex"));
+		await click($("[data-bot-room-stop]"));
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ action: "roomStop", id: "r1", bot: "rex" },
+			{ action: "roomStop", id: "r1", bot: undefined },
+		]);
+	});
+
+	it("says why a turn left no post and offers no Stop once nobody answers", async () => {
+		const turns = [
+			turn("ada", "stopped"),
+			turn("rex", "failed", { error: "Rex is paused." }),
+			turn("mina", "passed"),
+		];
+		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", turns)] })} />);
+		expect($("[data-bot-room-turns]")?.textContent).toBe("Ada StoppedRex Rex is paused.Mina Nothing to add");
+		expect($("[data-bot-room-stop]")).toBeNull();
+		expect($("[data-bot-room-live]")).toBeNull();
+	});
+
+	it("leaves nothing listening after many rooms were opened and closed", async () => {
+		for (let round = 0; round < 25; round++) {
+			await draw(<BotRoom key={round} room={room({ id: `r${round}` })} />);
+			expect(listeners.size).toBe(1);
+		}
+		await draw(null);
+		expect(listeners.size).toBe(0);
+		expect(watchRoom.mock.calls.at(-1)).toEqual([null]);
+		expect(useRoomLive.getState()).toEqual({ room: null, live: {} });
+	});
+});
+
+describe("a room's box", () => {
+	it("picks a member with the arrows and Enter or Tab, then posts", async () => {
+		await draw(<BotRoom room={room()} />);
+		await type("@");
+		expect(options().map(option => option.querySelector("span.truncate")?.textContent)).toEqual([
+			"Ada",
+			"Rex",
+			"Mina",
+			"all",
+		]);
+		await key("ArrowDown");
+		expect(options()[1].getAttribute("aria-selected")).toBe("true");
+		await key("Enter");
+		expect(box()?.textContent || Reflect.get(box() as object, "value")).toBe("@Rex ");
+		expect(command).not.toHaveBeenCalled();
+		await type("@Rex @");
+		await key("ArrowUp");
+		await key("Tab");
+		await type("@Rex @all go");
+		expect(options()).toEqual([]);
+		await key("Enter", { nativeEvent: { isComposing: true } });
+		await key("Enter", { shiftKey: true });
+		expect(command).not.toHaveBeenCalled();
+		await key("Enter");
+		expect(command.mock.calls).toEqual([
+			[{ action: "roomPost", id: "r1", text: "@Rex @all go", messageId: expect.any(String) }],
+		]);
+		expect(Reflect.get(box() as object, "value")).toBe("");
+	});
+
+	it("closes the list on Escape and gives refused words back", async () => {
+		await draw(<BotRoom room={room()} />);
+		await type("@a");
+		expect(options()).toHaveLength(2);
+		await key("Escape");
+		expect(options()).toEqual([]);
+		command.mockRejectedValueOnce(new Error("offline"));
+		await key("Enter");
+		expect(Reflect.get(box() as object, "value")).toBe("@a");
+		await type("");
+	});
+});
+
+describe("a member's card", () => {
+	it("is answered in the room, under the member's name, in its own session", async () => {
+		const path = "/s/rex-room.jsonl";
+		useTabsStore.setState({ tabs: [{ id: "rex-tab", sessionPath: path, cwd: "/b/rex", title: "" }] } as never);
+		const asked = room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] });
+		ensureTabRuntime("rex-tab");
+		await draw(<BotRoom room={asked} />);
+		await act(async () => {
+			useHostedSessionsStore.setState({
+				summaries: { "": { sessions: [{ sessionPath: path, status: "running", ask: "question" }] } },
+			} as never);
+			const store = sessionRuntimeStore<
+				ReturnType<typeof import("../../../stores/extension-ui")["useExtensionUiStore"]["getState"]>
+			>("rex-tab", "extensionUi");
+			store?.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "ask-1",
+				method: "ask",
+				questions: [
+					{ id: "q", question: "Ship it?", options: [{ label: "Yes" }, { label: "No" }], recommended: 0 },
+				],
+			});
+		});
+		const card = $('[data-bot-room-ask="rex"]');
+		expect(card?.textContent).toContain("Rex needs you");
+		expect(card?.textContent).toContain("Ship it?");
+		expect($('[data-bot-room-live="rex"] [data-bot-room-doing]')?.textContent).toContain("Waiting for you");
+		const inCard = (words: RegExp) =>
+			$$('[data-bot-room-ask="rex"] button').find(entry => words.test(entry.textContent ?? ""));
+		await click(inCard(/Yes/));
+		await act(async () => {
+			const form = $('[data-bot-room-ask="rex"] form');
+			form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }) as never);
+		});
+		await flush();
+		expect(respondExtensionUi.mock.calls).toEqual([[expect.objectContaining({ id: "ask-1" }), "rex-tab"]]);
+	});
+});
+
+describe("members waiting behind the card shown", () => {
+	it("are named on one line that is cut, never wider than a phone", async () => {
+		const long = { ...BOTS[0], name: "Ada of the very long name ".repeat(6).trim() };
+		const paths = ["/s/ada-room.jsonl", "/s/rex-room.jsonl"];
+		useBotsStore.setState({ state: { ...answer, bots: [long, ...BOTS.slice(1)] } });
+		useTabsStore.setState({
+			tabs: paths.map((sessionPath, at) => ({ id: `t${at}`, sessionPath, cwd: "/b", title: "" })),
+		} as never);
+		for (const id of ["t1", "t0"]) ensureTabRuntime(id);
+		await draw(<BotRoom room={room()} />);
+		await act(async () => {
+			useHostedSessionsStore.setState({
+				summaries: {
+					"": { sessions: paths.map(sessionPath => ({ sessionPath, status: "running", ask: "question" })) },
+				},
+			} as never);
+			const store = sessionRuntimeStore<
+				ReturnType<typeof import("../../../stores/extension-ui")["useExtensionUiStore"]["getState"]>
+			>("t1", "extensionUi");
+			store?.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "ask-2",
+				method: "ask",
+				questions: [{ id: "q", question: "Ship it?", options: [{ label: "Yes" }, { label: "No" }] }],
+			} as never);
+		});
+		expect($("[data-bot-room-ask]")?.getAttribute("data-bot-room-ask")).toBe("rex");
+		const waiting = $("[data-bot-room-waiting]");
+		expect(waiting?.getAttribute("title")).toBe(long.name);
+		expect(waiting?.className).not.toContain("shrink-0");
+		expect(waiting?.className).toContain("min-w-0");
+		expect(waiting?.querySelector(".truncate")?.textContent).toBe(long.name);
+	});
+});
+
+describe("a member that asks somewhere else", () => {
+	const openTab = useTabsStore.getState().openTab;
+	const opened = vi.fn(async (_options?: object) => null as unknown as string);
+	beforeEach(() => useTabsStore.setState({ openTab: opened as never }));
+	afterEach(() => {
+		useTabsStore.setState({ openTab });
+		opened.mockClear();
+	});
+	const asks = (sessions: Record<string, string>) =>
+		act(async () =>
+			useHostedSessionsStore.setState({
+				summaries: Object.fromEntries(
+					Object.entries(sessions).map(([device, sessionPath]) => [
+						device,
+						{ sessions: [{ sessionPath, status: "running", ask: "approval" }] },
+					]),
+				),
+			} as never),
+		);
+
+	it("opens its chat for the room, not its home chat, when another window runs it", async () => {
+		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] })} />);
+		await asks({ "": "/s/rex-room.jsonl" });
+		expect(document.body.textContent).toContain("Rex wants your approval");
+		await click(button("Open"));
+		expect(opened).toHaveBeenCalledTimes(1);
+		expect(opened.mock.calls[0]?.[0]).toMatchObject({ sessionPath: "/s/rex-room.jsonl", cwd: "/b/rex" });
+	});
+
+	it("reads a paired host's member on its host only", async () => {
+		const far = { ...bot("far", "Far"), device: "mini", home: "/s/same.jsonl" };
+		useBotsStore.setState({ state: { ...answer, bots: [...BOTS, far] } });
+		// A chat of this computer under the same path is another chat.
+		useTabsStore.setState({
+			tabs: [{ id: "here", sessionPath: "/s/same.jsonl", cwd: "/b/x", title: "" }],
+		} as never);
+		await draw(<BotRoom room={room({ members: ["ada", "far"] })} />);
+		await asks({ "": "/s/same.jsonl" });
+		expect(document.body.textContent).not.toContain("Far wants");
+		await asks({ mini: "/s/same.jsonl" });
+		expect(document.body.textContent).toContain("Far wants your approval");
+	});
+});
+
+describe("a room's members", () => {
+	it("open their own page from the header", async () => {
+		await draw(<BotRoom room={room()} />);
+		await click(button("Members"));
+		const items = $$('[role="menu"] button');
+		expect(items.map(entry => entry.textContent)).toEqual(["Ada", "Rex", "Mina", "Edit group…"]);
+		await click(items[1]);
+		expect(useBotPage.getState()).toMatchObject({ botId: "rex", tab: "items", roomId: null });
+	});
+
+	it("have their project named on the group's items, and only where there is one", async () => {
+		const item = (number: number, project?: string) => ({
+			id: `i${number}`,
+			bot: "ada",
+			number,
+			status: "working",
+			title: `Task ${number}`,
+			session: "/s/ada-home.jsonl",
+			sessionLinks: [],
+			version: 1,
+			createdAt: AT,
+			updatedAt: AT,
+			touched: 0,
+			askedAt: null,
+			lastEvent: 0,
+			othersLast: 0,
+			...(project && { project }),
+		});
+		useBotsStore.setState({ state: { ...answer, items: [item(1, "shop"), item(2)] } as never });
+		await draw(<BotItems bots={BOTS} group onOpen={() => {}} />);
+		expect($('[data-bot-item="1"] [data-bot-item-project]')?.textContent).toBe("shop");
+		expect($('[data-bot-item="2"]')?.textContent).toContain("Task 2");
+		expect($('[data-bot-item="2"] [data-bot-item-project]')).toBeNull();
+	});
+});
+
+describe("making and changing a group", () => {
+	const pick = (id: string, checked: boolean) =>
+		act(async () => handlers($(`[data-bot-group-member="${id}"] input`)).onChange({ target: { checked } }));
+
+	it("opens New group from the sidebar and leads with the first bot picked", async () => {
+		await draw(
+			<>
+				<SidebarBotGroups entries={[]} member={() => null} rooms={[room()]} />
+				<BotDialogs />
+			</>,
+		);
+		await click($("[data-bot-group-new]"));
+		await pick("rex", true);
+		await pick("mina", true);
+		await act(async () =>
+			handlers($('[data-bot-group-dialog] input:not([type="checkbox"])')).onChange({
+				target: { value: "Night crew" },
+			}),
+		);
+		answer = { ...answer, rooms: [room({ id: "r2", name: "Night crew" })] };
+		await act(async () => handlers($("[data-bot-group-dialog]")).onSubmit({ preventDefault() {} }));
+		expect(command.mock.calls).toEqual([
+			[
+				{
+					action: "roomCreate",
+					name: "Night crew",
+					bots: ["rex", "mina"],
+					replyMode: "bot:rex",
+					maxHandoffDepth: 2,
+					maxHandoffsPerTurn: 3,
+				},
+			],
+		]);
+		expect(useBotPage.getState().roomId).toBe("r2");
+	});
+
+	it("hands the lead on when the leader is taken out", async () => {
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group", room: "r1" } }));
+		await pick("ada", false);
+		await act(async () => handlers($("[data-bot-group-dialog]")).onSubmit({ preventDefault() {} }));
+		expect(command.mock.calls[0][0]).toMatchObject({
+			action: "roomUpdate",
+			id: "r1",
+			bots: ["rex", "mina"],
+			replyMode: "bot:rex",
+		});
+	});
+
+	it("shows who answers on the group's sidebar row and opens its room", async () => {
+		const busy = room({ messages: [post(1, "owner", "go", [turn("mina", "asked")])] });
+		await draw(<SidebarBotGroups entries={[]} member={() => null} rooms={[busy]} />);
+		const row = $('[data-bot-group-row="r1"]');
+		expect($("[data-bot-groups]")?.textContent).toContain("Mina answering");
+		await click(row);
+		expect(useBotPage.getState().roomId).toBe("r1");
+	});
+});

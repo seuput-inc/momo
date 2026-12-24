@@ -55,6 +55,10 @@ pub struct BotRecord {
     /// A stale tab or a stock scan can still report an old file after relaunch.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub superseded_sessions: BTreeMap<String, String>,
+    /// Those of its chats that answer in a bot group's room (`work/room_runs.rs`), under every id they had. None of
+    /// them ever becomes its Home by itself, also once the group is gone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub room_chats: Vec<String>,
     pub paused: bool,
     #[serde(default, deserialize_with = "crate::agent::journal::read_model")]
     pub model: Option<String>,
@@ -243,6 +247,9 @@ impl BotRecord {
         }
         self.superseded_sessions
             .insert(old.to_owned(), current.to_owned());
+        if self.is_room_chat(old) && !self.is_room_chat(current) {
+            self.room_chats.push(current.to_owned());
+        }
         let mut found = false;
         self.sessions.retain_mut(|path| {
             if path != old && path != current {
@@ -263,6 +270,19 @@ impl BotRecord {
                 worker.opened_by_session = Some(current.to_owned());
             }
         }
+    }
+
+    /// Whether `session` is its chat for a bot group's room.
+    pub fn is_room_chat(&self, session: &str) -> bool {
+        self.room_chats.iter().any(|known| known == session)
+    }
+
+    /// A room chat whose provider has not told its real id yet: a chat seen now may be that one.
+    fn room_chat_unnamed(&self) -> bool {
+        self.room_chats.iter().any(|chat| {
+            crate::agent::journal::is_pending_native_id(chat)
+                && !self.superseded_sessions.contains_key(chat)
+        })
     }
 
     /// Whether `session` is one of its chats.
@@ -763,7 +783,11 @@ impl Bots {
             bot.sessions.push(session.to_owned());
             changed = true;
         }
-        if bot.home.is_none() && bot.peer_create.is_none() {
+        if bot.home.is_none()
+            && bot.peer_create.is_none()
+            && !bot.is_room_chat(session)
+            && !bot.room_chat_unnamed()
+        {
             bot.home = Some(session.to_owned());
             changed = true;
         }
@@ -774,8 +798,8 @@ impl Bots {
     }
 
     /// Drops deleted session paths and pins from every bot record. When a bot's home chat was
-    /// deleted, promotes the first surviving pinned or known chat, or clears `home` so the next
-    /// open starts a fresh chat instead of failing on a deleted path.
+    /// deleted, promotes the first surviving pinned or known chat that is no group's room chat, or
+    /// clears `home` so the next open starts a fresh chat instead of failing on a deleted path.
     pub fn forget_sessions(&mut self, deleted: impl FnMut(&str, Option<&str>) -> bool) -> bool {
         self.forget_sessions_in(None, deleted)
     }
@@ -818,11 +842,19 @@ impl Bots {
                 bot.home = bot
                     .chat_pins
                     .iter()
-                    .find(|pin| !bot.superseded(&pin.path, profile, state))
+                    .find(|pin| {
+                        !bot.is_room_chat(&pin.path) && !bot.superseded(&pin.path, profile, state)
+                    })
                     .map(|pin| pin.path.clone())
-                    .or_else(|| bot.sessions.first().cloned());
+                    .or_else(|| {
+                        let mut chats = bot.sessions.iter();
+                        chats.find(|chat| !bot.is_room_chat(chat)).cloned()
+                    });
                 changed = true;
             }
+            let rooms_before = bot.room_chats.len();
+            bot.room_chats.retain(|path| !gone(path));
+            changed |= bot.room_chats.len() != rooms_before;
             // Neither endpoint owns the other file. A reused Home is independent.
             let before = bot.superseded_sessions.len();
             bot.superseded_sessions.retain(|old, current| {
@@ -1071,6 +1103,45 @@ mod host_mcp_tests {
                 .get("hostMcp")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_groups_room_chat_is_never_the_home_by_itself() {
+        let bot = |room_chats: &[&str]| {
+            let mut bots = Bots::new(None);
+            bots.bots.push(BotRecord {
+                id: "bot-1".into(),
+                folder: "/b".into(),
+                sessions: room_chats.iter().map(|chat| (*chat).to_owned()).collect(),
+                room_chats: room_chats.iter().map(|chat| (*chat).to_owned()).collect(),
+                ..BotRecord::default()
+            });
+            bots
+        };
+        // Seen by its file, and under the id its provider gave it later.
+        let mut bots = bot(&["/s/room.jsonl"]);
+        bots.observe("/b", "/s/room.jsonl");
+        assert_eq!(bots.bots[0].home, None);
+        let pending = format!("{}1", crate::agent::journal::PENDING_NATIVE_PREFIX);
+        let mut bots = bot(&[&pending]);
+        bots.observe("/b", "real-id");
+        assert_eq!(bots.bots[0].home, None, "it may be the room's");
+        bots.bots[0].continue_session(&pending, "real-id");
+        assert!(bots.bots[0].is_room_chat("real-id"));
+        bots.observe("/b", "real-id");
+        assert_eq!(bots.bots[0].home, None);
+        // Any other chat is the home, and once that is deleted the next that is no room's.
+        bots.observe("/b", "/s/one.jsonl");
+        bots.observe("/b", "/s/two.jsonl");
+        assert_eq!(bots.bots[0].home.as_deref(), Some("/s/one.jsonl"));
+        bots.forget_sessions(|path, _| path == "/s/one.jsonl");
+        assert_eq!(bots.bots[0].home.as_deref(), Some("/s/two.jsonl"));
+        bots.forget_sessions(|path, _| path == "/s/two.jsonl");
+        assert_eq!(bots.bots[0].home, None);
+        assert!(bots.bots[0].has_session("real-id"));
+        // Deleted itself, nothing of it is kept.
+        bots.forget_sessions(|path, _| path == "real-id");
+        assert!(!bots.bots[0].is_room_chat("real-id"));
     }
 
     #[test]

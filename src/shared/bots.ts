@@ -30,6 +30,7 @@ export const BOTS_STATE = "bots:state";
 export const ITEMS_V2_QUERY = "bots:itemsV2";
 export const ITEMS_V2_CHANGE = "bots:itemsChange";
 export const ITEMS_V2_CHANGED = "bots:itemsV2Changed";
+export const ROOM_LIVE = "bots:roomLive";
 export interface ItemsV2Change {
 	device: string | null;
 	reseed: boolean;
@@ -332,6 +333,8 @@ export interface Item {
 	stale?: boolean;
 	/** Read-time: every live session it links waits for a usage limit; the earliest reset (ISO). */
 	limitUntil?: string;
+	/** Read-time: the project its work runs in, by the name the sidebar shows; absent without one. */
+	project?: string;
 	/** A paired host's item (its device id), as this computer's views list it; absent = this computer's own. */
 	device?: string;
 }
@@ -391,9 +394,12 @@ export interface RoomTurn {
 	bot: string;
 	/** Its name when it was asked. */
 	name: string;
-	state: "asked" | "replied" | "stopped" | "failed";
+	/** `passed`: it had nothing to add. */
+	state: "asked" | "replied" | "passed" | "stopped" | "failed";
 	at: string;
 	error?: string;
+	/** The question reached its chat. */
+	delivered?: boolean;
 }
 
 export interface RoomMessage {
@@ -411,10 +417,13 @@ export interface RoomMessage {
 	hops: number;
 }
 
-/** Who answers the owner in a room: everyone, only those @mentioned, or one bot (`bot:<id>`) and any @mentioned. */
+/**
+ * Who answers a post of the owner's that mentions nobody: everyone, nobody, or one bot (the group's leader). A post with
+ * mentions asks exactly those (core `rules/rooms.rs`).
+ */
 export type RoomReplyMode = "all" | "mentions" | `bot:${string}`;
 
-/** A bot group and its room (Orca's bot groups): its members answer the owner there, each in its own home chat. */
+/** A bot group and its room (Orca's bot groups): its members answer there, each in a chat of its own for the room. */
 export interface Room {
 	id: string;
 	name: string;
@@ -427,6 +436,46 @@ export interface Room {
 	lastSeq: number;
 	/** Per member, the newest post it was shown. */
 	seen: Record<string, number>;
+	/** Per member of this computer that was asked, the session of its chat for the room. */
+	threads: Record<string, string>;
+	/** How many times in a row one bot may call the next (0: never). */
+	maxHandoffDepth: number;
+	/** Members one turn may call. */
+	maxHandoffsPerTurn: number;
+}
+
+/** The hand-off limits an owner may set (core `rules/rooms.rs`), and what a new group starts with. */
+export const ROOM_DEPTH_MAX = 5;
+export const ROOM_DEPTH_DEFAULT = 2;
+export const ROOM_HANDOFFS_MAX = 8;
+export const ROOM_HANDOFFS_DEFAULT = 3;
+/** The `@` addresses of every member (core `rules/rooms.rs` `EVERYONE`). */
+export const ROOM_EVERYONE = ["all", "전체"] as const;
+
+/** What the owner sets of a group's rules; a new group without them starts with its first bot as leader. */
+export type RoomRules = Partial<Pick<Room, "replyMode" | "maxHandoffDepth" | "maxHandoffsPerTurn">>;
+
+/** One member at work, as its room is shown it live. */
+export interface RoomLiveMember {
+	bot: string;
+	/** The tab its chat for the room runs in. */
+	tabId: string;
+	phase: "thinking" | "tool" | "writing";
+	/** The tool running, in phase `tool`. */
+	tool?: string;
+	/** Where `text` starts in the message it writes, in UTF-16 units: everything before it was sent already. */
+	at: number;
+	text: string;
+}
+
+/** `bots:roomLive`: what changed of a watched room's working members. */
+export interface RoomLive {
+	room: string;
+	/** `live` is every working member, whole. */
+	reset?: true;
+	live?: RoomLiveMember[];
+	/** Members whose turn ended. */
+	ended?: string[];
 }
 
 /** A group's name, at most; one post, at most. */
@@ -526,15 +575,15 @@ export type BotsRequest =
 	/** Its page opened (the kickoff's one retry, `asked` false) or the owner's Try again (`asked`): sent again only
 	 *  when its turn ended without a word and the owner wrote nothing there. */
 	| { action: "kickoff"; id: string; asked?: boolean }
-	| { action: "roomCreate"; name: string; bots: string[] }
+	| ({ action: "roomCreate"; name: string; bots: string[] } & RoomRules)
 	/** A new bot from a package file (`BOT_PACKAGE_SUFFIX`); its name is made unique. */
 	| { action: "importPackage"; selectionId: string }
-	| { action: "roomUpdate"; id: string; name?: string; bots?: string[]; replyMode?: RoomReplyMode }
+	| ({ action: "roomUpdate"; id: string; name?: string; bots?: string[] } & RoomRules)
 	| { action: "roomDelete"; id: string }
 	/** The owner's post; `messageId` makes a resend post once. */
 	| { action: "roomPost"; id: string; text: string; messageId: string }
-	/** Ends every ask still open; a member chat at work is stopped. */
-	| { action: "roomStop"; id: string }
+	/** Ends every ask still open, or `bot`'s; its chat at work is stopped. */
+	| { action: "roomStop"; id: string; bot?: string }
 	/** Hand a session to a bot: the bot's home chat becomes its opener and gets `text` as mail. */
 	| { action: "handTo"; id: string; session: string; text: string }
 	/**
@@ -751,6 +800,9 @@ export interface BotsApi {
 	itemsV2<R extends ItemsV2Request>(device: string | null, request: R): Promise<ItemsV2Reply<R>>;
 	itemChange(device: string | null, request: ItemChangeRequest): Promise<ItemChangeResult>;
 	onItemsV2Changed(callback: (change: ItemsV2Change) => void): () => void;
+	/** Which group's room this view shows (null: none): `onRoomLive` hears its working members, whole at first. */
+	watchRoom(id: string | null): Promise<void>;
+	onRoomLive(callback: (change: RoomLive) => void): () => void;
 	command(request: BotsRequest): Promise<BotsState>;
 	createFolder(name: string, device?: string): Promise<BotFolderPreview>;
 	createModels(device?: string): Promise<ModelRolesResult>;

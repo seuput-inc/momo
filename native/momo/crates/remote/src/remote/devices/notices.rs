@@ -44,7 +44,7 @@ pub const ITEMS_V2_CHANGED: &str = "host.bots.itemsV2Changed";
 /// The host asks whether this computer, an item's owner, grants its managed worker (`host.item.check`: `{ request,
 /// tab, check }`); main answers `host.item.verdict`.
 pub const ITEM_CHECK_EVENT: &str = "host.item.check";
-/// The host's bot posted in this computer's group (`BOTS_ROOM_EVENT`: `{ room, bot, text, id }`).
+/// The host's bot posted in this computer's group (`BOTS_ROOM_EVENT`: `{ room, bot, text, id, mailId?, said? }`).
 pub const BOTS_ROOM_EVENT: &str = "host.bots.roomPost";
 /// The host's session list changed (`SESSIONS_CHANGED_EVENT`: a `DeltaEvent` or null from an older host).
 pub const SESSIONS_CHANGED_EVENT: &str = "sessions.changed";
@@ -169,15 +169,23 @@ fn item_check(data: &Value) -> Option<Value> {
     Some(json!({"request": request, "tab": tab, "check": checked}))
 }
 
-/// `{ room, bot, text, id }` (`BotsRoomPost`): `text` 1 to 20000 units, the others 1 to 200; only those fields.
+/// `{ room, bot, text, id, mailId?, said? }` (`BotsRoomPost`): `text` 1 to 20000 units, the others 1 to 200; only those
+/// fields. `mailId` is the question it answers, `said` `elsewhere` or `unasked` that it answers none.
 fn room_post(data: &Value) -> Option<Value> {
     let field = |key: &str, max: usize| data.get(key).filter(|value| filled(Some(value), max));
-    Some(json!({
+    let mut post = json!({
         "room": field("room", 200)?,
         "bot": field("bot", 200)?,
         "text": field("text", 20_000)?,
         "id": field("id", 200)?,
-    }))
+    });
+    if data.get("mailId").is_some() {
+        post["mailId"] = field("mailId", 200)?.clone();
+    }
+    if let Some(said) = data.get("said") {
+        post["said"] = (said == "elsewhere" || said == "unasked").then(|| said.clone())?;
+    }
+    Some(post)
 }
 
 /// `OmpUpdateState` (`OmpUpdateStateSchema`), only those fields.
@@ -878,11 +886,19 @@ mod tests {
                 json!({"room": "r", "bot": "b", "text": "hi", "id": "p1"})
             ))
         );
+        // Which question it answers, or that it answers none, crosses with it.
+        for (key, value) in [("mailId", "room-r-1-b"), ("said", "elsewhere")] {
+            let mut told = post.clone();
+            told[key] = json!(value);
+            assert_eq!(notice(BOTS_ROOM_EVENT, &told).unwrap().1[key], value);
+        }
         for (key, value) in [
             ("room", json!("")),
             ("bot", json!(1)),
             ("text", json!("x".repeat(20_001))),
             ("id", json!("x".repeat(201))),
+            ("mailId", json!("")),
+            ("said", json!("anything")),
         ] {
             let mut bad = post.clone();
             bad[key] = value;

@@ -18,6 +18,7 @@ mod owner_replay;
 mod paired_artifacts;
 mod peer_create;
 mod retire;
+mod rooms;
 mod skills;
 mod wave2;
 mod worker_opener;
@@ -89,6 +90,7 @@ fn rig_files_at(
         ready_poll_ms: 20,
         // No main here starts a turn on a send: a receipt stops waiting for one sooner than 1.5 s.
         turn_start_wait_ms: 50,
+        room_watch_ms: 5,
         ..Tuning::default()
     };
     let control = AgentControl::new(port, caps, files, tuning, clock).unwrap();
@@ -4884,93 +4886,6 @@ async fn a_move_of_several_items_is_one_mail_and_waiting_says_what_it_waits_on()
 }
 
 #[tokio::test]
-async fn a_room_asks_the_members_its_reply_mode_names_and_a_member_answers_with_momo_room() {
-    let root = Scratch::new();
-    let mails = Mails::default();
-    let (control, _, ada_id) = ada(&root, mails.clone(), |_, _| None).await;
-    assert!(
-        !run(
-            &control,
-            "momo_bot",
-            json!({ "action": "create", "name": "Bo" })
-        )
-        .await
-        .1
-    );
-    let state = control
-        .bots_command(json!({ "action": "roomCreate", "name": "Team", "bots": ["Ada", "Bo"] }))
-        .await
-        .unwrap();
-    let room = state["rooms"][0].clone();
-    let room_id = room["id"].as_str().unwrap().to_owned();
-    assert_eq!(room["replyMode"], json!("all"));
-    assert_eq!(room["members"].as_array().unwrap().len(), 2);
-    // The owner's post asks everyone; Bo has no chat yet, so its ask fails and says why. A resend posts once.
-    for _ in 0..2 {
-        control
-            .bots_command(
-                json!({ "action": "roomPost", "id": room_id, "text": "Plans?", "messageId": "m1" }),
-            )
-            .await
-            .unwrap();
-    }
-    let room = control.rooms().find(&room_id).cloned().unwrap();
-    assert_eq!(room.messages.len(), 1);
-    let turns = &room.messages[0].turns;
-    assert_eq!(
-        turns
-            .iter()
-            .map(|turn| turn.state.as_str())
-            .collect::<Vec<_>>(),
-        ["asked", "failed"]
-    );
-    assert_eq!(delivered(&mails, &format!("room-{room_id}-1-{ada_id}")), 1);
-    // Ada answers in the room, handing over to Bo by name.
-    let out = control
-        .run(
-            "bot1",
-            "momo_room",
-            json!({ "action": "post", "room": "team", "text": "Ask @Bo." }),
-            None,
-        )
-        .await;
-    assert!(
-        !out.is_error && out.text.contains("asked Bo"),
-        "{}",
-        out.text
-    );
-    let room = control.rooms().find(&room_id).cloned().unwrap();
-    assert_eq!(room.messages[0].turns[0].state, "replied");
-    assert_eq!(room.messages[1].author, ada_id);
-    assert_eq!(room.messages[1].hops, 1);
-    let listed = control
-        .run("bot1", "momo_room", json!({ "action": "list" }), None)
-        .await;
-    assert!(
-        listed.text.contains("Team") && listed.text.contains("with Bo"),
-        "{}",
-        listed.text
-    );
-    // Only @mentions: a post naming nobody asks nobody.
-    control
-        .bots_command(json!({ "action": "roomUpdate", "id": room_id, "replyMode": "mentions" }))
-        .await
-        .unwrap();
-    control
-        .bots_command(json!({ "action": "roomPost", "id": room_id, "text": "FYI" }))
-        .await
-        .unwrap();
-    assert!(
-        control.rooms().find(&room_id).unwrap().messages[2]
-            .turns
-            .is_empty()
-    );
-    // A session that is no bot's chat has no rooms.
-    let (text, is_error) = run(&control, "momo_room", json!({ "action": "list" })).await;
-    assert!(is_error && text.contains("works in a bot's chat"), "{text}");
-}
-
-#[tokio::test]
 async fn paired_create_uses_the_hosts_folder_and_returns_its_copy() {
     let root = Scratch::new();
     let (host, _, _) = ada_in(&root, &kept_files(&root), Mails::default(), |_, _| None).await;
@@ -5304,7 +5219,7 @@ async fn a_group_asks_another_computers_bot_on_its_host_and_takes_its_post_once(
         alone.message()
     );
     let state = device
-        .bots_command(json!({ "action": "roomCreate", "name": "Team", "bots": [ada_id, "Rex"] }))
+        .bots_command(json!({ "action": "roomCreate", "name": "Team", "bots": [ada_id, "Rex"], "replyMode": "all" }))
         .await
         .unwrap();
     let room = state["rooms"][0]["id"].as_str().unwrap().to_owned();
@@ -5315,14 +5230,26 @@ async fn a_group_asks_another_computers_bot_on_its_host_and_takes_its_post_once(
         )
         .await
         .unwrap();
-    // Rex is asked on its host, with the room's words; Ada here.
-    let ask = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(method, args)| method == "botsCommand" && args["request"]["action"] == "roomAsk")
-        .map(|(_, args)| args.clone())
-        .unwrap();
+    // Rex is asked on its host, with the room's words. Each question goes out in a task of its own; this fake main
+    // opens no chats, so Ada's own answer is `tests/rooms.rs`'s to show.
+    let ask = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let sent = asked
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(method, args)| {
+                    method == "botsCommand" && args["request"]["action"] == "roomAsk"
+                })
+                .map(|(_, args)| args.clone());
+            match sent {
+                Some(ask) => break ask,
+                None => tokio::task::yield_now().await,
+            }
+        }
+    })
+    .await
+    .expect("Rex was never asked");
     assert_eq!(ask["device"], "dev-a");
     assert_eq!(ask["request"]["id"], "bot-rex");
     assert_eq!(ask["request"]["room"], json!(room));
@@ -5335,12 +5262,11 @@ async fn a_group_asks_another_computers_bot_on_its_host_and_takes_its_post_once(
     let turns = device.rooms().find(&room).unwrap().messages[0]
         .turns
         .clone();
-    assert_eq!(
+    assert_eq!(turns.len(), 2);
+    assert!(
         turns
             .iter()
-            .map(|turn| turn.state.as_str())
-            .collect::<Vec<_>>(),
-        ["asked", "asked"]
+            .any(|turn| turn.bot == "bot-rex" && turn.open())
     );
     // Its post comes back from the host, once by its id, and answers its ask.
     for _ in 0..2 {
@@ -5376,19 +5302,23 @@ async fn a_group_asks_another_computers_bot_on_its_host_and_takes_its_post_once(
         )
         .await
         .unwrap();
-    let last = device
-        .rooms()
-        .find(&room)
-        .unwrap()
-        .messages
-        .last()
-        .cloned()
-        .unwrap();
-    let rex_turn = last
-        .turns
-        .iter()
-        .find(|turn| turn.bot == "bot-rex")
-        .unwrap();
+    let rex_turn = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let turn = device
+                .rooms()
+                .find(&room)
+                .and_then(|record| record.messages.last())
+                .and_then(|last| last.turns.iter().find(|turn| turn.bot == "bot-rex"))
+                .cloned()
+                .unwrap();
+            if !turn.open() {
+                break turn;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Rex's turn never ended");
     assert_eq!(rex_turn.state, "failed");
     assert!(
         rex_turn
