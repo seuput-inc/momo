@@ -2876,6 +2876,11 @@ export interface IpcStoredTail {
 	messages: AgentMessage[];
 }
 
+/** `sessions.delete`: every name the deleted conversation went by (its file or journal, its native ids). */
+export interface IpcSessionDeleted {
+	sessionPaths: string[];
+}
+
 /**
  * The `sessions:changed` push: whose session list changed. `device` absent = this computer's own; a paired host's id
  * otherwise. Each list reads again only for its own machine: both computers of a pair write their journals all the
@@ -3386,7 +3391,7 @@ export interface OmpApi {
 			sessionPath: string,
 			device?: string,
 			target?: import("./native-session").NativeSessionDeleteTarget,
-		): Promise<void>;
+		): Promise<IpcSessionDeleted | null>;
 		/** Stop every turn on the session (on `device` when given) and resolve once they have ended ("Stop and delete"). */
 		stop(sessionPath: string, device?: string): Promise<void>;
 		rename(sessionPath: string, name: string, device?: string): Promise<void>;

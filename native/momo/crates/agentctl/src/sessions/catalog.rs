@@ -1097,7 +1097,7 @@ fn by_native_id(input: Lookup, allow_bot: bool) -> Result<Option<ResumeHandle>, 
 pub(super) struct DeletedJournal {
     pub(super) journal_ref: String,
     #[serde(skip)]
-    native_id: Option<String>,
+    pub(super) native_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) pending_native_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

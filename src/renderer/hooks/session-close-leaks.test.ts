@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../../shared/ipc-types";
 import type { AgentMessage } from "../../shared/rpc-types";
 import { setFindQuery, tabFindQuery } from "../components/chat/viewport/find-query";
+import { deleteSessionFromGui } from "../lib/command-registry";
 import { resetSnapshotsForTest, SPILL_ENTRIES, SPILL_MAX_CHARS, snapshots } from "../lib/snapshot-cache";
 import { resetStoredTailsForTest, storedTail, storedTailsForTest, TAIL_KEPT } from "../lib/stored-tail";
 import { askTabAccount, resetTabAccounts, useTabAccounts } from "../lib/tab-accounts";
@@ -154,16 +155,46 @@ it("forgets a deleted session's rows on its own computer, and only once it is de
 });
 
 it("forgets a deleted conversation under every name a tab showed it by", async () => {
-	const native = { sessionPath: "native-1", device: "names" };
-	writeTranscriptSnapshot(native, rows("named"));
-	Object.assign(window.omp.sessions, {
-		delete: vi.fn(async () => {}),
-		listShared: vi.fn(async () => ({ sessions: [] })),
-	});
+	// The catalog's row of a closed native conversation (`catalog.rs` `row`): its journal under every name, no `viewPath`.
+	const path = "momo-journal:codex:j";
+	const row = { path, id: path, sessionRef: path } as SessionInfo;
+	const tabs = ["native-1", "momo-pending-1", path].map(sessionPath => ({ sessionPath, device: "names" }));
+	const others = [
+		{ sessionPath: "native-1", device: undefined },
+		{ sessionPath: "native-2", device: "names" },
+	];
+	for (const tab of [...tabs, ...others]) writeTranscriptSnapshot(tab, rows("named"));
+	const remove = vi.fn(async (): Promise<unknown> => ({ sessionPaths: ["momo-pending-1", path, "native-1"] }));
+	Object.assign(window.omp.sessions, { delete: remove, listShared: vi.fn(async () => ({ sessions: [] })) });
 	const feed = sessionListFeed("global", "names");
-	feed.store.setState({ sessions: [{ path: "momo-journal:codex:j", id: "native-1" } as SessionInfo] });
-	await feed.deleteSession("momo-journal:codex:j");
-	expect(readTranscriptSnapshot(native)).toBeNull();
+	feed.store.setState({ sessions: [row] });
+	await feed.deleteSession(path);
+	expect(tabs.map(readTranscriptSnapshot)).toEqual([null, null, null]);
+	// The same id on this computer and another conversation of that one keep their rows.
+	for (const other of others) expect(readTranscriptSnapshot(other)).not.toBeNull();
+
+	// A paired computer from before that answer sends nothing: the names the row knows still go.
+	for (const older of [null, undefined, {}]) {
+		writeTranscriptSnapshot({ sessionPath: path, device: "names" }, rows("named"));
+		remove.mockResolvedValueOnce(older);
+		feed.store.setState({ sessions: [row] });
+		await feed.deleteSession(path);
+		expect(readTranscriptSnapshot({ sessionPath: path, device: "names" })).toBeNull();
+	}
+});
+
+it("forgets every name the host answers when the focused tab's own session is deleted", async () => {
+	const names = ["momo-pending-2", "native-2"].map(sessionPath => ({ sessionPath, device: "names" }));
+	const open: SessionTab = { ...tab("focused"), sessionPath: "momo-pending-2", device: "names" };
+	useTabsStore.setState({ tabs: [tab("stays"), open], activeTabId: "focused" });
+	for (const name of names) writeTranscriptSnapshot(name, rows("named"));
+	const remove = vi.fn(async () => ({ sessionPaths: ["momo-pending-2", "native-2"] }));
+	Object.assign(window.omp.sessions, { delete: remove });
+	Object.assign(window.omp.tabs, { list: vi.fn(async () => []) });
+	Object.assign(window, { confirm: () => true });
+	await deleteSessionFromGui();
+	expect(remove).toHaveBeenCalledTimes(1);
+	expect(names.map(readTranscriptSnapshot)).toEqual([null, null]);
 });
 
 it("remembers the newest closed tabs only", async () => {

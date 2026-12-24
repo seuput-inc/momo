@@ -150,12 +150,13 @@ function forgetUnheld(): void {
 	const pictures = new Set(unheld(artworkKeys, ARTWORKS_KEPT, key => shownRoots.has(key)));
 	for (const key of rows) asked.delete(key);
 	for (const key of pictures) askedArtwork.delete(key);
-	// A row's answer asks for its picture: one whose picture went is asked about again when a view comes back to it.
-	if (pictures.size > 0)
-		for (const key of targetKeys) if (!shown.has(key) && pictures.has(rootOf(key) ?? "")) asked.delete(key);
 	// Asks that never got an answer have no row or picture above.
+	const lost = new Set([...pictures, ...unheld(askedArtwork.keys(), ARTWORKS_KEPT, key => shownRoots.has(key))]);
+	for (const key of lost) askedArtwork.delete(key);
+	// A row's answer asks for its picture: one whose picture went is asked about again when a view comes back to it.
+	if (lost.size > 0)
+		for (const key of targetKeys) if (!shown.has(key) && lost.has(rootOf(key) ?? "")) asked.delete(key);
 	for (const key of unheld(asked.keys(), TARGETS_KEPT, key => shown.has(key))) asked.delete(key);
-	for (const key of unheld(askedArtwork.keys(), ARTWORKS_KEPT, key => shownRoots.has(key))) askedArtwork.delete(key);
 	if (rows.size === 0 && pictures.size === 0) return;
 	const without = <T>(record: Readonly<Record<string, T>>, gone: ReadonlySet<string>) =>
 		gone.size === 0 ? record : Object.fromEntries(Object.entries(record).filter(([key]) => !gone.has(key)));
@@ -236,10 +237,13 @@ function loadArtwork(device: string | undefined, roots: readonly string[]): void
 				);
 				if (artworks === before) return;
 				useSessionTargets.setState({ artworks });
+				// Whoever asked may have left meanwhile: nobody else would trim what this answer brought.
+				forgetUnheld();
 				persist(device);
 			})
 			.catch(() => {
 				request.retryAt = Date.now() + TARGETS_RETRY_MS;
+				forgetUnheld();
 			});
 	}
 }
@@ -298,6 +302,7 @@ function loadTargets(device: string | undefined, rows: readonly SessionTargetRow
 				};
 				if (next.targets !== state.targets || next.artworks !== state.artworks) {
 					useSessionTargets.setState(next);
+					forgetUnheld();
 					persist(device);
 				}
 				const known = useSessionTargets.getState().artworks;
@@ -309,6 +314,7 @@ function loadTargets(device: string | undefined, rows: readonly SessionTargetRow
 			.catch(() => {
 				const retryAt = Date.now() + TARGETS_RETRY_MS;
 				for (const { request } of batch) request.retryAt = retryAt;
+				forgetUnheld();
 			});
 	}
 }
@@ -325,7 +331,10 @@ export function requestSessionTargets(device: string | undefined, rows: readonly
 	loadTargets(device, rows);
 	forgetUnheld();
 	return () => {
-		if (held.delete(view) && !held.size) window.removeEventListener?.("focus", refreshSessionTargets);
+		if (!held.delete(view)) return;
+		if (!held.size) window.removeEventListener?.("focus", refreshSessionTargets);
+		// A view whose rows changed releases, then asks again within the same commit: its rows still count as shown.
+		queueMicrotask(forgetUnheld);
 	};
 }
 

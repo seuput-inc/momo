@@ -317,13 +317,16 @@ fn session_path(args: &[Value]) -> Result<&str, Fault> {
 /// policy. A regular page deletion cannot opt into best-effort cleanup.
 pub async fn delete_bot_session(ctx: IpcContext, target: Value) -> Result<(), Fault> {
     let path = session_path(std::slice::from_ref(&target))?;
-    lifecycle::delete(ctx, path, &target, true).await
+    lifecycle::delete(ctx, path, &target, true).await?;
+    Ok(())
 }
 
+/// Answers `{sessionPaths}`: every name the deleted conversation went by. The list names a closed native conversation
+/// by its journal alone, so the page that asked cannot know the ids its tabs kept their rows under.
 pub fn ipc_sessions_delete(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let path = session_path(&args)?;
-        lifecycle::delete(ctx, path, &args[0], false)
+        let names = lifecycle::delete(ctx, path, &args[0], false)
             .await
             .map_err(|error| {
                 // The page receives only the exception message. Keep the
@@ -334,7 +337,7 @@ pub fn ipc_sessions_delete(ctx: IpcContext, args: Vec<Value>) -> Handled {
                     error
                 }
             })?;
-        Ok(None)
+        Ok(Some(json!({"sessionPaths":names})))
     })
 }
 

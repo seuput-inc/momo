@@ -8,6 +8,7 @@
  * `prevCursor` (a cursor is bound to the live session snapshot), and `commitHydration` replaces it wholesale
  * instead of retaining it as loaded history.
  */
+import type { IpcSessionDeleted } from "../../shared/ipc-types";
 import { isNativeSessionId } from "../../shared/native-session";
 import type { AgentMessage } from "../../shared/rpc-types";
 import type { MessagesStore } from "../stores/messages";
@@ -143,6 +144,12 @@ export function removeTranscriptSnapshots(names: readonly (string | null | undef
 		for (const tab of [{ sessionPath: name }, { sessionId: name }])
 			snapshots().remove("transcript", snapshotNs(device), snapshotKey(tab, transcriptKey(tab) ?? ""));
 	}
+}
+
+/** The names a delete's answer verified (`IpcSessionDeleted`); a paired computer from before that answer says none. */
+export function deletedNames(answer: IpcSessionDeleted | null | undefined): string[] {
+	const names: unknown = answer?.sessionPaths;
+	return Array.isArray(names) ? names.filter(name => typeof name === "string") : [];
 }
 
 /**

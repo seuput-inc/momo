@@ -4,7 +4,12 @@
  * its fallback until a later ask after the retry wait.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionArtworks, SessionTargetQuery, SessionTargets } from "../../shared/session-target";
+import {
+	SESSION_TARGET_BATCH,
+	type SessionArtworks,
+	type SessionTargetQuery,
+	type SessionTargets,
+} from "../../shared/session-target";
 import { resolveRowTarget } from "../components/layout/sidebar/session-row-target";
 import { lastRead, resetLastReadForTest } from "../lib/last-read";
 import {
@@ -290,5 +295,96 @@ describe("session targets", () => {
 		requestSessionTargets("host", [first]);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(useSessionTargets.getState().artworks[targetKey("host", "/repo/first")]).toBeTruthy();
+	});
+
+	describe("a view of more rows than are kept", () => {
+		const COUNT = TARGETS_KEPT + 400;
+		const rows = Array.from({ length: COUNT }, (_, i) => ({ sessionPath: `/s/${i}.jsonl`, cwd: "/w", stamp: "1" }));
+		const within = () => {
+			const sizes = targetSizesForTest();
+			expect(Math.max(sizes.targets, sizes.asked)).toBeLessThanOrEqual(TARGETS_KEPT);
+			expect(Math.max(sizes.artworks, sizes.askedArtwork)).toBeLessThanOrEqual(ARTWORKS_KEPT);
+		};
+		beforeEach(() => {
+			targets.mockImplementation(async asked =>
+				Object.fromEntries(
+					asked.map(({ sessionPath }) => [
+						sessionPath,
+						{ path: "/w", repository: { root: `/repo${sessionPath}`, name: "r" }, head: null },
+					]),
+				),
+			);
+			artwork.mockImplementation(async roots =>
+				Object.fromEntries(roots.map(root => [root, { src: PNG, source: "owner" as const }])),
+			);
+		});
+
+		it("lets go of the rest as soon as it leaves, with no other view asking", async () => {
+			const release = requestSessionTargets("host", rows);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(targetSizesForTest()).toEqual({ targets: COUNT, asked: COUNT, artworks: COUNT, askedArtwork: COUNT });
+			release();
+			await Promise.resolve();
+			within();
+		});
+
+		it("keeps every row through a change of its rows, and asks about the new one alone", async () => {
+			const release = requestSessionTargets("host", rows);
+			await vi.advanceTimersByTimeAsync(0);
+			targets.mockClear();
+			release();
+			requestSessionTargets("host", [...rows, { sessionPath: "/s/new.jsonl", cwd: "/w", stamp: "1" }]);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(targets.mock.calls.flatMap(([asked]) => asked.map(row => row.sessionPath))).toEqual(["/s/new.jsonl"]);
+			expect(targetSizesForTest().targets).toBe(COUNT + 1);
+		});
+
+		it.each(["land", "fail"])("stays within the limits when its answers %s after it left", async outcome => {
+			// Rows of an earlier view fill the maps up to the limit first.
+			requestSessionTargets(
+				"host",
+				Array.from({ length: TARGETS_KEPT }, (_, i) => ({ sessionPath: `/s/old-${i}.jsonl`, cwd: "/w" })),
+			)();
+			await vi.advanceTimersByTimeAsync(0);
+			const waiting: (() => void)[] = [];
+			const answer = targets.getMockImplementation()!;
+			targets.mockImplementation(async (asked, device) => {
+				await new Promise<void>(resolve => waiting.push(resolve));
+				if (outcome === "fail") throw new Error("offline");
+				return answer(asked, device);
+			});
+			if (outcome === "fail") artwork.mockRejectedValue(new Error("offline"));
+			requestSessionTargets("host", rows.slice(0, 480))();
+			await vi.advanceTimersByTimeAsync(0);
+			for (const land of waiting) {
+				land();
+				await vi.advanceTimersByTimeAsync(0);
+				within();
+			}
+			expect(waiting).toHaveLength(480 / SESSION_TARGET_BATCH);
+			expect(outcome === "fail" || !!useSessionTargets.getState().targets[targetKey("host", "/s/479.jsonl")]).toBe(
+				true,
+			);
+			// What was saved for the next launch is what was kept.
+			const saved = lastRead<{ targets: object }>("host", "session-targets");
+			expect(Object.keys(saved?.targets ?? {}).length).toBeLessThanOrEqual(TARGETS_KEPT);
+		});
+
+		it("asks again for a picture whose ask was let go of before it was answered", async () => {
+			let answered = false;
+			artwork.mockImplementation(async roots => {
+				if (!answered) await new Promise(() => {});
+				return Object.fromEntries(roots.map(root => [root, { src: PNG, source: "owner" as const }]));
+			});
+			requestSessionTargets("host", rows.slice(0, 480))();
+			await vi.advanceTimersByTimeAsync(0);
+			requestSessionTargets("host", [])();
+			await vi.advanceTimersByTimeAsync(0);
+			within();
+			answered = true;
+			requestSessionTargets("host", rows.slice(0, 1));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(useSessionTargets.getState().artworks[targetKey("host", "/repo/s/0.jsonl")]).toBeTruthy();
+		});
 	});
 });
