@@ -516,7 +516,10 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // polish, remote host session list sync) + v0.10.0 additions (#57 #68 #70 #71 #72 #73 #74 #75 #76 #79 #81-#92:
 // multi-host resources popover, stripTabsOf, TurnMeta model/thinking/tokens, mobile WorkRail, live 2-line bot items,
 // lightbox strip & chat polish): measured 2,325,061 (+2,306 bytes after dev merge); allow +80 bytes.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_334_000;
+// v0.18.40, each merge into dev built by itself: v0.18.39 2,328,613 → work card counts and preview (#1005) +1,505 →
+// quiet bot replies (#1007) +1,230 → stored previews and per-tab cleanup (#1006) +5,197 = 2,336,545, the same on CI run
+// 51518323064.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_338_000;
 
 // out/preload/tauri.js is a classic script the Tauri host injects into every page before its own
 // scripts: no module syntax (no import, no require, no exports) and wrapped, so none of its names joins the page's

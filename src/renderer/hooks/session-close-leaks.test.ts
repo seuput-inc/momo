@@ -202,4 +202,5 @@ it("remembers the newest closed tabs only", async () => {
 	for (const id of ids) await useTabsStore.getState().closeTab(id);
 	expect(isTabClosed(ids[4] ?? "")).toBe(false);
 	expect(ids.slice(5).every(isTabClosed)).toBe(true);
-});
+	// It opens and closes 1,005 real tabs: 1.5 s on a Mac, 5.8 s on a busy runner.
+}, 30_000);
