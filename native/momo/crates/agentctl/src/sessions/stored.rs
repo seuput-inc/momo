@@ -24,6 +24,10 @@ const VERSION: u64 = 3;
 const HEAD: u64 = 64 * 1024;
 const FIRST_READ: u64 = 256 * 1024;
 const WIDEST_READ: u64 = 8 * 1024 * 1024;
+/// The longest line held whole. A row past it, which only shows its end anyway, is stock's.
+const LONGEST_LINE: usize = 32 * 1024 * 1024;
+/// As much of the journal as the rows a compaction kept may take while the start of their turn is looked for.
+const MOST_KEPT: usize = 32 * 1024 * 1024;
 /// Entries that settle something and show nothing.
 const SILENT: [&str; 13] = [
     "credential_pin",
@@ -143,6 +147,8 @@ impl Lines {
                     return Ok(None);
                 }
                 std::mem::take(&mut self.held)
+            } else if self.held.len() > LONGEST_LINE {
+                return Err(io::ErrorKind::FileTooLarge.into());
             } else {
                 // Each read is twice the last one: a row of many megabytes is not searched again for every piece of it.
                 let size = self.read.min(self.start - self.floor);
@@ -187,6 +193,8 @@ fn given<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, 
 struct Kept {
     first: String,
     rows: Vec<Value>,
+    /// How long their lines were ([`MOST_KEPT`]).
+    size: usize,
     /// The rows from the topmost turn's start on. The rest of a turn cut in two stays out.
     from_turn: Option<usize>,
 }
@@ -202,15 +210,30 @@ impl Kept {
     }
 }
 
+/// The tool calls met on the way up, by whether a result of theirs was. An id can be used again: stock pairs a call with
+/// a result anywhere on the branch, one above it too.
+#[derive(Default)]
+struct Calls {
+    answered: HashSet<String>,
+    /// Shown as calls with no result, which only the rest of the branch can confirm.
+    open: HashSet<String>,
+}
+
 fn rows(mut lines: Lines) -> Option<Vec<Value>> {
     let mut newest = Newest::default();
-    let mut answered = HashSet::new();
+    let mut calls = Calls::default();
+    // No room for another row: what lies above was not read.
+    let mut full = false;
     let mut passed = HashSet::new();
     let mut kept: Option<Kept> = None;
     let mut wanted: Option<String> = None;
     let mut found = false;
     while let Some(line) = lines.above().ok()? {
         let link: Link = serde_json::from_slice(&line).ok()?;
+        // Stock names the entries of a journal that has no ids.
+        if link.id.is_empty() {
+            return None;
+        }
         if passed.is_empty() {
             wanted = match link.active_leaf_id {
                 None => Some(link.id.clone()),
@@ -239,26 +262,33 @@ fn rows(mut lines: Lines) -> Option<Vec<Value>> {
             ("reset_boundary", None) => break,
             ("compaction", None) => {
                 let first = entry.get("firstKeptEntryId")?.as_str()?.to_owned();
-                if !newest.push(summary(&entry)?) || first.is_empty() {
+                full = !newest.push(summary(&entry)?);
+                if full || first.is_empty() {
                     break;
                 }
                 kept = Some(Kept {
                     first,
                     rows: Vec::new(),
+                    size: 0,
                     from_turn: None,
                 });
             }
             ("compaction", Some(_)) => {}
             (kind, None) => {
-                if let Some(row) = row(kind, entry, &mut answered)?
+                if let Some(row) = row(kind, entry, &mut calls)?
                     && !newest.push(row)
                 {
+                    full = true;
                     break;
                 }
             }
             (kind, Some(kept)) => {
+                kept.size += line.len();
+                if kept.size > MOST_KEPT {
+                    return None;
+                }
                 let turn = starts_turn(kind, &entry);
-                kept.rows.extend(row(kind, entry, &mut answered)?);
+                kept.rows.extend(row(kind, entry, &mut calls)?);
                 if turn {
                     kept.from_turn = Some(kept.rows.len());
                 }
@@ -275,23 +305,24 @@ fn rows(mut lines: Lines) -> Option<Vec<Value>> {
             break;
         }
     }
-    (found || passed.is_empty()).then(|| newest.rows())
+    let settled = !full || calls.open.is_empty();
+    (settled && (found || passed.is_empty())).then(|| newest.rows())
 }
 
 /// The message an entry shows, if any (`appendMessage` in stock's `buildBranchContext`).
-fn row(
-    kind: &str,
-    mut entry: Map<String, Value>,
-    answered: &mut HashSet<String>,
-) -> Option<Option<Value>> {
+fn row(kind: &str, mut entry: Map<String, Value>, calls: &mut Calls) -> Option<Option<Value>> {
     let mut row = match kind {
         "message" => {
             let mut message = entry.remove("message")?;
             match message["role"].as_str()? {
                 "toolResult" => {
-                    answered.insert(message["toolCallId"].as_str()?.to_owned());
+                    let id = message["toolCallId"].as_str()?;
+                    if calls.open.contains(id) {
+                        return None;
+                    }
+                    calls.answered.insert(id.to_owned());
                 }
-                "assistant" => without_unanswered(&mut message, answered)?,
+                "assistant" => without_unanswered(&mut message, calls)?,
                 _ => {}
             }
             message
@@ -327,12 +358,22 @@ fn names_blob(value: &Value) -> bool {
 }
 
 /// Stock drops a call with no result on the branch, and then what signed the reply's reasoning.
-fn without_unanswered(message: &mut Value, answered: &HashSet<String>) -> Option<()> {
+fn without_unanswered(message: &mut Value, calls: &mut Calls) -> Option<()> {
     let content = message["content"].as_array_mut()?;
+    let mut count = 0;
+    for block in content.iter().filter(|block| block["type"] == "toolCall") {
+        let id = block["id"].as_str()?;
+        if !calls.answered.contains(id) {
+            calls.open.insert(id.to_owned());
+            count += 1;
+        }
+    }
     let unanswered = |block: &Value| {
-        block["type"] == "toolCall" && !block["id"].as_str().is_some_and(|id| answered.contains(id))
+        block["type"] == "toolCall"
+            && !block["id"]
+                .as_str()
+                .is_some_and(|id| calls.answered.contains(id))
     };
-    let count = content.iter().filter(|block| unanswered(block)).count();
     if count > 0 {
         content.retain(|block| !unanswered(block) && block["type"] != "redactedThinking");
         for block in content {

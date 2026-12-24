@@ -121,6 +121,57 @@ fn a_row_longer_than_every_read_shows_its_end() {
     );
 }
 
+fn asked(id: usize, parent: usize, call: &str) -> String {
+    message(
+        id,
+        Some(parent),
+        &json!({"role":"assistant","content":[{"type":"toolCall","id":call,"name":"bash","arguments":{}}]}),
+    )
+}
+
+/// A call id can be used again, and stock pairs the call with the result above it. Where the rows end below the start,
+/// nobody looked for one.
+#[test]
+fn a_call_without_a_result_is_stocks_unless_the_whole_branch_was_read() {
+    let session = |rows: usize| {
+        let mut text = format!("{HEAD_LINE}{}", message(0, None, &said("go")));
+        for id in 1..=rows {
+            text += &message(id, Some(id - 1), &said("more"));
+        }
+        text + &asked(rows + 1, rows, "x")
+    };
+    let short = sessions(&session(5));
+    let rows = tail(&short.root, &short.file).unwrap();
+    assert_eq!(rows[6]["strippedToolCalls"], 1);
+    let long = sessions(&session(500));
+    assert!(tail(&long.root, &long.file).is_none());
+}
+
+/// What is held in memory at a time has an end: past it the journal is stock's.
+#[test]
+fn a_line_or_a_kept_part_past_its_bound_is_left_to_stock() {
+    let line = [
+        HEAD_LINE.to_owned(),
+        message(0, None, &said(&"x".repeat(LONGEST_LINE + (9 << 20)))),
+    ];
+    let at = sessions(&line.concat());
+    assert!(tail(&at.root, &at.file).is_none());
+
+    let kept = |size: usize| {
+        let mut text = HEAD_LINE.to_owned();
+        for id in 0..8 {
+            text += &message(id, id.checked_sub(1), &said(&"x".repeat(size / 8)));
+        }
+        let compaction = json!({"type":"compaction","id":"c","parentId":"e7","summary":"before","tokensBefore":1,
+            "firstKeptEntryId":"e0","timestamp":"2026-01-02T03:04:05.678Z"});
+        sessions(&format!("{text}{compaction}\n"))
+    };
+    let at = kept(MOST_KEPT / 2);
+    assert_eq!(tail(&at.root, &at.file).unwrap().len(), 9);
+    let at = kept(MOST_KEPT);
+    assert!(tail(&at.root, &at.file).is_none());
+}
+
 #[test]
 fn a_file_outside_the_sessions_folder_is_left_to_stock_to_refuse() {
     let text = format!("{HEAD_LINE}{}", message(0, None, &said("private")));

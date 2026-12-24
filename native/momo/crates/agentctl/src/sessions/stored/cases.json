@@ -538,5 +538,41 @@
 		"end": "\n",
 		"stock": [],
 		"folder": null
+	},
+	{
+		"name": "a call id used again without a second result",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:06.000Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:06.001Z","message":{"role":"user","content":[{"type":"text","text":"go"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:06.002Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"toolUse","timestamp":2}},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:06.003Z","message":{"role":"toolResult","toolCallId":"x","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3}},
+			{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:06.004Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"aborted","timestamp":4}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"go"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"toolUse","timestamp":2},
+			{"role":"toolResult","toolCallId":"x","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3},
+			{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"aborted","timestamp":4}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "entries without ids",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:06.000Z","cwd":"/work"},
+			{"type":"message","id":"","parentId":null,"timestamp":"2026-01-02T03:04:06.001Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"message","id":"","parentId":null,"timestamp":"2026-01-02T03:04:06.002Z","message":{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":2}},
+			{"type":"message","id":"","parentId":null,"timestamp":"2026-01-02T03:04:06.003Z","message":{"role":"user","content":[{"type":"text","text":"three"}],"timestamp":3}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":2},
+			{"role":"user","content":[{"type":"text","text":"three"}],"timestamp":3}
+		],
+		"folder": "s /work"
 	}
 ]
