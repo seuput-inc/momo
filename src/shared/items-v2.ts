@@ -303,8 +303,6 @@ const room = z.object({
 	lastSeq: nat,
 	seen: z.record(text, nat),
 	threads: z.record(text, text),
-	maxHandoffDepth: nat,
-	maxHandoffsPerTurn: nat,
 	messages: z.array(
 		z.object({
 			id: text,

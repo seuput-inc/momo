@@ -4422,8 +4422,6 @@ describe("Sidebar device sections", () => {
 				lastSeq: 0,
 				seen: {},
 				threads: {},
-				maxHandoffDepth: 2,
-				maxHandoffsPerTurn: 3,
 			});
 			const drawnIn = () => [
 				...["crew", "ops"].flatMap(id =>

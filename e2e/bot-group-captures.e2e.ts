@@ -71,10 +71,10 @@ for (const theme of ["light", "dark"] as const)
 				await drawer();
 				await expect(page.locator("[data-bot-group-row]")).toContainText("릴리스 팀");
 				await shot("list");
-				// The members under their group; Bots keeps only the bot in no group.
+				// The members under their group; Bots keeps only those in no group.
 				await page.locator("[data-bot-group-fold]").click();
 				await expect(page.locator("[data-bot-group-members] [data-bot-row]")).toHaveCount(3);
-				await expect(page.locator("[data-sidebar-bots] [data-bot-row]")).toHaveCount(1);
+				await expect(page.locator("[data-sidebar-bots] [data-bot-row]")).toHaveCount(3);
 				await shot("members");
 				await page.locator("[data-bot-group-fold]").click();
 
@@ -82,7 +82,8 @@ for (const theme of ["light", "dark"] as const)
 				const dialog = page.locator("[data-bot-group-dialog]");
 				await dialog.waitFor();
 				await dialog.locator('input:not([type="checkbox"])').fill("배포 팀");
-				for (const bot of ["ada", "rex", "mina"]) await dialog.locator(`[data-bot-group-member="${bot}"]`).click();
+				await expect(dialog.locator("[data-bot-group-member]")).toHaveCount(3);
+				for (const bot of ["doc", "sora"]) await dialog.locator(`[data-bot-group-member="${bot}"]`).click();
 				await shot("new");
 				await page.keyboard.press("Escape");
 				await dialog.waitFor({ state: "detached" });
