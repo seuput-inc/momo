@@ -8,7 +8,8 @@
  * 27 Nov 2026).
  *
  * - "+" (Orca's :247-297): New bot, Browse templates, Import from another app, New group. Share by link is Orca
- *   Cloud's, so it is not here. The bot groups follow the bots, each a row of its members' faces opening its room.
+ *   Cloud's, so it is not here. The bot groups stand above the bots (`SidebarBotGroups`),
+ *   each with its members under it: only a bot in no group is listed here. A search lists every bot it finds.
  * - Options (`BotSidebarOptionsMenu.tsx:16-90`): Sort by Manual, Agent activity, Recent or Name; Hide paused bots.
  * - A row: face and exception mark on the left, name and paired host above the open work counts, one line when idle.
  *   The fold is a separate control at the end of the row. A click on the bot opens its
@@ -45,7 +46,7 @@ import {
 	Trash2,
 	UsersRound,
 } from "lucide-react";
-import { type ReactNode, useId, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Bot, Room } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
@@ -60,8 +61,8 @@ import { BotAvatar, type BotMark } from "../../bots/BotAvatar";
 import { BotHoverCard } from "../../bots/BotHoverCard";
 import { BotLineText, botLineText } from "../../bots/BotLineText";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
-import { openBotDialog, openBotHome } from "../../bots/bot-launch";
-import { botPageKey, openBotPage, openRoomPage } from "../../bots/bot-page";
+import { openBotDialog, openBotHome, toastFailure } from "../../bots/bot-launch";
+import { botPageKey, openBotPage } from "../../bots/bot-page";
 import {
 	type BotFacts,
 	botOrderKey,
@@ -72,7 +73,6 @@ import {
 	sortBots,
 } from "../../bots/bot-view";
 import { ItemStatusIcon, reviewName, statusName } from "../../bots/items/ItemStatusIcon";
-import { GroupFaces, roomBots, roomPreview } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
 	Button,
@@ -87,6 +87,7 @@ import {
 	MenuButton,
 	WorkingArc,
 } from "../../common";
+import { SidebarBotGroups } from "./SidebarBotGroups";
 import { SidebarFoldButton } from "./SidebarFoldButton";
 import { SortableProject } from "./SortableProject";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
@@ -193,7 +194,15 @@ function BotRow({
 	);
 }
 
-export function SidebarBots({ entries, filtering }: { entries: readonly SidebarBotEntry[]; filtering: boolean }) {
+export function SidebarBots({
+	entries,
+	filtering,
+	query = "",
+}: {
+	entries: readonly SidebarBotEntry[];
+	filtering: boolean;
+	query?: string;
+}) {
 	const t = useT();
 	const view = useBotsView();
 	const command = useBotsStore(s => s.command);
@@ -205,11 +214,21 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 	const touch = useShellInput() === "touch";
 	const [renaming, setRenaming] = useState<string | null>(null);
 	const [draft, setDraft] = useState("");
-	const [menu, setMenu] = useState<{ x: number; y: number; bot: Bot } | null>(null);
+	const [menu, setMenu] = useState<{ x: number; y: number; bot: Bot; room?: Room } | null>(null);
 	const facts = new Map(entries.map(entry => [botPageKey(entry.bot.id, entry.bot.device), entry.facts]));
 	const byBot = new Map(entries.map(entry => [entry.bot, entry]));
+	const grouped = new Set(filtering ? [] : rooms.flatMap(room => room.members));
+	const solo = entries.filter(entry => !grouped.has(entry.bot.id));
+	const words = query.toLocaleLowerCase();
+	const shownRooms = filtering
+		? rooms.filter(
+				room =>
+					room.name.toLocaleLowerCase().includes(words) ||
+					entries.some(entry => room.members.includes(entry.bot.id)),
+			)
+		: rooms;
 	const sorted = sortBots(
-		entries.map(entry => entry.bot),
+		solo.map(entry => entry.bot),
 		filtering ? "smart" : view.sort,
 		view.order,
 		facts,
@@ -217,7 +236,7 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 	);
 	const folded = view.folded && !filtering;
 	const allOpen = sorted.length > 0 && sorted.every(bot => view.open.includes(bot.id));
-	const needsYou = entries.reduce((sum, entry) => sum + entry.facts.needsYou, 0);
+	const needsYou = solo.reduce((sum, entry) => sum + entry.facts.needsYou, 0);
 
 	const laneRef = useRef<HTMLDivElement>(null);
 	const dropped = useSidebarListMotion(laneRef, sorted.map(botOrderKey), filtering);
@@ -256,8 +275,35 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 		void command({ action: "update", id: bot.id, paused }).catch((error: unknown) =>
 			toastError({ title: t("bots.pause.failed"), error }),
 		);
-	const menuItems = (bot: Bot): ContextMenuItem[] => {
-		const at = sorted.indexOf(bot);
+	const setMembers = (room: Room, bots: string[]) =>
+		void command({ action: "roomUpdate", id: room.id, bots }).catch(toastFailure(t("bots.groups.updateFailed")));
+	const groupItems = (bot: Bot, room?: Room): ContextMenuItem[] =>
+		room
+			? [
+					{
+						id: "leave",
+						label: t("bots.groups.leave", { name: room.name }),
+						icon: UsersRound,
+						separatorBefore: true,
+						disabled: room.members.length === 1,
+						onSelect: () =>
+							setMembers(
+								room,
+								room.members.filter(id => id !== bot.id),
+							),
+					},
+				]
+			: rooms
+					.filter(entry => !entry.members.includes(bot.id))
+					.map((entry, index) => ({
+						id: `join-${entry.id}`,
+						label: t("bots.groups.join", { name: entry.name }),
+						icon: UsersRound,
+						separatorBefore: index === 0,
+						onSelect: () => setMembers(entry, [...entry.members, bot.id]),
+					}));
+	const menuItems = (bot: Bot, room?: Room): ContextMenuItem[] => {
+		const at = room ? -1 : sorted.indexOf(bot);
 		return [
 			{
 				id: "rename",
@@ -289,6 +335,7 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 			bot.paused
 				? { id: "resume", label: t("bots.menu.resume"), icon: Play, onSelect: () => setPaused(bot, false) }
 				: { id: "pause", label: t("bots.menu.pause"), icon: Pause, onSelect: () => setPaused(bot, true) },
+			...groupItems(bot, room),
 			{
 				id: "copy",
 				label: t("bots.menu.copyPath"),
@@ -459,12 +506,13 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 		</div>
 	);
 
-	const row = (bot: Bot) => {
+	const row = (bot: Bot, room?: Room) => {
 		const entry = byBot.get(bot);
 		if (!entry) return null;
 		const open = filtering || view.open.includes(bot.id);
 		const fact = entry.facts;
-		const key = bot.device ? `bot:${bot.device}:${bot.id}` : `bot:${bot.id}`;
+		const own = bot.device ? `bot:${bot.device}:${bot.id}` : `bot:${bot.id}`;
+		const key = room ? `${room.id}:${own}` : own;
 		if (renaming === bot.id)
 			return (
 				<div className="px-1 py-0.5" key={key}>
@@ -503,81 +551,85 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 				tabIndex={-1}
 			/>
 		);
+		const body = (dragHandle?: Record<string, unknown>) => (
+			<div data-bot-entry={bot.id} data-bot-order-key={botOrderKey(bot)} data-flip-key={key}>
+				<HoverCard content={<BotHoverCard bot={bot} facts={fact} />}>
+					<div
+						className={cx(
+							"omp-sidebar-bot select-none",
+							// A finger keeps scrolling the list over a row; a mouse or pen drags it.
+							!touch && !room && "touch-none",
+							(bot.paused || offline) && "opacity-60",
+						)}
+						data-bot-paused={bot.paused ? "" : undefined}
+						onContextMenu={event => {
+							event.preventDefault();
+							setMenu({ ...anchorFromEvent(event), bot, room });
+						}}
+						{...dragHandle}
+					>
+						<BotRow
+							entry={entry}
+							trailing={fold}
+							buttonProps={{
+								tabIndex: -1,
+								"data-roving-item": key,
+								"data-bot-row": bot.id,
+								onKeyDown: event => {
+									if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
+										event.preventDefault();
+										const box = event.currentTarget.getBoundingClientRect();
+										setMenu({ x: box.left, y: box.bottom, bot, room });
+									} else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+										if (!room && moveBot(bot, event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
+									} else if (event.key === "F2") {
+										event.preventDefault();
+										setDraft(bot.name);
+										setRenaming(bot.id);
+									} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+										if ((event.key === "ArrowRight") === open || entry.chatCount === 0) return;
+										event.preventDefault();
+										view.setOpen(bot.id, !open);
+									}
+								},
+							}}
+							onClick={() => {
+								if (!dragging.current) void openBotHome(bot);
+							}}
+						/>
+					</div>
+				</HoverCard>
+				<Collapse open={open && entry.chatCount > 0}>
+					<div className="space-y-px pl-3" data-bot-chats={bot.id}>
+						{entry.chats}
+					</div>
+				</Collapse>
+			</div>
+		);
+		// A member keeps its group's order: only a bot under Bots drags.
+		if (room) return <Fragment key={key}>{body()}</Fragment>;
 		return (
 			<SortableProject className="" disabled={filtering || renaming !== null} id={botOrderKey(bot)} key={key}>
-				{dragHandle => (
-					<div data-bot-entry={bot.id} data-bot-order-key={botOrderKey(bot)} data-flip-key={key}>
-						<HoverCard content={<BotHoverCard bot={bot} facts={fact} />}>
-							<div
-								className={cx(
-									"omp-sidebar-bot select-none",
-									// A finger keeps scrolling the list over a row; a mouse or pen drags it.
-									!touch && "touch-none",
-									(bot.paused || offline) && "opacity-60",
-								)}
-								data-bot-paused={bot.paused ? "" : undefined}
-								onContextMenu={event => {
-									event.preventDefault();
-									setMenu({ ...anchorFromEvent(event), bot });
-								}}
-								{...dragHandle}
-							>
-								<BotRow
-									entry={entry}
-									trailing={fold}
-									buttonProps={{
-										tabIndex: -1,
-										"data-roving-item": key,
-										"data-bot-row": bot.id,
-										onKeyDown: event => {
-											if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
-												event.preventDefault();
-												const box = event.currentTarget.getBoundingClientRect();
-												setMenu({ x: box.left, y: box.bottom, bot });
-											} else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-												if (moveBot(bot, event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
-											} else if (event.key === "F2") {
-												event.preventDefault();
-												setDraft(bot.name);
-												setRenaming(bot.id);
-											} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-												if ((event.key === "ArrowRight") === open || entry.chatCount === 0) return;
-												event.preventDefault();
-												view.setOpen(bot.id, !open);
-											}
-										},
-									}}
-									onClick={() => {
-										if (!dragging.current) void openBotHome(bot);
-									}}
-								/>
-							</div>
-						</HoverCard>
-						<Collapse open={open && entry.chatCount > 0}>
-							<div className="space-y-px pl-3" data-bot-chats={bot.id}>
-								{entry.chats}
-							</div>
-						</Collapse>
-					</div>
-				)}
+				{body}
 			</SortableProject>
 		);
 	};
 
 	return (
-		<section aria-label={t("bots.section.region")} data-sidebar-bots>
-			{header}
-			<Collapse open={!folded}>
-				<div className="space-y-px" data-bot-lane ref={laneRef}>
-					{total === 0 ? null : sorted.length === 0 && !filtering ? (
-						<div className="omp-sidebar-empty-line">
-							<span>{t("bots.section.allHidden")}</span>
-							<Button onClick={() => view.setHidePaused(false)} size="sm" variant="ghost">
-								{t("bots.section.showPaused")}
-							</Button>
-						</div>
-					) : (
-						<>
+		<>
+			{shownRooms.length > 0 && <SidebarBotGroups entries={entries} member={row} rooms={shownRooms} />}
+			<section aria-label={t("bots.section.region")} data-sidebar-bots>
+				{header}
+				<Collapse open={!folded}>
+					<div className="space-y-px" data-bot-lane ref={laneRef}>
+						{solo.length === 0 ? null : sorted.length === 0 && !filtering ? (
+							<div className="omp-sidebar-empty-line">
+								<span>{t("bots.section.allHidden")}</span>
+								<Button onClick={() => view.setHidePaused(false)} size="sm" variant="ghost">
+									{t("bots.section.showPaused")}
+								</Button>
+							</div>
+						) : (
 							<DndContext
 								collisionDetection={closestCenter}
 								onDragCancel={settle}
@@ -586,32 +638,22 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 								sensors={sensors}
 							>
 								<SortableContext items={sorted.map(botOrderKey)} strategy={verticalListSortingStrategy}>
-									{sorted.map(row)}
+									{sorted.map(bot => row(bot))}
 								</SortableContext>
 							</DndContext>
-							{rooms.map(room => (
-								<ListRow
-									buttonProps={{ "data-bot-group-row": room.id }}
-									key={room.id}
-									leading={<GroupFaces bots={roomBots(room, allBots)} />}
-									onClick={() => openRoomPage(room.id)}
-									secondary={<span className="truncate">{roomPreview(room, allBots, t)}</span>}
-									title={room.name}
-								/>
-							))}
-						</>
-					)}
-				</div>
-			</Collapse>
-			{menu && (
-				<ContextMenu
-					ariaLabel={t("bots.menu.label", { name: menu.bot.name })}
-					items={menuItems(menu.bot)}
-					onClose={() => setMenu(null)}
-					x={menu.x}
-					y={menu.y}
-				/>
-			)}
-		</section>
+						)}
+					</div>
+				</Collapse>
+				{menu && (
+					<ContextMenu
+						ariaLabel={t("bots.menu.label", { name: menu.bot.name })}
+						items={menuItems(menu.bot, menu.room)}
+						onClose={() => setMenu(null)}
+						x={menu.x}
+						y={menu.y}
+					/>
+				)}
+			</section>
+		</>
 	);
 }

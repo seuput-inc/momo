@@ -3405,7 +3405,9 @@ export function Sidebar({
 					<SidebarHoldContext.Provider value={pointing}>
 						{botScope &&
 							botEntries.find(({ bot }) => `bot:${botPageKey(bot.id, bot.device)}` === selected?.id)?.chats}
-						{!selected && botsShown && <SidebarBots entries={botEntries} filtering={query.length > 0} />}
+						{!selected && botsShown && (
+							<SidebarBots entries={botEntries} filtering={query.length > 0} query={query} />
+						)}
 						{/* One tree whether or not a host is paired, so pairing (or the host list's first read at launch)
 					    never remounts this device's list. */}
 						{!botScope && (

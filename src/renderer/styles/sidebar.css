@@ -58,7 +58,7 @@ html[data-input="touch"] :is(.omp-session-sidebar, .omp-sidebar-session-rename) 
 	cursor: grabbing;
 }
 
-.omp-sidebar-bot-row [data-bot-row] {
+.omp-sidebar-bot-row :is([data-bot-row], [data-bot-group-row]) {
 	line-height: calc(20 / 13);
 }
 
@@ -68,7 +68,7 @@ html[data-input="touch"] :is(.omp-session-sidebar, .omp-sidebar-session-rename) 
 	display: contents;
 }
 
-html:not([data-input="touch"]) .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) [data-bot-row] {
+html:not([data-input="touch"]) .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) :is([data-bot-row], [data-bot-group-row]) {
 	padding-inline-end: var(--sc-space-6);
 }
 
@@ -482,7 +482,7 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-head] {
 }
 
 /* Orca's Bots/Projects split seam: a quiet hairline under the pinned Bots section. */
-.omp-session-sidebar [data-sidebar-bots] {
+.omp-session-sidebar :is([data-bot-groups], [data-sidebar-bots]) {
 	padding-bottom: var(--sc-space-1-5);
 	margin-bottom: var(--sc-space-1-5);
 	border-bottom: var(--sc-hairline) solid var(--sc-line-strong);
@@ -754,6 +754,7 @@ html[data-shell]
 		[data-sidebar-device-color] > button,
 		[data-sidebar-device-new-chat],
 		[data-sidebar-chats] .omp-sidebar-head > button,
+		[data-bot-groups] .omp-sidebar-head > button,
 		[data-sidebar-bots] .omp-sidebar-head > button,
 		.omp-sidebar-header button,
 		.omp-sidebar-controls button,
@@ -774,6 +775,7 @@ html[data-shell]
 		[data-sidebar-group-head],
 		[data-sidebar-device-header],
 		[data-sidebar-chats] .omp-sidebar-head,
+		[data-bot-groups] .omp-sidebar-head,
 		[data-sidebar-bots] .omp-sidebar-head
 	) {
 	height: auto;
@@ -800,7 +802,7 @@ html[data-shell]
 	padding-block: var(--sc-space-0-5);
 }
 
-.omp-drawer .omp-session-sidebar [data-sidebar-bots] {
+.omp-drawer .omp-session-sidebar :is([data-bot-groups], [data-sidebar-bots]) {
 	padding-bottom: var(--sc-space-0-5);
 	margin-bottom: var(--sc-space-0-5);
 }

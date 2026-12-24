@@ -15,7 +15,9 @@ interface BotsView {
 	sort: BotSort;
 	hidePaused: boolean;
 	folded: boolean;
-	/** Bot ids unfolded to their chats. */
+	/** The Bot groups section above it, folded. */
+	groupsFolded: boolean;
+	/** Bot ids unfolded to their chats, and group ids unfolded to their members. */
 	open: string[];
 	/** Bot ids in the person's order. */
 	order: string[];
@@ -25,6 +27,7 @@ interface BotsViewStore extends BotsView {
 	setSort: (sort: BotSort) => void;
 	setHidePaused: (hide: boolean) => void;
 	setFolded: (folded: boolean) => void;
+	setGroupsFolded: (folded: boolean) => void;
 	setOpen: (id: string, open: boolean) => void;
 	/** Every bot unfolded (`ids`) or folded (`[]`). */
 	setAllOpen: (ids: readonly string[]) => void;
@@ -32,7 +35,14 @@ interface BotsViewStore extends BotsView {
 	reset: () => void;
 }
 
-const DEFAULTS: BotsView = { sort: "manual", hidePaused: false, folded: false, open: [], order: [] };
+const DEFAULTS: BotsView = {
+	sort: "manual",
+	hidePaused: false,
+	folded: false,
+	groupsFolded: false,
+	open: [],
+	order: [],
+};
 
 const strings = (value: unknown) =>
 	Array.isArray(value) ? value.filter((id): id is string => typeof id === "string").slice(0, LIST_LIMIT) : [];
@@ -45,6 +55,7 @@ function read(): BotsView {
 			sort: BOT_SORTS.includes(saved.sort as BotSort) ? (saved.sort as BotSort) : DEFAULTS.sort,
 			hidePaused: saved.hidePaused === true,
 			folded: saved.folded === true,
+			groupsFolded: saved.groupsFolded === true,
 			open: strings(saved.open),
 			order: strings(saved.order),
 		};
@@ -56,9 +67,9 @@ function read(): BotsView {
 export const useBotsView = create<BotsViewStore>()((set, get) => {
 	const edit = (patch: Partial<BotsView>) => {
 		set(patch);
-		const { sort, hidePaused, folded, open, order } = get();
+		const { sort, hidePaused, folded, groupsFolded, open, order } = get();
 		try {
-			localStorage.setItem(STORAGE_KEY, JSON.stringify({ sort, hidePaused, folded, open, order }));
+			localStorage.setItem(STORAGE_KEY, JSON.stringify({ sort, hidePaused, folded, groupsFolded, open, order }));
 		} catch {
 			// A full or refused storage keeps the view for this page only.
 		}
@@ -68,6 +79,7 @@ export const useBotsView = create<BotsViewStore>()((set, get) => {
 		setSort: sort => edit({ sort }),
 		setHidePaused: hidePaused => edit({ hidePaused }),
 		setFolded: folded => edit({ folded }),
+		setGroupsFolded: groupsFolded => edit({ groupsFolded }),
 		setOpen: (id, open) =>
 			edit({ open: open ? [id, ...get().open.filter(known => known !== id)] : get().open.filter(k => k !== id) }),
 		setAllOpen: ids => edit({ open: ids.slice(0, LIST_LIMIT) }),

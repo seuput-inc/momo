@@ -7,7 +7,7 @@ import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, BotDeletePreview, BotsState, BotWorker } from "../../../../shared/bots";
+import type { Bot, BotDeletePreview, BotsState, BotWorker, Room } from "../../../../shared/bots";
 import type { RemoteState } from "../../../../shared/ipc-types";
 import type { ItemSummary } from "../../../../shared/items-v2";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n";
@@ -183,6 +183,82 @@ afterEach(async () => {
 	setLanguageOverride(null);
 	vi.unstubAllGlobals();
 	resetSnapshotsForTest();
+});
+
+const inMenu = (label: string) =>
+	[...document.querySelectorAll('[role="menu"] button')].find(item => item.textContent?.includes(label));
+
+describe("bot groups", () => {
+	const ada = bot("ada", "Ada", { home: "/s/ada.jsonl" });
+	const rex = bot("rex", "Rex");
+	const solo = bot("solo", "Solo");
+	const crew = (members: string[]): Room => ({
+		id: "crew",
+		name: "Crew",
+		members,
+		replyMode: `bot:${members[0]}`,
+		createdAt: "2026-12-01T00:00:00Z",
+		messages: [],
+		lastSeq: 0,
+		seen: {},
+		threads: {},
+		maxHandoffDepth: 2,
+		maxHandoffsPerTurn: 3,
+	});
+	const show = async (rooms: Room[]) => {
+		useBotsStore.setState({ state: { bots: [ada, rex, solo], items: [], rooms } });
+		await render([ada, rex, solo].map(value => entry(value, botFacts(value, [], 0), 1)));
+	};
+	const under = (section: string) =>
+		[...container.querySelectorAll(`${section} [data-bot-row]`)].map(row => row.getAttribute("data-bot-row"));
+
+	it("stand above Bots, which leaves their members out until they are in no group", async () => {
+		await show([]);
+		expect(container.querySelector("[data-bot-groups]")).toBeNull();
+		expect(under("[data-sidebar-bots]")).toEqual(["ada", "rex", "solo"]);
+		await show([crew(["ada", "rex"])]);
+		const sections = [...container.querySelectorAll("section")];
+		expect(sections.map(section => section.hasAttribute("data-bot-groups"))).toEqual([true, false]);
+		expect(sections[0]?.textContent).toContain("Bot groups");
+		expect(under("[data-sidebar-bots]")).toEqual(["solo"]);
+		// Taken out of the group, then the group deleted: back in the list, in the same order.
+		await show([crew(["ada"])]);
+		expect(under("[data-sidebar-bots]")).toEqual(["rex", "solo"]);
+		await show([]);
+		expect(under("[data-sidebar-bots]")).toEqual(["ada", "rex", "solo"]);
+	});
+
+	it("unfold to member rows that open the bot's Home and keep its chats", async () => {
+		await show([crew(["ada", "rex"])]);
+		await click(container.querySelector('[data-bot-group-fold="crew"]'));
+		expect(container.querySelector('[data-bot-group-fold="crew"]')?.getAttribute("aria-expanded")).toBe("true");
+		expect(under('[data-bot-group-members="crew"]')).toEqual(["ada", "rex"]);
+		await click(container.querySelector('[data-bot-group-members="crew"] [data-bot-fold="ada"]'));
+		expect(container.querySelector('[data-bot-group-members="crew"]')?.textContent).toContain("chat of Ada");
+		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("tab");
+		try {
+			await click(container.querySelector('[data-bot-group-members="crew"] [data-bot-row="ada"]'));
+			expect(open).toHaveBeenCalledTimes(1);
+			expect(open.mock.calls[0]?.[0]).toMatchObject({ botHome: { id: "ada", rotate: false } });
+		} finally {
+			open.mockRestore();
+		}
+	});
+
+	it("take a bot in and let it go from its menu", async () => {
+		const before = [crew(["ada", "rex"])];
+		await show(before);
+		await click(container.querySelector('[data-bot-group-fold="crew"]'));
+		await click(container.querySelector('[data-bot-groups] [data-bot-row="rex"]'), "contextmenu");
+		await click(inMenu("Remove from Crew"));
+		await show(before);
+		await click(container.querySelector('[data-sidebar-bots] [data-bot-row="solo"]'), "contextmenu");
+		await click(inMenu("Add to Crew"));
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ action: "roomUpdate", id: "crew", bots: ["ada"] },
+			{ action: "roomUpdate", id: "crew", bots: ["ada", "rex", "solo"] },
+		]);
+	});
 });
 
 describe("SidebarBots", () => {
