@@ -4,8 +4,9 @@
  * - Folded: one line, `● Needs you N  the first question's line  ⌃`; a tap opens the card on that question.
  * - Open: a card the composer's width, one question at a time: `#n title`, `‹ 1 / N ›` while several wait, Close; the
  *   question in full; its quick replies wrapping to their full words (the recommended one marked); Reply yourself
- *   opening a box in place. An answer goes through the core's `items` command (`sendComment`) and the card moves to
- *   the next question, or folds away with the last.
+ *   opening a box in place. An item that asks several questions steps through them one at a time, each with its own
+ *   box (`AnswerStep`), and sends them together. An answer goes through the core's `items` command (`sendComment`)
+ *   and the card moves to the next item's question, or folds away with the last.
  *
  * The bot Home's Needs you rows open the same card (`openBotQuestion`). Local and paired bots alike: the items come
  * from the bot's own host (`listedBotItems`) and the answer goes back to it. The card yields to a blocking prompt of
@@ -27,6 +28,7 @@ import { CardFrame } from "../chat/cards/CardFrame";
 import { Badge, Button, ChoiceList, IconButton, StatusDot, TextArea } from "../common";
 import { useAskDock } from "../dialogs/prompt/ask-dock";
 import { askingItems, nextAfter } from "./bot-questions";
+import { AnswerSendButton, AnswerStep, AnswerStepButtons } from "./items/ItemAnswerEditor";
 import { answersText, type DecisionAnswer, decisionsOf, questionLine } from "./items/item-model";
 import { heldAnswers, holdAnswers, itemUiKey, sendComment, useItemsUi } from "./items/item-store";
 
@@ -75,9 +77,10 @@ function QuestionCard({
 	const cardRef = useRef<HTMLDivElement>(null);
 	const textRef = useRef<HTMLTextAreaElement>(null);
 	const index = asks.findIndex(entry => entry.id === item.id);
-	const several = decisions.length > 1;
-	const picking = several || decisions.some(decision => decision.multi);
-	const picked = answers.filter(answer => (Array.isArray(answer) ? answer.length > 0 : Boolean(answer))).length;
+	const [step, setStep] = useState(0);
+	/** Answers are gathered and sent together; one plain question is answered by its first press instead. */
+	const gathering = decisions.length > 1 || decisions.some(decision => decision.multi);
+	const plain = gathering ? undefined : decisions[0];
 
 	useEffect(() => {
 		if (focus === 0) return;
@@ -102,34 +105,16 @@ function QuestionCard({
 		hold(decisions.map(() => null));
 		showBotQuestion(tabId, next);
 	};
-	const sendPicks = () => {
+	const sendAnswers = () => {
 		const words = answersText(question, answers);
-		if (words) answered(words);
+		if (words && words.length <= ITEM_TEXT_MAX) answered(words);
 	};
 	const sendText = () => {
 		const words = text.trim();
 		if (words) answered(words);
 	};
-	const choose = (at: number, option: string) => {
-		const decision = decisions[at];
-		if (!decision) return;
-		if (!picking) {
-			answered(option);
-			return;
-		}
-		const current = answers[at];
-		const picks = Array.isArray(current) ? current : [];
-		const nextPicks = picks.includes(option)
-			? picks.filter(pick => pick !== option)
-			: decision.multi
-				? [...picks, option]
-				: [option];
-		const next = [...answers];
-		next[at] = nextPicks.length ? nextPicks : null;
-		hold(next);
-	};
 	const close = () => showBotQuestion(tabId, null);
-	const step = (offset: number) => {
+	const page = (offset: number) => {
 		const target = asks[index + offset];
 		if (target) showBotQuestion(tabId, target.id);
 	};
@@ -146,15 +131,18 @@ function QuestionCard({
 		if (target instanceof HTMLElement && target.matches("textarea, input")) {
 			if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
 				event.preventDefault();
-				sendText();
+				if (event.repeat) return;
+				if (!gathering) sendText();
+				else if (step < decisions.length - 1) setStep(step + 1);
+				else sendAnswers();
 			}
 			return;
 		}
-		if (picking || event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
-		const option = decisions[0]?.options[Number(event.key) - 1];
-		if (!option) return;
+		if (event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
+		const choice = cardRef.current?.querySelectorAll<HTMLButtonElement>("[data-choice]")[Number(event.key) - 1];
+		if (!choice) return;
 		event.preventDefault();
-		answered(option);
+		choice.click();
 	};
 
 	return (
@@ -164,34 +152,22 @@ function QuestionCard({
 			data-bot-question-card={item.id}
 			data-prompt-card=""
 			footer={
-				<div className="flex flex-wrap items-center gap-2" data-bot-question-footer>
-					{!writing && (
-						<Button
-							className="-ml-1.5 text-(--sc-text-muted)"
-							data-bot-question-reply=""
-							icon={<Reply />}
-							onClick={() => setWriting(true)}
-							size="sm"
-							variant="ghost"
-						>
-							{t("bots.inspector.reply")}
-						</Button>
-					)}
-					{picking && !writing && (
-						<Button
-							className="ml-auto"
-							data-bot-question-send=""
-							disabled={picked === 0}
-							onClick={sendPicks}
-							size="sm"
-							variant="primary"
-						>
-							{picked > 0 && picked < decisions.length
-								? t("bots.items.ask.sendSome", { count: picked, total: decisions.length })
-								: t("bots.items.ask.send")}
-						</Button>
-					)}
-				</div>
+				gathering ? (
+					<AnswerStepButtons onStep={setStep} step={step} total={decisions.length}>
+						<AnswerSendButton answers={answers} onSend={sendAnswers} question={question} />
+					</AnswerStepButtons>
+				) : writing ? undefined : (
+					<Button
+						className="-ml-1.5 text-(--sc-text-muted)"
+						data-bot-question-reply=""
+						icon={<Reply />}
+						onClick={() => setWriting(true)}
+						size="sm"
+						variant="ghost"
+					>
+						{t("bots.inspector.reply")}
+					</Button>
+				)
 			}
 			heading={
 				<span className="text-(--sc-text-muted)" data-bot-question-item>
@@ -214,7 +190,7 @@ function QuestionCard({
 								disabled={index <= 0}
 								icon={<ChevronLeft />}
 								label={t("inbox.inline.previous")}
-								onClick={() => step(-1)}
+								onClick={() => page(-1)}
 								size="sm"
 							/>
 							<span className="px-0.5">{t("inbox.inline.count", { index: index + 1, total: asks.length })}</span>
@@ -223,7 +199,7 @@ function QuestionCard({
 								disabled={index >= asks.length - 1}
 								icon={<ChevronRight />}
 								label={t("inbox.inline.next")}
-								onClick={() => step(1)}
+								onClick={() => page(1)}
 								size="sm"
 							/>
 						</span>
@@ -233,48 +209,37 @@ function QuestionCard({
 			}
 		>
 			<div className="min-w-0 space-y-3 pt-1 [overflow-wrap:anywhere]">
-				{question.text && (
+				{gathering && (
+					<AnswerStep answers={answers} onChange={hold} onStep={setStep} question={question} step={step} />
+				)}
+				{plain && question.text && (
 					<div className="text-sc-md leading-relaxed text-(--sc-text)" data-bot-question-text>
 						<MarkdownRenderer content={question.text} />
 					</div>
 				)}
-				{decisions.map((decision, at) => {
-					const answer = answers[at];
-					const picks = Array.isArray(answer) ? answer : [];
-					const prompt = decision.question && (several || decision.question !== question.text);
-					return (
-						<div
-							className="space-y-1.5 not-first:border-t not-first:border-(--sc-line) not-first:pt-2"
-							key={`${at}-${decision.question}`}
-						>
-							{prompt && (
-								<div className="text-sc-sm font-medium">
-									<MarkdownRenderer content={decision.question} />
-								</div>
-							)}
-							{decision.options.length > 0 && (
-								<div className="-mx-2" data-bot-question-choices>
-									<ChoiceList
-										choices={decision.options.map((option, n) => ({
-											key: option,
-											label: option,
-											primary: decision.recommended === n,
-											aside:
-												decision.recommended === n ? (
-													<Badge data-bot-question-recommended size="xs" variant="muted">
-														{t("bots.items.ask.recommended")}
-													</Badge>
-												) : undefined,
-										}))}
-										mode={picking ? (decision.multi ? "multi" : "single") : "action"}
-										onChoose={option => choose(at, option)}
-										selected={picking ? new Set(picks) : undefined}
-									/>
-								</div>
-							)}
-						</div>
-					);
-				})}
+				{plain?.question && plain.question !== question.text && (
+					<div className="text-sc-sm font-medium">
+						<MarkdownRenderer content={plain.question} />
+					</div>
+				)}
+				{plain && plain.options.length > 0 && (
+					<div className="-mx-2" data-bot-question-choices>
+						<ChoiceList
+							choices={plain.options.map((option, n) => ({
+								key: option,
+								label: option,
+								primary: plain.recommended === n,
+								aside:
+									plain.recommended === n ? (
+										<Badge data-bot-question-recommended size="xs" variant="muted">
+											{t("bots.items.ask.recommended")}
+										</Badge>
+									) : undefined,
+							}))}
+							onChoose={answered}
+						/>
+					</div>
+				)}
 				{writing && (
 					<div className="space-y-2" data-bot-question-write>
 						<TextArea

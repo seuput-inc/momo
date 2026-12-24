@@ -444,6 +444,44 @@ it("watches the question's card where it lands once the history arrives, so Repl
 	expect(document.querySelector("[data-bot-item-reply-jump]")).toBeNull();
 });
 
+it("asks an item's several questions one at a time on its page and sends every answer in one comment", async () => {
+	const command = vi.fn(async () => useBotsStore.getState().state);
+	useBotsStore.setState({ command });
+	const question = {
+		id: 1,
+		text: "Before the release",
+		options: [],
+		decisions: [
+			{ question: "Which region?", options: ["eu", "us"] },
+			{ question: "Which checks?", options: ["smoke", "full"], multi: true },
+		],
+	};
+	const asked = { ...item, status: "needs_you" as const, question } as ListedItem;
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<BotItemPage bot={bot} item={asked} onBack={() => {}} onStep={() => {}} order={[]} />
+			</I18nProvider>,
+		),
+	);
+	const card = '[data-bot-item-question="1"]';
+	expect(document.querySelectorAll(`${card} textarea`)).toHaveLength(1);
+	expect(document.querySelector(`${card} [data-answers-send]`)).toBeNull();
+	await click(`${card} [data-choice="eu"]`);
+	expect(command).not.toHaveBeenCalled();
+	await click(`${card} [data-answer-next]`);
+	expect(document.querySelectorAll(`${card} textarea`)).toHaveLength(1);
+	await click(`${card} [data-choice="smoke"]`);
+	await click(`${card} [data-choice="full"]`);
+	await click(`${card} [data-answers-send]`);
+	expect(command).toHaveBeenCalledWith(
+		expect.objectContaining({
+			action: "item",
+			answer: { question: 1, text: "Which region? → eu\nWhich checks? → smoke, full" },
+		}),
+	);
+});
+
 it("deduplicates items already closed in itemsPage against a stale itemsFeed and forces a reseed (#233)", async () => {
 	const local = { ...bot };
 	const make = (number: number, status: Item["status"]): Item => ({

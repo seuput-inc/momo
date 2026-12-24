@@ -115,6 +115,21 @@ const initialBots = useBotsStore.getState();
 const initialTabs = useTabsStore.getState();
 const initialUi = useUiStore.getState();
 
+async function type(box: HTMLTextAreaElement | null, value: string): Promise<void> {
+	if (!box) throw new Error("Expected a box to type in");
+	await act(async () => {
+		Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, value);
+		box.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
+
+async function press(element: Element | null, key: string): Promise<void> {
+	if (!element) throw new Error("Expected element to press a key in");
+	await act(async () => {
+		element.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key }));
+	});
+}
+
 async function click(element: Element | null): Promise<void> {
 	if (!element) throw new Error("Expected element to click");
 	await act(async () => {
@@ -365,16 +380,130 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 		await click(card()?.querySelector("[data-bot-question-reply]") ?? null);
 		const box = card()?.querySelector("[data-bot-question-write] textarea") as HTMLTextAreaElement | null;
 		expect(box).not.toBeNull();
-		await act(async () => {
-			const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-			setter?.call(box, "Split, per release branch");
-			box?.dispatchEvent(new Event("input", { bubbles: true }));
-		});
+		await type(box, "Split, per release branch");
 		await click(card()?.querySelector("[data-bot-question-send-text]") ?? null);
 		expect(host.answered.at(-1)).toEqual(
 			expect.objectContaining({ id: "q2", text: "Split, per release branch", question: 22 }),
 		);
 		expect(document.querySelector("[data-bot-questions]")).toBeNull();
+	});
+
+	const SEVERAL = {
+		id: 31,
+		text: "Before the release",
+		options: [],
+		decisions: [
+			{ question: "Which region?", options: ["eu", "us"], recommended: 0 },
+			{ question: "Which checks?", options: ["smoke", "full"], multi: true },
+			{ question: "Anything else?", options: [] },
+		],
+	};
+	const card = () => document.querySelector("[data-bot-question-card]");
+	const box = () => card()?.querySelector<HTMLTextAreaElement>("textarea") ?? null;
+	const next = () => click(card()?.querySelector("[data-answer-next]") ?? null);
+	const back = () => click(card()?.querySelector("[data-answer-back]") ?? null);
+	const mountDock = async (item: Item) => {
+		const host = setupHost({ bots: [bot], items: [item] });
+		useTabsStore.setState({ activeTabId: TAB_ID, tabs: [chatTab()] });
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard tabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+		await click(document.querySelector("[data-bot-questions-bar]"));
+		return host;
+	};
+
+	it("steps through an item's several questions, each with its own box, and sends every answer together", async () => {
+		const host = await mountDock(makeItem("q1", 1, { question: SEVERAL }));
+
+		// One question at a time, from the first on, each with a box of its own.
+		expect(card()?.querySelectorAll("[data-answer-step]")).toHaveLength(1);
+		expect(card()?.querySelectorAll("[data-ask-step]")).toHaveLength(3);
+		expect(card()?.textContent).toContain("Which region?");
+		expect(card()?.textContent).not.toContain("Which checks?");
+		expect(card()?.querySelector("[data-answer-back]")).toBeNull();
+		expect(card()?.querySelector("[data-answers-send]")).toBeNull();
+		expect(card()?.querySelector("[data-bot-question-reply]")).toBeNull();
+		await click(card()?.querySelector('[data-choice="us"]') ?? null);
+		await type(box(), "ap, near the users");
+		expect(card()?.querySelector('[data-choice="us"]')?.getAttribute("aria-checked")).toBe("false");
+
+		await next();
+		expect(card()?.textContent).toContain("Which checks?");
+		expect(card()?.textContent).not.toContain("Before the release");
+		expect(box()?.value).toBe("");
+		await click(card()?.querySelector('[data-choice="smoke"]') ?? null);
+		await type(box(), "and the pairing test");
+
+		// Going back and forth keeps the words and the picks; a question that allows several keeps both.
+		await back();
+		expect(box()?.value).toBe("ap, near the users");
+		await click(card()?.querySelector('[data-ask-step="1"]') ?? null);
+		expect(box()?.value).toBe("and the pairing test");
+		expect(card()?.querySelector('[data-choice="smoke"]')?.getAttribute("aria-checked")).toBe("true");
+
+		// Closing the card keeps them too.
+		await click(card()?.querySelector("[data-bot-question-close]") ?? null);
+		await click(document.querySelector("[data-bot-questions-bar]"));
+		expect(box()?.value).toBe("ap, near the users");
+
+		// Enter in a box goes on to the next question and never sends before the last.
+		await press(box(), "Enter");
+		await press(box(), "Enter");
+		expect(host.answered).toEqual([]);
+		expect(card()?.querySelector("[data-answer-next]")).toBeNull();
+		expect(card()?.querySelector("[data-answers-send]")?.textContent).toBe("Send 2 of 3");
+		await type(box(), "Ship it on Friday");
+		expect(card()?.querySelector("[data-answers-send]")?.textContent).toBe("Send answers");
+		await click(card()?.querySelector("[data-answers-send]") ?? null);
+		expect(host.answered).toEqual([
+			expect.objectContaining({
+				id: "q1",
+				question: 31,
+				text: "Which region? → ap, near the users\nWhich checks? → smoke, and the pairing test\nAnything else? → Ship it on Friday",
+			}),
+		]);
+		expect(document.querySelector("[data-bot-questions]")).toBeNull();
+	});
+
+	it("ignores the second press of a double click on Next, which lands on Send", async () => {
+		const host = await mountDock(makeItem("q1", 1, { question: SEVERAL }));
+		await click(card()?.querySelector('[data-choice="eu"]') ?? null);
+		await click(card()?.querySelector('[data-ask-step="2"]') ?? null);
+		const send = card()?.querySelector("[data-answers-send]");
+		await act(async () => {
+			send?.dispatchEvent(Object.assign(new Event("click", { bubbles: true, cancelable: true }), { detail: 2 }));
+		});
+		expect(host.answered).toEqual([]);
+		await click(send ?? null);
+		expect(host.answered.map(entry => entry.text)).toEqual(["Which region? → eu"]);
+	});
+
+	it("draws no steps for one question that allows several picks, and sends its picks with the words", async () => {
+		const [, checks] = SEVERAL.decisions;
+		const host = await mountDock(makeItem("q1", 1, { question: { ...SEVERAL, decisions: checks ? [checks] : [] } }));
+		expect(card()?.querySelector("[data-ask-steps], [data-answer-next], [data-answer-back]")).toBeNull();
+		await press(card()?.querySelector("[data-choice]") ?? null, "2");
+		await type(box(), "pairing");
+		await click(card()?.querySelector("[data-answers-send]") ?? null);
+		expect(host.answered.map(entry => entry.text)).toEqual(["full, pairing"]);
+	});
+
+	it("steps through an item's several questions in the question inbox too, keeping each answer in the draft", async () => {
+		setupHost({ bots: [bot], items: [makeItem("q1", 1, { question: SEVERAL }), makeItem("q2", 2)] });
+		await mountTree(<QuestionInbox />);
+		const row = () => document.querySelector('[data-item-id="q1"]');
+		const field = () => row()?.querySelector<HTMLTextAreaElement>("textarea") ?? null;
+		expect(row()?.querySelectorAll("textarea")).toHaveLength(1);
+		expect(document.querySelector('[data-item-id="q2"] :is([data-ask-steps], [data-answer-next])')).toBeNull();
+		await type(field(), "first");
+		await click(row()?.querySelector("[data-answer-next]") ?? null);
+		await type(field(), "second");
+		await click(row()?.querySelector("[data-answer-back]") ?? null);
+		expect(field()?.value).toBe("first");
+		expect(useItemsUi.getState().inboxDrafts.map(draft => draft.answers)).toEqual([["first", "second", null]]);
 	});
 
 	it("opens a bot item question from the inbox's Open in chat in the side panel on that item, not the dock", async () => {

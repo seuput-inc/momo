@@ -220,16 +220,56 @@ export function decisionsOf(question: ItemQuestion): ItemDecision[] {
 	return [{ question: question.text, options: question.options, recommended: question.recommended }];
 }
 
-/** A written answer or the option labels picked for one decision. Keep labels containing commas intact. */
-export type DecisionAnswer = string | string[] | null;
+/**
+ * A written answer, the option labels picked for one decision, or both where several may be picked. Keep labels
+ * containing commas intact.
+ */
+export type DecisionAnswer = string | string[] | { picks: string[]; text: string } | null;
+
+export function picksOf(answer: DecisionAnswer): string[] {
+	if (Array.isArray(answer)) return answer;
+	return answer && typeof answer === "object" ? answer.picks : [];
+}
+
+export function writtenOf(answer: DecisionAnswer): string {
+	if (typeof answer === "string") return answer;
+	return answer && !Array.isArray(answer) ? answer.text : "";
+}
+
+/** `picks` and `text` as one answer, null when both are empty. */
+export function answerOf(picks: string[], text: string): DecisionAnswer {
+	if (!text) return picks.length ? picks : null;
+	return picks.length ? { picks, text } : text;
+}
+
+/** An option pressed: a decision with one answer takes it in place of the words written so far. */
+export function togglePick(decision: ItemDecision, answer: DecisionAnswer, option: string): DecisionAnswer {
+	const picks = picksOf(answer);
+	const next = picks.includes(option)
+		? picks.filter(pick => pick !== option)
+		: decision.multi
+			? [...picks, option]
+			: [option];
+	return answerOf(next, decision.multi ? writtenOf(answer) : "");
+}
+
+/** Words written: a decision with one answer takes them in place of its pick. */
+export function writeAnswer(decision: ItemDecision, answer: DecisionAnswer, text: string): DecisionAnswer {
+	return answerOf(decision.multi || !text.trim() ? picksOf(answer) : [], text);
+}
+
+/** One decision's answer as it is sent; empty when there is none. */
+export function answerWords(answer: DecisionAnswer): string {
+	return [...picksOf(answer), writtenOf(answer).trim()].filter(Boolean).join(", ");
+}
 
 export function withRecommendations(question: ItemQuestion, answers: readonly DecisionAnswer[]): DecisionAnswer[] {
 	return decisionsOf(question).map((decision, index) => {
 		const option = decision.recommended === undefined ? undefined : decision.options[decision.recommended];
 		if (!option) return answers[index] ?? null;
-		const prior = answers[index];
-		if (decision.multi && Array.isArray(prior)) return prior.includes(option) ? prior : [...prior, option];
-		return [option];
+		const prior = answers[index] ?? null;
+		if (!decision.multi) return [option];
+		return picksOf(prior).includes(option) ? prior : answerOf([...picksOf(prior), option], writtenOf(prior));
 	});
 }
 
@@ -241,8 +281,7 @@ export function answersText(question: ItemQuestion, answers: readonly DecisionAn
 	const decisions = decisionsOf(question);
 	const several = decisions.length > 1;
 	const lines = decisions.flatMap((decision, index) => {
-		const answer = answers[index];
-		const words = (Array.isArray(answer) ? answer.join(", ") : answer)?.trim();
+		const words = answerWords(answers[index] ?? null);
 		if (!words) return [];
 		return [several ? `${questionLine(decision.question)} → ${words}` : words];
 	});

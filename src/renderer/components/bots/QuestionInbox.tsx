@@ -103,6 +103,7 @@ function QuestionField({
 					<ItemAnswerEditor
 						answers={draft?.answers ?? []}
 						disabled={sending || row.item.question.id === undefined}
+						key={row.item.question.id}
 						onChange={next => onEdit(row, next)}
 						question={row.item.question}
 					/>

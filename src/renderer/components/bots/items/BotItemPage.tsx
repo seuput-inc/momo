@@ -69,7 +69,7 @@ import { openBotChat } from "../bot-launch";
 import { botChatHome, itemWorkerIndex } from "../bot-view";
 import { formatSnooze } from "./BotItemDialogs";
 import { moveMenu, useItemMoves } from "./BotItems";
-import { ItemAnswerEditor } from "./ItemAnswerEditor";
+import { AnswerSendButton, ItemAnswerEditor } from "./ItemAnswerEditor";
 import { ItemReviewBadge, ItemStatusIcon, itemIndicator, statusName } from "./ItemStatusIcon";
 import {
 	answersText,
@@ -788,7 +788,7 @@ function EventLine({ event, device, t }: { event: ItemEvent; device?: string; t:
 
 /**
  * The open question (Orca's `BotItemQuestionStep.tsx`): the bot's words, then each question with its quick replies
- * (several picks where it allows them, the recommended one marked) and Type your answer, which fills the comment box.
+ * (several picks where it allows them, the recommended one marked), several questions one at a time with a box each.
  * Picks are held on this device until sent; Send answers every picked question in one comment.
  */
 function QuestionCard({
@@ -820,8 +820,6 @@ function QuestionCard({
 		sendComment(item, text, question.id);
 		hold(decisions.map(() => null));
 	};
-	const count = answers.filter(Boolean).length;
-	const several = decisions.length > 1;
 	return (
 		<div
 			className="rounded-(--sc-radius-md) outline-2 outline-transparent"
@@ -847,23 +845,12 @@ function QuestionCard({
 						else hold(next);
 					}}
 					question={question}
+					submit={
+						decisions.length > 1 || decisions.some(decision => decision.multi) ? (
+							<AnswerSendButton answers={answers} busy={pending} onSend={() => send()} question={question} />
+						) : undefined
+					}
 				/>
-				{(several || decisions.some(decision => decision.multi)) && (
-					<div className="mt-3 flex justify-end">
-						<Button
-							data-bot-item-answers-send
-							disabled={count === 0}
-							loading={pending}
-							onClick={() => send()}
-							size="sm"
-							variant="primary"
-						>
-							{count > 0 && count < decisions.length
-								? t("bots.items.ask.sendSome", { count, total: decisions.length })
-								: t("bots.items.ask.send")}
-						</Button>
-					</div>
-				)}
 			</Card>
 		</div>
 	);

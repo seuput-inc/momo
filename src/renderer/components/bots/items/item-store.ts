@@ -27,7 +27,7 @@ import { useBotsStore } from "../../../stores/bots";
 import { queryItems } from "../../../stores/item-query";
 import { toast, toastError, useToastStore } from "../../../stores/toast";
 import type { AnswerReceipt, AnswerReview } from "../inbox-answers";
-import type { DecisionAnswer } from "./item-model";
+import { answerOf, type DecisionAnswer } from "./item-model";
 
 export interface PendingComment {
 	requestId: string;
@@ -406,7 +406,14 @@ export function heldAnswers(item: string, question: number, decisions: readonly 
 		const held = Array.isArray(raw) ? raw : [];
 		return decisions.map((decision, index) => {
 			const answer: unknown = held[index];
-			if (Array.isArray(answer)) return answer.filter((pick): pick is string => decision.options.includes(pick));
+			const offered = (picks: unknown[]) =>
+				picks.filter((pick): pick is string => decision.options.includes(pick as string));
+			if (Array.isArray(answer)) return answerOf(offered(answer), "");
+			if (answer && typeof answer === "object" && "picks" in answer && "text" in answer)
+				return answerOf(
+					Array.isArray(answer.picks) ? offered(answer.picks) : [],
+					typeof answer.text === "string" ? answer.text : "",
+				);
 			if (typeof answer !== "string" || !answer) return null;
 			if (decision.options.includes(answer)) return [answer];
 			// Older versions held multiple picks as one comma-separated string.
