@@ -12,8 +12,6 @@
  * here); nothing here carries a path, a cookie or a password.
  */
 
-import { SESSION_TAG_PATTERN } from "../../resources/gui-bridge/runtime-identifiers";
-
 export { PREVIEW_PROFILES } from "./preview";
 /** The longest name a profile may have (the shell's `MAX_NAME`). */
 export const PREVIEW_PROFILE_NAME_MAX = 40;
@@ -78,17 +76,6 @@ export interface PreviewProfilesResults {
 	addExtension: PreviewProfile[];
 	discardExtension: PreviewProfile[];
 	revokeExtension: PreviewProfile[];
-}
-
-/** A profile id, extension key or review token: 32 lowercase hex (the shell's own ids), never a name or a path. */
-export function isPreviewProfileKey(value: unknown): value is string {
-	return typeof value === "string" && SESSION_TAG_PATTERN.test(value);
-}
-
-/** The session partition of profile `id` (the shell's `preview-profile-<id>`). */
-export function previewProfilePartition(id: string): string {
-	if (!isPreviewProfileKey(id)) throw new Error("Invalid Preview profile");
-	return `preview-profile-${id}`;
 }
 
 /** A name a profile may have: trimmed, 1 to `PREVIEW_PROFILE_NAME_MAX` characters, no control characters. */

@@ -8,12 +8,6 @@ import type { UsageReport } from "./rpc-types";
 
 export { anthropicSpendRefusal };
 
-/** How long a usage-limit stop waits when no usage report names a reset (a short rate limit, or no report at all). */
-export const QUOTA_FALLBACK_MS = 15 * 60_000;
-
-/** How often, at most, a tab that waits for a limit looks whether it lifted before its time (turn-resume.ts). */
-export const LIMIT_LOOK_MS = 10 * 60_000;
-
 /**
  * When the provider's usage limit lets `provider` run again: stock may rotate to any of the provider's accounts, so the
  * first account to reset frees the session. Unknown (undefined) while any account is not limited — the stop was then a
@@ -32,11 +26,6 @@ export function quotaResetAt(
 		soonest = soonest === undefined ? resetAt : Math.min(soonest, resetAt);
 	}
 	return soonest;
-}
-
-/** When a turn the provider's limit stopped is tried again: that reset, else {@link QUOTA_FALLBACK_MS} from now. */
-export function quotaWaitUntil(reports: readonly UsageReport[], provider: string | undefined, now: number): number {
-	return quotaResetAt(reports, provider, now) ?? now + QUOTA_FALLBACK_MS;
 }
 
 /** A provider's rate limit, quota or usage limit by its wording: what both waits take up. */

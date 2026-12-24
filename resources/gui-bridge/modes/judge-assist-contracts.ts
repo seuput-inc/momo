@@ -56,6 +56,3 @@ export interface PreviewCheckResult {
  * primary model takes images natively)? Asked only by the Preview check. No model call.
  */
 export const JUDGE_ASSIST_AVAILABLE = "judge_assist.available";
-export interface JudgeAvailableResult {
-	available: boolean;
-}

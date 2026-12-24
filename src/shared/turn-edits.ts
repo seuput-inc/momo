@@ -20,16 +20,6 @@ export interface RpcTurnEdits {
 	messages: AgentMessage[];
 }
 
-/** A `get_turn_edits` answer (anything else, from an older host, says nothing). */
-export function isTurnEdits(data: unknown): data is RpcTurnEdits {
-	return !!data && typeof data === "object" && Array.isArray((data as RpcTurnEdits).messages);
-}
-
-/** A `get_git_unlanded` answer that names files. */
-export function isGitUnlanded(data: unknown): data is RpcGitUnlanded {
-	return !!data && typeof data === "object" && Array.isArray((data as RpcGitUnlanded).files);
-}
-
 /** One session the board's session opened, open or closed after its work landed, with what it changed. */
 export interface FamilyMemberEdits {
 	/** Its session file, else its tab id. */

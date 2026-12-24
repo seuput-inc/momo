@@ -1,17 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
 	AGENT_MESSAGE_TAG,
-	agentControlApproveEnabled,
-	agentControlEnabled,
-	agentControlFullEnabled,
-	agentControlManageEnabled,
-	agentHiddenPaths,
 	agentMessageSender,
 	agentTaskTitle,
 	parseAgentMessage,
 	parseWorkerResult,
-	privacyPaneUrl,
-	sidebarViewOf,
 	wrapAgentMessage,
 } from "./agent-control";
 
@@ -81,34 +74,6 @@ describe("agentTaskTitle", () => {
 	});
 });
 
-describe("control tool prefs", () => {
-	it("is on unless stored false", () => {
-		expect(agentControlEnabled(undefined)).toBe(true);
-		expect(agentControlEnabled(true)).toBe(true);
-		expect(agentControlEnabled(false)).toBe(false);
-	});
-
-	it("lets agents manage other sessions and approve for them unless stored false", () => {
-		// Unset is the shipped default: every switch on. Only a stored false turns one off.
-		expect(agentControlManageEnabled(undefined)).toBe(true);
-		expect(agentControlManageEnabled(true)).toBe(true);
-		expect(agentControlManageEnabled(false)).toBe(false);
-		expect(agentControlApproveEnabled(undefined)).toBe(true);
-		expect(agentControlApproveEnabled(true)).toBe(true);
-		expect(agentControlApproveEnabled(false)).toBe(false);
-		// Full control ships on: only a stored false turns it off.
-		expect(agentControlFullEnabled(undefined)).toBe(true);
-		expect(agentControlFullEnabled(true)).toBe(true);
-		expect(agentControlFullEnabled(false)).toBe(false);
-	});
-
-	it("reads the hidden session files from the sidebar blob and ignores anything malformed", () => {
-		expect([...agentHiddenPaths({ agentHidden: ["/a.jsonl", 3, "/b.jsonl"] })]).toEqual(["/a.jsonl", "/b.jsonl"]);
-		expect(agentHiddenPaths(undefined).size).toBe(0);
-		expect(agentHiddenPaths({ agentHidden: "nope" }).size).toBe(0);
-	});
-});
-
 describe("worker result line", () => {
 	it("reads only the last line, ok or problem with its reason, never prose", () => {
 		expect(parseWorkerResult("Done.\nResult: ok")).toEqual({ kind: "ok" });
@@ -125,37 +90,5 @@ describe("worker result line", () => {
 		expect(parseWorkerResult("Result: ok\nand then some prose")).toBeNull();
 		expect(parseWorkerResult("The tests failed.")).toBeNull();
 		expect(parseWorkerResult(null)).toBeNull();
-	});
-});
-
-describe("sidebar view for agents", () => {
-	it("keeps pins, names and the project order, drops the agent-hidden list and the paired hosts' order entries", () => {
-		const view = sidebarViewOf({
-			pinnedGroups: ["/work/a", 3],
-			pinnedSessions: ["/s/one.jsonl"],
-			groupAliases: { "/work/a": "Alpha", "/work/b": 4 },
-			groupOrder: ["/work/b", "host\n/h/app", "/work/a"],
-			agentHidden: ["/s/secret.jsonl"],
-		});
-		expect(view).toEqual({
-			pinnedProjects: ["/work/a"],
-			pinnedSessions: ["/s/one.jsonl"],
-			aliases: { "/work/a": "Alpha" },
-			projectOrder: ["/work/b", "/work/a"],
-		});
-		expect(JSON.stringify(view)).not.toContain("secret");
-		expect(sidebarViewOf(undefined)).toEqual({
-			pinnedProjects: [],
-			pinnedSessions: [],
-			aliases: {},
-			projectOrder: [],
-		});
-	});
-
-	it("names each privacy pane's System Settings address", () => {
-		expect(privacyPaneUrl("accessibility")).toBe(
-			"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-		);
-		expect(privacyPaneUrl("screen_recording")).toContain("Privacy_ScreenCapture");
 	});
 });
