@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.18.42] - 2026-12-25
+
+봇 그룹에 사진·동영상·3D 모델과 파일을 첨부할 수 있고, 봇 그룹과 봇 설정이 대화처럼 탭으로 열립니다.
+
+- **봇 그룹 첨부** — 그룹 채팅에 파일을 메시지당 20개까지 첨부할 수 있습니다. 첨부 버튼을 누르거나 파일을 끌어다 놓거나 붙여 넣으면 됩니다. 사진과 동영상은 채팅에서 바로 보고, 3D 모델은 돌려 볼 수 있습니다. 답하는 봇이 모두 파일을 받으며, 연결된 컴퓨터의 봇에게도 전달됩니다. 연결된 컴퓨터의 Momo도 이 버전이어야 합니다.
+- **봇 탭** — 별도의 봇 페이지를 없앴습니다. 봇 그룹의 채팅과 봇의 할일목록·설정은 이제 위쪽 탭으로 열리고, 다른 탭처럼 순서를 바꾸거나 닫을 수 있습니다. 앱을 다시 켜도 열어 둔 탭이 그대로 돌아옵니다. 저장하지 않은 `SOUL.md`와 `MEMORY.md` 편집 내용은 다른 탭에 다녀와도 남고, 탭을 닫을 때는 버릴지 먼저 묻습니다.
+- **봇 그룹 화면** — 그룹 채팅이 봇과의 일반 채팅과 같은 모양이 되었습니다. 모든 멤버의 할일목록과 멤버 목록은 오른쪽 패널에서 봅니다. 휴대폰에서는 목록 왼쪽에서 그룹을 바로 고를 수 있습니다.
+- **봇끼리 부르기** — 봇끼리 몇 번까지 이어 부를지 정하던 설정을 없앴습니다. 메시지를 하나 보내면 한 봇은 다른 봇을 한 번씩만 부를 수 있어, 같은 호출이 되풀이되지 않고 저절로 끝납니다. 봇 하나는 이제 한 그룹에만 넣을 수 있습니다. 이미 두 그룹에 있는 봇은 직접 뺄 때까지 그대로 둡니다.
+- **새 워크트리** — macOS에서 Rust 프로젝트의 워크트리를 새로 만들면, 같은 디스크에 있는 다른 작업 폴더의 외부 라이브러리 빌드 결과를 가져와 첫 빌드 시간을 줄입니다. 프로젝트 자체 코드는 항상 새로 빌드합니다.
+- **필요한 테스트만 실행** — `momo check affected` 명령이 변경한 파일과 관련된 Rust, JavaScript·TypeScript, Python, Go 테스트를 찾아 줍니다. `--run`을 붙이면 바로 실행합니다.
+- **다시 작동하는 기능** — 최근 버전에서 동작하지 않던 기능을 복구했습니다. 봇 이름을 바꾸면 폴더와 열린 채팅이 함께 옮겨지고, 계정 전환과 사용량 소진 알림이 다시 나타납니다. `미리보기 메모리 절약` 설정, 실행 중인 대화의 확장 기능·MCP 업데이트, 작업이 끝난 워크트리의 탭 정리도 다시 작동합니다.
+- **비공개 채팅** — 봇의 홈 채팅에 입력한 내용이 Slack 스레드에 올라가지 않게 했습니다. 다른 에이전트가 보지 못하게 숨긴 채팅은 폴더를 옮겨도 계속 숨겨집니다.
+
+<!-- en -->
+
+You can now attach pictures, videos, 3D models and files in bot groups, and bot groups and bot settings open as tabs like your chats.
+
+- **Attachments in bot groups** — Attach up to 20 files to a message in a group chat with the attach button, by dropping them or by pasting. Pictures and videos show right in the chat, and you can rotate 3D models. Every bot that answers gets the files, including bots on connected computers. Momo on those computers needs this version too.
+- **Bot tabs** — The separate Bots page is gone. A bot group’s chat and a bot’s items and settings now open as tabs at the top, which you can reorder and close like any other. Tabs you leave open come back when you restart the app. Unsaved edits to `SOUL.md` and `MEMORY.md` are kept when you switch tabs, and Momo asks before discarding them when you close the tab.
+- **Bot group layout** — A group chat now looks like a regular chat with a bot. Every member’s items and the member list are in the panel on the right. On a phone, you can pick a group from the left side of the list.
+- **Bots calling each other** — We removed the settings for how many times bots can call each other in a row. After each message you send, a bot can call another bot only once, so the same calls don’t repeat and the exchange ends by itself. A bot can now be in only one group. Bots already in two groups stay in both until you remove them from one.
+- **New worktrees** — On macOS, a new worktree of a Rust project reuses third-party libraries already built in another checkout on the same disk, so the first build takes less time. The project’s own code is always built fresh.
+- **Run only the tests you need** — `momo check affected` finds the Rust, JavaScript, TypeScript, Python and Go tests related to the files you changed. Add `--run` to run them right away.
+- **Working again** — We restored features that had stopped working in recent versions. Renaming a bot moves its folder and open chats along with it, and you see notices again when an account switches or its usage runs out. `Preview Memory Saver`, extension and MCP updates in running chats, and closing the tabs of finished worktrees also work again.
+- **Private chats** — What you type in a bot’s home chat is no longer posted to a Slack thread. Chats you hide from other agents stay hidden when their folder moves.
+
 ## [0.18.41] - 2026-12-25
 
 여러 봇과 한 채팅방에서 대화하고, 용량이 큰 사진·동영상·3D 모델도 바로 첨부해 볼 수 있습니다.
