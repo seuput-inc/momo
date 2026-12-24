@@ -9,6 +9,7 @@
 //! - After agy refused a turn for its media: the turn goes on in a new conversation once; refused there too (or when
 //!   the conversation held nothing but this message), it ends with [`REFUSED`].
 
+use super::rollover::{self, Reason};
 use crate::agent::attachments::{InlineImageSet, InlineMedia, decoded, decoded_len};
 use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole, excerpt};
 use crate::agent::backends::image_budget::image_reference;
@@ -292,23 +293,38 @@ pub(super) fn account_handoff_prompt(
     types::format_history_handoff_prompt(&history, prompt)
 }
 
-fn intro(left_out: usize) -> String {
-    let mut intro = String::from(
-        "Continue this conversation seamlessly. It moved to a new conversation because the earlier one held more \
-         images than one request can carry. Earlier images marked as attached follow the current message’s images.",
+/// Why a chat goes on in a new conversation, and what the person asked it to keep.
+#[derive(Clone, Copy)]
+pub(super) struct Carry<'a> {
+    pub reason: Reason,
+    pub focus: Option<&'a str>,
+}
+
+/// `facts`: whole sentences and lines that stand between the count of what is left out and the history.
+fn intro(carry: Carry<'_>, left_out: usize, facts: &str) -> String {
+    let mut intro = format!(
+        "Continue this conversation seamlessly. It moved to a new conversation because {}. Earlier images marked as \
+         attached follow the current message’s images.",
+        carry.reason.words()
     );
     if left_out > 0 {
         intro.push_str(&format!(
             " The {left_out} oldest messages are not included."
         ));
     }
-    intro.push_str(" Prior conversation history:\n");
+    intro.push_str(facts);
+    if !facts.ends_with('\n') {
+        intro.push(' ');
+    }
+    intro.push_str("Prior conversation history:\n");
     intro
 }
 
-/// What a new conversation is sent in place of `prompt`: the earlier messages as text, then the message itself.
+/// What a new conversation is sent in place of `prompt`: an account of the messages that do not fit, the newest
+/// earlier ones as text, then the message itself.
 /// `cut_off`: an attempt at this message had started (and may have acted) when agy refused it.
 pub(super) fn continuation_prompt(
+    carry: Carry<'_>,
     earlier: &[ConversationMessage],
     recent: &mut Vec<RecentImage>,
     prompt: &str,
@@ -323,16 +339,65 @@ pub(super) fn continuation_prompt(
     } else {
         prompt.to_owned()
     };
+    let bare = history_budget(limit, &intro(carry, earlier.len(), ""), &prompt);
+    // Facts never crowd out the conversation itself.
+    let mut facts = String::new();
+    for fact in [
+        rollover::files_line(earlier),
+        carry.focus.map(rollover::focus_line),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if facts.len() + fact.len() <= bare / 4 {
+            facts.push_str(&fact);
+        }
+    }
     // Reserve even the longest possible omission notice before selecting any messages.
-    let budget = history_budget(limit, &intro(earlier.len()), &prompt);
+    let budget = history_budget(limit, &intro(carry, earlier.len(), &facts), &prompt);
     if budget == 0 {
         recent.clear();
         return prompt;
     }
-    let (history, left_out, first) = text_history(earlier, recent, budget);
+    let (mut history, mut left_out, mut first) = text_history(earlier, recent, budget);
+    if left_out > 0 {
+        const HEAD: &str = "\nWhat the messages left out said, shortened:\n";
+        let room = rollover::brief_room(budget);
+        let account = |history: &[HistoryMessage], first: usize| {
+            rollover::brief(
+                &earlier[..first.min(earlier.len())],
+                carry.focus,
+                !history.iter().any(|m| rollover::has_bot_note(&m.content)),
+                room.saturating_sub(HEAD.len()),
+            )
+        };
+        let mut brief = account(&history, first);
+        let taken: usize = history
+            .iter()
+            .map(|m| m.framing_bytes() + m.content.trim().len())
+            .sum();
+        // It takes the place of whole messages only where the room they leave is too small for it.
+        if taken + HEAD.len() + brief.len() > budget {
+            (history, left_out, first) = text_history(earlier, recent, budget - room);
+            brief = account(&history, first);
+        }
+        if !brief.is_empty() {
+            facts.push_str(HEAD);
+            facts.push_str(&brief);
+        }
+    }
     // Do not send pictures detached from the messages that describe them.
     recent.retain(|item| item.message >= first);
-    types::format_history_prompt(&intro(left_out), &history, &prompt)
+    types::format_history_prompt(&intro(carry, left_out, &facts), &history, &prompt)
+}
+
+/// A person's message without the note Momo put after a bot's, or the progress mail and receipts around it.
+pub(super) fn said(text: &str) -> String {
+    let text = text
+        .rsplit_once("\n\n<momo-bot-note>\n")
+        .filter(|(_, note)| note.trim_end().ends_with("</momo-bot-note>"))
+        .map_or(text, |(body, _)| body);
+    clip_user(text.trim(), true)
 }
 
 /// The newest earlier messages that fit as text, and how many with text were left out: the person's
@@ -493,13 +558,18 @@ fn clip(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::agent::backends::direct_api::RecordedToolCall;
+    const MEDIA: Carry<'static> = Carry {
+        reason: Reason::Media,
+        focus: None,
+    };
+
     fn continuation_prompt(
         earlier: &[ConversationMessage],
         prompt: &str,
         cut_off: bool,
         limit: usize,
     ) -> String {
-        super::continuation_prompt(earlier, &mut Vec::new(), prompt, cut_off, limit)
+        super::continuation_prompt(MEDIA, earlier, &mut Vec::new(), prompt, cut_off, limit)
     }
 
     fn image(name: &str) -> TurnAttachment {
@@ -686,8 +756,14 @@ mod tests {
             InlineMedia::images(current.attachments.iter().chain([&recent[0].image])).bytes,
             InlineMedia::TURN_LIMIT.bytes
         );
-        let prompt =
-            super::continuation_prompt(&history, &mut recent, "compare", false, REPLAY_BYTES);
+        let prompt = super::continuation_prompt(
+            MEDIA,
+            &history,
+            &mut recent,
+            "compare",
+            false,
+            REPLAY_BYTES,
+        );
         assert!(prompt.contains("[image left out: first.png]"));
         assert!(prompt.contains("[earlier image attached: second.png]"));
         assert_eq!(
@@ -695,7 +771,7 @@ mod tests {
             [image("first.png"), image("second.png")]
         );
         assert_eq!(
-            super::continuation_prompt(&history, &mut recent, "compare", false, 1),
+            super::continuation_prompt(MEDIA, &history, &mut recent, "compare", false, 1),
             "compare"
         );
         assert!(recent.is_empty());
@@ -915,7 +991,33 @@ mod tests {
         assert!(history.iter().map(|m| m.content.len()).sum::<usize>() <= REPLAY_BYTES);
         assert!(history.last().unwrap().content.starts_with("m59 "));
         let prompt = continuation_prompt(&earlier, "now", false, REPLAY_BYTES);
-        assert!(prompt.contains(&format!("The {left_out} oldest messages are not included.")));
+        assert!(prompt.contains("oldest messages are not included."));
         assert!(prompt.len() <= REPLAY_BYTES);
+        // What the account takes comes off the oldest whole messages, never the newest.
+        assert!(prompt.contains("\nPerson: m0 xxx") && prompt.contains("\nUser: m59 xxx"));
+        assert!(!prompt.contains("\nPerson: m59 "));
+    }
+
+    #[test]
+    fn a_focus_leads_even_where_every_message_fits() {
+        let earlier = [
+            ConversationMessage::user("one"),
+            ConversationMessage::assistant("two"),
+        ];
+        let carry = Carry {
+            reason: Reason::Pending,
+            focus: Some("the API names"),
+        };
+        let mut none = Vec::new();
+        let prompt =
+            super::continuation_prompt(carry, &earlier, &mut none, "go", false, REPLAY_BYTES);
+        assert!(
+            prompt.contains(" The person asked to keep this above all: the API names\n"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.ends_with("history:\nUser: one\nAssistant: two\n\nCurrent user message:\ngo")
+        );
+        assert!(!prompt.contains("left out"), "{prompt}");
     }
 }

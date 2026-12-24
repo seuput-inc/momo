@@ -852,8 +852,9 @@ pub struct TurnInput {
     /// Only local assembly knows the boundary, never a wire request.
     #[serde(skip)]
     pub memory_start: Option<usize>,
-    /// Direct API only. Previously delivered reference data for stateless
-    /// requests, scoped to the live runtime and never serialized.
+    /// Previously delivered reference data, for Direct API's stateless requests
+    /// and an Antigravity chat that goes on in a new conversation. Scoped to
+    /// the live runtime and never serialized.
     #[serde(skip)]
     pub prior_memory: Option<String>,
     /// Separately replaceable inventory and the following per-turn guidance.

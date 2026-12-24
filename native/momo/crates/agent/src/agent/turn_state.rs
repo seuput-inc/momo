@@ -102,16 +102,23 @@ impl TurnCapabilities {
                 message_queue: Support::Unsupported,
                 compaction_observable: true,
             },
-            // Antigravity and a bare terminal CLI never report compaction, nor take a request for one.
-            BackendId::ProviderCli(ProviderCliKind::Antigravity | ProviderCliKind::GenericPty) => {
-                Self {
-                    compact: Support::Unsupported,
-                    auto_compaction: Support::Unknown,
-                    auto_retry: Support::Unknown,
-                    message_queue: Support::Unsupported,
-                    compaction_observable: false,
-                }
-            }
+            // Momo compacts an Antigravity chat, asked or by itself, by going on in a new agy conversation
+            // (`backends/antigravity/rollover.rs`). What agy folds on its own it still never reports.
+            BackendId::ProviderCli(ProviderCliKind::Antigravity) => Self {
+                compact: Support::Supported,
+                auto_compaction: Support::Supported,
+                auto_retry: Support::Unknown,
+                message_queue: Support::Unsupported,
+                compaction_observable: false,
+            },
+            // A bare terminal CLI never reports compaction, nor takes a request for one.
+            BackendId::ProviderCli(ProviderCliKind::GenericPty) => Self {
+                compact: Support::Unsupported,
+                auto_compaction: Support::Unknown,
+                auto_retry: Support::Unknown,
+                message_queue: Support::Unsupported,
+                compaction_observable: false,
+            },
             BackendId::DirectApi(_) => Self {
                 compact: Support::Supported,
                 auto_compaction: Support::Supported,
@@ -494,8 +501,10 @@ impl TurnObserver {
             "turnId": self.turn_id,
             "pendingApprovals": self.pending_approvals.len(),
             "cancelRequested": self.cancel_requested,
-            // Observed where the backend reports compaction, unknown where it never does.
-            "compacting": capabilities.compaction_observable.then_some(self.compacting),
+            // Observed where the backend reports compaction, unknown where it reports none of its own. One of Momo's
+            // that runs is known anywhere.
+            "compacting": (capabilities.compaction_observable || self.compacting)
+                .then_some(self.compacting),
             "lastCompactionAt": self.last_compaction_ms,
             "rateLimit": self.rate_limit,
             "lastError": self.last_error,
@@ -653,6 +662,11 @@ mod tests {
         let agy =
             TurnCapabilities::for_backend(BackendId::ProviderCli(ProviderCliKind::Antigravity));
         assert_eq!(obs.snapshot(agy)["compacting"], Value::Null);
+        assert_eq!(agy.compact, Support::Supported);
+        // Momo's own move to a new conversation is known while it runs.
+        obs.observe(CLAUDE, &compacting, 13);
+        assert_eq!(obs.snapshot(agy)["compacting"], true);
+        obs.observe(CLAUDE, &done, 14);
         let direct =
             TurnCapabilities::for_backend(BackendId::DirectApi(DirectApiProvider::Anthropic));
         assert_eq!(direct.compact, Support::Supported);

@@ -562,12 +562,18 @@ async fn a_state_query_during_compaction_reflects_it_and_a_running_turn_is_never
     let agy_state = state(&mut agy);
     assert_eq!(agy_state["turnState"]["compacting"], Value::Null);
     assert_eq!(agy_state["isCompacting"], false);
+    // Momo compacts its chat by moving it to a new agy conversation, so a request is taken.
     assert_eq!(
         agy_state["turnState"]["capabilities"]["compact"],
+        "supported"
+    );
+    let (mut pty, _log) = started_backend(BackendId::ProviderCli(ProviderCliKind::GenericPty));
+    assert_eq!(
+        state(&mut pty)["turnState"]["capabilities"]["compact"],
         "unsupported"
     );
-    let (refused, _rx) = dispatch(&mut agy, json!({"type": "compact"}));
-    let fault = refused.expect_err("agy takes no compaction from outside");
+    let (refused, _rx) = dispatch(&mut pty, json!({"type": "compact"}));
+    let fault = refused.expect_err("a bare terminal takes no compaction from outside");
     assert_eq!(fault.code, "unsupported_capability");
     assert!(
         fault.message.contains("nothing was compacted"),
@@ -669,8 +675,8 @@ async fn a_typed_compact_command_compacts_whoever_sends_it_and_never_reaches_the
     assert!(!backend.compacts_on_request());
 
     // An agent that takes no such request says so instead of reading the command as words.
-    let (mut agy, log) = started_backend(BackendId::ProviderCli(ProviderCliKind::Antigravity));
-    let (sent, _rx) = dispatch(&mut agy, json!({"type": "prompt", "message": "/compact"}));
+    let (mut pty, log) = started_backend(BackendId::ProviderCli(ProviderCliKind::GenericPty));
+    let (sent, _rx) = dispatch(&mut pty, json!({"type": "prompt", "message": "/compact"}));
     assert_eq!(sent.expect_err("refused").code, "unsupported_capability");
     assert!(log.lock().unwrap().is_empty());
 }
@@ -682,6 +688,7 @@ async fn a_compaction_the_person_asks_for_is_no_turn_of_the_conversation() {
     for backend_id in [
         CLAUDE,
         BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
         BackendId::DirectApi(DirectApiProvider::OpenAi),
     ] {
         let (mut backend, log) = started_backend(backend_id);

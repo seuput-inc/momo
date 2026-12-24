@@ -16599,6 +16599,17 @@ the task"
         assert_eq!(lane.bot_digest_sent, None);
         assert!(lane.context_usage.reading.compacted_at_ms.is_some());
         assert_eq!(lane.context_usage.measured(), Some(338_000));
+
+        // A move to a new agy conversation says so outright, whatever was measured before.
+        lane.begin_turn(None);
+        lane.bot_digest_sent = Some("open items".into());
+        let moved = AgentEvent::SessionStateChanged {
+            state: crate::agent::SessionLifecycleState::Running,
+            detail: Some(DETAIL_COMPACTED.into()),
+        };
+        lane.translate_current(&moved, "sess", 1_000);
+        assert_eq!(lane.bot_digest_sent, None);
+        assert_eq!(lane.context_usage.measured(), None);
     }
 
     #[test]
