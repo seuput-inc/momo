@@ -50,8 +50,6 @@ function groupRoom(): Room {
 		lastSeq: 5,
 		seen: {},
 		threads: Object.fromEntries([ada, rex, mina].map(of => [of.id, `/fixture/sessions/${of.id}-room.jsonl`])),
-		maxHandoffDepth: 2,
-		maxHandoffsPerTurn: 3,
 		messages: [
 			{
 				id: "m1",
@@ -72,8 +70,8 @@ function groupRoom(): Room {
 				author: rex.id,
 				name: rex.name,
 				text: say
-					? "막는 문제는 없어요.\n\n- 봇마다 전용 스레드를 써서 홈 채팅이 섞이지 않아요\n- 핸드오프는 두 번에서 끝나요"
-					: "Nothing blocks it.\n\n- Each bot has its own thread, so home chats stay clean\n- Hand-offs end after two",
+					? "막는 문제는 없어요.\n\n- 봇마다 전용 스레드를 써서 홈 채팅이 섞이지 않아요\n- 같은 봇끼리 되풀이해 부르지 않아요"
+					: "Nothing blocks it.\n\n- Each bot has its own thread, so home chats stay clean\n- No two bots keep calling each other",
 				turns: [],
 				hops: 1,
 			},

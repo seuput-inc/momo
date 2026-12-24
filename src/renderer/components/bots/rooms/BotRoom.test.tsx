@@ -94,8 +94,6 @@ const room = (over: Partial<Room> = {}): Room => ({
 	lastSeq: 0,
 	seen: {},
 	threads: { ada: "/s/ada-room.jsonl", rex: "/s/rex-room.jsonl" },
-	maxHandoffDepth: 2,
-	maxHandoffsPerTurn: 3,
 	...over,
 });
 
@@ -501,12 +499,54 @@ describe("making and changing a group", () => {
 					name: "Night crew",
 					bots: ["rex", "mina"],
 					replyMode: "bot:rex",
-					maxHandoffDepth: 2,
-					maxHandoffsPerTurn: 3,
 				},
 			],
 		]);
 		expect(useBotPage.getState().roomId).toBe("r2");
+	});
+
+	/** The choice `Who answers` shows, as a browser draws it: the option its value names. */
+	const leader = () => {
+		const value: unknown = Reflect.get(handlers($("[data-bot-group-mode]")), "value");
+		return $$("[data-bot-group-mode] option").find(option => option.getAttribute("value") === value)?.textContent;
+	};
+	const rename = (value: string) =>
+		act(async () =>
+			handlers($('[data-bot-group-dialog] input:not([type="checkbox"])')).onChange({ target: { value } }),
+		);
+	const lead = (value: string) =>
+		act(async () => handlers($("[data-bot-group-mode]")).onChange({ target: { value } }));
+
+	it("names the bot that leads, never the group, and every bot picked", async () => {
+		// The owner's case: a paired computer's bot has the very name the group gets.
+		const far = { ...bot("far", "Night crew"), device: "desk" };
+		const remote = [{ device: "desk", name: "Desktop", online: true, bots: [far], items: [] }];
+		useBotsStore.setState({ state: { ...answer, bots: [...BOTS, far], remote } as never });
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group" } }));
+		await rename("Night crew");
+		await pick("rex", true);
+		await pick("mina", true);
+		expect(leader()).toBe("Rex first");
+		expect($("[data-bot-group-picked]")?.textContent).toBe("2 picked: Rex, Mina");
+		await lead("bot:mina");
+		expect(leader()).toBe("Mina first");
+		// That bot says whose it is, so it does not read as the group.
+		await pick("far", true);
+		await lead("bot:far");
+		expect(leader()).toBe("Night crew (Desktop) first");
+		expect($("[data-bot-group-picked]")?.textContent).toBe("3 picked: Rex, Mina, Night crew");
+		expect($$("[data-bot-group-dialog] select")).toHaveLength(1);
+	});
+
+	it("saves the leader it shows when the one before is not listed", async () => {
+		answer = { ...answer, rooms: [room({ members: ["gone", "rex", "mina"], replyMode: "bot:gone" })] };
+		useBotsStore.setState({ state: answer });
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group", room: "r1" } }));
+		expect(leader()).toBe("Rex first");
+		await act(async () => handlers($("[data-bot-group-dialog]")).onSubmit({ preventDefault() {} }));
+		expect(command.mock.calls[0][0]).toMatchObject({ action: "roomUpdate", replyMode: "bot:rex" });
 	});
 
 	it("hands the lead on when the leader is taken out", async () => {

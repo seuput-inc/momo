@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::{read_array, write_text};
-use crate::agentctl::rules::rooms::{DEPTH_DEFAULT, HANDOFFS_DEFAULT};
 
 /// Posts a room keeps.
 pub const MESSAGES_KEPT: usize = 200;
@@ -70,7 +69,7 @@ pub struct RoomMessage {
     pub text: String,
     /// The members this post asked to reply.
     pub turns: Vec<RoomTurn>,
-    /// Replies from the owner's post to this one; `rules::rooms::Budget` ends the chain by it.
+    /// Replies from the owner's post to this one; `rules::rooms::Chain` ends the chain by it.
     pub hops: u32,
     /// The `seq` of the post its chain began with (its own for the owner's); 0 on a post from before chains.
     #[serde(skip_serializing_if = "is_none_seq")]
@@ -81,7 +80,9 @@ fn is_none_seq(value: &u64) -> bool {
     *value == 0
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A group. The hand-off limits an older Momo kept here (`maxHandoffDepth`, `maxHandoffsPerTurn`) are read over: the
+/// loop guard follows the group's size.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RoomRecord {
     pub id: String,
@@ -98,28 +99,6 @@ pub struct RoomRecord {
     pub seen: BTreeMap<String, u64>,
     /// Per member of this computer (bot id): its chat for this room, made on its first question.
     pub threads: BTreeMap<String, String>,
-    /// How many times in a row one bot may call the next (`rules::rooms::DEPTH_MAX` at most, 0: never).
-    pub max_handoff_depth: u32,
-    /// Members one turn may call (`rules::rooms::HANDOFFS_MAX` at most).
-    pub max_handoffs_per_turn: u32,
-}
-
-impl Default for RoomRecord {
-    fn default() -> RoomRecord {
-        RoomRecord {
-            id: String::new(),
-            name: String::new(),
-            members: Vec::new(),
-            reply_mode: String::new(),
-            created_at: String::new(),
-            messages: Vec::new(),
-            last_seq: 0,
-            seen: BTreeMap::new(),
-            threads: BTreeMap::new(),
-            max_handoff_depth: DEPTH_DEFAULT,
-            max_handoffs_per_turn: HANDOFFS_DEFAULT,
-        }
-    }
 }
 
 impl RoomRecord {
@@ -160,13 +139,15 @@ impl RoomRecord {
             .filter(move |turn| turn.open() && bot.is_none_or(|bot| turn.bot == bot))
     }
 
-    /// Asks the bots made in the chain that began at `root`.
-    pub fn chain_asks(&self, root: u64) -> usize {
+    /// The calls the bots made in the chain that began at `root`: who called whom, by id.
+    pub fn chain_calls(&self, root: u64) -> impl Iterator<Item = (&str, &str)> {
         self.messages
             .iter()
-            .filter(|message| message.root == root && message.author != "owner")
-            .map(|message| message.turns.len())
-            .sum()
+            .filter(move |message| message.root == root && message.author != "owner")
+            .flat_map(|message| {
+                let turns = message.turns.iter();
+                turns.map(|turn| (message.author.as_str(), turn.bot.as_str()))
+            })
     }
 
     /// Forgets what the room kept for a member that left; the group's leader falls to the first member left.
@@ -288,5 +269,26 @@ impl Rooms {
         if let Err(error) = write_text(file, &text, Some(0o600)) {
             eprintln!("[rooms] not saved: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_with_an_older_momos_limits_loads_whole() {
+        let old = serde_json::json!({
+            "id": "r", "name": "Team", "members": ["b1", "b2"], "replyMode": "bot:b2", "lastSeq": 1,
+            "maxHandoffDepth": 0, "maxHandoffsPerTurn": 3,
+            "messages": [{ "id": "m", "seq": 1, "author": "owner", "text": "hi", "root": 1, "turns": [] }],
+        });
+        let room: RoomRecord = serde_json::from_value(old).unwrap();
+        assert_eq!((room.members.len(), room.messages.len()), (2, 1));
+        assert_eq!(room.reply_mode, "bot:b2");
+        // One without them, as it is written now, reads the same.
+        let kept = serde_json::to_value(&room).unwrap();
+        assert!(kept.get("maxHandoffDepth").is_none());
+        assert_eq!(serde_json::from_value::<RoomRecord>(kept).unwrap(), room);
     }
 }

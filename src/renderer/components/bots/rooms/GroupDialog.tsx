@@ -1,19 +1,11 @@
 /**
- * New group, and a group's members and rules (Orca's `BotGroupMembersDialog.tsx:1-408`, `NewBotDialog`'s group path, MIT,
- * re-implemented; FK-B41): a name, the bots it holds (at least one), who answers a post that names nobody (the first bot
- * picked until another is chosen), and how far the bots may call each other. A new group opens its room. A chunk of its
- * own, loaded when the dialog is first opened.
+ * New group, and a group's members and leader (Orca's `BotGroupMembersDialog.tsx:1-408`, `NewBotDialog`'s group path,
+ * MIT, re-implemented; FK-B41): a name, the bots it holds (at least one) and who answers a post that names nobody (the
+ * first bot picked until another is chosen). The bots picked are named under the list, which scrolls: the leader can be
+ * out of sight in it. A new group opens its room. A chunk of its own, loaded when the dialog is first opened.
  */
 import { useId, useState } from "react";
-import {
-	ROOM_DEPTH_DEFAULT,
-	ROOM_DEPTH_MAX,
-	ROOM_HANDOFFS_DEFAULT,
-	ROOM_HANDOFFS_MAX,
-	ROOM_NAME_MAX,
-	type Room,
-	type RoomReplyMode,
-} from "../../../../shared/bots";
+import { ROOM_NAME_MAX, type Room, type RoomReplyMode } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
 import { useBotsStore } from "../../../stores/bots";
 import { Checkbox, Input, Select } from "../../common";
@@ -22,32 +14,37 @@ import { BotOwner } from "../BotOwner";
 import { ChoiceLabel, FormDialog, useFormAction } from "../bot-kit";
 import { openRoomPage } from "../bot-page";
 
-const numbers = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
-
 export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => void }) {
 	const t = useT();
 	const bots = useBotsStore(s => s.state.bots);
+	const remote = useBotsStore(s => s.state.remote);
 	const command = useBotsStore(s => s.command);
 	const [name, setName] = useState(room?.name ?? "");
 	const [members, setMembers] = useState<readonly string[]>(room?.members ?? []);
 	const [picked, setPicked] = useState<RoomReplyMode | null>(room?.replyMode ?? null);
-	const [depth, setDepth] = useState(room?.maxHandoffDepth ?? ROOM_DEPTH_DEFAULT);
-	const [handoffs, setHandoffs] = useState(room?.maxHandoffsPerTurn ?? ROOM_HANDOFFS_DEFAULT);
 	const legend = useId();
 	const { busy, error, run } = useFormAction();
 	const ready = name.trim().length > 0 && members.length > 0;
 	const known = members.flatMap(id => bots.find(bot => bot.id === id) ?? []);
-	// A leader taken out of the group hands the lead to the first bot left.
+	// A leader taken out of the group, or one no list names, hands the lead to the first bot left: the choice shown is
+	// the one saved.
 	const replyMode: RoomReplyMode =
-		picked && (!picked.startsWith("bot:") || members.includes(picked.slice(4))) ? picked : `bot:${members[0] ?? ""}`;
+		picked && (!picked.startsWith("bot:") || known.some(bot => bot.id === picked.slice(4)))
+			? picked
+			: `bot:${known[0]?.id ?? members[0] ?? ""}`;
+	const leads = (bot: (typeof known)[number]) => {
+		const device = bot.device && remote?.find(host => host.device === bot.device)?.name;
+		return device
+			? t("bots.groups.replies.botOn", { name: bot.name, device })
+			: t("bots.groups.replies.bot", { name: bot.name });
+	};
 	const submit = () => {
 		if (!ready) return;
-		const rules = { replyMode, maxHandoffDepth: depth, maxHandoffsPerTurn: handoffs };
 		void run(async () => {
 			if (room) {
-				await command({ action: "roomUpdate", id: room.id, name: name.trim(), bots: [...members], ...rules });
+				await command({ action: "roomUpdate", id: room.id, name: name.trim(), bots: [...members], replyMode });
 			} else {
-				const state = await command({ action: "roomCreate", name: name.trim(), bots: [...members], ...rules });
+				const state = await command({ action: "roomCreate", name: name.trim(), bots: [...members], replyMode });
 				const made = state.rooms?.find(entry => entry.name === name.trim());
 				if (made) openRoomPage(made.id);
 			}
@@ -106,45 +103,28 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 						/>
 					))}
 				</div>
+				{known.length > 0 && (
+					<p className="text-sc-sm text-(--sc-text-muted)" data-bot-group-picked>
+						{t("bots.groups.picked", { count: known.length, names: known.map(bot => bot.name).join(", ") })}
+					</p>
+				)}
 			</fieldset>
 			<Select
 				data-bot-group-mode
 				disabled={members.length === 0}
+				hint={t("bots.groups.replies.hint")}
 				label={t("bots.groups.replies.label")}
 				onChange={event => setPicked(event.target.value as RoomReplyMode)}
 				options={[
 					...known.map(bot => ({
 						value: `bot:${bot.id}`,
-						label: t("bots.groups.replies.bot", { name: bot.name }),
+						label: leads(bot),
 					})),
 					{ value: "all", label: t("bots.groups.replies.all") },
 					{ value: "mentions", label: t("bots.groups.replies.mentions") },
 				]}
 				value={replyMode}
 			/>
-			<div className="grid grid-cols-2 gap-3">
-				<Select
-					data-bot-group-depth
-					label={t("bots.groups.depth")}
-					onChange={event => setDepth(Number(event.target.value))}
-					options={numbers(0, ROOM_DEPTH_MAX).map(value => ({
-						value: String(value),
-						label: value === 0 ? t("bots.groups.depthNone") : t("bots.groups.depthValue", { count: value }),
-					}))}
-					value={depth}
-				/>
-				<Select
-					data-bot-group-handoffs
-					disabled={depth === 0}
-					label={t("bots.groups.handoffs")}
-					onChange={event => setHandoffs(Number(event.target.value))}
-					options={numbers(1, ROOM_HANDOFFS_MAX).map(value => ({
-						value: String(value),
-						label: t("bots.groups.handoffsValue", { count: value }),
-					}))}
-					value={handoffs}
-				/>
-			</div>
 		</FormDialog>
 	);
 }
