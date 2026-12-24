@@ -772,6 +772,7 @@ impl LocalLane {
                     | "set_setting"
                     | "new_session"
                     | "compact"
+                    | "abort_maintenance"
                     // Desktop control sets up a fresh worker before sending its first
                     // prompt. These commands are never admitted by from_page.
                     | momo_base::control::TURN_SCOPE

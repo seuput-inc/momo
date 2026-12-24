@@ -24,7 +24,12 @@ import {
 } from "../stores/composer";
 import { useMessagesStore } from "../stores/messages";
 import { type SessionStore, useSessionStore } from "../stores/session";
-import { focusedRuntimeTabId, sessionRuntimeStore, withSessionRuntime } from "../stores/session-runtime-context";
+import {
+	focusedRuntimeTabId,
+	isSessionReplaced,
+	sessionRuntimeStore,
+	withSessionRuntime,
+} from "../stores/session-runtime-context";
 import { ensureTabRuntime } from "../stores/tab-runtime";
 import { useTabsStore } from "../stores/tabs";
 import { toast, toastError } from "../stores/toast";
@@ -417,7 +422,8 @@ export function isCompactionNoOp(response: RpcResponse): boolean {
  * request runs (`local`, so stock's `manual_compaction_*` events, which every window hears, leave it to this one). The
  * tab's store is bound before the await, so a tab switch meanwhile leaves every other tab's row alone. `cancelled`
  * says the reader stopped it (Esc or Cancel), so its failure is no error; `skipped` that there was nothing to compact,
- * already said here as a notice, so it is no failure either.
+ * already said here as a notice, or that no answer came while the compaction may go on. Then its row stays, no longer
+ * this request's, until the backend says its end, so that is no failure either.
  */
 export async function runManualMaintenance(
 	action: "compact" | "handoff",
@@ -433,6 +439,18 @@ export async function runManualMaintenance(
 		const response = await request();
 		const info = session.getState().compactionInfo;
 		const cancelled = info?.cancelling === true;
+		// Lost to the wait's end or the link, not to a session that was replaced: only its events know how it ends.
+		if (
+			action === "compact" &&
+			info?.local &&
+			!info.ended &&
+			!response.success &&
+			response.code === "rpc_delivery_unknown" &&
+			!isSessionReplaced(response)
+		) {
+			session.setState({ compactionInfo: { ...info, local: undefined } });
+			return { response, cancelled: false, skipped: true };
+		}
 		const skipped = !cancelled && action === "compact" && isCompactionNoOp(response);
 		if (skipped && !response.success)
 			toast({ variant: "info", message: translate("command.compactNothing"), detail: response.error });
@@ -441,8 +459,7 @@ export async function runManualMaintenance(
 			session.setState({ compactionRuns: withCompactionRun(session.getState().compactionRuns, info) });
 		return { response, cancelled, skipped };
 	} finally {
-		if (session.getState().compactionInfo?.reason === "manual")
-			session.setState({ isCompacting: false, compactionInfo: null });
+		if (session.getState().compactionInfo?.local) session.setState({ isCompacting: false, compactionInfo: null });
 	}
 }
 

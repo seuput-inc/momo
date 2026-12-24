@@ -96,6 +96,8 @@ export function ProviderModelList(p: {
 	/** An open chat can keep its model through rotation. A settings role must match its saved route. */
 	allowRotation?: boolean;
 	device?: string;
+	/** An open chat says which models its conversation outgrew. A settings role holds no conversation. */
+	compactsFirst?: (model: CoordinatorOption["model"]) => string | undefined;
 	switchingKey?: string | null;
 	disabled?: boolean;
 	selectOption: (option: CoordinatorOption) => Promise<boolean>;
@@ -280,6 +282,7 @@ export function ProviderModelList(p: {
 												</span>
 											</Badge>
 										}
+										compactsFirst={row.key === currentKey ? undefined : p.compactsFirst?.(model)}
 										contextWindow={model.contextWindow}
 										disabled={switchingKey != null || disabled}
 										isCurrent={row.key === currentKey}

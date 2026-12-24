@@ -3,6 +3,7 @@
 
 use super::direct_api::{ConversationMessage, ConversationRole};
 use crate::agent::attachments::{InlineMedia, MAX_IMAGES, decoded_len, is_image};
+use crate::agent::types::TurnAttachment;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -29,23 +30,46 @@ pub(super) fn for_request(history: &[ConversationMessage]) -> Cow<'_, [Conversat
 /// Keep a contiguous suffix of images in their original positions, including
 /// the entire latest user message even if it exceeds the soft byte budget.
 /// Later tool calls and results do not change which message that is.
+///
+/// Leaving an image out changes a message the provider has cached and everything
+/// after it. So a full budget is emptied to half at once, and the next images fit
+/// without touching it. The same history always leaves out the same ones.
 fn project(history: &[ConversationMessage], limit: InlineMedia) -> Cow<'_, [ConversationMessage]> {
-    let mut users = history
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, m)| m.role == ConversationRole::User);
-    let Some((_, current)) = users.next() else {
-        return Cow::Borrowed(history);
+    let half = InlineMedia {
+        count: limit.count / 2,
+        bytes: limit.bytes / 2,
     };
-    let mut used = InlineMedia::images(&current.attachments);
-    let cutoff = users.find_map(|(index, message)| {
-        let slot = message.attachments.iter().rposition(|item| {
-            is_image(item) && item.data_base64.is_some() && !used.admit(decoded_len(item), limit)
-        })?;
-        Some((index, slot))
-    });
-    let Some((last, slot)) = cutoff else {
+    // Every inline image so far, and how many of the oldest are left out.
+    let mut images = Vec::new();
+    let mut out = 0;
+    let mut used = InlineMedia::default();
+    let inline = |item: &TurnAttachment| is_image(item) && item.data_base64.is_some();
+    for (index, message) in history.iter().enumerate() {
+        if message.role != ConversationRole::User {
+            continue;
+        }
+        let earlier = images.len();
+        for (slot, item) in message.attachments.iter().enumerate() {
+            if inline(item) {
+                let bytes = decoded_len(item);
+                images.push((index, slot, bytes));
+                used.count += 1;
+                used.bytes = used.bytes.saturating_add(bytes);
+            }
+        }
+        let within = |used: InlineMedia, limit: InlineMedia| {
+            used.count <= limit.count && used.bytes <= limit.bytes
+        };
+        if within(used, limit) {
+            continue;
+        }
+        while out < earlier && !within(used, half) {
+            used.count -= 1;
+            used.bytes = used.bytes.saturating_sub(images[out].2);
+            out += 1;
+        }
+    }
+    let Some(&(last, slot, _)) = out.checked_sub(1).map(|at| &images[at]) else {
         return Cow::Borrowed(history);
     };
 
@@ -131,15 +155,24 @@ mod tests {
     }
 
     #[test]
-    fn long_history_keeps_recent_turns_and_their_order() {
+    fn long_history_keeps_recent_turns_and_changes_what_was_sent_only_now_and_then() {
         let history = vec![photos(3); 1000];
         let wire = for_request(&history);
         assert_eq!(wire.len(), history.len());
-        assert_eq!(wire[994..], history[994..]);
-        assert_eq!(wire[993].attachments[0].data_base64, None);
-        assert_eq!(wire[993].attachments[1..], history[993].attachments[1..]);
-        let kept = InlineMedia::images(wire.iter().flat_map(|m| &m.attachments));
-        assert_eq!(kept.count, MAX_IMAGES);
+        assert_eq!(wire[997..], history[997..]);
         assert!(matches!(for_request(&wire), Cow::Borrowed(_)));
+        let left_out = |history: &[ConversationMessage]| {
+            let wire = for_request(history);
+            let kept = InlineMedia::images(wire.iter().flat_map(|m| &m.attachments)).count;
+            assert!((MAX_IMAGES / 2..=MAX_IMAGES).contains(&kept));
+            history.len() * 3 - kept
+        };
+        let mut changes = 0;
+        for len in 900..1000 {
+            let (before, after) = (left_out(&history[..len]), left_out(&history[..=len]));
+            assert!(before <= after);
+            changes += usize::from(before < after);
+        }
+        assert_eq!(changes, 25);
     }
 }

@@ -727,6 +727,116 @@ describe("CoordinatorModelPicker", () => {
 		},
 	);
 
+	it.each([
+		["this computer", undefined, true],
+		["this computer, on Antigravity", undefined, false],
+		["a paired computer", "studio", true],
+		["a paired computer, on Antigravity", "studio", false],
+	])("a 150k chat makes room before a 100k model on %s", async (_where, device, canCompact) => {
+		const tab = "long-chat";
+		const source = canCompact
+			? ACCOUNTS[0]
+			: { ...ACCOUNTS[0], backend: { kind: "provider_cli", provider: "antigravity" } as const };
+		const large = { ...source.cachedModels[0], id: "large", name: "Large" };
+		const small = { ...source.cachedModels[0], id: "small", name: "Small", contextWindow: 100_000 };
+		const account = { ...source, cachedModels: [large, small] };
+		const sent: string[] = [];
+		let tokens = 150_000;
+		let live = large;
+		const switched = (modelId: string) => {
+			sent.push(`switch:${modelId}`);
+			live = small;
+		};
+		const commandForTab = vi.fn(async (_id: string, cmd: { type: string; modelId?: string }) => {
+			if (cmd.type === "compact") {
+				sent.push("compact");
+				tokens = 9_000;
+			}
+			if (cmd.type === "set_model") switched(cmd.modelId!);
+			const turnState = { capabilities: { compact: canCompact ? "supported" : "unsupported" } };
+			const contextUsage = { tokens, contextWindow: 200_000, percent: 1 };
+			const run = { isStreaming: false, isCompacting: false };
+			const state = { sessionId: "s1", model: live, accountId: account.id, backend: account.backend, ...run };
+			return {
+				type: "response",
+				command: cmd.type,
+				success: ["compact", "set_model", "get_state"].includes(cmd.type),
+				data: cmd.type === "get_state" ? { ...state, contextUsage, turnState } : {},
+			};
+		});
+		const accounts = { list: async () => ({ accounts: [account], revision: 1 }) };
+		const orchestration = {
+			get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }),
+			update: async ({ config }: { config: unknown }) => ({ ok: true, config, revision: 2 }),
+		};
+		Reflect.set(window, "omp", {
+			accounts,
+			orchestration,
+			accountTarget: () => ({ accounts, orchestration }),
+			tabs: {
+				setSelection: async ({ modelId }: { modelId: string }) => {
+					switched(modelId);
+					return { ok: true, error: null };
+				},
+			},
+			rpc: { commandForTab },
+		});
+		if (device)
+			useRemoteStore.setState({
+				state: { hosts: [{ deviceId: device, name: "Studio", state: "online" }] } as ReturnType<
+					typeof useRemoteStore.getState
+				>["state"],
+			});
+		useTabsStore.setState({
+			activeTabId: tab,
+			tabs: [
+				{
+					id: tab,
+					kind: "agent",
+					status: "ready",
+					unreadDone: false,
+					cwd: "/repo",
+					device,
+					backend: account.backend,
+					accountId: account.id,
+				},
+			],
+		});
+		ensureTabRuntime(tab);
+		setFocusedSessionRuntime(tab);
+		try {
+			useSessionStore.setState({
+				sessionId: "s1",
+				status: "ready",
+				canCompact,
+				contextUsage: { tokens, contextWindow: 200_000, percent: 75 },
+			});
+			useAccountsStore.getState().recordTabSelection(tab, { accountId: account.id, modelId: large.id });
+			useUiStore.setState({ modelPickerOpen: true });
+			// The entry every tab opens: `ModelPicker` hands native and paired tabs to the coordinator's list.
+			await mount(tab, ModelPicker);
+			await vi.waitFor(() => expect(document.querySelector('[data-model-id="small"]')).not.toBeNull());
+			const mark = (model: string) =>
+				document.querySelector(`[data-model-id="${model}"] [data-model-compacts-first]`)?.getAttribute("title");
+			expect(mark("large")).toBeUndefined();
+			if (canCompact) expect(mark("small")).toContain("Compacts with the current model, then switches.");
+			else expect(mark("small")).toBeUndefined();
+			await act(async () => document.querySelector<HTMLElement>('[data-model-id="small"]')?.click());
+			await vi.waitFor(() => expect(sent).toContain("switch:small"));
+			expect(sent).toEqual(canCompact ? ["compact", "switch:small"] : ["switch:small"]);
+			await vi.waitFor(() => expect(useModelStore.getState().nextTurn).toBeNull());
+			expect(useUiStore.getState().modelPickerOpen).toBe(false);
+			expect(useSessionStore.getState().isCompacting).toBe(false);
+		} finally {
+			await unmountPicker();
+			setFocusedSessionRuntime(null);
+			deleteSessionRuntime(tab);
+			useRemoteStore.getState().reset();
+			useTabsStore.getState().reset();
+			useToastStore.setState({ toasts: [] });
+		}
+	});
+
 	it("lists each Antigravity family once, matches a saved effort row to it and offers every effort", async () => {
 		// Rust collapses agy's `gemini-4-neon-{low,medium,high,xhigh}` rows into one family row per model.
 		const agy: RegisteredAccount = {

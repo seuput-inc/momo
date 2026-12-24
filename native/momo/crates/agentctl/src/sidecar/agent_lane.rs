@@ -6,6 +6,7 @@
 //! run through this module via [`AdapterRegistry`], emitting normalized `sidecar.agentEvent`
 //! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
 
+mod compact;
 mod context;
 pub(super) mod goal;
 mod image_refs;
@@ -497,6 +498,10 @@ impl AgentTranscriptBridge {
     fn record_step_usage(&mut self, usage: serde_json::Map<String, Value>) {
         let apply = |slot: &mut Value| {
             if let Some(fields) = slot.as_object_mut() {
+                // The figures are replaced, so what they measure goes with them. A cost alone changes neither.
+                if usage.contains_key("input") {
+                    fields.remove("aggregate");
+                }
                 fields.extend(usage);
             } else {
                 *slot = Value::Object(usage);
@@ -2349,6 +2354,8 @@ pub(super) struct AgentBackend {
     person_turn_gen: Option<u64>,
     /// The running turn's stall watchdog (`stall.rs`), asked by the lane's timer.
     pub(super) stall: stall::TurnStallWatchdog,
+    /// The compaction the person asked for, while it runs.
+    compact_turn: Option<compact::CompactTurn>,
     /// Form the send order on the lane before spawning tasks. The session
     /// mutex alone orders lock attempts, not the messages the lane received.
     steer_tail: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -2632,6 +2639,7 @@ impl AgentBackend {
             person_prompt_seq: None,
             person_turn_gen: None,
             stall: stall::TurnStallWatchdog::default(),
+            compact_turn: None,
             steer_tail: None,
             start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
             cli_binding: None,
@@ -3313,6 +3321,16 @@ impl AgentBackend {
         )
     }
 
+    /// The conversation's earlier messages were folded into a summary, and with them what Momo had told the agent
+    /// beside its messages: the notes it read, and the bot's digest (open items, what waits on the owner), also one
+    /// the turn in flight carries. The next turn says them again.
+    fn context_compacted(&mut self, now_ms: u64) {
+        self.memory = Default::default();
+        self.bot_digest_sent = None;
+        self.bot_digest_carried = None;
+        self.context_usage.on_compacted(now_ms);
+    }
+
     /// A bot chat's turn takes its digest as a `<momo-bot-note>` after its message when the conversation does not hold
     /// that digest yet (omp's bridge `botNote`): open items, what waits on the owner, its other chats at work and the
     /// host's worker budget. The owner's words stay first.
@@ -3622,13 +3640,9 @@ impl AgentBackend {
         if let Some(d) = &descriptor {
             obj.insert("reasoning".to_owned(), json!(d.reasoning));
         }
-        if let Some(cw) = self.resolve_context_window_for(
-            account_id,
-            backend,
-            model_id,
-            sub_provider,
-            descriptor.as_ref(),
-        ) {
+        if let Some(cw) =
+            self.resolve_context_window_for(account_id, backend, model_id, descriptor.as_ref())
+        {
             obj.insert("contextWindow".to_owned(), json!(cw));
         }
         Value::Object(obj)
@@ -3638,13 +3652,12 @@ impl AgentBackend {
     /// 1. Runtime-reported `contextWindow` from the backend (Claude `modelUsage`, Codex `modelContextWindow`).
     /// 2. The active account's model descriptor `context_window`.
     /// 3. Any other enabled account's catalog row for the same model id.
-    /// 4. Well-known model family fallback (`context::known_context_window`).
+    /// 4. Well-known model family fallback (`context_window::known_context_window`).
     fn resolve_context_window_for(
         &self,
         account_id: Option<&str>,
         backend: BackendId,
         model_id: &str,
-        sub_provider: Option<&str>,
         descriptor: Option<&crate::accounts::AccountModelDescriptor>,
     ) -> Option<u64> {
         if let Some(cw) = self.context_usage.runtime_context_window() {
@@ -3654,27 +3667,12 @@ impl AgentBackend {
             return Some(cw);
         }
         let lookup_id = descriptor.map_or(model_id, |d| d.id.as_str());
-        if let Some(cw) = self
-            .accounts()
-            .list()
-            .ok()
-            .into_iter()
-            .flat_map(|r| r.accounts)
-            .filter(|a| a.enabled && Some(a.id.as_str()) != account_id)
-            .find_map(|a| {
-                a.cached_models.into_iter().find_map(|m| {
-                    (m.answers_to(lookup_id) || m.answers_to(model_id))
-                        .then_some(m.context_window)
-                        .flatten()
-                        .filter(|&w| w > 0)
-                })
-            })
-        {
-            return Some(cw);
-        }
-        let provider = sub_provider.or_else(|| descriptor.map(|d| d.provider.as_str()));
-        context::known_context_window(backend, provider, lookup_id)
-            .or_else(|| context::known_context_window(backend, provider, model_id))
+        crate::agent::context_window::context_window(
+            &self.accounts(),
+            account_id,
+            backend,
+            &[lookup_id, model_id],
+        )
     }
 
     /// Records a [`TokenUsage`] reading into both session totals and the context tracker.
@@ -3720,8 +3718,16 @@ impl AgentBackend {
                 (self.session_cost_usd - std::mem::take(&mut self.provisional_cost)).max(0.);
             self.missing_prices -= std::mem::take(&mut self.provisional_missing);
         }
+        if !TurnCapabilities::for_backend(self.backend).compaction_observable
+            && self.context_usage.shows_a_fold(usage)
+        {
+            self.context_compacted(momo_base::clock::now_ms());
+        }
         self.record_usage_stats(&reading);
-        if let Some(msg_usage) = context::message_usage_json(self.backend, &reading) {
+        // The call that writes a summary is billed, but is no reply's.
+        if !self.turn_observer.is_compacting()
+            && let Some(msg_usage) = context::message_usage_json(self.backend, &reading)
+        {
             self.transcript.record_step_usage(msg_usage);
         }
     }
@@ -3756,7 +3762,6 @@ impl AgentBackend {
                 self.account_id.as_deref(),
                 self.backend,
                 model_id,
-                self.sub_provider.as_deref(),
                 descriptor.as_ref(),
             )
             .unwrap_or(0)
@@ -3766,9 +3771,10 @@ impl AgentBackend {
 
     /// A measured brief-state read needs no transcript walk, including on every usage update during a turn.
     fn brief_context_usage(&self) -> Option<Value> {
-        if let Some(tokens) = self.context_usage.reading.tokens {
+        if let Some(tokens) = self.context_usage.measured() {
             let (_, window) = self.context_model_and_window();
-            return context::context_usage_json(tokens, window, true);
+            let compact_at = self.context_usage.compact_at();
+            return context::context_usage_json(tokens, window, true, compact_at);
         }
         self.context_snapshot().context_usage_json()
     }
@@ -3891,7 +3897,7 @@ impl AgentBackend {
         let was_compacting = self.turn_observer.begin_turn(Some(turn_gen), turn_id);
         let mut frames = self.withdraw_approvals();
         frames.extend(self.withdraw_a2ui_forms());
-        if was_compacting {
+        if !self.drop_compaction(&mut frames) && was_compacting {
             frames.extend(compaction_frames(Some(CompactionChange::Ended {
                 confirmed: false,
             })));
@@ -4018,8 +4024,7 @@ impl AgentBackend {
             compaction,
             Some(CompactionChange::Completed | CompactionChange::Ended { confirmed: true })
         ) {
-            self.memory = Default::default();
-            self.context_usage.on_compacted(now_ms);
+            self.context_compacted(now_ms);
         }
         frames.extend(compaction_frames(compaction));
         frames.extend(self.translate_observed(event, turn_gen, session_id, now_ms));
@@ -4886,7 +4891,10 @@ impl AgentBackend {
         let steering = steer_aside
             || command == "steer"
             || (command == "prompt" && parsed["streamingBehavior"] == "steer");
-        let running = steering && self.active_turn_in_flight();
+        // A compaction takes no message: what comes meanwhile waits for its end.
+        let compacting = self.compacts_on_request();
+        let steer_aside = steer_aside && !compacting;
+        let running = steering && self.active_turn_in_flight() && !compacting;
         // ACP accepts one prompt at a time. Validate on the prompt path before
         // cancelling anything, then start its replacement on this same lane.
         let single_input = self.backend
@@ -4895,7 +4903,9 @@ impl AgentBackend {
                 .active
                 .as_ref()
                 .is_some_and(|a| !a.capabilities.mid_turn_steer);
-        let command = if judge && running && !single_input {
+        let command = if compacting && matches!(command, "prompt" | "steer") {
+            "follow_up"
+        } else if judge && running && !single_input {
             "steer"
         } else if (judge && running) || (!judge && self.judge.admitted.is_some() && steering) {
             "prompt"
@@ -4923,6 +4933,12 @@ impl AgentBackend {
                 "assignment_revoked",
                 "This worker assignment has been revoked.",
             ));
+        }
+        if matches!(wire_command, "prompt" | "steer" | "follow_up")
+            && let Some(outcome) =
+                self.start_typed_compaction(parsed, &req_id, seq, generation, now_ms, &inbox)
+        {
+            return outcome;
         }
         match command {
             "get_queue" | "queue_remove" | "queue_clear" | "queue_edit" | "dequeue" => {
@@ -6215,43 +6231,18 @@ impl AgentBackend {
                     "success": true,
                 })))
             }
-            "compact" if matches!(self.backend, BackendId::DirectApi(_)) => {
-                let busy = || {
-                    Fault::new(
-                        "session_busy",
-                        "Wait for the running turn to finish before compacting",
-                    )
-                };
-                if !self.may_sleep() {
-                    return Err(busy());
-                }
-                let active = self.active.as_ref().ok_or_else(|| {
-                    Fault::new("sidecar_disconnected", "Agent backend is not started")
-                })?;
-                let session = active.session.try_lock().map_err(|_| busy())?;
-                let changed = active
-                    .adapter
-                    .compact(&session)
-                    .map_err(|err| Fault::new(err.code(), err.to_string()))?;
-                if changed {
-                    self.turn_observer.manual_compaction_completed(now_ms);
-                    self.memory = Default::default();
-                    self.context_usage.on_compacted(now_ms);
-                    self.outbox
-                        .extend(compaction_frames(Some(CompactionChange::Completed)));
-                }
-                Ok(DispatchOutcome::Immediate(json!({
-                    "id":req_id,"type":"response","command":command,"success":true,
-                    "data":{"compacted":changed,"skipped":!changed,"transcriptRewritten":false}
-                })))
+            "compact" => {
+                self.start_compaction(parsed, req_id, seq, generation, now_ms, inbox, reply)
             }
-            "compact" => Err(Fault::new(
-                "unsupported_capability",
-                format!(
-                    "{} does not support compacting from Momo; nothing was compacted",
-                    crate::agent::backend_display_name(self.backend)
-                ),
-            )),
+            // Only the compaction the person asked for: a turn that runs has its own Stop.
+            "abort_maintenance" => {
+                if self.compacts_on_request() {
+                    self.interrupt_compaction(generation, inbox);
+                }
+                Ok(DispatchOutcome::Immediate(
+                    json!({"id":req_id,"type":"response","command":command,"success":true}),
+                ))
+            }
             "abort" | "abort_and_restore_queue" => {
                 self.stop_queued_mail(now_ms);
                 // Like omp's asides, ones still waiting go with the turn the person stopped: never a new turn after Stop.
@@ -7282,9 +7273,11 @@ impl AgentBackend {
 
     /// `new_session` (⌘N) on a tab of another backend: the conversation starts over in the same folder, on the same
     /// backend, account and model, as stock's `new_session` does for omp. The old conversation's journal stays (its
-    /// sidebar row), the new one gets its own handle at its start. Refused while a turn runs.
+    /// sidebar row), the new one gets its own handle at its start. Refused while a turn runs, a compaction the person
+    /// asked for among them: it streams nothing, but its end belongs to the conversation it shortens.
     pub(super) fn begin_new_session(&mut self) -> Result<(), Fault> {
         if self.is_streaming()
+            || self.compacts_on_request()
             || self.start_in_flight
             || !self.promoting.is_empty()
             || !self.judge.queue.is_empty()
@@ -7413,7 +7406,9 @@ impl AgentBackend {
             frames.push(json!({"type":"queue_update","steering":[], "followUp":[]}));
         }
         // The stop ends any running turn; nothing its backend says afterwards changes the state.
-        if self.turn_observer.reset() {
+        // A compaction's command is owed its answer whatever the observer still remembers of it.
+        let compacting = self.drop_compaction(&mut frames);
+        if self.turn_observer.reset() && !compacting {
             frames.extend(compaction_frames(Some(CompactionChange::Ended {
                 confirmed: false,
             })));
@@ -16590,6 +16585,23 @@ the task"
     }
 
     #[test]
+    fn what_an_agent_was_told_beside_its_messages_is_told_again_after_agy_folds_them() {
+        let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut lane = AgentBackend::new(agy, None, None, None);
+        lane.bot_digest_sent = Some("open items".into());
+        let held = |tokens| crate::agent::TokenUsage {
+            context_tokens: Some(tokens),
+            ..Default::default()
+        };
+        lane.record_usage(&held(980_000));
+        assert!(lane.bot_digest_sent.is_some());
+        lane.record_usage(&held(338_000));
+        assert_eq!(lane.bot_digest_sent, None);
+        assert!(lane.context_usage.reading.compacted_at_ms.is_some());
+        assert_eq!(lane.context_usage.measured(), Some(338_000));
+    }
+
+    #[test]
     fn billing_lane_prices_streamed_tokens_until_the_provider_settles() {
         use crate::agent::{ProviderCliKind, TokenUsage};
         let mut lane = AgentBackend::new(
@@ -16824,6 +16836,7 @@ the task"
         agy.translate_current(
             &AgentEvent::Usage {
                 usage: TokenUsage {
+                    scope: Some(crate::agent::UsageScope::Request),
                     model: None,
                     input_tokens: 23_524,
                     output_tokens: 445,
@@ -16832,6 +16845,8 @@ the task"
                     reasoning_tokens: 281,
                     cost_usd: None,
                     context_tokens: Some(19_457),
+                    context_estimated: false,
+                    compact_at: None,
                     context_window: None,
                 },
             },
@@ -16959,6 +16974,7 @@ the task"
             None,
         );
         claude.record_usage(&TokenUsage {
+            scope: Some(crate::agent::UsageScope::Request),
             model: None,
             input_tokens: 4,
             output_tokens: 207,
@@ -16967,6 +16983,8 @@ the task"
             reasoning_tokens: 86,
             cost_usd: Some(0.0033),
             context_tokens: Some(26_382),
+            context_estimated: false,
+            compact_at: None,
             context_window: Some(1_000_000),
         });
         let claude_state = dispatch(&mut claude, json!({"type": "get_state", "id": "cs1"}));
@@ -16991,6 +17009,7 @@ the task"
             None,
         );
         codex.record_usage(&TokenUsage {
+            scope: Some(crate::agent::UsageScope::Request),
             model: None,
             input_tokens: 12_000,
             output_tokens: 300,
@@ -17001,6 +17020,8 @@ the task"
             // One model call's reading, as `parse_codex_usage` gives it (`max(input, cached) + output`); a usage
             // without it is a thread's sum and anchors nothing (#248).
             context_tokens: Some(12_300),
+            context_estimated: false,
+            compact_at: None,
             context_window: Some(258_400),
         });
         let codex_state = dispatch(&mut codex, json!({"type": "get_state", "id": "xs1"}));
@@ -17025,6 +17046,7 @@ the task"
             None,
         );
         direct_anth.record_usage(&TokenUsage {
+            scope: Some(crate::agent::UsageScope::Request),
             model: None,
             input_tokens: 800,
             output_tokens: 200,
@@ -17033,6 +17055,8 @@ the task"
             reasoning_tokens: 0,
             cost_usd: Some(0.01),
             context_tokens: Some(5_500),
+            context_estimated: false,
+            compact_at: None,
             context_window: None,
         });
         let da_state = dispatch(&mut direct_anth, json!({"type": "get_state", "id": "ds1"}));
@@ -17046,6 +17070,7 @@ the task"
             None,
         );
         direct_custom.record_usage(&TokenUsage {
+            scope: Some(crate::agent::UsageScope::Request),
             model: None,
             input_tokens: 1_500,
             output_tokens: 100,
@@ -17054,6 +17079,8 @@ the task"
             reasoning_tokens: 0,
             cost_usd: None,
             context_tokens: Some(1_600),
+            context_estimated: false,
+            compact_at: None,
             context_window: None,
         });
         let dc_state = dispatch(

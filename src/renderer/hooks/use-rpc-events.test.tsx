@@ -34,6 +34,7 @@ import { MessageBubble } from "../components/chat/MessageBubble";
 import { ThinkingLevelField } from "../components/layout/composer/ThinkingControl";
 import { formatClock } from "../lib/format";
 import { I18nProvider, translate } from "../lib/i18n";
+import { runManualMaintenance } from "../lib/messages";
 import { installTabDehydration } from "../lib/tab-dehydration";
 import { backgroundThrottle } from "../lib/tab-dehydration-state";
 import { useAccountsStore } from "../stores/accounts";
@@ -1911,6 +1912,23 @@ describe("useRpcEvents awaiting-model marker", () => {
 		expect(useSessionStore.getState().isCompacting).toBe(false);
 		expect(useSessionStore.getState().compactionInfo).toBeNull();
 		expect(omp.rpc.getTranscriptPage.mock.calls.length).toBe(reads);
+
+		// One asked for on another device leaves it unchanged too.
+		await act(async () => emitBatch([{ type: "manual_compaction_start", mode: "compact" }]));
+		expect(useSessionStore.getState().compactionInfo).toMatchObject({ reason: "manual", action: "compact" });
+		await act(async () =>
+			emitBatch([
+				{
+					type: "manual_compaction_end",
+					result: { source: "backend" },
+					aborted: false,
+					skipped: false,
+					transcriptRewritten: false,
+				},
+			]),
+		);
+		expect(useSessionStore.getState().compactionInfo).toBeNull();
+		expect(omp.rpc.getTranscriptPage.mock.calls.length).toBe(reads);
 	});
 
 	it("keeps how long a finished compaction took, measured from its start to its end", async () => {
@@ -1970,8 +1988,46 @@ describe("useRpcEvents awaiting-model marker", () => {
 		await act(async () => useSessionStore.setState({ isCompacting: true, compactionInfo: own }));
 		await act(async () => emitBatch([{ type: "manual_compaction_start" }]));
 		await act(async () => emitBatch([{ type: "manual_compaction_end", aborted: false, skipped: true }]));
-		expect(useSessionStore.getState().compactionInfo).toEqual(own);
+		expect(useSessionStore.getState().compactionInfo).toEqual({ ...own, ended: true });
+		expect(useSessionStore.getState().isCompacting).toBe(true);
 		expect(useToastStore.getState().toasts).toEqual([]);
+	});
+
+	it("closes and measures a compaction that ends after its own request stopped waiting", async () => {
+		const { emitBatch } = installMockOmp();
+		await mount(<RpcEventsProbe />);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+		try {
+			await act(async () => {
+				await runManualMaintenance("compact", async () => ({
+					type: "response",
+					command: "compact",
+					success: false,
+					code: "rpc_delivery_unknown",
+					error: "RPC timeout (1020000ms): compact",
+				}));
+			});
+			expect(useSessionStore.getState().isCompacting).toBe(true);
+			clock.mockReturnValue(1_100_000);
+			await act(async () =>
+				emitBatch([
+					{
+						type: "manual_compaction_end",
+						result: { source: "backend" },
+						aborted: false,
+						skipped: false,
+						transcriptRewritten: false,
+					},
+				]),
+			);
+		} finally {
+			clock.mockRestore();
+		}
+		expect(useSessionStore.getState()).toMatchObject({
+			isCompacting: false,
+			compactionInfo: null,
+			compactionRuns: [{ action: "compact", startedAt: 1_000, endedAt: 1_100_000 }],
+		});
 	});
 
 	it("keeps the marker through the user-prompt echo, clearing only on assistant message_end", async () => {

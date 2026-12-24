@@ -65,8 +65,8 @@ const CLAUDE_ENV_REMOVE: &[&str] = &["CLAUDECODE"];
 /// With `--include-partial-messages`, active thinking/text emits frequent deltas; 5 minutes of
 /// total silence indicates a stalled network/OAuth/CLI connection rather than live generation.
 const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-/// Default idle bound while a Claude Code tool call (e.g. Bash build/tests) is actively running.
-const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+/// Default idle bound while a Claude Code tool call (e.g. Bash build/tests) or its compaction is actively running.
+pub const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 /// Claude Code's own bound on one MCP tool call (milliseconds). Its default ends an interactive `momo_a2ui` card's call
 /// while the person is still reading it; Momo sets an hour unless the person set their own.
 const MCP_TOOL_TIMEOUT_ENV: &str = "MCP_TOOL_TIMEOUT";
@@ -451,7 +451,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
             parser.holds_finish() || parser.has_background_tasks() || wake_at.is_some();
         let mut idle_bound = if waits_on_background {
             runtime.background_idle_timeout
-        } else if parser.has_active_tool_calls() {
+        } else if parser.works_in_silence() {
             runtime.tool_idle_timeout
         } else {
             runtime.stream_idle_timeout
@@ -512,11 +512,14 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
         // A `rate_limit_event` is the account's usage window (`usage` unit); a whole-account rejection also becomes a turn error.
         crate::usage::observe_claude_line(runtime.spec.account_id.as_deref(), &line);
         let parsed = parser.parse_line(&line);
+        if let Some(question) = parser.take_context_question() {
+            runtime.ask(my_gen, &question).await;
+        }
         if let Some(change) = parser.take_wakeup_change() {
             wake_at = change.map(|delay| tokio::time::Instant::now() + delay);
         }
         runtime.liveness.set_working(
-            parser.has_active_tool_calls()
+            parser.works_in_silence()
                 || parser.has_background_tasks()
                 || parser.holds_finish()
                 || parser.has_pending_wakeup(),
@@ -653,6 +656,8 @@ struct ClaudeSessionRuntime {
     liveness: crate::agent::LivenessClock,
     /// A turn is being started (sign-in check, spawn) and has no task in `active_turn_task` yet.
     launching: std::sync::atomic::AtomicBool,
+    /// [`ClaudeStreamParser::fixed_tokens`] as the session's last process said.
+    fixed_tokens: std::sync::atomic::AtomicU64,
 }
 
 impl ClaudeSessionRuntime {
@@ -675,6 +680,22 @@ impl ClaudeSessionRuntime {
             .await
             .take_if(|input| Some(input.turn_gen) == turn_gen)
             .is_some_and(|input| input.steered)
+    }
+
+    /// Writes one line to the running turn's process, if its stdin is open and no steer writes to it now. A turn goes
+    /// on without its answer.
+    async fn ask(&self, turn_gen: Option<u64>, line: &str) {
+        let Ok(mut active) = self.active_input.try_lock() else {
+            return;
+        };
+        // A pipe that took only part of the line can take no other.
+        let Some(mut pipe) = active.take_if(|pipe| Some(pipe.turn_gen) == turn_gen) else {
+            return;
+        };
+        let write = pipe.stdin.write_all(line.as_bytes());
+        if let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(1), write).await {
+            *active = Some(pipe);
+        }
     }
 
     fn set_resume_handle(&self, handle: ResumeHandle) -> Result<(), AgentError> {
@@ -849,6 +870,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 post_eof_exit_grace,
                 liveness: crate::agent::LivenessClock::default(),
                 launching: std::sync::atomic::AtomicBool::new(false),
+                fixed_tokens: Default::default(),
             });
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
             if let Some(handle) = initial_resume {
@@ -879,13 +901,17 @@ impl AgentAdapter for ClaudeCliAdapter {
             runtime.launching.store(true, Ordering::Relaxed);
             let launching = LaunchMark(&runtime.launching);
             let my_gen = input.turn_gen;
-            runtime.journal.record_user(&input)?;
             // A Momo-named conversation is not Claude Code's: its first turn starts a new Claude Code session.
             let resume_id = runtime
                 .journal
                 .current_resume_handle()
                 .map(|handle| handle.native_id)
                 .filter(|id| !is_pending_native_id(id));
+            if input.compact.is_some() && resume_id.is_none() {
+                super::finish_uncompacted(&runtime.event_tx, my_gen, input.turn_id).await;
+                return Ok(());
+            }
+            runtime.journal.record_user(&input)?;
             let launch = async {
                 let instructions = claude_instructions(&runtime.spec, Some(&input))
                     .filter(|_| resume_id.is_none())
@@ -961,15 +987,20 @@ impl AgentAdapter for ClaudeCliAdapter {
                     crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
                 let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
-                let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
-                let effective_prompt =
-                    crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
-                let effective_prompt = runtime.journal.instructions.relock().message(
-                    claude_instructions(&runtime.spec, Some(&input)),
-                    resume_id.is_some(),
-                    &input,
-                    effective_prompt,
-                );
+                // `/compact` is Claude Code's own command only as the whole message.
+                let effective_prompt = if let Some(focus) = &input.compact {
+                    format!("/compact {focus}").trim_end().to_owned()
+                } else {
+                    let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
+                    let effective_prompt =
+                        crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
+                    runtime.journal.instructions.relock().message(
+                        claude_instructions(&runtime.spec, Some(&input)),
+                        resume_id.is_some(),
+                        &input,
+                        effective_prompt,
+                    )
+                };
                 let mut stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
                     message: "claude CLI child stdin pipe unavailable".to_owned(),
                 })?;
@@ -1014,6 +1045,7 @@ impl AgentAdapter for ClaudeCliAdapter {
 
             let runtime_bg = Arc::clone(&runtime);
             let turn_id = input.turn_id.clone();
+            let compacts = input.compact.is_some();
             let handle = tokio::spawn(async move {
                 // A turn task that ends without its turn's end (a panic) still ends the turn.
                 let mut end_guard = TurnEndGuard {
@@ -1024,7 +1056,12 @@ impl AgentAdapter for ClaudeCliAdapter {
                 };
                 // Held until the turn's process has ended, then removed (with the MCP config file).
                 let _instructions = instructions;
-                let mut parser = ClaudeStreamParser::new();
+                let mut parser = if compacts {
+                    ClaudeStreamParser::for_compaction()
+                } else {
+                    ClaudeStreamParser::new()
+                }
+                .with_fixed_tokens(runtime_bg.fixed_tokens.load(Ordering::Relaxed));
                 let reader = BufReader::new(stdout);
                 let tx = runtime_bg.event_tx.clone();
                 let mut stream_interrupted = false;
@@ -1076,6 +1113,9 @@ impl AgentAdapter for ClaudeCliAdapter {
                     }
                 }
 
+                runtime_bg
+                    .fixed_tokens
+                    .store(parser.fixed_tokens(), Ordering::Relaxed);
                 runtime_bg.close_input(my_gen).await;
                 // If stdout timed out, terminate the hung process tree immediately; if stdout hit EOF
                 // normally, bound `child.wait()` so a hung teardown cannot block turn completion forever.
@@ -2544,6 +2584,88 @@ cat >/dev/null
         );
     }
 
+    /// The compaction the person asked for is Claude Code's own command, alone in its message, and no part of the
+    /// conversation: a reopened tab shows no message of it and what it left in the context.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_compaction_turn_sends_the_command_alone_and_leaves_no_message() {
+        use crate::agent::turn_state::NOTHING_TO_COMPACT;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let stdin_log = dir.path().join("stdin.log");
+        let capture = dir.path().join("compact.ndjson");
+        std::fs::write(&capture, include_str!("fixtures/claude/compact.ndjson")).unwrap();
+        let bin = write_fake_cli(
+            dir.path(),
+            "fake-claude-compact.sh",
+            &format!(
+                "#!/bin/sh\nIFS= read -r line\nprintf '%s\n' \"$line\" >> '{}'\ncat '{}'\n",
+                stdin_log.display(),
+                capture.display()
+            ),
+        );
+        let adapter = ClaudeCliAdapter::with_binary(&bin).with_journal_store(Arc::clone(&store));
+        let compact = |turn_gen| {
+            let mut input = TurnInput::text("");
+            input.turn_gen = Some(turn_gen);
+            input.compact = Some("keep the file names".into());
+            input
+        };
+        let ended = async |events: &mut crate::agent::adapter::AgentEventStream| {
+            let mut seen = Vec::new();
+            loop {
+                let (turn_gen, event) =
+                    tokio::time::timeout(Duration::from_secs(15), events.recv_tagged())
+                        .await
+                        .expect("the turn ends")
+                        .expect("events");
+                let last = matches!(event, AgentEvent::TurnFinished { .. });
+                seen.push((turn_gen, event));
+                if last {
+                    return seen;
+                }
+            }
+        };
+
+        // Nothing said yet: Claude Code is not even started.
+        let (fresh, mut events) =
+            start_session(&adapter, SessionSpec::new("tab-fresh", dir.path())).await;
+        adapter.send_turn(&fresh, compact(1)).await.unwrap();
+        let seen = ended(&mut events).await;
+        assert!(seen.iter().any(|(turn_gen, event)| *turn_gen == Some(1)
+            && matches!(event, AgentEvent::Error { code, .. } if code == NOTHING_TO_COMPACT)));
+        assert!(!stdin_log.exists());
+
+        let native = "d5d9a6be-18da-459d-9a46-a30ea7bf22be";
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let mut session = adapter
+            .resume(
+                ResumeHandle::new(backend, native),
+                SessionSpec::new("tab-compact", dir.path()),
+            )
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter.send_turn(&session, compact(2)).await.unwrap();
+        ended(&mut events).await;
+        let sent: Value =
+            serde_json::from_str(std::fs::read_to_string(&stdin_log).unwrap().trim()).unwrap();
+        assert_eq!(
+            sent["message"]["content"][0]["text"],
+            "/compact keep the file names"
+        );
+        assert!(adapter.session_messages(&session).await.is_empty());
+        let snapshot = store
+            .load(&crate::agent::journal::cli_journal_id(backend, native))
+            .unwrap();
+        assert!(snapshot.open_turn.is_none());
+        let reading = snapshot.context_reading().unwrap();
+        assert_eq!((reading.tokens, reading.estimated), (Some(2_973), true));
+        assert!(reading.compacted_at_ms.is_some());
+        adapter.stop(&mut session).await.unwrap();
+    }
+
     /// B4: a turn whose Claude Code process never started ends there as failed, on disk: a restart shows the message
     /// and why, and never revives it as a turn that was running.
     #[tokio::test]
@@ -2659,6 +2781,7 @@ cat >/dev/null
             post_eof_exit_grace: DEFAULT_POST_EOF_EXIT_GRACE,
             liveness: crate::agent::LivenessClock::default(),
             launching: std::sync::atomic::AtomicBool::new(false),
+            fixed_tokens: Default::default(),
         });
 
         let runtime_bg = Arc::clone(&runtime);

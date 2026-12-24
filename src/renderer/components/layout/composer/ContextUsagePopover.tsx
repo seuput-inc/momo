@@ -13,7 +13,7 @@ import type { RpcContextReportResult } from "../../../../shared/rpc-types";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { useCompactionPoints } from "../../../lib/compaction-limits";
-import { type ContextTone, contextTone, contextUsageView } from "../../../lib/context-usage";
+import { type ContextTone, contextTone, contextUsageView, formatWindow } from "../../../lib/context-usage";
 import { cx, formatTokens } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
@@ -62,8 +62,12 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 	const nativeBackend = useModelStore(state => state.nativeBackend);
 	const modelSelector = model ? `${model.provider}/${model.id}` : null;
 	const points = useCompactionPoints(sidecarReady && !nativeBackend, modelSelector);
-	/** Stock's resolved auto-compaction trigger for this model, in tokens; absent while auto-compaction is off. */
-	const compactAt = modelSelector ? points?.bySelector.get(modelSelector)?.tokens : undefined;
+	/** Where the tab compacts by itself, in tokens, as its backend resolves it; absent while it does not or does not say. */
+	const compactAt = nativeBackend
+		? contextUsage?.compactAt
+		: modelSelector
+			? points?.bySelector.get(modelSelector)?.tokens
+			: undefined;
 	const [open, setOpen] = useState(false);
 	const [pinned, setPinned] = useState(false);
 	const [anchor, setAnchor] = useState<AnchorPosition | null>(null);
@@ -254,7 +258,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 
 	const tone = contextTone(view, compactAt);
 	const used = formatTokens(usedTokens);
-	const capacity = formatTokens(contextWindow);
+	const capacity = formatWindow(contextWindow);
 	const percentRounded = Math.round(percent);
 	const label = !hasReading
 		? t("contextUsage.noReading")

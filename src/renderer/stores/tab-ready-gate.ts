@@ -39,14 +39,23 @@ export function tabReady(tabId: string): Promise<void> | null {
 // wait with that attempt so concurrent sends cannot start one another's clocks.
 const heldTurns = new WeakMap<Promise<unknown>, Promise<void>>();
 
-export function deferTurn<T>(ready: Promise<void>, dispatch: () => Promise<T>): Promise<T> {
+/** When a tab's compaction before a model switch ended, `Infinity` while it runs. It takes the time it takes. */
+export const compactedUntil = new Map<string | null, number>();
+
+export function deferTurn<T>(tabId: string, ready: Promise<void>, dispatch: () => Promise<T>): Promise<T> {
 	// One bound for the entire selection flush and startup, independent of the
 	// receipt clock. A late selection must never dispatch an abandoned prompt.
 	const limit = Promise.withResolvers<void>();
-	const timer = setTimeout(
-		() => limit.reject(codedError("sidecar_not_ready", "The session did not become ready for the turn")),
-		READY_WAIT_CAP_MS,
-	);
+	const since = Date.now();
+	let timer: ReturnType<typeof setTimeout>;
+	const wait = (left: number) => {
+		timer = setTimeout(() => {
+			const more = Math.max(since, compactedUntil.get(tabId) ?? 0) + READY_WAIT_CAP_MS - Date.now();
+			if (more > 0) wait(Math.min(more, READY_WAIT_CAP_MS));
+			else limit.reject(codedError("sidecar_not_ready", "The session did not become ready for the turn"));
+		}, left);
+	};
+	wait(READY_WAIT_CAP_MS);
 	const gate = Promise.race([ready, limit.promise]).finally(() => clearTimeout(timer));
 	const reply = gate.then(dispatch);
 	heldTurns.set(reply, gate);

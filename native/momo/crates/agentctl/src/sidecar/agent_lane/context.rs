@@ -8,12 +8,13 @@
 
 use serde_json::{Value, json};
 
+use crate::agent::context_window::estimate_tokens;
 use crate::agent::journal::ContextReading;
 use crate::agent::message_usage::uncached_input_tokens;
 pub(super) use crate::agent::message_usage::{message_usage_json, prompt_tokens_of, total_tokens};
+use crate::agent::types::{BackendId, TokenUsage, UsageScope};
 #[cfg(test)]
-use crate::agent::types::DirectApiProvider;
-use crate::agent::types::{BackendId, ProviderCliKind, TokenUsage};
+use crate::agent::types::{DirectApiProvider, ProviderCliKind};
 
 /// Matches `resources/gui-bridge/context-inspect-core.ts` `PREVIEW_MAX_CHARS`.
 pub(super) const PREVIEW_MAX_CHARS: usize = 32_000;
@@ -41,16 +42,18 @@ impl ContextUsageTracker {
         *self = Self::default();
     }
 
-    /// Drops the cached runtime context window when the active model changes.
+    /// Drops the window and the compaction point of a model that is no longer the active one.
     pub(super) fn clear_runtime_context_window(&mut self) {
         self.reading.window = None;
+        self.reading.compact_at = None;
     }
 
     /// Drops backend-specific runtime context readings when switching to another backend/account
     /// while preserving cumulative session stats.
     pub(super) fn on_backend_switched(&mut self) {
-        self.reading.window = None;
+        self.clear_runtime_context_window();
         self.reading.tokens = None;
+        self.reading.estimated = false;
         self.last_request_usage = None;
     }
 
@@ -60,8 +63,26 @@ impl ContextUsageTracker {
         self.reading.on_compacted(now_ms);
     }
 
+    /// Whether `usage` can only follow a compaction nobody reported: the context it measured is little more than half
+    /// of the one before, which otherwise only grows. agy folds a long conversation without a word.
+    pub(super) fn shows_a_fold(&self, usage: &TokenUsage) -> bool {
+        self.measured()
+            .zip(usage.context_tokens)
+            .is_some_and(|(before, now)| before >= 50_000 && now > 0 && now < before / 10 * 6)
+    }
+
     pub(super) fn runtime_context_window(&self) -> Option<u64> {
         self.reading.window
+    }
+
+    /// The occupancy the backend measured with its last request, if nothing has replaced that context since.
+    pub(super) fn measured(&self) -> Option<u64> {
+        self.reading.tokens.filter(|_| !self.reading.estimated)
+    }
+
+    /// Where the backend compacts by itself, as far as it said and does.
+    pub(super) fn compact_at(&self) -> Option<u64> {
+        self.reading.compact_at.filter(|&at| at > 0)
     }
 
     pub(super) fn cumulative(&self) -> &TokenUsage {
@@ -95,7 +116,9 @@ impl ContextUsageTracker {
         // Monetary totals are settled by the lane, including late provider deltas.
         self.reading.observe(usage);
 
-        if total_tokens(backend, usage) > 0 {
+        if usage.scope == Some(UsageScope::Subagent) {
+            // Billed above, but the conversation's latest request is still its own.
+        } else if total_tokens(backend, usage) > 0 {
             self.last_request_usage = Some(usage.clone());
         } else if let Some(cost) = usage.cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
             self.last_request_usage
@@ -107,87 +130,6 @@ impl ContextUsageTracker {
     pub(super) fn last_message_usage_json(&self, backend: BackendId) -> Option<Value> {
         message_usage_json(backend, self.last_request_usage.as_ref()?).map(Value::Object)
     }
-}
-
-/// Fallback context window sizes for well-known model families when neither the backend
-/// runtime nor the account model catalog published `contextWindow`.
-///
-/// Unknown/custom model IDs return `None` so the UI honestly reports unknown capacity.
-pub(super) fn known_context_window(
-    backend: BackendId,
-    _provider: Option<&str>,
-    model_id: &str,
-) -> Option<u64> {
-    let raw = model_id.trim().to_ascii_lowercase();
-    if raw.is_empty() {
-        return None;
-    }
-    if raw.contains("[1m]") {
-        return Some(1_000_000);
-    }
-    // Strip OpenRouter-style `vendor/` prefix if present.
-    let id = raw.rsplit_once('/').map_or(raw.as_str(), |(_, rest)| rest);
-
-    if id.starts_with("gemini-1.5-pro") {
-        return Some(2_000_000);
-    }
-    if id.starts_with("gemini-") {
-        return Some(1_000_000);
-    }
-
-    if id.starts_with("claude-") {
-        let is_claude_5 = [
-            "claude-opus-5",
-            "claude-sonnet-5",
-            "claude-haiku-5",
-            "claude-fable-5",
-            "claude-5",
-        ]
-        .iter()
-        .any(|prefix| id.starts_with(prefix));
-        if is_claude_5 {
-            return Some(1_000_000);
-        }
-        if matches!(backend, BackendId::ProviderCli(ProviderCliKind::ClaudeCode))
-            && (id.contains("4-6") || id.contains("4.6"))
-        {
-            return Some(1_000_000);
-        }
-        return Some(200_000);
-    }
-    if matches!(backend, BackendId::ProviderCli(ProviderCliKind::ClaudeCode))
-        && matches!(id, "opus" | "sonnet" | "haiku" | "fable" | "default")
-    {
-        return Some(1_000_000);
-    }
-
-    if id.starts_with("gpt-4.1") {
-        return Some(1_047_576);
-    }
-    if id.starts_with("gpt-4o") {
-        return Some(128_000);
-    }
-    if id.starts_with("gpt-5") || id.starts_with("gpt-6") || id.starts_with("codex-") {
-        return Some(272_000);
-    }
-    if id.starts_with("o1") || id.starts_with("o3") || id.starts_with("o4") {
-        return Some(200_000);
-    }
-
-    None
-}
-
-/// Lightweight UTF-8 / CJK-aware token estimator:
-/// ASCII characters average ~4 chars/token; non-ASCII (Korean, CJK, symbols) average ~1.33 chars/token.
-pub(super) fn estimate_tokens(text: &str) -> u64 {
-    if text.is_empty() {
-        return 0;
-    }
-    let mut quarters: u64 = 0;
-    for ch in text.chars() {
-        quarters = quarters.saturating_add(if (ch as u32) < 0x80 { 1 } else { 3 });
-    }
-    quarters.div_ceil(4)
 }
 
 #[derive(Clone, Debug)]
@@ -282,12 +224,18 @@ pub(super) struct ContextSnapshot {
     pub context_window: u64,
     pub used_tokens: u64,
     pub anchored: bool,
+    pub compact_at: Option<u64>,
     pub categories: ContextCategoryTotals,
     pub entries: Vec<ContextEntryRecord>,
 }
 
 /// The brief state and the detailed report use the same numerator and capacity.
-pub(super) fn context_usage_json(used: u64, window: u64, anchored: bool) -> Option<Value> {
+pub(super) fn context_usage_json(
+    used: u64,
+    window: u64,
+    anchored: bool,
+    compact_at: Option<u64>,
+) -> Option<Value> {
     if used == 0 && !anchored {
         return None;
     }
@@ -296,12 +244,26 @@ pub(super) fn context_usage_json(used: u64, window: u64, anchored: bool) -> Opti
     } else {
         0.0
     };
-    Some(json!({"tokens": used, "anchored": anchored, "contextWindow": window, "percent": percent}))
+    let mut usage = json!({
+        "tokens": used,
+        "anchored": anchored,
+        "contextWindow": window,
+        "percent": percent,
+    });
+    if let Some(at) = compact_at {
+        usage["compactAt"] = json!(at);
+    }
+    Some(usage)
 }
 
 impl ContextSnapshot {
     pub(super) fn context_usage_json(&self) -> Option<Value> {
-        context_usage_json(self.used_tokens, self.context_window, self.anchored)
+        context_usage_json(
+            self.used_tokens,
+            self.context_window,
+            self.anchored,
+            self.compact_at,
+        )
     }
 
     /// `get_context_report` (`RpcContextReportResult`).
@@ -447,7 +409,12 @@ pub(super) fn build_context_snapshot(
     }
 
     let estimated_total = categories.sum();
-    let (used_tokens, anchored) = match tracker.reading.tokens {
+    // What a compaction left is the backend's estimate, which counts none of the messages that followed it.
+    let reading = tracker.measured().or_else(|| {
+        let left = tracker.reading.tokens?;
+        (left > estimated_total).then_some(left)
+    });
+    let (used_tokens, anchored) = match reading {
         Some(actual) => {
             if actual > estimated_total {
                 let overhead = actual.saturating_sub(estimated_total);
@@ -497,7 +464,7 @@ pub(super) fn build_context_snapshot(
             } else if actual < estimated_total {
                 categories.scale_to(actual);
             }
-            (actual, true)
+            (actual, !tracker.reading.estimated)
         }
         _ => (estimated_total, false),
     };
@@ -507,6 +474,7 @@ pub(super) fn build_context_snapshot(
         context_window,
         used_tokens,
         anchored,
+        compact_at: tracker.compact_at(),
         categories,
         entries,
     }
@@ -724,6 +692,26 @@ mod tests {
     }
 
     #[test]
+    fn a_subagents_call_is_billed_and_never_the_conversations_latest_request() {
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let mut tracker = ContextUsageTracker::default();
+        let scoped = |scope, reading| TokenUsage {
+            scope: Some(scope),
+            ..reading
+        };
+        let own = scoped(UsageScope::Request, usage(100, 40_000, 50, 0, Some(40_150)));
+        tracker.observe(claude, &own);
+        let subagent = scoped(UsageScope::Subagent, usage(3_000, 0, 10, 0, None));
+        tracker.observe(claude, &subagent);
+        assert_eq!(
+            tracker.last_message_usage_json(claude),
+            Some(json!({"input": 100, "output": 50, "cacheRead": 40_000, "cacheWrite": 0}))
+        );
+        assert_eq!(tracker.cumulative().input_tokens, 3_100);
+        assert_eq!(tracker.measured(), Some(40_150));
+    }
+
+    #[test]
     fn a_tool_loops_context_is_its_latest_call_never_the_sum() {
         for backend in [
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
@@ -832,6 +820,64 @@ mod tests {
             after.used_tokens,
             estimate_tokens(&message_preview_text(&history[3])) + 4
         );
+    }
+
+    #[test]
+    fn what_a_compaction_left_is_an_estimate_until_the_next_request() {
+        let mut tracker = ContextUsageTracker::default();
+        tracker.observe(
+            AGY,
+            &TokenUsage {
+                context_tokens: Some(900_000),
+                compact_at: Some(850_000),
+                ..TokenUsage::default()
+            },
+        );
+        tracker.on_compacted(4_000);
+        tracker.observe(AGY, &TokenUsage::left_by_compaction(30_000));
+        let left = snapshot(&tracker, &[text_message("user", "next", 5_000)]);
+        assert_eq!((left.used_tokens, left.anchored), (30_000, false));
+        assert_eq!(left.context_usage_json().unwrap()["compactAt"], 850_000);
+        let long = text_message("user", &"x".repeat(400_000), 6_000);
+        assert!(snapshot(&tracker, &[long]).used_tokens > 60_000);
+
+        tracker.observe(AGY, &usage(41_000, 0, 0, 0, Some(41_000)));
+        let measured = snapshot(&tracker, &[]);
+        assert_eq!((measured.used_tokens, measured.anchored), (41_000, true));
+
+        // One that does not compact by itself has no point, and another model's is not known.
+        let never = TokenUsage {
+            compact_at: Some(0),
+            ..TokenUsage::default()
+        };
+        tracker.observe(AGY, &never);
+        assert_eq!(tracker.compact_at(), None);
+        tracker.observe(
+            AGY,
+            &TokenUsage {
+                compact_at: Some(850_000),
+                ..never
+            },
+        );
+        tracker.clear_runtime_context_window();
+        assert_eq!(tracker.compact_at(), None);
+    }
+
+    #[test]
+    fn half_the_context_gone_shows_a_compaction_nobody_reported() {
+        let mut tracker = ContextUsageTracker::default();
+        let held = |tokens| usage(0, 0, 0, 0, Some(tokens));
+        assert!(!tracker.shows_a_fold(&held(20_000)));
+        tracker.observe(AGY, &held(980_000));
+        assert!(!tracker.shows_a_fold(&held(990_000)));
+        // Dropping old tool output, or another model's tokenizer, is no fold; a turn's sum measures nothing.
+        assert!(!tracker.shows_a_fold(&held(700_000)));
+        assert!(!tracker.shows_a_fold(&usage(90_000, 0, 100, 0, None)));
+        assert!(!tracker.shows_a_fold(&held(0)));
+        assert!(tracker.shows_a_fold(&held(338_000)));
+        // A short conversation may shrink for any reason.
+        tracker.observe(AGY, &held(40_000));
+        assert!(!tracker.shows_a_fold(&held(12_000)));
     }
 
     #[test]
