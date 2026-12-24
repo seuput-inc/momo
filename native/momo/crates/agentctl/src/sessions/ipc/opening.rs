@@ -49,10 +49,10 @@ pub async fn native_resume(
 }
 
 pub(super) async fn stock_row(index: &Binding, path: &str) -> Result<Option<Value>, Fault> {
-    let directory = stock(index, "sessions.list_directory", path, None).await?;
-    Ok(directory
+    let rows = stock(index, "sessions.row", path, None).await?;
+    Ok(rows
         .as_array()
-        .ok_or_else(|| Fault::new("sessions_unavailable", "Invalid session directory"))?
+        .ok_or_else(|| Fault::new("sessions_unavailable", "Invalid session row"))?
         .iter()
         .find(|row| {
             row["path"]

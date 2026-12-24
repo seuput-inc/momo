@@ -138,3 +138,78 @@ describe("stock helper first-prompt fill", () => {
 		await expect.poll(() => stderr().match(/first-prompt fill unavailable/g)?.length).toBe(1);
 	});
 });
+
+describe("stock helper picks of one saved session", () => {
+	const stock = ompPackageRoot(INSTALLED_OMP);
+
+	it("answers a pick's row and tail while a scan of every session still runs", async () => {
+		const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-pick-")));
+		tempDirs.push(dir);
+		const root = path.join(dir, "node_modules", "@oh-my-pi", "pi-coding-agent");
+		await fs.mkdir(root, { recursive: true });
+		const sessionsRoot = path.join(dir, "sessions");
+		const file = path.join(sessionsRoot, "-project", "a.jsonl");
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, "");
+		await fs.writeFile(
+			path.join(root, "package.json"),
+			JSON.stringify({
+				name: "@oh-my-pi/pi-coding-agent",
+				type: "module",
+				exports: {
+					"./session/session-listing": "./stock.ts",
+					"./session/session-storage": "./stock.ts",
+					"./session/session-loader": "./stock.ts",
+				},
+			}),
+		);
+		// The scan never ends; the folder's own listing names what its storage lists.
+		await fs.writeFile(
+			path.join(root, "stock.ts"),
+			`export class FileSessionStorage { listFilesSync(dir) { return ["a", "b"].map(name => dir + "/" + name + ".jsonl"); } }
+export const listAllSessions = () => new Promise(() => {});
+export const listSessionsReadOnly = async (dir, storage) =>
+	storage.listFilesSync(dir, "*.jsonl").map(path => ({ path, firstMessage: "hi", size: 1, modified: "2026-01-01T00:00:00Z" }));
+export const loadSessionMessagesReadOnly = async () => [{ role: "user", content: "last" }];
+`,
+		);
+		const { input } = startHelper(root);
+		const child = children.at(-1)!;
+		const ask = async (id: number, method: string) => {
+			const reply = once(input, "line");
+			child.stdin.write(`${JSON.stringify({ id, method, params: { sessionsRoot, sessionPath: file } })}\n`);
+			return JSON.parse(String((await reply)[0]));
+		};
+		child.stdin.write(`${JSON.stringify({ id: 1, method: "sessions.list", params: { sessionsRoot } })}\n`);
+		expect(await ask(2, "sessions.row")).toMatchObject({ id: 2, result: [{ path: file, firstMessage: "hi" }] });
+		expect(await ask(3, "sessions.tail")).toEqual({ id: 3, result: [{ role: "user", content: "last" }] });
+	});
+
+	it.skipIf(!stock)("projects the row the whole list has for that file, and only that one", async () => {
+		const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-row-")));
+		tempDirs.push(dir);
+		const sessionsRoot = path.join(dir, "sessions");
+		const folder = path.join(sessionsRoot, "-project");
+		await fs.mkdir(folder, { recursive: true });
+		const timestamp = "2026-12-22T00:00:00.000Z";
+		for (const id of ["one", "two", "three"]) {
+			const entries = [
+				{ type: "session", id, cwd: folder, version: 3, timestamp },
+				{ type: "message", id: "m", parentId: null, timestamp, message: { role: "user", content: `ask ${id}` } },
+			];
+			await fs.writeFile(
+				path.join(folder, `2026-12-22T00-00-00-000Z_${id}.jsonl`),
+				`${entries.map(entry => JSON.stringify(entry)).join("\n")}\n`,
+			);
+		}
+		const { input } = startHelper(stock!);
+		const child = children.at(-1)!;
+		const all = (await request(input, 1, sessionsRoot)) as { result: { path: string; id: string }[] };
+		const two = all.result.find(row => row.id === "two")!;
+		const reply = once(input, "line");
+		child.stdin.write(
+			`${JSON.stringify({ id: 2, method: "sessions.row", params: { sessionsRoot, sessionPath: two.path } })}\n`,
+		);
+		expect(JSON.parse(String((await reply)[0]))).toEqual({ id: 2, result: [two] });
+	});
+});

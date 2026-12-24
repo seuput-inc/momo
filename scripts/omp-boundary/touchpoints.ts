@@ -2000,7 +2000,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "helper",
 		contract: "internal",
 		summary:
-			"Lists and deletes stored sessions through stock's session-listing (`listAllSessions`, `listSessionsReadOnly`) and `FileSessionStorage.deleteSessionWithArtifacts`.",
+			"Lists and deletes stored sessions through stock's session-listing (`listAllSessions`, `listSessionsReadOnly`) and `FileSessionStorage.deleteSessionWithArtifacts`. An open asks for one file's row: `listSessionsReadOnly` over a storage whose `listFilesSync` names only that file.",
 		files: [
 			"resources/gui-bridge/stock-helper/sessions.ts",
 			"native/momo/crates/agentctl/src/sessions/activity.rs",
@@ -2012,6 +2012,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"listAllSessions",
 			"listSessionsReadOnly",
 			"FileSessionStorage.deleteSessionWithArtifacts",
+			"FileSessionStorage.listFilesSync",
 		],
 		tests: ["scripts/tooling/stock-helper-sessions.test.ts"],
 	},
