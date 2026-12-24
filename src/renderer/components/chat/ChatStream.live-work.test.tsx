@@ -144,7 +144,11 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 	expect(card?.hasAttribute("data-card")).toBe(false);
 	expect(card?.querySelector(".omp-work-usage")?.textContent).toBe("660 tokens · ~$0.12");
 	const header = card?.querySelector<HTMLButtonElement>(".omp-execution-group-header");
-	expect(header?.textContent).toContain("Thinking · 4 tools · 1 skill");
+	const counts = [...(header?.querySelectorAll(".omp-summary-part") ?? [])];
+	expect(counts.map(part => part.querySelector(".sr-only")?.textContent)).toEqual(["1 thought", "4 tools", "1 skill"]);
+	expect(counts.map(part => part.querySelector("[data-count]")?.getAttribute("data-count"))).toEqual(["1", "4", "1"]);
+	expect(header?.querySelectorAll(".omp-summary-part [aria-hidden] > svg")).toHaveLength(3);
+	expect(header?.getAttribute("aria-label")).toMatch(/^.*1 thought · 4 tools · 1 skill · /);
 	expect(header?.getAttribute("aria-expanded")).toBe("false");
 	expect(card?.querySelector(".omp-live-step[data-compact]")).not.toBeNull();
 	expect(card?.querySelector(".omp-process-group, .omp-tool-header")).toBeNull();
@@ -703,6 +707,10 @@ describe("an omp turn's work card", () => {
 			[...host.querySelectorAll(".omp-process-group [data-tool-call-id]")].map(row =>
 				row.getAttribute("data-tool-call-id"),
 			);
+		const cut = () =>
+			[...host.querySelectorAll("[data-step-peek][inert] [data-tool-call-id]")].map(row =>
+				row.getAttribute("data-tool-call-id"),
+			);
 		const thinking = () => host.querySelector(".omp-thinking-state")?.textContent;
 		await play([
 			{ type: "turn_start" },
@@ -712,19 +720,21 @@ describe("an omp turn's work card", () => {
 			await act(async () => useMessagesStore.setState({ streamingText }));
 			expect(host.querySelector(".omp-streaming")?.textContent?.trim() ?? "").toBe("");
 			expect(thinking(), streamingText).toContain("Thinking");
-			expect(listed()).toEqual(ids.slice(-2));
+			expect(listed()).toEqual(ids.slice(-3));
+			expect(cut()).toEqual(["two"]);
 		}
 		await act(async () => useMessagesStore.setState({ streamingText: "The build passed." }));
 		expect(host.querySelector(".omp-streaming")?.textContent).toContain("The build passed.");
 		expect(transcript().running).toBe(true);
 		expect(thinking()).toBeUndefined();
-		expect(listed()).toEqual(ids.slice(-3));
+		expect(listed()).toEqual(ids);
+		expect(cut()).toEqual(["one"]);
 		await act(async () => useMessagesStore.setState({ streamingText: "" }));
 		expect(host.querySelector(".omp-streaming")).toBeNull();
 		expect(thinking()).toContain("Thinking");
 	});
 
-	it("budgets one of three rows for idle progress and opens the full list after completion", async () => {
+	it("budgets one of three whole rows for idle progress, cuts a fourth in half and opens the full list after completion", async () => {
 		await open();
 		await play(frames.slice(0, upTo(frames, isType("message_end"))));
 		const ids: string[] = [];
@@ -742,7 +752,8 @@ describe("an omp turn's work card", () => {
 				[...host.querySelectorAll(".omp-process-group [data-tool-call-id]")].map(row =>
 					row.getAttribute("data-tool-call-id"),
 				),
-			).toEqual(ids.slice(-3));
+			).toEqual(ids.slice(-4));
+			expect(host.querySelectorAll("[data-step-peek]")).toHaveLength(index > 3 ? 1 : 0);
 			expect(host.querySelector(`[data-tool-call-id="${id}"] [data-step-state="running"]`)).not.toBeNull();
 			await play([
 				{
@@ -755,12 +766,13 @@ describe("an omp turn's work card", () => {
 				{ type: "message_end", message: { ...result, timestamp: now + 2 * index, toolCallId: id } },
 			]);
 			expect(host.querySelectorAll(".omp-thinking-state")).toHaveLength(1);
-			expect(host.querySelectorAll(".omp-process-group > *")).toHaveLength(Math.min(index + 1, 3));
+			expect(host.querySelectorAll(".omp-process-group > *")).toHaveLength(Math.min(index + 1, 4));
+			expect(host.querySelectorAll("[data-step-peek]")).toHaveLength(index > 2 ? 1 : 0);
 			expect(
 				[...host.querySelectorAll(".omp-process-group [data-tool-call-id]")].map(row =>
 					row.getAttribute("data-tool-call-id"),
 				),
-			).toEqual(ids.slice(-2));
+			).toEqual(ids.slice(-3));
 		}
 		stream.served = [...useMessagesStore.getState().messages, { ...reply, timestamp: now + 11 }];
 		await play([

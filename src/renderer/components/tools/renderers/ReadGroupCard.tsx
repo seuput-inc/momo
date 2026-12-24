@@ -18,6 +18,7 @@ import {
 	AFTER_INTENT_CLASS,
 	ROW_VERB_CLASS,
 	type RunningIndicator,
+	SCROLL_ROWS,
 	type StepThoughts,
 	ThoughtCount,
 	TOOL_ROW_CLASS,
@@ -128,7 +129,10 @@ export function ReadGroupCard({
 				</span>
 			</DisclosureButton>
 			<Collapse className="flow-root" open={open}>
-				<div className="omp-read-group-body">
+				<div
+					className="omp-read-group-body omp-step-scroll"
+					data-scroll={entries.length >= SCROLL_ROWS || undefined}
+				>
 					{thoughts?.body}
 					{entries.map(entry => (
 						<ToolCard

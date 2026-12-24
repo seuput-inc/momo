@@ -91,6 +91,9 @@ export type RunningIndicator = "spinner" | "dot";
 export const TOOL_ROW_CLASS =
 	"omp-tool-header group/tool-line flex min-h-6.5 w-full min-w-0 items-center gap-2 rounded-(--sc-radius-md) text-start text-sc-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--sc-focus-ring) focus-visible:ring-inset";
 
+/** From this many rows an open list in a work card scrolls inside the card instead of pushing the transcript away. */
+export const SCROLL_ROWS = 10;
+
 /** A step row's own words (its intent or the tool's name): faint, brightening while the row is hovered. */
 export const ROW_VERB_CLASS =
 	"text-(--sc-text-subtle) transition-colors duration-(--sc-duration-fast) group-hover/tool-line:text-(--sc-text)";

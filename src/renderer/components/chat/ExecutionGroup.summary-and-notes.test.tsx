@@ -80,27 +80,25 @@ describe("summary row on a narrow card", () => {
 		);
 		const line = container.querySelector(".omp-summary-line");
 		const parts = [...(line?.querySelectorAll(".omp-summary-part") ?? [])].map(part => part.textContent);
-		expect(parts).toEqual([...(turnGoal ? ["16s"] : []), "Edited 1 file and ran 1 command"]);
+		expect(parts).toEqual([...(turnGoal ? ["16s"] : []), "2 tools"]);
 		expect(line?.querySelector(".omp-output-meter")).toBeNull();
 		const usage = container.querySelector(".omp-work-metrics > .omp-work-usage");
 		expect(usage?.textContent).toBe("408 tokens · $0.12");
 		expect(usage?.getAttribute("title")).toContain("avg 46 tok/s");
 		expect(usage?.nextElementSibling?.hasAttribute("data-work-finding")).toBe(true);
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
-			"Edited 1 file and ran 1 command",
-		);
+		expect(line?.querySelector("[title]")?.getAttribute("title")).toBe("2 tools · Edited 1 file and ran 1 command");
 		const box = rule(".omp-summary-line");
 		expect(box).toContain("flex-wrap: wrap");
-		expect(box).toContain("height: 1lh");
-		expect(box).toContain("overflow: hidden");
+		// A fixed height would hide the counts that wrap.
+		expect(box).not.toMatch(/height|overflow/);
 		expect(rule(".omp-summary-line .omp-execution-group-summary")).toContain("display: contents");
 		expect(rule(".omp-summary-part")).toContain("white-space: nowrap");
 		const label = container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label");
 		expect(label?.match(/16s/g)).toHaveLength(1);
 		expect(label).toBe(
 			turnGoal
-				? "16s · Edited 1 file and ran 1 command. Steps: 1 file changed · 1 command"
-				: "Edited 1 file and ran 1 command. Steps: 1 file changed · 1 command · 16s",
+				? "16s · 2 tools · Edited 1 file and ran 1 command. Steps: 1 file changed · 1 command"
+				: "2 tools · Edited 1 file and ran 1 command. Steps: 1 file changed · 1 command · 16s",
 		);
 	});
 });

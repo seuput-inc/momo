@@ -1,4 +1,4 @@
-import { BookOpen, Brain, ChevronRight, type LucideIcon } from "lucide-react";
+import { BookMarked, BookOpen, Bot, Brain, ChevronRight, ListChecks, type LucideIcon, Wrench } from "lucide-react";
 import {
 	type ComponentPropsWithRef,
 	type ReactNode,
@@ -11,7 +11,7 @@ import {
 } from "react";
 import { checkKind, commandProgram } from "../../../../resources/gui-bridge/command-verdict-core";
 import { formatChatDuration } from "../../../shared/chat/duration";
-import { toolRunSentence } from "../../../shared/chat/tool-run-sentence";
+import { type ToolRunCall, toolRunCategory, toolRunSentence } from "../../../shared/chat/tool-run-sentence";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { githubItemLink } from "../../../shared/session-links";
 import { useFrameSelector } from "../../hooks/use-frame-selector";
@@ -29,7 +29,7 @@ import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { Badge, CopyButton } from "../common";
+import { CopyButton } from "../common";
 import { sessionCost } from "../layout/session-metrics";
 import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer";
 import { getToolActivity } from "../tools/index";
@@ -62,7 +62,8 @@ interface ExecutionGroupProps {
 	/** The group's reasoning is streaming right now (live step preview). */
 	thinkingLive?: boolean;
 	answering?: boolean;
-	hasReasoning?: boolean;
+	/** Thinking blocks the open list shows. */
+	thoughtCount?: number;
 	/** Timestamp of stock's empty aborted reply after this group. */
 	stoppedAt?: number;
 	todoSnapshots?: readonly TodoSnapshot[];
@@ -136,7 +137,7 @@ export function ExecutionGroup({
 	toolCallIds,
 	thinkingLive = false,
 	answering = false,
-	hasReasoning,
+	thoughtCount = 0,
 	stoppedAt,
 	todoSnapshots,
 	notes,
@@ -338,39 +339,57 @@ export function ExecutionGroup({
 	let unnamedSkills = 0;
 	let memoryCalls = 0;
 	let toolCount = 0;
+	let agentCalls = 0;
+	// The calls the run sentence names. A device call goes by its device (`write xd://lsp` is a lookup, not an edit).
+	// agent-desktop's calls are the desktop steps before it, and a read of `xd://<tool>` docs is no file read.
+	const namedCalls: ToolRunCall[] = [];
 	for (const [, entry] of groupEntries) {
 		if (isSkippedWork(entry)) continue;
+		const name = (entry.toolName === "write" && xdevWriteTarget(entry.args)) || entry.toolName;
+		if (toolRunCategory(name) === "agents") {
+			agentCalls++;
+			continue;
+		}
 		toolCount++;
 		const activity = learningActivity(entry.toolName, entry.args);
 		if (activity?.kind === "memory") memoryCalls++;
 		else if (activity?.kind === "skill") {
 			if (activity.target) skillNames.add(activity.target);
 			else unnamedSkills++;
-		}
+		} else if (!agentDesktopCall(entry.toolName, entry.args) && !isToolDocsRead(entry))
+			namedCalls.push({ name, command: entry.args.command ?? entry.args.cmd });
 	}
 	const skillCount = skillNames.size + unnamedSkills;
-	const shownParts: { label: string; icon?: LucideIcon; count?: number }[] = [];
-	const hasLearning = skillCount > 0 || memoryCalls > 0;
-	if (hasLearning && toolCount) {
-		shownParts.push({ label: t("chat.work.toolsOnly", { tools: toolCount, plural: toolCount === 1 ? "" : "s" }) });
-	}
-	if (skillCount) {
-		const label = t("chat.work.skillCount", { count: skillCount, plural: skillCount === 1 ? "" : "s" });
-		shownParts.push({ label, icon: BookOpen, count: skillCount });
-		say(label);
-	}
-	if (memoryCalls) {
-		const label = t("chat.work.memoryCount", { count: memoryCalls, plural: memoryCalls === 1 ? "" : "s" });
-		shownParts.push({ label, icon: Brain, count: memoryCalls });
-		say(label);
-	}
+	// One call can start several agents. A call that started none still counts as one.
+	const agentCount = agents.length || agentCalls;
+	// The head draws every activity as an icon and its count. The words are its tooltip and accessible name.
+	const activities: { icon: LucideIcon; count: number; label: string; title?: string }[] = [];
+	const count = (icon: LucideIcon, count: number, label: string, title?: string) => {
+		if (count) activities.push({ icon, count, label, title });
+	};
+	// What the calls did, in first-use order (Orca's `NativeChatToolRun`).
+	const toolDetail = inlineSteps
+		? ""
+		: [desktopFact, toolRunSentence(namedCalls, { live: false }, runSentenceWords(t))].filter(Boolean).join(" · ");
+	count(Brain, thoughtCount, t("chat.work.thoughts", { count: thoughtCount }));
+	const toolLabel = t("chat.work.toolsOnly", { tools: toolCount, plural: toolCount === 1 ? "" : "s" });
+	count(Wrench, toolCount, toolLabel, toolDetail && `${toolLabel} · ${toolDetail}`);
+	const skillLabel = t("chat.work.skillCount", { count: skillCount });
+	count(BookOpen, skillCount, skillLabel);
+	if (skillCount) say(skillLabel);
+	const memoryLabel = t("chat.work.memoryCount", { count: memoryCalls });
+	count(BookMarked, memoryCalls, memoryLabel);
+	if (memoryCalls) say(memoryLabel);
+	count(Bot, agentCount, t("chat.work.agentsDone", { count: agentCount }));
+	const stepLabel = t("chat.work.stepCount", { total: totalSteps, plural });
+	if (!activities.length) activities.push({ icon: ListChecks, count: totalSteps, label: stepLabel });
 	// A card that produced nothing names what it read and searched among its facts (the button's name, Copy summary);
-	// its head says the same in Orca's sentence.
+	// its tools count says the same in Orca's sentence.
 	if (facts.length === produced) {
 		if (desktopFact) say(desktopFact);
 		if (reads) say(t("chat.process.kind.read", { count: reads }));
 		if (searches) say(t("chat.process.kind.search", { count: searches, plural: searches === 1 ? "" : "es" }));
-		if (facts.length === produced) say(t("chat.work.stepCount", { total: totalSteps, plural }));
+		if (facts.length === produced) say(stepLabel);
 	}
 	const summary = facts.join(" · ");
 	const spanMs = messageSpanMs || toolSpanMs;
@@ -387,29 +406,6 @@ export function ExecutionGroup({
 				{ duration },
 			)
 		: undefined;
-	// Orca's run header (`NativeChatToolRun`): what the calls did, in first-use order, instead of a step count. A device
-	// call is named by its device (`write xd://lsp` is a lookup, not an edit); agent-desktop's calls are the desktop
-	// steps before it, and a read of `xd://<tool>` docs is no file read.
-	if (!inlineSteps && !hasLearning) {
-		const runSentence = toolRunSentence(
-			groupEntries.flatMap(([, entry]) =>
-				isSkippedWork(entry) || agentDesktopCall(entry.toolName, entry.args) || isToolDocsRead(entry)
-					? []
-					: [
-							{
-								name: (entry.toolName === "write" && xdevWriteTarget(entry.args)) || entry.toolName,
-								command: entry.args.command ?? entry.args.cmd,
-							},
-						],
-			),
-			{ live: false },
-			runSentenceWords(t),
-		);
-		if (desktopFact) shownParts.push({ label: desktopFact });
-		if (runSentence) shownParts.push({ label: runSentence });
-		if (!shownParts.length) shownParts.push({ label: t("chat.work.stepCount", { total: totalSteps, plural }) });
-	}
-	if (hasReasoning && toolCount) shownParts.unshift({ label: t("chat.work.thinking") });
 	const commandFailures = verdict.failedCommands.filter(command => !checkKind(command.command));
 	// A failure whose call said nothing is named by that call, so the chip never reads a bare "Error".
 	const failedCall = verdict.error?.cause
@@ -451,7 +447,7 @@ export function ExecutionGroup({
 	const toggleDuration = headline === turnStatus ? null : duration;
 	const lanes = new Set(agents.map(agent => agent.id));
 	const shownNotes = notes?.filter(note => !settlesLanesOnly(note, lanes));
-	const counts = shownParts.map(part => part.label).join(" · ");
+	const counts = [...activities.map(activity => activity.label), toolDetail].filter(Boolean).join(" · ");
 	// The body changes key when the first tool replaces the reasoning row. Restore focus
 	// only if the disappearing row or summary owned it.
 	const restoreFocus = useRef(false);
@@ -471,7 +467,7 @@ export function ExecutionGroup({
 				beforeTools
 					? ".omp-thinking-header"
 					: inlineSteps
-						? ".omp-execution-group-body .omp-tool-header"
+						? ".omp-execution-group-body .omp-tool-header:not([inert] *)"
 						: ".omp-execution-group-header",
 			)
 			?.focus({ preventScroll: true });
@@ -495,38 +491,25 @@ export function ExecutionGroup({
 			)}
 			onClick={toggle}
 			type="button"
-			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
+			// The counts the toggle draws come first, in words; what the calls did and every fact follow.
 			aria-label={label}
 		>
-			{/* Keep the time and activity on one line. A narrow header drops whole facts
-			    from the end, while its accessible name still reads every one. */}
-			<span className={cx("omp-summary-line", hasLearning && "@container/activity flex-1")}>
-				<span className="omp-summary-facts">
-					{toggleDuration ? (
-						<span className="omp-summary-part omp-execution-group-duration tabular-nums text-(--sc-text-subtle)">
-							{toggleDuration}
+			{/* The time and every activity, on one line while they fit and never dropped. */}
+			<span className="omp-summary-line">
+				{toggleDuration ? (
+					<span className="omp-summary-part omp-execution-group-duration tabular-nums text-(--sc-text-subtle)">
+						{toggleDuration}
+					</span>
+				) : null}
+				<span className="omp-execution-group-summary" role="status">
+					{activities.map(({ icon: Icon, count, label, title }) => (
+						<span className="omp-summary-part" key={label} title={title || label}>
+							<span aria-hidden className="omp-summary-count" data-count={count}>
+								<Icon />
+							</span>
+							<span className="sr-only">{label}</span>
 						</span>
-					) : null}
-					{shownParts.length ? (
-						<span className="omp-execution-group-summary" role="status">
-							{shownParts.map(({ label, icon: Icon, count }, index) => (
-								<span className="omp-summary-part" key={label}>
-									{index ? " · " : null}
-									{Icon ? (
-										<span
-											className="@max-[16rem]/activity:after:content-[attr(data-count)]"
-											data-count={count}
-										>
-											<Icon aria-hidden className="inline size-(--sc-icon-sm) align-text-bottom me-1" />
-											<span className="@max-[16rem]/activity:sr-only">{label}</span>
-										</span>
-									) : (
-										label
-									)}
-								</span>
-							))}
-						</span>
-					) : null}
+					))}
 				</span>
 			</span>
 			<ChevronRight
@@ -879,18 +862,6 @@ export function ExecutionGroup({
 							key={beforeTools ? "initial" : "steps"}
 							ref={inlineSteps ? trackFocus : undefined}
 						>
-							{expanded && routedSkills?.length
-								? routedSkills.map(name => (
-										<div
-											key={name}
-											className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
-										>
-											<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
-											<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
-											<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
-										</div>
-									))
-								: null}
 							{children}
 						</div>
 					</StepRevealContext.Provider>

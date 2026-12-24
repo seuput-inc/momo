@@ -1,18 +1,20 @@
-import { ListChecks } from "lucide-react";
+import { BookOpen, ListChecks } from "lucide-react";
 import { memo, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentMessage, ReadGroupTarget } from "../../../../shared/rpc-types";
+import { APPROVAL_TITLE_PREFIX } from "../../../../shared/tool-approval";
 import { useListMotion } from "../../../hooks/use-list-motion";
 import { useDisplayPreference } from "../../../lib/display-preferences";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isRenderableMessageText } from "../../../lib/messages";
-import { awaitedInput, useExtensionUiStore } from "../../../stores/extension-ui";
+import { awaitedInput, isApprovalRequest, useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
 import { selectToolEntry, type ToolEntry, useToolsStore } from "../../../stores/tools";
-import { Collapse, DisclosureButton } from "../../common";
+import { Badge, Collapse, DisclosureButton } from "../../common";
 import { ReadGroupCard } from "../../tools/renderers/ReadGroupCard";
 import {
 	ROW_VERB_CLASS,
+	SCROLL_ROWS,
 	type StepThoughts,
 	ThoughtCount,
 	TOOL_ROW_CLASS,
@@ -233,7 +235,10 @@ const IntentGroup = memo(function IntentGroup({ group, hidden = null }: { group:
 				{thoughts ? <ThoughtCount count={thoughts.count} /> : null}
 			</DisclosureButton>
 			<Collapse className="flow-root" open={open}>
-				<div className="omp-step-group-body">
+				<div
+					className="omp-step-group-body omp-step-scroll"
+					data-scroll={group.items.length >= SCROLL_ROWS || undefined}
+				>
 					{thoughts ? <StepFrame>{thoughts.body}</StepFrame> : null}
 					{group.items.map(item =>
 						item.key === hidden ? null : <StepItemView hidden={hidden} inGroup item={item} key={item.key} />,
@@ -302,30 +307,75 @@ function useBatchRows(
 
 export type LiveCard = { id: string; name: string; args: Record<string, unknown> };
 
-// Count whole grouped rows, including the streaming tail.
+// Count whole grouped rows, including the streaming tail. One more row is cut in half above them, so a reader
+// sees that the run has more steps than the preview.
 const PREVIEW_ROWS = 3;
 
+const rowCallKeys = (row: StepRow) => (row.kind === "intent" ? row.callKeys : itemCallKeys(row));
+
+/**
+ * The call an approval asks about, among a preview's saved and arriving calls. The request carries no call id, only
+ * the title "Allow tool: <name>" with what it allows on the lines below. A call of that tool whose own argument stands
+ * there is surest, then the first queued call of that tool, then the first running one (omp asks once a call has
+ * started). Some backends name the tool otherwise than its call, so an argument counts by itself too. A queued call of
+ * another tool is the last guess. Of several arguments that stand there the longest counts: a whole line before the
+ * part after its label, a whole command before one of its lines.
+ */
+function askedCall(title: string, keys: readonly string[], live: ReadonlyMap<string, ToolEntry>): string | undefined {
+	const [head = "", ...details] = title.split("\n");
+	const tool = head.slice(APPROVAL_TITLE_PREFIX.length).trim().toLowerCase();
+	// The text from each line on, also without the label that may start it ("Command: "). A later ": " is the value's own.
+	const said = details.flatMap((_, line) => {
+		const text = `${details.slice(line).join("\n")}\n`;
+		return [text, text.replace(/^[^\s:]+: /, "")];
+	});
+	let asked: string | undefined;
+	let best = 0;
+	let longest = 0;
+	for (const key of keys) {
+		const entry = live.get(key);
+		if (entry?.status !== "pending" && entry?.status !== "running") continue;
+		const queued = entry.status === "pending";
+		const named = entry.toolName.toLowerCase() === tool;
+		let stated = 0;
+		// A call still arriving, or one from another backend, may carry no arguments yet.
+		for (const value of entry.args && typeof entry.args === "object" ? Object.values(entry.args) : []) {
+			const words = typeof value === "string" ? value.trim() : "";
+			if (words.length > stated && said.some(text => text.startsWith(`${words}\n`))) stated = words.length;
+		}
+		const rank = named ? (stated ? 5 : queued ? 4 : 3) : stated ? 2 : queued ? 1 : 0;
+		if (rank > best || (rank === best && stated > longest)) {
+			best = rank;
+			longest = stated;
+			asked = key;
+		}
+	}
+	return asked;
+}
+
 /** Keep running rows (including grouped calls) first, then fill with recent results.
- * Select by priority but render in the original order. Streaming cards already have their slots. */
+ * Select by priority but render in the original order. Streaming cards already have their slots.
+ * `limit` includes the cut row. When the rows fill it, the one that matters least leads, whatever its place in the
+ * run. `asked` is the call an approval holds (`askedCall`): its row, `waiting`, always gets a slot, never the cut one. */
 function previewRows(
 	grouped: StepRow[],
 	live: ReadonlyMap<string, ToolEntry>,
-	approval: boolean,
+	asked: string | undefined,
 	limit: number,
 	streaming: number,
 	showIdle: boolean,
 ) {
-	if (streaming >= limit) return { rows: [], between: false };
 	const active: number[] = [];
 	const finished: number[] = [];
 	let pending: number | undefined;
+	let waiting: number | undefined;
 	for (const [index, row] of grouped.entries()) {
 		if (row.kind === "message" && row.thinkingOnly) continue;
 		if (!live.size) {
 			finished.push(index);
 			continue;
 		}
-		const keys = row.kind === "intent" ? row.callKeys : itemCallKeys(row);
+		const keys = rowCallKeys(row);
 		let running = false;
 		let queued = 0;
 		for (const key of keys) {
@@ -334,18 +384,32 @@ function previewRows(
 			if (status === "pending") queued++;
 		}
 		if (queued) pending ??= index;
-		// An approval can block the next call even while another tool is running.
-		if (running || (approval && index === pending)) active.push(index);
+		if (asked !== undefined && keys.includes(asked)) waiting = index;
+		else if (running) active.push(index);
 		else if (!queued || queued < keys.length) finished.push(index);
 	}
+	// An approval can block the next call even while other tools run, in the same row too, so its row is the last to give
+	// up its slot.
+	if (waiting !== undefined) active.push(waiting);
 	// Before tool_execution_start, keep the first queued call even after a message or error.
-	if (pending !== undefined && !active.length && !streaming) active.push(pending);
+	else if (pending !== undefined && !active.length && !streaming) active.push(pending);
 	// An idle gap takes one slot even before the model sends reasoning text.
 	const between = showIdle && !streaming && !active.length;
-	const slots = limit - streaming - Number(between);
+	const slots = Math.max(limit - streaming - Number(between), Number(waiting !== undefined));
+	if (slots < 1) return { rows: [], between };
 	const selected = new Set(active.slice(-slots));
-	for (let i = finished.length - 1; i >= 0 && selected.size < slots; i--) selected.add(finished[i]!);
-	return { rows: [...selected].sort((a, b) => a - b).map(index => grouped[index]!), between };
+	let least = selected.values().next().value;
+	for (let i = finished.length - 1; i >= 0 && selected.size < slots; i--) {
+		least = finished[i]!;
+		selected.add(least);
+	}
+	const order = [...selected].sort((a, b) => a - b);
+	if (least !== undefined && order.length === slots) order.unshift(...order.splice(order.indexOf(least), 1));
+	return {
+		rows: order.map(index => grouped[index]!),
+		between,
+		waiting: waiting === undefined ? undefined : grouped[waiting]?.key,
+	};
 }
 
 /**
@@ -361,6 +425,7 @@ export const StepGroups = memo(function StepGroups({
 	liveCards = [],
 	liveThinking = false,
 	quietUsage,
+	routedSkills = [],
 }: {
 	messages: readonly AgentMessage[];
 	/** A running card: rows already shown never regroup, later calls only add rows after them. */
@@ -370,28 +435,41 @@ export const StepGroups = memo(function StepGroups({
 	liveCards?: readonly LiveCard[];
 	liveThinking?: boolean;
 	quietUsage?: AgentMessage;
+	/** Skills applied by routing. They lead the open list and count toward its height. */
+	routedSkills?: readonly string[];
 }) {
 	const t = useT();
 	const mode = useContext(LivePreviewContext);
 	const preview = folded || mode !== null;
-	const limit = mode === "wait" || mode === "thinking" ? PREVIEW_ROWS - 1 : PREVIEW_ROWS;
+	// The wait line stands outside this list, the live thought inside it. Both take one of the whole rows.
+	const whole = mode === "wait" ? PREVIEW_ROWS - 1 : PREVIEW_ROWS;
+	const limit = (mode === "thinking" ? whole - 1 : whole) + 1;
 	const list = useRef<HTMLDivElement>(null);
 	useListMotion(list, { selector: ":scope > [data-flip-key]", enter: true });
 	const readTargets = useMessagesStore(state => state.readTargets);
 	const grouped = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
 	const live = useToolsStore(state => (preview ? state.liveTools : null));
-	const approval = useExtensionUiStore(state => preview && awaitedInput(state) === "approval");
+	const approval = useExtensionUiStore(state =>
+		preview && awaitedInput(state) === "approval" ? state.pendingRequests.find(isApprovalRequest)?.title : undefined,
+	);
 	// A reply takes over the progress cue, but without tools the reasoning row is still
 	// the whole preview. Keep its disclosure mounted through the first reply token.
 	const previewTools =
 		(mode !== null && mode !== "progress") ||
 		(preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message")));
-	const { rows, between } = useMemo(
+	const asked = useMemo(
+		() =>
+			approval !== undefined && live
+				? askedCall(approval, [...grouped.flatMap(rowCallKeys), ...liveCards.map(card => card.id)], live)
+				: undefined,
+		[approval, grouped, live, liveCards],
+	);
+	const { rows, between, waiting } = useMemo(
 		() =>
 			previewTools && live
-				? previewRows(grouped, live, approval, limit, liveCards.length, mode === "tools")
-				: { rows: grouped, between: false },
-		[grouped, live, previewTools, approval, liveCards.length, limit, mode],
+				? previewRows(grouped, live, asked, limit, liveCards.length, mode === "tools")
+				: { rows: grouped, between: false, waiting: undefined },
+		[grouped, live, previewTools, asked, liveCards.length, limit, mode],
 	);
 	const stageCall = useStageCall();
 	const last = rows.at(-1);
@@ -406,13 +484,9 @@ export const StepGroups = memo(function StepGroups({
 	const showThinking = liveThinking && (!previewTools || mode === "thinking");
 	const start = preview && !previewTools ? Math.max(0, count + Number(showThinking) - limit) : 0;
 	const mounted = useMountedCount(count, preview);
-	const shown: ReactNode[] = [];
+	const shown: { key: string; body: ReactNode }[] = [];
 	function add(key: string, body: ReactNode) {
-		shown.push(
-			<div key={key} data-flip-key={key}>
-				{body}
-			</div>,
-		);
+		shown.push({ key, body });
 	}
 	for (let index = start; index < mounted; index++) {
 		const row = rows[index];
@@ -431,14 +505,45 @@ export const StepGroups = memo(function StepGroups({
 	if (showThinking) {
 		add("live:thinking", <ReasoningRow live liveLabel={t("chat.thinking.live")} />);
 	}
-	for (const card of preview ? streaming.slice(-limit) : streaming) {
+	// A call still arriving can be the one waiting too. The oldest card then gives up its place, not the waiting one.
+	const waitingCard = waiting === undefined ? streaming.find(card => card.id === asked) : undefined;
+	let cards = preview ? streaming.slice(rows.length - limit) : streaming;
+	if (waitingCard && !cards.includes(waitingCard)) cards = [waitingCard, ...cards.slice(1)];
+	for (const card of cards) {
 		add(card.id, <ToolCard args={card.args} runningIndicator="dot" toolCallId={card.id} toolName={card.name} />);
 	}
 	if (between) add("live:thinking", <WorkProgress />);
-	return shown.length || (!mode && quietUsage) ? (
-		<div className="omp-process-group" ref={appendOnly && preview ? list : undefined}>
-			{shown}
-			{!mode && quietUsage && <UsageRow message={quietUsage} />}
+	const cut = preview && shown.length > whole;
+	const [first, second] = shown;
+	if (cut && first && second && first.key === (waiting ?? waitingCard?.id)) shown.splice(0, 2, second, first);
+	const routed = preview ? [] : routedSkills;
+	const usage = !mode && quietUsage;
+	return shown.length || routed.length || usage ? (
+		<div className="omp-step-scroll" data-scroll={(!preview && routed.length + count >= SCROLL_ROWS) || undefined}>
+			{routed.map(name => (
+				<div
+					key={name}
+					className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+				>
+					<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
+					<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
+					<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
+				</div>
+			))}
+			{shown.length || usage ? (
+				<div className="omp-process-group" ref={appendOnly && preview ? list : undefined}>
+					{shown.map(({ key, body }, index) => {
+						// Half a row is a hint, not a control.
+						const peek = cut && index === 0;
+						return (
+							<div key={key} data-flip-key={key} data-step-peek={peek || undefined} inert={peek}>
+								{body}
+							</div>
+						);
+					})}
+					{usage && <UsageRow message={usage} />}
+				</div>
+			) : null}
 		</div>
 	) : null;
 });
