@@ -1329,7 +1329,7 @@ async fn a_thread_chat_made_home_never_posts_to_slack() {
     });
     let schedules = crate::schedules::open_for_test(&file, &stored);
     host.bots_changed();
-    assert_eq!(crate::schedules::thread_chats(&file), [first.clone()]);
+    assert_eq!(crate::schedules::thread_chats(&file), [first.as_str()]);
 
     // The person makes the thread's chat the Home: the thread no longer has it, and its next ask opens another.
     host.set_home_chat(ADA, &first).await.unwrap();
