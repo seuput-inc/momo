@@ -4779,6 +4779,36 @@ async fn canonical_owner_lookup_blocks_closing_a_live_running_session_via_symlin
     assert_eq!(settled["value"], false);
 }
 
+/// Every open looks for the session's owner three times on the pool's one thread. It read the disk for every tab each
+/// time, so an open took longer with each tab held (#1009).
+#[cfg(unix)]
+#[test]
+fn a_lookup_reads_an_owners_file_from_the_disk_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, alias) = (dir.path().join("real"), dir.path().join("alias"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    std::fs::write(real.join("chat.jsonl"), "{}\n").unwrap();
+    let held = alias.join("chat.jsonl").to_string_lossy().into_owned();
+    let other = real.join("chat.jsonl").to_string_lossy().into_owned();
+    let mut pool = super::state::Pool::default();
+    pool.own_session(held.clone(), "t".into(), 1);
+    let owner = |pool: &super::state::Pool| {
+        pool.find_owner(None, &other)
+            .map(|(_, owner)| owner.tab_id.clone())
+    };
+    assert_eq!(owner(&pool).as_deref(), Some("t"));
+    // With the link gone a second read of the disk could no longer tell the two spellings are one file, also after the
+    // tab said its file again.
+    std::fs::remove_file(&alias).unwrap();
+    assert_eq!(owner(&pool).as_deref(), Some("t"));
+    pool.own_session(held, "t".into(), 1);
+    assert_eq!(owner(&pool).as_deref(), Some("t"));
+    // An id is no path: it names its own session only.
+    pool.own_session("chat.jsonl".into(), "id".into(), 1);
+    assert!(pool.find_owner(None, "./chat.jsonl").is_none());
+}
+
 #[tokio::test]
 async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_before_agent_start() {
     let mut main = Main::start(json!({})).await;

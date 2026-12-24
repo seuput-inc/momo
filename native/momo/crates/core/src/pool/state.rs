@@ -12,6 +12,7 @@ use super::omap::OMap;
 use super::run::Tracking;
 use super::split::SplitLayout;
 use crate::agent::{BackendId, ResumeHandle};
+use crate::agentctl::service::host::canonical_local_path_key;
 use crate::hub::Out;
 use crate::server::Fault;
 
@@ -599,6 +600,8 @@ pub(super) struct Window {
 pub(super) struct Owner {
     pub tab_id: String,
     pub win_id: i64,
+    /// The owned local file with its links resolved, read from the disk once, by the first lookup that needs it.
+    real: std::cell::OnceCell<String>,
 }
 
 /// A request a shared tab answered: the tab and the answering window (none for a device: nobody's later answer wins).
@@ -750,10 +753,28 @@ impl Pool {
         self.entry(tab_id).is_some()
     }
 
+    /// Tab `tab_id` of window `win_id` owns the session `key` names (`owner_key`).
+    pub(super) fn own_session(&mut self, key: String, tab_id: String, win_id: i64) {
+        // A tab says its file again on every status: what the disk said of it stays.
+        let real = self.session_owners.get(&key).map(|held| held.real.clone());
+        self.session_owners.insert(
+            key,
+            Owner {
+                tab_id,
+                win_id,
+                real: real.unwrap_or_default(),
+            },
+        );
+    }
+
     /// Look up the stored owner key and `Owner` for `(device, session_path)` (F-OWN).
     /// Tries the exact key first (O(1)); for local paths (`device` absent), falls back to
     /// `canonical_local_path_key` so symlink aliases (e.g. macOS `/var` vs `/private/var`) and
     /// Windows drive/path case cannot bypass live-session ownership checks.
+    ///
+    /// Every open asks three times, on the pool's one thread: it resolved the links of every tab's file each time, so an
+    /// open took longer with each tab held, and all of them waited on one slow volume (#1009). A name that is no path
+    /// (a native id, a catalog reference) has no other spelling, and an owner's file is resolved once.
     pub(super) fn find_owner(
         &self,
         device: Option<&str>,
@@ -779,15 +800,16 @@ impl Pool {
                 return Some((key, owner));
             }
         }
-        if device.is_some_and(|d| !d.is_empty()) {
+        if device.is_some_and(|d| !d.is_empty()) || !names_file(session_path) {
             return None;
         }
-        let target = crate::agentctl::service::host::canonical_local_path_key(session_path);
+        let target = canonical_local_path_key(session_path);
         self.session_owners
             .iter()
-            .find(|(key, _)| {
+            .find(|(key, owner)| {
                 !key.contains('\0')
-                    && crate::agentctl::service::host::canonical_local_path_key(key) == target
+                    && names_file(key)
+                    && *owner.real.get_or_init(|| canonical_local_path_key(key)) == target
             })
             .map(|(key, owner)| (key.clone(), owner))
     }
@@ -1175,6 +1197,11 @@ impl Pool {
 }
 
 /// F-OWN key: the same path on another device is another file.
+/// Whether a session goes by a file's path, in this computer's or a Windows spelling, rather than by an id.
+fn names_file(session: &str) -> bool {
+    session.contains(['/', '\\'])
+}
+
 pub(super) fn owner_key(device: Option<&str>, session_path: &str) -> String {
     match device {
         Some(device) if !device.is_empty() => format!("{device}\u{0}{session_path}"),

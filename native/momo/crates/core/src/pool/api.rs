@@ -3337,13 +3337,7 @@ impl Ctx {
                     }
                     entry.session_file = Some(file.to_string());
                     let key = super::state::owner_key(entry.device.as_deref(), file);
-                    pool.session_owners.insert(
-                        key,
-                        super::state::Owner {
-                            tab_id: id.to_string(),
-                            win_id: win,
-                        },
-                    );
+                    pool.own_session(key, id.to_string(), win);
                 }
                 entry.hosted_view = tab["hosted"].as_bool() == Some(true);
                 entry.sync_local_status(tab);

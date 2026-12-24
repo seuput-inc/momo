@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 use crate::agent::journal::is_pending_native_id;
 use crate::agentctl::service::host::canonical_local_path_key;
-use crate::pool::state::{Ctx, Entry, Owner, Pool, R, owner_key};
+use crate::pool::state::{Ctx, Entry, Pool, R, owner_key};
 use crate::pool::windows::AcquireRefusal;
 use crate::server::{Fault, Scope};
 use crate::sessions::deleted::Opening;
@@ -222,11 +222,7 @@ impl Ctx {
                     }
                     Some(_) => {}
                     None => {
-                        let owner = Owner {
-                            tab_id: tab.to_owned(),
-                            win_id: win,
-                        };
-                        pool.session_owners.insert(owner_key(None, path), owner);
+                        pool.own_session(owner_key(None, path), tab.to_owned(), win);
                     }
                 }
             }
