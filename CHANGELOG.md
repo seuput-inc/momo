@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.40] - 2026-12-24
+
+저장된 대화를 열면 에이전트가 준비되는 동안 최근 메시지를 먼저 보여 줍니다.
+
+- **대화 열기** — 대화가 많아도 저장된 대화를 더 빨리 엽니다. 연결된 컴퓨터의 대화를 열 때 기다리는 시간도 줄였습니다. 전체 기록을 불러오지 못하면 최근 메시지 위에 오류와 다시 시도 버튼이 나타납니다.
+- **메모리 사용** — 닫은 대화의 데이터가 메모리에 남아 앱을 오래 켜 둘수록 사용량이 늘어나던 문제를 고쳤습니다. 대화를 삭제하면 빨리 열기 위해 저장해 둔 메시지도 함께 지웁니다.
+- **작업 진행 표시** — 작업이 끝나면 생각, 도구, 스킬, 기억, 에이전트의 개수를 아이콘과 숫자로 보여 줍니다. 작업 중에는 진행 중이거나 승인을 기다리는 단계를 우선해 최대 세 줄을 온전히 보여 주고, 단계가 더 있으면 그 위에 반 줄을 표시합니다. 펼친 목록이 열 줄 이상이면 작업상자 안에서 스크롤됩니다.
+- **작업 폴더 정리** — macOS에서는 봇이 맡긴 작업이 완료되거나 취소되면 작업 폴더에서 빌드 결과물과 설치된 패키지처럼 다시 만들 수 있는 파일을 자동으로 지웁니다. 브랜치를 병합하지 않았어도 정리하며, 봇이 이를 위해 승인을 기다리지 않습니다. 사흘 동안 쓰지 않은 작업 폴더도 같은 방식으로 정리하고, 디스크 공간이 부족하면 두 시간 뒤부터 정리합니다. 사용 중이거나 직접 메시지를 입력한 작업은 완료 직후 정리에서 제외합니다. 커밋, 커밋하지 않은 변경 사항, `.env` 파일, 로컬 데이터베이스는 지우지 않습니다.
+- **봇 자동 실행** — 알릴 내용이 없는 자동 실행이 끝났을 때 `NO_REPLY`와 의미 없는 글자가 채팅에 나타나던 문제를 고쳤습니다.
+- **업데이트 배포** — macOS와 Windows용 업데이트를 만들 때 검증을 마친 메모리 프로그램을 재사용해 중복 빌드를 줄였습니다.
+
+<!-- en -->
+
+When you open a saved chat, you now see its latest messages while the agent gets ready.
+
+- **Opening chats** — Saved chats open faster, even when you have a lot of them. Chats on connected computers also take less time to open. If the full history can’t load, an error and a Retry button appear above the latest messages.
+- **Memory use** — We fixed an issue where data from closed chats stayed in memory, so usage grew the longer the app was open. Deleting a chat now also removes the messages saved to help it open quickly.
+- **Work in progress** — When work finishes, icons and numbers show how many thoughts, tools, skills, memory actions and agents were involved. While work is running, you see up to three full rows, with steps that are running or waiting for your approval first. If there are more steps, half a row appears above them. Expanded lists of ten or more rows now scroll inside the work card.
+- **Work folder cleanup** — On macOS, when work assigned by a bot is completed or canceled, Momo automatically removes files that can be recreated, such as build output and installed packages, from its work folder. This happens even if the branch hasn’t been merged, and bots no longer wait for your approval to do it. Work folders unused for three days are cleaned up the same way, or after two hours if disk space is low. Work that’s still in use or that you’ve typed in yourself is left out of the cleanup right after completion. Commits, uncommitted changes, `.env` files and local databases are kept.
+- **Bot routines** — We fixed an issue where `NO_REPLY` and stray characters could appear in chat after a routine finished with nothing to report.
+- **Release updates** — We reduced duplicate builds by reusing the verified memory program when preparing updates for macOS and Windows.
+
 ## [0.18.39] - 2026-12-23
 
 대화 이름을 바꾼 직후 이전 메시지를 불러오지 못하던 문제를 고쳤습니다.
