@@ -273,6 +273,14 @@ export function withRecommendations(question: ItemQuestion, answers: readonly De
 	});
 }
 
+/** How many of the ask's questions have an answer. */
+export function answerProgress(question: ItemQuestion, answers: readonly DecisionAnswer[]) {
+	return {
+		count: answers.filter(answer => answerWords(answer) !== "").length,
+		total: decisionsOf(question).length,
+	};
+}
+
 /**
  * The one comment several answers are sent as: with several questions a line `Question → answer` per answered one, in
  * the ask's order; with one, the answer alone. Null when nothing is answered.

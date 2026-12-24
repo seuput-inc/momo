@@ -69,6 +69,7 @@ import { openBotChat } from "../bot-launch";
 import { botChatHome, itemWorkerIndex } from "../bot-view";
 import { formatSnooze } from "./BotItemDialogs";
 import { moveMenu, useItemMoves } from "./BotItems";
+import { heldAnswers, holdAnswers } from "./held-answers";
 import { AnswerSendButton, ItemAnswerEditor } from "./ItemAnswerEditor";
 import { ItemReviewBadge, ItemStatusIcon, itemIndicator, statusName } from "./ItemStatusIcon";
 import {
@@ -85,8 +86,6 @@ import {
 import { itemPlace } from "./item-place";
 import {
 	discardComment,
-	heldAnswers,
-	holdAnswers,
 	itemUiKey,
 	type PendingComment,
 	retryComment,

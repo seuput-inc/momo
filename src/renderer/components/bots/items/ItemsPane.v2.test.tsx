@@ -444,6 +444,12 @@ it("watches the question's card where it lands once the history arrives, so Repl
 	expect(document.querySelector("[data-bot-item-reply-jump]")).toBeNull();
 });
 
+/** Runs the page's clock past the moment a send button that just appeared ignores a press. */
+function settle() {
+	const now = performance.now() + 1_000;
+	vi.spyOn(performance, "now").mockReturnValue(now);
+}
+
 it("asks an item's several questions one at a time on its page and sends every answer in one comment", async () => {
 	const command = vi.fn(async () => useBotsStore.getState().state);
 	useBotsStore.setState({ command });
@@ -473,6 +479,7 @@ it("asks an item's several questions one at a time on its page and sends every a
 	expect(document.querySelectorAll(`${card} textarea`)).toHaveLength(1);
 	await click(`${card} [data-choice="smoke"]`);
 	await click(`${card} [data-choice="full"]`);
+	settle();
 	await click(`${card} [data-answers-send]`);
 	expect(command).toHaveBeenCalledWith(
 		expect.objectContaining({
@@ -480,6 +487,40 @@ it("asks an item's several questions one at a time on its page and sends every a
 			answer: { question: 1, text: "Which region? → eu\nWhich checks? → smoke, full" },
 		}),
 	);
+});
+
+it("sends one question's several picks together with the words written beside them from its page", async () => {
+	const command = vi.fn(async () => useBotsStore.getState().state);
+	useBotsStore.setState({ command });
+	const question = {
+		id: 1,
+		text: "Before the release",
+		options: [],
+		decisions: [{ question: "Which checks?", options: ["smoke", "full"], multi: true }],
+	};
+	const asked = { ...item, status: "needs_you" as const, question } as ListedItem;
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<BotItemPage bot={bot} item={asked} onBack={() => {}} onStep={() => {}} order={[]} />
+			</I18nProvider>,
+		),
+	);
+	const card = '[data-bot-item-question="1"]';
+	const box = document.querySelector<HTMLTextAreaElement>(`${card} textarea`);
+	if (!box) throw new Error("Expected the question's own box");
+	await click(`${card} [data-choice="smoke"]`);
+	await act(async () => {
+		// React here started without a document, so it does not listen for `input`: its handler is called instead.
+		const key = Object.keys(box).find(name => name.startsWith("__reactProps$")) ?? "";
+		(box as unknown as Record<string, { onChange(event: object): void }>)[key]?.onChange({
+			target: { value: "pairing" },
+		});
+	});
+	settle();
+	await click(`${card} [data-answers-send]`);
+	expect(command).toHaveBeenCalledTimes(1);
+	expect(command).toHaveBeenCalledWith(expect.objectContaining({ answer: { question: 1, text: "smoke, pairing" } }));
 });
 
 it("deduplicates items already closed in itemsPage against a stale itemsFeed and forces a reseed (#233)", async () => {

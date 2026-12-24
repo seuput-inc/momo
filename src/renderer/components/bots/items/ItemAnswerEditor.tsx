@@ -8,9 +8,10 @@ import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react"
 import { ITEM_TEXT_MAX, type ItemQuestion } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
-import { Badge, Button, ChoiceList, TextArea } from "../../common";
+import { Badge, Button, type ButtonProps, ChoiceList, TextArea } from "../../common";
 import { StepTabs } from "../../dialogs/prompt/StepTabs";
 import {
+	answerProgress,
 	answersText,
 	answerWords,
 	type DecisionAnswer,
@@ -27,8 +28,10 @@ interface AnswerFieldsProps {
 	answers: readonly DecisionAnswer[];
 	onChange: (answers: DecisionAnswer[], quickPick: boolean) => void;
 	disabled?: boolean;
-	/** A single written answer on the item page already has its comment box. */
+	/** One question with one answer: its words go in the item page's comment box instead. */
 	commentBox?: boolean;
+	/** One question answered by its first press (the dock's card): the options act, and the words have their own box. */
+	onPick?: (option: string) => void;
 }
 
 /** One question of the ask, the one at `step`, with the strip over it when there are several. */
@@ -38,6 +41,7 @@ export function AnswerStep({
 	onChange,
 	disabled = false,
 	commentBox = false,
+	onPick,
 	step,
 	onStep,
 }: AnswerFieldsProps & { step: number; onStep: (step: number) => void }) {
@@ -56,10 +60,11 @@ export function AnswerStep({
 		const root = rootRef.current;
 		const body = root?.closest<HTMLElement>("[data-card-body]");
 		if (body) body.scrollTop = 0;
+		else root?.scrollIntoView?.({ block: "nearest" });
 		if (root?.querySelector("[data-ask-steps]")?.contains(document.activeElement)) return;
 		root
 			?.querySelector<HTMLElement>("[data-choice]:not(:disabled), textarea:not(:disabled)")
-			?.focus({ preventScroll: true });
+			?.focus({ preventScroll: Boolean(body) });
 	}, [step]);
 
 	if (!decision) return null;
@@ -84,7 +89,11 @@ export function AnswerStep({
 				/>
 			)}
 			{question.text && step === 0 && (
-				<div className="text-sc-sm" id={id}>
+				<div
+					className={onPick ? "text-sc-md leading-relaxed text-(--sc-text)" : "text-sc-sm"}
+					data-question-text
+					id={id}
+				>
 					<MarkdownRenderer content={question.text} />
 				</div>
 			)}
@@ -100,23 +109,25 @@ export function AnswerStep({
 							key: option,
 							label: option,
 							disabled,
+							primary: decision.recommended === at,
 							aside:
 								decision.recommended === at ? (
-									<Badge size="xs" variant="muted">
+									<Badge data-question-recommended size="xs" variant="muted">
 										{t("bots.items.ask.recommended")}
 									</Badge>
 								) : undefined,
 						}))}
 						labelledBy={labelledBy}
-						mode={decision.multi ? "multi" : "single"}
+						mode={onPick ? "action" : decision.multi ? "multi" : "single"}
 						onChoose={option => {
+							if (onPick) return onPick(option);
 							const next = togglePick(decision, answer, option);
 							change(next, !several && !decision.multi && next !== null);
 						}}
 						selected={new Set(picksOf(answer))}
 					/>
 				)}
-				{(!commentBox || several) && (
+				{!onPick && (!commentBox || several || decision.multi) && (
 					<TextArea
 						aria-describedby={labelledBy}
 						autoGrow
@@ -180,6 +191,38 @@ export function AnswerStepButtons({
 	);
 }
 
+/** A press this soon (ms) after the button took another's place was meant for that one. */
+const SETTLE_MS = 500;
+
+/** A send button that appears where another was: the second press of a double click there never sends. */
+export function SettledButton({ onClick, ...rest }: Omit<ButtonProps, "onClick"> & { onClick: () => void }) {
+	const shownAt = useRef(0);
+	useLayoutEffect(() => {
+		shownAt.current = performance.now();
+	}, []);
+	return (
+		<Button
+			{...rest}
+			onClick={() => {
+				if (performance.now() - shownAt.current >= SETTLE_MS) onClick();
+			}}
+		/>
+	);
+}
+
+/** How many of an ask's several questions have an answer ("1/3"); nothing for one question. */
+export function AnswerProgress({ question, answers }: { question: ItemQuestion; answers: readonly DecisionAnswer[] }) {
+	const t = useT();
+	const { count, total } = answerProgress(question, answers);
+	if (total < 2) return null;
+	return (
+		<span className="shrink-0 text-sc-xs tabular-nums text-(--sc-text-muted)" data-answer-progress>
+			<span aria-hidden>{`${count}/${total}`}</span>
+			<span className="sr-only">{t("bots.items.ask.progress", { count, total })}</span>
+		</span>
+	);
+}
+
 /** Sends every answered question in one comment, and says how many when some are still open. */
 export function AnswerSendButton({
 	question,
@@ -193,8 +236,7 @@ export function AnswerSendButton({
 	onSend: () => void;
 }) {
 	const t = useT();
-	const total = decisionsOf(question).length;
-	const count = answers.filter(answer => answerWords(answer) !== "").length;
+	const { count, total } = answerProgress(question, answers);
 	const tooLong = (answersText(question, answers)?.length ?? 0) > ITEM_TEXT_MAX;
 	return (
 		<>
@@ -203,20 +245,16 @@ export function AnswerSendButton({
 					{t("inbox.result.tooLong", { limit: ITEM_TEXT_MAX })}
 				</p>
 			)}
-			<Button
+			<SettledButton
 				data-answers-send
 				disabled={count === 0 || tooLong}
 				loading={busy}
-				// It appears where Next was: the second press of a double click there never sends.
-				onClick={event => {
-					if (event.detail > 1) return;
-					onSend();
-				}}
+				onClick={onSend}
 				size="sm"
 				variant="primary"
 			>
 				{count > 0 && count < total ? t("bots.items.ask.sendSome", { count, total }) : t("bots.items.ask.send")}
-			</Button>
+			</SettledButton>
 		</>
 	);
 }

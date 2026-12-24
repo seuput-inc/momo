@@ -4,7 +4,7 @@ import type { ListedItem } from "../../../shared/items-v2";
 import { isClosed } from "./items/item-model";
 import { itemUiKey, type PendingComment } from "./items/item-store";
 
-type Asking = ListedItem & { question: NonNullable<ListedItem["question"]> };
+export type Asking = ListedItem & { question: NonNullable<ListedItem["question"]> };
 
 /**
  * The bot's open items asking the owner a question, in the feed's order. One whose answer is on its way (a pending

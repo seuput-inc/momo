@@ -18,8 +18,15 @@ import {
 	type ReviewedAnswer,
 	sendReviewedAnswers,
 } from "./inbox-answers";
-import { ItemAnswerEditor } from "./items/ItemAnswerEditor";
-import { answersText, type DecisionAnswer, decisionsOf, withRecommendations } from "./items/item-model";
+import { AnswerProgress, ItemAnswerEditor, SettledButton } from "./items/ItemAnswerEditor";
+import {
+	answerProgress,
+	answersText,
+	answerWords,
+	type DecisionAnswer,
+	decisionsOf,
+	withRecommendations,
+} from "./items/item-model";
 import { useItemsUi } from "./items/item-store";
 
 function QuestionField({
@@ -52,6 +59,7 @@ function QuestionField({
 		<fieldset
 			className="min-w-0 space-y-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated) p-3"
 			data-item-id={row.source === "item" ? row.item.id : undefined}
+			data-question-key={row.key}
 			data-question-row={row.source}
 			onKeyDown={event => {
 				if (
@@ -82,6 +90,7 @@ function QuestionField({
 						{kindBadge.label}
 					</Badge>
 					<h4 className="min-w-0 truncate text-sc-sm font-medium text-(--sc-text)">{row.title}</h4>
+					{question && <AnswerProgress answers={draft?.answers ?? []} question={question} />}
 				</div>
 				<span className="block max-w-full truncate text-sc-xs tabular-nums text-(--sc-text-subtle)">
 					<span>{row.deviceName || row.device || t("board.thisComputer")}</span>
@@ -164,6 +173,19 @@ export function QuestionInbox() {
 	const reviewHeading = useRef<HTMLHeadingElement>(null);
 	const resultsHeading = useRef<HTMLHeadingElement>(null);
 	const ready = drafts.filter(draft => answersText(draft.question, draft.answers));
+	const partial = ready.filter(draft => {
+		const { count, total } = answerProgress(draft.question, draft.answers);
+		return count < total;
+	});
+	const open = partial.reduce((sum, draft) => {
+		const { count, total } = answerProgress(draft.question, draft.answers);
+		return sum + total - count;
+	}, 0);
+	/** The drafts whose open questions the first press of Send showed; any edit asks again. */
+	const [shownOpen, setShownOpen] = useState<readonly ReviewedAnswer[] | null>(null);
+	const confirming = open > 0 && shownOpen === drafts;
+	/** The second press takes the first one's place, so it waits out the rest of a double press. */
+	const SendButton = confirming ? SettledButton : Button;
 	const recommended = rows.filter(
 		(row): row is InboxItemRow =>
 			row.source === "item" &&
@@ -186,6 +208,20 @@ export function QuestionInbox() {
 		setReview(true);
 		requestAnimationFrame(() => reviewHeading.current?.focus());
 	};
+	/** Opens the first question left without an answer. */
+	const showOpen = () => {
+		setShownOpen(drafts);
+		const draft = rows.flatMap(row => partial.filter(entry => entry.key === row.key))[0];
+		if (!draft) return;
+		const step = decisionsOf(draft.question).findIndex((_, at) => !answerWords(draft.answers[at] ?? null));
+		const row = [...(inbox.current?.querySelectorAll("[data-question-key]") ?? [])].find(
+			field => field.getAttribute("data-question-key") === draft.key,
+		);
+		const tab = row?.querySelector<HTMLElement>(`[data-ask-step="${step}"]`);
+		tab?.focus();
+		tab?.click();
+		row?.scrollIntoView?.({ block: "nearest" });
+	};
 	const send = async () => {
 		await sendReviewedAnswers();
 		setReview(false);
@@ -205,7 +241,8 @@ export function QuestionInbox() {
 								<ul className="space-y-2 text-sc-sm">
 									{ready.map(draft => (
 										<li key={draft.requestId}>
-											<span className="font-medium">{draft.label}</span>
+											<span className="font-medium">{draft.label}</span>{" "}
+											<AnswerProgress answers={draft.answers} question={draft.question} />
 											<p className="text-(--sc-text-muted)">{draft.question.text}</p>
 											<p className="whitespace-pre-wrap">{answersText(draft.question, draft.answers)}</p>
 										</li>
@@ -290,16 +327,16 @@ export function QuestionInbox() {
 						<Button data-inbox-recommend disabled={sending || !recommended.length} onClick={recommend}>
 							{t("inbox.recommend")}
 						</Button>
-						<Button
+						<SendButton
 							className="disabled:bg-(--sc-selected) disabled:text-(--sc-text-muted)"
 							data-inbox-send
 							disabled={!ready.length || sending}
 							loading={sending}
-							onClick={() => void send()}
-							variant="primary"
+							onClick={() => (open > 0 && !confirming ? showOpen() : void send())}
+							variant={confirming ? "secondary" : "primary"}
 						>
-							{t("inbox.send", { count: ready.length })}
-						</Button>
+							{confirming ? t("inbox.sendOpen", { count: open }) : t("inbox.send", { count: ready.length })}
+						</SendButton>
 					</footer>
 				)}
 			</div>
