@@ -645,7 +645,8 @@ pub(super) fn estimate(wire: &[ConversationMessage], limits: &Limits) -> u64 {
         .saturating_add(wire.iter().map(message_tokens).sum())
 }
 
-fn message_tokens(message: &ConversationMessage) -> u64 {
+/// What `message` takes of a context, estimated.
+pub(in crate::agent::backends) fn message_tokens(message: &ConversationMessage) -> u64 {
     let attachments = message
         .attachments
         .iter()

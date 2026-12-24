@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 
 struct Delivered {
     cursor: Value,
-    // Stateless APIs need the same bounded notes on their next wire request.
+    // Stateless APIs need the same bounded notes on their next wire request, and an agy chat when it goes on in a new
+    // conversation that never got them.
     // Keep them out of conversation history, journals and provider metadata.
     replay: String,
 }
@@ -32,7 +33,8 @@ pub(super) struct Request {
     bot: String,
     previous: Option<Delivered>,
     receipt: Arc<OnceLock<Delivered>>,
-    direct: bool,
+    /// The backend is told what earlier turns delivered too ([`TurnInput::prior_memory`]).
+    replays: bool,
 }
 
 pub(super) struct Prepared {
@@ -45,7 +47,7 @@ impl Request {
     fn read(mut self) -> Option<Prepared> {
         let cursor = self.previous.as_ref().map(|held| &held.cursor);
         let (folder, mut update) = self.recovery.read_memory(&self.bot, cursor)?;
-        if self.direct && update["snapshot"] == false {
+        if self.replays && update["snapshot"] == false {
             let bytes = update["note"].as_str().map_or(0, |note| note.len() + 2);
             if self.previous.as_ref()?.replay.len() + bytes > context_compiler::BUDGETS.memory {
                 let (current, full) = self.recovery.read_memory(&self.bot, None)?;
@@ -55,7 +57,7 @@ impl Request {
                 update = full;
             }
         }
-        if !self.direct || update["snapshot"] != false {
+        if !self.replays || update["snapshot"] != false {
             self.previous = None;
         }
         Some(Prepared {
@@ -88,14 +90,14 @@ impl Prepared {
         let Request {
             previous,
             receipt,
-            direct,
+            replays,
             ..
         } = request;
         input.prior_memory = previous.map(|held| held.replay);
         let mut replay = input.prior_memory.clone().unwrap_or_default();
         if let Some(note) = update["note"].as_str() {
             context_compiler::append_turn_context(input, note);
-            if direct {
+            if replays {
                 if !replay.is_empty() {
                     replay.push_str("\n\n");
                 }
@@ -163,7 +165,11 @@ impl AgentBackend {
                 bot,
                 previous,
                 receipt,
-                direct: matches!(self.backend, BackendId::DirectApi(_)),
+                replays: matches!(
+                    self.backend,
+                    BackendId::DirectApi(_)
+                        | BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
+                ),
             })
         })();
         (input, request)
