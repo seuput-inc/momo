@@ -28,13 +28,13 @@ Sync commit: see `syncCommit` of `turn-resume` in `formal/manifest.json` (the ma
 
 ## Run it
 
-`<tools-dir>` is the folder of the SKILL.md that you see when you read `skill://momo-formal-verify`. In CI and on machines without Momo, use a copy of that folder's `scripts/` and `assets/toolchain.json` (see `references/ci-and-drift.md` there).
-
 ```bash
-bun <tools-dir>/scripts/verify-all.ts formal --only turn-resume
+bun scripts/ci-run.ts formal --ref <branch> -f only=turn-resume -f tier=deep
 ```
 
-With `--only` alone it runs the deep runs too: two of them take about 47 minutes each (measured 12 Nov 2026), past an hour in all. Add `--tier fast` (`--only turn-resume --tier fast`) to run the quick runs, mutations, tags and drift in about 40 minutes. Read the result like this:
+This runs on GitHub, on a pushed branch. Watch the returned run once with `bun scripts/watch-run.ts <run-id>`. Locally only parse the spec (AGENTS.md › Build and the agent loop).
+
+`tier=deep` runs the deep runs too: two of them took about 47 minutes each on one Mac (measured 12 Nov 2026). `tier=fast` runs the quick runs, mutations, tags and drift. Read the result like this:
 - `PASS`, exit 0: no counterexample within the bounds above. It does not mean the code is correct.
 - `FAIL`, exit 1: a property was violated, a mutation was MISSED, or an `@code` tag no longer resolves. A violation prints a trace with one row per step: the action, its `@code` location and the variables that changed.
 - `DRIFT:` note under the drift line: covered files differ from the sync commit, so the model needs another look (CI adds `--strict-drift` and fails on it). A sync commit that is not in this repository fails.
@@ -57,7 +57,7 @@ Replay the counterexample against the real code, step by step, using the `@code`
 
 ## Moving the sync commit
 
-Move the sync commit forward only after you confirmed that the verification describes the code at the new commit. Commit the code and the verification change first, then run `bun <tools-dir>/scripts/verify-all.ts formal --only turn-resume --stamp`, and copy the new sha into the Coverage section above in the same change. Do not move it for a check that failed, was blocked or was UNAVAILABLE.
+Move the sync commit forward only after you confirmed that the verification describes the code at the new commit. Commit the code and the verification change first, then run `bun scripts/ci-run.ts formal --ref <branch> -f only=turn-resume -f tier=deep -f stamp=true`, and copy the new sha into the Coverage section above in the same change. Do not move it for a check that failed, was blocked or was UNAVAILABLE.
 
 ## Known findings
 
