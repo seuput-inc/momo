@@ -1,8 +1,7 @@
-import { CONTROL_DIR_ENV, CONTROL_SOCKET_ENV } from "../../../src/shared/control-protocol";
-
+/** The socket's variables; `momo-cli`'s `src/protocol.rs` spells the first two. */
 const CONTROL_ENV = [
-	CONTROL_SOCKET_ENV,
-	CONTROL_DIR_ENV,
+	"MOMO_SOCKET",
+	"MOMO_CONTROL_DIR",
 	// The marker Momo 0.7.8 and older set for a paired device's or the phone page's session (item 216 removed it):
 	// one inherited from such a terminal is dropped, so an older `momo` binary on PATH never reads it as "refuse".
 	"MOMO_CONTROL_OFF",

@@ -485,32 +485,6 @@ export interface CheckoutHost {
 
 type FsView = Partial<CheckoutHost>;
 
-const NO_BRANCHES: ReadonlySet<string> = new Set();
-
-/**
- * Why `command` (run in `cwd`) must not run while `peers` share this checkout, or undefined. `ownFiles` are the files
- * this session changed (absolute), named in the refusal so the agent can stage exactly those; `ownBranches` the
- * branches it created (it may delete those).
- */
-export function checkoutRefusal(
-	command: string,
-	cwd: string,
-	peers: CheckoutPeers,
-	ownFiles: readonly string[],
-	realpath?: (path: string) => string,
-	isDirectory?: (path: string) => boolean,
-	exists?: (path: string) => boolean,
-	ownBranches: ReadonlySet<string> = NO_BRANCHES,
-): string | undefined {
-	return refusalFor(
-		shellEffects(command, cwd, isDirectory),
-		peers,
-		ownFiles,
-		{ realpath, isDirectory, exists },
-		ownBranches,
-	);
-}
-
 function refusalFor(
 	effects: ShellEffects,
 	peers: CheckoutPeers,
@@ -563,34 +537,6 @@ function changesOf(effects: ShellEffects, realpath?: (path: string) => string, b
 		replaces: settle([...effects.writes, ...effects.replaces]),
 		deletes: settle(effects.deletes),
 	};
-}
-
-/**
- * The files `command` changes (redirects, `sed -i`, `cp`/`mv`/`rm`, `tee`, `dd of=`, `patch`, ...).
- * A session records them as its own like a file tool's writes: measured, two sessions each
- * wrote the shared file with `echo >`, and only a recorded write lets the other's guard see it. `touch`, `mkdir` and
- * `chmod` change no content and are not listed.
- */
-export function shellChanges(
-	command: string,
-	cwd: string,
-	realpath?: (path: string) => string,
-	isDirectory?: (path: string) => boolean,
-): ShellChanges {
-	return changesOf(shellEffects(command, cwd, isDirectory), realpath);
-}
-
-/**
- * Why a `write` tool call (it replaces a file whole) must not run, or undefined: measured, two sessions changing one
- * file kept overwriting each other's uncommitted lines this way, while the edit tool applies only its own lines and
- * refuses an edit whose lines moved underneath.
- */
-export function writeRefusal(
-	paths: readonly string[],
-	peers: CheckoutPeers,
-	ownFiles: readonly string[],
-): string | undefined {
-	return overwriteRefusal(paths, "with the write tool", peers, ownFiles);
 }
 
 /** Why a file tool call must not run: it replaces a file another session changed whole (a write, a rename onto it) or deletes it. */

@@ -892,13 +892,6 @@ export interface RpcActiveToolsResult {
 	tools: RpcActiveTool[];
 }
 
-/** Result of reload_plugins: post-reload inventory counts. */
-export interface RpcReloadPluginsResult {
-	plugins: number;
-	skills: number;
-	commands: number;
-}
-
 /** Result of set_force_tool / get_force_tool: the pending forced tool, or null. */
 export interface RpcForceToolState {
 	tool: string | null;
@@ -1036,13 +1029,6 @@ export interface RpcLiveEndFrame {
 
 export type RpcLiveFrame = RpcLivePhaseFrame | RpcLiveLevelsFrame | RpcLiveTranscriptFrame | RpcLiveEndFrame;
 
-export const LIVE_FRAME_TYPES: ReadonlySet<string> = new Set<RpcLiveFrame["type"]>([
-	"live_phase",
-	"live_levels",
-	"live_transcript",
-	"live_end",
-]);
-
 /** One question/answer turn of a `/btw` side-question topic. */
 export interface BtwHistoryTurn {
 	question: string;
@@ -1074,11 +1060,6 @@ export interface RpcBtwRecordFrame {
 }
 
 export type RpcBtwFrame = RpcBtwDeltaFrame | RpcBtwRecordFrame;
-
-export const BTW_FRAME_TYPES: Record<string, true> = {
-	btw_delta: true,
-	btw_record: true,
-} satisfies Record<RpcBtwFrame["type"], true>;
 
 export interface RpcLiveStartResult {
 	voice: string;
@@ -1421,11 +1402,6 @@ export interface RpcGitRemoteResult {
 	output: string;
 }
 
-/** git_branch merge / git_operation / git_history_action results that may stop on conflicts. */
-export interface RpcGitMutationResult {
-	conflicts: number;
-}
-
 /** git_rebase_onto result: where it stopped, and whether the uncommitted work it set aside stayed in the stash. */
 export interface RpcGitRebased {
 	conflicts: number;
@@ -1600,26 +1576,6 @@ export interface RpcOrphanWorktree {
 export interface RpcOrphanWorktrees {
 	root: string;
 	worktrees: RpcOrphanWorktree[];
-}
-
-/**
- * What became of a session branch's copy on origin when its worktree or merge went (`drop_landed_remote` in the core's
- * `git/branches.rs`): deleted because its tip is in `origin/<base>` (by ancestry or by content), or kept and why;
- * `message` says it in one sentence that names the branch.
- */
-export interface RpcRemoteCopy {
-	outcome: "deleted" | "not-landed" | "moved" | "base" | "no-base" | "refused" | "failed";
-	message: string;
-}
-
-/**
- * A safe removal of a session's or an orphaned worktree (`removeSafeWorktree`, remove_orphan_worktree): the worktree is
- * gone; `branch-kept` when its branch stayed (asked to, or it moved meanwhile). `remote`: what became of the branch's
- * copy on origin, absent when origin holds none.
- */
-export interface RpcSafeRemoval {
-	removal: "removed" | "branch-kept";
-	remote?: RpcRemoteCopy;
 }
 
 /** web_peek: a page's `<title>` (or `og:title`), `og:description`/`description` and `og:site_name`; null when it names none. */
@@ -1939,26 +1895,9 @@ export interface RpcGoalState {
 // Ready Frame
 // ============================================================================
 
-export interface RpcReadyFrame {
-	type: "ready";
-	protocolVersion: number;
-	supportedProtocolVersions: number[];
-	maxFrameBytes: number;
-	maxReassembledFrameBytes: number;
-}
-
 // ============================================================================
 // Chunk Frame (v2 transport)
 // ============================================================================
-
-export interface RpcChunkFrame {
-	type: "rpc_chunk";
-	chunkId: string;
-	index: number;
-	count: number;
-	byteLength: number;
-	data: string; // base64
-}
 
 // ============================================================================
 // Session State
@@ -2291,40 +2230,6 @@ export interface HostToolDefinition {
 	label?: string;
 	description: string;
 	parameters: Record<string, unknown>;
-}
-export interface HostToolCallRequest {
-	type: "host_tool_call";
-	/** Snowflake request id the host echoes back in host_tool_result. */
-	id: string;
-	toolCallId: string;
-	toolName: string;
-	arguments: Record<string, unknown>;
-	/**
-	 * Not stock's: a paired host re-sends a call it had handed an earlier connection of this device (a relaunched
-	 * device adopting the tab, host-services.ts `hostCalls`). The device may have carried it out already.
-	 */
-	resent?: boolean;
-}
-
-export interface HostToolCancelRequest {
-	type: "host_tool_cancel";
-	id: string;
-	targetId: string;
-}
-
-export interface HostUriRequest {
-	type: "host_uri_request";
-	id: string;
-	operation: "read" | "write";
-	url: string;
-	/** Present for write operations. */
-	content?: string;
-}
-
-export interface HostUriCancelRequest {
-	type: "host_uri_cancel";
-	id: string;
-	targetId: string;
 }
 
 // ============================================================================
@@ -3249,32 +3154,6 @@ export interface SynthesizeSpeechResult {
 // Outbound Frame Union (everything omp can emit on stdout)
 // ============================================================================
 
-export type OutboundFrame =
-	| RpcReadyFrame
-	| RpcResponse
-	| RpcChunkFrame
-	| AgentSessionEvent
-	| ExtensionUIRequest
-	| HostToolCallRequest
-	| HostToolCancelRequest
-	| HostUriRequest
-	| HostUriCancelRequest
-	| SubagentFrame
-	| AvailableCommandsUpdateFrame
-	| PromptResultFrame
-	| SessionSettledFrame
-	| CommandOutputFrame
-	| SessionInfoUpdateFrame
-	| ConfigUpdateFrame
-	| RpcLiveFrame
-	| ModelCatalogUpdateFrame
-	| ExtensionErrorFrame;
-
-export interface AvailableCommandsUpdateFrame {
-	type: "available_commands_update";
-	commands: AvailableCommand[];
-}
-
 /** Result of switch_leaf (session.navigateTree passthrough + the leaf after the move). */
 export interface RpcSwitchLeafResult {
 	cancelled: boolean;
@@ -3324,10 +3203,6 @@ export interface PromptResultFrame {
 	error?: RpcPromptError;
 	/** False means background work can still wake the session. */
 	sessionSettled?: boolean;
-}
-
-export interface SessionSettledFrame {
-	type: "session_settled";
 }
 
 export type WorktreeWait =

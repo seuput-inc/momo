@@ -11,17 +11,6 @@ import { GITHUB_LOGIN_PATTERN } from "./github";
 /** Shortest and longest interval a schedule may repeat at, in minutes. */
 export const SCHEDULE_MIN_INTERVAL = 5;
 export const SCHEDULE_MAX_INTERVAL = 7 * 24 * 60;
-/** Runs kept in the log, all schedules together; older ones and their log files go. */
-export const SCHEDULE_RUNS_KEPT = 200;
-/** Runs kept per schedule (a routine's run history); a schedule's older ones go first. */
-export const SCHEDULE_RUNS_PER_SCHEDULE = 20;
-/** Finished one-time schedules kept (off, with their runs); older ones are deleted. */
-export const SCHEDULE_ONCE_DONE_KEPT = 20;
-/**
- * Loop guard: event runs in a row, each asked for while the one before it was still going, after which the routine
- * is turned off instead of starting again (its own run keeps firing its trigger).
- */
-export const ROUTINE_CHAIN_LIMIT = 10;
 /** How often a GitHub trigger asks GitHub for news, in minutes (the shortest interval any schedule repeats at). */
 export const GITHUB_POLL_MINUTES = SCHEDULE_MIN_INTERVAL;
 
@@ -422,12 +411,6 @@ export type SchedulesRequest =
 	| { action: "answerAsker"; id: string; person: string; allow: boolean }
 	/** A bot's Slack thread chat's mirror (main adds the app's token; never from a paired device). This computer only. */
 	| ({ action: "mirror" } & SlackMirrorAction);
-
-/** A new schedule's id as the save that made it reported it, with the state after it. */
-export interface ScheduleCreated {
-	id: string;
-	state: SchedulesState;
-}
 
 /** `device`: a paired host by id (Settings follows the focused tab); absent = this computer. */
 export interface SchedulesApi {

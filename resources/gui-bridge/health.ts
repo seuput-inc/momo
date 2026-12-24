@@ -224,11 +224,6 @@ const TARGETS: Readonly<Record<string, string>> = Object.fromEntries(
 	]),
 );
 
-/** Loaded stock modules that are not this omp's own; capabilities.ts `COPY_SAFE` says which are harmless. */
-export function stockCopies(): string[] {
-	return separateCopies(TARGETS);
-}
-
 const COPIES = unsafeCopies(TARGETS);
 
 /** The costly source copies of this omp (`HEAVY_COPIES`); empty on an omp run from source, where nothing is a copy. */

@@ -50,19 +50,6 @@ export const WEB_PAIRING_REQUEST = "mobile-web:pairing-request";
 /** Answer a `WebPairingRequest` (`WebPairingResponse`). */
 export const WEB_PAIRING_RESPOND = "mobile-web:pairing-respond";
 
-/** Channels a web device calls only with `pairing-admin`. */
-export const MOBILE_WEB_ADMIN_CHANNELS = [
-	MOBILE_WEB_COMMAND,
-	WEB_DEVICES_LIST,
-	WEB_DEVICES_REVOKE,
-	WEB_DEVICES_RENAME,
-	WEB_DEVICES_SET_GRANTS,
-	WEB_DEVICES_SET_LIMITS,
-	WEB_BLOCKS_LIST,
-	WEB_BLOCKS_REMOVE,
-	WEB_PAIRING_RESPOND,
-] as const;
-
 /**
  * Where setting Mobile web up stands. Each phase after `off` is one thing the user sees and, where a button
  * is named, one thing they (or the OS) must do next:
@@ -269,11 +256,4 @@ export interface MobileWebApi {
 		onRequest(callback: (request: WebPairingRequest) => void): () => void;
 		respond(response: WebPairingResponse): Promise<void>;
 	};
-}
-
-/** What the server asks of Mobile web's service (src/main/tailscale/): who may reach the page. */
-export function allowedLogin(allowed: readonly string[], login: string | null): boolean {
-	if (!login) return false;
-	const wanted = login.trim().toLowerCase();
-	return allowed.some(entry => entry.trim().toLowerCase() === wanted);
 }
