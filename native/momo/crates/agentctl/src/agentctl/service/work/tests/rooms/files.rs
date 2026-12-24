@@ -1,0 +1,278 @@
+//! The files of a group's posts: kept with their post, and what each member gets of them.
+
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
+use super::*;
+use crate::agentctl::journal::rooms::{FILES_FOLDER, FILES_MAX};
+use momo_remote::web::uploads::{self, LOCAL_DEVICE, Limits};
+
+fn name_of(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap()
+}
+
+/// The core's side of `roomMedia`: each `.png` as a picture of its own name.
+pub(super) fn media(args: &Value) -> Value {
+    let files = args["files"].as_array().unwrap().iter();
+    let names = files.map(|file| name_of(file.as_str().unwrap()));
+    let images: Vec<Value> = names
+        .filter(|name| name.ends_with(".png"))
+        .map(|name| json!({ "name": name, "mimeType": "image/png", "data": STANDARD.encode(name) }))
+        .collect();
+    let note = if images.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{} pictures.", images.len())
+    };
+    json!({ "images": images, "note": note })
+}
+
+/// A paired host's side of `roomFile`.
+pub(super) fn host_takes(request: &Value) -> Value {
+    if request["last"] != true {
+        return json!({ "received": 1 });
+    }
+    let (upload, name) = (&request["upload"], &request["name"]);
+    if name.as_str().unwrap().contains("refuse") {
+        return json!({ "refused": "Mini has no room for it." });
+    }
+    json!({ "path": format!("/up/{}/{}", upload.as_str().unwrap(), name.as_str().unwrap()) })
+}
+
+async fn upload(root: &Path, device: &str, name: &str, bytes: &[u8]) -> String {
+    let now = crate::clock::now_ms() as i64;
+    let store = uploads::open(root);
+    let kept = store
+        .store(now, Limits::default(), device, name, bytes.to_vec())
+        .await;
+    kept.map_err(|refused| refused.message).unwrap().path
+}
+
+impl Team {
+    async fn post_files(&self, text: &str, uploader: Value, paths: &[&str]) -> Result<(), String> {
+        let attachments: Vec<Value> = paths.iter().map(|path| json!({ "path": path })).collect();
+        let request = json!({
+            "action": "roomPost", "id": self.room, "text": text, "messageId": format!("m-{text}-{}", paths.len()),
+            "attachments": attachments, "uploader": uploader,
+        });
+        let answer = self.control.bots_command(request).await;
+        answer.map(|_| ()).map_err(|error| error.message())
+    }
+
+    /// The names of the pictures each mail to the room chat of `name` carried, repeats of a mail too.
+    fn pictures(&self, name: &str) -> Vec<Vec<String>> {
+        let id = tab_id(&self.thread(name));
+        let asked = self.asked.lock().unwrap();
+        let mails = asked
+            .iter()
+            .filter(|(method, args)| method == "mail" && args["tabId"] == json!(id));
+        mails
+            .map(|(_, args)| {
+                let blocks = args["content"].as_array().into_iter().flatten().skip(1);
+                blocks
+                    .map(|block| {
+                        let bytes = STANDARD.decode(block["data"].as_str().unwrap());
+                        String::from_utf8(bytes.unwrap()).unwrap()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+fn kept(root: &Scratch, team: &Team) -> Vec<PathBuf> {
+    let folder = root.0.join(FILES_FOLDER).join(&team.room);
+    let read = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    read.map(|entry| entry.path()).collect()
+}
+
+#[tokio::test]
+async fn a_posts_files_are_kept_and_go_to_who_it_asks_with_their_pictures() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let picture = upload(&root.0, LOCAL_DEVICE, "plan.png", b"png").await;
+    let model = upload(&root.0, LOCAL_DEVICE, "part.glb", b"glTF").await;
+    // Files alone are a post.
+    team.post_files("", json!(LOCAL_DEVICE), &[&picture, &model])
+        .await
+        .unwrap();
+    team.working(&["Ada"], 1).await;
+    let post = team.record().messages[0].clone();
+    let files = &post.attachments;
+    assert_eq!(files.len(), 2);
+    assert_eq!((files[0].name.as_str(), files[0].size), ("plan.png", 3));
+    assert!(files[1].path.starts_with(&format!("{}/", team.room)));
+    // Out of the upload store, which forgets a file after a day.
+    assert!(!Path::new(&picture).exists());
+    let at = files[1].at(&root.0.join(FILES_FOLDER)).unwrap();
+    assert_eq!(std::fs::read(&at).unwrap(), b"glTF");
+    let asked = team.questions("Ada")[0].clone();
+    assert!(
+        asked.contains("Owner: (no text)\n[Attached file: \""),
+        "{asked}"
+    );
+    assert!(asked.contains(at.to_str().unwrap()), "{asked}");
+    assert!(asked.contains("1 pictures."), "{asked}");
+    let sent = team.pictures("Ada");
+    assert!(sent.iter().all(|names| *names == ["plan.png"]), "{sent:?}");
+    // Whom the answer hands on to gets the owner's files as well; whoever had them does not get them again.
+    team.says("Ada", "@Bo check it").await;
+    team.working(&["Bo"], 1).await;
+    let handed = team.questions("Bo")[0].clone();
+    assert!(
+        handed.contains("came with:\n[Attached file: \"") && handed.contains("part.glb"),
+        "{handed}"
+    );
+    assert_eq!(team.pictures("Bo")[0], ["plan.png"]);
+    team.says("Bo", "@Ada fine").await;
+    team.working(&["Ada"], 2).await;
+    let back = team.questions("Ada")[1].clone();
+    assert!(!back.contains("came with:"), "{back}");
+    assert!(team.pictures("Ada").last().unwrap().is_empty());
+    // They go with the group.
+    team.command(json!({ "action": "roomDelete", "id": team.room }))
+        .await;
+    assert!(!at.exists() && kept(&root, &team).is_empty());
+}
+
+#[tokio::test]
+async fn a_post_takes_only_finished_uploads_of_who_posts() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let own = upload(&root.0, "phone", "a.txt", b"a").await;
+    let other = upload(&root.0, LOCAL_DEVICE, "b.txt", b"b").await;
+    let private = root.0.join("accounts.json");
+    let private = private.to_str().unwrap();
+    for (uploader, paths) in [
+        (json!("phone"), vec![own.as_str(), &other]),
+        (json!("phone"), vec![private]),
+        (Value::Null, vec![own.as_str()]),
+        (json!("phone"), vec![own.as_str(); FILES_MAX + 1]),
+    ] {
+        let refused = team.post_files("look", uploader, &paths).await;
+        assert!(refused.is_err(), "{paths:?}");
+    }
+    assert!(team.record().messages.is_empty() && kept(&root, &team).is_empty());
+    assert!(Path::new(&own).exists() && Path::new(&other).exists());
+    // The same post sent twice is one post, though its files moved with the first.
+    for _ in 0..2 {
+        team.post_files("look", json!("phone"), &[&own])
+            .await
+            .unwrap();
+    }
+    assert_eq!(team.record().messages.len(), 1);
+    assert_eq!(kept(&root, &team).len(), 1);
+}
+
+#[tokio::test]
+async fn a_paired_member_gets_the_files_before_its_question_or_says_why_not() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.rex(&["Ada", "Rex"]).await;
+    // More than one part.
+    let long = vec![5; 2 * 1024 * 1024 + 1];
+    let clip = upload(&root.0, LOCAL_DEVICE, "clip.mp4", &long).await;
+    team.post_files("@Rex watch", json!(LOCAL_DEVICE), &[&clip])
+        .await
+        .unwrap();
+    team.until("asked", |team| team.last().turns[0].delivered)
+        .await;
+    let parts = team.asked_there("roomFile");
+    let bytes: Vec<u8> = parts
+        .iter()
+        .flat_map(|part| {
+            STANDARD
+                .decode(part["dataBase64"].as_str().unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!((parts.len(), bytes == long), (2, true));
+    assert_eq!(
+        (&parts[0]["index"], &parts[1]["last"]),
+        (&json!(0), &json!(true))
+    );
+    let ask = team.asked_there("roomAsk").remove(0);
+    let there = format!("/up/{}/clip.mp4", parts[0]["upload"].as_str().unwrap());
+    assert_eq!(ask["files"], json!([there]));
+    let text = ask["text"].as_str().unwrap();
+    // It is told where the file is there, never this computer's folders.
+    assert!(
+        text.contains(&there) && !text.contains(FILES_FOLDER),
+        "{text}"
+    );
+    // The next question goes once this one is over.
+    team.host_says(1, json!({ "over": true, "state": "passed" }));
+    // A file that does not get there fails the question, which never goes without it.
+    let refused = upload(&root.0, LOCAL_DEVICE, "refuse.txt", b"x").await;
+    team.post_files("@Rex read", json!(LOCAL_DEVICE), &[&refused])
+        .await
+        .unwrap();
+    team.until("refused", |team| team.last().turns[0].state == "failed")
+        .await;
+    let error = team.last().turns[0].error.clone();
+    assert_eq!(error.as_deref(), Some("Mini has no room for it."));
+    assert_eq!(team.asked_there("roomAsk").len(), 1);
+}
+
+#[tokio::test]
+async fn a_paired_groups_files_reach_the_bot_only_as_that_devices_uploads() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let home = team.home("Ada").await;
+    let part = |index: u64, last: bool, data: &str| {
+        json!({
+            "action": "roomFile", "id": team.ids["Ada"], "name": "shot.png", "upload": "upload-1",
+            "index": index, "last": last, "dataBase64": STANDARD.encode(data),
+        })
+    };
+    team.far(part(0, false, "one ")).await;
+    let landed = team.far(part(1, true, "two")).await;
+    let path = landed["path"].as_str().unwrap().to_owned();
+    assert_eq!(std::fs::read(&path).unwrap(), b"one two");
+    let ask = |mail: &str, file: &str| {
+        json!({
+            "action": "roomAsk", "id": team.ids["Ada"], "room": "room-far", "roomName": "Far", "mailId": mail,
+            "text": "Owner: look", "files": [file],
+        })
+    };
+    team.far(ask("far-1", &path)).await;
+    let told = team.mailed(&tab_id(&home));
+    assert!(told[0].contains("1 pictures."), "{told:?}");
+    // Another device's upload, and a file that is none.
+    let other = upload(&root.0, LOCAL_DEVICE, "own.png", b"own").await;
+    let private = root.0.join("accounts.json");
+    for (n, file) in [other.as_str(), private.to_str().unwrap()]
+        .iter()
+        .enumerate()
+    {
+        let request = ask(&format!("far-no-{n}"), file);
+        let answer = team.control.bots_from(request, "dev-b", "MacBook", None);
+        assert!(answer.await.is_err(), "{file}");
+    }
+    assert_eq!(team.mailed(&tab_id(&home)).len(), 1);
+}
+
+#[tokio::test]
+async fn files_no_post_names_go_at_the_next_start_and_never_with_an_unreadable_list() {
+    use crate::agentctl::journal::rooms::Rooms;
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let file = upload(&root.0, LOCAL_DEVICE, "a.txt", b"a").await;
+    team.post_files("look", json!(LOCAL_DEVICE), &[&file])
+        .await
+        .unwrap();
+    let named = kept(&root, &team).remove(0);
+    let lost = named.with_file_name("cut-off");
+    std::fs::create_dir(&lost).unwrap();
+    std::fs::write(lost.join("b.txt"), "b").unwrap();
+    let list = root.0.join("rooms.json");
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, "[{").unwrap();
+    Rooms::new(Some(list.clone()));
+    assert!(lost.exists() && named.exists());
+    std::fs::write(&list, text).unwrap();
+    Rooms::new(Some(list));
+    assert!(!lost.exists() && named.join("a.txt").exists());
+}

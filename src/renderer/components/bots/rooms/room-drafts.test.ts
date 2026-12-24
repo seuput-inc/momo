@@ -1,0 +1,126 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ROOM_FILES_MAX } from "../../../../shared/bots";
+import { ROOM_FILES_TAB, UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
+import { useBotsStore } from "../../../stores/bots";
+import { useToastStore } from "../../../stores/toast";
+import { attachRoomFiles, postRoomDraft, removeRoomFile, setRoomText, useRoomDrafts } from "./room-drafts";
+
+const t = ((key: string, params?: Record<string, unknown>) =>
+	params ? `${key} ${JSON.stringify(params)}` : key) as never;
+const file = (name: string, type = "", size = 3) => {
+	const made = new File([new Uint8Array(3)], name, { type, lastModified: 1 });
+	Object.defineProperty(made, "size", { value: size });
+	return made;
+};
+const draft = () => useRoomDrafts.getState().r;
+const toasts = () => useToastStore.getState().toasts.map(({ message, title }) => `${title ?? ""}${message ?? ""}`);
+
+const uploadToHost = vi.fn();
+const command = vi.fn();
+
+beforeEach(() => {
+	vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
+	vi.spyOn(URL, "revokeObjectURL").mockReset();
+	uploadToHost
+		.mockReset()
+		.mockImplementation(async (_tab: string, sent: File) => ({ ok: true, path: `/up/${sent.name}` }));
+	command.mockReset().mockResolvedValue(undefined);
+	vi.stubGlobal("window", { omp: { fs: { pathForFile: () => "", uploadToHost } } });
+	useBotsStore.setState({ command });
+	useRoomDrafts.setState({}, true);
+	useToastStore.setState({ toasts: [] });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("a group's draft", () => {
+	it("posts words and files, each file by where it landed", async () => {
+		setRoomText("r", " look ");
+		await attachRoomFiles("r", [file("a.png", "image/png"), file("part.glb")], t);
+		expect(uploadToHost.mock.calls.map(call => call[0])).toEqual([ROOM_FILES_TAB, ROOM_FILES_TAB]);
+		expect(draft().files.map(({ name, preview }) => [name, preview])).toEqual([
+			["a.png", "blob:preview"],
+			["part.glb", undefined],
+		]);
+		await postRoomDraft("r", t);
+		expect(command).toHaveBeenCalledWith({
+			action: "roomPost",
+			id: "r",
+			text: "look",
+			messageId: expect.any(String),
+			attachments: [{ path: "/up/a.png" }, { path: "/up/part.glb" }],
+		});
+		expect(draft()).toBeUndefined();
+		expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+	});
+
+	it("waits for a file still arriving, and comes back to the box when it does not land", async () => {
+		const answers: ((answer: unknown) => void)[] = [];
+		uploadToHost.mockImplementation(() => new Promise(resolve => answers.push(resolve)));
+		setRoomText("r", "look");
+		void attachRoomFiles("r", [file("a.txt"), file("b.txt")], t);
+		await vi.waitFor(() => expect(answers).toHaveLength(2));
+		const posted = postRoomDraft("r", t);
+		expect(draft()).toMatchObject({ text: "", files: [], posting: { text: "look" } });
+		answers[0]({ ok: true, path: "/up/a.txt" });
+		await Promise.resolve();
+		expect(command).not.toHaveBeenCalled();
+		answers[1]({ ok: false, code: "disk_full" });
+		await posted;
+		expect(command).not.toHaveBeenCalled();
+		expect(draft()).toMatchObject({ text: "look", files: [{ name: "a.txt", path: "/up/a.txt" }], posting: null });
+		expect(toasts().join()).toContain("input.files.localDiskFull");
+	});
+
+	it("gives a refused post back, with what was written since, and sends it again as the same post", async () => {
+		command.mockRejectedValueOnce(new Error("link lost"));
+		setRoomText("r", "look");
+		await attachRoomFiles("r", [file("a.txt")], t);
+		await postRoomDraft("r", t);
+		expect(draft()).toMatchObject({ text: "look", files: [{ path: "/up/a.txt" }] });
+		await postRoomDraft("r", t);
+		const [first, again] = command.mock.calls.map(([request]) => request);
+		expect(again).toEqual(first);
+		// Changed, it is another post.
+		command.mockRejectedValueOnce(new Error("link lost"));
+		setRoomText("r", "one");
+		await postRoomDraft("r", t);
+		setRoomText("r", "two");
+		await postRoomDraft("r", t);
+		expect(command.mock.calls[2][0].messageId).not.toBe(command.mock.calls[3][0].messageId);
+	});
+
+	it("stops a file taken out on its way", async () => {
+		let signal: AbortSignal | undefined;
+		uploadToHost.mockImplementation((_tab, _file, options) => {
+			signal = options.signal;
+			return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal?.reason)));
+		});
+		const attached = attachRoomFiles("r", [file("clip.mp4", "video/mp4", UPLOAD_PART_BYTES * 2)], t);
+		await vi.waitFor(() => expect(signal).toBeDefined());
+		expect(draft().files[0].whole).toBe(false);
+		removeRoomFile("r", draft().files[0].id);
+		await attached;
+		expect(signal?.aborted).toBe(true);
+		expect(draft()).toBeUndefined();
+		expect(toasts()).toEqual([]);
+	});
+
+	it("refuses folders, empty files, repeats and more than a post carries, saying so", async () => {
+		const folder = file("src");
+		await attachRoomFiles(
+			"r",
+			[folder, file("empty.txt", "", 0), file("a.txt"), file("a.txt")],
+			t,
+			new Set([folder]),
+		);
+		expect(draft().files.map(({ name }) => name)).toEqual(["a.txt"]);
+		await attachRoomFiles(
+			"r",
+			Array.from({ length: ROOM_FILES_MAX }, (_, n) => file(`${n}.txt`)),
+			t,
+		);
+		expect(draft().files).toHaveLength(ROOM_FILES_MAX);
+		const said = toasts().join();
+		for (const key of ["files.folder", "files.empty", "files.duplicates", "files.max"]) expect(said).toContain(key);
+	});
+});

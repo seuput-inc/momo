@@ -4,17 +4,25 @@
 //!
 //! A post records which members it asked to reply (`turns`) and how each one went. A member answers in a chat of its
 //! own for this room (`threads`), never its home chat; `seen` says up to which post that chat has been shown the room.
+//!
+//! The files of the owner's posts lie in `<userData>/room-files/<room>/<uuid>/<name>`, out of the upload store, whose
+//! files last a day; each goes with its post.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{read_array, write_text};
 use crate::agentctl::rules::rooms::{DEPTH_DEFAULT, HANDOFFS_DEFAULT};
 
 /// Posts a room keeps.
 pub const MESSAGES_KEPT: usize = 200;
+/// Files one post carries, at most.
+pub const FILES_MAX: usize = 20;
+/// The folder of the posts' files, beside `rooms.json`.
+pub const FILES_FOLDER: &str = "room-files";
 /// Members a group holds, at most (Orca's `BotGroupCreate.botIds`).
 pub const MEMBERS_MAX: usize = 32;
 
@@ -56,6 +64,27 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// A file of a post.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RoomFile {
+    pub name: String,
+    /// `<room>/<uuid>/<name>` in the files' folder, whatever the computer's own separator is.
+    pub path: String,
+    pub mime_type: String,
+    pub size: u64,
+}
+
+impl RoomFile {
+    /// Where it lies under `root`; None for a path of any other shape.
+    pub fn at(&self, root: &Path) -> Option<PathBuf> {
+        let relative = Path::new(&self.path);
+        let parts = relative.components();
+        (parts.clone().count() == 3 && parts.into_iter().all(|p| matches!(p, Component::Normal(_))))
+            .then(|| root.join(relative.components().collect::<PathBuf>()))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RoomMessage {
@@ -68,6 +97,9 @@ pub struct RoomMessage {
     /// The bot's name when it posted; empty for the owner.
     pub name: String,
     pub text: String,
+    /// The files the owner attached.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<RoomFile>,
     /// The members this post asked to reply.
     pub turns: Vec<RoomTurn>,
     /// Replies from the owner's post to this one; `rules::rooms::Budget` ends the chain by it.
@@ -134,6 +166,21 @@ impl RoomRecord {
         let extra = self.messages.len().saturating_sub(MESSAGES_KEPT);
         self.messages.drain(..extra);
         self.last_seq
+    }
+
+    /// The files the question of `bot` on the post `seq` goes with: that post's own, and those of the owner's post its
+    /// chain began with unless the bot was asked on that one too.
+    pub fn question_files(&self, seq: u64, bot: &str) -> Vec<&RoomFile> {
+        let at = |seq: u64| self.messages.iter().find(|message| message.seq == seq);
+        let Some(post) = at(seq) else {
+            return Vec::new();
+        };
+        let began = at(post.root).filter(|root| {
+            let mut turns = root.turns.iter();
+            root.seq != seq && !turns.any(|turn| turn.bot == bot && turn.delivered)
+        });
+        let began = began.into_iter().flat_map(|root| &root.attachments);
+        post.attachments.iter().chain(began).collect()
     }
 
     /// The turns still open, newest post last; `bot`: only that member's.
@@ -212,7 +259,70 @@ impl Rooms {
                 room
             })
             .collect();
-        Rooms { file, rooms }
+        let rooms = Rooms { file, rooms };
+        rooms.sweep_files();
+        rooms
+    }
+
+    /// The folder of the posts' files; None without a file of its own.
+    pub fn files(&self) -> Option<PathBuf> {
+        Some(self.file.as_ref()?.with_file_name(FILES_FOLDER))
+    }
+
+    /// Removes the files no post names: those of a post a quit cut off. Nothing when the rooms could not be read.
+    fn sweep_files(&self) {
+        let (Some(file), Some(root)) = (&self.file, self.files()) else {
+            return;
+        };
+        let entries = |dir: &Path| -> Vec<PathBuf> {
+            let read = std::fs::read_dir(dir).into_iter().flatten();
+            read.flatten().map(|entry| entry.path()).collect()
+        };
+        let folders = entries(&root);
+        let whole = || {
+            let text = std::fs::read_to_string(file).ok()?;
+            let rooms: Vec<Value> = serde_json::from_str(&text).ok()?;
+            (rooms.len() == self.rooms.len()).then_some(())
+        };
+        if folders.is_empty() || whole().is_none() {
+            return;
+        }
+        let named = self.rooms.iter().flat_map(|room| &room.messages);
+        let kept: HashSet<PathBuf> = named
+            .flat_map(|message| &message.attachments)
+            .filter_map(|file| Some(file.at(&root)?.parent()?.to_owned()))
+            .collect();
+        for room in folders {
+            let uploads = entries(&room);
+            let gone: Vec<&PathBuf> = uploads.iter().filter(|dir| !kept.contains(*dir)).collect();
+            for dir in &gone {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            if gone.len() == uploads.len() {
+                let _ = std::fs::remove_dir_all(room);
+            }
+        }
+    }
+
+    /// Removes the files `before` named and the room does not any more.
+    fn drop_files(&self, before: Vec<RoomFile>, room: Option<&RoomRecord>) {
+        let Some(root) = self.files().filter(|_| !before.is_empty()) else {
+            return;
+        };
+        let kept: HashSet<&str> = room
+            .into_iter()
+            .flat_map(|room| &room.messages)
+            .flat_map(|message| &message.attachments)
+            .map(|file| file.path.as_str())
+            .collect();
+        for file in before
+            .iter()
+            .filter(|file| !kept.contains(file.path.as_str()))
+        {
+            if let Some(folder) = file.at(&root).as_deref().and_then(Path::parent) {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        }
     }
 
     pub fn all(&self) -> &[RoomRecord] {
@@ -237,16 +347,25 @@ impl Rooms {
     /// Changes the room `id` and saves; its record as it is now.
     pub fn change(&mut self, id: &str, change: impl FnOnce(&mut RoomRecord)) -> Option<RoomRecord> {
         let room = self.rooms.iter_mut().find(|room| room.id == id)?;
+        let before = files_of(room);
         change(room);
         let changed = room.clone();
-        self.save();
+        if self.save() {
+            self.drop_files(before, Some(&changed));
+        }
         Some(changed)
     }
 
     pub fn remove(&mut self, id: &str) -> Option<RoomRecord> {
         let at = self.rooms.iter().position(|room| room.id == id)?;
         let removed = self.rooms.remove(at);
-        self.save();
+        if self.save() {
+            self.drop_files(files_of(&removed), None);
+            if let Some(root) = self.files() {
+                // Empty by now, unless a post was still coming in.
+                let _ = std::fs::remove_dir(root.join(&removed.id));
+            }
+        }
         Some(removed)
     }
 
@@ -282,11 +401,21 @@ impl Rooms {
         }
     }
 
-    fn save(&self) {
-        let Some(file) = &self.file else { return };
+    /// Whether the file holds the rooms as they are now (or there is none).
+    fn save(&self) -> bool {
+        let Some(file) = &self.file else { return true };
         let text = serde_json::to_string(&self.rooms).unwrap_or_else(|_| "[]".to_owned());
         if let Err(error) = write_text(file, &text, Some(0o600)) {
             eprintln!("[rooms] not saved: {error}");
+            return false;
         }
+        true
     }
+}
+
+fn files_of(room: &RoomRecord) -> Vec<RoomFile> {
+    let messages = room.messages.iter();
+    messages
+        .flat_map(|message| message.attachments.iter().cloned())
+        .collect()
 }

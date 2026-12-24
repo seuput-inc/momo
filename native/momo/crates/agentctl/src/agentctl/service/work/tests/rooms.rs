@@ -1,5 +1,7 @@
 //! A bot group's room over a fake main: each member answers in a chat of its own, together, and every chain ends.
 
+mod files;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -73,6 +75,13 @@ fn tab_id(session: &str) -> String {
     format!("tab{}", session.replace(['/', '.'], "-"))
 }
 
+/// What a mail says, whether or not pictures go with it.
+fn words(mail: &Value) -> &str {
+    let content = &mail["content"];
+    let text = content.as_str().or_else(|| content[0]["text"].as_str());
+    text.unwrap()
+}
+
 /// A mail on its way to its chat: the fake main says it has it, then waits to be told to go on.
 struct Hold {
     arrived: std::sync::mpsc::Sender<()>,
@@ -117,7 +126,7 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
         }
         "reach" => Some(json!(tab_id(args["sessionPath"].as_str().unwrap()))),
         "mail" => {
-            let content = args["content"].as_str().unwrap();
+            let content = words(args);
             let held = {
                 let mut slow = SLOW.lock().unwrap();
                 let at = slow.iter().position(|(word, _)| content.contains(word));
@@ -130,6 +139,10 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             None
         }
         "botsRoomPostTo" => Some(json!({ "sent": true })),
+        "roomMedia" => Some(files::media(args)),
+        "botsCommand" if args["request"]["action"] == "roomFile" => {
+            Some(files::host_takes(&args["request"]))
+        }
         "botsCommand" if args["request"]["action"] == "roomAskState" => {
             let mail = args["request"]["mailId"].as_str().unwrap();
             chats
@@ -299,7 +312,7 @@ impl Team {
                 ids.push(args["details"]["id"].clone());
                 fresh
             })
-            .map(|(_, args)| args["content"].as_str().unwrap().to_owned())
+            .map(|(_, args)| words(args).to_owned())
             .collect()
     }
 

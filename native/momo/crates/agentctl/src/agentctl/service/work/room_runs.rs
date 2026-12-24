@@ -31,7 +31,7 @@ use super::super::types::{ControlTab, RunOutcome, TabStatus};
 use super::bots::{WAKING, new_id, session_mail_details};
 use super::rooms::{Member, POST_MAX, ask_text, room_mail};
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
-use crate::agentctl::journal::rooms::{RoomMessage, RoomRecord, RoomTurn};
+use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn};
 use crate::agentctl::rules::mail::mail_text;
 use crate::agentctl::rules::rooms::{Budget, Mentions, handoffs, mentions};
 use crate::agentctl::service::host::for_session;
@@ -416,25 +416,39 @@ impl AgentControl {
         let Some(room) = self.rooms().find(&ask.room).cloned() else {
             return Ok(());
         };
-        let Some(text) = ask_text(&room, ask.seq, bot, &self.room_members_of(&room), false) else {
+        let files: Vec<RoomFile> = room
+            .question_files(ask.seq, &bot.id)
+            .into_iter()
+            .cloned()
+            .collect();
+        let wanted = || self.room_turn(ask).is_some_and(|turn| turn.open());
+        let sent = self.send_room_files(device, &host, &bot.id, &files, wanted);
+        // Stopped while they were on their way: nothing was asked.
+        let Some(landed) = sent.await? else {
+            return Ok(());
+        };
+        let place = |file: &RoomFile| {
+            let at = files.iter().position(|sent| sent == file)?;
+            landed.get(at).cloned()
+        };
+        let members = self.room_members_of(&room);
+        let Some(text) = ask_text(&room, ask.seq, bot, &members, false, &place) else {
             return fail("Its question is no longer kept.");
         };
+        let mut question = json!({
+            "action": "roomAsk",
+            "id": bot.id,
+            "room": room.id,
+            "roomName": room.name,
+            "mailId": ask.mail_id(),
+            "text": text,
+        });
+        if !landed.is_empty() {
+            question["files"] = json!(landed);
+        }
         // Its answer can be here before the host's word that it took the question.
         self.room_sending(ask, None);
-        let taken = self
-            .host
-            .bots_on(
-                device,
-                &json!({
-                    "action": "roomAsk",
-                    "id": bot.id,
-                    "room": room.id,
-                    "roomName": room.name,
-                    "mailId": ask.mail_id(),
-                    "text": text,
-                }),
-            )
-            .await;
+        let taken = self.host.bots_on(device, &question).await;
         let taken = taken.and_then(|answer| match answer["refused"].as_str() {
             Some(why) => fail(why),
             None => Ok(()),
@@ -574,9 +588,14 @@ impl AgentControl {
             return Ok(true);
         };
         let members = self.room_members_of(&room);
-        let Some(text) = ask_text(&room, ask.seq, member, &members, true) else {
+        let place = |file: &RoomFile| self.room_file_path(file);
+        let Some(mut text) = ask_text(&room, ask.seq, member, &members, true, &place) else {
             return fail("Its question is no longer kept.");
         };
+        let files = room.question_files(ask.seq, &member.id);
+        let paths: Vec<String> = files.into_iter().filter_map(place).collect();
+        let media = self.room_media(&paths, &chat).await;
+        text.push_str(&media.note);
         let mut mail = room_mail(
             &ask.mail_id(),
             &format!("the group {}", room.name),
@@ -584,6 +603,7 @@ impl AgentControl {
             self.now(),
         );
         mail.instruction = Some(self.room_instruction(&room, ask.seq, member));
+        mail.attachments.clone_from(&media.set);
         let mut details = session_mail_details(&mail, &chat);
         details[ASK_FIELD] = json!(ask);
         let kept = OutboxMail {
@@ -595,7 +615,7 @@ impl AgentControl {
             content: mail_text(&mail),
             details,
             delivery: WAKING,
-            attachments: None,
+            attachments: media.set,
             attachments_corrupt: false,
             at: mail.at,
         };
@@ -668,16 +688,26 @@ impl AgentControl {
         if !turn.delivered && !sent && tab.as_ref().is_some_and(|tab| tab.busy) {
             return None;
         }
+        let images = match self.host.stored_images_p(mail.attachments.as_ref()).await {
+            Ok(images) => images,
+            Err(problem) => {
+                // It never goes without what it promised.
+                if !turn.delivered {
+                    self.room_end(ask, "failed", Some(format!("Not asked: {}.", problem.0)));
+                    self.bots_changed();
+                }
+                return None;
+            }
+        };
         let again = self.room_sending(ask, tab.as_ref());
         let before = tab.and_then(|tab| tab.last_run);
         room_feeds::bind(tab_id, &ask.room, &ask.bot);
         let pin = self.host.pin_at(tab_id, chat, None);
-        let answer = for_session(
-            pin,
-            self.host
-                .send_mail(tab_id, &mail.content, &mail.details, mail.delivery),
-        )
-        .await;
+        let (content, details) = (&mail.content, &mail.details);
+        let sent = self
+            .host
+            .send_mail_with(tab_id, content, details, mail.delivery, &images);
+        let answer = for_session(pin, sent).await;
         let wanted = match &answer {
             Ok(Some(_)) => self.room_accepted(ask),
             _ => self.room_turn(ask).is_some_and(|turn| turn.open()),

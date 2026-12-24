@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::agent::BackendId;
+use crate::agent::attachments::InlineMedia;
 use crate::fs::picture::{self, MODEL, Picture};
 use crate::fs::workspace;
 use crate::ipc::fs::video::{self, Seen};
@@ -32,6 +33,9 @@ use crate::web::uploads;
 /// Pictures one turn may carry (`attachments.rs` `MAX_IMAGES`), and videos shown in one: the rest are named only.
 const PICTURES: usize = 20;
 const SHEETS: usize = 3;
+/// The largest picture file read for a group's question, and the formats every model takes.
+const PICTURE_FILE: u64 = 64 * 1024 * 1024;
+const MODEL_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 /// How long a turn waits for the one sent before it in its tab.
 const ORDER: Duration = Duration::from_secs(30);
 /// How long a turn waits for the sheets of its videos; one still being drawn then goes by its path. The page gives a
@@ -194,6 +198,127 @@ pub(super) async fn prepare(
     Media { images, note }
 }
 
+/// The files of a bot group's question (`roomMedia`), made ready as [`prepare`] makes a turn's: `{images: [{name,
+/// mimeType, data}], note}`. Each picture and each video's moments go inline while the turn has room for them; the
+/// question itself names every file. Only a file of the rooms or of the upload store is read.
+pub(super) async fn of_files(paths: Vec<String>, profile: &Path, backend: BackendId) -> Value {
+    let folders = [
+        profile.join(crate::agentctl::journal::rooms::FILES_FOLDER),
+        uploads::folder(profile),
+    ];
+    let checked = move || {
+        let real = |path: &String| {
+            let mut found = folders
+                .iter()
+                .filter_map(|folder| workspace::file_under(folder, path).ok());
+            found.next()
+        };
+        let named = paths.into_iter().filter(|p| !p.contains(['"', '\n', '\r']));
+        named
+            .filter_map(|path| Some((real(&path)?, path)))
+            .map(|(real, path)| (crate::fs::mime::of_file(&real), real, path))
+            .collect::<Vec<_>>()
+    };
+    let files = crate::server::on_pool(checked, "Checking a group's files panicked")
+        .await
+        .unwrap_or_default();
+    let (mut images, mut names, mut note) = (Vec::new(), Vec::new(), String::new());
+    let mut used = InlineMedia::default();
+    let ready_by = tokio::time::Instant::now() + DRAWING;
+    let mut sheets = 0;
+    for (mime, real, path) in files {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        if mime.starts_with("image/") {
+            let Some(picture) = picture_of(real, mime).await else {
+                continue;
+            };
+            if !used.admit(picture.bytes.len() as u64, InlineMedia::TURN_LIMIT) {
+                continue;
+            }
+            images.push(json!({"data":STANDARD.encode(&picture.bytes),"mimeType":picture.mime}));
+            names.push(name.to_owned());
+            let _ = writeln!(
+                note,
+                "- Picture {} {} \"{path}\".",
+                images.len(),
+                if picture.smaller {
+                    "is a smaller copy of"
+                } else {
+                    "is"
+                },
+            );
+        } else if mime.starts_with("video/") {
+            sheets += 1;
+            let drawn = video::seen(real.clone(), Some(profile), sheets <= SHEETS);
+            let seen = match tokio::time::timeout_at(ready_by, drawn).await {
+                Ok(seen) => seen,
+                Err(_) => video::seen(real, Some(profile), false).await,
+            };
+            let Some(mut seen) = seen else {
+                continue;
+            };
+            let weight = |sheet: &(Picture, Vec<f64>)| sheet.0.bytes.len() as u64;
+            seen.sheet = seen.sheet.filter(|sheet| {
+                !reads_pictures(backend) || used.admit(weight(sheet), InlineMedia::TURN_LIMIT)
+            });
+            let shown = attach(&mut images, seen.sheet.as_ref(), Some(profile), backend).await;
+            if images.len() > names.len() {
+                names.push(name.to_owned());
+            }
+            describe(&mut note, &path, &seen, shown.as_deref());
+        }
+    }
+    let images: Vec<Value> = images
+        .into_iter()
+        .zip(names)
+        .map(|(image, name)| json!({"name":name,"mimeType":image["mimeType"],"data":image["data"]}))
+        .collect();
+    if !note.is_empty() {
+        note = format!("\n\n{HEADING}\n{}", note.trim_end());
+    }
+    json!({"images":images,"note":note})
+}
+
+struct FilePicture {
+    mime: String,
+    bytes: Vec<u8>,
+    smaller: bool,
+}
+
+/// The picture file `path` as a model takes it; none when it is too large to read or in a format nothing here turns
+/// into one a model reads.
+async fn picture_of(path: String, mime: &'static str) -> Option<FilePicture> {
+    let read = move || {
+        let size = std::fs::metadata(&path).ok()?.len();
+        (size <= PICTURE_FILE).then(|| std::fs::read(&path).ok())?
+    };
+    let mut bytes = tokio::task::spawn_blocking(read).await.ok()??;
+    let mut mime = mime.to_owned();
+    if !MODEL_TYPES.contains(&mime.as_str()) {
+        let made = crate::ipc::fs::to_model(&STANDARD.encode(&bytes), &mime)
+            .await
+            .ok()?;
+        bytes = STANDARD.decode(made["data"].as_str()?).ok()?;
+        mime = made["mimeType"]
+            .as_str()
+            .filter(|mime| MODEL_TYPES.contains(mime))?
+            .to_owned();
+    }
+    let shrunk = move || match picture::shrink(&bytes, MODEL) {
+        Some(copy) => FilePicture {
+            mime: copy.mime.to_owned(),
+            bytes: copy.bytes,
+            smaller: true,
+        },
+        None => FilePicture {
+            mime,
+            bytes,
+            smaller: false,
+        },
+    };
+    tokio::task::spawn_blocking(shrunk).await.ok()
+}
+
 /// The files among `named` a turn may read: each one's path on this computer, and the real one it is read by.
 async fn readable(named: Vec<String>, cwd: &str) -> Vec<(String, String)> {
     if named.is_empty() {
@@ -289,6 +414,11 @@ async fn keep(user_data: &Path, name: &str, bytes: Vec<u8>) -> Option<(String, u
     Some((kept.path, kept.size))
 }
 
+fn reads_pictures(backend: BackendId) -> bool {
+    use crate::agent::DirectApiProvider::{OpenAiCompatible, OpenRouter};
+    !matches!(backend, BackendId::DirectApi(OpenRouter | OpenAiCompatible))
+}
+
 /// Puts a video's sheet with the turn; how the note says where it is. A provider whose models often read text only
 /// gets the sheet as a file, since a picture they cannot take would fail the turn.
 async fn attach(
@@ -297,7 +427,6 @@ async fn attach(
     user_data: Option<&Path>,
     backend: BackendId,
 ) -> Option<String> {
-    use crate::agent::DirectApiProvider::{OpenAiCompatible, OpenRouter};
     let (picture, times) = sheet?;
     let times: Vec<String> = times.iter().map(|at| clock(*at)).collect();
     let moments = format!(
@@ -305,8 +434,7 @@ async fn attach(
         times.len(),
         times.join(", ")
     );
-    let reads_pictures = !matches!(backend, BackendId::DirectApi(OpenRouter | OpenAiCompatible));
-    if reads_pictures && images.len() < PICTURES {
+    if reads_pictures(backend) && images.len() < PICTURES {
         let mut block = json!({
             "type": "image", "data": STANDARD.encode(&picture.bytes), "mimeType": picture.mime,
         });
@@ -367,7 +495,11 @@ mod tests {
 
     /// A clip with a sheet kept for it, as if this computer had drawn it.
     fn clip(profile: &Path) -> String {
-        let path = profile.join("clip one.mp4");
+        clip_in(profile, profile)
+    }
+
+    fn clip_in(folder: &Path, profile: &Path) -> String {
+        let path = folder.join("clip one.mp4");
         let fixture = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../../e2e/media/clip.mp4"
@@ -415,6 +547,60 @@ mod tests {
         let path = note.split('"').nth(1).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), large);
         assert!(note.contains("(2600×40, "));
+    }
+
+    #[tokio::test]
+    async fn a_groups_files_go_as_pictures_and_only_from_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let folder = profile.join("room-files/room/one");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            std::fs::write(folder.join(name), bytes).unwrap();
+            folder.join(name).to_string_lossy().into_owned()
+        };
+        let small = png(30, 20);
+        let paths = vec![
+            file("small.png", &small),
+            file("large.png", &png(2600, 40)),
+            file("part.glb", b"glTF"),
+            clip_in(&folder, profile),
+        ];
+        let made = of_files(paths.clone(), profile, CLAUDE).await;
+        let images = made["images"].as_array().unwrap();
+        let names: Vec<_> = images.iter().map(|image| &image["name"]).collect();
+        assert_eq!(names, ["small.png", "large.png", "clip one.mp4"]);
+        assert_eq!(images[0]["data"], STANDARD.encode(&small));
+        assert_eq!(images[2]["mimeType"], "image/jpeg");
+        let note = made["note"].as_str().unwrap();
+        for said in [
+            "- Picture 1 is \"",
+            "- Picture 2 is a smaller copy of \"",
+            "(0:01 long",
+        ] {
+            assert!(note.contains(said), "{said}: {note}");
+        }
+        assert!(!note.contains("part.glb"));
+        // A model that may read no pictures gets a video's moments as a file.
+        let reader = BackendId::DirectApi(DirectApiProvider::OpenRouter);
+        let made = of_files(paths[3..].to_vec(), profile, reader).await;
+        assert_eq!(made["images"], json!([]));
+        assert!(made["note"].as_str().unwrap().contains("clip one.mp4"));
+        // Nothing outside the rooms' files and the uploads is read, whoever names it.
+        let outside = profile.join("private.png");
+        std::fs::write(&outside, &small).unwrap();
+        let mut others = vec![
+            outside.to_string_lossy().into_owned(),
+            folder
+                .join("../../../private.png")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        if crate::fs::disk::test_symlink(&outside, &folder.join("link.png")) {
+            others.push(folder.join("link.png").to_string_lossy().into_owned());
+        }
+        let made = of_files(others, profile, CLAUDE).await;
+        assert_eq!(made, json!({"images":[],"note":""}));
     }
 
     #[tokio::test]

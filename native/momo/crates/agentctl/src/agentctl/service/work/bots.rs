@@ -2333,6 +2333,7 @@ impl AgentControl {
             .to_owned();
         match action.as_str() {
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
+            "roomFile" => return self.room_file_here(&request, device, device_name).await,
             "roomAskState" => return self.room_ask_state(&request).await,
             "roomAskStop" => return self.room_ask_stop(&request).await,
             _ => {}

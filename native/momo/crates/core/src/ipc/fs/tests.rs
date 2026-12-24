@@ -260,6 +260,30 @@ async fn local_fs_channels_need_no_main_port_and_use_the_resolved_workspace() {
 }
 
 #[tokio::test]
+async fn a_groups_files_are_read_and_never_changed_whatever_tab_shows() {
+    let profile = tempdir().unwrap();
+    let ctx = ctx(profile.path());
+    let folder = profile.path().join("room-files/room/one");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "kept").unwrap();
+    std::fs::write(profile.path().join("rooms.json"), "[]").unwrap();
+    let request = |path: &str| vec![json!({"tabId":"~rooms","path":path})];
+    let shown = read(ctx.clone(), request("room/one/a.txt")).await;
+    assert_eq!(shown.unwrap().unwrap()["content"], "kept");
+    let outside = read(ctx.clone(), request("../rooms.json")).await;
+    assert_eq!(outside.unwrap().unwrap()["code"], "path_escapes_workspace");
+    for mutation in [
+        json!({"op":"write","path":"room/one/a.txt","content":"x","overwrite":true}),
+        json!({"op":"trash","path":"room/one/a.txt"}),
+    ] {
+        let args = vec![json!({"tabId":"~rooms","mutation":mutation})];
+        let answer = mutate(ctx.clone(), args).await.unwrap().unwrap();
+        assert_eq!(answer["code"], "no_workspace", "{answer}");
+    }
+    assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"kept");
+}
+
+#[tokio::test]
 async fn open_uses_the_shell_and_reveals_launchers_and_unassociated_files() {
     use crate::ipc::windows;
     use crate::server::Events;

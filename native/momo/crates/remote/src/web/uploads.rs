@@ -435,6 +435,64 @@ impl Inner {
         Ok(Claimed { path, size, folder })
     }
 
+    /// A finished upload of `device`: the file and its size. Nothing else in the store is one, a link or a file still
+    /// arriving least of all.
+    fn finished(&self, device: &str, file: &str) -> Option<(PathBuf, u64)> {
+        let path = resolve(Path::new(file));
+        let folder = self.upload_folder(device, &path)?;
+        let real = fs::symlink_metadata(&folder).is_ok_and(|info| info.is_dir());
+        let info = fs::symlink_metadata(&path).ok()?;
+        (real && info.is_file() && path.file_name()? != PARTIAL).then(|| (path, info.len()))
+    }
+
+    fn move_into(
+        &self,
+        device: &str,
+        files: &[String],
+        into: &Path,
+    ) -> Result<Vec<Upload>, UploadFailure> {
+        // Every file is looked at before the first one moves.
+        let found: Vec<(PathBuf, u64)> = files
+            .iter()
+            .map(|file| self.finished(device, file))
+            .collect::<Option<_>>()
+            .ok_or_else(|| refuse(404, "no such upload"))?;
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for (from, _) in &found {
+            let folder = into.join(uuid());
+            let to = folder.join(from.file_name().unwrap_or_default());
+            if let Err(error) = make_private_dirs(&folder).and_then(|()| move_file(from, &to)) {
+                let _ = fs::remove_dir_all(&folder);
+                for (from, to) in moved.iter().rev() {
+                    if move_file(to, from).is_ok()
+                        && let Some(folder) = to.parent()
+                    {
+                        let _ = fs::remove_dir_all(folder);
+                    }
+                }
+                return Err(io_failure(&error));
+            }
+            moved.push((from.clone(), to));
+        }
+        let mut uploads = Vec::new();
+        for ((from, to), (_, size)) in moved.into_iter().zip(found) {
+            if let Some(folder) = from.parent() {
+                let _ = fs::remove_dir_all(folder);
+            }
+            let path = to.to_string_lossy().into_owned();
+            if let (Some(told), Some(user_data)) = (WHOLE.get(), self.root.parent()) {
+                told(user_data, &path);
+            }
+            let name = to.file_name().unwrap_or_default();
+            uploads.push(Upload {
+                name: name.to_string_lossy().into_owned(),
+                path,
+                size,
+            });
+        }
+        Ok(uploads)
+    }
+
     /// Delete uploads older than the TTL; returns how many went.
     fn sweep(&self, now: i64, ttl_ms: i64) -> usize {
         let mut removed = 0;
@@ -599,6 +657,20 @@ impl Draft {
             size: self.size,
         })
     }
+}
+
+/// Renames `from` to `to`; a file another program holds open (Windows) or another volume is copied instead.
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if let Err(error) = fs::copy(from, to) {
+        let _ = fs::remove_file(to);
+        return Err(error);
+    }
+    // One that stays is the store's to sweep.
+    let _ = fs::remove_file(from);
+    Ok(())
 }
 
 /// `mkdir(folder, { recursive: true, mode: 0o700 })`.
@@ -863,6 +935,26 @@ impl UploadStore {
         let inner = Arc::clone(&self.inner);
         let (device, file) = (device.to_owned(), file.to_owned());
         blocking(move || inner.claim(&device, &file)).await
+    }
+
+    /// `files`, finished uploads of this device, moved to a folder each of `into`, which keeps them past the store's
+    /// lifetime: all of them or, when one is not this device's, is gone or cannot be moved, none.
+    pub async fn move_into(
+        &self,
+        device: &str,
+        files: Vec<String>,
+        into: PathBuf,
+    ) -> Result<Vec<Upload>, UploadFailure> {
+        let inner = Arc::clone(&self.inner);
+        let device = device.to_owned();
+        blocking(move || inner.move_into(&device, &files, &into)).await
+    }
+
+    /// Whether `file` is a finished upload of this device.
+    pub async fn holds(&self, device: &str, file: &str) -> bool {
+        let inner = Arc::clone(&self.inner);
+        let (device, file) = (device.to_owned(), file.to_owned());
+        blocking(move || inner.finished(&device, &file).is_some()).await
     }
 
     /// The bytes of `file`, an upload of this device that a call names, and the upload is gone. 404 when it is not
@@ -1694,6 +1786,55 @@ mod tests {
             .fine();
         let spent = store.store(now_ms(), SMALL, "d", "c", vec![0; 1000]).await;
         assert_eq!(status(&spent), 429);
+    }
+
+    #[tokio::test]
+    async fn finished_uploads_of_one_device_move_out_together_or_not_at_all() {
+        let scratch = Scratch::new();
+        let store = open(&scratch.0);
+        let into = scratch.0.join("kept");
+        let mut paths = Vec::new();
+        for (device, name) in [("dev1", "a b.png"), ("dev1", "clip.mp4"), ("dev2", "x.png")] {
+            let kept = store.store(now_ms(), SMALL, device, name, vec![7; 9]).await;
+            paths.push(kept.fine().path);
+        }
+        let outside = scratch.0.join("private.txt");
+        fs::write(&outside, "secret").unwrap();
+        let folder = Path::new(&paths[0]).parent().unwrap().to_owned();
+        fs::write(folder.join(PARTIAL), "half").unwrap();
+        let mut refused = vec![
+            paths[2].clone(),
+            outside.to_string_lossy().into_owned(),
+            folder.join(PARTIAL).to_string_lossy().into_owned(),
+            folder.to_string_lossy().into_owned(),
+            folder
+                .join("../../../private.txt")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        if crate::fs::disk::test_symlink(&outside, &folder.join("link.txt")) {
+            refused.push(folder.join("link.txt").to_string_lossy().into_owned());
+        }
+        for other in refused {
+            assert!(!store.holds("dev1", &other).await, "{other}");
+            let files = vec![paths[0].clone(), other];
+            let answer = store.move_into("dev1", files, into.clone()).await;
+            assert_eq!(status(&answer), 404);
+        }
+        // Nothing of a refused list moved.
+        assert!(store.holds("dev1", &paths[0]).await && !into.exists());
+        let moved = store
+            .move_into("dev1", paths[..2].to_vec(), into.clone())
+            .await
+            .fine();
+        assert_eq!((moved[0].name.as_str(), moved[0].size), ("a b.png", 9));
+        assert_eq!(fs::read(&moved[1].path).unwrap(), [7; 9]);
+        assert!(
+            moved
+                .iter()
+                .all(|file| Path::new(&file.path).starts_with(&into))
+        );
+        assert!(!folder.exists());
     }
 
     #[cfg(unix)]

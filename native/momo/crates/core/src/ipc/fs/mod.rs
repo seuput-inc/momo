@@ -68,6 +68,10 @@ fn tell_changed(
     crate::pages::broadcast("fs:changed", event);
 }
 
+/// The folder of the files of the bot groups' posts, whatever tab the window shows (`ROOM_FILES_TAB` in
+/// `src/shared/ipc-types.ts`): read only.
+const ROOMS_TAB: &str = "~rooms";
+
 pub(crate) enum Workspace {
     Local(Option<String>),
     Remote { device: String, tab_id: String },
@@ -96,6 +100,11 @@ pub(super) async fn workspace(ctx: &IpcContext, tab: Option<&str>) -> Result<Wor
             "Creating the notes folder panicked",
         )
         .await?;
+    }
+    if tab == Some(ROOMS_TAB) {
+        let profile = ctx.user_data.as_ref().ok_or_else(workspace::no_workspace)?;
+        let files = profile.join(crate::agentctl::journal::rooms::FILES_FOLDER);
+        return Ok(Workspace::Local(Some(files.to_string_lossy().into_owned())));
     }
     crate::pool::ipc_workspace(win, tab.map(str::to_owned)).await
 }
@@ -385,6 +394,9 @@ pub(super) fn format(ctx: IpcContext, args: Vec<Value>) -> Handled {
 pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let mut p = payload(args);
+        if p["tabId"] == ROOMS_TAB {
+            return Ok(Some(workspace::failure(workspace::no_workspace())));
+        }
         let ws = workspace(&ctx, p["tabId"].as_str()).await?;
         let mutation = p.get_mut("mutation").map(Value::take).unwrap_or_default();
         let origin = p.get("origin").and_then(Value::as_str).map(str::to_owned);
@@ -521,23 +533,27 @@ pub(super) fn image_to_model(_: IpcContext, args: Vec<Value>) -> Handled {
         let (Some(data), Some(mime)) = (image["data"].as_str(), image["mimeType"].as_str()) else {
             return Err(Fault::new("invalid_path", "No picture to convert").marked());
         };
-        let (host, events) = desktop_stock()?;
-        crate::stock::request_in_process(
-            &events,
-            host,
-            "image.toModel",
-            &json!({"type":"image", "data":data, "mimeType":mime}),
-            std::time::Duration::from_secs(30),
-        )
-        .await
-        .map_err(|fault| {
-            if fault.code.starts_with("stock_") {
-                Fault::new("port_error", fault.message)
-            } else {
-                fault
-            }
-        })
-        .map(Some)
+        to_model(data, mime).await.map(Some)
+    })
+}
+
+/// A picture in a format models do not take (a phone's HEIC), as one they do: `{type, data, mimeType}`.
+pub(crate) async fn to_model(data: &str, mime: &str) -> Result<Value, Fault> {
+    let (host, events) = desktop_stock()?;
+    crate::stock::request_in_process(
+        &events,
+        host,
+        "image.toModel",
+        &json!({"type":"image", "data":data, "mimeType":mime}),
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    .map_err(|fault| {
+        if fault.code.starts_with("stock_") {
+            Fault::new("port_error", fault.message)
+        } else {
+            fault
+        }
     })
 }
 

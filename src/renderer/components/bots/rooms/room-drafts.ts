@@ -1,0 +1,186 @@
+/**
+ * What is written and attached in a group's box, by room, for this window's life: another view, a new post meanwhile or
+ * a post that failed loses neither the words nor the files.
+ *
+ * A file goes to this computer's upload store as soon as it is attached (from a phone through its page's own upload), as
+ * the composer's do; the post waits for it and names it there, and the core keeps it with the post
+ * (`service/work/room_files.rs`).
+ */
+import { create } from "zustand";
+import { ROOM_FILES_MAX } from "../../../../shared/bots";
+import { ROOM_FILES_TAB, UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
+import type { useT } from "../../../lib/i18n";
+import { useBotsStore } from "../../../stores/bots";
+import { toast, toastError } from "../../../stores/toast";
+import { webRuntime } from "../../../web/runtime";
+
+type Translate = ReturnType<typeof useT>;
+
+export interface RoomDraftFile {
+	id: string;
+	/** The same file attached again has the same one. */
+	key: string;
+	name: string;
+	/** A picture's own bytes, for its thumbnail. */
+	preview?: string;
+	/** Where it landed; absent while it is on its way. */
+	path?: string;
+	/** How much of it has landed, 0 to 1; absent for one that goes whole. */
+	share?: number;
+	/** Its way here cannot be cut short. */
+	whole: boolean;
+}
+
+export interface RoomDraft {
+	text: string;
+	files: readonly RoomDraftFile[];
+	/** The post on its way, until the core has it. */
+	posting: { messageId: string; text: string; files: readonly RoomDraftFile[] } | null;
+}
+
+const EMPTY: RoomDraft = { text: "", files: [], posting: null };
+
+export const useRoomDrafts = create<Record<string, RoomDraft>>()(() => ({}));
+
+/** Uploads on their way, by file: whether each landed, and what stops it. */
+const uploads = new Map<string, { landed: Promise<boolean>; stop: () => void }>();
+/** The post that came back, by room: sent again unchanged it is the same one, which the core keeps once. */
+const returned = new Map<string, { messageId: string; content: string }>();
+
+export const useRoomDraft = (room: string): RoomDraft => useRoomDrafts(drafts => drafts[room] ?? EMPTY);
+const draftOf = (room: string): RoomDraft => useRoomDrafts.getState()[room] ?? EMPTY;
+
+function change(room: string, part: Partial<RoomDraft>): void {
+	const draft = { ...draftOf(room), ...part };
+	const { [room]: _, ...others } = useRoomDrafts.getState();
+	const kept = draft.text || draft.files.length > 0 || draft.posting;
+	useRoomDrafts.setState(kept ? { ...others, [room]: draft } : others, true);
+}
+
+export function setRoomText(room: string, text: string): void {
+	change(room, { text });
+}
+
+/** Changes the file `id` where it is, in the box or in the post on its way; null takes it out. */
+function changeFile(room: string, id: string, next: (file: RoomDraftFile) => RoomDraftFile | null): void {
+	const of = (files: readonly RoomDraftFile[]) => files.flatMap(file => (file.id === id ? (next(file) ?? []) : file));
+	const { files, posting } = draftOf(room);
+	change(room, { files: of(files), posting: posting && { ...posting, files: of(posting.files) } });
+}
+
+function release({ preview }: RoomDraftFile): void {
+	if (preview) URL.revokeObjectURL(preview);
+}
+
+/** Takes the file out; one on its way stops, and a post that waited for it comes back to the box. */
+export function removeRoomFile(room: string, id: string): void {
+	uploads.get(id)?.stop();
+	changeFile(room, id, file => {
+		release(file);
+		return null;
+	});
+}
+
+async function upload(
+	file: File,
+	t: Translate,
+	signal: AbortSignal,
+	onProgress: (share: number) => void,
+): Promise<string> {
+	// A web page sends it to its own computer; the app's window has no path to give.
+	const sent = await window.omp.fs.pathForFile(file);
+	if (sent) return sent;
+	const answer = await window.omp.fs.uploadToHost(ROOM_FILES_TAB, file, { onProgress, signal });
+	if (answer.ok && answer.path) return answer.path;
+	const { name } = file;
+	if (answer.code === "disk_full") throw new Error(t("input.files.localDiskFull", { name }));
+	if (answer.code === "upload_refused") throw new Error(t("input.files.localRefused", { name }));
+	throw new Error(t("input.files.localFailed", { name, reason: answer.error ?? "" }));
+}
+
+/** Attaches picked, dropped or pasted files; one that cannot go says why. Settles once all are here or were given up. */
+export async function attachRoomFiles(
+	room: string,
+	picked: readonly File[],
+	t: Translate,
+	directories?: ReadonlySet<File>,
+): Promise<void> {
+	const held = draftOf(room).files;
+	const keys = new Set(held.map(file => file.key));
+	const added: { entry: RoomDraftFile; file: File }[] = [];
+	let duplicates = 0;
+	let over = false;
+	for (const file of picked) {
+		const { name } = file;
+		const key = `${name}\0${file.size}\0${file.lastModified}`;
+		if (directories?.has(file)) toast({ variant: "warning", message: t("bots.groups.files.folder", { name }) });
+		else if (file.size === 0) toast({ variant: "warning", message: t("input.files.empty", { name }) });
+		else if (keys.has(key)) duplicates++;
+		else if (held.length + added.length >= ROOM_FILES_MAX) over = true;
+		else {
+			keys.add(key);
+			const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+			const whole = webRuntime() !== null || file.size <= UPLOAD_PART_BYTES;
+			added.push({ entry: { id: crypto.randomUUID(), key, name, preview, whole }, file });
+		}
+	}
+	if (duplicates > 0) toast({ variant: "info", message: t("input.files.duplicates", { count: duplicates }) });
+	if (over) toast({ variant: "warning", message: t("bots.groups.files.max", { max: ROOM_FILES_MAX }) });
+	if (added.length === 0) return;
+	change(room, { files: [...held, ...added.map(({ entry }) => entry)] });
+	await Promise.all(added.map(({ entry, file }) => send(room, entry, file, t)));
+}
+
+function send(room: string, { id, name }: RoomDraftFile, file: File, t: Translate): Promise<boolean> {
+	const stop = new AbortController();
+	const share = (share: number) => changeFile(room, id, held => ({ ...held, share }));
+	const landed = upload(file, t, stop.signal, share).then(
+		path => {
+			changeFile(room, id, held => ({ ...held, path, share: undefined }));
+			return !stop.signal.aborted;
+		},
+		(cause: unknown) => {
+			if (stop.signal.aborted) return false;
+			const reason = cause instanceof Error ? cause.message : String(cause);
+			toast({ variant: "error", message: reason || t("input.files.localFailed", { name, reason }) });
+			removeRoomFile(room, id);
+			return false;
+		},
+	);
+	uploads.set(id, { landed, stop: () => stop.abort() });
+	return landed.finally(() => uploads.delete(id));
+}
+
+/** Posts what is in the box once its files are here. One that fails comes back to the box, with what was added since. */
+export async function postRoomDraft(room: string, t: Translate): Promise<void> {
+	const { text: written, files, posting } = draftOf(room);
+	const text = written.trim();
+	if (posting || (!text && files.length === 0)) return;
+	const content = JSON.stringify([text, files.map(file => file.id)]);
+	const before = returned.get(room);
+	const messageId = before?.content === content ? before.messageId : crypto.randomUUID();
+	returned.delete(room);
+	change(room, { text: "", files: [], posting: { messageId, text, files } });
+	const back = () => {
+		const { text: since, files: added, posting: left } = draftOf(room);
+		returned.set(room, { messageId, content });
+		change(room, { text: since || text, files: [...(left?.files ?? []), ...added], posting: null });
+	};
+	const landed = await Promise.all(files.map(file => uploads.get(file.id)?.landed ?? true));
+	if (landed.includes(false)) return back();
+	try {
+		const attachments = (draftOf(room).posting?.files ?? []).flatMap(({ path }) => (path ? [{ path }] : []));
+		await useBotsStore.getState().command({
+			action: "roomPost",
+			id: room,
+			text,
+			messageId,
+			...(attachments.length > 0 && { attachments }),
+		});
+		change(room, { posting: null });
+		files.forEach(release);
+	} catch (error) {
+		toastError({ title: t("bots.groups.postFailed"), error });
+		back();
+	}
+}

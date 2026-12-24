@@ -35,7 +35,8 @@ impl AwayAsk {
 }
 
 impl AgentControl {
-    /// A paired device's group asks one of this computer's bots (`roomAsk {id, room, roomName, mailId, text}`): the
+    /// A paired device's group asks one of this computer's bots (`roomAsk {id, room, roomName, mailId, text, files?}`,
+    /// `files`: the paths the text names, sent before with `roomFile`): the
     /// question goes to the bot's home chat here as the device's own room would put it, and the bot's post to that
     /// room goes back to the device (`AskedRoom`). The same mail id asked again is handed over once.
     pub async fn room_ask_here(
@@ -51,6 +52,8 @@ impl AgentControl {
         if room.is_empty() || text("mailId").is_empty() {
             return fail("roomAsk needs room and mailId.");
         }
+        let files = self.asked_files(request, device).await?;
+        let media = self.room_media(&files, home).await;
         self.across().remember(
             AskedRoom {
                 bot: bot.id.clone(),
@@ -64,7 +67,9 @@ impl AgentControl {
             home,
         );
         let from = format!("the group {name} on {device_name}");
-        let mut mail = room_mail(text("mailId"), &from, text("text"), self.now());
+        let words = format!("{}{}", text("text"), media.note);
+        let mut mail = room_mail(text("mailId"), &from, &words, self.now());
+        mail.attachments.clone_from(&media.set);
         mail.instruction = Some(format!(
             "Answer in the room with momo_room {{\"action\":\"post\",\"room\":\"{room}\",\"text\":…}}; post nothing when you have nothing to add."
         ));
@@ -83,7 +88,7 @@ impl AgentControl {
             content: mail_text(&mail),
             details,
             delivery: WAKING,
-            attachments: None,
+            attachments: media.set,
             attachments_corrupt: false,
             at: mail.at,
         };
@@ -121,6 +126,15 @@ impl AgentControl {
         if self.host.holds(chat, None) || self.host.start_for_mail(tab_id, mail.delivery) {
             return None;
         }
+        let images = match self.host.stored_images_p(mail.attachments.as_ref()).await {
+            Ok(images) => images,
+            Err(problem) => {
+                // It never goes without what it promised: the device hears that it was lost.
+                eprintln!("[bots] question {} withdrawn: {}", mail.id, problem.0);
+                self.host.outbox()?.discard(&mail.id);
+                return None;
+            }
+        };
         let tab = self.chat_tab(chat);
         let busy = tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab));
         let before = tab.and_then(|tab| tab.last_run);
@@ -134,12 +148,11 @@ impl AgentControl {
             across.hand(&asked.bot, &asked.room, &mail.id, before.as_ref(), busy)
         };
         let pin = self.host.pin_at(tab_id, chat, None);
-        let answer = for_session(
-            pin,
-            self.host
-                .send_mail(tab_id, &mail.content, &mail.details, mail.delivery),
-        )
-        .await;
+        let (content, details) = (&mail.content, &mail.details);
+        let sent = self
+            .host
+            .send_mail_with(tab_id, content, details, mail.delivery, &images);
+        let answer = for_session(pin, sent).await;
         let stop = {
             let mut across = self.across();
             let turn = across.turn(&asked.bot, &asked.room, &mail.id);

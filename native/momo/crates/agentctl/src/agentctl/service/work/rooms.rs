@@ -3,7 +3,8 @@
 //!
 //! - The owner makes a group of bots (`roomCreate {name, bots, replyMode?, maxHandoffDepth?, maxHandoffsPerTurn?}`),
 //!   changes any of these (`roomUpdate {id, …}`) and deletes it (`roomDelete`): the bots and their chats stay.
-//! - The owner's post (`roomPost {id, text, messageId}`; a repeat of one message id posts once) asks exactly the members
+//! - The owner's post (`roomPost {id, text, messageId, attachments?}`; a repeat of one message id posts once; its files:
+//!   `room_files.rs`) asks exactly the members
 //!   it @mentions, everyone on `@all` / `@전체`, and with no mention who the reply mode names (`rules::rooms`). They are
 //!   asked together, each in its own chat for the room (`room_runs.rs`), with the room's posts since that chat last
 //!   read it (`CONTEXT_MAX` characters, the oldest dropped first).
@@ -21,9 +22,10 @@ use super::super::host::Deadline;
 use super::super::types::{ControlTab, RoomArgs};
 use super::bots::new_id;
 use super::bots_share::AskedRoom;
+use super::room_files::file_line;
 use super::room_runs::{Said, asked_by, goes_on};
 use crate::agentctl::journal::bots::{BotRecord, specialty};
-use crate::agentctl::journal::rooms::{MEMBERS_MAX, RoomMessage, RoomRecord};
+use crate::agentctl::journal::rooms::{MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::rules::rooms::{
     DEPTH_DEFAULT, DEPTH_MAX, HANDOFFS_DEFAULT, HANDOFFS_MAX, mentions, repliers,
@@ -72,14 +74,27 @@ impl Member {
     }
 }
 
-/// A post as one line of the room's history.
-fn line_of(message: &RoomMessage) -> String {
+/// Where the reader of a post finds a file of it; None: not on its computer.
+pub(super) type Place<'a> = &'a (dyn Fn(&RoomFile) -> Option<String> + Sync);
+
+/// A post as one line of the room's history, with a line for each of its files.
+fn line_of(message: &RoomMessage, place: Place<'_>) -> String {
     let who = if message.author == "owner" {
         "Owner"
     } else {
         message.name.as_str()
     };
-    format!("{who}: {}", message.text)
+    let text = if message.text.is_empty() {
+        "(no text)"
+    } else {
+        message.text.as_str()
+    };
+    let mut line = format!("{who}: {text}");
+    for file in &message.attachments {
+        line.push('\n');
+        line.push_str(&file_line(file, place(file).as_deref()));
+    }
+    line
 }
 
 /// The newest lines that fit `CONTEXT_MAX`, oldest first.
@@ -136,12 +151,14 @@ fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
 /// What a member is told with the question of post `seq`: the post, who is in the group (each time: members, the leader
 /// and roles change), and the room since it last read it. None once the room no longer keeps the post. `chat`: its own
 /// chat for the room, whose first question also brings its own earlier posts, which a chat made anew never saw.
+/// `place`: where its files are for this member.
 pub(super) fn ask_text(
     room: &RoomRecord,
     seq: u64,
     bot: &Member,
     members: &[Member],
     chat: bool,
+    place: Place<'_>,
 ) -> Option<String> {
     let post = room.messages.iter().find(|message| message.seq == seq)?;
     let seen = room.seen.get(&bot.id).copied();
@@ -154,15 +171,27 @@ pub(super) fn ask_text(
                 && message.seq < seq
                 && (first || message.author != bot.id)
         })
-        .map(line_of)
+        .map(|message| line_of(message, place))
         .collect());
     let mut text = format!(
         "In the group “{}” (room {}), {}\n\n{}",
         room.name,
         room.id,
-        line_of(post),
+        line_of(post, place),
         roster(room, bot, members)
     );
+    let began: Vec<String> = room
+        .question_files(seq, &bot.id)
+        .into_iter()
+        .filter(|file| !post.attachments.contains(file))
+        .map(|file| file_line(file, place(file).as_deref()))
+        .collect();
+    if !began.is_empty() {
+        text.push_str(&format!(
+            "\n\nThe owner's post this began with came with:\n{}",
+            began.join("\n")
+        ));
+    }
     if !earlier.is_empty() {
         text.push_str(&format!(
             "\n\nEarlier in the room since you last read it:\n{earlier}"
@@ -344,7 +373,9 @@ impl AgentControl {
                 self.rooms().remove(&room.id);
             }
             "roomPost" => {
-                self.room_post(&id, &text("text").unwrap_or_default(), text("messageId"))?;
+                let words = text("text").unwrap_or_default();
+                self.room_post(&id, &words, text("messageId"), request)
+                    .await?;
             }
             "roomStop" => self.room_stop(&id, text("bot").as_deref()).await?,
             other => return fail(format!("bots: no action {other}")),
@@ -353,10 +384,19 @@ impl AgentControl {
         Ok(())
     }
 
-    /// The owner's post: kept, then each member it names, or the reply mode does, is asked.
-    fn room_post(&self, id: &str, text: &str, message_id: Option<String>) -> R<()> {
-        if text.is_empty() {
-            return fail("A post needs text.");
+    /// The owner's post: kept, with its files (`request`), then each member it names, or the reply mode does, is asked.
+    async fn room_post(
+        &self,
+        id: &str,
+        text: &str,
+        message_id: Option<String>,
+        request: &Value,
+    ) -> R<()> {
+        let files = request["attachments"]
+            .as_array()
+            .is_some_and(|files| !files.is_empty());
+        if text.is_empty() && !files {
+            return fail("A post needs text or a file.");
         }
         if text.chars().count() > POST_MAX {
             return fail(format!("A post is at most {POST_MAX} characters."));
@@ -365,20 +405,27 @@ impl AgentControl {
             return fail("That group is gone.");
         };
         // A post sent again (its answer lost) is posted once.
-        if let Some(message_id) = &message_id
-            && room
-                .messages
-                .iter()
-                .any(|message| message.id == *message_id)
-        {
+        let posted = || {
+            let rooms = self.rooms();
+            let messages = rooms.find(&room.id).map(|room| room.messages.iter());
+            messages.is_some_and(|mut all| all.any(|m| Some(&m.id) == message_id.as_ref()))
+        };
+        if posted() {
             return Ok(());
         }
+        let attachments = match self.take_room_files(&room.id, request).await {
+            Ok(files) => files,
+            // The same post, sent again meanwhile, took them.
+            Err(_) if posted() => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let now = self.now();
         let message = RoomMessage {
             id: message_id.unwrap_or_else(|| new_id("post")),
             at: iso(now.max(0.0) as u64),
             author: "owner".to_owned(),
             text: text.to_owned(),
+            attachments,
             ..RoomMessage::default()
         };
         let members = self.room_members_of(&room);
@@ -517,11 +564,15 @@ impl AgentControl {
                     .limit
                     .map_or(READ_DEFAULT, |limit| limit as usize)
                     .clamp(1, READ_MAX);
+                let place = |file: &RoomFile| match bot.device {
+                    None => self.room_file_path(file),
+                    Some(_) => None,
+                };
                 let shown: Vec<String> = room
                     .messages
                     .iter()
                     .skip(room.messages.len().saturating_sub(limit))
-                    .map(|message| format!("#{} {}", message.seq, line_of(message)))
+                    .map(|message| format!("#{} {}", message.seq, line_of(message, &place)))
                     .collect();
                 if own {
                     self.rooms().change(&room.id, |record| {
@@ -719,7 +770,9 @@ mod tests {
                 ..RoomMessage::default()
             });
         }
-        let ask = |room: &RoomRecord, chat| ask_text(room, 4, &members[0], &members, chat).unwrap();
+        let ask = |room: &RoomRecord, chat| {
+            ask_text(room, 4, &members[0], &members, chat, &|_| None).unwrap()
+        };
         // A chat made for the room starts with who is in it and everything said, its own words too.
         let first = ask(&room, true);
         assert!(first.starts_with("In the group “Team” (room r), Owner: And now?"));
@@ -737,11 +790,11 @@ mod tests {
         let leader = ask(&room, true);
         assert!(leader.contains("- Ada (you, leads)\n- Bo: Reviews changes.\nYou lead:"));
         assert!(leader.ends_with("ask it to end with @Ada."), "{leader}");
-        let other = ask_text(&room, 4, &members[1], &members, true).unwrap();
+        let other = ask_text(&room, 4, &members[1], &members, true, &|_| None).unwrap();
         assert!(
             other.contains("- Ada (leads)\n- Bo (you): Reviews") && !other.contains("You lead")
         );
-        assert!(ask_text(&room, 9, &members[0], &members, true).is_none());
+        assert!(ask_text(&room, 9, &members[0], &members, true, &|_| None).is_none());
     }
 
     #[test]

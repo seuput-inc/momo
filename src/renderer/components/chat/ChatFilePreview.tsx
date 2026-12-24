@@ -1,5 +1,6 @@
 import { ExternalLink, PanelRightOpen, X } from "lucide-react";
 import { type ReactNode, Suspense, useCallback, useState } from "react";
+import { ROOM_FILES_TAB } from "../../../shared/ipc-types";
 import { lazyChunk } from "../../lib/chunk-load";
 import { basename } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -76,15 +77,17 @@ export function ChatFilePreview({ children }: { children: ReactNode }) {
 							data-dialog-nofocus=""
 						>
 							<h2 className="mr-2 min-w-0 flex-1 truncate text-sc-md font-semibold">{name}</h2>
-							<IconButton
-								icon={<PanelRightOpen />}
-								label={t("fileCard.openInPanel")}
-								onClick={() => {
-									close();
-									previewFile(target.path, false, target.line);
-								}}
-								size="lg"
-							/>
+							{tabId !== ROOM_FILES_TAB && (
+								<IconButton
+									icon={<PanelRightOpen />}
+									label={t("fileCard.openInPanel")}
+									onClick={() => {
+										close();
+										previewFile(target.path, false, target.line);
+									}}
+									size="lg"
+								/>
+							)}
 							{external && (
 								<IconButton
 									icon={<ExternalLink />}

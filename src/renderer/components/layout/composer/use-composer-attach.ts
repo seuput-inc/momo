@@ -3,9 +3,9 @@
  * go through {@link ComposerAttach.attachFiles} (composer-files.ts decides what each file becomes).
  */
 import type { ChangeEvent, RefObject } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
-import { FILE_DRAG_TYPE, readFileDrag } from "../../../lib/file-drag";
+import { useFileDrop } from "../../../hooks/use-file-drop";
 import { trackFilePick } from "../../../lib/file-pick";
 import { useT } from "../../../lib/i18n";
 import { overLink } from "../../../lib/outbox-delivery";
@@ -46,16 +46,6 @@ export interface ComposerAttach {
 /** Why a file the person stopped did not arrive: nothing to say about it. */
 const CANCELLED = new DOMException("Stopped", "AbortError");
 
-/** Whether a drag carries files (or a Files-tree row), not text or a link. */
-const draggingFiles = (event: DragEvent): boolean => {
-	const types = Array.from(event.dataTransfer?.types ?? []);
-	return types.includes("Files") || types.includes(FILE_DRAG_TYPE);
-};
-
-/** A drag over a field that takes text keeps the browser's own drop. */
-const overTextField = (event: DragEvent): boolean =>
-	(event.target as Element | null)?.closest?.("textarea, input, [contenteditable]") != null;
-
 export function useComposerAttach({
 	cwd,
 	historyDevice,
@@ -87,7 +77,6 @@ export function useComposerAttach({
 	const sendingFileId = useRef(0);
 	const [attachingCount, setAttachingCount] = useState(0);
 	const [attachFailures, setAttachFailures] = useState(0);
-	const [dragActive, setDragActive] = useState(false);
 	const hostName = useHostView(historyDevice)?.name ?? historyDevice ?? "";
 
 	/** Shows a file's chip while `send` runs, whatever it ends with. */
@@ -246,79 +235,16 @@ export function useComposerAttach({
 	};
 
 	// Files dropped on the session pane (the transcript, the composer's padding and the box alike) go through
-	// attachFiles like a paste; a Files tree row attaches by path (C42); a folder becomes its path. Anything
-	// that is not a file is refused outright over the pane (no drop effect, never the browser's "open it"), except
-	// in a field that takes text, which keeps the browser's own drop.
-	const attachRef = useRef(attachFiles);
-	attachRef.current = attachFiles;
-	useEffect(() => {
-		const region = regionRef.current;
-		if (!region) return;
-		const pane = region.closest<HTMLElement>(".omp-session-pane") ?? region;
-		/** dragenter/dragleave pairs fire for every child crossed: the overlay lives while any is open. */
-		let depth = 0;
-		const reset = () => {
-			depth = 0;
-			setDragActive(false);
-		};
-		const onEnter = (event: DragEvent) => {
-			if (!draggingFiles(event)) return;
-			depth++;
-			setDragActive(true);
-		};
-		const onOver = (event: DragEvent) => {
-			if (!event.dataTransfer) return;
-			if (draggingFiles(event)) {
-				event.preventDefault();
-				event.dataTransfer.dropEffect = "copy";
-			} else if (!overTextField(event)) {
-				event.preventDefault();
-				event.dataTransfer.dropEffect = "none";
-			}
-		};
-		const onLeave = (event: DragEvent) => {
-			if (!draggingFiles(event)) return;
-			depth = Math.max(0, depth - 1);
-			if (depth === 0) setDragActive(false);
-		};
-		const onDrop = (event: DragEvent) => {
-			reset();
-			const transfer = event.dataTransfer;
-			if (!transfer) return;
-			if (!draggingFiles(event)) {
-				if (!overTextField(event)) event.preventDefault();
-				return;
-			}
-			event.preventDefault();
-			const row = readFileDrag(transfer);
-			if (row) {
-				attachDraftFiles([row.path]);
-				textareaRef.current?.focus();
-				return;
-			}
-			const files = Array.from(transfer.files);
-			// A dropped folder reaches the page as a zero-byte file; only the drop's own entries tell it apart.
-			const directories = new Set(
-				files.filter((_, index) => transfer.items?.[index]?.webkitGetAsEntry?.()?.isDirectory === true),
-			);
-			void attachRef.current(files, { directories });
-		};
-		pane.addEventListener("dragenter", onEnter);
-		pane.addEventListener("dragover", onOver);
-		pane.addEventListener("dragleave", onLeave);
-		pane.addEventListener("drop", onDrop);
-		// A drag that ends elsewhere (Esc, dropped outside the window) sends no leave for the last element.
-		window.addEventListener("dragend", reset);
-		window.addEventListener("blur", reset);
-		return () => {
-			pane.removeEventListener("dragenter", onEnter);
-			pane.removeEventListener("dragover", onOver);
-			pane.removeEventListener("dragleave", onLeave);
-			pane.removeEventListener("drop", onDrop);
-			window.removeEventListener("dragend", reset);
-			window.removeEventListener("blur", reset);
-		};
-	}, [regionRef, attachDraftFiles, textareaRef]);
+	// attachFiles like a paste; a Files tree row attaches by path (C42); a folder becomes its path.
+	const dragActive = useFileDrop({
+		regionRef,
+		pane: ".omp-session-pane",
+		onFiles: (files, directories) => void attachFiles(files, { directories }),
+		onRow: path => {
+			attachDraftFiles([path]);
+			textareaRef.current?.focus();
+		},
+	});
 
 	return {
 		fileInputRef,
