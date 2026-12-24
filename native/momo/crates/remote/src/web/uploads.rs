@@ -442,7 +442,7 @@ impl Inner {
         let folder = self.upload_folder(device, &path)?;
         let real = fs::symlink_metadata(&folder).is_ok_and(|info| info.is_dir());
         let info = fs::symlink_metadata(&path).ok()?;
-        (real && info.is_file() && path.file_name()? != PARTIAL).then(|| (path, info.len()))
+        (real && info.is_file() && path.file_name()? != PARTIAL).then_some((path, info.len()))
     }
 
     fn move_into(
