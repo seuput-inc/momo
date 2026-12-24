@@ -171,6 +171,40 @@ describe("a bare NO_REPLY in the transcript", () => {
 		expect(text()).not.toContain("NO_REPLY");
 	});
 
+	it("never shows with the stray tokens a model left after it, live or reloaded (the owner's screenshot, #1007)", async () => {
+		const final: AgentMessage = {
+			role: "assistant",
+			content: [{ type: "text", text: "NO_REPLY 折\n\n折\n\n折" }],
+			timestamp: now + 3,
+			stopReason: "end_turn",
+		};
+		await open();
+		await play(liveFrames(final));
+		for (const delta of [" 折", "\n\n折", "\n\n折"]) {
+			await play([
+				{
+					type: "message_update",
+					message: { ...final, content: [] },
+					assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta },
+				},
+			] as AgentSessionEvent[]);
+			expect(text()).not.toMatch(/NO_|折/);
+		}
+		expect(useMessagesStore.getState().streamingText).toBe("NO_REPLY 折\n\n折\n\n折");
+		await play([
+			{ type: "message_end", message: final },
+			{ type: "turn_end" },
+			{ type: "agent_end" },
+		] as AgentSessionEvent[]);
+		expect(cards()).toBe(1);
+		expect(text()).not.toMatch(/NO_|折/);
+		stream.served = [user, step, result, final];
+		await act(async () => hydrateSession());
+		expect(cards()).toBe(1);
+		expect(text()).toContain("빌드 지켜봐줘");
+		expect(text()).not.toMatch(/NO_|折/);
+	});
+
 	it.each(["NO_REPLY", "I received the error."])(
 		"keeps the failed tool on its step when the turn answered %s",
 		async answer => {

@@ -1043,6 +1043,7 @@ mod tests {
         for answer in [
             json!("NO_REPLY"),
             json!([{"type":"text","text":"**NO_"}, {"type":"text","text":"REPLY**"}]),
+            json!([{"type":"text","text":"NO_REPLY 折\n\n"}, {"type":"text","text":"折\n\n折"}]),
             json!([]),
         ] {
             rig.lane.suggest_on_event(&started());

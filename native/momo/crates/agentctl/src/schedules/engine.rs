@@ -86,27 +86,60 @@ const ASKERS_KEPT: usize = 20;
 /// Thread chats a bot's Slack connector remembers, newest first: an older thread asks in a new chat.
 const THREADS_KEPT: usize = 200;
 
-/// Whether an answer is a quiet result: its last non-empty line, Markdown dressing aside (a heading's or a list's
-/// mark, `*`, `_`, backticks, `~` around it, a period after it), is `NO_REPLY`. The same rule as `isQuietResult` in
-/// `src/shared/bots.ts`, which the renderer and main read; this copy runs where a run's log is (after Orca's
+/// Whether an answer is a quiet result: it ends in a `NO_REPLY` line, Markdown dressing aside (a heading's, a list's or
+/// a quote's mark, `*`, `_`, backticks, `~` around it). A model can go on after the marker with a stray token
+/// (`NO_REPLY 折\n\n折\n\n折`, #1007), so blanks, punctuation and one repeated letter after it change nothing. Any word
+/// does. The same rule as `isQuietResult` in `resources/gui-bridge/modes/quiet-result.ts`, which the renderer and the
+/// bridge read; this copy runs where a run's log is. Both check `quiet_result_cases.json` (after Orca's
 /// `bot-quiet-result.ts`, re-implemented).
 pub fn quiet_result(answer: &str) -> bool {
-    let Some(last) = answer.lines().map(str::trim).rfind(|line| !line.is_empty()) else {
+    let Some(at) = answer.rfind(NO_REPLY) else {
         return false;
     };
-    let last = last
-        .strip_prefix('#')
-        .map(|rest| rest.trim_start_matches('#').trim_start())
-        .or_else(|| {
-            ["- ", "* ", "> "]
-                .iter()
-                .find_map(|mark| last.strip_prefix(mark).map(str::trim_start))
-        })
-        .unwrap_or(last);
-    let dressing = |c: char| matches!(c, '*' | '_' | '`' | '~') || c.is_whitespace();
-    last.trim_start_matches(dressing)
-        .trim_end_matches(|c: char| dressing(c) || c == '.')
-        == NO_REPLY
+    let line = answer[..at].rfind('\n').map_or(0, |end| end + 1);
+    dressed(&answer[line..at]) && leftover(&answer[at + NO_REPLY.len()..])
+}
+
+/// JavaScript's `\s` counts the byte order mark as a blank, `char::is_whitespace` does not.
+fn blank(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// `DRESSED`: only Markdown stands before the marker on its line.
+fn dressed(before: &str) -> bool {
+    let before = before.trim_start_matches(blank);
+    let rest = if before.starts_with('#') {
+        before.trim_start_matches('#')
+    } else {
+        before
+            .strip_prefix(['-', '*', '>'])
+            .filter(|rest| rest.starts_with(blank))
+            .unwrap_or(before)
+    };
+    rest.chars()
+        .all(|c| matches!(c, '*' | '_' | '`' | '~') || blank(c))
+}
+
+/// `isLeftover`: what follows the marker is blanks, punctuation and one stray letter, however often. The dressing
+/// closes on the marker's own line: a fence closing on a later line means a quoted marker.
+fn leftover(after: &str) -> bool {
+    let after = after.trim_start_matches(|c: char| {
+        matches!(c, '*' | '_' | '`' | '~' | '.') || (c != '\n' && blank(c))
+    });
+    let mut stray = None;
+    after.chars().filter(|c| !says_nothing(*c)).all(|c| {
+        // Never ASCII or Hangul, where one letter can be a word or a particle ("네").
+        let hangul = matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{a960}'..='\u{a97f}'
+            | '\u{ac00}'..='\u{d7ff}' | '\u{ffa0}'..='\u{ffdc}');
+        !c.is_ascii() && !hangul && c.is_alphabetic() && *stray.get_or_insert(c) == c
+    })
+}
+
+/// `BLANK`: never a quote, a bracket, `>`, `|` or `?`, which belong to someone's words.
+fn says_nothing(c: char) -> bool {
+    blank(c)
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{fffd}')
+        || ".,;:!*_-·…–—。、，．！：；".contains(c)
 }
 
 /// The most of a run's answer its result carries.

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import cases from "../../../../../native/momo/crates/agentctl/src/schedules/quiet_result_cases.json" with {
+	type: "json",
+};
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import {
 	bareNoReply,
@@ -319,5 +322,50 @@ describe("live NO_REPLY text", () => {
 		]) {
 			expect(withoutNoReplyTail(text, true), text).toBe(text);
 		}
+	});
+});
+
+describe("tokens a model leaves after its marker (#1007)", () => {
+	const shot = "NO_REPLY 折\n\n折\n\n折";
+	const answer = (...texts: string[]): AgentMessage => ({
+		role: "assistant",
+		stopReason: "end_turn",
+		content: texts.map(text => ({ type: "text", text })),
+	});
+	const live = (text: string, cut: number) =>
+		streamingReplyText({
+			streamingText: text,
+			streamingTextBlocks: [
+				{ index: 0, start: 0 },
+				{ index: 1, start: cut },
+			],
+		});
+
+	it("draws what the shared rule says, live and reloaded", () => {
+		for (const text of cases.quiet) {
+			expect(withoutNoReplyTail(text), JSON.stringify(text)).not.toContain("NO_REPLY");
+			expect(withoutNoReplyTail(text, true), JSON.stringify(text)).not.toContain("NO_REPLY");
+		}
+		for (const text of cases.loud) {
+			expect(withoutNoReplyTail(text), JSON.stringify(text)).toBe(text);
+			expect(withoutNoReply(answer(text)), JSON.stringify(text)).toEqual(answer(text));
+		}
+	});
+	it("hides them at every step of the stream and at every block boundary", () => {
+		for (let cut = 1; cut < shot.length; cut++) {
+			expect(withoutNoReplyTail(shot.slice(0, cut), true), `streamed ${cut}`).toBe("");
+			expect(withoutNoReply(answer(shot.slice(0, cut), shot.slice(cut))), `cut at ${cut}`).toBeNull();
+			expect(live(shot, cut).trim(), `live cut at ${cut}`).toBe("");
+		}
+		expect(withoutNoReply(answer("NO_REPLY 折\n\n", "折\n\n", "折"))).toBeNull();
+		expect(compactBotHistory([call("read"), reply("read"), answer(shot)])).toEqual([]);
+	});
+	it("keeps the words before the marker, and every word once more than leftovers follow", () => {
+		expect(withoutNoReplyTail(`워커를 다시 시작했습니다.\n\n${shot}`)).toBe("워커를 다시 시작했습니다.");
+		const explained = `${shot} 문자가 채팅에 보였습니다.`;
+		expect(withoutNoReplyTail(explained, true)).toBe(explained);
+		expect(withoutNoReply(answer("折\n\n折"))).toEqual(answer("折\n\n折"));
+		const build = answer("NO_REPLY", "Build is green.\nNO_REPLY 折");
+		expect(withoutNoReply(build)).toEqual(answer("Build is green."));
 	});
 });

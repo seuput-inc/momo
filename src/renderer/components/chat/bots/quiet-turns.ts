@@ -1,4 +1,4 @@
-import { isQuietResult, NO_REPLY } from "../../../../shared/bots";
+import { isQuietResult, NO_REPLY, quietMarkerStart } from "../../../../shared/bots";
 import type { AgentMessage, MessageContent } from "../../../../shared/rpc-types";
 import { resultDetails } from "../../../lib/format";
 import { isRenderableMessageText } from "../../../lib/messages";
@@ -31,8 +31,10 @@ function markerCore(line: string): string {
 	return line.trimStart().replace(/^(?:#+\s*|[-*>]\s+)?[*_`~\s]*/, "");
 }
 
-/** Content blocks can bisect a marker, including its Markdown decoration. */
+/** Content blocks can bisect a marker, including its Markdown decoration, or split it from its leftover tokens. */
 function continuesMarker(left: string, right: string): boolean {
+	const marker = quietMarkerStart(left);
+	if (marker >= 0 && quietMarkerStart(left + right) === marker) return true;
 	const before = left.slice(left.lastIndexOf("\n") + 1);
 	if (!before) return false;
 	const newline = right.indexOf("\n");
@@ -42,16 +44,18 @@ function continuesMarker(left: string, right: string): boolean {
 	return isQuietResult(line) || NO_REPLY.startsWith(markerCore(line));
 }
 
-/** Remove a suffix of standalone marker lines. Keep all original spacing when there is no such suffix. */
+/**
+ * Remove a suffix of standalone marker lines and their leftover tokens. Keep all original spacing when there is no
+ * such suffix.
+ */
 export function withoutNoReplyTail(text: string, streaming = false): string {
 	let rest = text.trimEnd();
 	let removed = false;
 	while (rest) {
-		const start = rest.lastIndexOf("\n") + 1;
-		const line = rest.slice(start);
-		const marker = line.includes(NO_REPLY) && isQuietResult(line);
-		if (!marker) {
-			const prefix = streaming && !removed && markerCore(line);
+		let start = quietMarkerStart(rest);
+		if (start < 0) {
+			start = rest.lastIndexOf("\n") + 1;
+			const prefix = streaming && !removed && markerCore(rest.slice(start));
 			if (!prefix || !NO_REPLY.startsWith(prefix)) break;
 		}
 		removed = true;
