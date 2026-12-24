@@ -47,7 +47,7 @@ const { useBotPage } = await import("../bot-page");
 const { BotItems } = await import("../items/BotItems");
 const { BotRoom } = await import("./BotRoom");
 const { flush } = await import("../../../test-support/clock");
-const { applyRoomLive, useRoomLive } = await import("./room-live");
+const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
 await Promise.all([import("../../dialogs/prompt/PromptSurface"), import("../../dialogs/prompt/QuestionCard")]);
 await import("./GroupDialog");
 await preloadMarkdownPipeline();
@@ -208,6 +208,36 @@ describe("a room's live answers", () => {
 		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("First words");
 	});
 
+	it("never shows the room before it what another room's member was writing", async () => {
+		const asked = (id: string) => room({ id, messages: [post(1, "owner", "go", [turn("ada", "asked")])] });
+		await draw(<BotRoom room={asked("r1")} />);
+		await live({
+			room: "r1",
+			reset: true,
+			live: [{ bot: "ada", tabId: "a", phase: "writing", at: 0, text: "Secret of r1" }],
+		});
+		// What the first frame of the next room reads, before its own feed is asked for.
+		const seen: string[] = [];
+		function Reader({ id }: { id: string }) {
+			seen.push(`${id}:${useLiveRoom(id).ada?.text ?? ""}`);
+			return null;
+		}
+		await draw(
+			<>
+				<Reader id="r2" />
+				<BotRoom room={asked("r2")} />
+			</>,
+		);
+		expect(seen.every(line => line === "r2:")).toBe(true);
+		expect($('[data-bot-room-live="ada"]')?.textContent).not.toContain("Secret");
+		// Nor a push of the first room that was still on its way.
+		await live({
+			room: "r1",
+			live: [{ bot: "ada", tabId: "a", phase: "writing", at: 12, text: "!" }],
+		});
+		expect($('[data-bot-room-live="ada"]')?.textContent).not.toContain("!");
+	});
+
 	it("stops one member or all of them", async () => {
 		await draw(
 			<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("ada", "asked"), turn("rex", "asked")])] })} />,
@@ -323,6 +353,85 @@ describe("a member's card", () => {
 		});
 		await flush();
 		expect(respondExtensionUi.mock.calls).toEqual([[expect.objectContaining({ id: "ask-1" }), "rex-tab"]]);
+	});
+});
+
+describe("members waiting behind the card shown", () => {
+	it("are named on one line that is cut, never wider than a phone", async () => {
+		const long = { ...BOTS[0], name: "Ada of the very long name ".repeat(6).trim() };
+		const paths = ["/s/ada-room.jsonl", "/s/rex-room.jsonl"];
+		useBotsStore.setState({ state: { ...answer, bots: [long, ...BOTS.slice(1)] } });
+		useTabsStore.setState({
+			tabs: paths.map((sessionPath, at) => ({ id: `t${at}`, sessionPath, cwd: "/b", title: "" })),
+		} as never);
+		for (const id of ["t1", "t0"]) ensureTabRuntime(id);
+		await draw(<BotRoom room={room()} />);
+		await act(async () => {
+			useHostedSessionsStore.setState({
+				summaries: {
+					"": { sessions: paths.map(sessionPath => ({ sessionPath, status: "running", ask: "question" })) },
+				},
+			} as never);
+			const store = sessionRuntimeStore<
+				ReturnType<typeof import("../../../stores/extension-ui")["useExtensionUiStore"]["getState"]>
+			>("t1", "extensionUi");
+			store?.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "ask-2",
+				method: "ask",
+				questions: [{ id: "q", question: "Ship it?", options: [{ label: "Yes" }, { label: "No" }] }],
+			} as never);
+		});
+		expect($("[data-bot-room-ask]")?.getAttribute("data-bot-room-ask")).toBe("rex");
+		const waiting = $("[data-bot-room-waiting]");
+		expect(waiting?.getAttribute("title")).toBe(long.name);
+		expect(waiting?.className).not.toContain("shrink-0");
+		expect(waiting?.className).toContain("min-w-0");
+		expect(waiting?.querySelector(".truncate")?.textContent).toBe(long.name);
+	});
+});
+
+describe("a member that asks somewhere else", () => {
+	const openTab = useTabsStore.getState().openTab;
+	const opened = vi.fn(async (_options?: object) => null as unknown as string);
+	beforeEach(() => useTabsStore.setState({ openTab: opened as never }));
+	afterEach(() => {
+		useTabsStore.setState({ openTab });
+		opened.mockClear();
+	});
+	const asks = (sessions: Record<string, string>) =>
+		act(async () =>
+			useHostedSessionsStore.setState({
+				summaries: Object.fromEntries(
+					Object.entries(sessions).map(([device, sessionPath]) => [
+						device,
+						{ sessions: [{ sessionPath, status: "running", ask: "approval" }] },
+					]),
+				),
+			} as never),
+		);
+
+	it("opens its chat for the room, not its home chat, when another window runs it", async () => {
+		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] })} />);
+		await asks({ "": "/s/rex-room.jsonl" });
+		expect(document.body.textContent).toContain("Rex wants your approval");
+		await click(button("Open"));
+		expect(opened).toHaveBeenCalledTimes(1);
+		expect(opened.mock.calls[0]?.[0]).toMatchObject({ sessionPath: "/s/rex-room.jsonl", cwd: "/b/rex" });
+	});
+
+	it("reads a paired host's member on its host only", async () => {
+		const far = { ...bot("far", "Far"), device: "mini", home: "/s/same.jsonl" };
+		useBotsStore.setState({ state: { ...answer, bots: [...BOTS, far] } });
+		// A chat of this computer under the same path is another chat.
+		useTabsStore.setState({
+			tabs: [{ id: "here", sessionPath: "/s/same.jsonl", cwd: "/b/x", title: "" }],
+		} as never);
+		await draw(<BotRoom room={room({ members: ["ada", "far"] })} />);
+		await asks({ "": "/s/same.jsonl" });
+		expect(document.body.textContent).not.toContain("Far wants");
+		await asks({ mini: "/s/same.jsonl" });
+		expect(document.body.textContent).toContain("Far wants your approval");
 	});
 });
 

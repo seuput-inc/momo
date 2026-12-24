@@ -189,6 +189,45 @@ const inMenu = (label: string) =>
 	[...document.querySelectorAll('[role="menu"] button')].find(item => item.textContent?.includes(label));
 
 describe("bot groups", () => {
+	it("a bot in two groups shows its chats under one of them, wherever they were unfolded last", async () => {
+		const ops = { ...crew(["ada"]), id: "ops", name: "Ops" };
+		await show([crew(["ada", "rex"]), ops]);
+		const chats = () =>
+			[...container.querySelectorAll("[data-test-chat]")].filter(row => row.textContent === "chat of Ada");
+		const fold = (room: string, id?: string) =>
+			container.querySelector(
+				id ? `[data-bot-group-members="${room}"] [data-bot-fold="${id}"]` : `[data-bot-group-fold="${room}"]`,
+			);
+		await click(fold("crew"));
+		await click(fold("ops"));
+		expect(chats()).toHaveLength(0);
+		await click(fold("crew", "ada"));
+		expect(chats()).toHaveLength(1);
+		expect(fold("ops", "ada")?.getAttribute("aria-expanded")).toBe("false");
+		await click(fold("ops", "ada"));
+		expect(chats()).toHaveLength(1);
+		expect(container.querySelector('[data-bot-group-members="ops"]')?.textContent).toContain("chat of Ada");
+		expect(fold("crew", "ada")?.getAttribute("aria-expanded")).toBe("false");
+		// Unfolding every bot under Bots leaves the groups as they are.
+		useBotsView.getState().setAllOpen(["solo"], true);
+		useBotsView.getState().setAllOpen(["solo"], false);
+		expect(useBotsView.getState().open).toEqual(["ops/ada", "ops", "crew"]);
+		// A search lists the bot under Bots with its chats, and its groups' rows hold none.
+		await act(async () => {
+			root.render(
+				<I18nProvider>
+					<SidebarBots
+						entries={[ada, rex, solo].map(value => entry(value, botFacts(value, [], 0), 1))}
+						filtering
+						query="a"
+					/>
+				</I18nProvider>,
+			);
+		});
+		expect(chats()).toHaveLength(1);
+		expect(container.querySelector("[data-bot-groups] [data-test-chat]")).toBeNull();
+	});
+
 	const ada = bot("ada", "Ada", { home: "/s/ada.jsonl" });
 	const rex = bot("rex", "Rex");
 	const solo = bot("solo", "Solo");

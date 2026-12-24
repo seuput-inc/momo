@@ -119,7 +119,7 @@ import {
 	listedBotItems,
 	useBotsStore,
 } from "../../../stores/bots";
-import { useBotsView } from "../../../stores/bots-view";
+import { useBotChatsView, useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { ensureClosedChildren, useClosedChildrenStore } from "../../../stores/closed-children";
 import { hasComposerDraft, useComposerStore } from "../../../stores/composer";
@@ -150,6 +150,7 @@ import {
 	type BotChatFacts,
 	type BotTreeFacts,
 	botChatsDrawn,
+	botChatsPlace,
 	botFacts,
 	botMatches,
 	botTree,
@@ -487,8 +488,7 @@ export function Sidebar({
 	const botsState = useBotsStore(state => state.state);
 	const bots = botsState.bots;
 	const hidePausedBots = useBotsView(state => state.hidePaused);
-	const openBots = useBotsView(state => state.open);
-	const botsFolded = useBotsView(state => state.folded);
+	const botChatsView = useBotChatsView();
 	useEffect(() => {
 		if (botsShown) ensureBots();
 	}, [botsShown]);
@@ -1075,9 +1075,9 @@ export function Sidebar({
 				rows: rows.sessions,
 				facts: localBotFacts,
 				query,
-				view: { folded: botsFolded, open: openBots },
+				view: botChatsView,
 			}),
-		[rows, botRows, sidebarBots, localBotFacts, query, botsFolded, openBots],
+		[rows, botRows, sidebarBots, localBotFacts, query, botChatsView],
 	);
 	/** A bot of this computer's tree: the projection's, else (a bot the section does not list) one holding no worker. */
 	const localBotTree = useCallback(
@@ -1648,7 +1648,8 @@ export function Sidebar({
 	// Roving focus: items render with tabIndex -1; the effect below makes the
 	// remembered (else current, else first) item the list's single tab stop.
 	const activeSessionKey = allSessions.find(isCurrentSession)?.path;
-	const focused = sessionShown && botsShown && (!botsFolded || query) ? activeTab : undefined;
+	const botRowsShown = !botChatsView.folded || !!query || (!!botChatsView.rooms?.length && !botChatsView.groupsFolded);
+	const focused = sessionShown && botsShown && botRowsShown ? activeTab : undefined;
 	const file = focused?.sessionPath ?? (focused && !focused.device ? activeSessionKey : undefined);
 	const chatBot = focused
 		? (botOfSession(bots, file, focused.device) ?? botOfFolder(bots, focused.cwd, focused.device))
@@ -1678,13 +1679,17 @@ export function Sidebar({
 	const remoteProjects = useProjectList(remoteDevice, readRemote);
 	const remotePlatform = hosts.find(host => host.deviceId === remoteDevice)?.platform;
 	const currentBot = useMemo(() => {
-		if (!owner || (!query && hidePausedBots && owner.paused)) return;
+		if (!owner) return;
+		const grouped = botChatsView.rooms?.some(room => room.members.includes(owner.id));
+		// Its row is under its groups, which keep a paused member, or under Bots.
+		if (!query && (grouped ? botChatsView.groupsFolded : botChatsView.folded || (hidePausedBots && owner.paused)))
+			return;
 		const byName = botMatches(owner, query);
 		if (home && (byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) return owner;
 		if (owner.device && !byName) return;
 		// The same tree the Bots section draws (`sidebarBotProjection`, `RemoteBotChats`): a worker counts as nested only
 		// while that section draws it under its bot's chat.
-		const drawn = botChatsDrawn(owner, { folded: botsFolded, open: openBots }, query);
+		const drawn = botChatsDrawn(owner, botChatsView, query);
 		const tree = remoteDevice
 			? botTree(
 					owner,
@@ -1698,7 +1703,7 @@ export function Sidebar({
 		const chats = tree.chats;
 		if (!byName && !chats?.length) return;
 		const nested = chats?.some(chat => chat.path === file || children.get(chat.path)?.some(row => row.path === file));
-		if (nested) return !query && !openBots.includes(owner.id) ? owner : undefined;
+		if (nested) return !query && !botChatsPlace(owner, botChatsView) ? owner : undefined;
 		// An unlisted chat still has its bot. A worker without a listed opener stays in its project.
 		return chatBot;
 	}, [
@@ -1713,8 +1718,7 @@ export function Sidebar({
 		homeTitle,
 		home,
 		file,
-		openBots,
-		botsFolded,
+		botChatsView,
 		chatBot,
 	]);
 	const selectionOf = useRowSelection(activeTabId, sessionShown, currentBot !== undefined);

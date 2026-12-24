@@ -72,7 +72,7 @@ import { deviceGroupKey, LOCAL_DEVICE } from "../../../lib/sidebar-memory";
 import { tabSignalPresentation } from "../../../lib/tab-signal";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
 import { useBotsStore } from "../../../stores/bots";
-import { useBotsView } from "../../../stores/bots-view";
+import { useBotChatsView, useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
 import { pickRemoteDirectory, useTailscaleHint } from "../../../stores/remote";
@@ -631,8 +631,7 @@ function DeviceSessions({
 	const botsAvailable = useBotsAvailable();
 	const botsNavHidden = useSidebarFolds(s => s.navHidden.bots === true);
 	const hidePausedBots = useBotsView(s => s.hidePaused);
-	const botsFolded = useBotsView(s => s.folded);
-	const openBots = useBotsView(s => s.open);
+	const botChatsView = useBotChatsView();
 	const botsShown = botsAvailable && !botsNavHidden;
 	// The host's bots keep their chats out of its projects and Chats here while the Bots section shows, a paused or
 	// filtered-out one too (Orca lists a bot's chats under the bot only), by the host's path rules.
@@ -785,9 +784,9 @@ function DeviceSessions({
 				facts: botTreeFacts(projectList),
 				options: sessionPathOptionsForPlatform(host.platform),
 				query,
-				view: { folded: botsFolded, open: openBots },
+				view: botChatsView,
 			}),
-		[listedBots, botRows, folderGroups, sessions, projectList, host.platform, query, botsFolded, openBots],
+		[listedBots, botRows, folderGroups, sessions, projectList, host.platform, query, botChatsView],
 	);
 	// The host's tabs on paired devices its sessions opened, by the row they nest under.
 	const remoteChildrenOf = useMemo(() => {

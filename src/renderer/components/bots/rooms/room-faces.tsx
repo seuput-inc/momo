@@ -1,6 +1,11 @@
 /** A group's faces, who of it answers and its one-line preview: what the sidebar's group rows draw, kept apart from the room's view. */
 import type { Bot, Room } from "../../../../shared/bots";
+import { findSessionTab } from "../../../../shared/session-path-match";
+import type { SessionSummary } from "../../../../shared/session-summary";
 import { cx } from "../../../lib/format";
+import { tabSummary, type useHostedSessionsStore } from "../../../stores/hosted-sessions";
+import { sessionPathOptionsForDevice } from "../../../stores/remote";
+import type { SessionTab } from "../../../stores/tabs";
 import { BotAvatar } from "../BotAvatar";
 
 /** Up to three members' faces, overlapped (Orca's `BotGroupFaces.tsx:1-79`), those at work first; more as a count. */
@@ -35,6 +40,24 @@ export function GroupFaces({
 /** A room's members as bots, in member order. */
 export function roomBots(room: Room, bots: readonly Bot[]): Bot[] {
 	return room.members.flatMap(id => bots.find(bot => bot.id === id) ?? []);
+}
+
+/**
+ * The chat `bot` answers `room` in: its own for the room, or a paired host's home chat, with the tab here that holds it
+ * and what its computer says of it. The same path on another computer is another chat.
+ */
+export function memberChat(
+	room: Room,
+	bot: Bot,
+	tabs: readonly SessionTab[],
+	summaries: ReturnType<typeof useHostedSessionsStore.getState>["summaries"],
+): { path?: string; tab?: SessionTab; summary?: SessionSummary } {
+	const path = bot.device ? bot.home : room.threads[bot.id];
+	if (!path) return {};
+	const options = sessionPathOptionsForDevice(bot.device);
+	const tab = findSessionTab(tabs, path, bot.device, options);
+	const summary = tabSummary({ summaries }, tab ?? { id: "", sessionPath: path, device: bot.device }, options);
+	return { path, tab, summary };
 }
 
 /** The members with a question still open. */

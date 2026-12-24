@@ -25,6 +25,7 @@ export function RoomAsks({ asks, roomId }: { asks: readonly RoomAsk[]; roomId: s
 	const dock = `room:${roomId}`;
 	const foreign = useMemo(() => ({ dockTabId: dock, from: "" }), [dock]);
 	const waiting = asks.filter(ask => ask !== shown);
+	const waitingNames = waiting.map(ask => ask.bot.name).join(", ");
 	return (
 		<div className="empty:hidden" data-bot-room-asks>
 			{shown && (
@@ -36,9 +37,13 @@ export function RoomAsks({ asks, roomId }: { asks: readonly RoomAsk[]; roomId: s
 						<BotAvatar bot={shown.bot} mark="needsYou" size={20} />
 						<span className="min-w-0 truncate">{t("bots.groups.needsYou", { name: shown.bot.name })}</span>
 						{waiting.length > 0 && (
-							<span className="ml-auto flex shrink-0 items-center gap-1 text-sc-xs text-(--sc-text-muted)">
+							<span
+								className="ml-auto flex min-w-0 max-w-1/2 items-center gap-1 text-sc-xs text-(--sc-text-muted)"
+								data-bot-room-waiting
+								title={waitingNames}
+							>
 								<StatusDot decorative tone="attention" />
-								{waiting.map(ask => ask.bot.name).join(", ")}
+								<span className="min-w-0 truncate">{waitingNames}</span>
 							</span>
 						)}
 					</p>

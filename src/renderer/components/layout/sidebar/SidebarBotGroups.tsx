@@ -7,19 +7,18 @@
 import { ChevronDown, PanelRight, Pencil, Plus, Square, Trash2, UsersRound } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
-import { findSessionTab } from "../../../../shared/session-path-match";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { sessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
-import { tabSummary, useHostedSessionsStore } from "../../../stores/hosted-sessions";
+import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import { openBotDialog, toastFailure } from "../../bots/bot-launch";
 import { openRoomPage, useBotPage } from "../../bots/bot-page";
 import { DeleteGroup } from "../../bots/rooms/DeleteGroup";
-import { GroupFaces, roomAnswering, roomBots, roomPreview } from "../../bots/rooms/room-faces";
+import { GroupFaces, memberChat, roomAnswering, roomBots, roomPreview } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
 	Collapse,
@@ -38,10 +37,8 @@ function useAskingMember(room: Room, members: readonly Bot[]): Bot | undefined {
 	const tabs = useTabsStore(s => s.tabs);
 	const summaries = useHostedSessionsStore(s => s.summaries);
 	return members.find(bot => {
-		const path = room.threads[bot.id];
-		if (!path) return false;
-		const tab = findSessionTab(tabs, path);
-		return sessionRun(tabSummary({ summaries }, tab ?? { id: "", sessionPath: path })).ask !== undefined;
+		const { path, summary } = memberChat(room, bot, tabs, summaries);
+		return path !== undefined && sessionRun(summary).ask !== undefined;
 	});
 }
 

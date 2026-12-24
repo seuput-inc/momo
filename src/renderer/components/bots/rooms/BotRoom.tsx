@@ -15,13 +15,12 @@
 import { Bot as BotIcon, MoreHorizontal, Pencil, Square, Trash2, UsersRound } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Bot, Room, RoomMessage, RoomReplyMode, RoomTurn } from "../../../../shared/bots";
-import { findSessionTab } from "../../../../shared/session-path-match";
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { type SessionRun, sessionRun } from "../../../lib/session-run";
 import { listedBotItems, useBotsStore } from "../../../stores/bots";
-import { tabSummary, useHostedSessionsStore } from "../../../stores/hosted-sessions";
+import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import {
@@ -38,14 +37,14 @@ import {
 } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
-import { openBotDialog, openBotHome } from "../bot-launch";
+import { openBotChat, openBotDialog } from "../bot-launch";
 import { botPageKey, openBotPage } from "../bot-page";
 import { ItemsPane } from "../items/ItemsPane";
 import { DeleteGroup } from "./DeleteGroup";
 import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
-import { GroupFaces, roomAnswering, roomBots } from "./room-faces";
-import { type LiveMember, useRoomLive, useWatchedRoom } from "./room-live";
+import { GroupFaces, memberChat, roomAnswering, roomBots } from "./room-faces";
+import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 
 type RoomTab = "room" | "items";
 type Translate = ReturnType<typeof useT>;
@@ -187,19 +186,14 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 	const command = useBotsStore(s => s.command);
 	const tabs = useTabsStore(s => s.tabs);
 	const summaries = useHostedSessionsStore(s => s.summaries);
-	const live = useRoomLive(s => s.live);
+	const live = useLiveRoom(room.id);
 	const [sending, setSending] = useState<{ id: string; text: string } | null>(null);
 	const scroller = useRef<HTMLDivElement>(null);
 	const [atEnd, setAtEnd] = useState(true);
-	/** The chat a member answers the room in: its own for the room, or a paired host's home chat. */
-	const chatOf = (bot: Bot) => (bot.device ? bot.home : room.threads[bot.id]);
 	const runs = members.map(bot => {
-		const path = chatOf(bot);
-		const tab = path ? findSessionTab(tabs, path) : undefined;
-		const run: SessionRun | null = path
-			? sessionRun(tabSummary({ summaries }, tab ?? { id: "", sessionPath: path }), tab?.unreadDone)
-			: null;
-		return { bot, tab, run };
+		const { path, tab, summary } = memberChat(room, bot, tabs, summaries);
+		const run: SessionRun | null = path ? sessionRun(summary, tab?.unreadDone) : null;
+		return { bot, path, tab, run };
 	});
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tab }) => (tab && !bot.device ? [{ bot, tabId: tab.id }] : []));
@@ -275,7 +269,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 				/>
 			</div>
 			<RoomAsks asks={here} roomId={room.id} />
-			{away.map(({ bot, run }) => (
+			{away.map(({ bot, path, run }) => (
 				<div className="flex items-center gap-2 border-t border-(--sc-line) px-4 py-2 text-sc-sm" key={bot.id}>
 					<StatusDot decorative tone="attention" />
 					<BotAvatar bot={bot} size={18} />
@@ -284,7 +278,12 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 							? t("bots.groups.needsApproval", { name: bot.name })
 							: t("bots.groups.needsAnswer", { name: bot.name })}
 					</span>
-					<Button onClick={() => void openBotHome(bot).catch(() => {})} size="sm" variant="secondary">
+					{/* The chat that asks, whichever window runs it. A paired host's member is asked in its home chat there. */}
+					<Button
+						onClick={() => void openBotChat(bot, bot.device ? null : (path ?? null)).catch(() => {})}
+						size="sm"
+						variant="secondary"
+					>
 						{t("bots.needs.open")}
 					</Button>
 				</div>

@@ -4,8 +4,11 @@
  * their chats and the person's own order. Device-local: kept in this page's `localStorage`, as a phone's folds are
  * its own.
  */
+import { useMemo } from "react";
 import { create } from "zustand";
-import { BOT_SORTS, type BotSort } from "../components/bots/bot-view";
+import type { Bot, Room } from "../../shared/bots";
+import { BOT_SORTS, type BotChatsView, type BotSort, memberChatsKey } from "../components/bots/bot-view";
+import { useBotsStore } from "./bots";
 
 const STORAGE_KEY = "omp.botsView";
 /** Entries each list keeps (bots unfolded, the order). */
@@ -17,7 +20,7 @@ interface BotsView {
 	folded: boolean;
 	/** The Bot groups section above it, folded. */
 	groupsFolded: boolean;
-	/** Bot ids unfolded to their chats, and group ids unfolded to their members. */
+	/** Bot ids unfolded to their chats, group ids unfolded to their members, and members' chats (`memberChatsKey`). */
 	open: string[];
 	/** Bot ids in the person's order. */
 	order: string[];
@@ -29,8 +32,10 @@ interface BotsViewStore extends BotsView {
 	setFolded: (folded: boolean) => void;
 	setGroupsFolded: (folded: boolean) => void;
 	setOpen: (id: string, open: boolean) => void;
-	/** Every bot unfolded (`ids`) or folded (`[]`). */
-	setAllOpen: (ids: readonly string[]) => void;
+	/** A member's chats under `room`: unfolded there, they fold under every other group of the bot. */
+	setMemberOpen: (room: Pick<Room, "id">, bot: Pick<Bot, "id">, open: boolean) => void;
+	/** All of `ids` unfolded, or folded. */
+	setAllOpen: (ids: readonly string[], open: boolean) => void;
 	setOrder: (ids: readonly string[]) => void;
 	reset: () => void;
 }
@@ -82,8 +87,24 @@ export const useBotsView = create<BotsViewStore>()((set, get) => {
 		setGroupsFolded: groupsFolded => edit({ groupsFolded }),
 		setOpen: (id, open) =>
 			edit({ open: open ? [id, ...get().open.filter(known => known !== id)] : get().open.filter(k => k !== id) }),
-		setAllOpen: ids => edit({ open: ids.slice(0, LIST_LIMIT) }),
+		setMemberOpen: (room, bot, open) => {
+			const rest = get().open.filter(key => !key.endsWith(memberChatsKey({ id: "" }, bot)));
+			edit({ open: open ? [memberChatsKey(room, bot), ...rest] : rest });
+		},
+		setAllOpen: (ids, open) => {
+			const rest = get().open.filter(key => !ids.includes(key));
+			edit({ open: open ? [...ids, ...rest].slice(0, LIST_LIMIT) : rest });
+		},
 		setOrder: ids => edit({ order: ids.slice(0, LIST_LIMIT) }),
 		reset: () => set(DEFAULTS),
 	};
 });
+
+/** The two sections' folds with the groups they draw, for the sidebar's projection (`sidebarBotProjection`). */
+export function useBotChatsView(): BotChatsView {
+	const folded = useBotsView(s => s.folded);
+	const groupsFolded = useBotsView(s => s.groupsFolded);
+	const open = useBotsView(s => s.open);
+	const rooms = useBotsStore(s => s.state.rooms);
+	return useMemo(() => ({ folded, groupsFolded, open, rooms }), [folded, groupsFolded, open, rooms]);
+}

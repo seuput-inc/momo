@@ -13,6 +13,13 @@ type Live = Readonly<Record<string, LiveMember>>;
 
 export const useRoomLive = create<{ room: string | null; live: Live }>()(() => ({ room: null, live: {} }));
 
+const NOBODY: Live = {};
+
+/** The live members of the room `id`: none while the feed still holds another room's (one shown a moment before). */
+export function useLiveRoom(id: string): Live {
+	return useRoomLive(s => (s.room === id ? s.live : NOBODY));
+}
+
 /** The members after `change`; null when a push was missed. */
 export function applyRoomLive(live: Live, change: RoomLive): Live | null {
 	const next: Record<string, LiveMember> = change.reset ? {} : { ...live };
@@ -32,7 +39,7 @@ export function useWatchedRoom(id: string): void {
 		useRoomLive.setState({ room: id, live: {} });
 		const watch = () => void api.watchRoom(id).catch(() => {});
 		const off = api.onRoomLive(change => {
-			if (change.room !== id) return;
+			if (change.room !== id || useRoomLive.getState().room !== id) return;
 			const live = applyRoomLive(useRoomLive.getState().live, change);
 			if (live) useRoomLive.setState({ live });
 			else watch();

@@ -65,10 +65,12 @@ import { openBotDialog, openBotHome, toastFailure } from "../../bots/bot-launch"
 import { botPageKey, openBotPage } from "../../bots/bot-page";
 import {
 	type BotFacts,
+	botChatsPlace,
 	botOrderKey,
 	botWorkCounts,
 	foldedFaces,
 	keepUnshownOrder,
+	memberChatsKey,
 	reorderBots,
 	sortBots,
 } from "../../bots/bot-view";
@@ -235,6 +237,7 @@ export function SidebarBots({
 		view.hidePaused && !filtering,
 	);
 	const folded = view.folded && !filtering;
+	const place = (bot: Bot) => botChatsPlace(bot, { ...view, folded: false, groupsFolded: false, rooms });
 	const allOpen = sorted.length > 0 && sorted.every(bot => view.open.includes(bot.id));
 	const needsYou = solo.reduce((sum, entry) => sum + entry.facts.needsYou, 0);
 
@@ -440,7 +443,12 @@ export function SidebarBots({
 					data-bots-collapse-all
 					icon={allOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
 					label={allOpen ? t("bots.section.collapseAll") : t("bots.section.expandAll")}
-					onClick={() => view.setAllOpen(allOpen ? [] : sorted.map(bot => bot.id))}
+					onClick={() =>
+						view.setAllOpen(
+							sorted.map(bot => bot.id),
+							!allOpen,
+						)
+					}
 					size="sm"
 					tabIndex={-1}
 				/>
@@ -509,7 +517,10 @@ export function SidebarBots({
 	const row = (bot: Bot, room?: Room) => {
 		const entry = byBot.get(bot);
 		if (!entry) return null;
-		const open = filtering || view.open.includes(bot.id);
+		// One place holds its chats and their workers: a filter lists the bot under Bots too, and draws them there.
+		const open = filtering ? !room : place(bot) === (room ? memberChatsKey(room, bot) : bot.id);
+		const setOpen = (next: boolean) => (room ? view.setMemberOpen(room, bot, next) : view.setOpen(bot.id, next));
+		const holds = entry.chatCount > 0 && !(filtering && room);
 		const fact = entry.facts;
 		const own = bot.device ? `bot:${bot.device}:${bot.id}` : `bot:${bot.id}`;
 		const key = room ? `${room.id}:${own}` : own;
@@ -539,14 +550,14 @@ export function SidebarBots({
 				</div>
 			);
 		const offline = bot.device !== undefined && lost.has(bot.device);
-		const fold = entry.chatCount > 0 && (
+		const fold = holds && (
 			<IconButton
 				aria-expanded={open}
 				className="omp-sidebar-bot-fold relative z-(--sc-z-raised)"
 				data-bot-fold={bot.id}
 				icon={<ChevronDown className={cx("transition-transform", !open && "-rotate-90")} />}
 				label={open ? t("bots.row.fold", { name: bot.name }) : t("bots.row.unfold", { name: bot.name })}
-				onClick={() => view.setOpen(bot.id, !open)}
+				onClick={() => setOpen(!open)}
 				size="inline"
 				tabIndex={-1}
 			/>
@@ -587,9 +598,9 @@ export function SidebarBots({
 										setDraft(bot.name);
 										setRenaming(bot.id);
 									} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-										if ((event.key === "ArrowRight") === open || entry.chatCount === 0) return;
+										if ((event.key === "ArrowRight") === open || !holds) return;
 										event.preventDefault();
-										view.setOpen(bot.id, !open);
+										setOpen(!open);
 									}
 								},
 							}}
@@ -599,7 +610,7 @@ export function SidebarBots({
 						/>
 					</div>
 				</HoverCard>
-				<Collapse open={open && entry.chatCount > 0}>
+				<Collapse open={open && holds}>
 					<div className="space-y-px pl-3" data-bot-chats={bot.id}>
 						{entry.chats}
 					</div>
