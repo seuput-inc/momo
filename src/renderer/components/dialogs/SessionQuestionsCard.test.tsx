@@ -115,6 +115,29 @@ const initialBots = useBotsStore.getState();
 const initialTabs = useTabsStore.getState();
 const initialUi = useUiStore.getState();
 
+async function type(box: HTMLTextAreaElement | null, value: string): Promise<void> {
+	if (!box) throw new Error("Expected a box to type in");
+	await act(async () => {
+		Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, value);
+		box.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
+
+async function press(element: Element | null, key: string, init: Partial<KeyboardEventInit> = {}): Promise<void> {
+	if (!element) throw new Error("Expected element to press a key in");
+	await act(async () => {
+		element.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key, ...init }));
+	});
+}
+
+/** The page's clock runs this far ahead: a send button that just appeared ignores a press for a moment. */
+let ahead = 0;
+const pageNow = performance.now.bind(performance);
+vi.spyOn(performance, "now").mockImplementation(() => pageNow() + ahead);
+const settle = () => {
+	ahead += 1_000;
+};
+
 async function click(element: Element | null): Promise<void> {
 	if (!element) throw new Error("Expected element to click");
 	await act(async () => {
@@ -337,13 +360,13 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 		expect(card()?.getAttribute("data-bot-question-card")).toBe("q1");
 		expect(document.querySelector("[data-bot-questions-bar]")).toBeNull();
 		expect(card()?.querySelector("[data-bot-question-item]")?.textContent).toBe("#1 Release window");
-		expect(card()?.querySelector("[data-bot-question-text]")?.textContent).toBe("When should we deploy?");
+		expect(card()?.querySelector("[data-question-text]")?.textContent).toBe("When should we deploy?");
 		expect(card()?.querySelector("[data-bot-question-pager]")?.textContent).toBe("1 / 2");
 		// Every quick reply says its whole words: no cut, no ellipsis; the recommended one is marked.
 		const choice = card()?.querySelector(`[data-choice="${long}"]`);
 		expect(choice?.textContent).toBe(`1${long}Recommended`);
-		expect(card()?.querySelector("[data-bot-question-choices] .truncate")).toBeNull();
-		expect(choice?.querySelector("[data-bot-question-recommended]")).not.toBeNull();
+		expect(card()?.querySelector("[data-choice-list] .truncate")).toBeNull();
+		expect(choice?.querySelector("[data-question-recommended]")).not.toBeNull();
 
 		// The stepper moves between the questions, Close folds the card back to its line.
 		await click(document.querySelector("[data-bot-question-next]"));
@@ -365,16 +388,283 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 		await click(card()?.querySelector("[data-bot-question-reply]") ?? null);
 		const box = card()?.querySelector("[data-bot-question-write] textarea") as HTMLTextAreaElement | null;
 		expect(box).not.toBeNull();
-		await act(async () => {
-			const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-			setter?.call(box, "Split, per release branch");
-			box?.dispatchEvent(new Event("input", { bubbles: true }));
-		});
+		await type(box, "Split, per release branch");
 		await click(card()?.querySelector("[data-bot-question-send-text]") ?? null);
 		expect(host.answered.at(-1)).toEqual(
 			expect.objectContaining({ id: "q2", text: "Split, per release branch", question: 22 }),
 		);
 		expect(document.querySelector("[data-bot-questions]")).toBeNull();
+	});
+
+	const SEVERAL = {
+		id: 31,
+		text: "Before the release",
+		options: [],
+		decisions: [
+			{ question: "Which region?", options: ["eu", "us"], recommended: 0 },
+			{ question: "Which checks?", options: ["smoke", "full"], multi: true },
+			{ question: "Anything else?", options: [] },
+		],
+	};
+	const card = () => document.querySelector("[data-bot-question-card]");
+	const box = () => card()?.querySelector<HTMLTextAreaElement>("textarea") ?? null;
+	const next = () => click(card()?.querySelector("[data-answer-next]") ?? null);
+	const back = () => click(card()?.querySelector("[data-answer-back]") ?? null);
+	const sendButton = () => card()?.querySelector<HTMLButtonElement>("[data-answers-send]") ?? null;
+	const mountDock = async (...items: Item[]) => {
+		const host = setupHost({ bots: [bot], items });
+		useTabsStore.setState({ activeTabId: TAB_ID, tabs: [chatTab()] });
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard tabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+		await click(document.querySelector("[data-bot-questions-bar]"));
+		return host;
+	};
+
+	it("steps through an item's several questions, each with its own box, and sends every answer together", async () => {
+		const host = await mountDock(makeItem("q1", 1, { question: SEVERAL }));
+
+		// One question at a time, from the first on, each with a box of its own.
+		expect(card()?.querySelectorAll("[data-answer-step]")).toHaveLength(1);
+		expect(card()?.querySelectorAll("[data-ask-step]")).toHaveLength(3);
+		expect(card()?.textContent).toContain("Which region?");
+		expect(card()?.textContent).not.toContain("Which checks?");
+		expect(card()?.querySelector("[data-answer-back]")).toBeNull();
+		expect(card()?.querySelector("[data-answers-send]")).toBeNull();
+		expect(card()?.querySelector("[data-bot-question-reply]")).toBeNull();
+		await click(card()?.querySelector('[data-choice="us"]') ?? null);
+		await type(box(), "ap, near the users");
+		expect(card()?.querySelector('[data-choice="us"]')?.getAttribute("aria-checked")).toBe("false");
+
+		await next();
+		expect(card()?.textContent).toContain("Which checks?");
+		expect(card()?.textContent).not.toContain("Before the release");
+		expect(box()?.value).toBe("");
+		await click(card()?.querySelector('[data-choice="smoke"]') ?? null);
+		await type(box(), "and the pairing test");
+
+		// Going back and forth keeps the words and the picks; a question that allows several keeps both.
+		await back();
+		expect(box()?.value).toBe("ap, near the users");
+		await click(card()?.querySelector('[data-ask-step="1"]') ?? null);
+		expect(box()?.value).toBe("and the pairing test");
+		expect(card()?.querySelector('[data-choice="smoke"]')?.getAttribute("aria-checked")).toBe("true");
+
+		// Closing the card keeps them too.
+		await click(card()?.querySelector("[data-bot-question-close]") ?? null);
+		await click(document.querySelector("[data-bot-questions-bar]"));
+		expect(box()?.value).toBe("ap, near the users");
+
+		// Enter in a box goes on to the next question and never sends before the last.
+		await press(box(), "Enter");
+		await press(box(), "Enter");
+		expect(host.answered).toEqual([]);
+		expect(card()?.querySelector("[data-answer-next]")).toBeNull();
+		expect(card()?.querySelector("[data-answers-send]")?.textContent).toBe("Send 2 of 3");
+		await type(box(), "Ship it on Friday");
+		expect(sendButton()?.textContent).toBe("Send answers");
+		settle();
+		await click(sendButton());
+		expect(host.answered).toEqual([
+			expect.objectContaining({
+				id: "q1",
+				question: 31,
+				text: "Which region? → ap, near the users\nWhich checks? → smoke, and the pairing test\nAnything else? → Ship it on Friday",
+			}),
+		]);
+		expect(document.querySelector("[data-bot-questions]")).toBeNull();
+	});
+
+	it("never sends from the second press of a quick double press on Next, by mouse or by Enter", async () => {
+		const host = await mountDock(makeItem("q1", 1, { question: SEVERAL }));
+		await click(card()?.querySelector('[data-choice="eu"]') ?? null);
+		await next();
+		settle();
+		// Two separate presses: the second lands on Send, which took Next's place.
+		await next();
+		await click(sendButton());
+		await press(box(), "Enter");
+		expect(host.answered).toEqual([]);
+		expect(sendButton()?.textContent).toBe("Send 1 of 3");
+		settle();
+		await press(box(), "Enter");
+		expect(host.answered.map(entry => entry.text)).toEqual(["Which region? → eu"]);
+	});
+
+	it("leaves Enter to an IME that is composing, on a step and on the last", async () => {
+		const host = await mountDock(makeItem("q1", 1, { question: SEVERAL }));
+		await type(box(), "서울");
+		await press(box(), "Enter", { isComposing: true } as KeyboardEventInit);
+		expect(card()?.querySelector("[data-answer-step]")?.getAttribute("data-answer-step")).toBe("0");
+		await click(card()?.querySelector('[data-ask-step="2"]') ?? null);
+		settle();
+		await press(box(), "Enter", { isComposing: true } as KeyboardEventInit);
+		expect(host.answered).toEqual([]);
+	});
+
+	it("answers once for a held number key, never the next question with it", async () => {
+		const host = await mountDock(makeItem("q1", 1), makeItem("q2", 2));
+		await press(card()?.querySelector("[data-choice]") ?? null, "1");
+		expect(card()?.getAttribute("data-bot-question-card")).toBe("q2");
+		await press(card()?.querySelector("[data-choice]") ?? null, "1", { repeat: true });
+		expect(host.answered.map(entry => entry.id)).toEqual(["q1"]);
+	});
+
+	it("sends answers of exactly the limit together and holds back one character more", async () => {
+		const host = await mountDock(makeItem("q1", 1, { question: SEVERAL }));
+		const spent = "Which region? → ".length + "\nAnything else? → ".length;
+		await type(box(), "a".repeat(5_000));
+		await click(card()?.querySelector('[data-ask-step="2"]') ?? null);
+		await type(box(), "b".repeat(3_001 - spent));
+		settle();
+		expect(sendButton()?.disabled).toBe(true);
+		expect(card()?.querySelector('[role="alert"]')?.textContent).toContain("8000");
+		await press(box(), "Enter");
+		expect(host.answered).toEqual([]);
+		await type(box(), "b".repeat(3_000 - spent));
+		expect(card()?.querySelector('[role="alert"]')).toBeNull();
+		await click(sendButton());
+		expect(host.answered.map(entry => entry.text.length)).toEqual([8_000]);
+	});
+
+	it("brings written words back as words even when they read like an option", async () => {
+		await mountDock(makeItem("q1", 1, { question: SEVERAL }));
+		await type(box(), "eu");
+		await click(card()?.querySelector("[data-bot-question-close]") ?? null);
+		await click(document.querySelector("[data-bot-questions-bar]"));
+		expect(box()?.value).toBe("eu");
+		expect(card()?.querySelector('[data-choice="eu"]')?.getAttribute("aria-checked")).toBe("false");
+	});
+
+	it("keeps each item's answers to itself while the card moves between items", async () => {
+		await mountDock(
+			makeItem("q1", 1, { question: SEVERAL }),
+			makeItem("q2", 2, { question: { ...SEVERAL, id: 32 } }),
+		);
+		await type(box(), "first item");
+		await next();
+		await click(card()?.querySelector('[data-choice="full"]') ?? null);
+		await click(document.querySelector("[data-bot-question-next]"));
+		expect(card()?.getAttribute("data-bot-question-card")).toBe("q2");
+		expect(box()?.value).toBe("");
+		expect(card()?.querySelector("[data-ask-step] svg")).toBeNull();
+		await type(box(), "second item");
+		await click(document.querySelector("[data-bot-question-prev]"));
+		expect(box()?.value).toBe("first item");
+		await next();
+		expect(card()?.querySelector('[data-choice="full"]')?.getAttribute("aria-checked")).toBe("true");
+		await click(document.querySelector("[data-bot-question-next]"));
+		expect(box()?.value).toBe("second item");
+	});
+
+	it("draws no steps for one question that allows several picks, and sends its picks with the words", async () => {
+		const [, checks] = SEVERAL.decisions;
+		const host = await mountDock(makeItem("q1", 1, { question: { ...SEVERAL, decisions: checks ? [checks] : [] } }));
+		expect(card()?.querySelector("[data-ask-steps], [data-answer-next], [data-answer-back]")).toBeNull();
+		await press(card()?.querySelector("[data-choice]") ?? null, "2");
+		await type(box(), "pairing");
+		settle();
+		await click(sendButton());
+		expect(host.answered.map(entry => entry.text)).toEqual(["full, pairing"]);
+	});
+
+	it("steps through an item's several questions in the question inbox too, keeping each answer in the draft", async () => {
+		setupHost({ bots: [bot], items: [makeItem("q1", 1, { question: SEVERAL }), makeItem("q2", 2)] });
+		await mountTree(<QuestionInbox />);
+		const row = () => document.querySelector('[data-item-id="q1"]');
+		const field = () => row()?.querySelector<HTMLTextAreaElement>("textarea") ?? null;
+		expect(row()?.querySelectorAll("textarea")).toHaveLength(1);
+		expect(document.querySelector('[data-item-id="q2"] :is([data-ask-steps], [data-answer-next])')).toBeNull();
+		await type(field(), "first");
+		await click(row()?.querySelector("[data-answer-next]") ?? null);
+		await type(field(), "second");
+		await click(row()?.querySelector("[data-answer-back]") ?? null);
+		expect(field()?.value).toBe("first");
+		expect(useItemsUi.getState().inboxDrafts.map(draft => draft.answers)).toEqual([["first", "second", null]]);
+	});
+
+	it("shows an inbox ask's open questions before it sends the rest, and sends on a second press", async () => {
+		const host = setupHost({ bots: [bot], items: [makeItem("q1", 1, { question: SEVERAL }), makeItem("q2", 2)] });
+		await mountTree(<QuestionInbox />);
+		const row = () => document.querySelector('[data-item-id="q1"]');
+		const field = () => row()?.querySelector<HTMLTextAreaElement>("textarea") ?? null;
+		const send = () => document.querySelector("[data-inbox-send]");
+		const progress = () => row()?.querySelector("[data-answer-progress] [aria-hidden]")?.textContent;
+		expect(progress()).toBe("0/3");
+		expect(document.querySelector('[data-item-id="q2"] [data-answer-progress]')).toBeNull();
+		await type(field(), "ap");
+		expect(progress()).toBe("1/3");
+
+		settle();
+		await click(send());
+		expect(host.answered).toEqual([]);
+		expect(row()?.querySelector("[data-answer-step]")?.getAttribute("data-answer-step")).toBe("1");
+		expect(send()?.textContent).toBe("2 unanswered · Send anyway");
+		// The rest of a double press never confirms it, and an edit asks again.
+		await click(send());
+		expect(host.answered).toEqual([]);
+		await type(field(), "pairing");
+		expect(send()?.textContent).toBe("Send (1)");
+		settle();
+		await click(send());
+		expect(send()?.textContent).toBe("1 unanswered · Send anyway");
+		expect(row()?.querySelector("[data-answer-step]")?.getAttribute("data-answer-step")).toBe("2");
+		settle();
+		await click(send());
+		expect(host.answered.map(entry => entry.text)).toEqual(["Which region? → ap\nWhich checks? → pairing"]);
+	});
+
+	it("leaves the answers to a replaced inbox question out of the open ones and reports the change", async () => {
+		const q1 = makeItem("q1", 1, { question: SEVERAL });
+		const q2 = makeItem("q2", 2, { question: { ...SEVERAL, id: 32 } });
+		const host = setupHost({ bots: [bot], items: [q1, q2] });
+		await mountTree(<QuestionInbox />);
+		const row = (id: string) => document.querySelector(`[data-item-id="${id}"]`);
+		const send = () => document.querySelector("[data-inbox-send]");
+		await type(row("q1")?.querySelector<HTMLTextAreaElement>("textarea") ?? null, "old answer");
+		await type(row("q2")?.querySelector<HTMLTextAreaElement>("textarea") ?? null, "ap");
+		await act(async () => {
+			const replaced = { ...q1, question: { ...SEVERAL, id: 41 } };
+			useBotsStore.setState({ state: { bots: [bot], items: [replaced, q2] } });
+		});
+		expect(row("q1")?.textContent).toContain("The question changed.");
+
+		// Only q2's own two are open, and Send leads there, not to the question q1 asks now.
+		await click(send());
+		expect(send()?.textContent).toBe("2 unanswered · Send anyway");
+		expect(row("q1")?.querySelector("[data-answer-step]")?.getAttribute("data-answer-step")).toBe("0");
+		expect(row("q2")?.querySelector("[data-answer-step]")?.getAttribute("data-answer-step")).toBe("1");
+		settle();
+		await click(send());
+		expect(host.answered.map(entry => entry.id)).toEqual(["q2"]);
+		expect(document.querySelectorAll('[data-inbox-outcome="changed"]')).toHaveLength(1);
+		expect(document.querySelectorAll('[data-inbox-outcome="sent"]')).toHaveLength(1);
+	});
+
+	it("sends without a second press when only a replaced inbox question was left open", async () => {
+		const q1 = makeItem("q1", 1, { question: SEVERAL });
+		const host = setupHost({ bots: [bot], items: [q1] });
+		await mountTree(<QuestionInbox />);
+		await type(document.querySelector<HTMLTextAreaElement>('[data-item-id="q1"] textarea'), "old answer");
+		await act(async () => {
+			const replaced = { ...q1, question: { ...SEVERAL, id: 41 } };
+			useBotsStore.setState({ state: { bots: [bot], items: [replaced] } });
+		});
+		await click(document.querySelector("[data-inbox-send]"));
+		expect(host.answered).toEqual([]);
+		expect(document.querySelectorAll('[data-inbox-outcome="changed"]')).toHaveLength(1);
+	});
+
+	it("sends a fully answered inbox ask at the first press", async () => {
+		const host = setupHost({ bots: [bot], items: [makeItem("q2", 2)] });
+		await mountTree(<QuestionInbox />);
+		await click(document.querySelector('[data-item-id="q2"] [data-choice]'));
+		settle();
+		await click(document.querySelector("[data-inbox-send]"));
+		expect(host.answered.map(entry => entry.text)).toEqual(["Option A"]);
 	});
 
 	it("opens a bot item question from the inbox's Open in chat in the side panel on that item, not the dock", async () => {

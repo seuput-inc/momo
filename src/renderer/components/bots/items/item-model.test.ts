@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { Item, ItemEvent } from "../../../../shared/bots";
-import { answersText, groupItems, isUnseen, snoozePresets, stepFrom, walkOrder } from "./item-model";
+import {
+	answersText,
+	groupItems,
+	isUnseen,
+	snoozePresets,
+	stepFrom,
+	togglePick,
+	walkOrder,
+	writeAnswer,
+} from "./item-model";
 
 const NOW = new Date(2026, 10, 25, 10, 30).getTime(); // a Wednesday, 10:30 local
 
@@ -90,8 +99,29 @@ describe("answersText", () => {
 		expect(answersText(question, [null, " ", null])).toBeNull();
 	});
 
+	it("sends picks together with the words written beside them", () => {
+		const question = { id: 1, text: "Checks?", options: ["smoke", "full"] };
+		expect(answersText(question, [{ picks: ["smoke", "full"], text: " pairing " }])).toBe("smoke, full, pairing");
+	});
+
 	it("sends one question's answer as it is", () => {
 		expect(answersText({ id: 1, text: "Go?", options: ["yes", "no"] }, ["yes"])).toBe("yes");
+	});
+});
+
+describe("togglePick and writeAnswer", () => {
+	it("hold one answer where one is allowed, and picks beside the words where several are", () => {
+		const one = { question: "Region?", options: ["eu", "us"] };
+		expect(togglePick(one, "ap", "eu")).toEqual(["eu"]);
+		expect(togglePick(one, ["eu"], "us")).toEqual(["us"]);
+		expect(togglePick(one, ["eu"], "eu")).toBeNull();
+		expect(writeAnswer(one, ["eu"], "ap")).toBe("ap");
+		expect(writeAnswer(one, "ap", "")).toBeNull();
+
+		const many = { ...one, multi: true };
+		expect(togglePick(many, "ap", "eu")).toEqual({ picks: ["eu"], text: "ap" });
+		expect(writeAnswer(many, ["eu", "us"], "ap")).toEqual({ picks: ["eu", "us"], text: "ap" });
+		expect(writeAnswer(many, { picks: ["eu"], text: "ap" }, "")).toEqual(["eu"]);
 	});
 });
 
