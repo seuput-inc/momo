@@ -974,7 +974,7 @@ async function seedFromJournal(tab: SessionTab, key: string): Promise<void> {
 	const runtime = sessionRuntime(tab.id);
 	if (!sessionPath || !runtime) return;
 	// The open asked by the reference it was given; the tab may know its session by another name already.
-	const answer = await storedTail(tab.pendingSessionPath ?? sessionPath, tab.device);
+	const answer = await storedTail(tab.pendingSessionPath ?? sessionPath, tab.device, tab.botChatId);
 	const now = useTabsStore.getState().tabs.find(entry => entry.id === tab.id);
 	if (!answer || !now || isTabClosed(tab.id) || sessionRuntime(tab.id) !== runtime) return;
 	if (transcriptKey(snapshotIdentity(now)) !== key || !isTailOf(answer, now)) return;

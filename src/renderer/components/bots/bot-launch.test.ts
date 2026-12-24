@@ -38,6 +38,8 @@ vi.mock("../../stores/ui", () => ({
 }));
 vi.mock("../../hooks/use-shell-mode", () => ({ drawerModeNow: () => false }));
 vi.mock("../../web/runtime", () => ({ webRuntime: () => false }));
+const storedTail = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => null));
+vi.mock("../../lib/stored-tail", () => ({ storedTail }));
 
 import { createBot, openBotChat, openBotHome } from "./bot-launch";
 
@@ -46,7 +48,28 @@ describe("openBotHome", () => {
 		tabsState.tabs = [];
 		tabsState.openTab.mockClear();
 		focusSessionTab.mockClear();
+		storedTail.mockClear();
 		botsState.bots = [];
+	});
+
+	it("reads the last rows of the chat it opens beside the open, never of a worker or a chat being replaced (#1009)", async () => {
+		const bot = { id: "b1", folder: "/bot", home: "thread_home", sessions: ["thread_home", "thread_side"] };
+		await openBotHome(bot);
+		await openBotChat(bot, "thread_side");
+		await openBotChat({ ...bot, device: "far" }, "thread_side");
+		expect(storedTail.mock.calls).toEqual([
+			["thread_home", undefined, "b1"],
+			["thread_side", undefined, "b1"],
+			["thread_side", "far", "b1"],
+		]);
+		storedTail.mockClear();
+		await openBotHome(bot, undefined, true);
+		await openBotChat(bot, "thread_worker");
+		const homeless = { ...bot, home: null };
+		await openBotHome(homeless);
+		tabsState.tabs = [{ id: "home", kind: "agent", cwd: "/bot", sessionPath: "thread_home" }];
+		await openBotHome(bot);
+		expect(storedTail).not.toHaveBeenCalled();
 	});
 
 	it("asks the host for home when only an alias is open and focuses an exact native ID without a path (#881)", async () => {

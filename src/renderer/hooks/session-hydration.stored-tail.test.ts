@@ -54,7 +54,7 @@ let page = Promise.withResolvers<void>();
 let names: string[] | undefined;
 /** What the live page answers with; an `Error`: the read fails. */
 let answered: { messages: AgentMessage[]; version: string; prevCursor?: string } | Error;
-const readTail = vi.fn(async (path: string, _device?: string) => {
+const readTail = vi.fn(async (path: string, _device?: string, _botId?: string) => {
 	const messages = await tail.promise;
 	return { sessionPaths: names ?? [path], messages };
 });
@@ -113,7 +113,7 @@ afterEach(() => {
 describe("a saved session's stored rows while its agent starts", () => {
 	it("paint before the agent answers, and the live page replaces them", async () => {
 		show();
-		expect(readTail).toHaveBeenCalledWith(PATH, undefined);
+		expect(readTail).toHaveBeenCalledWith(PATH, undefined, undefined);
 		tail.resolve(stored("saved"));
 		await settle();
 		expect(messages().messages).toHaveLength(3);
@@ -134,6 +134,15 @@ describe("a saved session's stored rows while its agent starts", () => {
 		expect(messages()).toMatchObject({ restoredAt: null, historyRead: true });
 		// The rows already on screen are the page's rows: none is drawn again.
 		expect(messages().messages.every((row, index) => row === painted[index])).toBe(true);
+	});
+
+	it("of a bot's chat are asked for with the bot's name (#1009)", async () => {
+		show({ sessionPath: "thread_home", pendingSessionPath: undefined, botChatId: "b1" });
+		expect(readTail).toHaveBeenCalledExactlyOnceWith("thread_home", undefined, "b1");
+		tail.resolve(stored("home"));
+		await settle();
+		expect(messages().messages).toHaveLength(3);
+		expect(messages().historyRead).toBe(false);
 	});
 
 	it("give way to a page asked before they came", async () => {
@@ -190,12 +199,12 @@ describe("a saved session's stored rows while its agent starts", () => {
 		// A tab of a paired computer waits a round trip for its route before its own read starts.
 		useTabsStore.setState({ tabs: [], activeTabId: null });
 		show({ status: "ready", device: "host" });
-		expect(readTail).toHaveBeenCalledWith(PATH, "host");
+		expect(readTail).toHaveBeenCalledWith(PATH, "host", undefined);
 	});
 
 	it("leave the tab waiting when the host has none", async () => {
 		show({ device: "host" });
-		expect(readTail).toHaveBeenCalledWith(PATH, "host");
+		expect(readTail).toHaveBeenCalledWith(PATH, "host", undefined);
 		tail.reject(new Error("Unknown session method"));
 		await settle();
 		expect(messages()).toMatchObject({ messages: [], restoredAt: null, pageError: null });
@@ -233,7 +242,7 @@ describe("a saved session's stored rows while its agent starts", () => {
 		const b = { sessionPath: "native-b", pendingSessionPath: reference };
 		names = [reference, "native-a"];
 		show(b);
-		expect(readTail).toHaveBeenCalledWith(reference, undefined);
+		expect(readTail).toHaveBeenCalledWith(reference, undefined, undefined);
 		tail.resolve(stored("a"));
 		await settle();
 		expect(messages().messages).toEqual([]);

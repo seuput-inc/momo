@@ -639,7 +639,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(IPC_COMMANDS.SESSIONS_RENAME, { sessionPath, name, device }),
 			search: (query, scope, device) => transport.invoke(IPC_COMMANDS.SESSIONS_SEARCH, { query, scope, device }),
 			messages: (sessionPath, device) => transport.invoke(IPC_COMMANDS.SESSIONS_MESSAGES, { sessionPath, device }),
-			tail: (sessionPath, device) => transport.invoke(IPC_COMMANDS.SESSIONS_TAIL, { sessionPath, device }),
+			tail: (sessionPath, device, botId) =>
+				transport.invoke(IPC_COMMANDS.SESSIONS_TAIL, { sessionPath, device, ...(botId ? { botId } : {}) }),
 			move: (sessionPath, cwd, device) => transport.invoke(IPC_COMMANDS.SESSIONS_MOVE, { sessionPath, cwd, device }),
 			/** Hand this computer's stored session to the paired computer `device` (id or name): where it lives now. */
 			handOff: (sessionPath, device) => transport.invoke(IPC_COMMANDS.SESSIONS_HAND_OFF, { sessionPath, device }),

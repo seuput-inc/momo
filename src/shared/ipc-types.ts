@@ -3398,8 +3398,11 @@ export interface OmpApi {
 		search(query: string, scope: "local" | "global", device?: string): Promise<SessionContentMatch[]>;
 		/** One stored session's messages along its persisted leaf, read with no omp (this computer's journal, or `device`'s). */
 		messages(sessionPath: string, device?: string): Promise<AgentMessage[]>;
-		/** The newest rows of `messages`, bounded in rows and bytes and without picture bytes: a guess to paint, never a page. */
-		tail(sessionPath: string, device?: string): Promise<IpcStoredTail>;
+		/**
+		 * The newest rows of `messages`, bounded in rows and bytes and without picture bytes: a guess to paint, never a
+		 * page. A bot's chat is read only for that bot's own chat list (`botId`).
+		 */
+		tail(sessionPath: string, device?: string, botId?: string): Promise<IpcStoredTail>;
 		/** Move a stored session to `cwd`; resolves with its new path. */
 		move(sessionPath: string, cwd: string, device?: string): Promise<string>;
 		/**
