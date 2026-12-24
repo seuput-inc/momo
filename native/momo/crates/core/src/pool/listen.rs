@@ -1145,14 +1145,17 @@ impl Ctx {
             None
         };
         let closed = [tab.to_string()];
+        // The view this made comes to the window in a plain list first: only `joined` still tells it from one it had.
+        let mut joined = false;
         if let Some((owner_tab, owner_win)) = &owner
             && *owner_win != win
         {
             // A paired page must join the existing tab here. Focusing the
             // owner's other window would leave the phone on its old session.
             if super::windows::shares_window_tab(win, *owner_win, false) {
-                if !self.attach_viewer(win, owner_tab).await? {
-                    owner = None;
+                match self.join_tab(win, owner_tab).await? {
+                    Some(view) => joined = view["joined"] == true,
+                    None => owner = None,
                 }
             } else {
                 self.send_tab_list(win, Some(&closed), None).await?;
@@ -1162,6 +1165,7 @@ impl Ctx {
             }
         }
         let shown = match &owner {
+            Some((owner_tab, _)) if joined => json!({"tabId": owner_tab, "joined": true}),
             Some((owner_tab, _)) => json!({"tabId": owner_tab}),
             None => {
                 let mut shown = Map::new();

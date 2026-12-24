@@ -1684,7 +1684,7 @@ impl Ctx {
     /// What an open answers with tab `tab` of another window shown in `win`. `joined`: this open made the view, so a page
     /// that no longer wants the tab lets it go; a view the window had before is not the open's to end. None when the tab
     /// is unknown.
-    async fn join_tab(&self, win: i64, tab: &str) -> R<Option<Value>> {
+    pub(super) async fn join_tab(&self, win: i64, tab: &str) -> R<Option<Value>> {
         let had = self.with(|pool| pool.entry(tab).is_some_and(|entry| entry.shown_in(win)));
         let mut view = json!({"tabId":tab,"attached":true});
         if !had {

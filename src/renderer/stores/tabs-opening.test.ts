@@ -306,6 +306,84 @@ describe("the person's newest pick", () => {
 		expect(state().split).toMatchObject(layout);
 	});
 
+	it("keeps the panes it closed, moved or resized over a list asked before main heard of it", async () => {
+		const seen = { visible: true, split: layout };
+		const both = [real("home", { active: true, ...seen }), real("side", { visible: true })];
+		const pane = (id: string): SessionTab => ({ id, cwd: "/p", status: "ready", kind: "agent", unreadDone: false });
+		const moved = { axis: "rows", first: { tabId: "side" }, second: { tabId: "home" } };
+		for (const [change, split] of [
+			[() => state().removePane("side"), null],
+			[() => state().movePane("home", "side", "bottom"), moved],
+			[async () => state().setSplitRatio(0.7), { ...layout, ratio: 0.7 }],
+		] as const) {
+			useTabsStore.setState({ tabs: ["home", "side"].map(pane), activeTabId: "home", split: layout });
+			list = both;
+			// Main's answer to an earlier route: it knows the split on screen.
+			await state().reconcileTabs();
+			const asked = Promise.withResolvers<IpcTabInfo[]>();
+			vi.spyOn(window.omp.tabs, "list").mockReturnValueOnce(asked.promise);
+			const reading = state().reconcileTabs();
+			await change();
+			asked.resolve(both);
+			await reading;
+			expect(state().activeTabId).toBe("home");
+			if (split) expect(state().split).toMatchObject(split);
+			else expect(state().split).toBeNull();
+		}
+	});
+
+	it("takes main's panes back when main refused the change", async () => {
+		useTabsStore.setState(now => ({
+			tabs: [...now.tabs, { id: "side", cwd: "/p", status: "ready", kind: "agent", unreadDone: false }],
+			split: layout,
+		}));
+		list = [real("home", { active: true, visible: true, split: layout }), real("side", { visible: true })];
+		await state().reconcileTabs();
+		setActive.mockResolvedValueOnce(false);
+		vi.spyOn(window.omp.tabs, "setView").mockResolvedValueOnce(false);
+		await state().removePane("side");
+		expect(state().split).toMatchObject(layout);
+	});
+
+	it("is not left for a start tab when the last real tab goes on the host while it opens", async () => {
+		const opened = open("/s/b.jsonl");
+		const b = active().id;
+		await state().applyTabList([], ["home"]);
+		expect(state().activeTabId).toBe(b);
+		expect(ids()).toEqual([b]);
+		// The session on its way in is the window's tab: nothing else was asked for.
+		expect(spawn).toHaveBeenCalledTimes(1);
+		list = [];
+		answers[0]?.resolve({ tabId: b, cwd: "/p" });
+		expect(await opened).toBe(b);
+		expect(state().activeTabId).toBe(b);
+	});
+
+	it("gives way to a start tab after all when it does not open and nothing else is left", async () => {
+		const opened = open("/s/b.jsonl");
+		await state().applyTabList([], ["home"]);
+		list = [];
+		answers[0]?.resolve(null);
+		await settle();
+		answers[1]?.resolve({ tabId: "start", cwd: "/p" });
+		expect(await opened).toBeNull();
+		expect(state().activeTabId).toBe("start");
+		expect(ids()).toEqual(["start"]);
+	});
+
+	it("is not left for the start tab either when it is made while that one opens", async () => {
+		const applied = state().applyTabList([], ["home"]);
+		await settle();
+		expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ placeholder: true }));
+		void open("/s/b.jsonl");
+		const b = active().id;
+		list = [];
+		answers[0]?.resolve({ tabId: "start", cwd: "/p" });
+		await applied;
+		expect(state().activeTabId).toBe(b);
+		expect(ids()).toEqual([b, "start"]);
+	});
+
 	it("is not left for the owner's tab of an older pick a host refused, which takes the closed one's chip", async () => {
 		const first = open("/s/a.jsonl");
 		const a = active().id;
@@ -395,7 +473,13 @@ describe("an open called off that led to another window's tab", () => {
 		void open("/s/a.jsonl");
 		const { id } = active();
 		await state().closeTab(id);
+		// The view comes in a plain list first, as any tab of the window does; one it had before is not the open's to end.
+		await state().applyTabList(list);
+		expect(ids()).toEqual(["home", "owner"]);
 		await state().applyTabList(list, [id], { tabId: "owner" });
+		expect(close).not.toHaveBeenCalled();
+		expect(ids()).toEqual(["home", "owner"]);
+		await state().applyTabList(list, [id], { tabId: "owner", joined: true });
 		expect(close).toHaveBeenCalledExactlyOnceWith("owner");
 		expect(state().activeTabId).toBe("home");
 		expect(ids()).toEqual(["home"]);
@@ -451,6 +535,23 @@ describe("the same conversation under another name", () => {
 		const tab = await shown(ref);
 		// The answer is let go of: other sessions were read since, and its time is over.
 		resetStoredTailsForTest();
+		push(tab.id, { sessionId: "thread-2", sessionPath: "thread-2" });
+		expect(sessionRuntime(tab.id)).not.toBe(tab.runtime);
+		expect(rows(tab.id)).toEqual([]);
+	});
+
+	it("is told by the read its rows came from, not by a later one of a reference that leads elsewhere by now", async () => {
+		names = [ref, "thread-1"];
+		const tab = await shown(ref);
+		answers[0]?.resolve({ tabId: tab.id, cwd: "/p" });
+		await settle();
+		await state().switchTab("home");
+		// Its answer is let go of meanwhile, and the catalog's reference names another conversation now.
+		resetStoredTailsForTest();
+		names = [ref, "thread-2"];
+		await state().switchTab(tab.id);
+		await settle();
+		expect(rows(tab.id)).toEqual(tab.rows);
 		push(tab.id, { sessionId: "thread-2", sessionPath: "thread-2" });
 		expect(sessionRuntime(tab.id)).not.toBe(tab.runtime);
 		expect(rows(tab.id)).toEqual([]);

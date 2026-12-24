@@ -2802,11 +2802,32 @@ async fn a_phone_follows_its_computers_remote_tab_without_changing_the_desktops_
     let (wins, data) = redirects[0];
     assert_eq!(wins, &[-7]);
     assert_eq!(data["closed"], json!(["phone"]));
-    assert_eq!(data["shown"], json!({"tabId":"desktop"}));
+    // The view came with a plain list before: the redirect says itself that it made it.
+    let first = changes
+        .iter()
+        .find(|(wins, data)| wins == &[-7] && data["tabs"][0]["tabId"] == "desktop");
+    assert!(first.unwrap().1["shown"].is_null());
+    assert_eq!(data["shown"], json!({"tabId":"desktop","joined":true}));
     assert_eq!(data["tabs"][0]["tabId"], "desktop");
     assert_eq!(data["tabs"][0]["shared"], true);
     assert_eq!(main.owner("native-id", Some("host")).await["winId"], 1);
     assert_eq!(main.asks("spawn"), 0);
+
+    // A second refused open leads to the view the phone has by now: that one is not this open's to end.
+    main.call(
+        "seed",
+        json!({"tabs":[{"tab":"again","win":-7,"device":"host","sessionFile":"other-ref"}]}),
+    )
+    .await;
+    main.feed(
+        "again",
+        "shownElsewhere",
+        json!({"device":"this-computer","rtab":"desktop","name":""}),
+    )
+    .await;
+    let (_, data) = main.sends("TAB_LIST_CHANGED").pop().unwrap();
+    assert_eq!(data["closed"], json!(["again"]));
+    assert_eq!(data["shown"], json!({"tabId":"desktop"}));
 }
 
 #[tokio::test]
@@ -4847,6 +4868,32 @@ fn a_lookup_reads_an_owners_file_from_the_disk_once() {
     // An id is no path: it names its own session only.
     pool.own_session("chat.jsonl".into(), "id".into(), 1);
     assert!(pool.find_owner(None, "./chat.jsonl").is_none());
+}
+
+/// A tab found by its own spelling only never had its links resolved, so once the link was gone the file it led to had
+/// no owner. A file its tab says before it is written is still followed once it is.
+#[cfg(unix)]
+#[test]
+fn an_owner_found_by_its_own_name_only_still_owns_the_file_after_its_link_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let mut pool = super::state::Pool::default();
+    for (name, written_first) in [("early", true), ("late", false)] {
+        let (alias, file) = (dir.path().join(name), real.join(format!("{name}.jsonl")));
+        let held = alias.join(format!("{name}.jsonl"));
+        let held = held.to_string_lossy().into_owned();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        if written_first {
+            std::fs::write(&file, "{}\n").unwrap();
+        }
+        pool.own_session(held.clone(), name.into(), 1);
+        assert!(pool.find_owner(None, &held).is_some());
+        std::fs::write(&file, "{}\n").unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        let found = pool.find_owner(None, &file.to_string_lossy());
+        assert_eq!(found.map(|(_, owner)| owner.tab_id.as_str()), Some(name));
+    }
 }
 
 /// A link in an owned path that leads to another folder once the tab says its file again: the tab owns the file it leads

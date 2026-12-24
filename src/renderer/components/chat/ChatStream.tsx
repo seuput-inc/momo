@@ -739,10 +739,14 @@ function SessionTranscript() {
 		if (!prevCursor || isLoadingPage) return;
 		await loadOlderTranscript(tabId ?? undefined, capturePrependAnchor, prewarmPageTail);
 	}, [prevCursor, isLoadingPage, tabId, capturePrependAnchor]);
-	/** Without a read under the rows, the failed page was the transcript's first: it is read again, not an older one. */
+	/**
+	 * Without a read under the rows, or with rows waiting for a newer one (an empty page a restarted agent answered with),
+	 * the failed page was the transcript's end: it is read again, not an older one.
+	 */
+	const owesTail = !historyRead || restoredAt !== null || rows.length === 0;
 	const retryPage = useCallback(
-		() => (tabId && (!historyRead || rows.length === 0) ? hydrateTabSession(tabId) : requestOlder()),
-		[tabId, historyRead, rows.length, requestOlder],
+		() => (tabId && owesTail ? hydrateTabSession(tabId) : requestOlder()),
+		[tabId, owesTail, requestOlder],
 	);
 	// A page that failed while the session's process was away (a paired host restarting for an update closed the link
 	// mid-request, 4 Nov 2026) is read again by itself once the session is ready again, instead of leaving the failure

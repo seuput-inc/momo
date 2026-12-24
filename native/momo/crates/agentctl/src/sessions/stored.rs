@@ -164,6 +164,11 @@ impl Lines {
                 self.held = held;
                 continue;
             };
+            // Also the row that ends at a line break or at the start of the file: the read that reached it may have
+            // brought in more than a row may hold.
+            if line.len() > LONGEST_LINE {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
             if !line.iter().all(u8::is_ascii_whitespace) {
                 return Ok(Some(line));
             }

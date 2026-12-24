@@ -1269,8 +1269,8 @@ export interface IpcTabListChangedPayload {
  * the device showing the session. Keep the retry target even if the refusal arrives before the spawn reply.
  */
 export type IpcShownElsewhere =
-	| { tabId: string }
-	| { host: string; holder?: string; sessionPath?: string; kind?: SessionKind };
+	/** `joined`: this refusal made the window's view of the tab. One it had before is not the refused open's to end. */
+	{ tabId: string; joined?: true } | { host: string; holder?: string; sessionPath?: string; kind?: SessionKind };
 
 /** `PREFS_CHANGED` event payload: the preference key another window wrote. */
 export interface IpcPrefsChangedPayload {

@@ -369,6 +369,28 @@ describe("rows on screen", () => {
 		expect(messages()).toMatchObject({ restoredAt: null, pageError: null, prevCursor: "oldest" });
 	});
 
+	it("go only once three answers in a row say a restarted agent's session is empty", async () => {
+		await read(live);
+		keepRowsForRestart("t");
+		const fewest = watch();
+		for (const said of [3, 3, 0, 0, 3, 0, undefined, 0, 0]) {
+			state = { sessionId: "sid", messageCount: said };
+			await read([]);
+		}
+		// A page that failed, and another restart, are no answer of this agent either.
+		answered = new Error("refused");
+		await hydrateTabSession("t");
+		state = { sessionId: "sid", messageCount: 0 };
+		await read([]);
+		await read([]);
+		keepRowsForRestart("t");
+		await read([]);
+		await read([]);
+		expect(fewest()).toBe(3);
+		await read([]);
+		expect(messages().messages).toEqual([]);
+	});
+
 	it("go when the session really is empty: cleared, another one, or empty by both answers after a restart", async () => {
 		await read(live);
 		state = { sessionId: "sid", messageCount: 0 };

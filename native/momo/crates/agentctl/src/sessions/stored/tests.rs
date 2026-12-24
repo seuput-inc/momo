@@ -150,12 +150,26 @@ fn a_call_without_a_result_is_stocks_unless_the_whole_branch_was_read() {
 /// What is held in memory at a time has an end: past it the journal is stock's.
 #[test]
 fn a_line_or_a_kept_part_past_its_bound_is_left_to_stock() {
-    let line = [
-        HEAD_LINE.to_owned(),
-        message(0, None, &said(&"x".repeat(LONGEST_LINE + (9 << 20)))),
-    ];
-    let at = sessions(&line.concat());
-    assert!(tail(&at.root, &at.file).is_none());
+    // A row of 33 MiB is read whole before the reader has held 32 MiB of it without finding where it starts.
+    for past in [1 << 20, 9 << 20] {
+        let line = message(0, None, &said(&"x".repeat(LONGEST_LINE + past)));
+        let at = sessions(&format!("{HEAD_LINE}{line}"));
+        assert!(tail(&at.root, &at.file).is_none(), "{past}");
+    }
+    // The same with nothing before it: its last read ends at the start of the file.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("row.jsonl");
+    for (size, read) in [(LONGEST_LINE, true), (LONGEST_LINE + (1 << 20), false)] {
+        std::fs::write(&file, vec![b'x'; size]).unwrap();
+        let mut lines = Lines {
+            file: File::open(&file).unwrap(),
+            start: size as u64,
+            floor: 0,
+            held: Vec::new(),
+            read: FIRST_READ,
+        };
+        assert_eq!(lines.above().is_ok(), read, "{size}");
+    }
 
     let kept = |size: usize| {
         let mut text = HEAD_LINE.to_owned();
