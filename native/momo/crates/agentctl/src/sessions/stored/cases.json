@@ -1,0 +1,542 @@
+[
+	{
+		"name": "a turn with its calls below a title and settings",
+		"here": true,
+		"lines": [
+			"{\"type\": \"title\", \"v\": 1, \"title\": \"제목\", \"source\": \"auto\", \"updatedAt\": \"2026-01-02T03:04:05.000Z\", \"pad\": \"                    \"}",
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.001Z","cwd":"/work","title":"old"},
+			{"type":"model_change","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.002Z","model":"p/m"},
+			{"type":"thinking_level_change","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.003Z","thinkingLevel":"high"},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.004Z","message":{"role":"user","content":[{"type":"text","text":"질문 \"one\"\n둘"}],"timestamp":1}},
+			{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.005Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hm","thinkingSignature":"sig"},{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.006Z","message":{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3}},
+			{"type":"message","id":"f","parentId":"e","timestamp":"2026-01-02T03:04:05.007Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2,"usage":{"input":1,"cost":{"total":0.0125}}}},
+			{"type":"custom","id":"g","parentId":"f","timestamp":"2026-01-02T03:04:05.008Z","customType":"momo.prompt-origin","data":{"deviceId":"x"}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"질문 \"one\"\n둘"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"thinking","thinking":"hm","thinkingSignature":"sig"},{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2},
+			{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3},
+			{"role":"assistant","content":[{"type":"text","text":"done"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2,"usage":{"input":1,"cost":{"total":0.0125}}}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a header alone",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.009Z","cwd":"/work"}
+		],
+		"end": "\n",
+		"stock": [],
+		"folder": "s /work"
+	},
+	{
+		"name": "the branch the last entry is on",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.010Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.011Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.012Z","message":{"role":"assistant","content":[{"type":"text","text":"left"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.013Z","message":{"role":"user","content":[{"type":"text","text":"left too"}],"timestamp":1}},
+			{"type":"message","id":"d","parentId":"a","timestamp":"2026-01-02T03:04:05.014Z","message":{"role":"assistant","content":[{"type":"text","text":"taken"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.015Z","message":{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"text","text":"taken"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2},
+			{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "the branch a label beside it restores",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.016Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.017Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.018Z","message":{"role":"assistant","content":[{"type":"text","text":"kept"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"label","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.019Z","targetId":"a","label":"x","activeLeafId":"b"}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"text","text":"kept"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a session left without a leaf",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.020Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.021Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"label","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.022Z","targetId":"a","label":"x","activeLeafId":null}
+		],
+		"end": "\n",
+		"stock": [],
+		"folder": "s /work"
+	},
+	{
+		"name": "calls without a result",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.023Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.024Z","message":{"role":"user","content":[{"type":"text","text":"go"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.025Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hm","thinkingSignature":"sig"},{"type":"redactedThinking","data":"zz"},{"type":"text","text":"both"},{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}},{"type":"toolCall","id":"2","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.026Z","message":{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3}},
+			{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.027Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"3","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"aborted","timestamp":2}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"go"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"both"},{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2,"strippedToolCalls":1},
+			{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3},
+			{"role":"assistant","content":[],"provider":"p","model":"m","stopReason":"aborted","timestamp":2,"strippedToolCalls":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "below a clear",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.028Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.029Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"compaction","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.030Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"a","tokensBefore":1000},
+			{"type":"reset_boundary","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.031Z"},
+			{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.032Z","message":{"role":"user","content":[{"type":"text","text":"new"}],"timestamp":1}},
+			{"type":"message","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.033Z","message":{"role":"assistant","content":[{"type":"text","text":"yes"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"new"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"text","text":"yes"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a compaction that cut a turn",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.034Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.035Z","message":{"role":"user","content":[{"type":"text","text":"old"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.036Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.037Z","message":{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3}},
+			{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.038Z","message":{"role":"assistant","content":[{"type":"text","text":"rest of the turn"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.039Z","message":{"role":"user","content":[{"type":"text","text":"kept question"}],"timestamp":1}},
+			{"type":"message","id":"f","parentId":"e","timestamp":"2026-01-02T03:04:05.040Z","message":{"role":"assistant","content":[{"type":"text","text":"kept answer"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"compaction","id":"g","parentId":"f","timestamp":"2026-01-02T03:04:05.041Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"c","tokensBefore":1000,"method":"soft","tokensAfter":10,"warning":"w","details":{"readFiles":[]},"preserveData":{"openaiRemoteCompaction":{"provider":"openai","replacementHistory":[{"type":"x","image_url":"blob:sha256:0"}]}}},
+			{"type":"message","id":"h","parentId":"g","timestamp":"2026-01-02T03:04:05.042Z","message":{"role":"assistant","content":[{"type":"text","text":"goes on"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"i","parentId":"h","timestamp":"2026-01-02T03:04:05.043Z","message":{"role":"user","content":[{"type":"text","text":"more"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"kept question"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"text","text":"kept answer"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2},
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"tokensAfter":10,"method":"soft","warning":"w","timestamp":1767323045041},
+			{"role":"assistant","content":[{"type":"text","text":"goes on"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2},
+			{"role":"user","content":[{"type":"text","text":"more"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a compaction inside one turn",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.044Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.045Z","message":{"role":"user","content":[{"type":"text","text":"old"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.046Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.047Z","message":{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3}},
+			{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.048Z","message":{"role":"assistant","content":[{"type":"text","text":"still going"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"compaction","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.049Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"b","tokensBefore":1000},
+			{"type":"message","id":"f","parentId":"e","timestamp":"2026-01-02T03:04:05.050Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2},
+			{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3},
+			{"role":"assistant","content":[{"type":"text","text":"still going"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2},
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"timestamp":1767323045049},
+			{"role":"assistant","content":[{"type":"text","text":"done"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a compaction above a clear and one below it",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.051Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.052Z","message":{"role":"user","content":[{"type":"text","text":"old"}],"timestamp":1}},
+			{"type":"compaction","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.053Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"a","tokensBefore":1000},
+			{"type":"reset_boundary","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.054Z"},
+			{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.055Z","message":{"role":"user","content":[{"type":"text","text":"new"}],"timestamp":1}},
+			{"type":"compaction","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.056Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"a","tokensBefore":1000},
+			{"type":"message","id":"f","parentId":"e","timestamp":"2026-01-02T03:04:05.057Z","message":{"role":"user","content":[{"type":"text","text":"last"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"old"}],"timestamp":1},
+			{"role":"user","content":[{"type":"text","text":"new"}],"timestamp":1},
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"timestamp":1767323045056},
+			{"role":"user","content":[{"type":"text","text":"last"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a compaction that kept nothing on the branch",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.058Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.059Z","message":{"role":"user","content":[{"type":"text","text":"old"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.060Z","message":{"role":"user","content":[{"type":"text","text":"side"}],"timestamp":1}},
+			{"type":"message","id":"c","parentId":"a","timestamp":"2026-01-02T03:04:05.061Z","message":{"role":"assistant","content":[{"type":"text","text":"answer"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"compaction","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.062Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"b","tokensBefore":1000},
+			{"type":"message","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.063Z","message":{"role":"user","content":[{"type":"text","text":"next"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"timestamp":1767323045062},
+			{"role":"user","content":[{"type":"text","text":"next"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a compaction that kept nothing",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.064Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.065Z","message":{"role":"user","content":[{"type":"text","text":"old"}],"timestamp":1}},
+			{"type":"compaction","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.066Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"","tokensBefore":1000},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.067Z","message":{"role":"user","content":[{"type":"text","text":"next"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"timestamp":1767323045066},
+			{"role":"user","content":[{"type":"text","text":"next"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "kept rows from a person's skill prompt on",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.068Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.069Z","message":{"role":"user","content":[{"type":"text","text":"old"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.070Z","message":{"role":"assistant","content":[{"type":"text","text":"tail"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"custom_message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.071Z","customType":"note","content":"an agent's note","display":true,"attribution":"agent"},
+			{"type":"custom_message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.072Z","customType":"skill-prompt","content":"skill","display":true,"attribution":"user","details":{"name":"x"}},
+			{"type":"message","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.073Z","message":{"role":"assistant","content":[{"type":"text","text":"ran"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"compaction","id":"f","parentId":"e","timestamp":"2026-01-02T03:04:05.074Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"b","tokensBefore":1000}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"custom","customType":"skill-prompt","content":"skill","display":true,"details":{"name":"x"},"attribution":"user","timestamp":1767323045072},
+			{"role":"assistant","content":[{"type":"text","text":"ran"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2},
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"timestamp":1767323045074}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "kept rows from a shell command on",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.075Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.076Z","message":{"role":"assistant","content":[{"type":"text","text":"tail"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.077Z","message":{"role":"bashExecution","command":"ls","output":"x","excludeFromContext":true,"timestamp":1}},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.078Z","message":{"role":"bashExecution","command":"pwd","output":"y","timestamp":1}},
+			{"type":"compaction","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.079Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"a","tokensBefore":1000}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"bashExecution","command":"pwd","output":"y","timestamp":1},
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"timestamp":1767323045079}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "notes and summaries between the turns",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.080Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.081Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"custom_message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.082Z","customType":"hidden","content":[{"type":"text","text":"x"}],"display":false},
+			{"type":"custom_message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.083Z","customType":"shown","content":"text","display":true,"details":null,"excludeFromContext":true,"attribution":"user"},
+			{"type":"branch_summary","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.084Z","fromId":"a","summary":"a side trip"},
+			{"type":"branch_summary","id":"e","parentId":"d","timestamp":"2026-01-02T03:04:05.085Z","fromId":"a","summary":""},
+			{"type":"mode_change","id":"f","parentId":"e","timestamp":"2026-01-02T03:04:05.086Z","mode":"plan"},
+			{"type":"ttsr_injection","id":"g","parentId":"f","timestamp":"2026-01-02T03:04:05.087Z","injectedRules":["r"]},
+			{"type":"session_init","id":"h","parentId":"g","timestamp":"2026-01-02T03:04:05.088Z","systemPrompt":["p"],"task":"t","tools":[]},
+			{"type":"message","id":"i","parentId":"h","timestamp":"2026-01-02T03:04:05.089Z","message":{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"custom","customType":"hidden","content":[{"type":"text","text":"x"}],"display":false,"timestamp":1767323045082},
+			{"role":"custom","customType":"shown","content":"text","display":true,"details":null,"attribution":"user","excludeFromContext":true,"timestamp":1767323045083},
+			{"role":"branchSummary","summary":"a side trip","fromId":"a","timestamp":1767323045084},
+			{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "pictures in a prompt",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.090Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.091Z","message":{"role":"user","content":[{"type":"text","text":"look"},{"type":"image","mimeType":"image/png","data":"blob:sha256:0000000000000000000000000000000000000000000000000000000000000000"},{"type":"image","mimeType":"image/png","data":"AAAA"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"look"},{"type":"image","mimeType":"image/png","data":"blob:sha256:0000000000000000000000000000000000000000000000000000000000000000"},{"type":"image","mimeType":"image/png","data":"AAAA"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a parent the file does not hold",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.092Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.093Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"message","id":"c","parentId":"gone","timestamp":"2026-01-02T03:04:05.094Z","message":{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}},
+			{"type":"message","id":"d","parentId":"c","timestamp":"2026-01-02T03:04:05.095Z","message":{"role":"assistant","content":[{"type":"text","text":"yes"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"text","text":"yes"}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a last line without its newline",
+		"here": true,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.096Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.097Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}}
+		],
+		"end": "",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "an older version",
+		"here": false,
+		"lines": [
+			{"type":"session","version":2,"id":"s","timestamp":"2026-01-02T03:04:05.098Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.099Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a last line still being written",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.100Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.101Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			"{\"type\":\"message\",\"id\":\"b\",\"par"
+		],
+		"end": "",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a broken line above the leaf",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.102Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.103Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			"{\"type\":\"mess",
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.104Z","message":{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "half a surrogate pair",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.105Z","cwd":"/work"},
+			"{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:05.001Z\",\"message\":{\"role\":\"user\",\"content\":\"\\ud83d\",\"timestamp\":1}}"
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":"\ud83d","timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "an id written twice",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.106Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.107Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.108Z","message":{"role":"user","content":[{"type":"text","text":"first"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.109Z","message":{"role":"user","content":[{"type":"text","text":"second"}],"timestamp":1}},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.110Z","message":{"role":"user","content":[{"type":"text","text":"end"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"user","content":[{"type":"text","text":"second"}],"timestamp":1},
+			{"role":"user","content":[{"type":"text","text":"end"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a parent below its child",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.111Z","cwd":"/work"},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.112Z","message":{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.113Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"label","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.114Z","targetId":"a","label":"x","activeLeafId":"b"}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"user","content":[{"type":"text","text":"two"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a leaf the file does not hold",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.115Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.116Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"label","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.117Z","targetId":"a","label":"x","activeLeafId":"gone"}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "an idle compaction's marker",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.118Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.119Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"compaction","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.120Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"a","tokensBefore":1000,"method":"soft"},
+			{"type":"custom_message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.121Z","customType":"idle-compaction-marker","content":"","display":true,"details":{"method":"soft","trigger":"idle-timer","tokensBefore":1000}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"method":"soft","idle":{"trigger":"idle-timer"},"timestamp":1767323045120}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a shake's marker",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.122Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.123Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"custom","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.124Z","customType":"shake-delta-v1","data":{"marker":{"method":"soft","trigger":"shake","tokensBefore":1000}}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"custom","customType":"idle-compaction-marker","content":"Soft compacted · 1K tokens","display":true,"details":{"method":"soft","trigger":"shake","tokensBefore":1000},"attribution":"agent","excludeFromContext":true,"timestamp":1767323045124}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a compaction the provider replays",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.125Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.126Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"compaction","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.127Z","summary":"what went before","shortSummary":"before","firstKeptEntryId":"a","tokensBefore":1000,"preserveData":{"anthropicCompaction":{"provider":"anthropic","content":"c"}}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"compactionSummary","summary":"what went before","shortSummary":"before","tokensBefore":1000,"historyRewriteAt":1767323045125,"timestamp":1767323045127}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a stored picture inside a result's details",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.128Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.129Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.130Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2}},
+			{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-02T03:04:05.131Z","message":{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3,"details":{"images":[{"type":"image","mimeType":"image/png","data":"blob:sha256:0000000000000000000000000000000000000000000000000000000000000000"}]}}}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1},
+			{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"bash","arguments":{"command":"ls"}}],"provider":"p","model":"m","stopReason":"stop","timestamp":2},
+			{"role":"toolResult","toolCallId":"1","toolName":"bash","content":[{"type":"text","text":"out"}],"isError":false,"timestamp":3,"details":{"images":[{"type":"image","mimeType":"image/png","data":"blob:sha256:0000000000000000000000000000000000000000000000000000000000000000"}]}}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "an entry of a kind this does not know",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.132Z","cwd":"/work"},
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.133Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}},
+			{"type":"later_kind","id":"b","parentId":"a","timestamp":"2026-01-02T03:04:05.134Z"}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a custom message no version writes",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.135Z","cwd":"/work"},
+			{"type":"custom_message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.136Z","customType":"x","content":"y","display":"yes"}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"custom","customType":"x","content":"y","display":false,"timestamp":1767323045136}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "a time in another form",
+		"here": false,
+		"lines": [
+			{"type":"session","version":3,"id":"s","timestamp":"2026-01-02T03:04:05.137Z","cwd":"/work"},
+			{"type":"branch_summary","id":"a","parentId":null,"timestamp":"2 Jan 2026 03:04:05 UTC","fromId":"x","summary":"s"}
+		],
+		"end": "\n",
+		"stock": [
+			{"role":"branchSummary","summary":"s","fromId":"x","timestamp":1767323045000}
+		],
+		"folder": "s /work"
+	},
+	{
+		"name": "no header",
+		"here": false,
+		"lines": [
+			{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.139Z","message":{"role":"user","content":[{"type":"text","text":"one"}],"timestamp":1}}
+		],
+		"end": "\n",
+		"stock": [],
+		"folder": null
+	}
+]

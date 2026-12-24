@@ -48,6 +48,18 @@ pub async fn native_resume(
         })
 }
 
+/// What an open needs of a saved session: stock's row, but for a session whose header says it here.
+async fn header_row(index: &Binding, path: &str) -> Result<Option<Value>, Fault> {
+    if let Some(root) = index.sessions_root.clone() {
+        let file = PathBuf::from(path);
+        let read = sessions::blocking(move || Ok(sessions::stored::header(&root, &file))).await?;
+        if let Some(header) = read {
+            return Ok(Some(json!({"path":path,"id":header.id,"cwd":header.cwd})));
+        }
+    }
+    stock_row(index, path).await
+}
+
 pub(super) async fn stock_row(index: &Binding, path: &str) -> Result<Option<Value>, Fault> {
     let rows = stock(index, "sessions.row", path, None).await?;
     Ok(rows
@@ -95,8 +107,7 @@ pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault>
         return Ok(json!({"kind":"agent","folder":registration.cwd,"missing":missing}));
     }
     let (index, path) = stock_target(path).await?;
-    let row = stock_row(&index, &path).await?;
-    let Some(row) = row else {
+    let Some(row) = header_row(&index, &path).await? else {
         return Ok(json!({"kind":"agent","folder":null,"missing":false}));
     };
     let params = sessions::KindParams {

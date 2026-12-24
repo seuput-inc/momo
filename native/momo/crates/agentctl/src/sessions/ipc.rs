@@ -620,6 +620,14 @@ async fn messages(
     let Some(index) = lifecycle::stock_index(index, ctx.user_data.as_deref(), &path)? else {
         return Ok(answer(vec![]));
     };
+    if tail && let Some(root) = index.sessions_root.clone() {
+        let journal = PathBuf::from(&path);
+        if let Some(rows) =
+            super::blocking(move || Ok(super::stored::tail(&root, &journal))).await?
+        {
+            return Ok(json!({"sessionPaths":[file],"messages":rows}));
+        }
+    }
     let method = if tail {
         "sessions.tail"
     } else {
@@ -1231,6 +1239,43 @@ pub(super) mod tests {
         removed.unwrap();
         assert!(PathBuf::from(a).exists());
         assert!(!PathBuf::from(b).exists());
+    }
+
+    /// The stock helper takes most of a second to start and shares one event loop with a scan of every session.
+    #[tokio::test]
+    async fn a_saved_omp_session_opens_without_the_stock_helper() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap();
+        let root = profile.join("sessions");
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        let file = root.join("project/chat.jsonl");
+        let header = json!({"type":"session","version":3,"id":"chat","cwd":profile});
+        let row = json!({"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.678Z",
+            "message":{"role":"user","content":"saved"}});
+        std::fs::write(&file, format!("{header}\n{row}\n")).unwrap();
+        let file = file.display().to_string();
+        let previous = INDEX.relock().replace(Binding {
+            profile: Some(profile.clone()),
+            sessions_root: Some(root),
+            stock_request: Some(|method, _| panic!("asked stock for {method}")),
+            ..Default::default()
+        });
+        let mut owner = ctx();
+        owner.user_data = Some(profile.clone());
+        let rows = messages(owner.clone(), &file, vec![], Read::Tail(None)).await;
+        let folder = stored_folder(&owner, &file).await;
+        *INDEX.relock() = previous;
+        assert_eq!(
+            rows.unwrap(),
+            json!({"sessionPaths":[file],"messages":[{"role":"user","content":"saved"}]})
+        );
+        let folder = folder.unwrap();
+        assert_eq!(folder["folder"], json!(profile));
+        assert_eq!(
+            (&folder["id"], &folder["missing"]),
+            (&json!("chat"), &json!(false))
+        );
     }
 
     /// A model switch goes on in a new journal while the sidebar keeps the first one's reference: the stored rows are

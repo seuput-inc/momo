@@ -8,31 +8,56 @@ const BYTES: usize = 200 * 1024;
 /// What a text keeps, its end, in a row that does not fit whole: the reader stands at the end of the transcript.
 const TEXT: usize = 16 * 1024;
 
-/// The newest of `rows` that fit in [`BYTES`], without picture bytes and with the long texts of a row that would not fit
-/// cut: the live page brings those. A newest row longer than the budget once left nothing to paint until the agent
-/// had started.
-pub(super) fn newest(rows: Vec<Value>) -> Vec<Value> {
-    let mut kept = Vec::new();
-    let mut size = 0;
-    for mut row in rows.into_iter().rev().take(ROWS) {
+/// The newest rows that fit in [`BYTES`], without picture bytes and with the long texts of a row that would not fit cut:
+/// the live page brings those. A newest row longer than the budget once left nothing to paint until the agent had
+/// started.
+#[derive(Default)]
+pub(super) struct Newest {
+    /// Newest first.
+    kept: Vec<Value>,
+    size: usize,
+}
+
+impl Newest {
+    /// Takes the row above the last one; false once there is no room for another.
+    pub(super) fn push(&mut self, mut row: Value) -> bool {
+        if self.kept.len() == ROWS {
+            return false;
+        }
         drop_pictures(&mut row);
         // The comma between two rows, or the brackets around them.
         let mut len = row.to_string().len() + 1;
-        if size + len >= BYTES {
+        if self.size + len >= BYTES {
             cut_texts(&mut row);
             len = row.to_string().len() + 1;
         }
-        size += len;
-        if size >= BYTES {
-            break;
+        self.size += len;
+        if self.size >= BYTES {
+            return false;
         }
-        kept.push(row);
+        self.kept.push(row);
+        self.kept.len() < ROWS
     }
-    kept.reverse();
-    kept
+
+    /// In the order of the conversation.
+    pub(super) fn rows(mut self) -> Vec<Value> {
+        self.kept.reverse();
+        self.kept
+    }
 }
 
-fn drop_pictures(row: &mut Value) {
+/// [`Newest`] of `rows`, which are in the order of the conversation.
+pub(super) fn newest(rows: Vec<Value>) -> Vec<Value> {
+    let mut newest = Newest::default();
+    for row in rows.into_iter().rev() {
+        if !newest.push(row) {
+            break;
+        }
+    }
+    newest.rows()
+}
+
+pub(super) fn drop_pictures(row: &mut Value) {
     for block in row["content"].as_array_mut().into_iter().flatten() {
         if block["type"] == "image"
             && let Some(fields) = block.as_object_mut()
