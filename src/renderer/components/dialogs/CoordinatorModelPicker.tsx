@@ -35,6 +35,7 @@ import {
 	ModelPickerModal,
 	ModelRefreshButton,
 	RetryNotice,
+	useCompactsFirst,
 } from "./picker-shell";
 
 async function verifyReplacedModelApplied(
@@ -91,6 +92,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 	const loadOrchestration = orchestrationStore(s => s.load);
 	const pending = useModelStore(s => s.nextTurn?.target?.selection);
 	const levels = useModelStore(pickerLevels);
+	const compactsFirst = useCompactsFirst();
 	const liveModel = useModelStore(chosenModelOf);
 	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
 
@@ -295,6 +297,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 						</>
 					}
 					activeAccounts={activeAccounts}
+					compactsFirst={compactsFirst}
 					currentSelection={selected}
 					device={device}
 					emptyState={

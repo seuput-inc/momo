@@ -66,12 +66,14 @@ export interface SessionStore {
 	 * handoff (`handoff`), either one this window started (`local`, held for as long as its request
 	 * runs) or one stock announced (`manual_compaction_start` → `_end`: another window, a paired
 	 * device, the phone, an agent), and `cancelling` once the reader stopped it. `startedAt` is the
-	 * client clock when it opened: the row's elapsed time. */
+	 * client clock when it opened: the row's elapsed time. `ended`: the backend already said its end, the request's
+	 * answer is due. */
 	compactionInfo: {
 		reason: "threshold" | "overflow" | "idle" | "incomplete" | "manual";
 		action: string;
 		cancelling?: boolean;
 		local?: boolean;
+		ended?: boolean;
 		startedAt: number;
 	} | null;
 	/** The compactions of this session this window watched run to their end, oldest first: the finished
@@ -79,6 +81,8 @@ export interface SessionStore {
 	compactionRuns: CompactionRun[];
 	status: SidecarStatus;
 	contextUsage: ContextUsage | null;
+	/** Whether the tab's backend compacts when the person asks. */
+	canCompact: boolean;
 	/** Identity of the latest native usage notification applied, including a compaction that cleared the reading. */
 	nativeUsageUpdate: { sessionId: string } | null;
 	/** Bumped every time a get_state snapshot actually carries fresh context
@@ -141,6 +145,7 @@ const initialState = {
 	compactionRuns: [] as CompactionRun[],
 	status: "starting" as SidecarStatus,
 	contextUsage: null,
+	canCompact: true,
 	nativeUsageUpdate: null,
 	statsPulse: 0,
 	messageCount: 0,
@@ -214,6 +219,7 @@ export const createSessionStore = () =>
 				...(state.isStreaming ? {} : { retryInfo: null, awaitingModelSince: null }),
 				...(state.isCompacting ? {} : { compactionInfo: null }),
 				contextUsage: state.contextUsage ?? null,
+				canCompact: state.turnState?.capabilities?.compact !== "unsupported",
 				messageCount: state.messageCount,
 				queuedMessageCount: state.queuedMessageCount,
 				...snapshotModeState(state),

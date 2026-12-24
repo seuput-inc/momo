@@ -4,7 +4,7 @@ import { draftKeys, loadDraft } from "../components/layout/composer/draft-persis
 import { type ComposerStore, DOUBLE_ESC_MS, useComposerStore } from "../stores/composer";
 import { useMessagesStore } from "../stores/messages";
 import { useSessionStore } from "../stores/session";
-import { sessionRuntimeStore } from "../stores/session-runtime-context";
+import { replacedSessionResponse, sessionRuntimeStore } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
 import { translate } from "./i18n";
@@ -426,6 +426,43 @@ describe("abortActiveTurn", () => {
 		expect(useSessionStore.getState().compactionRuns).toEqual([
 			{ action: "compact", startedAt: 5_000, endedAt: 43_000 },
 		]);
+	});
+
+	const unanswered = {
+		type: "response" as const,
+		command: "compact",
+		success: false as const,
+		code: "rpc_delivery_unknown",
+		error: "RPC timeout (1020000ms): compact",
+	};
+
+	it("leaves an unanswered compaction's row to the backend, which still says its end", async () => {
+		installWindow([]);
+		const result = await runManualMaintenance("compact", async () => unanswered);
+		expect(result).toMatchObject({ cancelled: false, skipped: true });
+		expect(useSessionStore.getState().isCompacting).toBe(true);
+		const { compactionInfo, compactionRuns } = useSessionStore.getState();
+		expect(compactionInfo).toMatchObject({ reason: "manual", action: "compact" });
+		expect(compactionInfo?.local).toBeUndefined();
+		expect(compactionRuns).toEqual([]);
+	});
+
+	it("closes the row of an unanswered compaction whose end was heard, or whose session was replaced", async () => {
+		installWindow([]);
+		const heard = await runManualMaintenance("compact", async () => {
+			const { compactionInfo } = useSessionStore.getState();
+			if (compactionInfo) useSessionStore.setState({ compactionInfo: { ...compactionInfo, ended: true } });
+			return unanswered;
+		});
+		expect(heard.skipped).toBe(false);
+		expect(useSessionStore.getState()).toMatchObject({ isCompacting: false, compactionInfo: null });
+
+		const replaced = await runManualMaintenance("compact", async () => ({
+			...replacedSessionResponse({ type: "compact" }),
+			code: "rpc_delivery_unknown",
+		}));
+		expect(replaced.skipped).toBe(false);
+		expect(useSessionStore.getState()).toMatchObject({ isCompacting: false, compactionInfo: null });
 	});
 
 	it("ends a manual handoff's row on its own when nobody stopped it", async () => {

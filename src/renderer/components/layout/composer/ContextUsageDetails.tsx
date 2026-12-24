@@ -2,7 +2,7 @@ import { ArrowUpRight, BarChart3, GitFork, Minimize2, RotateCw } from "lucide-re
 import { type ReactNode, useEffect, useMemo } from "react";
 import type { RpcContextReportResult } from "../../../../shared/rpc-types";
 import { buildCurrentCommandMenu } from "../../../lib/command-registry";
-import { type ContextUsageView, promptCacheText } from "../../../lib/context-usage";
+import { type ContextUsageView, formatWindow, promptCacheText } from "../../../lib/context-usage";
 import { cx, formatTokens } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { openHandoffDialog } from "../../../stores/fork-handoff";
@@ -62,6 +62,7 @@ export default function ContextUsageDetails({
 			? formatTokens(usedTokens)
 			: approximateTokens(usedTokens);
 	const compacting = useSessionStore(state => state.isCompacting);
+	const canCompact = useSessionStore(state => state.canCompact);
 	const sidecarReady = useSessionStore(state => state.status === "ready");
 	const nativeBackend = useModelStore(state => state.nativeBackend);
 	const lastRequest = useMessagesStore(
@@ -118,7 +119,7 @@ export default function ContextUsageDetails({
 					</strong>
 				)}
 				<span className="col-start-3 row-start-1 text-right text-sc-md font-semibold" data-context-figure>
-					{capacity ? `${reading} / ${formatTokens(capacity)}` : reading}
+					{capacity ? `${reading} / ${formatWindow(capacity)}` : reading}
 				</span>
 				{/* What is left, said once, where touch and the keyboard read it too; the compaction point beside it. */}
 				{capacityKnown && (
@@ -212,7 +213,10 @@ export default function ContextUsageDetails({
 				) : null}
 				{usage && (
 					<div className="mt-2 border-t border-(--sc-line) pt-2 text-sc-xs">
-						<p className="mb-1 font-medium text-(--sc-text-secondary)">{t("contextUsage.lastRequest")}</p>
+						{/* Every call of a turn resends the conversation, so a turn's sum passes what the window holds. */}
+						<p className="mb-1 font-medium text-(--sc-text-secondary)">
+							{t(usage.aggregate ? "contextUsage.lastTurn" : "contextUsage.lastRequest")}
+						</p>
 						<dl className="grid grid-cols-2 gap-x-3 gap-y-1 tabular-nums">
 							{(["input", "output", "cacheRead", "cacheWrite"] as const).map(key => (
 								<div key={key} className="flex flex-wrap justify-between gap-x-1 text-(--sc-text-muted)">
@@ -255,33 +259,33 @@ export default function ContextUsageDetails({
 				}
 				data-context-actions={sheet ? "sheet" : "popover"}
 			>
+				{canCompact && (
+					<Button
+						className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
+						disabled={compacting || !sidecarReady}
+						icon={<Minimize2 aria-hidden className="text-(--sc-text-muted)" />}
+						loading={compacting}
+						onClick={() => void compactNow()}
+						size="sm"
+						variant="ghost"
+					>
+						{t("contextUsage.compact")}
+					</Button>
+				)}
 				{!nativeBackend && (
-					<>
-						<Button
-							className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
-							disabled={compacting || !sidecarReady}
-							icon={<Minimize2 aria-hidden className="text-(--sc-text-muted)" />}
-							loading={compacting}
-							onClick={() => void compactNow()}
-							size="sm"
-							variant="ghost"
-						>
-							{t("contextUsage.compact")}
-						</Button>
-						<Button
-							className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
-							disabled={compacting || !sidecarReady}
-							icon={<GitFork aria-hidden className="text-(--sc-text-muted)" />}
-							onClick={() => {
-								dismiss();
-								openHandoffDialog();
-							}}
-							size="sm"
-							variant="ghost"
-						>
-							{t("contextUsage.handoff")}
-						</Button>
-					</>
+					<Button
+						className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
+						disabled={compacting || !sidecarReady}
+						icon={<GitFork aria-hidden className="text-(--sc-text-muted)" />}
+						onClick={() => {
+							dismiss();
+							openHandoffDialog();
+						}}
+						size="sm"
+						variant="ghost"
+					>
+						{t("contextUsage.handoff")}
+					</Button>
 				)}
 				<Button
 					className={cx("w-full justify-start", sheet && "min-h-(--sc-row-action)")}

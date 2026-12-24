@@ -1102,6 +1102,7 @@ export const en: Record<string, string> = {
 	"contextUsage.cache.changed": "Prompt cache not kept: the request changed since the last reply",
 	"contextUsage.title": "Context usage",
 	"contextUsage.lastRequest": "Last request",
+	"contextUsage.lastTurn": "Last turn total",
 	"contextUsage.used": "Context used",
 	"contextUsage.windowUnknown": "Context window unknown",
 	"contextUsage.progress": "Context is {percent}% used",

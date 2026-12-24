@@ -3,7 +3,7 @@
 //! is silent. Each case drives the lane's own path: the generation gate (`accept_event`), the translation that feeds the
 //! observer (`translate_event`), and `dispatch_command` for `get_state`, `compact`, `prompt` and `abort`.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{Value, json};
@@ -51,10 +51,10 @@ impl AgentAdapter for LoggingAdapter {
         _session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        self.log
-            .lock()
-            .unwrap()
-            .push(format!("send:{}", input.prompt));
+        self.log.lock().unwrap().push(match input.compact {
+            Some(focus) => format!("compact:{focus}"),
+            None => format!("send:{}", input.prompt),
+        });
         Box::pin(async { Ok(()) })
     }
 
@@ -177,8 +177,19 @@ fn dispatch(
     Result<DispatchOutcome, crate::server::Fault>,
     mpsc::UnboundedReceiver<Msg>,
 ) {
+    dispatch_for(backend, command, None)
+}
+
+/// [`dispatch`] for a caller waiting on `reply`.
+fn dispatch_for(
+    backend: &mut AgentBackend,
+    command: Value,
+    mut reply: Option<tokio::sync::oneshot::Sender<Result<(), crate::server::Fault>>>,
+) -> (
+    Result<DispatchOutcome, crate::server::Fault>,
+    mpsc::UnboundedReceiver<Msg>,
+) {
     let (inbox, rx) = mpsc::unbounded_channel();
-    let mut no_reply = None;
     let result = backend.dispatch_command(
         &command.to_string(),
         "tab",
@@ -187,7 +198,7 @@ fn dispatch(
         1,
         1_000,
         inbox,
-        &mut no_reply,
+        &mut reply,
     );
     (result, rx)
 }
@@ -504,7 +515,8 @@ async fn a_cancel_while_an_approval_waits_declines_it_first_and_settles_as_abort
 }
 
 #[tokio::test]
-async fn a_state_query_during_compaction_reflects_it_and_compact_is_refused_never_done() {
+async fn a_state_query_during_compaction_reflects_it_and_a_running_turn_is_never_compacted_by_hand()
+{
     let (mut backend, log) = started_backend(CLAUDE);
     let turn = prompt(&mut backend, &log, "keep going").await;
     for event in claude_events(&[
@@ -520,24 +532,16 @@ async fn a_state_query_during_compaction_reflects_it_and_compact_is_refused_neve
     );
     assert_eq!(during["turnState"]["phase"], "compacting");
     assert_eq!(during["turnState"]["compacting"], true);
-    assert_eq!(
-        during["turnState"]["capabilities"]["compact"],
-        "unsupported"
-    );
+    assert_eq!(during["turnState"]["capabilities"]["compact"], "supported");
     assert_eq!(
         during["turnState"]["capabilities"]["autoCompaction"],
         "unknown"
     );
 
-    // Momo's own `compact` is refused as unsupported: never an answer that says it compacted.
+    // Momo's own `compact` waits for no turn: never an answer that says it compacted.
     let (refused, _rx) = dispatch(&mut backend, json!({"type": "compact", "id": "c-1"}));
     let fault = refused.expect_err("compact is refused");
-    assert_eq!(fault.code, "unsupported_capability");
-    assert!(
-        fault.message.contains("nothing was compacted"),
-        "{}",
-        fault.message
-    );
+    assert_eq!(fault.code, "session_busy");
     assert_eq!(
         state(&mut backend)["turnState"]["lastCompactionAt"],
         Value::Null
@@ -558,49 +562,357 @@ async fn a_state_query_during_compaction_reflects_it_and_compact_is_refused_neve
     let agy_state = state(&mut agy);
     assert_eq!(agy_state["turnState"]["compacting"], Value::Null);
     assert_eq!(agy_state["isCompacting"], false);
-    // Provider CLI backends refuse `compact`.
-    for id in [
+    assert_eq!(
+        agy_state["turnState"]["capabilities"]["compact"],
+        "unsupported"
+    );
+    let (refused, _rx) = dispatch(&mut agy, json!({"type": "compact"}));
+    let fault = refused.expect_err("agy takes no compaction from outside");
+    assert_eq!(fault.code, "unsupported_capability");
+    assert!(
+        fault.message.contains("nothing was compacted"),
+        "{}",
+        fault.message
+    );
+}
+
+/// Ends `turn` as the lane does (`on_agent_event`), which tells a running prompt from an idle chat.
+fn finish(backend: &mut AgentBackend, turn: u64) {
+    let event = turn_finished(turn, TurnFinishReason::Completed);
+    deliver(backend, Some(turn), &event);
+    let active = backend.active.as_ref().unwrap();
+    active.streaming.store(false, Ordering::Relaxed);
+    backend.take_outbox();
+}
+
+/// Sends `compact` through the lane of a chat that holds a message: the turn the backend was given.
+async fn compact(backend: &mut AgentBackend, log: &Arc<StdMutex<Vec<String>>>, focus: &str) -> u64 {
+    let command = json!({"type": "compact", "id": "c1", "customInstructions": focus});
+    let (result, _rx) = dispatch(backend, command);
+    match result {
+        Ok(DispatchOutcome::Deferred) => {}
+        Ok(_) => panic!("answered before it ran"),
+        Err(fault) => panic!("{}: {}", fault.code, fault.message),
+    }
+    let asked = format!("compact:{}", focus.trim());
+    while !log.lock().unwrap().contains(&asked) {
+        tokio::task::yield_now().await;
+    }
+    state(backend)["turnState"]["turnGeneration"]
+        .as_u64()
+        .expect("a compaction is a turn of its own")
+}
+
+/// The answer and the closing frame of a compaction whose backend said `events`.
+fn compacted(backend: &mut AgentBackend, turn: u64, events: &[AgentEvent]) -> (Value, Value) {
+    let mut frames = backend.take_outbox();
+    let mut answer = None;
+    for event in events {
+        assert!(backend.accept_event(Some(turn), event).is_some());
+        assert!(backend.is_compact_turn(turn));
+        let (heard, done) = backend.on_compact_event(event, 2_000);
+        frames.extend(heard);
+        answer = done.map(|done| done.result.unwrap());
+    }
+    let of = |kind: &str| {
+        frames
+            .iter()
+            .filter(|f| f["type"] == kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("manual_compaction_start").len(), 1, "{frames:?}");
+    // A chat of its own row hears no automatic compaction beside it.
+    assert!(of("auto_compaction_start").is_empty() && of("auto_compaction_end").is_empty());
+    let ends = of("manual_compaction_end");
+    assert_eq!(ends.len(), 1, "{frames:?}");
+    assert_eq!(ends[0]["transcriptRewritten"], false);
+    (
+        answer.expect("its end answers the command"),
+        ends[0].clone(),
+    )
+}
+
+/// The composer is not the only sender: a phone, the CLI or another window may send the command as a message.
+#[tokio::test]
+async fn a_typed_compact_command_compacts_whoever_sends_it_and_never_reaches_the_model() {
+    for kind in ["prompt", "steer", "follow_up"] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        let first = prompt(&mut backend, &log, "hello").await;
+        // A running turn is neither steered with the command nor followed by it.
+        let typed = json!({"type": kind, "id": "p", "message": "/compact  soft wording only "});
+        let (busy, _rx) = dispatch(&mut backend, typed.clone());
+        assert_eq!(busy.expect_err("a turn runs").code, "session_busy");
+        finish(&mut backend, first);
+        let said = state(&mut backend)["messageCount"].clone();
+
+        let (sent, _rx) = dispatch(&mut backend, typed);
+        let Ok(DispatchOutcome::Immediate(answer)) = sent else {
+            panic!("accepted at once")
+        };
+        assert_eq!(answer["success"], true);
+        assert_eq!(answer["command"], kind);
+        assert_eq!(answer["id"], "p");
+        while log.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(log.lock().unwrap()[1], "compact:soft wording only");
+        let state = state(&mut backend);
+        assert_eq!(state["isCompacting"], true);
+        assert_eq!(state["messageCount"], said);
+    }
+
+    // Another word is a message as it is.
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "hello").await;
+    finish(&mut backend, first);
+    prompt(&mut backend, &log, "/compactor x").await;
+    assert!(!backend.compacts_on_request());
+
+    // An agent that takes no such request says so instead of reading the command as words.
+    let (mut agy, log) = started_backend(BackendId::ProviderCli(ProviderCliKind::Antigravity));
+    let (sent, _rx) = dispatch(&mut agy, json!({"type": "prompt", "message": "/compact"}));
+    assert_eq!(sent.expect_err("refused").code, "unsupported_capability");
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_compaction_the_person_asks_for_is_no_turn_of_the_conversation() {
+    use crate::agent::turn_state::NOTHING_TO_COMPACT;
+    use crate::agent::types::TokenUsage;
+    for backend_id in [
+        CLAUDE,
         BackendId::ProviderCli(ProviderCliKind::Codex),
-        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::OpenAi),
     ] {
-        let (mut other, _log) = started_backend(id);
-        let (refused, _rx) = dispatch(&mut other, json!({"type": "compact"}));
-        assert_eq!(refused.expect_err("refused").code, "unsupported_capability");
+        let (mut backend, log) = started_backend(backend_id);
+        // Nothing was said yet, so no backend is asked.
+        let (empty, _rx) = dispatch(&mut backend, json!({"type": "compact", "id": "c0"}));
+        let Ok(DispatchOutcome::Immediate(empty)) = empty else {
+            panic!("an empty chat answers at once")
+        };
+        assert_eq!(empty["success"], false);
+        assert_eq!(empty["error"], "Nothing to compact yet");
+
+        let first = prompt(&mut backend, &log, "hello").await;
+        let call = AgentEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 90_000,
+                output_tokens: 5,
+                context_tokens: Some(90_005),
+                compact_at: Some(150_000),
+                ..TokenUsage::default()
+            },
+        };
+        deliver(&mut backend, Some(first), &call);
+        finish(&mut backend, first);
+        let said = state(&mut backend)["messageCount"].clone();
+
+        let turn = compact(&mut backend, &log, " keep the API names ").await;
+        assert_ne!(turn, first);
+        let during = state(&mut backend);
+        assert_eq!(during["isCompacting"], true);
+        assert_eq!(during["turnState"]["phase"], "compacting");
+        // A second one waits for no answer it could never get.
+        let (twice, _rx) = dispatch(&mut backend, json!({"type": "compact", "id": "c2"}));
+        assert_eq!(twice.expect_err("one runs").code, "session_busy");
+        // A message meanwhile waits: it neither joins nor replaces the compaction.
+        for kind in ["prompt", "steer"] {
+            let (sent, _rx) = dispatch(&mut backend, json!({"type": kind, "message": kind}));
+            assert!(sent.is_ok(), "{kind}");
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(log.lock().unwrap().len(), 2);
+        let queue = |backend: &mut AgentBackend, command: &str| {
+            let Ok(DispatchOutcome::Immediate(answer)) =
+                dispatch(backend, json!({"type": command})).0
+            else {
+                panic!("the queue answers at once")
+            };
+            answer["data"].to_string()
+        };
+        let waiting = queue(&mut backend, "get_queue");
+        assert!(waiting.contains("\"text\":\"prompt\"") && waiting.contains("\"text\":\"steer\""));
+        queue(&mut backend, "queue_clear");
+
+        let summary = AgentEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: 90_100,
+                output_tokens: 700,
+                ..TokenUsage::default()
+            },
+        };
+        let left = AgentEvent::Usage {
+            usage: TokenUsage::left_by_compaction(12_000),
+        };
+        let (answer, end) = compacted(
+            &mut backend,
+            turn,
+            &[
+                turn_started(turn),
+                compaction("compacting"),
+                summary,
+                compaction("compacted"),
+                left,
+                turn_finished(turn, TurnFinishReason::Completed),
+            ],
+        );
+        assert_eq!(answer["success"], true);
+        assert_eq!(answer["data"]["compacted"], true);
+        assert!(end["result"].is_object());
+        assert_eq!(
+            (&end["aborted"], &end["skipped"]),
+            (&json!(false), &json!(false))
+        );
+        let after = state(&mut backend);
+        assert_eq!(after["isCompacting"], false);
+        assert_eq!(after["isStreaming"], false);
+        assert_eq!(after["turnState"]["lastCompactionAt"], 2_000);
+        assert_eq!(after["messageCount"], said);
+        assert_eq!(after["contextUsage"]["tokens"], 12_000);
+        assert_eq!(after["contextUsage"]["anchored"], false);
+        assert_eq!(after["contextUsage"]["compactAt"], 150_000);
+
+        // Nothing to fold is no failure, and a failure says what the backend said.
+        for (code, message, skipped) in [
+            (NOTHING_TO_COMPACT, "No messages to compact", true),
+            ("provider", "The model is overloaded", false),
+        ] {
+            log.lock().unwrap().clear();
+            let turn = compact(&mut backend, &log, "").await;
+            let error = AgentEvent::Error {
+                code: code.into(),
+                message: message.into(),
+                retryable: false,
+            };
+            let reason = if skipped {
+                TurnFinishReason::Completed
+            } else {
+                TurnFinishReason::Error
+            };
+            let (answer, end) =
+                compacted(&mut backend, turn, &[error, turn_finished(turn, reason)]);
+            assert_eq!(answer["success"], false);
+            assert_eq!(end["skipped"], skipped);
+            assert_eq!(end["result"], Value::Null);
+            if skipped {
+                assert_eq!(answer["error"], "Nothing to compact yet");
+                assert_eq!(end["errorMessage"], Value::Null);
+            } else {
+                assert_eq!(answer["error"], message);
+                assert_eq!(end["errorMessage"], message);
+            }
+            assert_eq!(state(&mut backend)["isCompacting"], false);
+        }
     }
 }
 
 #[tokio::test]
-async fn direct_api_compact_routes_to_the_idle_adapter_and_reports_the_result() {
-    use crate::agent::backends::direct_api::{DirectApiAdapter, NoopToolExecutor};
-    let provider = DirectApiProvider::Anthropic;
-    let (mut direct, _) = started_backend(BackendId::DirectApi(provider));
-    let adapter = Arc::new(DirectApiAdapter::new(provider, Arc::new(NoopToolExecutor)));
-    let session = adapter
-        .start(SessionSpec::new("sess", "/repo"))
-        .await
-        .unwrap();
-    for message in ["first".repeat(1000), "second".into()] {
-        adapter
-            .steer(&session, TurnInput::text(message))
-            .await
+async fn stop_ends_the_compaction_the_person_asked_for_and_nothing_else() {
+    for stop in ["abort", "abort_maintenance"] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        let first = prompt(&mut backend, &log, "hello").await;
+        // `abort_maintenance` never stops the turn that answers the person.
+        if stop == "abort_maintenance" {
+            let (kept, _rx) = dispatch(&mut backend, json!({"type": stop}));
+            assert!(kept.is_ok());
+            tokio::task::yield_now().await;
+            assert_eq!(*log.lock().unwrap(), ["send:hello"]);
+        }
+        finish(&mut backend, first);
+        let turn = compact(&mut backend, &log, "").await;
+        let (stopped, _rx) = dispatch(&mut backend, json!({"type": stop}));
+        assert!(stopped.is_ok(), "{stop}");
+        while log.lock().unwrap().last().map(String::as_str) != Some("interrupt") {
+            tokio::task::yield_now().await;
+        }
+        let (answer, end) = compacted(
+            &mut backend,
+            turn,
+            &[turn_finished(turn, TurnFinishReason::Interrupted)],
+        );
+        assert_eq!(answer["code"], "aborted", "{stop}");
+        assert_eq!(end["aborted"], true);
+        assert_eq!(end["errorMessage"], Value::Null);
+        assert_eq!(state(&mut backend)["isCompacting"], false);
+
+        // A session that ends under one closes its row.
+        compact(&mut backend, &log, "again").await;
+        backend.take_outbox();
+        let frames = backend.stop();
+        let ends = frames
+            .iter()
+            .filter(|f| f["type"] == "manual_compaction_end");
+        assert_eq!(ends.count(), 1, "{frames:?}");
+        assert!(!frames.iter().any(|f| f["type"] == "auto_compaction_end"));
+        assert!(!backend.compacts_on_request());
+    }
+}
+
+#[tokio::test]
+async fn a_new_conversation_waits_for_the_compaction_of_the_old_one() {
+    for backend_id in [
+        CLAUDE,
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+    ] {
+        let (mut backend, log) = started_backend(backend_id);
+        let first = prompt(&mut backend, &log, "hello").await;
+        finish(&mut backend, first);
+        let turn = compact(&mut backend, &log, "").await;
+        let refused = backend.begin_new_session().unwrap_err();
+        assert_eq!(refused.code, "busy");
+        // The refusal touched nothing: the compaction still ends as itself, and then the new one may begin.
+        let (answer, end) = compacted(
+            &mut backend,
+            turn,
+            &[
+                AgentEvent::SessionStateChanged {
+                    state: crate::agent::SessionLifecycleState::Running,
+                    detail: Some("compacted".to_owned()),
+                },
+                turn_finished(turn, TurnFinishReason::Completed),
+            ],
+        );
+        assert_eq!(answer["success"], true);
+        assert_eq!(end["result"]["source"], "backend");
+        assert!(!backend.compacts_on_request());
+        backend.begin_new_session().unwrap();
+        assert!(backend.transcript.extract_history_messages().is_empty());
+    }
+}
+
+/// The window that asked stopped waiting (its command timed out): the compaction still ends for every open chat, and
+/// the conversation goes on.
+#[tokio::test]
+async fn a_compaction_whose_caller_stopped_waiting_still_closes_its_row() {
+    for (reason, compacts) in [
+        (TurnFinishReason::Completed, true),
+        (TurnFinishReason::Error, false),
+    ] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        let first = prompt(&mut backend, &log, "hello").await;
+        finish(&mut backend, first);
+        let (reply, waiting) = tokio::sync::oneshot::channel();
+        let asked = json!({"type": "compact", "id": "c1"});
+        let (sent, _rx) = dispatch_for(&mut backend, asked, Some(reply));
+        assert!(matches!(sent, Ok(DispatchOutcome::Deferred)));
+        drop(waiting);
+        let turn = state(&mut backend)["turnState"]["turnGeneration"]
+            .as_u64()
             .unwrap();
+        assert_eq!(state(&mut backend)["isCompacting"], true);
+
+        let mut events = Vec::new();
+        if compacts {
+            events.push(compaction("compacted"));
+        }
+        events.push(turn_finished(turn, reason));
+        let (_, end) = compacted(&mut backend, turn, &events);
+        assert_eq!(end["result"].is_object(), compacts, "{end}");
+        assert_eq!(state(&mut backend)["isCompacting"], false);
+        assert!(!backend.compacts_on_request());
+        prompt(&mut backend, &log, "next").await;
     }
-    let active = direct.active.as_mut().unwrap();
-    active.session = Arc::new(AsyncMutex::new(session));
-    active.adapter = adapter;
-    let (result, _) = dispatch(&mut direct, json!({"type":"compact","id":"c1"}));
-    let DispatchOutcome::Immediate(answer) = result.unwrap() else {
-        panic!("expected compact response")
-    };
-    assert_eq!(answer["data"]["compacted"], true);
-    let direct_state = state(&mut direct);
-    assert_eq!(direct_state["turnState"]["lastCompactionAt"], 1000);
-    for name in ["compact", "autoCompaction", "autoRetry"] {
-        assert_eq!(direct_state["turnState"]["capabilities"][name], "supported");
-    }
-    assert_eq!(direct_state["autoRetryEnabled"], true);
-    assert_eq!(direct_state["autoCompactionEnabled"], true);
-    assert_eq!(direct_state["turnState"]["compacting"], false);
 }
 
 #[tokio::test]

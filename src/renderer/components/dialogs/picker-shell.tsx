@@ -3,7 +3,7 @@
  * (kept out of the first-screen bundle).
  */
 
-import { Check, RefreshCw, RotateCw, X } from "lucide-react";
+import { Check, RefreshCw, RotateCw, TriangleAlert, X } from "lucide-react";
 import {
 	type ComponentProps,
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -23,7 +23,9 @@ import { cx, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { listboxTarget } from "../../lib/listbox-nav";
+import { useSessionStore } from "../../stores/session";
 import { toastError } from "../../stores/toast";
+import { outgrows } from "../../stores/turn-selection";
 import {
 	Button,
 	EmptyState,
@@ -378,6 +380,20 @@ export function ModelRefreshButton(p: { disabled?: boolean; disabledReason?: str
 	);
 }
 
+/** Says before the pick that the conversation outgrew a model, so it is compacted first. Undefined while it fits. */
+export function useCompactsFirst(): (model: { contextWindow?: number | null }) => string | undefined {
+	const t = useT();
+	const contextUsage = useSessionStore(s => s.contextUsage);
+	const canCompact = useSessionStore(s => s.canCompact);
+	return model =>
+		outgrows(model, { canCompact, contextUsage })
+			? t("modelPicker.overContextHint", {
+					current: formatTokens(contextUsage?.tokens),
+					limit: formatTokens(model.contextWindow),
+				})
+			: undefined;
+}
+
 export function ModelOptionRow(p: {
 	nav: PickerNav;
 	optionIndex: number | undefined;
@@ -392,7 +408,8 @@ export function ModelOptionRow(p: {
 	badges?: ReactNode;
 	contextWindow?: number | null;
 	smallContext?: boolean;
-	trailing?: ReactNode;
+	/** Why this pick compacts the conversation before it switches. */
+	compactsFirst?: string;
 	switching: boolean;
 	rowAttrs?: Record<string, string | undefined>;
 }) {
@@ -440,7 +457,17 @@ export function ModelOptionRow(p: {
 					{formatTokens(p.contextWindow, { trimZero: true })}
 				</span>
 			)}
-			{p.trailing}
+			{p.compactsFirst && (
+				<span
+					aria-label={t("modelPicker.overContext")}
+					className="flex shrink-0 text-(--sc-warning)"
+					data-model-compacts-first
+					role="img"
+					title={p.compactsFirst}
+				>
+					<TriangleAlert aria-hidden className="size-(--sc-icon-sm)" />
+				</span>
+			)}
 			{p.switching && <Spinner size="sm" spin />}
 			{p.isCurrent && (
 				<Check

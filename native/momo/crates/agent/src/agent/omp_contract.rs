@@ -17,6 +17,7 @@ use super::parsers::{extract_text_content, non_empty_str, value_as_u32, value_as
 use super::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalKind, BackendId, InstalledBackend,
     ResumeHandle, SessionLifecycleState, SessionSpec, TokenUsage, TurnFinishReason, TurnInput,
+    UsageScope,
 };
 
 /// OMP-specific outbound frame categories that do not map 1:1 onto normalized [`AgentEvent`]s
@@ -466,6 +467,7 @@ fn translate_message_end(obj: &Map<String, Value>) -> OmpFrameTranslation {
         _ => None,
     });
     let usage = TokenUsage {
+        scope: Some(UsageScope::Request),
         model: None,
         input_tokens: value_as_u64(usage_obj.get("input")),
         output_tokens: value_as_u64(usage_obj.get("output")),
@@ -474,6 +476,8 @@ fn translate_message_end(obj: &Map<String, Value>) -> OmpFrameTranslation {
         reasoning_tokens: value_as_u64(usage_obj.get("reasoning")),
         cost_usd,
         context_tokens: None,
+        context_estimated: false,
+        compact_at: None,
         context_window: None,
     };
     if usage.is_empty() {
@@ -765,6 +769,7 @@ mod tests {
             usage,
             OmpFrameTranslation::Events(vec![AgentEvent::Usage {
                 usage: TokenUsage {
+                    scope: Some(UsageScope::Request),
                     model: None,
                     input_tokens: 100,
                     output_tokens: 25,
@@ -773,6 +778,8 @@ mod tests {
                     reasoning_tokens: 0,
                     cost_usd: Some(0.004),
                     context_tokens: None,
+                    context_estimated: false,
+                    compact_at: None,
                     context_window: None,
                 },
             }])

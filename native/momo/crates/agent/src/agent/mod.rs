@@ -13,6 +13,7 @@ pub mod attachments;
 pub mod backends;
 pub mod bot_guard;
 pub mod cli_manager;
+pub mod context_window;
 pub mod default_backend;
 pub mod effort;
 pub mod image_generation;
@@ -96,5 +97,5 @@ pub use types::{
     BackendId, BackendKind, CapabilityGap, CapabilityRequirements, DirectApiConfig,
     DirectApiProvider, DiscoverySource, HarnessCapability, InstallStatus, InstalledBackend,
     ProviderCliKind, RequiredCapabilities, ResumeHandle, SessionLifecycleState, SessionSpec,
-    TokenUsage, TurnAttachment, TurnFinishReason, TurnInput, TurnPermissionScope,
+    TokenUsage, TurnAttachment, TurnFinishReason, TurnInput, TurnPermissionScope, UsageScope,
 };

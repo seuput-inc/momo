@@ -29,6 +29,11 @@ pub const DETAIL_COMPACTING: &str = "compacting";
 /// `SessionStateChanged.detail` of a backend that confirms a compaction finished (Claude Code's `compact_boundary`,
 /// Codex's `contextCompaction` item completed or `thread/compacted`).
 pub const DETAIL_COMPACTED: &str = "compacted";
+/// `Error.code` of a turn that was only to compact ([`super::types::TurnInput::compact`]) when the conversation has
+/// nothing to fold into a summary yet: no failure, the tab says so and goes on.
+pub const NOTHING_TO_COMPACT: &str = "nothing_to_compact";
+/// `Error.code` of a turn that was only to compact and could not.
+pub const COMPACTION_FAILED: &str = "compaction_failed";
 
 /// What the running (or last) turn is doing now, as its events showed it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -88,15 +93,16 @@ pub struct TurnCapabilities {
 impl TurnCapabilities {
     pub fn for_backend(backend: BackendId) -> Self {
         match backend {
-            // Claude Code and Codex compact and retry on their own, under their own settings, and report both.
+            // Claude Code and Codex compact and retry on their own, under their own settings, and report both. Each
+            // also compacts when asked (`/compact`, `thread/compact/start`).
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode | ProviderCliKind::Codex) => Self {
-                compact: Support::Unsupported,
+                compact: Support::Supported,
                 auto_compaction: Support::Unknown,
                 auto_retry: Support::Unknown,
                 message_queue: Support::Unsupported,
                 compaction_observable: true,
             },
-            // Antigravity and a bare terminal CLI never report compaction.
+            // Antigravity and a bare terminal CLI never report compaction, nor take a request for one.
             BackendId::ProviderCli(ProviderCliKind::Antigravity | ProviderCliKind::GenericPty) => {
                 Self {
                     compact: Support::Unsupported,
@@ -642,7 +648,7 @@ mod tests {
         assert!(!obs.is_compacting());
         let snap = obs.snapshot(TurnCapabilities::for_backend(CLAUDE));
         assert_eq!(snap["lastCompactionAt"], 12);
-        assert_eq!(snap["capabilities"]["compact"], "unsupported");
+        assert_eq!(snap["capabilities"]["compact"], "supported");
         assert_eq!(snap["capabilities"]["autoCompaction"], "unknown");
         let agy =
             TurnCapabilities::for_backend(BackendId::ProviderCli(ProviderCliKind::Antigravity));

@@ -7,8 +7,11 @@
 //! tool calls and tool results across Anthropic Messages, OpenAI Responses, and OpenRouter /
 //! OpenAI-compatible Chat Completions.
 
+mod compaction;
 mod toolset;
 
+pub(super) use self::compaction::excerpt;
+use self::compaction::{ContextProjection, Limits, Need, Plan, Summarizer};
 use self::toolset::{Stage, Toolset};
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
@@ -35,14 +38,18 @@ use url::{Host, Position, Url};
 use super::detect::{TurnCancelSlot, resolve_env_base_url_in};
 use super::{Sessions, image_budget, lookup_session};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
+use crate::agent::context_window::{
+    Overflow, UNKNOWN_WINDOW, context_window, estimate_tokens, overflow,
+};
 use crate::agent::effort::Adaptive;
 use crate::agent::journal::{
-    JournalEntry, JournalHeader, JournalStore, JournalWriter, TurnCheckpoint,
-    TurnCheckpointOutcome, accumulate_usage, format_direct_resume_id, journal_io, now_unix_ms,
+    ContextReading, JournalEntry, JournalHeader, JournalStore, JournalWriter, TurnCheckpoint,
+    TurnCheckpointOutcome, accumulate_usage, format_direct_resume_id, now_unix_ms,
     parse_direct_journal_id, sanitize_journal_id,
 };
 use crate::agent::parsers::direct_sse::DirectSseParser;
 use crate::agent::speed::SpeedMode;
+use crate::agent::turn_state::{DETAIL_COMPACTED, DETAIL_COMPACTING};
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
     BackendId, DirectApiProvider, InstalledBackend, ResumeHandle, SessionLifecycleState,
@@ -55,6 +62,8 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 4096;
+/// Requests in a row a turn shortens and sends again after a provider refused them as too large.
+const MAX_RECOVERIES: u32 = 2;
 
 /// Initial model-to-tool execution budget per turn when `DirectApiConfig::max_tool_rounds`
 /// is omitted.
@@ -502,6 +511,7 @@ pub fn build_http_request_with_sub_provider(
             tools,
             stable_tools: tools.len(),
             system_bytes: spec.system_prompt.as_ref().map_or(0, String::len),
+            conversation: false,
         },
         api_key,
         model_override,
@@ -513,6 +523,8 @@ struct PromptPrefix<'a> {
     tools: &'a [ToolSchema],
     stable_tools: usize,
     system_bytes: usize,
+    /// The request belongs to a conversation, whose next one sends these messages again.
+    conversation: bool,
 }
 
 impl Toolset {
@@ -521,6 +533,7 @@ impl Toolset {
             tools: &self.schemas,
             stable_tools: self.stable_count,
             system_bytes,
+            conversation: true,
         }
     }
 }
@@ -613,10 +626,7 @@ fn build_request(
         })
     };
     let effective_sub_provider = sub_provider.map(str::trim).filter(|s| !s.is_empty());
-    let max_tokens = spec
-        .api_config
-        .as_ref()
-        .and_then(|cfg| cfg.max_output_tokens);
+    let max_tokens = max_output(provider, spec);
 
     let mut headers = vec![
         ("content-type".to_owned(), "application/json".to_owned()),
@@ -634,6 +644,7 @@ fn build_request(
             if let Some(key) = clean_key {
                 auth_headers.push(SecretHeader::new("x-api-key", key));
             }
+            let resent = prefix.conversation && !spec.ephemeral;
             let mut body = build_anthropic_body(
                 model,
                 spec.system_prompt.as_deref(),
@@ -641,6 +652,9 @@ fn build_request(
                 prefix,
                 max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS),
             );
+            if resent {
+                cache_anthropic_messages(&mut body);
+            }
             // Fast mode: `speed: "fast"` behind its beta, on the Claude models that serve it (`agent::speed`).
             if spec.speed == SpeedMode::Fast
                 && crate::agent::speed::account_claude_fast(
@@ -937,6 +951,28 @@ fn build_anthropic_body(
         obj.insert("tools".to_owned(), Value::Array(tool_values));
     }
     Value::Object(obj)
+}
+
+/// Marks the last two messages the provider answers to as cache breakpoints, the two that tools and instructions leave
+/// of its four. Without one every round pays for the whole conversation again. The next round reads the last mark, and
+/// the one before covers a batch of results longer than the 20 blocks a lookup goes back.
+fn cache_anthropic_messages(body: &mut Value) {
+    let Some(messages) = body["messages"].as_array_mut() else {
+        return;
+    };
+    let asked = messages.iter_mut().rev().filter(|m| m["role"] == "user");
+    for message in asked.take(2) {
+        let content = &mut message["content"];
+        if let Some(text) = content.as_str() {
+            *content = json!([{ "type": "text", "text": text }]);
+        }
+        // An empty text block may carry no mark.
+        if let Some(block) = content.as_array_mut().and_then(|blocks| blocks.last_mut())
+            && block["text"] != ""
+        {
+            block["cache_control"] = json!({ "type": "ephemeral" });
+        }
+    }
 }
 
 fn build_openai_responses_body(
@@ -1466,6 +1502,31 @@ impl SseTransport for HyperSseTransport {
     }
 }
 
+/// A response being read. Its provider bills the prompt from the first event on, while the parser holds the count until
+/// the response settles it. A Stop, a steer or a lost connection drops the read wherever it waits, so what is held then
+/// goes out here, into a place in the queue that was kept from the start.
+struct MeteredStream<'p> {
+    parser: &'p mut DirectSseParser,
+    slot: Option<mpsc::OwnedPermit<AgentEvent>>,
+}
+
+impl<'p> MeteredStream<'p> {
+    async fn new(parser: &'p mut DirectSseParser, tx: &mpsc::Sender<AgentEvent>) -> Self {
+        let slot = tx.clone().reserve_owned().await.ok();
+        Self { parser, slot }
+    }
+}
+
+impl Drop for MeteredStream<'_> {
+    fn drop(&mut self) {
+        if let Some(usage) = self.parser.take_held_usage()
+            && let Some(slot) = self.slot.take()
+        {
+            slot.send(AgentEvent::Usage { usage });
+        }
+    }
+}
+
 /// Drives raw SSE byte chunks through [`DirectSseParser`] and [`RoundCollector`], returning the
 /// full [`RoundOutcome`] including assembled tool calls.
 pub async fn drive_sse_round<I>(
@@ -1477,15 +1538,16 @@ pub async fn drive_sse_round<I>(
 where
     I: IntoIterator<Item = Vec<u8>>,
 {
+    let stream = MeteredStream::new(parser, tx).await;
     let mut collector = RoundCollector::new(round);
     for chunk in chunks {
-        for event in parser.feed_bytes(&chunk)? {
+        for event in stream.parser.feed_bytes(&chunk)? {
             if !collector.accept(event, tx).await {
                 return Ok(collector.into_outcome());
             }
         }
     }
-    for event in parser.finish()? {
+    for event in stream.parser.finish()? {
         if !collector.accept(event, tx).await {
             break;
         }
@@ -1558,6 +1620,7 @@ async fn stream_http_sse(
         return Err(provider_http_error(status.as_u16(), &detail, retry_after));
     }
 
+    let stream = MeteredStream::new(parser, tx).await;
     let mut collector = RoundCollector::new(round);
     while let Some(frame_result) = body.frame().await {
         let frame = frame_result.map_err(|error| AgentError::Transport {
@@ -1566,13 +1629,13 @@ async fn stream_http_sse(
         let Ok(chunk) = frame.into_data() else {
             continue;
         };
-        for event in parser.feed_bytes(&chunk)? {
+        for event in stream.parser.feed_bytes(&chunk)? {
             if !collector.accept(event, tx).await {
                 return Ok(collector.into_outcome());
             }
         }
     }
-    for event in parser.finish()? {
+    for event in stream.parser.finish()? {
         if !collector.accept(event, tx).await {
             break;
         }
@@ -1809,207 +1872,6 @@ impl ReadBatch {
     }
 }
 
-// Stock's session/compaction needs an omp session. Here the append-only journal,
-// steer cursors and transcript always refer to the full history. Only the wire
-// projection is shortened, and only between complete call/result groups.
-const MANUAL_CURSOR: &str = "direct-compaction-cursor";
-
-#[derive(Clone, Default)]
-struct ContextProjection {
-    summarized: usize,
-    summary: String,
-    pruned: usize,
-}
-
-pub(super) fn excerpt(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_owned();
-    }
-    let edge = limit.saturating_sub(32) / 2;
-    format!(
-        "{}\n[... pruned ...]\n{}",
-        &text[..text.floor_char_boundary(edge)],
-        &text[text.ceil_char_boundary(text.len() - edge)..]
-    )
-}
-
-fn context_bytes(message: &ConversationMessage) -> usize {
-    48 + message.content.len()
-        + message
-            .attachments
-            .iter()
-            // Base64 is transport overhead. Estimate visual context separately
-            // so one screenshot cannot cause a whole conversation summary.
-            .map(|a| match &a.data_base64 {
-                Some(_) if crate::agent::attachments::is_image(a) => 2048,
-                Some(data) => data.len(),
-                None => a.name.len() + 20,
-            })
-            .sum::<usize>()
-        + message
-            .tool_calls
-            .iter()
-            .map(|c| c.name.len() + c.arguments.to_string().len() + 64)
-            .sum::<usize>()
-}
-
-fn context_budget(spec: &SessionSpec, model: Option<&str>, tools: &[ToolSchema]) -> usize {
-    let model = spec.effective_model(model).unwrap_or_default();
-    let window = spec
-        .account_id
-        .as_deref()
-        .and_then(crate::accounts::get_registered_account)
-        .and_then(|a| a.cached_models.into_iter().find(|m| m.answers_to(model)))
-        .and_then(|m| m.context_window)
-        .filter(|w| *w > 0)
-        .unwrap_or(128_000);
-    let reserve = spec
-        .api_config
-        .as_ref()
-        .and_then(|c| c.max_output_tokens)
-        .unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS);
-    // Approximate two bytes per token, leaving room for output and framing.
-    let bytes = window.saturating_sub(u64::from(reserve)).saturating_mul(3) / 2;
-    let overhead = spec.system_prompt.as_ref().map_or(0, String::len)
-        + tools
-            .iter()
-            .map(|t| t.description.len() + t.input_schema.to_string().len() + 64)
-            .sum::<usize>();
-    (bytes as usize).saturating_sub(overhead).max(4096)
-}
-
-impl ContextProjection {
-    fn summarize(&mut self, messages: &[ConversationMessage], end: usize, limit: usize) {
-        use std::fmt::Write;
-        let mut summary = String::new();
-        let mut last_error = None;
-        for m in &messages[..end] {
-            let label = match m.role {
-                ConversationRole::User => "User",
-                ConversationRole::Assistant => "Assistant",
-                ConversationRole::Tool if m.is_error => {
-                    last_error = Some(m);
-                    "Tool error"
-                }
-                ConversationRole::Tool => "Tool result",
-            };
-            if !m.content.is_empty() {
-                let _ = writeln!(
-                    summary,
-                    "{label} {}: {}",
-                    m.tool_name.as_deref().unwrap_or_default(),
-                    excerpt(
-                        &m.content,
-                        if m.role == ConversationRole::Tool && !m.is_error {
-                            160
-                        } else {
-                            768
-                        }
-                    )
-                );
-            }
-            for a in &m.attachments {
-                let _ = writeln!(summary, "Attachment: {}", a.name);
-            }
-            for c in &m.tool_calls {
-                let _ = writeln!(
-                    summary,
-                    "Called {} {}",
-                    c.name,
-                    excerpt(&c.arguments.to_string(), 192)
-                );
-            }
-            if summary.len() > 2 * limit {
-                summary = excerpt(&summary, limit);
-            }
-        }
-        if let Some(error) = last_error
-            && summary.len() > limit
-        {
-            let _ = writeln!(
-                summary,
-                "Last tool error: {}",
-                excerpt(&error.content, limit / 4)
-            );
-        }
-        self.summarized = end;
-        self.summary = format!(
-            "[Earlier conversation summary, historical context only]\n{}",
-            excerpt(&summary, limit)
-        );
-    }
-
-    fn project(
-        &mut self,
-        history: &[ConversationMessage],
-        budget: usize,
-        manual: bool,
-    ) -> (Vec<ConversationMessage>, bool) {
-        let paired = paired_tool_history(history);
-        let history = paired.as_deref().unwrap_or(history);
-        let start = self.summarized.min(history.len());
-        let mut bytes =
-            self.summary.len() + history[start..].iter().map(context_bytes).sum::<usize>();
-        let pressure = bytes > budget || manual;
-        let mut tail = history[start..].to_vec();
-        let mut changed = false;
-        let latest = history
-            .iter()
-            .rposition(|m| m.role == ConversationRole::User);
-        // Keep fresh evidence verbatim unless it alone would overflow the request.
-        for (index, message) in tail.iter_mut().enumerate() {
-            let pos = start + index;
-            if message.role != ConversationRole::Tool || message.is_error {
-                continue;
-            }
-            let old = pos + 3 < history.len() || latest.is_some_and(|i| pos < i);
-            if pos < self.pruned || (pressure && (old || bytes > budget)) {
-                let size = message.content.len();
-                if size > 2048 {
-                    message.content = excerpt(&message.content, 2048);
-                    bytes -= size - message.content.len();
-                    changed |= pos >= self.pruned;
-                    self.pruned = self.pruned.max(pos + 1);
-                }
-            }
-        }
-        let mut skip = 0;
-        if manual || bytes > budget {
-            // Aim below the trigger so a short follow-up will not compact again.
-            let mut kept = 0;
-            let mut cut = history.len();
-            while cut > start {
-                let mut group = cut - 1;
-                while group > start && history[group].role == ConversationRole::Tool {
-                    group -= 1;
-                }
-                let size = tail[group - start..cut - start]
-                    .iter()
-                    .map(context_bytes)
-                    .sum::<usize>();
-                if cut < history.len()
-                    && (kept + size > budget / 2
-                        || (manual && cut <= latest.unwrap_or(history.len())))
-                {
-                    break;
-                }
-                kept += size;
-                cut = group;
-            }
-            if cut > start {
-                self.summarize(history, cut, (budget / 6).clamp(512, 12000));
-                skip = cut - start;
-                changed = true;
-            }
-        }
-        tail.drain(..skip);
-        if self.summarized > 0 {
-            tail.insert(0, ConversationMessage::user(self.summary.clone()));
-        }
-        (tail, changed)
-    }
-}
-
 type TaggedEvent = (Option<u64>, AgentEvent);
 
 #[derive(Clone)]
@@ -2041,19 +1903,25 @@ impl DirectEvents {
     }
 }
 
-async fn report_compaction(tx: &DirectEvents, turn_gen: Option<u64>) {
-    use crate::agent::turn_state::{DETAIL_COMPACTED, DETAIL_COMPACTING};
-    for detail in [DETAIL_COMPACTING, DETAIL_COMPACTED] {
-        let _ = tx
-            .send((
-                turn_gen,
-                AgentEvent::SessionStateChanged {
-                    state: SessionLifecycleState::Running,
-                    detail: Some(detail.into()),
-                },
-            ))
-            .await;
-    }
+async fn report_state(tx: &DirectEvents, turn_gen: Option<u64>, detail: Option<&str>) {
+    let _ = tx
+        .send((
+            turn_gen,
+            AgentEvent::SessionStateChanged {
+                state: SessionLifecycleState::Running,
+                detail: detail.map(str::to_owned),
+            },
+        ))
+        .await;
+}
+
+/// A compaction that is worked out and not yet done.
+struct Shortened<'a> {
+    next: ContextProjection,
+    /// What it leaves, where that is less than before.
+    left: Option<u64>,
+    /// Where its news goes. `None` once nobody listens.
+    slots: Option<mpsc::PermitIterator<'a, TaggedEvent>>,
 }
 
 struct RoundEffort {
@@ -2093,6 +1961,16 @@ struct DirectWriter {
 impl DirectWriter {
     fn seq(&self) -> u64 {
         self.next_seq + self.pending.len() as u64
+    }
+
+    fn usage(&mut self, usage: &[TokenUsage]) {
+        for reading in usage {
+            self.pending.push(JournalEntry::Usage {
+                seq: self.seq(),
+                timestamp_ms: now_unix_ms(),
+                usage: reading.clone(),
+            });
+        }
     }
 
     fn message(&mut self, message: &ConversationMessage) {
@@ -2253,22 +2131,10 @@ impl DirectSessionRuntime {
                     spec.model = snapshot.last_model().map(str::to_owned);
                 }
                 initial_history = snapshot.messages;
-                // Only persist positions in the private journal, never the summary
-                // or file excerpts in a resume handle.
-                if let Some(cursor) = snapshot.metadata.remove(MANUAL_CURSOR)
-                    && let Ok((end, pruned)) = serde_json::from_str::<(usize, usize)>(&cursor)
-                {
-                    let paired = paired_tool_history(&initial_history);
-                    let history = paired.as_deref().unwrap_or(&initial_history);
-                    if end > 0
-                        && end <= history.len()
-                        && history
-                            .get(end)
-                            .is_none_or(|m| m.role != ConversationRole::Tool)
-                    {
-                        projection.summarize(history, end, 12000);
-                    }
-                    projection.pruned = pruned.min(history.len());
+                // The summary stays in the private journal and never reaches a resume handle.
+                snapshot.metadata.remove(ContextReading::JOURNAL_KEY);
+                if let Some(cursor) = snapshot.metadata.remove(compaction::CURSOR) {
+                    projection = ContextProjection::restore(&cursor, &initial_history);
                 }
                 initial_usage = snapshot.total_usage;
                 next_seq = snapshot.last_seq.saturating_add(1);
@@ -2468,14 +2334,7 @@ impl DirectSessionRuntime {
             if input {
                 writer.retry(store, &self.journal_id)?;
             }
-            for reading in usage {
-                let seq = writer.seq();
-                writer.pending.push(JournalEntry::Usage {
-                    seq,
-                    timestamp_ms: now_unix_ms(),
-                    usage: reading.clone(),
-                });
-            }
+            writer.usage(usage);
             if let Some(message) = &message {
                 writer.message(message);
             }
@@ -2580,12 +2439,17 @@ impl DirectSessionRuntime {
     }
 
     async fn finish_interrupted(self: &Arc<Self>, input: &TurnInput) {
-        self.finish_turn(
-            input.turn_gen,
-            input.turn_id.clone(),
-            TurnFinishReason::Interrupted,
-        )
-        .await;
+        self.finish_input(input, TurnFinishReason::Interrupted)
+            .await;
+    }
+
+    /// Ends the turn of `input`. One that only compacted opened no turn in the journal, so it closes none there.
+    async fn finish_input(self: &Arc<Self>, input: &TurnInput, reason: TurnFinishReason) {
+        let turn_id = input.turn_id.clone();
+        if input.compact.is_none() {
+            return self.finish_turn(input.turn_gen, turn_id, reason).await;
+        }
+        self.close_turn(input.turn_gen, turn_id, reason);
     }
 
     /// Record the end before the lane hears it. A crash in between replays an ended turn.
@@ -2600,11 +2464,6 @@ impl DirectSessionRuntime {
         steering.active = None;
         let outcome = TurnCheckpointOutcome::from_finish(reason);
         let recorded = self.journal(move |rt| rt.record_end(outcome)).await;
-        let event = AgentEvent::TurnFinished {
-            turn_id,
-            reason,
-            resume_handle: Some(Box::new(self.snapshot_resume_handle())),
-        };
         drop(steering);
         if let Err(error) = recorded {
             let _ = self
@@ -2612,9 +2471,169 @@ impl DirectSessionRuntime {
                 .send((turn_gen, AgentEvent::failed(&error)))
                 .await;
         }
+        self.close_turn(turn_gen, turn_id, reason);
+    }
+
+    fn close_turn(&self, turn_gen: Option<u64>, turn_id: Option<String>, reason: TurnFinishReason) {
+        let event = AgentEvent::TurnFinished {
+            turn_id,
+            reason,
+            resume_handle: Some(Box::new(self.snapshot_resume_handle())),
+        };
         if let Some(slot) = self.turn_end.relock().take() {
             slot.send((turn_gen, event));
         }
+    }
+
+    /// Takes `next` as what the provider is sent from now on, with what writing its summary used and the `reading` the
+    /// compaction left. All of it is one write, and only its success changes what is sent: a failed one leaves the
+    /// conversation as it was, and of it only the bill stays queued.
+    fn record_compaction(
+        &self,
+        next: ContextProjection,
+        usage: &[TokenUsage],
+        reading: Option<ContextReading>,
+    ) -> Result<(), AgentError> {
+        let entries = [
+            Some((compaction::CURSOR, next.cursor())),
+            reading
+                .map(|reading| serde_json::to_string(&reading))
+                .transpose()?
+                .map(|reading| (ContextReading::JOURNAL_KEY, reading)),
+        ];
+        let mut written = Ok(());
+        if let Some(store) = &self.journal_store {
+            let mut writer = self.writer.relock();
+            writer.usage(usage);
+            let billed = writer.pending.len();
+            for (key, value) in entries.into_iter().flatten() {
+                let seq = writer.seq();
+                writer.pending.push(JournalEntry::Metadata {
+                    seq,
+                    timestamp_ms: now_unix_ms(),
+                    key: key.into(),
+                    value,
+                });
+            }
+            written = writer.write(store, &self.journal_id, true);
+            if written.is_err() {
+                writer.pending.truncate(billed);
+            }
+        }
+        let mut total = self.total_usage.relock();
+        for reading in usage {
+            accumulate_usage(&mut total, reading);
+        }
+        drop(total);
+        written.map(|()| *self.projection.relock() = next)
+    }
+
+    /// How to go on after the provider refused a request as too large, if there is a way: pictures from before the
+    /// message in progress go first where they are the cause or part of it, then the conversation is compacted. A
+    /// picture of that message itself is never dropped.
+    async fn recovery(
+        self: &Arc<Self>,
+        why: Overflow,
+        messages: &[ConversationMessage],
+        strict: bool,
+    ) -> Option<Need> {
+        if !matches!(why, Overflow::Tokens(_)) {
+            let mut next = self.projection.relock().clone();
+            if next.leave_out_images(messages) {
+                let kept = self.journal(move |rt| rt.record_compaction(next, &[], None));
+                return kept.await.ok().map(|()| Need::Pressure);
+            }
+        }
+        (why != Overflow::Images).then_some(Need::Refused { strict })
+    }
+
+    /// The first half of a compaction: how the conversation is to go out from now on, if `need` calls for a change.
+    /// Nothing of it holds yet, so a Stop may drop it at any point. `spent` takes what it used even then.
+    async fn shorten<'a>(
+        &'a self,
+        messages: &[ConversationMessage],
+        need: Need,
+        summarizer: &Summarizer<'_>,
+        turn_gen: Option<u64>,
+        spent: &mut Vec<TokenUsage>,
+    ) -> Option<Shortened<'a>> {
+        let limits = summarizer.limits;
+        let current = self.projection.relock().clone();
+        let plan = current.plan(messages, &self.history.relock(), limits, need);
+        if matches!(plan, Plan::Fits) {
+            return None;
+        }
+        report_state(&self.event_tx, turn_gen, Some(DETAIL_COMPACTING)).await;
+        let next = match plan {
+            Plan::Summarize { cut, next } => {
+                summarizer
+                    .summarize(&current, messages, cut, next, need, spent)
+                    .await
+            }
+            Plan::Shorten(next) => next,
+            Plan::Fits => unreachable!("returned above"),
+        };
+        let size = |view: &ContextProjection| view.tokens(&view.view(messages), limits);
+        let left = size(&next);
+        let smaller = left < size(&current);
+        let mut next = if smaller { next } else { current };
+        next.settle(left);
+        // Its place in the queue comes first, so a listener that stopped reading holds off the change, not the news.
+        let slots = self.event_tx.tx.reserve_many(2).await.ok();
+        Some(Shortened {
+            next,
+            left: smaller.then_some(left),
+            slots,
+        })
+    }
+
+    /// The second half: records what [`Self::shorten`] found, then takes it, then says so. Once begun it runs to its
+    /// end whatever is pressed meanwhile, so the journal, the next request and what the person sees agree. `false`
+    /// when nothing got smaller, which is also the answer when a summary came out no smaller than what it was to
+    /// replace. What was `spent` is recorded and reported in every case.
+    async fn settle_compaction(
+        self: &Arc<Self>,
+        found: Option<Shortened<'_>>,
+        mut spent: Vec<TokenUsage>,
+        limits: &Limits,
+        window: Option<u64>,
+        turn_gen: Option<u64>,
+    ) -> Result<bool, AgentError> {
+        for reading in &mut spent {
+            // It is billed like any call, but the prompt it measured is the one being replaced.
+            reading.context_tokens = None;
+            let usage = reading.clone();
+            let _ = self
+                .event_tx
+                .send((turn_gen, AgentEvent::Usage { usage }))
+                .await;
+        }
+        let Some(Shortened { next, left, slots }) = found else {
+            if !spent.is_empty() {
+                self.journal(move |rt| rt.record_step(None, &spent, false, None))
+                    .await?;
+            }
+            return Ok(false);
+        };
+        let left = left.map(|tokens| TokenUsage {
+            compact_at: Some(limits.point),
+            context_window: window,
+            ..TokenUsage::left_by_compaction(tokens)
+        });
+        let reading = left.as_ref().map(ContextReading::left_by_compaction);
+        self.journal(move |rt| rt.record_compaction(next, &spent, reading))
+            .await?;
+        let news = [
+            Some(AgentEvent::SessionStateChanged {
+                state: SessionLifecycleState::Running,
+                detail: left.is_some().then(|| DETAIL_COMPACTED.to_owned()),
+            }),
+            left.clone().map(|usage| AgentEvent::Usage { usage }),
+        ];
+        for (slot, event) in slots.into_iter().flatten().zip(news.into_iter().flatten()) {
+            slot.send((turn_gen, event));
+        }
+        Ok(left.is_some())
     }
 
     fn record_provider_response_id(&self, response_id: &str) {
@@ -2804,39 +2823,6 @@ impl DirectApiAdapter {
 }
 
 impl AgentAdapter for DirectApiAdapter {
-    /// Compact an idle session without altering transcript indices or replaying tools.
-    /// Returns false if there is no earlier context to shorten.
-    fn compact(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        let runtime = lookup_session(&self.sessions, session)?;
-        journal_io(|| {
-            let mut writer = runtime.writer.relock();
-            if let Some(store) = &runtime.journal_store {
-                writer.retry(store, &runtime.journal_id)?;
-            }
-            let history = runtime.history.relock();
-            let mut current = runtime.projection.relock();
-            let mut projected = current.clone();
-            let (_, changed) =
-                projected.project(&history, context_budget(&runtime.spec, None, &[]), true);
-            if changed {
-                if let Some(store) = &runtime.journal_store {
-                    store.append_entry(
-                        &runtime.journal_id,
-                        &JournalEntry::Metadata {
-                            seq: writer.seq(),
-                            timestamp_ms: now_unix_ms(),
-                            key: MANUAL_CURSOR.into(),
-                            value: json!([projected.summarized, projected.pruned]).to_string(),
-                        },
-                    )?;
-                    writer.next_seq += 1;
-                }
-                *current = projected;
-            }
-            Ok(changed)
-        })
-    }
-
     fn id(&self) -> BackendId {
         BackendId::DirectApi(self.provider)
     }
@@ -3007,8 +2993,12 @@ impl AgentAdapter for DirectApiAdapter {
             // spawn_blocking, shutdown must join the write and its matching checkpoint.
             *task = Some(tokio::spawn(async move {
                 let runtime = &runtime_bg;
+                let compacting = input.compact.is_some();
                 if let Err(error) = runtime
                     .journal(move |rt| {
+                        if compacting {
+                            return Ok(0);
+                        }
                         let message_index = rt.history.relock().len();
                         rt.record_step(
                             Some(message),
@@ -3056,17 +3046,32 @@ impl AgentAdapter for DirectApiAdapter {
                 let mut stage = Stage::Start;
                 let mut toolset = Toolset::new(runtime.loaded_tools.clone());
                 toolset.refresh(&tools, &turn_spec, &input, stage);
-                let mut byte_budget = context_budget(
-                    &turn_spec,
-                    input.model_override.as_deref(),
-                    &toolset.schemas,
+                let model = turn_spec
+                    .effective_model(input.model_override.as_deref())
+                    .or_else(|| default_model(provider))
+                    .unwrap_or_default()
+                    .to_owned();
+                let published = context_window(
+                    &crate::accounts::shared_registry(),
+                    turn_spec.account_id.as_deref(),
+                    BackendId::DirectApi(provider),
+                    &[&model],
                 );
-                let (wire, compacted) =
-                    runtime
-                        .projection
-                        .relock()
-                        .project(&messages, byte_budget, false);
-                let initial_req = match build_request(
+                let listed = published.unwrap_or(UNKNOWN_WINDOW);
+                let mut limits = request_limits(
+                    provider,
+                    &turn_spec,
+                    &toolset.schemas,
+                    runtime.projection.relock().window(&model, listed),
+                );
+                let (wire, used) = {
+                    let projection = runtime.projection.relock();
+                    let wire = projection.view(&messages);
+                    let used = projection.tokens(&wire, &limits);
+                    (wire, used)
+                };
+                let pressed = used > limits.point;
+                let mut initial_req = match build_request(
                     provider,
                     &turn_spec,
                     &wire,
@@ -3079,13 +3084,21 @@ impl AgentAdapter for DirectApiAdapter {
                     Err(error) => {
                         // Report request errors to the caller after closing the accepted input.
                         let recorded = runtime
-                            .journal(|rt| rt.record_end(TurnCheckpointOutcome::Error))
+                            .journal(move |rt| {
+                                if compacting {
+                                    return Ok(());
+                                }
+                                rt.record_end(TurnCheckpointOutcome::Error)
+                            })
                             .await;
                         runtime.active_cancel.finish(turn_gen);
                         let _ = started.send(Err(recorded.err().unwrap_or(error)));
                         return;
                     }
                 };
+                cap_output(&mut initial_req, limits.output_beside(used));
+                // What the request being sent was estimated at, for the provider's own count to correct.
+                let mut sent_estimate = compaction::estimate(&wire, &limits);
                 drop(wire);
                 let mut budget = RoundBudget::new(
                     runtime
@@ -3098,7 +3111,8 @@ impl AgentAdapter for DirectApiAdapter {
                 *runtime.turn_end.relock() = end;
                 let mut steers = runtime.steered_through.subscribe();
                 *runtime.steering.lock().await = Steering {
-                    active: my_gen,
+                    // Nothing answers a message sent into a turn that only compacts.
+                    active: my_gen.filter(|_| !compacting),
                     pending_effort: None,
                 };
                 // Sending readiness alone does not prove the caller received it. Only
@@ -3110,12 +3124,10 @@ impl AgentAdapter for DirectApiAdapter {
                     return;
                 }
                 let tx = runtime_bg.event_tx.clone();
-                if compacted {
-                    report_compaction(&tx, my_gen).await;
-                }
                 // Keep the wire model (including provider defaults) unless the provider names a more specific one.
                 let mut reply_model = initial_req.body["model"].as_str().map(str::to_owned);
-                let mut next_req = Some(initial_req);
+                // Shortening may take a model call, which only an accepted turn makes.
+                let mut next_req = (!pressed && !compacting).then_some(initial_req);
                 let mut mcp = DirectMcp::default();
                 if turn_spec.user_mcp.is_some()
                     && input.permission_scope.is_none()
@@ -3136,6 +3148,9 @@ impl AgentAdapter for DirectApiAdapter {
                     }
                 }
                 let mut attempt = 0;
+                // A request refused as too large: why, and what to say if it cannot be shortened.
+                let mut refused: Option<(Need, AgentEvent)> = None;
+                let mut recoveries = 0;
 
                 let mut tool_rounds = 0;
                 let mut round = 0;
@@ -3165,32 +3180,82 @@ impl AgentAdapter for DirectApiAdapter {
                             let level_changed = turn_spec.effort != effort.level;
                             turn_spec.effort.clone_from(&effort.level);
                             turn_spec.approval_mode = runtime_bg.current_approval_mode();
-                            if toolset.refresh(&tools, &turn_spec, &input, stage) {
-                                byte_budget = context_budget(
-                                    &turn_spec,
-                                    input.model_override.as_deref(),
-                                    &toolset.schemas,
-                                );
-                            }
+                            toolset.refresh(&tools, &turn_spec, &input, stage);
                             messages[sent..]
                                 .sort_by_key(|message| message.role == ConversationRole::User);
-                            let (wire, changed) = runtime_bg.projection.relock().project(
-                                &messages,
-                                byte_budget,
-                                false,
-                            );
-                            if changed {
-                                report_compaction(&tx, my_gen).await;
-                            }
-                            match build_request(
+                            limits = request_limits(
                                 provider,
                                 &turn_spec,
-                                &wire,
-                                toolset.prefix(system_bytes),
-                                api_key.as_deref(),
-                                input.model_override.as_deref(),
-                                effective_sub_provider.as_deref(),
-                            ) {
+                                &toolset.schemas,
+                                runtime_bg.projection.relock().window(&model, listed),
+                            );
+                            let build = |wire: &[ConversationMessage]| {
+                                let mut request = build_request(
+                                    provider,
+                                    &turn_spec,
+                                    wire,
+                                    toolset.prefix(system_bytes),
+                                    api_key.as_deref(),
+                                    input.model_override.as_deref(),
+                                    effective_sub_provider.as_deref(),
+                                )?;
+                                let used = runtime_bg.projection.relock().tokens(wire, &limits);
+                                cap_output(&mut request, limits.output_beside(used));
+                                Ok(request)
+                            };
+                            let summarizer = Summarizer {
+                                provider,
+                                transport: transport.as_ref(),
+                                build: &build,
+                                focus: input.compact.as_deref(),
+                                limits: &limits,
+                            };
+                            let (need, refusal) = match refused.take() {
+                                Some((need, event)) => (need, Some(event)),
+                                None if compacting => (Need::Asked, None),
+                                None => (Need::Pressure, None),
+                            };
+                            let mut spent = Vec::new();
+                            // A Stop ends the search for a shorter form. What is found is then settled whole.
+                            let found = tokio::select! {
+                                biased;
+                                _ = &mut cancel_rx => None,
+                                found = runtime_bg.shorten(&messages, need, &summarizer, my_gen, &mut spent) => Some(found),
+                            };
+                            let stopped = found.is_none();
+                            let window = runtime_bg
+                                .projection
+                                .relock()
+                                .stated_window(&model, published);
+                            let settled = runtime_bg
+                                .settle_compaction(found.flatten(), spent, &limits, window, my_gen)
+                                .await;
+                            if stopped {
+                                runtime_bg.finish_interrupted(&input).await;
+                                break;
+                            }
+                            let failure = match settled {
+                                Err(error) => Some(turn_error(&error)),
+                                // Refused, and nothing is left to take out of it.
+                                Ok(false) if need != Need::Pressure => refusal,
+                                Ok(_) => None,
+                            };
+                            if let Some(event) = failure {
+                                let _ = tx.send((my_gen, event)).await;
+                                runtime_bg
+                                    .finish_input(&input, TurnFinishReason::Error)
+                                    .await;
+                                break;
+                            }
+                            if compacting {
+                                runtime_bg
+                                    .finish_input(&input, TurnFinishReason::Completed)
+                                    .await;
+                                break;
+                            }
+                            let wire = runtime_bg.projection.relock().view(&messages);
+                            sent_estimate = compaction::estimate(&wire, &limits);
+                            match build(&wire) {
                                 Ok(req) => {
                                     if level_changed && let Some(level) = &effort.level {
                                         let _ = tx
@@ -3223,6 +3288,11 @@ impl AgentAdapter for DirectApiAdapter {
                     let forward_tx = tx.clone();
                     let forward_rt = Arc::clone(&runtime_bg);
                     let requested_model = reply_model.clone();
+                    let point = limits.point;
+                    let window = runtime_bg
+                        .projection
+                        .relock()
+                        .stated_window(&model, published);
                     let forward_task = tokio::spawn(async move {
                         // Dropping an in-flight SSE request loses its RoundOutcome. Keep the visible
                         // text and close any partial tool cards without ever executing their arguments.
@@ -3232,8 +3302,16 @@ impl AgentAdapter for DirectApiAdapter {
                         let mut usage = Vec::new();
                         let mut calls = Vec::new();
                         let mut emitted = false;
+                        // A refusal the turn may still recover from is not the turn's error yet.
+                        let mut held = None;
                         while let Some(mut event) = round_rx.recv().await {
                             emitted = true;
+                            if let AgentEvent::Error { code, message, .. } = &event
+                                && let Some(why) = overflow(None, &format!("{code}: {message}"))
+                            {
+                                held = Some((why, event));
+                                continue;
+                            }
                             // Stop may release a blocked send. Accumulate only deltas with
                             // a reserved place in the consumer's queue.
                             let Ok(slot) = forward_tx.reserve().await else {
@@ -3264,6 +3342,8 @@ impl AgentAdapter for DirectApiAdapter {
                                 AgentEvent::Usage { usage: value } if !value.is_empty() => {
                                     value.model =
                                         reported_model.clone().or_else(|| requested_model.clone());
+                                    value.compact_at = Some(point);
+                                    value.context_window = window;
                                     usage.push(value.clone())
                                 }
                                 AgentEvent::ToolCallStarted { call_id, name, .. } => {
@@ -3276,7 +3356,7 @@ impl AgentAdapter for DirectApiAdapter {
                             }
                             slot.send((my_gen, event));
                         }
-                        (started, text, usage, calls, emitted, reported_model)
+                        (started, text, usage, calls, emitted, reported_model, held)
                     });
 
                     let mut redirected = false;
@@ -3290,8 +3370,53 @@ impl AgentAdapter for DirectApiAdapter {
                         }
                     };
                     drop(round_tx);
-                    let (started, text, usage, calls, emitted, reported_model) =
+                    let (started, text, usage, calls, emitted, reported_model, held) =
                         forward_task.await.unwrap_or_default();
+                    let refusal = match &round_result {
+                        Some(Err(AgentError::Provider {
+                            status, message, ..
+                        })) => overflow(*status, message).map(|why| (why, too_large(why, message))),
+                        Some(Ok(_)) => held.as_ref().map(|(why, event)| match event {
+                            AgentEvent::Error { message, .. } => (*why, too_large(*why, message)),
+                            _ => (*why, event.clone()),
+                        }),
+                        _ => None,
+                    }
+                    // Nothing was answered yet, so the same request can go again once it is shorter.
+                    .filter(|_| !redirected && text.is_empty() && calls.is_empty());
+                    if recoveries < MAX_RECOVERIES
+                        && let Some((why, event)) = &refusal
+                        && let Some(need) =
+                            runtime_bg.recovery(*why, &messages, recoveries > 0).await
+                    {
+                        if let Overflow::Tokens(window) = why {
+                            let learned = {
+                                let mut projection = runtime_bg.projection.relock();
+                                projection.refused(&model, *window, sent_estimate, listed);
+                                projection.clone()
+                            };
+                            // A reopened conversation need not be refused to learn it again. Not worth a failed turn.
+                            let _ = runtime_bg
+                                .journal(move |rt| rt.record_compaction(learned, &[], None))
+                                .await;
+                        }
+                        if !usage.is_empty() {
+                            // Refused in the stream, after the prompt was counted.
+                            let _ = runtime_bg
+                                .journal(move |rt| rt.record_step(None, &usage, false, None))
+                                .await;
+                        }
+                        recoveries += 1;
+                        refused = Some((need, event.clone()));
+                        // The provider may have announced the turn before it refused.
+                        round += u32::from(started);
+                        continue;
+                    }
+                    let refusal = refusal.map(|(_, event)| event);
+                    if let Some((_, event)) = held {
+                        let event = refusal.clone().unwrap_or(event);
+                        let _ = tx.send((my_gen, event)).await;
+                    }
                     if !emitted
                         && let Some(Err(ref error)) = round_result
                         && let Some(delay) = retry_delay(error, attempt)
@@ -3390,10 +3515,27 @@ impl AgentAdapter for DirectApiAdapter {
                         None
                     };
                     let mut usage = outcome.usage;
+                    if reply.is_some() {
+                        recoveries = 0;
+                    }
+                    let counted = usage.iter().map(|reading| {
+                        crate::agent::message_usage::prompt_tokens_of(
+                            BackendId::DirectApi(provider),
+                            reading,
+                        )
+                    });
+                    let withdrawn = counted.max().and_then(|prompt| {
+                        let mut projection = runtime_bg.projection.relock();
+                        let withdrawn = projection.measured(prompt, sent_estimate);
+                        withdrawn.then(|| projection.clone())
+                    });
                     for reading in &mut usage {
                         if reading.model.is_none() {
                             reading.model.clone_from(&reply_model);
                         }
+                        // As the live event said it, so a reopened conversation reads the same.
+                        reading.compact_at = Some(limits.point);
+                        reading.context_window = window;
                     }
                     let written = if reply.is_some() || !usage.is_empty() {
                         runtime_bg
@@ -3402,13 +3544,22 @@ impl AgentAdapter for DirectApiAdapter {
                     } else {
                         Ok(0)
                     };
+                    if let Some(projection) = withdrawn {
+                        // Else a reopened conversation would plan with it again. Not worth a failed turn.
+                        let _ = runtime_bg
+                            .journal(move |rt| rt.record_compaction(projection, &[], None))
+                            .await;
+                    }
                     if cancelled {
                         // record_end retries any unwritten response in its durable batch.
                         runtime_bg.finish_interrupted(&input).await;
                         break;
                     }
                     if let Some(error) = stream_error.or_else(|| written.err()) {
-                        emit_turn_error(&tx, my_gen, &error, input.turn_id.clone(), &runtime_bg)
+                        let event = refusal.unwrap_or_else(|| turn_error(&error));
+                        let _ = tx.send((my_gen, event)).await;
+                        runtime_bg
+                            .finish_turn(my_gen, input.turn_id.clone(), TurnFinishReason::Error)
                             .await;
                         break;
                     }
@@ -4200,6 +4351,14 @@ pub fn direct_turn_error_code(error: &AgentError) -> &'static str {
     error.code()
 }
 
+fn turn_error(error: &AgentError) -> AgentEvent {
+    AgentEvent::Error {
+        code: direct_turn_error_code(error).to_owned(),
+        message: error.to_string(),
+        retryable: error.is_retryable(),
+    }
+}
+
 async fn emit_turn_error(
     tx: &DirectEvents,
     turn_gen: Option<u64>,
@@ -4207,19 +4366,64 @@ async fn emit_turn_error(
     turn_id: Option<String>,
     runtime: &Arc<DirectSessionRuntime>,
 ) {
-    let _ = tx
-        .send((
-            turn_gen,
-            AgentEvent::Error {
-                code: direct_turn_error_code(error).to_owned(),
-                message: error.to_string(),
-                retryable: error.is_retryable(),
-            },
-        ))
-        .await;
+    let _ = tx.send((turn_gen, turn_error(error))).await;
     runtime
         .finish_turn(turn_gen, turn_id, TurnFinishReason::Error)
         .await;
+}
+
+/// What a request of `spec` to `provider` may carry in a `window` of tokens.
+fn request_limits(
+    provider: DirectApiProvider,
+    spec: &SessionSpec,
+    tools: &[ToolSchema],
+    window: u64,
+) -> Limits {
+    let output = max_output(provider, spec);
+    let tools = tools.iter().map(|tool| {
+        16 + estimate_tokens(&tool.description) + estimate_tokens(&tool.input_schema.to_string())
+    });
+    let system = spec.system_prompt.as_deref().map_or(0, estimate_tokens);
+    Limits::new(window, output.map(u64::from), system + tools.sum::<u64>())
+}
+
+/// The output a request of `spec` names. Anthropic takes none without one.
+fn max_output(provider: DirectApiProvider, spec: &SessionSpec) -> Option<u32> {
+    spec.api_config
+        .as_ref()
+        .and_then(|config| config.max_output_tokens)
+        .or((provider == DirectApiProvider::Anthropic).then_some(DEFAULT_ANTHROPIC_MAX_TOKENS))
+}
+
+/// Lowers the output `request` asks for to `limit`, so that what the limits left room for is what is sent.
+fn cap_output(request: &mut DirectApiHttpRequest, limit: Option<u64>) {
+    let Some(limit) = limit else { return };
+    for key in ["max_tokens", "max_output_tokens"] {
+        if let Some(asked) = request.body.get_mut(key)
+            && asked.as_u64().is_some_and(|asked| asked > limit)
+        {
+            *asked = Value::from(limit);
+        }
+    }
+}
+
+/// The end of a turn whose own message is refused as too large, once everything else a request can leave out is gone.
+fn too_large(why: Overflow, provider: &str) -> AgentEvent {
+    let advice = match why {
+        Overflow::Images => {
+            "The pictures in your latest message are too many or too large for this model. Attach fewer or smaller \
+             ones and send it again."
+        }
+        Overflow::Tokens(_) | Overflow::Payload => {
+            "Your latest message and its attachments do not fit this model, even with the earlier conversation \
+             summarized. Shorten the message, attach less or choose a model with a larger context window."
+        }
+    };
+    AgentEvent::Error {
+        code: "input_too_large".to_owned(),
+        message: format!("{advice} The provider said: {provider}"),
+        retryable: false,
+    }
 }
 
 /// A scripted provider stream and its turns, for this module's tests and `momo-core`'s (`test-support`).
@@ -4228,6 +4432,13 @@ pub mod test_support {
     use std::collections::VecDeque;
 
     use super::*;
+
+    /// The first event of an Anthropic answer: the prompt is counted, nothing is said yet.
+    pub const COUNTED_PROMPT: &str = concat!(
+        "event: message_start\n",
+        r#"data: {"type":"message_start","message":{"id":"m","model":"claude-sonnet-4-6","usage":{"input_tokens":20,"cache_read_input_tokens":900,"output_tokens":1}}}"#,
+        "\n\n"
+    );
 
     /// An SSE body that stops after usage and a text delta, before message_stop.
     pub struct PartialStream {
@@ -4419,6 +4630,74 @@ pub mod tests {
                 .unwrap()
                 .starts_with("agent-2 notes 0\n\nwork in ")
         );
+    }
+
+    #[tokio::test]
+    async fn a_prompt_counted_before_a_stop_or_a_lost_connection_is_billed_once() {
+        use tokio::io::AsyncWriteExt;
+        for lost in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let (hang_up, hung_up) = oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                crate::http::test_support::read_request(&mut socket).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n";
+                let answer = [head, test_support::COUNTED_PROMPT].concat();
+                socket.write_all(answer.as_bytes()).await.unwrap();
+                let _ = hung_up.await;
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let adapter =
+                DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                    .with_api_key("key")
+                    .with_journal_dir(dir.path().join("journals"));
+            let mut spec = SessionSpec::new("cut", dir.path());
+            spec.api_config = Some(DirectApiConfig {
+                provider: DirectApiProvider::Anthropic,
+                base_url: Some(url),
+                api_key_env: None,
+                max_output_tokens: None,
+                max_tool_rounds: None,
+            });
+            let mut session = adapter.start(spec).await.unwrap();
+            send_text(&adapter, &session, "go").await;
+            let events = session.events_mut().unwrap();
+            // Heard, so the count is in too.
+            while let Some(event) = events.recv().await {
+                if matches!(event, AgentEvent::TurnStarted { .. }) {
+                    break;
+                }
+            }
+            if lost {
+                hang_up.send(()).unwrap();
+            } else {
+                adapter.interrupt(&session).await.unwrap();
+            }
+            let events = finished_turn(session.events_mut().unwrap()).await;
+            let ended = if lost {
+                TurnFinishReason::Error
+            } else {
+                TurnFinishReason::Interrupted
+            };
+            assert!(
+                matches!(events.last(), Some(AgentEvent::TurnFinished { reason, .. }) if *reason == ended),
+                "{events:?}"
+            );
+            let billed = events.iter().filter_map(|event| match event {
+                AgentEvent::Usage { usage } => Some((usage.input_tokens, usage.cache_read_tokens)),
+                _ => None,
+            });
+            assert_eq!(billed.collect::<Vec<_>>(), [(20, 900)], "lost {lost}");
+            let id = session.resume_handle().unwrap().native_id.clone();
+            let journal = JournalStore::new(dir.path().join("journals"))
+                .load(&id)
+                .unwrap();
+            let kept = journal.usage_records.iter();
+            let kept = kept.map(|usage| (usage.input_tokens, usage.cache_read_tokens));
+            assert_eq!(kept.collect::<Vec<_>>(), [(20, 900)], "lost {lost}");
+            server.abort();
+        }
     }
 
     #[tokio::test]
@@ -4771,43 +5050,6 @@ pub mod tests {
         assert_eq!(retry_delay(&provider_http_error(500, "", None), 3), None);
     }
 
-    #[test]
-    fn pruning_keeps_utf8_edges_and_errors_and_compaction_keeps_tool_pairs() {
-        let mut projection = ContextProjection::default();
-        let mut history = vec![ConversationMessage::user("first goal")];
-        let push =
-            |messages: &mut Vec<ConversationMessage>, id: &str, body: String, error: bool| {
-                messages.push(ConversationMessage::assistant_with_tools(
-                    "",
-                    vec![RecordedToolCall {
-                        name: "grep".into(),
-                        call_id: id.into(),
-                        arguments: json!({"pattern":"needle"}),
-                    }],
-                ));
-                messages.push(ConversationMessage::tool_result(id, "grep", body, error));
-            };
-        push(
-            &mut history,
-            "a",
-            format!("HEAD{}TAIL", "한".repeat(6000)),
-            false,
-        );
-        push(&mut history, "b", "failure".repeat(400), true);
-        history.push(ConversationMessage::user("latest"));
-        let (wire, changed) = projection.project(&history, 10000, false);
-        assert!(
-            changed && wire[2].content.starts_with("HEAD") && wire[2].content.ends_with("TAIL")
-        );
-        assert!(wire[2].content.len() <= 2048);
-        assert_eq!(wire[4], history[4]);
-        assert!(history[2].content.len() > 18000);
-        let (wire, changed) = projection.project(&history, 4096, false);
-        assert!(changed && wire[0].content.contains("first goal"));
-        assert_eq!(wire.last().unwrap().content, "latest");
-        assert!(tool_results_adjacent(&wire));
-    }
-
     #[tokio::test]
     async fn auto_effort_adapts_between_requests_while_manual_effort_stays_fixed() {
         let ws = tempfile::tempdir().unwrap();
@@ -4906,53 +5148,6 @@ pub mod tests {
             events
                 .iter()
                 .any(|e| matches!(e,AgentEvent::Error{code,..} if code=="repeated_tool_error"))
-        );
-    }
-
-    #[tokio::test]
-    async fn compact_cursor_survives_resume_and_auto_compaction_preserves_full_journal() {
-        let dir = tempfile::tempdir().unwrap();
-        let transport = Arc::new(ScriptedSseTransport::new(
-            (0..4).map(|_| scripted_round(&[])).collect(),
-        ));
-        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(MockEchoTool))
-            .with_api_key("test")
-            .with_transport(transport.clone())
-            .with_journal_dir(dir.path());
-        let spec = SessionSpec::new("compact", "/repo");
-        let mut session = adapter.start(spec.clone()).await.unwrap();
-        for text in ["goal ".repeat(3000), "next".into()] {
-            send_text(&adapter, &session, text).await;
-            finished_turn(session.events_mut().unwrap()).await;
-        }
-        assert!(adapter.compact(&session).unwrap());
-        let handle = adapter.hibernate(&mut session).await.unwrap();
-        let mut session = adapter.resume(handle, spec).await.unwrap();
-        send_text(&adapter, &session, "continue").await;
-        finished_turn(session.events_mut().unwrap()).await;
-        let third = transport.captured()[2].body["messages"].to_string();
-        assert!(
-            third.contains("Earlier conversation summary")
-                && third.contains("continue")
-                && third.len() < 3000
-        );
-        adapter
-            .steer(&session, TurnInput::text("evidence ".repeat(30000)))
-            .await
-            .unwrap();
-        send_text(&adapter, &session, "latest").await;
-        let events = finished_turn(session.events_mut().unwrap()).await;
-        assert!(events.iter().any(
-            |e| matches!(e,AgentEvent::SessionStateChanged{detail:Some(d),..} if d=="compacted")
-        ));
-        let fourth = transport.captured()[3].body["messages"].to_string();
-        assert!(fourth.contains("latest") && fourth.len() < 16000);
-        assert!(
-            adapter
-                .session_history("compact")
-                .unwrap()
-                .iter()
-                .any(|m| m.content.len() > 200000)
         );
     }
 
@@ -5762,7 +5957,10 @@ pub mod tests {
         assert_eq!(wire_msgs[1]["content"][0]["type"], "tool_use");
         assert_eq!(wire_msgs[2]["content"][0]["type"], "tool_result");
         assert_eq!(wire_msgs[3]["content"], "Note read successfully.");
-        assert_eq!(wire_msgs[4]["content"], "Summarize what you read");
+        assert_eq!(
+            wire_msgs[4]["content"][0]["text"],
+            "Summarize what you read"
+        );
 
         // Reloading the journal after the follow-up turn shows clean, repaired JSONL with 6 messages.
         let final_snap = store.load(&handle.native_id).unwrap();
@@ -6631,23 +6829,9 @@ pub mod tests {
             assert_eq!(earlier[0]["text"], "[image left out: image.png]");
             assert_eq!(earlier[0]["type"], earlier[1]["type"]);
             assert_eq!(earlier[1]["text"], "[Attachment: note]\nok");
-            assert!(earlier[2].to_string().contains("Ag=="));
+            assert_eq!(earlier[2]["text"], "[image left out: image.png]");
             assert_eq!(req.body[key][1]["content"].as_array().unwrap().len(), 20);
         }
-    }
-
-    #[test]
-    fn image_budget_does_not_charge_base64_as_text_or_summarize_recent_evidence() {
-        let mut photos = crate::agent::attachments::pictures();
-        photos[0].data_base64 = Some("AAAA".repeat(100_000));
-        let history = [
-            ConversationMessage::user_with_attachments("compare these", photos),
-            ConversationMessage::assistant("ok"),
-            ConversationMessage::user("what changed?"),
-        ];
-        let (wire, changed) = ContextProjection::default().project(&history, 128_000, false);
-        assert!(!changed);
-        assert_eq!(wire, history);
     }
 
     #[tokio::test]
@@ -6702,11 +6886,11 @@ pub mod tests {
             assert_eq!(earlier[0]["text"], "earlier");
             assert_eq!(earlier.len(), 21);
             assert!(
-                earlier[1..3]
+                earlier[1..13]
                     .iter()
                     .all(|b| b["text"].as_str().unwrap().contains("old.png"))
             );
-            assert!(earlier[3..].iter().all(|b| b["source"]["data"] == "AQ=="));
+            assert!(earlier[13..].iter().all(|b| b["source"]["data"] == "AQ=="));
             assert_eq!(messages[2]["content"][1]["source"]["data"], "AQ==");
             assert_eq!(messages[2]["content"][2]["source"]["data"], "Ag==");
         }
@@ -7386,7 +7570,7 @@ pub mod tests {
         assert_eq!(wire[2]["content"][0]["text"], "consider this");
         assert_eq!(wire[2]["content"][1]["source"]["data"], "AQ==");
         assert_eq!(wire[2]["content"][2]["source"]["data"], "Ag==");
-        assert_eq!(wire[3]["content"], "and this");
+        assert_eq!(wire[3]["content"][0]["text"], "and this");
 
         // The lane may still believe the completed turn is running. It must start a fresh
         // turn for this message, with no stray history entry from the failed steer.
@@ -7467,9 +7651,9 @@ pub mod tests {
         assert_eq!(requests.len(), 2);
         let wire = requests[1].body["messages"].as_array().unwrap();
         assert_eq!(wire.len(), 3);
-        assert_eq!(wire[0]["content"], "start");
+        assert_eq!(wire[0]["content"][0]["text"], "start");
         assert_eq!(wire[1]["content"], "So far");
-        assert_eq!(wire[2]["content"], "redirect");
+        assert_eq!(wire[2]["content"][0]["text"], "redirect");
     }
 
     #[tokio::test]
@@ -7545,7 +7729,7 @@ pub mod tests {
             assert_eq!(result["content"], STEERED_TOOL_RESULT);
             assert_eq!(result["is_error"], true);
         }
-        assert_eq!(wire[3]["content"], "also check");
+        assert_eq!(wire[3]["content"][0]["text"], "also check");
     }
 
     /// B2: a stop while a tool runs answers the call (cancelled) in the history and the journal, so the next message's
