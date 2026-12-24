@@ -27,7 +27,7 @@ Self-contained: target, change, constraints, Ownership, the deliverable, and the
 Put these in every brief to an implementer or a reviewer. A project's own rules come first.
 
 1. **Pre-flight before handing over.** The implementer reads its own full diff once as the reviewer would: scope, leftovers, every caller of what changed and each acceptance point. The report names the commit, the checks and their results.
-2. **Targeted checks while working.** Format, lint and the tests of the changed files, packages or crates. Keep build caches (`target/`, `node_modules`, build output) through every fix round so a rebuild stays incremental. They go once the work has landed.
+2. **Targeted checks while working.** Format, lint and the tests of the changed files, packages or crates. `momo check affected [BASE]` lists those test commands for Rust, Vitest, Jest, pytest and Go from the changes since BASE, and `--run` runs them. It is a quick pick, never the full check. Keep build caches (`target/`, `node_modules`, build output) through every fix round so a rebuild stays incremental. They go once the work has landed.
 3. **The full check runs once per candidate**, not on every fix round. Pick by what the project has:
    - Remote CI: leave full suites and other platforms to it, at final sign-off or on the integration candidate. No redundant concurrent full runs. Cancel only a superseded run of your own.
    - Local checks only: run the project's full check once before landing.

@@ -1492,6 +1492,14 @@ export interface WorktreeSeedReport {
 	skipped: { path: string; reason: string }[];
 }
 
+/** A cargo profile folder of a new worktree that holds clones of another checkout's third-party build output. */
+export interface WorktreeBuildCache {
+	/** Relative to the worktree (`native/app/target/debug`). */
+	profile: string;
+	/** The checkout it was cloned from. */
+	from: string;
+}
+
 /** The repository's `.momo/worktree-setup` run in a new worktree; a failure never undoes the worktree. */
 export interface WorktreeSetupReport {
 	script: string;
@@ -1510,14 +1518,16 @@ export interface RpcWorktreeCreateResult {
 	baseCwd: string;
 	/** Present when the repo has a `.worktreeinclude`. */
 	seed?: WorktreeSeedReport;
+	/** Present when another checkout on the worktree's volume had a cargo build to clone (macOS, Linux). */
+	buildCache?: WorktreeBuildCache[];
 	/** Present when the repo has a `.momo/worktree-setup`. */
 	setup?: WorktreeSetupReport;
 	/** Present for base `default`: what fetching the remote default branch first brought, or why it could not. */
 	base?: WorktreeBaseFetch;
 }
 
-/** worktree_prepare: what the seed and the setup hook did (each absent when the repository has neither file). */
-export type RpcWorktreePrepared = Pick<RpcWorktreeCreateResult, "seed" | "setup">;
+/** worktree_prepare: what the seed, the build cache and the setup hook did (each absent when it had nothing to do). */
+export type RpcWorktreePrepared = Pick<RpcWorktreeCreateResult, "seed" | "buildCache" | "setup">;
 
 /** worktree_sparse_presets: one `[name]` of the repository's `.momo/sparse` and its folders. */
 export interface RpcSparsePreset {

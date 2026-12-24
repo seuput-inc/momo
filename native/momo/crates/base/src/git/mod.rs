@@ -6,7 +6,7 @@
 //! (`unlanded.ts`): `unlanded.rs`; a folder's project facts (`origin.ts`): `origin.rs`; a session worktree's standing,
 //! merge and safe removal (`agent-control/branches.ts`): `branches.rs`; orphaned worktrees (`worktree-orphans.ts`):
 //! `orphans.rs`; a fresh worktree's seeding from `.worktreeinclude` and its hook's lookup (`worktree-seed.ts`):
-//! `seed.rs`; a repository's sparse checkout presets (`.momo/sparse`): `sparse.rs`. Every request carries `git`,
+//! `seed.rs`; its cargo build cache from another checkout: `build_cache.rs`; a repository's sparse checkout presets (`.momo/sparse`): `sparse.rs`. Every request carries `git`,
 //! how main runs git (`gitRunner` in `exec.ts`: binary, environment, timeout, output cap), so this side decides none
 //! of it, and runs under the request's scope: a cancelled request
 //! starts no git and ends the one it runs. Failures are faults whose message is what the TypeScript threw (git's
@@ -16,6 +16,7 @@
 pub mod admission;
 mod blame;
 pub mod branches;
+pub mod build_cache;
 mod checkout;
 mod checkout_peers;
 mod compare;
