@@ -86,11 +86,11 @@ const ASKERS_KEPT: usize = 20;
 /// Thread chats a bot's Slack connector remembers, newest first: an older thread asks in a new chat.
 const THREADS_KEPT: usize = 200;
 
-/// Whether an answer is a quiet result: it ends in a `NO_REPLY` line, Markdown dressing aside (a heading's, a list's or
-/// a quote's mark, `*`, `_`, backticks, `~` around it). A model can go on after the marker with a stray token
-/// (`NO_REPLY 折\n\n折\n\n折`, #1007), so blanks, punctuation and one repeated letter after it change nothing. Any word
-/// does. The same rule as `isQuietResult` in `resources/gui-bridge/modes/quiet-result.ts`, which the renderer and the
-/// bridge read; this copy runs where a run's log is. Both check `quiet_result_cases.json` (after Orca's
+/// Whether an answer is a quiet result: it ends in a `NO_REPLY` line, Markdown dressing aside (a heading's or a list's
+/// mark, `*`, `_`, backticks, `~` around it, never a quote's `>`). A model can go on after the marker with a stray
+/// token (`NO_REPLY 折\n\n折\n\n折`, #1007), so blanks, punctuation and one stray letter after it change nothing. Any
+/// word does. The same rule as `isQuietResult` in `resources/gui-bridge/modes/quiet-result.ts`, which the renderer and
+/// the bridge read; this copy runs where a run's log is. Both check `quiet_result_cases.json` (after Orca's
 /// `bot-quiet-result.ts`, re-implemented).
 pub fn quiet_result(answer: &str) -> bool {
     let Some(at) = answer.rfind(NO_REPLY) else {
@@ -112,7 +112,7 @@ fn dressed(before: &str) -> bool {
         before.trim_start_matches('#')
     } else {
         before
-            .strip_prefix(['-', '*', '>'])
+            .strip_prefix(['-', '*'])
             .filter(|rest| rest.starts_with(blank))
             .unwrap_or(before)
     };
@@ -120,19 +120,36 @@ fn dressed(before: &str) -> bool {
         .all(|c| matches!(c, '*' | '_' | '`' | '~') || blank(c))
 }
 
-/// `isLeftover`: what follows the marker is blanks, punctuation and one stray letter, however often. The dressing
-/// closes on the marker's own line: a fence closing on a later line means a quoted marker.
+/// `isLeftover`: what follows the marker is blanks, punctuation and one stray letter. The letter stands alone on its
+/// line (`谢谢` is a word), and either on the marker's line or on several lines (`好` alone on a later line is an answer).
+/// The dressing closes on the marker's own line: a fence closing on a later line means a quoted marker.
 fn leftover(after: &str) -> bool {
     let after = after.trim_start_matches(|c: char| {
         matches!(c, '*' | '_' | '`' | '~' | '.') || (c != '\n' && blank(c))
     });
     let mut stray = None;
-    after.chars().filter(|c| !says_nothing(*c)).all(|c| {
-        // Never ASCII or Hangul, where one letter can be a word or a particle ("네").
-        let hangul = matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{a960}'..='\u{a97f}'
-            | '\u{ac00}'..='\u{d7ff}' | '\u{ffa0}'..='\u{ffdc}');
-        !c.is_ascii() && !hangul && c.is_alphabetic() && *stray.get_or_insert(c) == c
-    })
+    let mut lines = Vec::new();
+    for (index, line) in after.split('\n').enumerate() {
+        let mut letters = line.chars().filter(|c| !says_nothing(*c));
+        let Some(letter) = letters.next() else {
+            continue;
+        };
+        if letters.next().is_some()
+            || !stray_letter(letter)
+            || *stray.get_or_insert(letter) != letter
+        {
+            return false;
+        }
+        lines.push(index);
+    }
+    lines.len() != 1 || lines[0] == 0
+}
+
+/// `STRAY`: never a number (`Ⅳ`), nor ASCII or Hangul, where one letter can be a word ("네").
+fn stray_letter(c: char) -> bool {
+    let hangul = matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{a960}'..='\u{a97f}'
+        | '\u{ac00}'..='\u{d7ff}' | '\u{ffa0}'..='\u{ffdc}');
+    !c.is_ascii() && !hangul && c.is_alphabetic() && !c.is_numeric()
 }
 
 /// `BLANK`: never a quote, a bracket, `>`, `|` or `?`, which belong to someone's words.

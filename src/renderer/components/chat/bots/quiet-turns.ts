@@ -1,4 +1,4 @@
-import { isQuietResult, NO_REPLY, quietMarkerStart } from "../../../../shared/bots";
+import { isLeftover, isMarkerDressing, NO_REPLY } from "../../../../shared/bots";
 import type { AgentMessage, MessageContent } from "../../../../shared/rpc-types";
 import { resultDetails } from "../../../lib/format";
 import { isRenderableMessageText } from "../../../lib/messages";
@@ -26,62 +26,105 @@ export function isSettledAnswer(message: AgentMessage, ends: ReadonlySet<string>
 	);
 }
 
-/** The token so far, after any opening Markdown decoration. */
-function markerCore(line: string): string {
-	return line.trimStart().replace(/^(?:#+\s*|[-*>]\s+)?[*_`~\s]*/, "");
+/** Whether the text after `seam` starts a paragraph of its own: nothing joins it to the words before. */
+function startsApart(text: string, line: number, seam: number, seams: readonly number[]): boolean {
+	const left = text.slice(line, seam);
+	if (markerStart(text.slice(0, seam), seams) >= 0) return true;
+	// A blank at the seam, an opening `**` or an open code span means one sentence, cut in two.
+	return (
+		!/(?:^|[\s\u0085])[*_`~]*$/.test(left) &&
+		!/^[\s\u0085]/.test(text.slice(seam)) &&
+		left.split("`").length % 2 === 1
+	);
 }
 
-/** Content blocks can bisect a marker, including its Markdown decoration, or split it from its leftover tokens. */
-function continuesMarker(left: string, right: string): boolean {
-	const marker = quietMarkerStart(left);
-	if (marker >= 0 && quietMarkerStart(left + right) === marker) return true;
-	const before = left.slice(left.lastIndexOf("\n") + 1);
-	if (!before) return false;
-	const newline = right.indexOf("\n");
-	const after = newline < 0 ? right : right.slice(0, newline);
-	if (!after) return !right;
-	const line = before + after;
-	return isQuietResult(line) || NO_REPLY.startsWith(markerCore(line));
+/** Where the line that a marker at `at` stands alone on starts, or -1. A content block can start one too. */
+function markerLine(text: string, at: number, seams: readonly number[]): number {
+	const line = text.lastIndexOf("\n", at) + 1;
+	if (isMarkerDressing(text.slice(line, at))) return line;
+	for (const seam of seams)
+		if (seam > line && seam <= at && isMarkerDressing(text.slice(seam, at)))
+			return startsApart(text, line, seam, seams) ? seam : -1;
+	return -1;
 }
+
+/** A block that starts with a letter or a fence can be a paragraph of its own, not the rest of the marker's line. */
+const OWN_LINE = /^(?:```|~~~|\p{Alphabetic})/u;
 
 /**
- * Remove a suffix of standalone marker lines and their leftover tokens. Keep all original spacing when there is no
- * such suffix.
+ * Where the marker that ends `text` starts with its dressing, or -1. `isQuietResult` over content blocks, which start
+ * at `seams`: they can cut a marker or a word anywhere, or be paragraphs. What follows the marker has to be leftovers
+ * read either way, so blocks that say something together are never judged one by one.
  */
-export function withoutNoReplyTail(text: string, streaming = false): string {
+function markerStart(text: string, seams: readonly number[], growing = false): number {
+	const at = text.lastIndexOf(NO_REPLY);
+	if (at < 0) return -1;
+	const end = at + NO_REPLY.length;
+	if (!isLeftover(text.slice(end), growing)) return -1;
+	const cuts = seams.filter(
+		seam => seam >= end && OWN_LINE.test(text.slice(seam, seam + 3)) && !/[\s\u0085]/.test(text[seam - 1]),
+	);
+	if (cuts.length) {
+		const lines = [end, ...cuts].map((from, i) => text.slice(from, cuts[i]));
+		if (!isLeftover(lines.join("\n"), growing)) return -1;
+	}
+	return markerLine(text, at, seams);
+}
+
+/** Where a marker that is still being written starts, or -1. */
+function partialMarkerStart(text: string, seams: readonly number[]): number {
+	for (let length = NO_REPLY.length - 1; length > 0; length--)
+		if (text.endsWith(NO_REPLY.slice(0, length))) {
+			const start = markerLine(text, text.length - length, seams);
+			if (start >= 0) return start;
+		}
+	return -1;
+}
+
+/** The text before a suffix of marker lines and their leftovers. The same text when there is no such suffix. */
+function withoutMarkers(text: string, seams: readonly number[], streaming: boolean): string {
 	let rest = text.trimEnd();
 	let removed = false;
 	while (rest) {
-		let start = quietMarkerStart(rest);
-		if (start < 0) {
-			start = rest.lastIndexOf("\n") + 1;
-			const prefix = streaming && !removed && markerCore(rest.slice(start));
-			if (!prefix || !NO_REPLY.startsWith(prefix)) break;
-		}
+		const live = streaming && !removed;
+		let start = markerStart(rest, seams, live);
+		if (start < 0 && live) start = partialMarkerStart(rest, seams);
+		if (start < 0) break;
 		removed = true;
 		rest = rest.slice(0, start).trimEnd();
 	}
 	return removed ? rest : text;
 }
 
-/** Block boundaries can separate whole markers or bisect one token. Keep the original blocks and their metadata. */
-function replyParts(parts: string[], streaming = false): string[] {
-	for (let first = 0; first < parts.length; first++) {
-		let end = first;
-		let joined = parts[first];
-		while (end + 1 < parts.length && continuesMarker(joined, parts[end + 1])) joined += parts[++end];
-		const shown = withoutNoReplyTail(joined, streaming && end === parts.length - 1);
-		if (shown !== joined) {
-			let remaining = shown.length;
-			for (let i = first; i <= end; i++) {
-				const part = parts[i];
-				parts[i] = part.slice(0, remaining);
-				remaining = Math.max(0, remaining - part.length);
-			}
+/** Remove a suffix of standalone marker lines and their leftovers. Keep all original spacing without such a suffix. */
+export function withoutNoReplyTail(text: string, streaming = false): string {
+	return withoutMarkers(text, [], streaming);
+}
+
+/**
+ * The reader's text of each content block (`index` in the message) without the markers that end it. Blocks next to each
+ * other are one text. A call, a picture or private reasoning between two blocks ends it.
+ */
+function replyParts(blocks: readonly { index: number; text: string }[], streaming = false): string[] {
+	const shown: string[] = [];
+	for (let first = 0; first < blocks.length; ) {
+		let end = first + 1;
+		while (end < blocks.length && blocks[end].index === blocks[end - 1].index + 1) end++;
+		const seams: number[] = [];
+		let text = "";
+		for (const block of blocks.slice(first, end)) {
+			if (text) seams.push(text.length);
+			text += block.text;
+		}
+		const kept = withoutMarkers(text, seams, streaming && end === blocks.length).length;
+		let at = 0;
+		for (const block of blocks.slice(first, end)) {
+			shown.push(block.text.slice(0, Math.max(0, kept - at)));
+			at += block.text.length;
 		}
 		first = end;
 	}
-	return parts;
+	return shown;
 }
 
 /** Reader-facing text carried by a content block (`text`, or `thinking` flagged as `narration`), else `null`. */
@@ -184,12 +227,16 @@ export function withoutNoReply(message: AgentMessage): AgentMessage | null {
 		return shown ? { ...message, content: shown } : null;
 	}
 	if (!Array.isArray(content)) return message;
-	const shown = replyParts(content.map(block => readerTextOf(block) ?? ""));
+	const read = content.flatMap((block, index) => {
+		const text = readerTextOf(block);
+		return text === null ? [] : [{ index, text }];
+	});
+	const parts = replyParts(read);
+	const shown = new Map(read.map(({ index }, i) => [index, parts[i]]));
 	let kept: MessageContent[] | undefined;
 	for (const [index, block] of content.entries()) {
-		const original = readerTextOf(block) ?? "";
-		const text = shown[index];
-		if (text === original) {
+		const text = shown.get(index);
+		if (text === undefined || text === readerTextOf(block)) {
 			kept?.push(block);
 			continue;
 		}
@@ -231,10 +278,11 @@ export function streamingReplyText({
 }: Pick<MessagesStore, "streamingText" | "streamingTextBlocks">): string {
 	if (!streamingText.includes("N")) return streamingText;
 	if (streamingTextBlocks.length < 2) return withoutNoReplyTail(streamingText, true);
-	const parts = streamingTextBlocks.map(({ start }, i) =>
-		streamingText.slice(start, streamingTextBlocks[i + 1]?.start),
-	);
-	return replyParts(parts, true).join("");
+	const blocks = streamingTextBlocks.map(({ index, start }, i) => ({
+		index,
+		text: streamingText.slice(start, streamingTextBlocks[i + 1]?.start),
+	}));
+	return replyParts(blocks, true).join("");
 }
 
 export function hasStreamingReply(state: MessagesStore): boolean {

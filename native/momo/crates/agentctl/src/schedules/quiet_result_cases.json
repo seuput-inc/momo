@@ -13,7 +13,6 @@
 		"NO_REPLY 折\n\n折\n\n折",
 		"NO_REPLY 折",
 		"NO_REPLY折",
-		"NO_REPLY\n\n折折折",
 		"**NO_REPLY** 折\r\n\r\n折\r\n",
 		"`NO_REPLY` 折",
 		"NO_REPLY 𠀀\n𠀀",
@@ -25,7 +24,11 @@
 		"NO_REPLY\n\n.\n\n.",
 		"NO_REPLY\n---",
 		"NO_REPLY \ufffd\u200b\ufeff",
-		"NO_REPLY\u0085"
+		"NO_REPLY\u0085",
+		"NO_REPLY\n\n折\n\n折",
+		"NO_REPLY\r\n\r\n折\r\n\r\n折。",
+		"\u0085NO_REPLY",
+		"-\u0085NO_REPLY\u0085`"
 	],
 	"loud": [
 		"",
@@ -58,6 +61,20 @@
 		"~~~\nNO_REPLY\n~~~",
 		"화면에는 이렇게 나왔습니다.\n\n> NO_REPLY 折\n>\n> 折",
 		"`NO_REPLY 折`",
-		"Marker | Meaning\n--- | ---\nNO_REPLY | -"
+		"Marker | Meaning\n--- | ---\nNO_REPLY | -",
+		"NO_REPLY\n\n折折折",
+		"NO_REPLY\n\n谢谢！",
+		"NO_REPLY 谢谢",
+		"NO_REPLY\n\n好",
+		"NO_REPLY\n\n好。",
+		"NO_REPLY Ⅳ",
+		"NO_REPLY\n\nⅣ\n\nⅣ",
+		"NO_REPLY 〇",
+		"> NO_REPLY",
+		"> **NO_REPLY**",
+		"예시입니다.\n\n> NO_REPLY 折",
+		"NO_REPLY 折\n\n谢谢",
+		"~~~\nNO_REPLY 折\n~~~",
+		"NO_REPLY\n\n折\n\n叠"
 	]
 }

@@ -365,7 +365,48 @@ describe("tokens a model leaves after its marker (#1007)", () => {
 		const explained = `${shot} 문자가 채팅에 보였습니다.`;
 		expect(withoutNoReplyTail(explained, true)).toBe(explained);
 		expect(withoutNoReply(answer("折\n\n折"))).toEqual(answer("折\n\n折"));
-		const build = answer("NO_REPLY", "Build is green.\nNO_REPLY 折");
-		expect(withoutNoReply(build)).toEqual(answer("Build is green."));
+	});
+	it("judges blocks next to each other as one text: a cut never loses a word of a normal answer", () => {
+		for (const text of [...cases.loud, "I would say **NO_REPLY**", "Reply with `NO_REPLY`", "NO_REPLY 折叠"])
+			for (let cut = 1; cut < text.length; cut++) {
+				const said = answer(text.slice(0, cut), text.slice(cut));
+				expect(withoutNoReply(said), `${JSON.stringify(text)} cut at ${cut}`).toBe(said);
+			}
+		for (const said of [
+			answer("NO_REPLY 折", "叠"),
+			answer("NO_REPLY 谢", "谢"),
+			answer("NO_REPLY", "谢谢！"),
+			answer("NO_REPLY", "好"),
+			answer("NO_REPLY.", "好"),
+			answer("~~~\nNO_REPLY 折", "\n~~~"),
+			answer("~~~\nNO_REPLY", "~~~"),
+			answer("NO_REPLY", "Build is green."),
+			answer("NO_", "REPLY 折", "叠"),
+		]) {
+			expect(withoutNoReply(said), JSON.stringify(said.content)).toBe(said);
+			const texts = (said.content as { text: string }[]).map(block => block.text);
+			const starts = texts.map((_, index) => ({ index, start: texts.slice(0, index).join("").length }));
+			const shown = streamingReplyText({ streamingText: texts.join(""), streamingTextBlocks: starts });
+			// Live, a lone letter on a line of its own can still repeat, so it waits for the end of the answer.
+			expect(shown, JSON.stringify(texts)).toBe(texts.at(-1) === "好" ? "" : texts.join(""));
+		}
+	});
+	it("still hides a quiet answer cut into blocks, and cuts only the end of what blocks say together", () => {
+		// `NO_REPLY` and `折` in blocks of their own can be a marker and an answer, so that cut alone shows.
+		for (const text of cases.quiet.filter(text => text !== "NO_REPLY折"))
+			for (let cut = 1; cut < text.length; cut++) {
+				const left = withoutNoReply(answer(text.slice(0, cut), text.slice(cut)));
+				expect(JSON.stringify(left), `${JSON.stringify(text)} cut at ${cut}`).not.toMatch(/REPLY|折/);
+			}
+		expect(withoutNoReply(answer("Build is green.", "NO_REPLY 折", "\n\n折"))).toEqual(answer("Build is green."));
+		expect(withoutNoReply(answer("NO_REPLY", "Build is green.\nNO_REPLY 折"))).toEqual(
+			answer("NO_REPLY", "Build is green."),
+		);
+	});
+	it("holds a lone letter on a later line while it streams, and shows it once the answer ends", () => {
+		expect(withoutNoReplyTail("NO_REPLY\n\n折", true)).toBe("");
+		expect(withoutNoReplyTail("NO_REPLY\n\n折\n\n折", true)).toBe("");
+		expect(withoutNoReplyTail("NO_REPLY\n\n好")).toBe("NO_REPLY\n\n好");
+		expect(withoutNoReplyTail("NO_REPLY\n\n谢谢", true)).toBe("NO_REPLY\n\n谢谢");
 	});
 });
