@@ -75,7 +75,12 @@ async function mount(entries: [string, ToolEntry][], live = false): Promise<void
 	);
 }
 
-const summary = () => container.querySelector(".omp-execution-group-summary")?.textContent;
+// The head draws "🔧 N"; what those calls did is the count's tooltip.
+const summary = () =>
+	container
+		.querySelector(".omp-summary-part[title]")
+		?.getAttribute("title")
+		?.replace(/^\d+ tools? · /, "");
 const narrative = () => container.querySelector(".omp-work-narrative")?.textContent;
 const label = () => container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label") ?? "";
 
@@ -112,13 +117,13 @@ describe("work card head (review of #69)", () => {
 		expect(summary()).toBe("Searched 1 time and read 2 files");
 	});
 
-	it("starts the toggle's accessible name with the sentence it shows", async () => {
+	it("starts the toggle's accessible name with the count it shows, then what the calls did", async () => {
 		await mount([
 			["r", done("read", { path: "a.ts" }, 1_000, 2_000)],
 			["b", done("bash", { command: "bun test" }, 2_000, 3_000)],
 		]);
 		expect(summary()).toBe("Read 1 file and ran 1 command");
-		expect(label().startsWith("Read 1 file and ran 1 command")).toBe(true);
+		expect(label()).toMatch(/^2 tools · Read 1 file and ran 1 command\. /);
 	});
 
 	it("floors a finished run's time from zero, as Orca's turn status does", async () => {

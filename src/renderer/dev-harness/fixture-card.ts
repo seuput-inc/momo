@@ -1,6 +1,6 @@
 import { CHECKOUT_REFUSAL_PREFIX } from "../../../resources/gui-bridge/modes/checkout-peers-contracts";
 
-/** `?card=pass|fail|cmd|one|live` on the harness appends a work card. pass/fail: finished, two skill reads, files, a type check (failing for `fail`), tests, a dev server, a screenshot, two agents; `pass` also reads one skill by its absolute SKILL.md path and has one write the shared-checkout guard refused. cmd: the checks pass but a push fails. one: a single command. live: the same run still going, its tests running. */
+/** `?card=pass|fail|cmd|one|live` on the harness appends a work card. pass/fail: finished, two skill reads, files, a type check (failing for `fail`), tests, a dev server, a screenshot, two agents; `pass` also reads one skill by its absolute SKILL.md path and has one write the shared-checkout guard refused. cmd: the checks pass but a push fails. one: a single command. live: the same run still going, its tests running. `&activities=all` gives the run a goal, 12 thoughts and 12 memory look-ups, so its head counts every activity in two digits. `&reads=12` adds that many file reads in a row. */
 const SVG =
 	'<svg xmlns="http://www.w3.org/2000/svg" width="720" height="320" viewBox="0 0 720 320"><rect width="720" height="320" fill="#faf9f6"/><rect width="720" height="38" fill="#eceae5"/><text x="48" y="94" font-family="sans-serif" font-size="28" fill="#35332e">Project overview</text><rect x="48" y="158" width="288" height="110" rx="8" fill="#efede7"/><rect x="358" y="158" width="314" height="110" rx="8" fill="#efede7"/></svg>';
 
@@ -46,9 +46,48 @@ export function cardTurnMessages(base: number, variant: CardVariant): Record<str
 		...Array.from({ length: longDiff ? 119 : 35 }, (_, i) => `+  check${i + 1}: true,`),
 		" };",
 	].join("\n");
+	const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+	const extra =
+		params.get("activities") === "all"
+			? [
+					...step(
+						"card-goal",
+						"goal",
+						{
+							op: "set",
+							objective: "Ship a work board that reads at a glance on a phone, a tablet and a 4K monitor",
+						},
+						{ content: [{ type: "text", text: "Goal created" }] },
+					),
+					...Array.from({ length: 12 }, (_, i) => [
+						{
+							role: "assistant",
+							content: [{ type: "thinking", thinking: `Looking up rule ${i + 1}.` }],
+							stopReason: "toolUse",
+							timestamp: tick(),
+						},
+						...step(
+							`card-memory-${i}`,
+							"momo_recall",
+							{ query: `work card rule ${i + 1}` },
+							{ content: [{ type: "text", text: "One rule found" }] },
+						),
+					]).flat(),
+				]
+			: [];
+	const reads = Array.from({ length: Number(params.get("reads") ?? 0) }, (_, i) =>
+		step(
+			`card-read-${i}`,
+			"read",
+			// What the bridge adds to a read that folds into one row with its neighbours.
+			{ path: `src/panel-${i + 1}.ts`, __ompReadGroup: { path: `src/panel-${i + 1}.ts` } },
+			{ content: [{ type: "text", text: `export const panel = ${i + 1};` }] },
+		),
+	).flat();
 	if (variant === "one") {
 		return [
 			{ role: "user", content: "Add the workspace state and check it.", timestamp: base },
+			...reads,
 			...step(
 				"card-status",
 				"bash",
@@ -66,6 +105,8 @@ export function cardTurnMessages(base: number, variant: CardVariant): Record<str
 	}
 	return [
 		{ role: "user", content: "Add the workspace state and check it.", timestamp: base },
+		...extra,
+		...reads,
 		...step(
 			"card-skill",
 			"read",

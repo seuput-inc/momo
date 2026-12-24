@@ -129,8 +129,8 @@ describe("work card findings", () => {
 			["status-1", bash("git status --short", " M src/a.ts", 0, 3_000)],
 		]);
 		// Orca's run header: what the calls did, in first-use order.
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
-			"Edited 1 file and ran 2 commands",
+		expect(container.querySelector(".omp-summary-part")?.getAttribute("title")).toBe(
+			"3 tools · Edited 1 file and ran 2 commands",
 		);
 		expect(finding("changes")).not.toBeNull();
 		expect(finding("tests")).not.toBeNull();
@@ -240,7 +240,7 @@ describe("work card failures", () => {
 		expect(block.querySelector(".omp-work-verdict-label")?.textContent).toBe("Command failed");
 		expect(block.querySelector(".omp-work-verdict-meta")?.textContent).toBe("exit 1");
 		// The head reads the lone command as Orca's does; the facts never name its first step as the failure.
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(command);
+		expect(container.querySelector(".omp-summary-part")?.getAttribute("title")).toBe(`1 tool · ${command}`);
 		expect(facts().join(" · ")).not.toContain("git merge");
 	});
 
@@ -565,8 +565,8 @@ describe("work card without output", () => {
 			["s1", search],
 		]);
 		// Orca's sentence, in first-use order; the facts keep the counts for the button's name and Copy summary.
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
-			"Read 2 files and searched 1 time",
+		expect(container.querySelector(".omp-summary-part")?.getAttribute("title")).toBe(
+			"3 tools · Read 2 files and searched 1 time",
 		);
 		expect(facts()).toEqual(["Read 2 files", "1 search", "1s"]);
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).not.toContain("3 steps");
@@ -611,8 +611,8 @@ describe("work card without output", () => {
 			["d3", desktop("type", { ref_id: "@s2:e2", text: "hello" }, 600)],
 		]);
 		expect(mark()?.getAttribute("data-state")).toBe("complete");
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
-			"3 desktop steps · Read 1 file",
+		expect(container.querySelector(".omp-summary-part")?.getAttribute("title")).toBe(
+			"5 tools · 3 desktop steps · Read 1 file",
 		);
 	});
 

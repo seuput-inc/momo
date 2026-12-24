@@ -241,7 +241,7 @@ describe("ExecutionGroup", () => {
 		});
 		expect(headLabel()).toContain("2 commands");
 		expect(headLabel()).not.toContain("along the way");
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("Ran 2 commands");
+		expect(container.querySelector(".omp-summary-part")?.getAttribute("title")).toBe("2 tools · Ran 2 commands");
 		expect(container.querySelector('[data-work-finding="error"]')).toBeNull();
 		expect(container.querySelector('[data-work-finding="intermediate"]')).toBeNull();
 		expect(container.querySelector('[data-work-finding="stopped"]')?.textContent).toContain("1 interrupted");
@@ -288,8 +288,8 @@ describe("ExecutionGroup", () => {
 		);
 		await mount(["write", "edit"]);
 		expect(headLabel()).toMatch(/\. Steps: 1 file changed \+1 −0/);
-		// The head says what the run did (Orca's run header); the files are the chip's.
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("Edited 2 files");
+		// The tools count says what the run did (Orca's run header); the files are the chip's.
+		expect(container.querySelector(".omp-summary-part")?.getAttribute("title")).toBe("2 tools · Edited 2 files");
 		expect(container.querySelector('[data-work-finding="changes"]')?.textContent).toContain("1");
 	});
 
@@ -448,11 +448,11 @@ describe("ExecutionGroup", () => {
 
 		// The same run model as the outcome: what changed and what ran, not one count per tool kind.
 		expect(headLabel()).toBe(
-			"Read 2 files, edited 1 file, and ran 1 command. Steps: 1 file changed · 1 command · 16s",
+			"4 tools · Read 2 files, edited 1 file, and ran 1 command. Steps: 1 file changed · 1 command · 16s",
 		);
-		// The head draws Orca's turn status and run header; the file count is a chip's, the command count only the label's.
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
-			"Read 2 files, edited 1 file, and ran 1 command",
+		// The head draws Orca's turn status and the tools count, whose tooltip is its run header; the file count is a chip's, the command count only the label's.
+		expect(container.querySelector(".omp-summary-part")?.getAttribute("title")).toBe(
+			"4 tools · Read 2 files, edited 1 file, and ran 1 command",
 		);
 		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("Worked for 16s");
 		expect(container.querySelector('[data-state="complete"]')).not.toBeNull();
@@ -708,8 +708,8 @@ describe("ExecutionGroup", () => {
 		expect(work?.querySelector(".omp-work-narrative")?.textContent).toBe("Work interrupted");
 		// One name for a user stop: "Interrupted", never stock's "cancelled".
 		expect(work?.querySelector(".omp-work-head [role='img']")?.getAttribute("aria-label")).toBe("Interrupted");
-		expect(headLabel()).toMatch(/^Ran 1 agent\. Steps: 1 interrupted · /);
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("Ran 1 agent");
+		expect(headLabel()).toMatch(/^1 agent\. Steps: 1 interrupted · /);
+		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("1 agent");
 		expect(container.textContent).not.toContain("Work complete");
 	});
 

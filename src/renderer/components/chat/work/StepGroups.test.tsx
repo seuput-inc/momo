@@ -86,7 +86,46 @@ const toggle = (group: HTMLElement | undefined) =>
 
 const bash = (command: string, status: ToolEntry["status"] = "done") => entry("bash", { command }, status);
 
+/** The calls in the half row above the preview's whole ones, which takes no focus or tap. */
+const peek = () => {
+	const rows = [...container.querySelectorAll("[data-step-peek]")];
+	if (rows.length === 0) return null;
+	expect(rows).toEqual([container.querySelector(".omp-process-group")?.firstElementChild]);
+	expect(rows[0]?.hasAttribute("inert")).toBe(true);
+	return [...(rows[0]?.querySelectorAll("[data-tool-call-id]") ?? [])].map(row =>
+		row.getAttribute("data-tool-call-id"),
+	);
+};
+
 describe("StepGroups", () => {
+	it.each([
+		[9, 0, false],
+		[10, 0, true],
+		[8, 2, true],
+	])("scrolls an open list of %i steps and %i routed skills inside the card: %s", async (steps, routed, scrolls) => {
+		const history = Array.from({ length: steps }, (_, index) =>
+			assistant([call(`s${index}`, "bash", { command: `step ${index}` })]),
+		);
+		await mount(history, []);
+		const show = (preview: boolean) =>
+			act(async () =>
+				root?.render(
+					<I18nProvider>
+						<StepGroups messages={history} preview={preview} routedSkills={["qa", "release"].slice(0, routed)} />
+					</I18nProvider>,
+				),
+			);
+		await show(false);
+		expect(container.querySelector(".omp-step-scroll")?.hasAttribute("data-scroll")).toBe(scrolls);
+		expect(cards()).toHaveLength(steps);
+		expect(container.querySelectorAll(".omp-routed-skill")).toHaveLength(routed);
+		if (routed) expect(container.textContent).toContain("Skill applied automatically qa");
+		// The live preview never scrolls: it is three and a half rows.
+		await show(true);
+		expect(container.querySelector("[data-scroll], .omp-routed-skill")).toBeNull();
+		expect(cards()).toHaveLength(4);
+	});
+
 	it("pins running calls and fills the remaining slots with the latest results in timeline order", async () => {
 		const ids = ["a", "b", "c", "d", "e"];
 		const history = ids.map(id => assistant([call(id, "bash", { command: id })]));
@@ -108,15 +147,19 @@ describe("StepGroups", () => {
 				);
 			});
 		await show(["a"]);
-		expect(cards()).toEqual(["a", "d", "e"]);
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
 		await show(["a", "c"]);
-		expect(cards()).toEqual(["a", "c", "e"]);
+		expect(cards()).toEqual(["d", "a", "c", "e"]);
+		expect(peek()).toEqual(["d"]);
 		await show(["a", "c"], ["f"]);
-		expect(cards()).toEqual(["a", "c", "f"]);
+		expect(cards()).toEqual(["e", "a", "c", "f"]);
 		await show(["a", "b", "c", "d"]);
-		expect(cards()).toEqual(["b", "c", "d"]);
+		expect(cards()).toEqual(["a", "b", "c", "d"]);
+		expect(peek()).toEqual(["a"]);
 		await show([]);
-		expect(cards()).toEqual(["c", "d", "e"]);
+		expect(cards()).toEqual(["b", "c", "d", "e"]);
+		expect(peek()).toEqual(["b"]);
 	});
 
 	it("reserves a slot for approval even when newer parallel tools have already finished", async () => {
@@ -133,7 +176,7 @@ describe("StepGroups", () => {
 				</I18nProvider>,
 			),
 		);
-		expect(cards()).toEqual(["c", "d", "e"]);
+		expect(cards()).toEqual(["b", "c", "d", "e"]);
 		await act(async () =>
 			useExtensionUiStore.getState().pushRequest({
 				type: "extension_ui_request",
@@ -143,7 +186,216 @@ describe("StepGroups", () => {
 				options: ["Approve", "Deny"],
 			}),
 		);
-		expect(cards()).toEqual(["a", "c", "e"]);
+		expect(cards()).toEqual(["d", "a", "c", "e"]);
+		// More calls running than whole rows: the one waiting for the person still is no half row.
+		await act(async () =>
+			useToolsStore.setState(toolEntriesState(ids.map(id => [id, bash(id, id === "a" ? "pending" : "running")]))),
+		);
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
+	});
+
+	const ask = (title: string) =>
+		act(async () =>
+			useExtensionUiStore.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "approve",
+				method: "select",
+				title,
+				options: ["Approve", "Deny"],
+			}),
+		);
+
+	it("keeps a group whole when one of its calls runs and another waits for approval", async () => {
+		const ids = ["c", "d", "e", "f"];
+		const history = [
+			assistant([call("a", "bash", { command: "a" }, "Checking"), call("b", "bash", { command: "b" }, "Checking")]),
+			...ids.map(id => assistant([call(id, "read_file", { path: id })])),
+		];
+		await mount(history, []);
+		const show = (running: string[]) =>
+			act(async () => {
+				useToolsStore.setState(
+					toolEntriesState([
+						["a", bash("a", "running")],
+						["b", bash("b", "pending")],
+						...ids
+							.map(id => [id, entry("read_file", {}, running.includes(id) ? "running" : "done")] as const)
+							.map(([id, tool]): [string, ToolEntry] => [id, tool]),
+					]),
+				);
+				root?.render(
+					<I18nProvider>
+						<StepGroups messages={history} preview />
+					</I18nProvider>,
+				);
+			});
+		await ask("Allow tool: bash\nb");
+		// As many running rows as places: the group is the oldest of them, then one more than fits.
+		for (const running of [ids.slice(1), ids]) {
+			await show(running);
+			expect(groups()).toHaveLength(1);
+			expect(groups()[0]?.closest("[inert]")).toBeNull();
+			expect(cards()).toEqual(["d", "e", "f"]);
+			expect(peek()).toEqual(["d"]);
+		}
+	});
+
+	it("keeps the call omp already started whole while it asks for approval", async () => {
+		const ids = ["a", "b", "c", "d", "e"];
+		const history = ids.map(id => assistant([call(id, id === "a" ? "bash" : "read_file", { path: id })]));
+		await mount(
+			history,
+			ids.map(id => [id, entry(id === "a" ? "bash" : "read_file", {}, "running")]),
+		);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		expect(cards()).toEqual(["b", "c", "d", "e"]);
+		await ask("Allow tool: bash\nCommand: a");
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
+	});
+
+	it.each<[string, Record<string, string>, string, string?]>([
+		["the only started call of its tool", { a: "bash" }, "Allow tool: bash\nCommand: a"],
+		["the one of two started calls whose command it shows", { a: "bash", b: "bash" }, "Allow tool: bash\nCommand: a"],
+		["the queued call of its tool before a started one", { a: "Bash", c: "bash" }, "Allow tool: bash", "a"],
+		["the call whose command it shows under another tool name", { a: "bash" }, "Allow tool: command\na\nin /repo"],
+	])("keeps %s whole beside a queued call of another tool", async (_case, tools, title, queued = "f") => {
+		const ids = ["a", "b", "c", "d", "e", "f"];
+		const name = (id: string) => tools[id] ?? "read_file";
+		const input = (id: string) => (name(id) === "read_file" ? { path: id } : { command: id });
+		const history = ids.map(id => assistant([call(id, name(id), input(id))]));
+		await mount(
+			history,
+			ids.map(id => [id, entry(name(id), input(id), id === queued ? "pending" : id === "f" ? "done" : "running")]),
+		);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		await ask(title);
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
+	});
+
+	it.each([
+		["echo status: pwd", "Command: echo status: pwd"],
+		["echo status: pwd", "echo status: pwd\nin /repo"],
+		["status: pwd", "status: pwd"],
+		["cd src\npwd", "Command: cd src\npwd"],
+	])("tells the started %j from a queued pwd before it", async (command, details) => {
+		const ids = ["q", "a", "b", "c", "d"];
+		const input = (id: string) => (id === "q" ? { command: "pwd" } : id === "a" ? { command } : { path: id });
+		const name = (id: string) => (id === "q" || id === "a" ? "bash" : "read_file");
+		const history = ids.map(id => assistant([call(id, name(id), input(id))]));
+		await mount(history, [
+			...ids.map((id): [string, ToolEntry] => [id, entry(name(id), input(id), id === "q" ? "pending" : "running")]),
+			// Its arguments have not arrived.
+			["d", { ...entry("bash", {}, "running"), args: null as unknown as ToolEntry["args"] }],
+		]);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		await ask(`Allow tool: bash\n${details}`);
+		expect(cards()).toEqual(["b", "a", "c", "d"]);
+		expect(peek()).toEqual(["b"]);
+	});
+
+	it("falls back to the first queued call when no call fits the request", async () => {
+		const ids = ["a", "b", "c", "d", "e"];
+		const history = ids.map(id => assistant([call(id, "read_file", { path: id })]));
+		await mount(
+			history,
+			ids.map(id => [id, entry("read_file", { path: id }, id === "a" ? "pending" : "running")]),
+		);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		await ask("Allow tool: deploy");
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
+	});
+
+	it.each([4, 5])("keeps a started call that asks for approval whole among %i arriving ones", async count => {
+		const history = [assistant([call("a", "read_file", { path: "a" })])];
+		const arriving = ["s", "t", "u", "v", "w"].slice(0, count);
+		const name = (id: string) => (id === "s" ? "bash" : "read_file");
+		// A saved call of another tool waits its turn: it is not the one asked about.
+		await mount(history, [
+			["a", entry("read_file", { path: "a" }, "pending")],
+			...arriving.map((id): [string, ToolEntry] => [id, entry(name(id), { command: id }, "running")]),
+		]);
+		await ask("Allow tool: bash\nCommand: s");
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups
+						messages={history}
+						preview
+						appendOnly
+						liveCards={arriving.map(id => ({ id, name: name(id), args: { command: id } }))}
+					/>
+				</I18nProvider>,
+			),
+		);
+		const rest = arriving.slice(-3);
+		expect(cards()).toEqual([rest[0], "s", ...rest.slice(1)]);
+		expect(peek()).toEqual([rest[0]]);
+	});
+
+	it("never gives the approval's place or its whole row to calls still arriving", async () => {
+		const history = [assistant([call("a", "bash", { command: "a" })])];
+		const arriving = ["s", "t", "u", "v", "w"];
+		await mount(history, []);
+		const show = (waiting: string, streaming: string[]) =>
+			act(async () => {
+				useToolsStore.setState(
+					toolEntriesState(
+						["a", ...arriving].map(id => [
+							id,
+							bash(id, id === waiting ? "pending" : id === "a" ? "done" : "running"),
+						]),
+					),
+				);
+				root?.render(
+					<I18nProvider>
+						<StepGroups
+							messages={history}
+							preview
+							appendOnly
+							liveCards={streaming.map(id => ({ id, name: "bash", args: { command: id } }))}
+						/>
+					</I18nProvider>,
+				);
+			});
+		await ask("Allow tool: bash\na");
+		await show("a", arriving.slice(0, 3));
+		expect(cards()).toEqual(["s", "a", "t", "u"]);
+		expect(peek()).toEqual(["s"]);
+		await show("a", arriving);
+		expect(cards()).toEqual(["u", "a", "v", "w"]);
+		expect(peek()).toEqual(["u"]);
+		// The one waiting is itself still arriving.
+		await show("s", arriving);
+		expect(cards()).toEqual(["u", "s", "v", "w"]);
+		expect(peek()).toEqual(["u"]);
 	});
 
 	it("shows the first pending tool after a message while its start event is in flight", async () => {
@@ -206,14 +458,17 @@ describe("StepGroups", () => {
 		await show(1);
 		expect(groups()).toHaveLength(1);
 		expect(cards()).toEqual(["c", "d"]);
+		expect(peek()).toBeNull();
 		await show(2);
-		expect(groups()).toHaveLength(0);
+		expect(groups()[0]?.closest("[data-step-peek]")).not.toBeNull();
 		expect(cards()).toEqual(["c", "d", "e"]);
 		await show(3);
 		expect(groups()).toHaveLength(0);
-		expect(cards()).toEqual(["d", "e", "f"]);
+		expect(cards()).toEqual(["c", "d", "e", "f"]);
+		expect(peek()).toEqual(["c"]);
 		await show(5);
-		expect(cards()).toEqual(["f", "g", "h"]);
+		expect(cards()).toEqual(["e", "f", "g", "h"]);
+		expect(peek()).toEqual(["e"]);
 	});
 
 	it("lines same-intent calls up under one closed row that counts them, and opens to every call's own card", async () => {

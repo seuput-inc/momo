@@ -10,9 +10,23 @@ async function expectLiveRows(group: Locator) {
 	const list = group.locator(".omp-process-group");
 	await expect(list).toBeVisible();
 	expect(await list.evaluate(element => element.clientHeight)).toBeGreaterThan(0);
-	expect(
-		await group.locator(".omp-process-group > [data-flip-key], .omp-live-step > .omp-work-sub").count(),
-	).toBeLessThanOrEqual(3);
+	// Three whole rows. A fourth, when the run has more, shows its lower half above them.
+	const rows = await group.evaluate(element => {
+		const heights = (selector: string) =>
+			[...element.querySelectorAll<HTMLElement>(selector)].map(row => row.getBoundingClientRect().height);
+		return {
+			whole: heights(".omp-process-group > [data-flip-key]:not([inert]), .omp-live-step > .omp-work-sub").length,
+			half: heights(".omp-process-group > [data-step-peek][inert]"),
+			row: Number.parseFloat(
+				getComputedStyle(
+					element.querySelector(".omp-process-group :is(.omp-tool-header, .omp-thinking-block--pulse)")!,
+				).minHeight,
+			),
+		};
+	});
+	expect(rows.whole).toBeLessThanOrEqual(3);
+	expect(rows.half.length).toBeLessThanOrEqual(1);
+	if (rows.half[0] !== undefined) expect(rows.half[0]).toBeCloseTo(rows.row / 2, 0);
 }
 
 async function withLiveWorkApp(
@@ -92,7 +106,7 @@ test("a multi-step turn keeps one live work group and work surface", async () =>
 	});
 });
 
-test("opening the thinking row still leads to three rows and a focused tool", async () => {
+test("opening the thinking row still leads to three and a half rows and a focused tool", async () => {
 	await withLiveWorkApp(
 		0,
 		async page => {
@@ -166,7 +180,8 @@ test("the live work surface never stretches the transcript below its rows", asyn
 		const last = group.locator('[data-tool-call-id$="-6"]');
 		await expect(last.locator('[data-step-state="running"]')).toBeVisible({ timeout: 30_000 });
 		await expectLiveRows(group);
-		await expect(group.locator(".omp-process-group > [data-flip-key]")).toHaveCount(3);
+		await expect(group.locator(".omp-process-group > [data-flip-key]")).toHaveCount(4);
+		await expect(group.locator(".omp-process-group > [data-step-peek]")).toHaveCount(1);
 		await last.locator(".omp-tool-header").press("Enter");
 		await expect(last).toContainText("step 7 output 8", { timeout: 30_000 });
 
@@ -240,8 +255,9 @@ test("live work follows tool kinds and streams output", async () => {
 						card: cards.get(card) ?? -1,
 						header: !!group.querySelector(".omp-work-head, .omp-execution-group-header"),
 						progress,
-						rows: group.querySelectorAll(".omp-process-group > [data-flip-key], .omp-live-step > .omp-work-sub")
-							.length,
+						rows: group.querySelectorAll(
+							".omp-process-group > [data-flip-key]:not([inert]), .omp-live-step > .omp-work-sub",
+						).length,
 						pending: card.hasAttribute("data-pending"),
 						step: card.dataset.surface ?? "",
 					});
