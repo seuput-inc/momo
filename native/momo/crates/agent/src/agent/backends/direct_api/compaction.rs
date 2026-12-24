@@ -240,13 +240,17 @@ impl ContextProjection {
     }
 
     /// The provider counted `prompt` tokens for a request estimated at `estimate`. Small requests say little, and a
-    /// gateway that leaves cached tokens out of its count must not talk the estimate down.
-    pub fn measured(&mut self, prompt: u64, estimate: u64) {
-        // It just took more than it was thought to hold.
-        self.learned.take_if(|(_, window)| *window < prompt);
+    /// gateway that leaves cached tokens out of its count must not talk the estimate down. `true` when it took more
+    /// than its model was thought to hold, so the journal has a window to forget too.
+    pub fn measured(&mut self, prompt: u64, estimate: u64) -> bool {
+        let withdrawn = self
+            .learned
+            .take_if(|(_, window)| *window < prompt)
+            .is_some();
         if prompt >= 2_000 && estimate >= 2_000 {
             self.ratio = Some((prompt as f64 / estimate as f64).clamp(0.75, 4.0));
         }
+        withdrawn
     }
 
     /// The window to plan with: what the catalog says, unless the provider refused less for this model.
@@ -282,9 +286,14 @@ impl ContextProjection {
         let Some(latest) = latest_request(history) else {
             return false;
         };
-        let earlier = history[self.end.max(self.images).min(latest)..latest]
-            .iter()
-            .flat_map(|m| &m.attachments)
+        // The summary may still carry those of the message it was written during.
+        let carried = self
+            .request
+            .filter(|&at| at < latest && at >= self.images && !self.summary.is_empty());
+        let earlier = carried
+            .into_iter()
+            .chain(self.end.max(self.images).min(latest)..latest)
+            .flat_map(|at| &history[at].attachments)
             .any(|a| is_image(a) && a.data_base64.is_some());
         if earlier {
             self.images = latest;
@@ -544,7 +553,9 @@ impl Summarizer<'_> {
         }
         let mut attempt = 0;
         loop {
-            let (tx, mut rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+            let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+            // Outlives the request below, so it hears what a Stop makes the request say last.
+            let mut bill = Bill { rx, usage };
             let stream = async {
                 let tx = tx;
                 self.transport
@@ -555,24 +566,8 @@ impl Summarizer<'_> {
             // stands even if the answer cannot be used or never ends.
             let events = async {
                 let mut refused = None;
-                while let Some(event) = rx.recv().await {
-                    match event {
-                        AgentEvent::Error {
-                            code,
-                            message,
-                            retryable,
-                        } => {
-                            refused = Some(AgentError::Provider {
-                                status: None,
-                                message: format!("{code}: {message}"),
-                                retryable,
-                            });
-                        }
-                        AgentEvent::Usage { usage: reading } if !reading.is_empty() => {
-                            usage.push(reading);
-                        }
-                        _ => {}
-                    }
+                while let Some(event) = bill.rx.recv().await {
+                    refused = bill.take(event).or(refused);
                 }
                 refused
             };
@@ -595,6 +590,42 @@ impl Summarizer<'_> {
                     message: "the summary's answer did not end as one".into(),
                 })
             };
+        }
+    }
+}
+
+/// What a summary's request reports, of which only its usage is kept.
+struct Bill<'u> {
+    rx: mpsc::Receiver<AgentEvent>,
+    usage: &'u mut Vec<TokenUsage>,
+}
+
+impl Bill<'_> {
+    /// Keeps a usage. A refusal comes back as the error it is.
+    fn take(&mut self, event: AgentEvent) -> Option<AgentError> {
+        match event {
+            AgentEvent::Error {
+                code,
+                message,
+                retryable,
+            } => {
+                return Some(AgentError::Provider {
+                    status: None,
+                    message: format!("{code}: {message}"),
+                    retryable,
+                });
+            }
+            AgentEvent::Usage { usage } if !usage.is_empty() => self.usage.push(usage),
+            _ => {}
+        }
+        None
+    }
+}
+
+impl Drop for Bill<'_> {
+    fn drop(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            self.take(event);
         }
     }
 }

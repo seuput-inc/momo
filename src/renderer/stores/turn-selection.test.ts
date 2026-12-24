@@ -401,6 +401,57 @@ describe("a model the conversation outgrew", () => {
 		expect(nextTurn()).toBeNull();
 	});
 
+	it.each([
+		["when it was sent", 0],
+		["and it was sent late into the compaction", 170_000],
+	])("holds a message through a compaction of three minutes, %s", async (_when, sentAfter) => {
+		const answer = Promise.withResolvers<unknown>();
+		const { runtime, sent, apply, pick } = longTab(() => answer.promise);
+		const switched = Promise.withResolvers<boolean>();
+		apply.mockImplementation(() => switched.promise);
+		pick();
+		await settled();
+		vi.useFakeTimers();
+		try {
+			await vi.advanceTimersByTimeAsync(sentAfter);
+			let failure: unknown;
+			const prompt = runtime.command({ type: "prompt", message: "next" }).catch(error => {
+				failure = error;
+			});
+			await vi.advanceTimersByTimeAsync(180_000 - sentAfter);
+			expect(failure).toBeUndefined();
+			answer.resolve({ type: "response", command: "compact", success: true, data: {} });
+			// The switch has its own time to be confirmed, and the message is there for all of it.
+			await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS - 1_000);
+			expect(failure).toBeUndefined();
+			switched.resolve(true);
+			await prompt;
+			expect(failure).toBeUndefined();
+			expect(sent.at(-1)).toBe("prompt");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("still gives a held message up two minutes after the compaction when the switch never answers", async () => {
+		const answer = Promise.withResolvers<unknown>();
+		const { runtime, sent, apply, pick } = longTab(() => answer.promise);
+		apply.mockImplementation(() => new Promise(() => {}));
+		pick();
+		await settled();
+		vi.useFakeTimers();
+		try {
+			const refusal = expect(runtime.command({ type: "prompt", message: "keep" })).rejects.toThrow();
+			await vi.advanceTimersByTimeAsync(180_000);
+			answer.resolve({ type: "response", command: "compact", success: true, data: {} });
+			await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS * 2);
+			await refusal;
+			expect(sent).not.toContain("prompt");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("leaves a pick that fits, the model in use and a backend that takes no such request to switch at once", () => {
 		const { pick, session, sent } = longTab(async () => refused);
 		expect(pick({ ...model, contextWindow: 200_000 })).toBe(false);

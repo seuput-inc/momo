@@ -241,9 +241,14 @@ impl DirectSseParser {
         });
     }
 
+    /// The count the response has given so far and no event has passed on yet.
+    pub fn take_held_usage(&mut self) -> Option<TokenUsage> {
+        self.held_usage.take().filter(|usage| !usage.is_empty())
+    }
+
     /// Passes on the response's held usage once (see [`Self::held_usage`]).
     fn flush_held_usage(&mut self, events: &mut Vec<AgentEvent>) {
-        if let Some(usage) = self.held_usage.take().filter(|usage| !usage.is_empty()) {
+        if let Some(usage) = self.take_held_usage() {
             events.push(AgentEvent::Usage { usage });
         }
     }

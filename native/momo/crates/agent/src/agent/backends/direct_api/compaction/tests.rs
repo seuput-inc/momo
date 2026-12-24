@@ -250,7 +250,8 @@ fn the_providers_count_corrects_the_estimate_and_its_refusal_the_window() {
     assert_eq!(restored.window("m", 1_000_000), 120_000);
     assert_eq!(restored.stated_window("m", None), Some(120_000));
     assert_eq!(restored.stated_window("other", None), None);
-    restored.measured(130_000, 130_000);
+    assert!(!restored.measured(110_000, 110_000));
+    assert!(restored.measured(130_000, 130_000));
     assert_eq!(restored.window("m", 1_000_000), 1_000_000);
 }
 
@@ -599,6 +600,65 @@ async fn the_pictures_of_the_message_being_answered_survive_every_recovery() {
     assert_eq!(last.iter().map(images).sum::<usize>(), shown);
 }
 
+/// The summary carries the picture of the message it was written during. A provider that takes one picture then refuses
+/// the next message's until that older one is gone, however the refusal is worded.
+#[tokio::test]
+async fn an_older_picture_a_summary_carries_makes_room_for_the_new_one() {
+    for refusal in [
+        "too many images: 2 images > 1 maximum",
+        "image_limit_exceeded",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("note.txt"), "line\n".repeat(2_000)).unwrap();
+        let read = scripted_round(&[("r1", "read_file", r#"{"path":"note.txt"}"#)]);
+        // More than a summary leaves as it is, so the summary goes past the message being answered.
+        let why = "to compare it ".repeat(8_000);
+        let input = json!({"path": "note.txt", "why": why}).to_string();
+        let more = scripted_round(&[("r2", "read_file", &input)]);
+        let provider = Provider::new(vec![
+            long("first answer"),
+            Ok(read),
+            Ok(more),
+            too_long(),
+            says("## Goal\\nGo on"),
+            says("a red one"),
+            Err(provider_http_error(400, refusal, None)),
+            says("a blue one"),
+        ]);
+        let adapter = adapter(dir.path(), &provider);
+        let mut session = adapter.start(spec(dir.path())).await.unwrap();
+        send_text(&adapter, &session, "hello").await;
+        finished_turn(session.events_mut().unwrap()).await;
+        let mut events = Vec::new();
+        for (text, picture) in ["what is this", "and this"].into_iter().zip(pictures()) {
+            let mut input = TurnInput::text(text);
+            input.attachments = vec![picture];
+            adapter.send_turn(&session, input).await.unwrap();
+            events = finished_turn(session.events_mut().unwrap()).await;
+        }
+        assert!(
+            matches!(
+                events.last(),
+                Some(AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                })
+            ),
+            "{refusal}: {:?}",
+            reported(&events)
+        );
+        let asked = provider.asked();
+        assert_eq!(asked.len(), 8, "{refusal}");
+        // The summary itself carries the older one: its message is not among the rest any more.
+        let head = asked[6]["messages"][0].to_string();
+        assert!(head.contains(SUMMARY_HEAD) && head.contains("AQ=="));
+        assert!(asked[6].to_string().contains("Ag=="));
+        let resent = asked[7].to_string();
+        assert!(resent.contains(SUMMARY_HEAD) && resent.contains("Ag=="));
+        assert!(!resent.contains("AQ=="));
+    }
+}
+
 #[tokio::test]
 async fn a_message_too_large_by_itself_ends_with_what_to_do_about_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -876,6 +936,38 @@ async fn a_reopened_conversation_reads_the_point_and_the_window_the_live_one_did
 }
 
 #[tokio::test]
+async fn a_window_the_provider_took_back_stays_forgotten_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let refusal = "prompt is too long: 65000 tokens > 60000 maximum";
+    let larger = says("done").map(|body| {
+        let counted = body.replace(r#""input_tokens":"#, r#""input_tokens":7000"#);
+        assert_ne!(counted, body);
+        counted
+    });
+    let provider = Provider::new(vec![
+        long("first answer"),
+        Err(provider_http_error(400, refusal, None)),
+        says("## Goal\\nGo on"),
+        larger,
+    ]);
+    let first = adapter(dir.path(), &provider);
+    let mut session = first.start(spec(dir.path())).await.unwrap();
+    for text in ["earlier", "latest"] {
+        send_text(&first, &session, text).await;
+        finished_turn(session.events_mut().unwrap()).await;
+    }
+    let handle = first.hibernate(&mut session).await.unwrap();
+    let second = adapter(dir.path(), &provider);
+    let session = second.resume(handle, spec(dir.path())).await.unwrap();
+    let runtime = lookup_session(&second.sessions, &session).unwrap();
+    let projection = runtime.projection.relock();
+    let model = default_model(DirectApiProvider::Anthropic).unwrap_or_default();
+    assert_eq!(projection.window(model, 1_000_000), 1_000_000);
+    // What the compaction itself did holds.
+    assert!(!projection.summary.is_empty());
+}
+
+#[tokio::test]
 async fn the_output_a_request_names_is_the_one_its_window_has_room_for() {
     let dir = tempfile::tempdir().unwrap();
     let refusal = "prompt is too long: 9000 tokens > 8192 maximum";
@@ -936,6 +1028,70 @@ async fn stop_ends_a_compaction_and_leaves_the_conversation_as_it_was() {
     finished_turn(session.events_mut().unwrap()).await;
     let sent = provider.messages().pop().unwrap();
     assert!(sent.contains("first answer") && !sent.contains(SUMMARY_HEAD));
+}
+
+/// Answers as `Provider` does, then once more with the prompt's count and nothing after it.
+struct CutShort {
+    provider: Arc<Provider>,
+    counted: tokio::sync::Notify,
+}
+
+impl SseTransport for CutShort {
+    fn stream_round<'a>(
+        &'a self,
+        provider: DirectApiProvider,
+        request: &'a DirectApiHttpRequest,
+        round: u32,
+        tx: &'a mpsc::Sender<AgentEvent>,
+    ) -> BoxFuture<'a, Result<RoundOutcome, AgentError>> {
+        if !self.provider.answers.lock().unwrap().is_empty() {
+            return self.provider.stream_round(provider, request, round, tx);
+        }
+        Box::pin(async move {
+            let mut parser = DirectSseParser::new(provider);
+            let stream = MeteredStream::new(&mut parser, tx).await;
+            stream
+                .parser
+                .feed_str(test_support::COUNTED_PROMPT)
+                .unwrap();
+            self.counted.notify_one();
+            std::future::pending().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_summary_stopped_after_its_prompt_was_counted_is_still_billed() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Provider::new(vec![long("first answer"), says("second answer")]);
+    let transport = Arc::new(CutShort {
+        provider: provider.clone(),
+        counted: tokio::sync::Notify::new(),
+    });
+    let adapter = adapter(dir.path(), &provider).with_transport(transport.clone());
+    let mut session = adapter.start(spec(dir.path())).await.unwrap();
+    for text in ["one", "two"] {
+        send_text(&adapter, &session, text).await;
+        finished_turn(session.events_mut().unwrap()).await;
+    }
+    adapter
+        .send_turn(&session, ask_to_compact(""))
+        .await
+        .unwrap();
+    transport.counted.notified().await;
+    adapter.interrupt(&session).await.unwrap();
+    let events = finished_turn(session.events_mut().unwrap()).await;
+    let billed = events.iter().filter_map(|event| match event {
+        AgentEvent::Usage { usage } => Some((usage.input_tokens, usage.cache_read_tokens)),
+        _ => None,
+    });
+    assert_eq!(billed.collect::<Vec<_>>(), [(20, 900)]);
+    let id = session.resume_handle().unwrap().native_id.clone();
+    let journal = JournalStore::new(dir.path().join("journals"))
+        .load(&id)
+        .unwrap();
+    let last = journal.usage_records.last().unwrap();
+    assert_eq!((last.input_tokens, last.cache_read_tokens), (20, 900));
 }
 
 #[tokio::test]

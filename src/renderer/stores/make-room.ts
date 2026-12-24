@@ -3,6 +3,7 @@ import { runManualMaintenance } from "../lib/messages";
 import { createTabRpc } from "../lib/tab-rpc";
 import type { useSessionStore } from "./session";
 import { sessionRuntime } from "./session-runtime-context";
+import { compactedUntil } from "./tab-ready-gate";
 import { toast, toastError } from "./toast";
 
 /**
@@ -15,7 +16,11 @@ export async function makeRoom(
 ): Promise<boolean> {
 	const runtime = sessionRuntime(tabId);
 	const rpc = runtime ? createTabRpc(runtime.command) : window.omp.rpc;
-	const { response, cancelled, skipped } = await runManualMaintenance("compact", () => rpc.compact(), tabId);
+	// A message held for the switch waits this out too, off its own clock.
+	compactedUntil.set(tabId, Number.POSITIVE_INFINITY);
+	const { response, cancelled, skipped } = await runManualMaintenance("compact", () => rpc.compact(), tabId).finally(
+		() => compactedUntil.set(tabId, Date.now()),
+	);
 	if (cancelled) toast({ variant: "info", message: translate("command.compactCancelled") });
 	else if (session.getState().isCompacting)
 		// It outlived the wait for its answer. The switch did not happen, whatever the compaction still does.

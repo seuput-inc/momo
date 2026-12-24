@@ -1502,6 +1502,31 @@ impl SseTransport for HyperSseTransport {
     }
 }
 
+/// A response being read. Its provider bills the prompt from the first event on, while the parser holds the count until
+/// the response settles it. A Stop, a steer or a lost connection drops the read wherever it waits, so what is held then
+/// goes out here, into a place in the queue that was kept from the start.
+struct MeteredStream<'p> {
+    parser: &'p mut DirectSseParser,
+    slot: Option<mpsc::OwnedPermit<AgentEvent>>,
+}
+
+impl<'p> MeteredStream<'p> {
+    async fn new(parser: &'p mut DirectSseParser, tx: &mpsc::Sender<AgentEvent>) -> Self {
+        let slot = tx.clone().reserve_owned().await.ok();
+        Self { parser, slot }
+    }
+}
+
+impl Drop for MeteredStream<'_> {
+    fn drop(&mut self) {
+        if let Some(usage) = self.parser.take_held_usage()
+            && let Some(slot) = self.slot.take()
+        {
+            slot.send(AgentEvent::Usage { usage });
+        }
+    }
+}
+
 /// Drives raw SSE byte chunks through [`DirectSseParser`] and [`RoundCollector`], returning the
 /// full [`RoundOutcome`] including assembled tool calls.
 pub async fn drive_sse_round<I>(
@@ -1513,15 +1538,16 @@ pub async fn drive_sse_round<I>(
 where
     I: IntoIterator<Item = Vec<u8>>,
 {
+    let stream = MeteredStream::new(parser, tx).await;
     let mut collector = RoundCollector::new(round);
     for chunk in chunks {
-        for event in parser.feed_bytes(&chunk)? {
+        for event in stream.parser.feed_bytes(&chunk)? {
             if !collector.accept(event, tx).await {
                 return Ok(collector.into_outcome());
             }
         }
     }
-    for event in parser.finish()? {
+    for event in stream.parser.finish()? {
         if !collector.accept(event, tx).await {
             break;
         }
@@ -1594,6 +1620,7 @@ async fn stream_http_sse(
         return Err(provider_http_error(status.as_u16(), &detail, retry_after));
     }
 
+    let stream = MeteredStream::new(parser, tx).await;
     let mut collector = RoundCollector::new(round);
     while let Some(frame_result) = body.frame().await {
         let frame = frame_result.map_err(|error| AgentError::Transport {
@@ -1602,13 +1629,13 @@ async fn stream_http_sse(
         let Ok(chunk) = frame.into_data() else {
             continue;
         };
-        for event in parser.feed_bytes(&chunk)? {
+        for event in stream.parser.feed_bytes(&chunk)? {
             if !collector.accept(event, tx).await {
                 return Ok(collector.into_outcome());
             }
         }
     }
-    for event in parser.finish()? {
+    for event in stream.parser.finish()? {
         if !collector.accept(event, tx).await {
             break;
         }
@@ -3373,6 +3400,12 @@ impl AgentAdapter for DirectApiAdapter {
                                 .journal(move |rt| rt.record_compaction(learned, &[], None))
                                 .await;
                         }
+                        if !usage.is_empty() {
+                            // Refused in the stream, after the prompt was counted.
+                            let _ = runtime_bg
+                                .journal(move |rt| rt.record_step(None, &usage, false, None))
+                                .await;
+                        }
                         recoveries += 1;
                         refused = Some((need, event.clone()));
                         // The provider may have announced the turn before it refused.
@@ -3491,12 +3524,11 @@ impl AgentAdapter for DirectApiAdapter {
                             reading,
                         )
                     });
-                    if let Some(prompt) = counted.max() {
-                        runtime_bg
-                            .projection
-                            .relock()
-                            .measured(prompt, sent_estimate);
-                    }
+                    let withdrawn = counted.max().and_then(|prompt| {
+                        let mut projection = runtime_bg.projection.relock();
+                        let withdrawn = projection.measured(prompt, sent_estimate);
+                        withdrawn.then(|| projection.clone())
+                    });
                     for reading in &mut usage {
                         if reading.model.is_none() {
                             reading.model.clone_from(&reply_model);
@@ -3512,6 +3544,12 @@ impl AgentAdapter for DirectApiAdapter {
                     } else {
                         Ok(0)
                     };
+                    if let Some(projection) = withdrawn {
+                        // Else a reopened conversation would plan with it again. Not worth a failed turn.
+                        let _ = runtime_bg
+                            .journal(move |rt| rt.record_compaction(projection, &[], None))
+                            .await;
+                    }
                     if cancelled {
                         // record_end retries any unwritten response in its durable batch.
                         runtime_bg.finish_interrupted(&input).await;
@@ -4395,6 +4433,13 @@ pub mod test_support {
 
     use super::*;
 
+    /// The first event of an Anthropic answer: the prompt is counted, nothing is said yet.
+    pub const COUNTED_PROMPT: &str = concat!(
+        "event: message_start\n",
+        r#"data: {"type":"message_start","message":{"id":"m","model":"claude-sonnet-4-6","usage":{"input_tokens":20,"cache_read_input_tokens":900,"output_tokens":1}}}"#,
+        "\n\n"
+    );
+
     /// An SSE body that stops after usage and a text delta, before message_stop.
     pub struct PartialStream {
         pub fail: bool,
@@ -4585,6 +4630,74 @@ pub mod tests {
                 .unwrap()
                 .starts_with("agent-2 notes 0\n\nwork in ")
         );
+    }
+
+    #[tokio::test]
+    async fn a_prompt_counted_before_a_stop_or_a_lost_connection_is_billed_once() {
+        use tokio::io::AsyncWriteExt;
+        for lost in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let (hang_up, hung_up) = oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                crate::http::test_support::read_request(&mut socket).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n";
+                let answer = [head, test_support::COUNTED_PROMPT].concat();
+                socket.write_all(answer.as_bytes()).await.unwrap();
+                let _ = hung_up.await;
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let adapter =
+                DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                    .with_api_key("key")
+                    .with_journal_dir(dir.path().join("journals"));
+            let mut spec = SessionSpec::new("cut", dir.path());
+            spec.api_config = Some(DirectApiConfig {
+                provider: DirectApiProvider::Anthropic,
+                base_url: Some(url),
+                api_key_env: None,
+                max_output_tokens: None,
+                max_tool_rounds: None,
+            });
+            let mut session = adapter.start(spec).await.unwrap();
+            send_text(&adapter, &session, "go").await;
+            let events = session.events_mut().unwrap();
+            // Heard, so the count is in too.
+            while let Some(event) = events.recv().await {
+                if matches!(event, AgentEvent::TurnStarted { .. }) {
+                    break;
+                }
+            }
+            if lost {
+                hang_up.send(()).unwrap();
+            } else {
+                adapter.interrupt(&session).await.unwrap();
+            }
+            let events = finished_turn(session.events_mut().unwrap()).await;
+            let ended = if lost {
+                TurnFinishReason::Error
+            } else {
+                TurnFinishReason::Interrupted
+            };
+            assert!(
+                matches!(events.last(), Some(AgentEvent::TurnFinished { reason, .. }) if *reason == ended),
+                "{events:?}"
+            );
+            let billed = events.iter().filter_map(|event| match event {
+                AgentEvent::Usage { usage } => Some((usage.input_tokens, usage.cache_read_tokens)),
+                _ => None,
+            });
+            assert_eq!(billed.collect::<Vec<_>>(), [(20, 900)], "lost {lost}");
+            let id = session.resume_handle().unwrap().native_id.clone();
+            let journal = JournalStore::new(dir.path().join("journals"))
+                .load(&id)
+                .unwrap();
+            let kept = journal.usage_records.iter();
+            let kept = kept.map(|usage| (usage.input_tokens, usage.cache_read_tokens));
+            assert_eq!(kept.collect::<Vec<_>>(), [(20, 900)], "lost {lost}");
+            server.abort();
+        }
     }
 
     #[tokio::test]
