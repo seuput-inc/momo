@@ -22,6 +22,7 @@ import {
 	hydrateTabSession,
 	installTranscriptSeeding,
 	keepRowsForRestart,
+	recoverTabSession,
 	supersedeTabHydration,
 } from "./session-hydration";
 
@@ -381,6 +382,11 @@ describe("rows on screen", () => {
 		answered = new Error("refused");
 		await hydrateTabSession("t");
 		state = { sessionId: "sid", messageCount: 0 };
+		await read([]);
+		await read([]);
+		// The same for one the recovery after a dropped link made, which leaves the pane as it is.
+		answered = new Error("refused");
+		expect(await recoverTabSession("t")).toBe(false);
 		await read([]);
 		await read([]);
 		keepRowsForRestart("t");

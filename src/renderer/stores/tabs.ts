@@ -496,15 +496,18 @@ let ratioFlushTimer: ReturnType<typeof setTimeout> | null = null;
  * FOCUSED runtime and pollute a live session, and ensureTabRuntime would
  * resurrect a ghost runtime with no store cleanup path. An explicit reattach
  * to a shared tab can bring back the owner's id after a fresh list confirms it.
+ * Each closed tab's id with who let go of it: `person`, or the newest pick (`picks`) when it went by itself on screen
+ * (a paired host refused it), -1 when it went off screen.
  */
-const closedTabIds = new Set<string>();
+const closedTabIds = new Map<string, "person" | number>();
 /** A frame of a tab closed this many tabs ago is long delivered. */
 export const CLOSED_TAB_IDS_KEPT = 1000;
 
-function noteTabClosed(id: string): void {
+function noteTabClosed(id: string, byPerson = false): void {
+	const known = closedTabIds.get(id);
 	closedTabIds.delete(id);
-	closedTabIds.add(id);
-	const [oldest] = closedTabIds;
+	closedTabIds.set(id, byPerson ? "person" : (known ?? (useTabsStore.getState().activeTabId === id ? picks : -1)));
+	const [oldest] = closedTabIds.keys();
 	if (closedTabIds.size > CLOSED_TAB_IDS_KEPT && oldest !== undefined) closedTabIds.delete(oldest);
 }
 
@@ -679,6 +682,12 @@ function routeTabView(focusedTabId: string, visibleTabIds: string[], split?: Spl
 	};
 	routingChain = request.then(answered, answered);
 	return request;
+}
+
+/** Tell main of a change to the panes the window already shows. One main refuses or fails gives way to main's own view. */
+async function routePanes(focusedTabId: string, visible: string[], split: SplitLayout | null): Promise<void> {
+	if (!(await routeTabView(focusedTabId, visible, split).catch(() => false)))
+		await useTabsStore.getState().reconcileTabs();
 }
 
 /** The window's split holds a pane of `view` (on screen or remembered): the Files editor and Preview live there. */
@@ -2254,7 +2263,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		}
 		layoutVersion += 1;
 		set({ split, rememberedSplits: next.remembered });
-		await routeTabView(owner, splitTabIds(split), split).catch(() => get().reconcileTabs());
+		await routePanes(owner, splitTabIds(split), split);
 	},
 
 	movePane: async (key, targetKey, placement) => {
@@ -2270,7 +2279,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			await get().switchTab(leaf.tabId);
 			return;
 		}
-		await routeTabView(leaf.tabId, splitTabIds(split), split).catch(() => get().reconcileTabs());
+		await routePanes(leaf.tabId, splitTabIds(split), split);
 	},
 
 	focusPane: async key => {
@@ -2306,7 +2315,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		if (!files || !state.activeTabId) return;
 		layoutVersion += 1;
 		set({ rememberedSplits: withoutRememberedLeaves(state.rememberedSplits, new Set([leafKey(files)])) });
-		await routeTabView(state.activeTabId, visibleTabIds(state), state.split).catch(() => get().reconcileTabs());
+		await routePanes(state.activeTabId, visibleTabIds(state), state.split);
 	},
 
 	removePane: key => get().removePanes([key]),
@@ -2422,10 +2431,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			ratioFlushTimer = null;
 			const current = get();
 			if (!current.split || !current.activeTabId) return;
-			void routeTabView(current.activeTabId, splitTabIds(current.split), current.split).catch(() => {
-				// Stale ratio flush (window closing, tab gone) — the next
-				// reconcile re-converges the real view state.
-			});
+			// A failed read of main's view (the window closing) leaves it to the next reconcile.
+			void routePanes(current.activeTabId, splitTabIds(current.split), current.split).catch(() => undefined);
 		}, 250);
 	},
 
@@ -2434,6 +2441,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const opening = state.tabs.some(tab => tab.id === id && tab.opening) ? openings.get(id) : undefined;
 		if (opening) {
 			opening.cancelled = true;
+			noteTabClosed(id, true);
 			return abandonOpening(id);
 		}
 		const refusal = closeRefusal(state, id);
@@ -2515,7 +2523,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					closedTabs,
 				};
 			});
-			noteTabClosed(id);
+			noteTabClosed(id, true);
 		};
 		if (!rejectIfBusy) {
 			const held = useUiStore.getState().pendingFileSwitch;
@@ -2641,7 +2649,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					if (failure !== null) toastError({ title: translate("tabs.closeFailed"), error: failure });
 					return false;
 				}
-				noteTabClosed(tab.id);
+				noteTabClosed(tab.id, true);
 				dropTab(tab.id);
 				let spawnError: unknown = null;
 				const openReplacement = () =>
@@ -2773,7 +2781,11 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	applyTabList: async (list, closed, shown) => {
 		const before = get();
 		const asked = picks;
-		const calledOff = closed?.some(isTabClosed);
+		// Tabs this window let go of before main said why: the person closed one, or its route found it gone.
+		const letGoBefore = (closed ?? []).flatMap(id => closedTabIds.get(id) ?? []);
+		const calledOff = letGoBefore.includes("person");
+		const wentByItself = letGoBefore.length > 0 && !calledOff;
+		const movedOn = wentByItself && letGoBefore.some(pick => pick !== picks);
 		for (const id of closed ?? []) {
 			const tab = get().tabs.find(entry => entry.id === id);
 			if (tab && !tab.shared)
@@ -2836,11 +2848,11 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const waits =
 				!closed?.length ||
 				closed.includes(before.activeTabId ?? "") ||
-				(!inStrip && !calledOff && (picture ? picture === active : !active?.opening));
+				(!inStrip && !calledOff && !movedOn && (picture ? picture === active : !active?.opening));
 			if (picks === asked && waits) {
 				useUiStore.getState().closeDestination();
 				await unpicked(() => get().switchTab(tabId));
-			} else if (inStrip)
+			} else if (inStrip || wentByItself)
 				// The person went on to another tab: this one takes the closed one's place in the strip only.
 				set(state => ({ tabs: state.tabs.map(tab => (tab.id === tabId ? revealedTab(tab) : tab)) }));
 			// Nobody waits for it: the person closed the tab it stands for before main knew who holds the session.

@@ -340,9 +340,24 @@ describe("the person's newest pick", () => {
 		list = [real("home", { active: true, visible: true, split: layout }), real("side", { visible: true })];
 		await state().reconcileTabs();
 		setActive.mockResolvedValueOnce(false);
-		vi.spyOn(window.omp.tabs, "setView").mockResolvedValueOnce(false);
+		const setView = vi.spyOn(window.omp.tabs, "setView").mockResolvedValueOnce(false);
 		await state().removePane("side");
 		expect(state().split).toMatchObject(layout);
+
+		setView.mockResolvedValueOnce(false);
+		await state().movePane("home", "side", "bottom");
+		expect(state().split).toEqual(layout);
+
+		vi.useFakeTimers();
+		try {
+			setView.mockResolvedValueOnce(false);
+			state().setSplitRatio(0.7);
+			expect(state().split?.ratio).toBe(0.7);
+			await vi.advanceTimersByTimeAsync(300);
+			expect(state().split).toEqual(layout);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("is not left for a start tab when the last real tab goes on the host while it opens", async () => {
@@ -483,6 +498,33 @@ describe("an open called off that led to another window's tab", () => {
 		expect(close).toHaveBeenCalledExactlyOnceWith("owner");
 		expect(state().activeTabId).toBe("home");
 		expect(ids()).toEqual(["home"]);
+	});
+
+	it("keeps the view when the host closed the tab first and nobody called it off", async () => {
+		const joined = { tabId: "owner", joined: true } as const;
+		for (const next of [undefined, "side"]) {
+			const side: SessionTab = { id: "side", cwd: "/p", status: "ready", kind: "agent", unreadDone: false };
+			useTabsStore.setState(now => ({
+				tabs: [...now.tabs.filter(tab => tab.id === "home"), side],
+				activeTabId: "home",
+			}));
+			const opened = open("/s/a.jsonl");
+			const { id } = active();
+			// Main refused it by now: its route finds it gone before the list that says why.
+			list = list.filter(info => info.tabId !== "owner");
+			setActive.mockResolvedValueOnce(false);
+			answers.at(-1)?.resolve({ tabId: id, cwd: "/p" });
+			expect(await opened).toBeNull();
+			expect(ids()).not.toContain(id);
+			if (next) await state().switchTab(next);
+			list = [...list, { ...owner, sessionPath: "/s/a.jsonl" }];
+			await state().applyTabList(list);
+			await state().applyTabList(list, [id], joined);
+			expect(close).not.toHaveBeenCalled();
+			// The window goes there only while the person did not go on to another tab; its chip stays either way.
+			expect(state().activeTabId).toBe(next ?? "owner");
+			expect(state().tabs.find(tab => tab.id === "owner")?.stripVisible).toBe(true);
+		}
 	});
 
 	it("is through before the same session is asked for again", async () => {

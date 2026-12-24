@@ -675,6 +675,12 @@ const EMPTY_PAGES_BELIEVED = 3;
  */
 const emptyPages = new WeakMap<StoreApi<MessagesStore>, { agreed: number; doubted: number }>();
 
+/** A read that failed is no answer: the empty pages before it are not in a row with the next one. */
+function breakEmptyPages(messages: StoreApi<MessagesStore> | null | undefined): void {
+	if (messages && (messages.getState().restoredAt !== null || emptyPages.has(messages)))
+		emptyPages.set(messages, { agreed: 0, doubted: 0 });
+}
+
 /**
  * What an empty page over a conversation on screen means (#1009). `empty`: the state read beside it says the session
  * holds nothing (cleared, rewound) or is another one. Over rows waiting for a read (a restarted agent may answer before
@@ -796,9 +802,7 @@ function commitHydration({
 			reportRuntimeError("background-task", messagesResult.status === "rejected" ? messagesResult.reason : reason, {
 				details: { task: "transcript-tail", code: (failed && !failed.success && failed.code) || null },
 			});
-		// A page that did not come is no answer: the empty ones before it are not in a row with the next.
-		if (messages && !emptyPage && (messages.getState().restoredAt !== null || emptyPages.has(messages)))
-			emptyPages.set(messages, { agreed: 0, doubted: 0 });
+		if (!emptyPage) breakEmptyPages(messages);
 		// The "updating" hint never outlives the read. No page of the transcript is on screen: the failure is shown with
 		// Retry, never an empty session and never a seed's last rows as the whole conversation. The liveness probe asks
 		// again too (`showsUnreadRows`).
@@ -1264,6 +1268,7 @@ async function loadTabSession(
 	const held = stores.messages?.getState();
 	const neverRead = !!held && !held.historyRead && held.pageError === null && held.messages.length === 0;
 	if (readOnly && !coreOk && !neverRead) {
+		breakEmptyPages(stores.messages);
 		await subagentsResult;
 		await secondaryResult;
 		return false;
