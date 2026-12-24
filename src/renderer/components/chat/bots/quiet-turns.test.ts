@@ -382,6 +382,9 @@ describe("tokens a model leaves after its marker (#1007)", () => {
 			answer("~~~\nNO_REPLY", "~~~"),
 			answer("NO_REPLY", "Build is green."),
 			answer("NO_", "REPLY 折", "叠"),
+			answer(">", "NO_REPLY"),
+			answer(">", "**", "NO_REPLY**"),
+			answer("예시입니다.\n\n>", "NO_REPLY 折"),
 		]) {
 			expect(withoutNoReply(said), JSON.stringify(said.content)).toBe(said);
 			const texts = (said.content as { text: string }[]).map(block => block.text);
@@ -396,12 +399,25 @@ describe("tokens a model leaves after its marker (#1007)", () => {
 		for (const text of cases.quiet.filter(text => text !== "NO_REPLY折"))
 			for (let cut = 1; cut < text.length; cut++) {
 				const left = withoutNoReply(answer(text.slice(0, cut), text.slice(cut)));
-				expect(JSON.stringify(left), `${JSON.stringify(text)} cut at ${cut}`).not.toMatch(/REPLY|折/);
+				const body = ((left?.content ?? []) as { text: string }[]).map(block => block.text).join("");
+				expect(body, `${JSON.stringify(text)} cut at ${cut}`).toBe(withoutNoReplyTail(text));
+				expect(left === null, `${JSON.stringify(text)} cut at ${cut}`).toBe(body === "");
 			}
 		expect(withoutNoReply(answer("Build is green.", "NO_REPLY 折", "\n\n折"))).toEqual(answer("Build is green."));
 		expect(withoutNoReply(answer("NO_REPLY", "Build is green.\nNO_REPLY 折"))).toEqual(
 			answer("NO_REPLY", "Build is green."),
 		);
+	});
+	it("leaves exactly the words before the marker of every shared quiet case", () => {
+		for (const text of cases.quiet) {
+			const body = text.startsWith("Checked the feed.")
+				? "Checked the feed."
+				: text.startsWith("Nothing new.")
+					? "Nothing new."
+					: "";
+			expect(withoutNoReplyTail(text), JSON.stringify(text)).toBe(body);
+			expect(withoutNoReplyTail(text, true), JSON.stringify(text)).toBe(body);
+		}
 	});
 	it("holds a lone letter on a later line while it streams, and shows it once the answer ends", () => {
 		expect(withoutNoReplyTail("NO_REPLY\n\n折", true)).toBe("");

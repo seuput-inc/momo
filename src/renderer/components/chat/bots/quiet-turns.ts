@@ -30,9 +30,9 @@ export function isSettledAnswer(message: AgentMessage, ends: ReadonlySet<string>
 function startsApart(text: string, line: number, seam: number, seams: readonly number[]): boolean {
 	const left = text.slice(line, seam);
 	if (markerStart(text.slice(0, seam), seams) >= 0) return true;
-	// A blank at the seam, an opening `**` or an open code span means one sentence, cut in two.
+	// A blank at the seam, a quote's or another line mark, an opening `**` or an open code span means one line, cut in two.
 	return (
-		!/(?:^|[\s\u0085])[*_`~]*$/.test(left) &&
+		!/(?:^|[\s\u0085>#-])[*_`~]*$/.test(left) &&
 		!/^[\s\u0085]/.test(text.slice(seam)) &&
 		left.split("`").length % 2 === 1
 	);
