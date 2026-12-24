@@ -21,7 +21,7 @@ use super::super::host::Deadline;
 use super::super::types::{ControlTab, RoomArgs};
 use super::bots::new_id;
 use super::bots_share::AskedRoom;
-use super::room_runs::{Said, goes_on};
+use super::room_runs::{Said, asked_by, goes_on};
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{MEMBERS_MAX, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
@@ -502,7 +502,7 @@ impl AgentControl {
             .cloned()
         else {
             if let Some(asked) = away.iter().find(|asked| named(&asked.room, &asked.name)) {
-                return self.room_tool_away(&bot, asked, &args).await;
+                return self.room_tool_away(&bot, caller, asked, &args).await;
             }
             return fail(format!(
                 "You are in no group \"{key}\". momo_room {{\"action\":\"list\"}} lists yours."
@@ -536,7 +536,7 @@ impl AgentControl {
             "post" => {
                 let text = post_text(args.text.as_deref())?;
                 let said = match (&bot.device, own) {
-                    (Some(_), _) => Said::Remote,
+                    (Some(device), _) => self.said_by_remote(device, caller),
                     (None, true) => Said::During,
                     (None, false) if self.speaks_for_a_group(&bot.id, caller) => Said::Elsewhere,
                     (None, false) => Said::Unasked,
@@ -563,24 +563,47 @@ impl AgentControl {
         }
     }
 
+    /// Where a post of the chat `caller` comes from, a chat of paired host `device`'s bot that this computer holds: only
+    /// its home chat answers this computer's groups. A chat for a group of that host asks nobody here.
+    fn said_by_remote(&self, device: &str, caller: &ControlTab) -> Said {
+        let bot = self.across().copies.bot_in_folder(device, &caller.cwd);
+        let (Some(bot), Some(path)) = (bot, caller.session_path.as_deref()) else {
+            return Said::Elsewhere;
+        };
+        let room_chat = bot["roomChats"]
+            .as_array()
+            .is_some_and(|chats| chats.iter().any(|chat| chat == path));
+        if room_chat {
+            Said::Elsewhere
+        } else if bot["home"] == path {
+            Said::Remote
+        } else {
+            Said::Unasked
+        }
+    }
+
     /// Whether the chat `caller` of this computer's bot answers for a group: a room chat (whether or not that group is
-    /// still there), one without a file to tell by, or the home chat while the turn a paired device's group asked runs.
+    /// still there), one without a file to tell by, or the chat a paired device's group asked, while that turn runs.
     fn speaks_for_a_group(&self, bot: &str, caller: &ControlTab) -> bool {
         let Some(path) = caller.session_path.as_deref() else {
             return true;
         };
-        let (room_chat, home) = {
-            let bots = self.bots();
-            let Some(bot) = bots.find(bot) else {
-                return true;
-            };
-            (bot.is_room_chat(path), bot.home.as_deref() == Some(path))
-        };
-        room_chat || home && self.across().hands_off(bot, caller.last_run.as_ref())
+        let room_chat = self
+            .bots()
+            .find(bot)
+            .is_none_or(|bot| bot.is_room_chat(path));
+        room_chat || self.across().hands_off(bot, path, caller.last_run.as_ref())
     }
 
-    /// `momo_room` on a group of a paired device: a post goes back to that device, which holds the room.
-    async fn room_tool_away(&self, bot: &Member, asked: &AskedRoom, args: &RoomArgs) -> R<String> {
+    /// `momo_room` on a group of a paired device: a post goes back to that device, which holds the room, with the
+    /// question it answers, or word that it answers none (`said`).
+    async fn room_tool_away(
+        &self,
+        bot: &Member,
+        caller: &ControlTab,
+        asked: &AskedRoom,
+        args: &RoomArgs,
+    ) -> R<String> {
         match args.action.as_str() {
             "read" => fail(format!(
                 "The group {} is on {}: each question to you brings its posts since you last answered.",
@@ -588,12 +611,24 @@ impl AgentControl {
             )),
             "post" => {
                 let text = post_text(args.text.as_deref())?;
-                let post = json!({
+                let mut post = json!({
                     "room": asked.room,
                     "bot": bot.id,
                     "text": text,
                     "id": new_id("post"),
                 });
+                let last = caller.last_run.as_ref();
+                let answers = caller
+                    .session_path
+                    .as_deref()
+                    .and_then(|chat| self.across().answers(&bot.id, &asked.room, chat, last));
+                let elsewhere = answers.is_none() && self.speaks_for_a_group(&bot.id, caller);
+                match answers {
+                    Some(mail) => post["mailId"] = json!(mail),
+                    None => {
+                        post["said"] = json!(if elsewhere { "elsewhere" } else { "unasked" });
+                    }
+                }
                 if !self.host.room_post_to(&asked.device, &post).await? {
                     return fail(format!(
                         "{} is not connected: post again once it is.",
@@ -601,8 +636,14 @@ impl AgentControl {
                     ));
                 }
                 Ok(format!(
-                    "Posted in {} on {}.",
-                    asked.name, asked.device_name
+                    "Posted in {} on {}.{}",
+                    asked.name,
+                    asked.device_name,
+                    if elsewhere {
+                        " A post from another group's question asks nobody."
+                    } else {
+                        ""
+                    }
                 ))
             }
             other => fail(format!("momo_room has no action {other}.")),
@@ -610,7 +651,8 @@ impl AgentControl {
     }
 
     /// A paired host's bot posted in one of this computer's groups (`host.bots.roomPost`, told by main as
-    /// `botsRoomPost {device, room, bot, text, id}`): kept as that member's post, once by its id.
+    /// `botsRoomPost {device, room, bot, text, id, mailId?, said?}`): kept as that member's post, once by its id. It
+    /// answers the question `mailId`, or none (`said`); a host that names neither is an older one.
     pub async fn bots_room_post(&self, post: &Value) -> R<Value> {
         let text = |key: &str| post.get(key).and_then(Value::as_str).unwrap_or("");
         let Some(room) = self.rooms().find(text("room")).cloned() else {
@@ -623,71 +665,14 @@ impl AgentControl {
         };
         let body = post_text(Some(text("text")))?;
         let id = Some(text("id").to_owned()).filter(|id| !id.is_empty());
-        self.member_post(&room.id, &member, body, id, Said::Remote)?;
+        let said = match (text("mailId"), text("said")) {
+            ("", "") => Said::Remote,
+            ("", "unasked") => Said::Unasked,
+            // A question the room no longer keeps has no budget to hand on with.
+            (mail, _) => asked_by(&room, &member.id, mail).map_or(Said::Elsewhere, Said::Answer),
+        };
+        self.member_post(&room.id, &member, body, id, said)?;
         Ok(json!({ "posted": true }))
-    }
-
-    /// A paired device's group asks one of this computer's bots (`roomAsk {id, room, roomName, mailId, text}`): the
-    /// question goes to the bot's home chat here as the device's own room would put it, and the bot's post to that
-    /// room goes back to the device (`AskedRoom`). The same mail id asked again is handed over once.
-    pub async fn room_ask_here(
-        &self,
-        request: &Value,
-        device: &str,
-        device_name: &str,
-    ) -> R<Value> {
-        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
-        let bot = self.bot_named(text("id"))?;
-        let home = Self::message_home(&bot, Some(device), Some(device_name))?;
-        let (room, name) = (text("room"), text("roomName"));
-        if room.is_empty() || text("mailId").is_empty() {
-            return fail("roomAsk needs room and mailId.");
-        }
-        let tab = self.chat_tab(home);
-        let busy = tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab));
-        self.across().remember(AskedRoom {
-            turns: 1 + u8::from(busy),
-            own: !busy,
-            last: tab.and_then(|tab| tab.last_run),
-            bot: bot.id.clone(),
-            room: room.to_owned(),
-            name: name.to_owned(),
-            device: device.to_owned(),
-            device_name: device_name.to_owned(),
-        });
-        let from = format!("the group {name} on {device_name}");
-        let mut mail = room_mail(text("mailId"), &from, text("text"), self.now());
-        mail.instruction = Some(format!(
-            "Answer in the room with momo_room {{\"action\":\"post\",\"room\":\"{room}\",\"text\":…}}; post nothing when you have nothing to add."
-        ));
-        self.mail_session(home, mail, true).await;
-        Ok(json!({ "asked": true }))
-    }
-
-    /// A paired device stopped its group (`roomAskStop {id, room, mailId}`): a question still waiting here is withdrawn,
-    /// and the home chat's turn stops only while it is the one that question went into.
-    pub async fn room_ask_stop(&self, request: &Value) -> R<Value> {
-        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
-        let bot = self.bot_named(text("id"))?;
-        let _ = self.host.fresh().await;
-        if let Some(home) = bot.home.as_deref() {
-            let waits = self
-                .host
-                .outbox()
-                .filter(|outbox| outbox.holds(text("mailId")));
-            if let Some(outbox) = waits {
-                outbox.discard(text("mailId"));
-                return Ok(json!({ "stopped": true }));
-            }
-            let last = self.chat_tab(home).and_then(|tab| tab.last_run);
-            let started = self
-                .across()
-                .started_by(&bot.id, text("room"), last.as_ref());
-            if started {
-                self.stop_chat(home).await;
-            }
-        }
-        Ok(json!({ "stopped": true }))
     }
 }
 

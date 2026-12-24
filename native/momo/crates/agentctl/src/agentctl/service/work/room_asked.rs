@@ -1,0 +1,295 @@
+//! A paired device's group asks one of this computer's bots (control-tools.md › Bots, items and rooms › Groups and
+//! rooms, a paired host's bot as a member). The question goes to the bot's home chat, waits in the mail outbox like any
+//! mail and is kept in `Across.asked`, by which the bot's post finds its way back. The device sends a bot its next
+//! question once `roomAskState` says the turn of the one before is over (`room_runs.rs` `room_watch`), so it waits
+//! for no word this computer could lose.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::super::AgentControl;
+use super::super::fail::{R, fail};
+use super::super::host::for_session;
+use super::super::types::RunOutcome;
+use super::bots::{WAKING, session_mail_details};
+use super::bots_share::{AskedRoom, Fate};
+use super::room_runs::{INTERRUPTED, STOP_WATCH_MS, goes_on};
+use super::rooms::room_mail;
+use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
+use crate::agentctl::rules::mail::mail_text;
+
+/// The field of a question's mail that names its place (`AwayAsk`).
+const AWAY_FIELD: &str = "roomAway";
+
+/// Whose question a mail in the outbox is: a device's group's to a bot of this computer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AwayAsk {
+    room: String,
+    bot: String,
+}
+
+impl AwayAsk {
+    pub(super) fn of(mail: &OutboxMail) -> Option<AwayAsk> {
+        serde_json::from_value(mail.details.get(AWAY_FIELD)?.clone()).ok()
+    }
+}
+
+impl AgentControl {
+    /// A paired device's group asks one of this computer's bots (`roomAsk {id, room, roomName, mailId, text}`): the
+    /// question goes to the bot's home chat here as the device's own room would put it, and the bot's post to that
+    /// room goes back to the device (`AskedRoom`). The same mail id asked again is handed over once.
+    pub async fn room_ask_here(
+        &self,
+        request: &Value,
+        device: &str,
+        device_name: &str,
+    ) -> R<Value> {
+        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
+        let bot = self.bot_named(text("id"))?;
+        let home = Self::message_home(&bot, Some(device), Some(device_name))?;
+        let (room, name) = (text("room"), text("roomName"));
+        if room.is_empty() || text("mailId").is_empty() {
+            return fail("roomAsk needs room and mailId.");
+        }
+        self.across().remember(
+            AskedRoom {
+                bot: bot.id.clone(),
+                room: room.to_owned(),
+                name: name.to_owned(),
+                device: device.to_owned(),
+                device_name: device_name.to_owned(),
+                turns: Vec::new(),
+            },
+            text("mailId"),
+            home,
+        );
+        let from = format!("the group {name} on {device_name}");
+        let mut mail = room_mail(text("mailId"), &from, text("text"), self.now());
+        mail.instruction = Some(format!(
+            "Answer in the room with momo_room {{\"action\":\"post\",\"room\":\"{room}\",\"text\":…}}; post nothing when you have nothing to add."
+        ));
+        let asked = AwayAsk {
+            room: room.to_owned(),
+            bot: bot.id.clone(),
+        };
+        let mut details = session_mail_details(&mail, home);
+        details[AWAY_FIELD] = json!(asked);
+        let kept = OutboxMail {
+            id: mail.id.clone(),
+            session_path: home.to_owned(),
+            device: None,
+            from: None,
+            from_device: None,
+            content: mail_text(&mail),
+            details,
+            delivery: WAKING,
+            attachments: None,
+            attachments_corrupt: false,
+            at: mail.at,
+        };
+        // Kept first and sent from there, now or by a later pass: a stop has one place to take it back from.
+        if let Some(outbox) = self.host.outbox() {
+            outbox.keep(kept.clone());
+        }
+        match self.reach_chat(home, None).await {
+            Ok(Some(tab)) => {
+                if let Some(answer) = self.away_redeliver(&asked, &tab, &kept).await
+                    && answer.duplicate
+                    && answer.journaled
+                    && let Some(outbox) = self.host.outbox()
+                {
+                    outbox.settle(&kept.id);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("[bots] could not reach {home}: {}", error.message()),
+        }
+        Ok(json!({ "asked": true }))
+    }
+
+    /// Hands a device's kept question to the tab `tab_id` of its chat. None: it waits on, for a chat that sleeps or for
+    /// the end of a turn the device stopped (its gate is held), or it was stopped.
+    pub(super) async fn away_redeliver(
+        &self,
+        asked: &AwayAsk,
+        tab_id: &str,
+        mail: &OutboxMail,
+    ) -> Option<MailAnswer> {
+        let gate = self.room_gate(&asked.room, &asked.bot);
+        let _entry = gate.try_lock().ok()?;
+        let chat = &mail.session_path;
+        if self.host.holds(chat, None) || self.host.start_for_mail(tab_id, mail.delivery) {
+            return None;
+        }
+        let tab = self.chat_tab(chat);
+        let busy = tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab));
+        let before = tab.and_then(|tab| tab.last_run);
+        let was = {
+            let mut across = self.across();
+            // One of an earlier launch is known no more, and is handed over all the same.
+            let turn = across.turn(&asked.bot, &asked.room, &mail.id);
+            if turn.is_some_and(|turn| turn.stopped) {
+                return None;
+            }
+            across.hand(&asked.bot, &asked.room, &mail.id, before.as_ref(), busy)
+        };
+        let pin = self.host.pin_at(tab_id, chat, None);
+        let answer = for_session(
+            pin,
+            self.host
+                .send_mail(tab_id, &mail.content, &mail.details, mail.delivery),
+        )
+        .await;
+        let stop = {
+            let mut across = self.across();
+            let turn = across.turn(&asked.bot, &asked.room, &mail.id);
+            turn.is_some_and(|turn| {
+                match &answer {
+                    Ok(Some(_)) => turn.taken = true,
+                    // Nobody took it. After an error the chat may have.
+                    Ok(None) => turn.sent = was == Some(true),
+                    Err(_) => {}
+                }
+                turn.stopped && turn.own && turn.sent
+            })
+        };
+        if stop {
+            // Stopped while it was on its way (`room_ask_stop`).
+            self.stop_asked(chat, before).await;
+            return None;
+        }
+        answer
+            .inspect_err(|error| {
+                eprintln!(
+                    "[bots] mail {} not handed over: {}",
+                    mail.id,
+                    error.message()
+                );
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Stops the turn a device's question runs in `chat`, waiting for it to start and then to end: what the device asks
+    /// next must not go into a turn that is ending. Under the member's gate.
+    async fn stop_asked(&self, chat: &str, before: Option<RunOutcome>) {
+        self.stop_chat_run(chat, before, |_| true).await;
+        self.when_idle(chat).await;
+    }
+
+    async fn when_idle(&self, chat: &str) {
+        let idle = self.host.wait_for(Some(STOP_WATCH_MS), |state| {
+            let mut tabs = state.tabs.iter();
+            let tab =
+                tabs.find(|tab| tab.device.is_none() && tab.session_path.as_deref() == Some(chat));
+            tab.is_none_or(|tab| !tab.busy).then_some(())
+        });
+        idle.await;
+    }
+
+    /// Whether the turn of a device's question is over (`roomAskState {id, room, mailId}`), and how it ended: `passed`
+    /// (what the bot posted, the device has), `stopped` or `failed` with why. A question this launch does not know is
+    /// lost.
+    pub async fn room_ask_state(&self, request: &Value) -> R<Value> {
+        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
+        let bot = self.bot_named(text("id"))?;
+        let (room, mail) = (text("room"), text("mailId"));
+        let ended = |state: &str, error: Option<&str>| {
+            Ok(json!({ "over": true, "state": state, "error": error }))
+        };
+        let _ = self.host.fresh().await;
+        let known = self
+            .across()
+            .turn(&bot.id, room, mail)
+            .map(|turn| (turn.chat.clone(), turn.taken));
+        let Some((chat, taken)) = known else {
+            return ended("failed", Some(INTERRUPTED));
+        };
+        let withdraw = || {
+            if let Some(outbox) = self.host.outbox() {
+                outbox.discard(mail);
+            }
+        };
+        if !taken && self.host.holds(&chat, None) {
+            withdraw();
+            if let Some(turn) = self.across().turn(&bot.id, room, mail) {
+                turn.stopped = true;
+            }
+            return ended("failed", Some(&format!("{} is paused.", bot.name)));
+        }
+        let tab = self.chat_tab(&chat);
+        let idle = !tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab));
+        let last = tab.and_then(|tab| tab.last_run);
+        let now = self.now();
+        let fate = self
+            .across()
+            .turn(&bot.id, room, mail)
+            .map_or(Fate::Lost, |turn| turn.fate(last.as_ref(), idle, now));
+        match fate {
+            Fate::Open => Ok(json!({ "over": false })),
+            Fate::Lost => {
+                withdraw();
+                ended("failed", Some(INTERRUPTED))
+            }
+            Fate::Over => match last {
+                Some(last) if last.stop_reason == "aborted" => ended("stopped", None),
+                Some(last) if last.stop_reason == "error" => {
+                    let why = last.error_message.filter(|why| !why.trim().is_empty());
+                    ended("failed", Some(why.as_deref().unwrap_or("Its turn failed.")))
+                }
+                _ => ended("passed", None),
+            },
+        }
+    }
+
+    /// A paired device stopped its group (`roomAskStop {id, room, mailId}`): a question still waiting here is withdrawn.
+    /// The outbox keeps a mail until the chat's journal has it, so one that is still there can be at work already: the
+    /// turn stops whether or not it was, but only while it is the one that question started.
+    pub async fn room_ask_stop(&self, request: &Value) -> R<Value> {
+        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
+        let bot = self.bot_named(text("id"))?;
+        let (room, mail) = (text("room"), text("mailId"));
+        if let Some(outbox) = self.host.outbox() {
+            outbox.discard(mail);
+        }
+        let _ = self.host.fresh().await;
+        let stopped = Ok(json!({ "stopped": true }));
+        let chat = self
+            .across()
+            .turn(&bot.id, room, mail)
+            .map(|turn| turn.chat.clone());
+        let Some(chat) = chat else {
+            return stopped;
+        };
+        let last = self.chat_tab(&chat).and_then(|tab| tab.last_run);
+        let running = {
+            let mut across = self.across();
+            across.turn(&bot.id, room, mail).is_some_and(|turn| {
+                turn.look(last.as_ref());
+                turn.stopped = true;
+                // One that never reached the chat has no turn there, whatever that runs now.
+                turn.sent && turn.own
+            })
+        };
+        if !running {
+            return stopped;
+        }
+        // Held until the turn is over: what the device asks next waits for that. One being handed over this moment is
+        // stopped where it is (`away_redeliver`).
+        let gate = self.room_gate(room, &bot.id).try_lock_owned();
+        let at_once = self.stop_chat(&chat).await;
+        if let Ok(entry) = gate {
+            let control = self.clone();
+            tokio::spawn(async move {
+                if at_once {
+                    control.when_idle(&chat).await;
+                } else {
+                    control.stop_asked(&chat, last).await;
+                }
+                drop(entry);
+                control.redeliver_mail_now().await;
+            });
+        }
+        stopped
+    }
+}

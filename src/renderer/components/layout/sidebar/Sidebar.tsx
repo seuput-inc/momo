@@ -862,9 +862,10 @@ export function Sidebar({
 	// Session folders main found missing on disk: git's origin only marks a gone Momo worktree.
 	const goneFolders = useMemo(() => new Set(projectList.gone ?? []), [projectList.gone]);
 	const localBots = useMemo(() => bots.filter(bot => !bot.device), [bots]);
+	const { rooms: botRooms } = botChatsView;
 	const sidebarBots = useMemo(
-		() => sidebarListedBots(localBots, { shown: botsShown, hidePaused: hidePausedBots, query }),
-		[botsShown, localBots, hidePausedBots, query],
+		() => sidebarListedBots(localBots, { shown: botsShown, hidePaused: hidePausedBots, query, rooms: botRooms }),
+		[botsShown, localBots, hidePausedBots, query, botRooms],
 	);
 	// Every bot of this computer keeps its chats out of the projects and Chats while the Bots section shows, paused or
 	// filtered out of it as well (Orca lists a bot's chats under the bot only).

@@ -685,18 +685,95 @@ impl Copies {
 /// A group on a paired device that asked one of this computer's bots (`roomAsk`): the bot's post to it goes back there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AskedRoom {
-    /// The home chat's last outcome when it was asked, or as `hands_off` last saw it.
-    pub last: Option<RunOutcome>,
-    /// How many of its turns can still be the one that answers: one asked while a turn ran reads the question in that
-    /// turn or in the next.
-    pub turns: u8,
-    /// The turn that runs until another outcome shows is surely this group's: the chat was idle when it was asked.
-    pub own: bool,
     pub bot: String,
     pub room: String,
     pub name: String,
     pub device: String,
     pub device_name: String,
+    /// Its questions, oldest first (the newest `ASKED_KEPT`).
+    pub turns: Vec<AskedTurn>,
+}
+
+/// How many questions of one group are remembered for one bot.
+const ASKED_KEPT: usize = 16;
+/// A chat idle this long after an outcome began no other turn: a question it was asked while busy is over too.
+const QUIET_MS: f64 = 3_000.0;
+/// A chat idle this long without any outcome lost the question.
+const QUIET_LOST_MS: f64 = 60_000.0;
+
+/// One question of a device's group to a bot of this computer, and what became of it in the chat it went to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AskedTurn {
+    /// The question's mail, by which the device knows it.
+    pub mail: String,
+    pub chat: String,
+    /// The chat's last outcome when it was handed over, or as `look` last saw it.
+    pub last: Option<RunOutcome>,
+    /// How many of its turns can still be the one that answers: one handed over while a turn ran reads it in that
+    /// turn or in the next.
+    pub turns: u8,
+    /// The turn that runs until another outcome shows is surely this question's: the chat was idle at the hand-over.
+    pub own: bool,
+    /// It is or was handed to the chat's tab; until then it only waits in the outbox.
+    pub sent: bool,
+    /// The chat took it.
+    pub taken: bool,
+    pub stopped: bool,
+    /// The bot posted for it, in the turn that runs until `changed`.
+    pub posted: bool,
+    /// An outcome came since it was handed over (or since its last post).
+    pub changed: bool,
+    /// Since when the chat is idle.
+    pub quiet: Option<f64>,
+    pub over: bool,
+}
+
+/// Whether a question's turn is over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fate {
+    Open,
+    Over,
+    Lost,
+}
+
+impl AskedTurn {
+    /// Sees the chat's last outcome: another one than before is a turn that ended.
+    pub fn look(&mut self, last: Option<&RunOutcome>) {
+        if self.sent && self.last.as_ref() != last {
+            self.last = last.cloned();
+            self.turns = self.turns.saturating_sub(1);
+            self.own = false;
+            self.changed = true;
+        }
+    }
+
+    /// Whether the chat can still answer it.
+    fn live(&self) -> bool {
+        self.sent && self.turns > 0
+    }
+
+    /// What became of it, `idle` being whether its chat runs nothing at `now`.
+    pub fn fate(&mut self, last: Option<&RunOutcome>, idle: bool, now: f64) -> Fate {
+        self.look(last);
+        let quiet = if idle {
+            now - *self.quiet.get_or_insert(now)
+        } else {
+            self.quiet = None;
+            -1.0
+        };
+        let fate = if self.over
+            || self.sent && self.turns == 0
+            || self.changed && (self.posted || quiet >= QUIET_MS)
+        {
+            Fate::Over
+        } else if quiet >= QUIET_LOST_MS {
+            Fate::Lost
+        } else {
+            Fate::Open
+        };
+        self.over = fate != Fate::Open;
+        fate
+    }
 }
 
 /// What this computer shares, what it holds of its hosts', and the devices' groups its bots were asked in.
@@ -717,37 +794,121 @@ impl Across {
         }
     }
 
-    /// Whether what the home chat of `bot` says now can be in answer to a device's group, `last` being its last outcome:
-    /// such a post asks nobody in a group of this computer. Unsure counts as yes.
-    pub fn hands_off(&mut self, bot: &str, last: Option<&RunOutcome>) -> bool {
+    fn turns_in<'a>(
+        &'a mut self,
+        bot: &'a str,
+        chat: &'a str,
+    ) -> impl Iterator<Item = &'a mut AskedTurn> {
+        self.asked
+            .iter_mut()
+            .filter(move |asked| asked.bot == bot)
+            .flat_map(|asked| asked.turns.iter_mut())
+            .filter(move |turn| turn.chat == chat)
+    }
+
+    /// The question `mail` of `room` is handed over now to its chat, which is `busy` or not after the outcome `last`:
+    /// which of the chat's turns can answer it. Whether it was handed over before; None for one that is not known.
+    pub fn hand(
+        &mut self,
+        bot: &str,
+        room: &str,
+        mail: &str,
+        last: Option<&RunOutcome>,
+        busy: bool,
+    ) -> Option<bool> {
+        let chat = self.turn(bot, room, mail)?.chat.clone();
+        // One handed over before whose turn does not show yet comes first.
+        let waits = self.turns_in(bot, &chat).any(|known| {
+            known.look(last);
+            known.live() && !known.over && known.mail != mail
+        });
+        // The turn that runs is one for the same group.
+        let shared = self
+            .asked
+            .iter()
+            .filter(|asked| asked.bot == bot && asked.room == room)
+            .flat_map(|asked| &asked.turns)
+            .any(|known| known.sent && known.own && !known.stopped && known.chat == chat);
+        let turn = self.turn(bot, room, mail)?;
+        if !turn.sent {
+            turn.last = last.cloned();
+            turn.turns = 1 + u8::from(busy || waits);
+            turn.own = shared || !busy && !waits;
+        }
+        Some(std::mem::replace(&mut turn.sent, true))
+    }
+
+    /// The question `mail` of the device's group `room` to `bot`.
+    pub fn turn(&mut self, bot: &str, room: &str, mail: &str) -> Option<&mut AskedTurn> {
+        self.asked
+            .iter_mut()
+            .filter(|asked| asked.bot == bot && asked.room == room)
+            .flat_map(|asked| asked.turns.iter_mut())
+            .find(|turn| turn.mail == mail)
+    }
+
+    /// Whether what `chat` of `bot` says now can be in answer to a device's group, `last` being its last outcome: such a
+    /// post asks nobody in another group. Unsure counts as yes.
+    pub fn hands_off(&mut self, bot: &str, chat: &str, last: Option<&RunOutcome>) -> bool {
         let mut answering = false;
-        for asked in self.asked.iter_mut().filter(|asked| asked.bot == bot) {
-            if asked.last.as_ref() != last {
-                asked.last = last.cloned();
-                asked.turns = asked.turns.saturating_sub(1);
-                asked.own = false;
-            }
-            answering |= asked.turns > 0;
+        for turn in self.turns_in(bot, chat) {
+            turn.look(last);
+            answering |= turn.live();
         }
         answering
     }
 
-    /// Whether the turn the home chat of `bot` runs is surely the one the device's group `room` started (`own`). Only
-    /// that turn stops with the group.
-    pub fn started_by(&self, bot: &str, room: &str, last: Option<&RunOutcome>) -> bool {
-        self.asked.iter().any(|asked| {
-            asked.own && asked.bot == bot && asked.room == room && asked.last.as_ref() == last
-        })
+    /// The question of the device's group `room` that a post of `chat` answers now: a stopped one whose turn still runs,
+    /// else the oldest that is not over. None: the chat speaks for no question of that group.
+    pub fn answers(
+        &mut self,
+        bot: &str,
+        room: &str,
+        chat: &str,
+        last: Option<&RunOutcome>,
+    ) -> Option<String> {
+        for turn in self.turns_in(bot, chat) {
+            turn.look(last);
+        }
+        let asked = self
+            .asked
+            .iter_mut()
+            .find(|asked| asked.bot == bot && asked.room == room)?;
+        let live = |turn: &AskedTurn| turn.chat == chat && turn.live();
+        let turns = &asked.turns;
+        let at = turns
+            .iter()
+            .position(|turn| live(turn) && turn.stopped && turn.own)
+            .or_else(|| {
+                turns
+                    .iter()
+                    .position(|turn| live(turn) && !turn.stopped && !turn.over)
+            })
+            .or_else(|| turns.iter().rposition(live))?;
+        let turn = &mut asked.turns[at];
+        turn.posted = true;
+        turn.changed = false;
+        Some(turn.mail.clone())
     }
 
-    /// Remembers that `asked.device`'s group asked `asked.bot` (its name and the device's as they are now).
-    pub fn remember(&mut self, mut asked: AskedRoom) {
-        self.asked.retain(|known| {
-            let again = known.bot == asked.bot && known.room == asked.room;
-            // Asked again while its turn for the same group still runs.
-            asked.own |= again && known.own && known.last == asked.last;
-            !again
-        });
+    /// Remembers that `asked.device`'s group asked `asked.bot` (its name and the device's as they are now) the question
+    /// `mail`, which goes to `chat`. The same question asked again is the one known.
+    pub fn remember(&mut self, asked: AskedRoom, mail: &str, chat: &str) {
+        let at = self
+            .asked
+            .iter()
+            .position(|known| known.bot == asked.bot && known.room == asked.room);
+        let turns = at.map_or(Vec::new(), |at| self.asked.remove(at).turns);
+        let mut asked = AskedRoom { turns, ..asked };
+        if !asked.turns.iter().any(|known| known.mail == mail) {
+            asked.turns.push(AskedTurn {
+                mail: mail.to_owned(),
+                chat: chat.to_owned(),
+                ..AskedTurn::default()
+            });
+            let old = asked.turns.len().saturating_sub(ASKED_KEPT);
+            asked.turns.drain(..old);
+        }
         self.asked.push(asked);
     }
 }
@@ -772,35 +933,82 @@ mod tests {
             error_message: None,
             reply: None,
         };
-        let asked = |turns| AskedRoom {
-            last: Some(outcome(1)),
-            turns,
-            own: turns == 1,
-            bot: "ada".into(),
-            room: "room-b".into(),
-            name: "Team".into(),
-            device: "dev-b".into(),
-            device_name: "MacBook".into(),
+        let ask = |across: &mut Across, mail: &str, last: u64, busy: bool| {
+            let asked = AskedRoom {
+                bot: "ada".into(),
+                room: "room-b".into(),
+                name: "Team".into(),
+                device: "dev-b".into(),
+                device_name: "MacBook".into(),
+                turns: Vec::new(),
+            };
+            across.remember(asked, mail, "/home");
+            assert!(!across.hands_off("ada", "/none", None));
+            let was = across.hand("ada", "room-b", mail, Some(&outcome(last)), busy);
+            assert_eq!(was, Some(false));
         };
+        let own = |across: &mut Across, mail: &str| across.turn("ada", "room-b", mail).unwrap().own;
         let mut across = Across::started(None);
-        across.remember(asked(1));
-        assert!(across.started_by("ada", "room-b", Some(&outcome(1))));
-        assert!(!across.started_by("ada", "room-c", Some(&outcome(1))));
-        assert!(across.hands_off("ada", Some(&outcome(1))));
-        // Asked again meanwhile: the turn that runs is still the group's.
-        across.remember(asked(2));
-        assert!(across.started_by("ada", "room-b", Some(&outcome(1))));
-        across.remember(asked(1));
-        assert!(!across.hands_off("bo", Some(&outcome(1))));
-        // Its turn is over: the next one is the person's again.
-        assert!(!across.hands_off("ada", Some(&outcome(2))));
-        assert!(!across.started_by("ada", "room-b", Some(&outcome(2))));
-        // Asked while a turn of the person's ran: that one is never stopped, and the next may be the answer too.
+        ask(&mut across, "one", 1, false);
+        assert!(own(&mut across, "one"));
+        assert!(across.turn("ada", "room-c", "one").is_none());
+        assert!(across.hands_off("ada", "/home", Some(&outcome(1))));
+        // Another chat of its, or another bot, speaks for itself.
+        assert!(!across.hands_off("ada", "/other", Some(&outcome(1))));
+        assert!(!across.hands_off("bo", "/home", Some(&outcome(1))));
+        // Asked again meanwhile: the turn that runs is still the group's, and what it says answers the first.
+        ask(&mut across, "two", 1, true);
+        assert!(own(&mut across, "two"));
+        let says = |across: &mut Across, last| {
+            across.answers("ada", "room-b", "/home", Some(&outcome(last)))
+        };
+        assert_eq!(says(&mut across, 1).as_deref(), Some("one"));
+        assert_eq!(says(&mut across, 1).as_deref(), Some("one"));
+        // Its turn is over: the next answers the second, and after that the person's come again.
+        assert_eq!(says(&mut across, 2).as_deref(), Some("two"));
+        assert!(!own(&mut across, "one") && !own(&mut across, "two"));
+        assert_eq!(says(&mut across, 3), None);
+        assert!(!across.hands_off("ada", "/home", Some(&outcome(3))));
+        // Asked while a turn of the person's ran: that one is never the question's own, and the next may answer too.
         across.asked.clear();
-        across.remember(asked(2));
-        assert!(!across.started_by("ada", "room-b", Some(&outcome(1))));
-        assert!(across.hands_off("ada", Some(&outcome(2))));
-        assert!(!across.hands_off("ada", Some(&outcome(3))));
+        ask(&mut across, "one", 1, true);
+        assert!(!own(&mut across, "one"));
+        assert!(across.hands_off("ada", "/home", Some(&outcome(2))));
+        assert!(!across.hands_off("ada", "/home", Some(&outcome(3))));
+    }
+
+    #[test]
+    fn a_question_is_over_with_the_turn_that_read_it() {
+        let outcome = |id| RunOutcome {
+            id: Some(id),
+            stop_reason: "stop".into(),
+            error_message: None,
+            reply: None,
+        };
+        let turn = |turns| AskedTurn {
+            turns,
+            sent: true,
+            ..AskedTurn::default()
+        };
+        // Asked while the chat was idle: with the next outcome, whatever runs then.
+        let mut idle = turn(1);
+        assert_eq!(idle.fate(None, false, 0.0), Fate::Open);
+        assert_eq!(idle.fate(Some(&outcome(1)), false, 1.0), Fate::Over);
+        // Asked during a turn: with the one after it, or once none came.
+        let mut during = turn(2);
+        assert_eq!(during.fate(Some(&outcome(1)), true, 0.0), Fate::Open);
+        assert_eq!(during.fate(Some(&outcome(1)), false, 9e3), Fate::Open);
+        assert_eq!(during.fate(Some(&outcome(1)), true, 10e3), Fate::Open);
+        assert_eq!(during.fate(Some(&outcome(1)), true, 13e3), Fate::Over);
+        // One that posted is over with the turn it posted in, not before.
+        let mut posted = turn(2);
+        posted.posted = true;
+        assert_eq!(posted.fate(None, false, 0.0), Fate::Open);
+        assert_eq!(posted.fate(Some(&outcome(1)), false, 1.0), Fate::Over);
+        // A chat that never ran it lost it.
+        let mut lost = turn(1);
+        assert_eq!(lost.fate(None, true, 0.0), Fate::Open);
+        assert_eq!(lost.fate(None, true, 60e3), Fate::Lost);
     }
 
     #[test]

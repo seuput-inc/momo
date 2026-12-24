@@ -15,7 +15,8 @@
 //!
 //! A turn is `asked` until its run ends. The run is known by the tab's last outcome (`ControlTab.last_run`) changing
 //! after the question went in, so a relaunch that finds a delivered question without its run waits `LOST_MS` for it to
-//! go on, then says so. A paired host's member is asked on its host (`roomAsk`) and answers with `momo_room` there.
+//! go on, then says so. A paired host's member is asked on its host (`roomAsk`), one question at a time as well, and
+//! answers with `momo_room` there. Its host says when the turn is over (`room_watch`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,7 +42,13 @@ use crate::schedules::engine::quiet_result;
 /// How long a question whose run is nowhere (a relaunch, a chat that never came back) waits before it reads failed.
 const LOST_MS: f64 = 60_000.0;
 /// How long a stop waits for the chat to start the turn it was just handed.
-const STOP_WATCH_MS: u64 = 15_000;
+pub(super) const STOP_WATCH_MS: u64 = 15_000;
+/// Why a question whose run is nowhere ended.
+pub(super) const INTERRUPTED: &str = "Its turn was interrupted.";
+/// How often a paired host is asked about a turn that has posted, which is about to end, and at most how seldom one
+/// that does not answer.
+const POSTED_WATCH_MS: u64 = 1_000;
+const WATCH_MAX_MS: u64 = 60_000;
 /// The field of a question's mail that names its place (`RoomAsk`).
 const ASK_FIELD: &str = "roomAsk";
 
@@ -84,6 +91,8 @@ pub struct RoomRun {
     held: bool,
     /// Found without its run (after a relaunch).
     found: bool,
+    /// Its paired host is asked about it (`room_watch`).
+    watched: bool,
     since: f64,
 }
 
@@ -114,7 +123,7 @@ pub(super) fn goes_on(tab: &ControlTab) -> bool {
 
 fn look(run: &RoomRun, tab: Option<&ControlTab>, now: f64) -> Look {
     let late = now - run.since > LOST_MS;
-    let interrupted = || Look::Lost("Its turn was interrupted.".to_owned());
+    let interrupted = || Look::Lost(INTERRUPTED.to_owned());
     let Some(tab) = tab else {
         return if run.held {
             Look::Lost("Its chat was closed.".to_owned())
@@ -169,6 +178,15 @@ fn ask_at(room: &RoomRecord, bot: &str, seq: u64) -> Option<Base> {
     Some(base_of(message, turn))
 }
 
+/// The post whose question to `bot` went out as the mail `mail`.
+pub(super) fn asked_by(room: &RoomRecord, bot: &str, mail: &str) -> Option<u64> {
+    let mut asks = room
+        .messages
+        .iter()
+        .map(|message| RoomAsk::new(&room.id, message.seq, bot));
+    asks.find(|ask| ask.mail_id() == mail).map(|ask| ask.seq)
+}
+
 /// The newest question that reached `bot`, whatever became of it.
 fn newest_ask(room: &RoomRecord, bot: &str) -> Option<Base> {
     room.messages.iter().rev().find_map(|message| {
@@ -189,7 +207,9 @@ pub(super) enum Said {
     Elsewhere,
     /// `momo_room` in its room chat, while its turn runs: the turn ends by itself.
     During,
-    /// A paired host's member: every open question that reached it.
+    /// A paired host's member, in its turn for the question on the post `seq`: the host says when that ends.
+    Answer(u64),
+    /// The same of a host that does not say which question: the oldest open one that reached it, which ends.
     Remote,
     /// The last words of the turn that answered the post `seq`.
     Final(u64),
@@ -251,7 +271,7 @@ impl AgentControl {
         }
     }
 
-    fn room_gate(&self, room_id: &str, bot: &str) -> Gate {
+    pub(super) fn room_gate(&self, room_id: &str, bot: &str) -> Gate {
         let key = (room_id.to_owned(), bot.to_owned());
         let mut mem = self.mem();
         mem.room_runs.gates.entry(key).or_default().clone()
@@ -278,7 +298,12 @@ impl AgentControl {
                 Ok(went) => went,
                 Err(error) => {
                     let why = error.message().to_string();
-                    self.room_end(&ask, "failed", Some(why));
+                    // Its answer came all the same.
+                    if self.room_turn(&ask).is_some_and(|turn| turn.posted) {
+                        self.room_end(&ask, "replied", None);
+                    } else {
+                        self.room_end(&ask, "failed", Some(why));
+                    }
                     true
                 }
             };
@@ -289,22 +314,19 @@ impl AgentControl {
         }
     }
 
-    /// The question `bot` is asked next: the oldest that did not reach it. None while an earlier one is with a bot of
-    /// this computer, or on its way.
+    /// The question `bot` is asked next: the oldest that did not reach it. None while an earlier one is with the bot, on
+    /// whichever computer, or on its way.
     fn room_waiting(&self, room_id: &str, bot: &str) -> Option<(u64, Member)> {
         let room = self.rooms().find(room_id).cloned()?;
         let member = self
             .room_members_of(&room)
             .into_iter()
             .find(|member| member.id == bot)?;
-        let mut open = room
-            .open_turns(Some(bot))
-            .map(|(message, turn)| (message.seq, turn.delivered));
-        let seq = if member.device.is_some() {
-            open.find(|(_, delivered)| !delivered)?.0
-        } else {
-            open.next().filter(|(_, delivered)| !delivered)?.0
-        };
+        let (message, turn) = room.open_turns(Some(bot)).next()?;
+        if turn.delivered {
+            return None;
+        }
+        let seq = message.seq;
         let on_its_way = self
             .mem()
             .room_runs
@@ -427,8 +449,87 @@ impl AgentControl {
                 .is_none_or(|turn| turn.state == "stopped")
         {
             self.stop_remote(device, ask).await;
+        } else if taken.is_ok() {
+            self.room_watched(ask, device);
         }
         taken
+    }
+
+    /// Watches the question `ask`, which is with paired host `device`, until it ends. One watch at a time.
+    fn room_watched(&self, ask: &RoomAsk, device: &str) {
+        if !self.room_turn(ask).is_some_and(|turn| turn.open()) {
+            return;
+        }
+        {
+            let now = self.now();
+            let mut mem = self.mem();
+            let run = mem
+                .room_runs
+                .runs
+                .entry(ask.clone())
+                .or_insert_with(|| RoomRun {
+                    sent: true,
+                    ..waiting_run(now)
+                });
+            if std::mem::replace(&mut run.watched, true) {
+                return;
+            }
+        }
+        let service = Arc::downgrade(&self.0);
+        let (ask, device) = (ask.clone(), device.to_owned());
+        tokio::spawn(async move {
+            let Some(every) = service
+                .upgrade()
+                .map(|service| service.tuning.room_watch_ms)
+            else {
+                return;
+            };
+            let mut wait = every;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                let Some(control) = service.upgrade().map(AgentControl) else {
+                    return;
+                };
+                if control.host.port().is_closed() {
+                    return;
+                }
+                wait = match control.room_watch(&ask, &device).await {
+                    Some(true) => every,
+                    Some(false) => every.min(POSTED_WATCH_MS),
+                    None if control.room_turn(&ask).is_some_and(|turn| turn.open()) => {
+                        (wait * 2).min(WATCH_MAX_MS)
+                    }
+                    None => return,
+                };
+            }
+        });
+    }
+
+    /// Asks `device` whether its bot's turn for the question is over (`roomAskState`) and ends the turn here as it ended
+    /// there: a bot that posted `replied`, one that had nothing to add `passed`, and the next question goes in. While it
+    /// runs: whether it still owes its post. None: it is over, or the host did not say (offline, or an older one, whose
+    /// member ends by its post).
+    async fn room_watch(&self, ask: &RoomAsk, device: &str) -> Option<bool> {
+        self.room_turn(ask).filter(RoomTurn::open)?;
+        let state = json!({
+            "action": "roomAskState",
+            "id": ask.bot,
+            "room": ask.room,
+            "mailId": ask.mail_id(),
+        });
+        let answer = self.host.bots_on(device, &state).await.ok()?;
+        let turn = self.room_turn(ask).filter(RoomTurn::open)?;
+        if !answer["over"].as_bool()? {
+            return Some(!turn.posted);
+        }
+        let error = answer["error"].as_str().map(str::to_owned);
+        match answer["state"].as_str() {
+            Some(state @ ("stopped" | "failed")) => self.room_end(ask, state, error),
+            _ if turn.posted => self.room_end(ask, "replied", None),
+            _ => self.room_end(ask, "passed", None),
+        }
+        self.bots_changed();
+        None
     }
 
     /// Takes a question back from a paired host's bot: its mail there, or the turn it runs for it.
@@ -583,7 +684,9 @@ impl AgentControl {
         };
         if !wanted {
             self.room_forget(ask);
-            self.stop_chat_run(chat, before).await;
+            let bot = ask.bot.clone();
+            self.stop_chat_run(chat, before, |control| control.is_no_home(&bot, chat))
+                .await;
             return None;
         }
         let answer = match answer {
@@ -709,8 +812,12 @@ impl AgentControl {
             let base = match said {
                 Said::Unasked | Said::Elsewhere => None,
                 Said::Final(seq) => ask_at(record, &bot.id, seq),
-                // Of several, a paired host does not say which one it answers: the one with the least left.
-                Said::During | Said::Remote => open
+                Said::Answer(seq) => ask_at(record, &bot.id, seq),
+                Said::Remote => open
+                    .first()
+                    .cloned()
+                    .or_else(|| newest_ask(record, &bot.id)),
+                Said::During => open
                     .iter()
                     .max_by_key(|base| (base.hops, base.turn.handed))
                     .cloned()
@@ -730,12 +837,19 @@ impl AgentControl {
                     .find(|turn| turn.bot == bot.id);
                 if let Some(turn) = turn {
                     turn.handed += handed.len() as u32;
-                    turn.posted |= said == Said::During && turn.open();
+                    turn.posted |= matches!(said, Said::During | Said::Answer(_)) && turn.open();
+                    if matches!(said, Said::Answer(_))
+                        && matches!(turn.state.as_str(), "passed" | "failed")
+                    {
+                        // Its host gave it up too early.
+                        "replied".clone_into(&mut turn.state);
+                        turn.error = None;
+                    }
                 }
             }
             let ends: Vec<u64> = match said {
-                Said::Unasked | Said::Elsewhere | Said::During => Vec::new(),
-                Said::Remote => open.iter().map(|base| base.seq).collect(),
+                Said::Unasked | Said::Elsewhere | Said::During | Said::Answer(_) => Vec::new(),
+                Said::Remote => open.first().map(|base| base.seq).into_iter().collect(),
                 Said::Final(seq) => vec![seq],
             };
             for message in &mut record.messages {
@@ -831,14 +945,18 @@ impl AgentControl {
             .collect();
         for room in rooms {
             for member in &self.room_members_of(&room) {
-                // A paired host's members end by their posts. What still waits for its host is asked below.
                 let first = room.open_turns(Some(&member.id)).next();
-                if let Some((message, turn)) = first
-                    && member.device.is_none()
-                {
+                if let Some((message, turn)) = first {
                     let ask = RoomAsk::new(&room.id, message.seq, &member.id);
-                    self.settle_member(&room, member, &ask, turn.delivered)
-                        .await;
+                    match &member.device {
+                        None => {
+                            self.settle_member(&room, member, &ask, turn.delivered)
+                                .await;
+                        }
+                        // Its host says how it ends, also to a launch after the one that asked.
+                        Some(device) if turn.delivered => self.room_watched(&ask, device),
+                        Some(_) => {}
+                    }
                 }
                 // Questions behind a turn that ended or was stopped, or that a relaunch cut off on their way.
                 if self.room_waiting(&room.id, &member.id).is_some()
@@ -1047,14 +1165,18 @@ impl AgentControl {
                 if let Some(device) = device {
                     // One still on its way there is taken back once the host answered (`ask_remote`).
                     if delivered {
+                        // Held meanwhile: the host hears of the member's next question after the stop.
+                        let gate = self.room_gate(&ask.room, &ask.bot);
+                        let _entry = gate.lock().await;
                         self.stop_remote(&device, &ask).await;
                     }
                 } else if let Some(chat) = self.room_chat(room, &ask.bot) {
                     // Held from here on: the member's next question waits until this one is over.
                     let gate = self.room_gate(&ask.room, &ask.bot);
                     let held = gate.clone().try_lock_owned().ok();
-                    if self.stop_chat(&chat).await || !delivered {
-                        // One being sent this moment is stopped where it is sent (`room_hand`).
+                    if self.stop_chat(&chat).await || (!delivered && held.is_none()) {
+                        // One being sent this moment is stopped where it is sent (`room_hand`). One whose sending
+                        // failed may have arrived all the same.
                         return;
                     }
                     let control = self.clone();
@@ -1063,7 +1185,8 @@ impl AgentControl {
                             Some(held) => held,
                             None => gate.lock_owned().await,
                         };
-                        control.stop_chat_run(&chat, before).await;
+                        let still = |control: &AgentControl| control.is_no_home(&ask.bot, &chat);
+                        control.stop_chat_run(&chat, before, still).await;
                     });
                 }
             }
@@ -1073,7 +1196,13 @@ impl AgentControl {
 
     /// Stops the turn a question that was just handed to `chat` runs, waiting for it to start: over is a chat that shows
     /// another outcome than `before`. Under the member's gate, so no other question's turn can be the one it stops.
-    async fn stop_chat_run(&self, chat: &str, before: Option<RunOutcome>) {
+    /// `still` is asked at the very moment of the stop: the chat may have become the bot's home meanwhile.
+    pub(super) async fn stop_chat_run(
+        &self,
+        chat: &str,
+        before: Option<RunOutcome>,
+        still: impl Fn(&AgentControl) -> bool,
+    ) {
         let _ = self.host.fresh().await;
         let started = self.host.wait_for(Some(STOP_WATCH_MS), |state| {
             let mut tabs = state.tabs.iter();
@@ -1085,9 +1214,16 @@ impl AgentControl {
                 (tab.last_run != before).then_some(false)
             }
         });
-        if started.await == Some(true) {
+        if started.await == Some(true) && still(self) {
             self.stop_chat(chat).await;
         }
+    }
+
+    /// Whether `chat` is not the home of `bot`: a room never stops a home chat, also one it asked before.
+    fn is_no_home(&self, bot: &str, chat: &str) -> bool {
+        let bots = self.bots();
+        bots.find(bot)
+            .is_none_or(|bot| bot.home.as_deref() != Some(chat))
     }
 }
 
@@ -1132,6 +1268,7 @@ fn waiting_run(now: f64) -> RoomRun {
         sent: false,
         held: false,
         found: false,
+        watched: false,
         since: now,
     }
 }
@@ -1163,6 +1300,7 @@ mod tests {
             sent: true,
             held: true,
             found: false,
+            watched: false,
             since: 0.0,
         }
     }

@@ -40,6 +40,7 @@ mod items;
 pub mod items_feed;
 mod retire;
 mod review;
+mod room_asked;
 pub mod room_runs;
 mod rooms;
 mod schedule;

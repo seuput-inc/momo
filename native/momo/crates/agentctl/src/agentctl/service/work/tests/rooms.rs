@@ -54,6 +54,10 @@ fn world(chats: &Chats) -> Value {
     )];
     let mut windows = json!({ "main0001": "w" });
     for (session, chat) in chats.lock().unwrap().iter() {
+        // What a paired host says of a question (`Team::host_says`) is no chat.
+        if chat.folder.is_empty() {
+            continue;
+        }
         let row = json!({
             "title": session, "cwd": chat.folder, "sessionPath": session, "busy": chat.busy,
             "status": if chat.asleep { "asleep" } else if chat.busy { "running" } else { "ready" }, "lastRun": chat.last,
@@ -75,8 +79,21 @@ struct Hold {
     go_on: std::sync::mpsc::Receiver<()>,
 }
 
-/// Holds the next question that says "(slow)" for as long as the test wants it on its way.
-static SLOW: Mutex<Option<Hold>> = Mutex::new(None);
+/// Holds the next question that says a test's own word for as long as that test wants it on its way.
+static SLOW: Mutex<Vec<(&str, Hold)>> = Mutex::new(Vec::new());
+
+/// The next question that says `word` waits on its way: what says that it left, and what lets it arrive.
+fn hold(word: &'static str) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let ((arrived, there), (go, go_on)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    SLOW.lock().unwrap().push((word, Hold { arrived, go_on }));
+    (there, go)
+}
+
+async fn left(there: std::sync::mpsc::Receiver<()>) {
+    tokio::task::spawn_blocking(move || there.recv().unwrap())
+        .await
+        .unwrap();
+}
 
 /// A fake main that mints a chat per `bots.createHome` and opens any chat it is asked to reach.
 fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'static {
@@ -96,12 +113,27 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             Some(json!({ "path": path, "id": format!("{name}-{n}") }))
         }
         "reach" => Some(json!(tab_id(args["sessionPath"].as_str().unwrap()))),
-        "mail" if args["content"].as_str().unwrap().contains("(slow)") => {
-            if let Some(hold) = SLOW.lock().unwrap().take() {
+        "mail" => {
+            let content = args["content"].as_str().unwrap();
+            let held = {
+                let mut slow = SLOW.lock().unwrap();
+                let at = slow.iter().position(|(word, _)| content.contains(word));
+                at.map(|at| slow.remove(at).1)
+            };
+            if let Some(hold) = held {
                 hold.arrived.send(()).unwrap();
                 hold.go_on.recv().unwrap();
             }
             None
+        }
+        "botsRoomPostTo" => Some(json!({ "sent": true })),
+        "botsCommand" if args["request"]["action"] == "roomAskState" => {
+            let mail = args["request"]["mailId"].as_str().unwrap();
+            chats
+                .lock()
+                .unwrap()
+                .get(mail)
+                .map(|told| told.last.clone())
         }
         // A paired host refuses a question that says so, as often as it is asked it.
         "botsCommand" if args["request"]["action"] == "roomAsk" => {
@@ -957,12 +989,9 @@ async fn a_question_waiting_for_a_sleeping_chat_goes_with_its_stop_or_its_group(
 async fn a_question_stopped_on_its_way_is_stopped_when_it_arrives() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo"]).await;
-    let ((arrived, there), (go, go_on)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
-    *SLOW.lock().unwrap() = Some(Hold { arrived, go_on });
+    let (there, go) = hold("(slow)");
     team.post("@Ada (slow) one").await;
-    tokio::task::spawn_blocking(move || there.recv().unwrap())
-        .await
-        .unwrap();
+    left(there).await;
     // Nobody took it yet, so the room does not say so.
     assert!(!team.last().turns[0].delivered);
     team.command(json!({ "action": "roomStop", "id": team.room }))
@@ -1058,13 +1087,7 @@ async fn quick_questions_are_answered_in_order_each_with_its_own_budget() {
 async fn what_a_refused_question_told_is_told_with_the_next() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada"]).await;
-    let rex = json!({ "id": "bot-rex", "name": "Rex", "folder": "/h/rex", "home": "/h/rex.jsonl", "sessions": ["/h/rex.jsonl"] });
-    team.control.bots_remote(&json!({
-        "device": "dev-a", "name": "Mini", "online": true,
-        "change": { "version": "e1.1", "state": { "bots": [rex], "items": [] } },
-    }));
-    team.update(json!({ "bots": ["Ada", "Rex"], "replyMode": "mentions" }))
-        .await;
+    team.rex(&["Ada", "Rex"]).await;
     team.post("The code is 42").await;
     team.post("@Rex (refuse) look").await;
     team.until("refused", |team| team.turns()[1] == ["Rex:failed"])
@@ -1091,4 +1114,380 @@ async fn what_a_refused_question_told_is_told_with_the_next() {
         "{text}"
     );
     assert_eq!(team.record().seen.get("bot-rex"), Some(&3));
+}
+
+impl Team {
+    /// Rex of the paired computer Mini joins, so the group is `members`.
+    async fn rex(&self, members: &[&str]) {
+        let rex = json!({ "id": "bot-rex", "name": "Rex", "folder": "/h/rex", "home": "/h/rex.jsonl", "sessions": ["/h/rex.jsonl"] });
+        self.control.bots_remote(&json!({
+            "device": "dev-a", "name": "Mini", "online": true,
+            "change": { "version": "e1.1", "state": { "bots": [rex], "items": [] } },
+        }));
+        self.update(json!({ "bots": members, "replyMode": "mentions" }))
+            .await;
+    }
+
+    /// The mail id of the question on the post `seq` to the bot `id`.
+    fn mail(&self, seq: u64, id: &str) -> String {
+        format!("room-{}-{seq}-{id}", self.room)
+    }
+
+    /// What Mini answers from now on when it is asked about Rex's question on the post `seq`.
+    fn host_says(&self, seq: u64, told: Value) {
+        let chat = Chat {
+            last: told,
+            ..Chat::default()
+        };
+        let mail = self.mail(seq, "bot-rex");
+        self.chats.lock().unwrap().insert(mail, chat);
+    }
+
+    /// The requests of `action` paired computers got.
+    fn asked_there(&self, action: &str) -> Vec<Value> {
+        let asked = self.asked.lock().unwrap();
+        let asks = asked.iter().filter(|(method, args)| {
+            method == "botsCommand" && args["request"]["action"] == action
+        });
+        asks.map(|(_, args)| args["request"].clone()).collect()
+    }
+
+    /// Rex posts from Mini, with what its computer says of the post.
+    async fn rex_posts(&self, text: &str, id: &str, told: Value) {
+        let mut post = json!({ "device": "dev-a", "room": self.room, "bot": "bot-rex", "text": text, "id": id });
+        for (key, value) in told.as_object().unwrap() {
+            post[key] = value.clone();
+        }
+        self.control.bots_room_post(&post).await.unwrap();
+    }
+
+    fn turn_of(&self, seq: u64) -> crate::agentctl::journal::rooms::RoomTurn {
+        let room = self.record();
+        let post = room.messages.iter().find(|post| post.seq == seq).unwrap();
+        post.turns[0].clone()
+    }
+
+    /// A paired computer's group Far asks Ada of this one.
+    async fn far_asks(&self, mail: &str, text: &str) {
+        let ask = json!({
+            "action": "roomAsk", "id": self.ids["Ada"], "room": "room-far", "roomName": "Far", "mailId": mail, "text": text,
+        });
+        self.far(ask).await;
+    }
+
+    async fn far(&self, request: Value) -> Value {
+        self.control
+            .bots_from(request, "dev-b", "MacBook", None)
+            .await
+            .unwrap()
+    }
+
+    /// What this computer says of Far's question `mail`.
+    async fn far_state(&self, mail: &str) -> Value {
+        self.far(json!({ "action": "roomAskState", "id": self.ids["Ada"], "room": "room-far", "mailId": mail }))
+            .await
+    }
+
+    async fn far_stops(&self, mail: &str) {
+        self.far(json!({ "action": "roomAskStop", "id": self.ids["Ada"], "room": "room-far", "mailId": mail }))
+            .await;
+    }
+
+    fn change_chat(&self, session: &str, change: impl FnOnce(&mut Chat)) {
+        change(self.chats.lock().unwrap().get_mut(session).unwrap());
+        self.show();
+    }
+
+    fn kept(&self, mail: &str) -> bool {
+        self.control.host.outbox().unwrap().holds(mail)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_that_became_the_home_meanwhile_is_never_stopped() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let ada = &team.ids["Ada"];
+    // On its way to the chat the owner makes the home, and stopped before it arrives.
+    let (there, go) = hold("(homeward)");
+    team.post("@Ada (homeward) one").await;
+    left(there).await;
+    let first = team.thread("Ada");
+    team.control.bots().change(ada, |bot| {
+        bot.home = Some(first.clone());
+    });
+    team.command(json!({ "action": "roomStop", "id": team.room }))
+        .await;
+    go.send(()).unwrap();
+    team.until("arrived", |team| !team.mailed(&tab_id(&first)).is_empty())
+        .await;
+    team.change_chat(&first, |chat| chat.busy = true);
+    team.settles().await;
+    assert!(team.aborted().is_empty(), "the home chat goes on");
+    // The same with one that arrived and whose turn does not show yet when the room stops.
+    team.post("@Ada two").await;
+    team.until("another chat", |team| team.thread("Ada") != first)
+        .await;
+    team.until("taken", |team| team.turns_delivered()).await;
+    let second = team.thread("Ada");
+    team.command(json!({ "action": "roomStop", "id": team.room }))
+        .await;
+    team.control.bots().change(ada, |bot| {
+        bot.home = Some(second.clone());
+    });
+    team.change_chat(&second, |chat| chat.busy = true);
+    team.settles().await;
+    assert!(team.aborted().is_empty(), "nor the next one");
+}
+
+#[tokio::test]
+async fn a_paired_rooms_post_from_another_groups_chat_is_only_kept() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    // From here: Ada answers in this computer's group and posts in Far, which asked its home chat.
+    let home = team.home("Ada").await;
+    team.far_asks("room-room-far-1-ada", "In the group “Far”, Owner: go")
+        .await;
+    team.post("@Ada start").await;
+    team.working(&["Ada"], 1).await;
+    let args = json!({ "action": "post", "room": "Far", "text": "@Rex go on" });
+    let said = team.tool(&team.thread("Ada"), args.clone()).await;
+    assert!(said.contains("asks nobody"), "{said}");
+    let said = team.tool(&home, args.clone()).await;
+    assert!(!said.contains("asks nobody"), "{said}");
+    // Far's turn is over: what the home chat says now is the person's again.
+    team.change_chat(&home, |chat| {
+        chat.last = json!({ "id": 1, "stopReason": "stop" })
+    });
+    team.tool(&home, args).await;
+    let told: Vec<(Value, Value)> = {
+        let asked = team.asked.lock().unwrap();
+        let posts = asked
+            .iter()
+            .filter(|(method, _)| method == "botsRoomPostTo");
+        posts
+            .map(|(_, args)| (args["post"]["mailId"].clone(), args["post"]["said"].clone()))
+            .collect()
+    };
+    assert_eq!(
+        told,
+        [
+            (Value::Null, json!("elsewhere")),
+            (json!("room-room-far-1-ada"), Value::Null),
+            (Value::Null, json!("unasked")),
+        ]
+    );
+
+    // From there: Rex has a question of this group with its whole budget left.
+    team.rex(&["Ada", "Bo", "Rex"]).await;
+    team.host_says(2, json!({ "over": false }));
+    team.post("@Rex look").await;
+    team.until("asked", |team| team.last().turns[0].delivered)
+        .await;
+    let asked = team.last().seq;
+    team.rex_posts("@Ada @Bo go on", "p1", json!({ "said": "elsewhere" }))
+        .await;
+    assert!(team.last().turns.is_empty(), "it asks nobody");
+    let turn = team.turn_of(asked);
+    assert!(turn.open() && !turn.posted && turn.handed == 0, "{turn:?}");
+    // Its answer hands on.
+    let mail = team.mail(asked, "bot-rex");
+    team.rex_posts("@Bo go on", "p2", json!({ "mailId": mail }))
+        .await;
+    assert_eq!(team.turns().last().unwrap(), &["Bo:asked"]);
+    assert_eq!(team.turn_of(asked).handed, 1);
+}
+
+#[tokio::test]
+async fn a_stop_reaches_the_turn_whose_question_the_outbox_still_holds() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let home = team.home("Ada").await;
+    let run = |busy: bool, id: u64| {
+        team.change_chat(&home, |chat| {
+            chat.busy = busy;
+            chat.last = json!({ "id": id, "stopReason": "stop" });
+        });
+    };
+    // A paired computer's question is at work, and no pass of the outbox has heard that its chat journaled it.
+    team.far_asks("far-1", "One?").await;
+    run(true, 0);
+    // The outcome of before is not its: only `id` 0 shows from here on.
+    assert!(team.kept("far-1"));
+    team.far_stops("far-1").await;
+    assert!(!team.kept("far-1"));
+    assert!(
+        team.aborted().is_empty(),
+        "an outcome came since: no longer surely its turn"
+    );
+    run(false, 1);
+    team.far_asks("far-2", "Two?").await;
+    team.change_chat(&home, |chat| chat.busy = true);
+    assert!(team.kept("far-2"));
+    team.far_stops("far-2").await;
+    assert_eq!(team.aborted(), [tab_id(&home)]);
+    // What it asks next goes in once that turn is over.
+    team.far_asks("far-3", "Three?").await;
+    assert_eq!(team.mailed(&tab_id(&home)).len(), 2);
+    run(false, 2);
+    team.until("three", |team| team.mailed(&tab_id(&home)).len() == 3)
+        .await;
+    // Stopped before its turn shows: it stops once it does.
+    team.far_stops("far-3").await;
+    assert_eq!(team.aborted().len(), 1);
+    team.change_chat(&home, |chat| chat.busy = true);
+    team.until("stopped", |team| team.aborted().len() == 2)
+        .await;
+    run(false, 3);
+    team.settles().await;
+    // One a sleeping chat never got: the turn that runs is the person's.
+    team.change_chat(&home, |chat| chat.asleep = true);
+    team.far_asks("far-4", "Four?").await;
+    assert!(team.kept("far-4"));
+    team.change_chat(&home, |chat| {
+        chat.asleep = false;
+        chat.busy = true;
+    });
+    team.far_stops("far-4").await;
+    team.settles().await;
+    assert_eq!(team.aborted().len(), 2);
+    assert_eq!(team.mailed(&tab_id(&home)).len(), 3);
+
+    // A group of this computer, stopped and deleted.
+    for (n, action) in ["roomStop", "roomDelete"].into_iter().enumerate() {
+        team.post("@Bo go").await;
+        team.working(&["Bo"], n + 1).await;
+        assert!(team.kept(&team.mail(team.last().seq, &team.ids["Bo"])));
+        let bo = tab_id(&team.thread("Bo"));
+        team.command(json!({ "action": action, "id": team.room }))
+            .await;
+        assert_eq!(team.aborted()[2..], vec![bo; n + 1]);
+        if n == 0 {
+            team.ends("Bo", json!({ "stopReason": "aborted" })).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_paired_member_gets_its_next_question_once_the_one_before_is_over() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.rex(&["Ada", "Bo", "Rex"]).await;
+    team.update(json!({ "maxHandoffsPerTurn": 1 })).await;
+    let sent = |team: &Team| -> Vec<Value> {
+        let asks = team.asked_there("roomAsk").into_iter();
+        asks.map(|ask| ask["mailId"].clone()).collect()
+    };
+    let mail = |seq| json!(team.mail(seq, "bot-rex"));
+    for seq in 1..=3 {
+        team.host_says(seq, json!({ "over": false }));
+    }
+    for text in ["@Rex one", "@Rex two", "@Rex three"] {
+        team.post(text).await;
+    }
+    team.until("asked about", |team| {
+        !team.asked_there("roomAskState").is_empty()
+    })
+    .await;
+    assert_eq!(sent(&team), [mail(1)]);
+    // It answers: its turn may go on, so the second waits, and only the first has posted.
+    team.rex_posts("One. @Ada", "p1", json!({ "mailId": mail(1) }))
+        .await;
+    team.settles().await;
+    assert_eq!(sent(&team), [mail(1)]);
+    assert!(team.turn_of(1).posted && !team.turn_of(2).posted);
+    team.host_says(1, json!({ "over": true, "state": "passed" }));
+    team.until("the second", |team| sent(team).len() == 2).await;
+    assert_eq!(team.turn_of(1).state, "replied");
+    assert!(team.turn_of(2).open() && team.turn_of(3).open());
+    // A late word of the first turn spends what is left of that one, which is nothing.
+    team.rex_posts("Also @Bo", "p2", json!({ "mailId": mail(1) }))
+        .await;
+    assert!(team.last().turns.is_empty());
+    assert_eq!(team.turn_of(2).handed, 0);
+    // The second had nothing to add, and the third goes in without a post.
+    team.host_says(2, json!({ "over": true, "state": "passed" }));
+    team.until("the third", |team| sent(team).len() == 3).await;
+    assert_eq!(team.turn_of(2).state, "passed");
+    team.host_says(
+        3,
+        json!({ "over": true, "state": "failed", "error": "No tokens." }),
+    );
+    team.until("failed", |team| !team.turn_of(3).open()).await;
+    assert_eq!(team.turn_of(3).error.as_deref(), Some("No tokens."));
+}
+
+#[tokio::test]
+async fn an_older_hosts_post_answers_the_oldest_question_alone() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.rex(&["Ada", "Bo", "Rex"]).await;
+    team.post("@Rex one").await;
+    team.post("@Rex two").await;
+    team.until("asked", |team| team.turn_of(1).delivered).await;
+    team.settles().await;
+    assert_eq!(team.asked_there("roomAsk").len(), 1);
+    team.rex_posts("One.", "p1", json!({})).await;
+    assert_eq!(team.turn_of(1).state, "replied");
+    assert!(team.turn_of(2).open());
+    team.until("the second", |team| team.asked_there("roomAsk").len() == 2)
+        .await;
+    // Stopped, the next one does not wait for it.
+    team.post("@Rex three").await;
+    team.until("taken", |team| team.turn_of(2).delivered).await;
+    team.command(json!({ "action": "roomStop", "id": team.room }))
+        .await;
+    assert_eq!(team.asked_there("roomAskStop").len(), 1);
+    team.post("@Rex four").await;
+    team.until("the fourth", |team| team.asked_there("roomAsk").len() == 3)
+        .await;
+}
+
+#[tokio::test]
+async fn a_paired_group_hears_when_the_turn_for_its_question_is_over() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let home = team.home("Ada").await;
+    // Never asked, or asked before this launch.
+    let lost = team.far_state("far-0").await;
+    assert_eq!(
+        (&lost["over"], &lost["state"]),
+        (&json!(true), &json!("failed"))
+    );
+    team.far_asks("far-1", "One?").await;
+    team.change_chat(&home, |chat| chat.busy = true);
+    assert_eq!(team.far_state("far-1").await["over"], false);
+    team.change_chat(&home, |chat| {
+        chat.busy = false;
+        chat.last = json!({ "id": 1, "stopReason": "stop" });
+    });
+    let over = team.far_state("far-1").await;
+    assert_eq!(
+        (&over["over"], &over["state"]),
+        (&json!(true), &json!("passed"))
+    );
+    for (id, stop, state) in [(2, "aborted", "stopped"), (3, "error", "failed")] {
+        let mail = format!("far-{id}");
+        team.far_asks(&mail, "Next?").await;
+        team.change_chat(&home, |chat| {
+            chat.last = json!({ "id": id, "stopReason": stop, "errorMessage": "No tokens." });
+        });
+        let over = team.far_state(&mail).await;
+        assert_eq!(
+            (&over["over"], &over["state"]),
+            (&json!(true), &json!(state))
+        );
+    }
+    // Asked during a turn of the person's: that one ends, and the question's own runs.
+    team.change_chat(&home, |chat| chat.busy = true);
+    team.far_asks("far-4", "Four?").await;
+    team.change_chat(&home, |chat| {
+        chat.last = json!({ "id": 4, "stopReason": "stop" })
+    });
+    assert_eq!(team.far_state("far-4").await["over"], false);
+    team.change_chat(&home, |chat| {
+        chat.busy = false;
+        chat.last = json!({ "id": 5, "stopReason": "stop" });
+    });
+    assert_eq!(team.far_state("far-4").await["over"], true);
 }

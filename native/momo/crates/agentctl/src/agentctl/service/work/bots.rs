@@ -22,6 +22,7 @@ use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
 use super::bot_package;
 use super::bots_share::Kind;
 use super::items::item_store_error;
+use super::room_asked::AwayAsk;
 use super::room_runs::RoomAsk;
 use super::schedule::is_absolute;
 use crate::agent::ResumeHandle;
@@ -192,6 +193,9 @@ impl RedeliverDeps for OutboxTabs<'_> {
         // A group's question goes in under its room's gate, and only while the room still waits for it.
         if let Some(ask) = RoomAsk::of(mail) {
             return self.control.room_redeliver(ask, tab_id, mail).await;
+        }
+        if let Some(asked) = AwayAsk::of(mail) {
+            return self.control.away_redeliver(&asked, tab_id, mail).await;
         }
         let pin = host.pin_at(tab_id, &mail.session_path, mail.device.as_deref());
         for_session(pin, self.hand(tab_id, mail)).await
@@ -2314,7 +2318,7 @@ impl AgentControl {
 
     /// A paired device's change to one of this computer's bots (`host.bots.command`): what the owner does on the bot
     /// page, apart from importing, handing over a session (R91) and this computer's groups; and its own group's question
-    /// to one of them (`roomAsk`, `roomAskStop`). Answers this computer's copy, a file, the delete preview or the proposed folder.
+    /// to one of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this computer's copy, a file, the delete preview or the proposed folder.
     pub async fn bots_from(
         &self,
         request: Value,
@@ -2329,6 +2333,7 @@ impl AgentControl {
             .to_owned();
         match action.as_str() {
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
+            "roomAskState" => return self.room_ask_state(&request).await,
             "roomAskStop" => return self.room_ask_stop(&request).await,
             _ => {}
         }

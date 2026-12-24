@@ -44,18 +44,30 @@ export function botChatsPlace(bot: Pick<Bot, "id">, view: BotChatsView): string 
 	return room && memberChatsKey(room, bot);
 }
 
-/** The bots the Bots section lists: none while it is hidden, a paused one only while shown or searched for. */
+/**
+ * The bots the Bots and Bot groups sections list: none while they are hidden, a paused one only while shown, searched
+ * for or in a group, whose members (`rooms`) are all listed whatever Bots hides.
+ */
 export function sidebarListedBots(
 	bots: readonly Bot[],
-	{ shown, hidePaused, query }: { shown: boolean; hidePaused: boolean; query: string },
+	{
+		shown,
+		hidePaused,
+		query,
+		rooms = [],
+	}: { shown: boolean; hidePaused: boolean; query: string; rooms?: BotChatsView["rooms"] },
 ): Bot[] {
-	return shown ? bots.filter(bot => !bot.paused || !hidePaused || query.length > 0) : [];
+	if (!shown) return [];
+	return bots.filter(
+		bot => !bot.paused || !hidePaused || query.length > 0 || rooms.some(room => room.members.includes(bot.id)),
+	);
 }
 
 /**
  * Whether the sidebar draws `bot`'s workers under its chats now (`botChatsPlace`, or a filter that finds the bot by
- * name: it lists every bot it finds under Bots, unfolded, and none under its groups). Only then does a worker leave its project: one under a folded bot, a folded
- * section or a bot the filter did not find by name stays in its project, so no session is ever drawn nowhere.
+ * name: it lists every bot it finds under Bots, unfolded, and none under its groups). Only then does a worker leave
+ * its project: one under a folded bot, a folded section or a bot the filter did not find by name stays in its project,
+ * so no session is ever drawn nowhere.
  */
 export function botChatsDrawn(bot: Bot, view: BotChatsView, query: string): boolean {
 	if (!botMatches(bot, query)) return false;
@@ -81,7 +93,7 @@ export function sidebarBotProjection<G extends RowGroup, T extends SessionInfo &
 	groups: readonly G[];
 	/** Every bot of the computer (`botRowOwners`): their folders are no projects, listed or not. */
 	owners: BotRowOwners;
-	/** The bots its Bots section lists (`sidebarListedBots`). */
+	/** The bots its two bot sections list (`sidebarListedBots`). */
 	bots: readonly Bot[];
 	rows: readonly T[];
 	facts: BotTreeFacts;

@@ -640,10 +640,11 @@ function DeviceSessions({
 		() => botRowOwners(hostBots, sessionPathOptionsForPlatform(host.platform)),
 		[hostBots, host.platform],
 	);
-	// The bots the Bots section lists, by the same rule as this computer's own (`sidebarListedBots`).
+	// The bots the two bot sections list, by the same rule as this computer's own (`sidebarListedBots`).
+	const { rooms } = botChatsView;
 	const listedBots = useMemo(
-		() => sidebarListedBots(hostBots, { shown: botsShown, hidePaused: hidePausedBots, query }),
-		[botsShown, hostBots, hidePausedBots, query],
+		() => sidebarListedBots(hostBots, { shown: botsShown, hidePaused: hidePausedBots, query, rooms }),
+		[botsShown, hostBots, hidePausedBots, query, rooms],
 	);
 	const tabFor = useMemo(
 		() => indexRowTabs(deviceTabs, sessionPathOptionsForPlatform(host.platform)),

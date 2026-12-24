@@ -4469,6 +4469,20 @@ describe("Sidebar device sections", () => {
 			});
 			expect(drawnIn()).toEqual(["ops"]);
 			await act(async () => useBotsView.getState().setFolded(false));
+			// Bots hides a paused one; its groups list it all the same, and draw its worker alone.
+			const pause = (paused: boolean) =>
+				act(async () => {
+					useBotsStore.setState({
+						state: { bots: [{ ...bot, paused }], items: [], rooms: [group("crew"), group("ops")] },
+					});
+					useBotsView.getState().setHidePaused(paused);
+				});
+			await pause(true);
+			expect(drawnIn()).toEqual(["ops"]);
+			await foldIn("ops");
+			expect(drawnIn()).toEqual(["project"]);
+			await foldIn("ops");
+			await pause(false);
 			await act(async () => useSidebarFolds.getState().setNavHidden("bots", true));
 			expect(nested()).toBeNull();
 			expect(project(worker)).not.toBeNull();
