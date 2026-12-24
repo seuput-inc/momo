@@ -1088,6 +1088,7 @@ export const ko: Record<string, string> = {
 	"contextUsage.cache.changed": "프롬프트 캐시 없음: 마지막 응답 뒤로 요청이 바뀌었어요",
 	"contextUsage.title": "컨텍스트 사용량",
 	"contextUsage.lastRequest": "최근 요청",
+	"contextUsage.lastTurn": "최근 턴 합계",
 	"contextUsage.used": "사용한 컨텍스트",
 	"contextUsage.windowUnknown": "컨텍스트 창 크기 알 수 없음",
 	"contextUsage.progress": "컨텍스트를 {percent}% 사용했어요",

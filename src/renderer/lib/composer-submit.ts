@@ -10,6 +10,7 @@
 
 import type { AvailableCommand, ImageContent, RpcResponse } from "../../shared/rpc-types";
 import { hydrateSession } from "../hooks/use-rpc-events";
+import { useModelStore } from "../stores/model";
 import { toast, toastError } from "../stores/toast";
 import { buildCurrentCommandMenu, type CommandAffordance } from "./command-registry";
 import { translate } from "./i18n";
@@ -29,14 +30,18 @@ const GUI_CONFIRMATION_COMMANDS = new Set(["share", "live", "btw", "delete", "dr
  * `/compact` or `/compact <focus>` as the `compact` RPC's request; undefined for any other command and for
  * `/compact <mode> …` (a token among stock's own `/compact` subcommands), which stays stock's slash command. Without
  * stock's command list (not read yet) only the bare `/compact` takes the RPC, since a mode cannot be told from focus.
+ * No other backend has modes: there every word after it is focus, as its lane reads the command from any other sender
+ * (`agent_lane/compact.rs` `typed_focus`).
  */
 export function compactRequest(
 	message: string,
 	commands: readonly AvailableCommand[],
+	nativeBackend = false,
 ): { instructions?: string } | undefined {
 	const parsed = parseSlashCommand(message.trim());
 	if (parsed?.name !== "compact" || parsed.text.charAt(1 + parsed.name.length) === ":") return undefined;
 	if (!parsed.args) return {};
+	if (nativeBackend) return { instructions: parsed.args };
 	const modes = commands.find(command => command.name === "compact")?.subcommands;
 	if (!modes) return undefined;
 	const first = parsed.args.split(/\s/, 1)[0]?.toLowerCase();
@@ -175,7 +180,9 @@ export function planComposerSubmit(input: {
 	// the dedicated RPC so it gets the compact timeout instead of timing out as an 8s prompt while still blocking the
 	// RPC queue; the status row shows it running with Esc and Cancel. `/compact <mode> …` stays stock's slash command:
 	// the RPC takes no mode.
-	const compact = isSlashCommand ? compactRequest(message, commands) : undefined;
+	const compact = isSlashCommand
+		? compactRequest(message, commands, useModelStore.getState().nativeBackend)
+		: undefined;
 	if (compact) {
 		return {
 			kind: "send",

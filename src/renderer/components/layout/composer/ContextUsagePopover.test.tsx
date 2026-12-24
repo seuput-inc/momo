@@ -659,7 +659,65 @@ describe("ContextUsagePopover", () => {
 		expect(compact).toHaveBeenCalledTimes(1);
 	});
 
-	it("renders context breakdown cleanly on non-OMP backends and hides unsupported compact/handoff actions", async () => {
+	it("names the backend's own compaction point, its whole window and a turn's sum on a native tab (#1012)", async () => {
+		thresholdsKnown = true;
+		const compact = vi.fn(async () => ({ type: "response", command: "compact", success: true }));
+		(window.omp.rpc as unknown as Record<string, unknown>).compact = compact;
+		useModelStore.setState({
+			nativeBackend: true,
+			model: { id: "claude-opus-5-6", name: "Opus 5.6", provider: "anthropic", contextWindow: 1_048_576 },
+		});
+		// The owner's popover: the turn resent the conversation three times, which the window never held at once.
+		const usage = { input: 12_500, output: 2_700, cacheRead: 215_100, cacheWrite: 0, aggregate: true };
+		const answer = (extra: object) =>
+			useMessagesStore.setState({
+				messages: [{ role: "assistant", content: [{ type: "text", text: "Done" }], usage: { ...usage, ...extra } }],
+			});
+		answer({});
+		getContextReport.mockResolvedValue({
+			type: "response",
+			command: "get_context_report",
+			success: true,
+			data: { model: "claude-opus-5-6", contextWindow: 1_048_576 } satisfies RpcContextReportResult,
+		});
+		useSessionStore.setState({
+			contextUsage: {
+				contextWindow: 1_048_576,
+				percent: 7.4,
+				tokens: 77_600,
+				anchored: true,
+				compactAt: 967_000,
+			},
+			canCompact: true,
+			sessionId: "native-point",
+			status: "ready",
+		});
+		await mount();
+		const trigger = container.querySelector("button") as unknown as HTMLButtonElement;
+		expect(trigger.getAttribute("aria-label")).toBe(
+			translate("contextUsage.ringCompacts", { percent: 7, used: "77.6k", window: "1.05M", point: "967.0k" }),
+		);
+		await act(async () => trigger.click());
+		await act(() => vi.dynamicImportSettled());
+		const dialog = document.querySelector("#omp-context-usage-popover");
+		expect(dialog?.querySelector("[data-context-figure]")?.textContent).toBe("77.6k / 1.05M");
+		expect(dialog?.querySelector("[data-context-left]")?.textContent).toBe(
+			"971.0k left · Compacts automatically at 967.0k",
+		);
+		expect(dialog?.textContent).toContain(translate("contextUsage.lastTurn"));
+		expect(dialog?.textContent).not.toContain(translate("contextUsage.lastRequest"));
+		await act(async () => answer({ aggregate: undefined }));
+		expect(dialog?.textContent).toContain(translate("contextUsage.lastRequest"));
+		expect(getCompactionPoints).not.toHaveBeenCalled();
+		expect(buttonNamed(translate("contextUsage.handoff"))).toBeUndefined();
+		await act(async () => {
+			buttonNamed(translate("contextUsage.compact"))?.click();
+			await Promise.resolve();
+		});
+		expect(compact).toHaveBeenCalledTimes(1);
+	});
+
+	it("renders context breakdown cleanly on a backend that takes no compaction and hides the actions it lacks", async () => {
 		thresholdsKnown = true;
 		useModelStore.setState({
 			nativeBackend: true,
@@ -696,6 +754,7 @@ describe("ContextUsagePopover", () => {
 		});
 		useSessionStore.setState({
 			contextUsage: { contextWindow: 1_000_000, percent: 1.9457, tokens: 19_457 },
+			canCompact: false,
 			sessionId: "agy-session-1",
 			status: "ready",
 		});
@@ -715,7 +774,7 @@ describe("ContextUsagePopover", () => {
 		expect(dialog?.textContent).toContain(translate("contextUsage.category.system"));
 		expect(dialog?.textContent).toContain(translate("contextUsage.category.tools"));
 		expect(dialog?.textContent).toContain(translate("contextUsage.category.messages"));
-		// Non-OMP backends do not query OMP compaction thresholds or expose broken compact/handoff actions.
+		// Another backend is not asked for stock's compaction thresholds and shows no action it would refuse.
 		expect(getCompactionPoints).not.toHaveBeenCalled();
 		expect(buttonNamed(translate("contextUsage.compact"))).toBeUndefined();
 		expect(buttonNamed(translate("contextUsage.handoff"))).toBeUndefined();

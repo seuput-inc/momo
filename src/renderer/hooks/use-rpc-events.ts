@@ -515,7 +515,10 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 						case "manual_compaction_end": {
 							// This window's own pass is closed by its request's answer, which also says the outcome.
 							const info = useSessionStore.getState().compactionInfo;
-							if (info?.local) break;
+							if (info?.local) {
+								useSessionStore.setState({ compactionInfo: { ...info, ended: true } });
+								break;
+							}
 							if (info?.reason === "manual") {
 								// A handoff leaves no compaction card and is no measure of the next compaction.
 								const ran =
@@ -530,7 +533,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 									...(ran ? { compactionRuns: withCompactionRun(state.compactionRuns, info) } : {}),
 								}));
 							}
-							if (event.result != null) {
+							if (event.result != null && event.transcriptRewritten === false) {
+								void refreshNativeUsage(tabId);
+							} else if (event.result != null) {
 								void (tabId && sessionRuntime(tabId) ? hydrateTabSession(tabId) : hydrateSession());
 								bumpVersion = true;
 							}

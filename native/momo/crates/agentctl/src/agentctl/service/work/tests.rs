@@ -1593,6 +1593,14 @@ fn commands_get_the_windows_the_typescript_gave_them() {
     }
 }
 
+/// Claude Code says nothing while it compacts: the command waits past the bound that ends the turn, so the backend's
+/// own end is the answer and never this wait's.
+#[test]
+fn a_compaction_outlives_the_longest_silence_its_backend_is_allowed() {
+    let silence = crate::agent::backends::claude_cli::DEFAULT_TOOL_IDLE_TIMEOUT.as_millis();
+    assert!(u128::from(command_timeout("compact").unwrap()) >= silence + 60_000);
+}
+
 // ---- bots and items ---------------------------------------------------------------------------------------------------
 
 /// A folder of the test's own, gone when it drops.

@@ -47,7 +47,7 @@ fn stock_command(kind: &str, c: &Value) -> Option<Value> {
 
 pub(super) fn adapter_request(kind: &str, c: &Value) -> Option<Value> {
     let fields: &[&str] = match kind {
-        "regenerate_session_title" | "restore_interrupted" | "retry" => &[],
+        "regenerate_session_title" | "restore_interrupted" | "retry" | "abort_maintenance" => &[],
         "get_context_inspect" => &["entries"],
         "get_context_entry" => &["entryId"],
         // Model controls have the same public fields as stock. The native adapter

@@ -878,6 +878,10 @@ pub struct TurnInput {
     /// text. It narrows the session's approval mode for this turn only and is gone with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_scope: Option<TurnPermissionScope>,
+    /// A turn that only compacts the conversation, with what the person asked the summary to keep (or an empty text).
+    /// It carries no message: `prompt` is empty and nothing of it enters the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact: Option<String>,
 }
 
 impl TurnInput {
@@ -908,6 +912,7 @@ impl TurnInput {
             auto_levels: Vec::new(),
             tool_role: Default::default(),
             permission_scope: None,
+            compact: None,
         }
     }
 }
@@ -1127,10 +1132,26 @@ pub enum ApprovalDecision {
     Cancelled,
 }
 
+/// What the counts of a [`TokenUsage`] cover. The parser that read them knows, and says so: neither the size of the
+/// counts nor the occupancy beside them tells one call from several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageScope {
+    /// One model call of the conversation itself.
+    Request,
+    /// Several calls added up: a whole turn, or all of a thread's.
+    Turn,
+    /// A subagent's call: billed with the turn, no request of this conversation.
+    Subagent,
+}
+
 /// Token accounting and optional cost reported for a turn or step.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
+    /// `None` on a reading without counts, and on one an older Momo recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<UsageScope>,
     /// The model that produced this call (never part of a cumulative provider baseline).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1150,13 +1171,28 @@ pub struct TokenUsage {
     /// Differs from cumulative turn totals on multi-step turns (tool loops).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
+    /// `context_tokens` is the backend's estimate of what a compaction left, not a request the provider measured.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context_estimated: bool,
     /// Model context window reported directly by the backend runtime (e.g. Claude `modelUsage.contextWindow`,
     /// Codex `modelContextWindow`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// The context occupancy at which the backend compacts by itself, as it runs now; 0 when it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<u64>,
 }
 
 impl TokenUsage {
+    /// What the backend says a compaction left in the context: no call, nothing billed.
+    pub fn left_by_compaction(tokens: u64) -> Self {
+        Self {
+            context_tokens: Some(tokens),
+            context_estimated: true,
+            ..Self::default()
+        }
+    }
+
     /// Returns `true` when no token counts or cost were populated.
     pub fn is_empty(&self) -> bool {
         self.input_tokens == 0
@@ -1167,6 +1203,7 @@ impl TokenUsage {
             && self.cost_usd.is_none()
             && self.context_tokens.is_none()
             && self.context_window.is_none()
+            && self.compact_at.is_none()
     }
 }
 
@@ -1827,6 +1864,7 @@ mod tests {
             },
             AgentEvent::Usage {
                 usage: TokenUsage {
+                    scope: Some(UsageScope::Request),
                     model: None,
                     input_tokens: 100,
                     output_tokens: 42,
@@ -1835,6 +1873,8 @@ mod tests {
                     reasoning_tokens: 12,
                     cost_usd: Some(0.0025),
                     context_tokens: None,
+                    context_estimated: false,
+                    compact_at: None,
                     context_window: None,
                 },
             },

@@ -2935,7 +2935,10 @@ impl Lane {
     }
 
     fn is_busy(&self) -> bool {
-        self.agent.is_streaming() || self.omp_turn_active || self.held.is_some()
+        self.agent.is_streaming()
+            || self.agent.compacts_on_request()
+            || self.omp_turn_active
+            || self.held.is_some()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4211,6 +4214,10 @@ impl Lane {
             usage.model = self.agent.usage_model().map(str::to_owned);
         }
         self.agent.stall.observe(&event, event_gen, now_ms());
+        if self.agent.is_compact_turn(event_gen) {
+            self.on_compact_event(generation, event);
+            return;
+        }
         self.agent.settle_turn(&event);
         if let Some(active) = &self.agent.active {
             match &event {
@@ -4279,6 +4286,29 @@ impl Lane {
         }
         if matches!(event, AgentEvent::TurnFinished { .. }) {
             self.agent.judge.admitted = None;
+            self.start_next_prompt();
+        }
+    }
+
+    /// An event of a compaction the person asked for (`agent_lane/compact.rs`): no part of the conversation.
+    fn on_compact_event(&mut self, generation: u64, event: AgentEvent) {
+        if let AgentEvent::TurnStarted { resume_handle, .. }
+        | AgentEvent::TurnFinished { resume_handle, .. } = &event
+            && let Some(handle) = resume_handle.as_deref().cloned()
+        {
+            self.adopt_session_handle(handle);
+        }
+        let (frames, done) = self.agent.on_compact_event(&event, now_ms());
+        self.emit_agent_frames(&frames);
+        if matches!(event, AgentEvent::Usage { .. }) {
+            // The summary's call is billed to the chat like any other.
+            self.emit(
+                "sidecar.agentEvent",
+                json!({ "backend": self.agent.backend, "event": event }),
+            );
+        }
+        if let Some(done) = done {
+            self.on_agent_command_done(generation, done.seq, done.reply, done.result);
             self.start_next_prompt();
         }
     }
@@ -7912,6 +7942,101 @@ mod codex_r10_lane_tests {
         assert_eq!(before_hop_2.len(), 3);
         assert_eq!(before_hop_2[0].content, "Turn A user: secret alpha");
         assert_eq!(before_hop_2[2].content, "Turn B user: follow-up beta");
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_while_a_chat_compacts_is_its_next_turn() {
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _frames_tx, mut frames) = Events::capture();
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let mut agent = AgentBackend::new(backend, Some("claude-sonnet-4-6".into()), None, None);
+        agent.start_in_flight = true;
+        let mut lane = bare_lane("tab-compact", inbox, events, agent);
+        lane.quiet = false;
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(EmptyHistoryCliAdapter);
+        let session = adapter
+            .start(SessionSpec::new("tab-compact", "/repo"))
+            .await
+            .unwrap();
+        let started = StartedAgent {
+            adapter,
+            session,
+            events: None,
+            history: Vec::new(),
+            committed_switch: None,
+        };
+        lane.on_agent_started(1, lane.agent.current_start_epoch(), Ok(started), None);
+        lane.agent
+            .transcript
+            .record_user_message("tab-compact", "first", &[], Some(1), 1);
+        let mut told = || {
+            std::iter::from_fn(|| frames.try_recv().ok())
+                .map(|frame| serde_json::from_slice(frame.parts().0).unwrap())
+                .collect::<Vec<Value>>()
+        };
+        told();
+
+        let (reply, mut answered) = oneshot::channel();
+        lane.dispatch_held_turn(json!({"type": "compact", "id": "c"}), 7, Some(reply));
+        assert!(lane.is_busy() && lane.agent.compacts_on_request());
+        let compaction = lane.agent.current_turn_gen();
+        let second = json!({"type": "prompt", "message": "second"}).to_string();
+        let inbox = lane.inbox.clone();
+        let queued = lane.agent.dispatch_command(
+            &second,
+            "tab-compact",
+            "/repo",
+            8,
+            1,
+            now_ms(),
+            inbox,
+            &mut None,
+        );
+        assert!(matches!(queued, Ok(DispatchOutcome::Immediate(_))));
+        assert_eq!(lane.agent.current_turn_gen(), compaction);
+        assert!(answered.try_recv().is_err());
+
+        let finish = |lane: &mut Lane, turn_gen| {
+            let end = AgentEvent::TurnFinished {
+                turn_id: None,
+                reason: crate::agent::TurnFinishReason::Completed,
+                resume_handle: Some(Box::new(ResumeHandle::new(backend, "same-chat"))),
+            };
+            lane.on_agent_event(1, Some(turn_gen), end);
+        };
+        let done = AgentEvent::SessionStateChanged {
+            state: crate::agent::SessionLifecycleState::Running,
+            detail: Some(crate::agent::turn_state::DETAIL_COMPACTED.into()),
+        };
+        lane.on_agent_event(1, Some(compaction), done);
+        finish(&mut lane, compaction);
+        assert!(answered.try_recv().unwrap().is_ok());
+        let heard = told();
+        // No chat, worker or bot reads it as an answer that came to its end.
+        assert!(
+            !heard
+                .iter()
+                .any(|head| head["event"] == "sidecar.agentEvent"),
+            "{heard:?}"
+        );
+        assert_eq!(lane.session_path.as_deref(), Some("same-chat"));
+
+        let second = lane.agent.current_turn_gen();
+        assert_ne!(second, compaction);
+        assert!(lane.agent.active_turn_in_flight() && !lane.agent.compacts_on_request());
+        let said = lane.agent.transcript.extract_history_messages();
+        let said: Vec<_> = said
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect();
+        assert_eq!(said, ["first", "second"]);
+        finish(&mut lane, second);
+        assert!(!lane.is_busy());
+        assert!(
+            told()
+                .iter()
+                .any(|head| head["event"] == "sidecar.agentEvent")
+        );
     }
 
     #[tokio::test]

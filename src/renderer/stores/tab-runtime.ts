@@ -241,7 +241,7 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 			return response;
 		};
 		if (!ready) return dispatch();
-		return submitsTurn ? deferTurn(ready, dispatch) : ready.then(dispatch);
+		return submitsTurn ? deferTurn(tabId, ready, dispatch) : ready.then(dispatch);
 	};
 
 	const runtime: SessionRuntime = { tabId, command, stores: new Map() };

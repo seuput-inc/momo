@@ -105,6 +105,28 @@ fn lookup_session<T>(sessions: &Sessions<T>, session: &AgentSession) -> Result<A
         })
 }
 
+/// Ends a turn that was only to compact a conversation its backend holds nothing of yet.
+async fn finish_uncompacted(
+    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+    turn_gen: Option<u64>,
+    turn_id: Option<String>,
+) {
+    for event in [
+        AgentEvent::Error {
+            code: super::turn_state::NOTHING_TO_COMPACT.to_owned(),
+            message: "Nothing to compact yet".to_owned(),
+            retryable: false,
+        },
+        AgentEvent::TurnFinished {
+            turn_id,
+            reason: super::types::TurnFinishReason::Completed,
+            resume_handle: None,
+        },
+    ] {
+        let _ = tx.send((turn_gen, event)).await;
+    }
+}
+
 /// The CLI must launch with the model its journal restored, including after the
 /// provider assigned a new ID to a pending conversation.
 async fn open_cli_transcript(
@@ -183,8 +205,11 @@ impl CliJournal {
         Ok(())
     }
 
-    /// Record both the message and the start of the turn for crash recovery.
+    /// Record both the message and the start of the turn for crash recovery. A turn that only compacts has neither.
     fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
+        if input.compact.is_some() {
+            return self.transcript().begin_compaction(input.turn_gen);
+        }
         self.transcript().record_input(input)
     }
 
