@@ -118,8 +118,26 @@ impl World {
 fn retire_files(root: &Scratch) -> Files {
     Files {
         momo_home: Some(root.0.join("me")),
+        send_outbox: Some(super::super::super::JournalFile::default()),
         ..bot_files(root)
     }
+}
+
+/// A message to the saved session `path` that it does not have yet.
+fn owe(control: &AgentControl, path: &str) {
+    let command = || "prompt".to_owned();
+    let (bot, now) = ("/s/bot.jsonl".to_owned(), control.now());
+    let message = crate::agentctl::journal::send_outbox::OutboxSend::new(
+        "owed".into(),
+        Some(2),
+        path.to_owned(),
+        None,
+        bot,
+        command(),
+        command(),
+        now,
+    );
+    control.send_outbox.as_ref().unwrap().keep(message);
 }
 
 /// A Momo worktree `<root>/me/momo/workspaces/repo/<name>` on its own branch of `repo`.
@@ -582,8 +600,11 @@ async fn a_done_items_unmerged_worktree_stays_and_gives_back_its_build_output() 
 #[tokio::test]
 async fn a_worker_taken_up_again_answers_no_to_the_reclaim_under_way() {
     type Change = fn(&AgentControl, &World);
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 8] = [
         ("nothing", |_, _| {}),
+        ("a message owed", |control, _| {
+            owe(control, "/s/finished.jsonl");
+        }),
         ("item open again", |control, _| {
             let reopen = |row: &mut ItemRecord| row.status = "working".into();
             control.items().change("finished", reopen).unwrap();
@@ -665,6 +686,153 @@ async fn a_worker_taken_up_again_answers_no_to_the_reclaim_under_way() {
         assert!(before, "{what}");
         assert_eq!(after, what == "nothing", "{what}");
         assert!(!crate::reclaim::still(ask), "{what}: the ask is over");
+    }
+}
+
+/// What a cleanup has to know of a folder is in `momo_sessions` itself: each session there with its item as the board has
+/// it, at rest or not, and whether the person typed into it, for open and saved sessions alike.
+#[tokio::test]
+async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
+    let root = Scratch::new();
+    let folder = root.0.join("tree");
+    let (at, here) = (folder.clone(), folder.to_string_lossy().into_owned());
+    let reply = main_of(move |method, args| match method {
+        "stored" => Some(json!([
+            row("/s/over.jsonl", &at),
+            row("/s/words.jsonl", &at),
+            row("/s/lost.jsonl", &at),
+            row("/s/nobodys.jsonl", &at)
+        ])),
+        "storedMessages" => Some(match args["session"]["path"].as_str().unwrap() {
+            "/s/words.jsonl" => typed_run(),
+            "/s/lost.jsonl" => json!([]),
+            _ => agent_run("Done.\nResult: ok"),
+        }),
+        _ => None,
+    });
+    let open = |id: &str, typed: bool| {
+        tab(
+            id,
+            json!({ "title": id, "cwd": here, "sessionPath": format!("/s/{id}.jsonl"), "userTouched": typed }),
+        )
+    };
+    let world = json!({ "enabled": true, "windowOf": { "bot1": "w", "typing": "w", "again": "w2" },
+                        "tabs": [tab("bot1", json!({ "sessionPath": "/s/bot.jsonl" })),
+                                 open("typing", true), open("again", false)] });
+    let (control, _) = rig_files(world, Caps::default(), &retire_files(&root), reply);
+    for (name, status) in [
+        ("over", "done"),
+        ("words", "done"),
+        ("lost", "canceled"),
+        ("typing", "done"),
+        ("again", "working"),
+    ] {
+        let mut worked = work(&format!("/s/{name}.jsonl"), name);
+        worked.released = status == "canceled";
+        finished_item(&control, name, status, worked);
+    }
+    let list = async |args: Value| {
+        let outcome = control.run("bot1", "momo_sessions", args, None).await;
+        assert!(!outcome.is_error, "{}", outcome.text);
+        outcome.text
+    };
+    let row_of = |text: &str, name: &str| {
+        let rows = text.split("\n- ");
+        let mut rows = rows.filter(|row| row.contains(name) && !row.contains("sessions "));
+        rows.next()
+            .unwrap_or_else(|| panic!("no {name}: {text}"))
+            .to_owned()
+    };
+    let saved = list(json!({ "scope": "stored", "folder": here })).await;
+    for (name, status, typed) in [
+        ("over", "is done;", "the user typed nothing into it"),
+        ("words", "is done;", "the user typed into it"),
+        (
+            "lost",
+            "is canceled;",
+            "whether the user typed into it is not known",
+        ),
+    ] {
+        let row = row_of(&saved, name);
+        assert!(row.contains(status) && row.contains(typed), "{name}: {row}");
+    }
+    assert!(
+        !row_of(&saved, "nobodys").contains("the user typed"),
+        "{saved}"
+    );
+    let shown = list(json!({ "scope": "app", "folder": here })).await;
+    let typing = row_of(&shown, "typing");
+    assert!(
+        typing.contains("is done; the user typed into it"),
+        "{typing}"
+    );
+    assert!(row_of(&shown, "again").contains("is working;"), "{shown}");
+    // Nobody asked of a folder: no transcript is read for it.
+    let all = list(json!({ "scope": "stored" })).await;
+    assert!(!all.contains("the user typed"), "{all}");
+}
+
+/// The same for a worker no tab holds any more: its item, an open of it and a message on its way to it.
+#[tokio::test]
+async fn a_saved_worker_somebody_needs_again_answers_no_to_the_reclaim_under_way() {
+    type Change = fn(&AgentControl, &World);
+    let changes: [(&str, Change); 4] = [
+        ("nothing", |_, _| {}),
+        ("item open again", |control, _| {
+            let reopen = |row: &mut ItemRecord| row.status = "working".into();
+            control.items().change("saved", reopen).unwrap();
+        }),
+        ("a message owed", |control, _| {
+            owe(control, "/s/saved.jsonl");
+        }),
+        ("opened", |_, world| {
+            let opened = tab("again", json!({ "sessionPath": "/s/saved.jsonl" }));
+            world.change(|world| world["tabs"].as_array_mut().unwrap().push(opened));
+        }),
+    ];
+    for (what, change) in changes {
+        let root = Scratch::new();
+        let repo = root.0.join("repo");
+        crate::git::repo_at(&repo);
+        let checkout = momo_worktree(&root, &repo, "saved");
+        std::fs::write(checkout.join("README.md"), "saved").unwrap();
+        crate::git::sh(&checkout, &["commit", "-qam", "saved"]);
+        let during: Arc<Mutex<Option<(AgentControl, World)>>> = Arc::default();
+        let answers: Arc<Mutex<Vec<(bool, bool)>>> = Arc::default();
+        let (rig, heard) = (during.clone(), answers.clone());
+        let reply = main_of(move |method, args| match method {
+            "stored" => Some(json!([row("/s/saved.jsonl", &checkout)])),
+            "storedMessages" => Some(agent_run("Done.\nResult: ok")),
+            "removeSafeWorktree" => Some(Value::Null),
+            "reclaimWorktree" => {
+                let ask = args["ask"].as_u64().unwrap();
+                let before = crate::reclaim::still(ask);
+                if let Some((control, world)) = &*rig.lock().unwrap() {
+                    change(control, world);
+                }
+                let after = crate::reclaim::still(ask);
+                heard.lock().unwrap().push((before, after));
+                Some(Value::Null)
+            }
+            _ => None,
+        });
+        let world = json!({ "enabled": true, "windowOf": { "main0001": "w" },
+                            "tabs": [tab("main0001", json!({ "sessionPath": "/s/boss.jsonl" }))] });
+        let caps = Caps {
+            services: super::super::super::host::Services::Desktop,
+            ..Caps::default()
+        };
+        let (control, _) = rig_files(world.clone(), caps, &retire_files(&root), reply);
+        let shown = World::new(&control, world);
+        finished_item(&control, "saved", "done", work("/s/saved.jsonl", "gone"));
+        *during.lock().unwrap() = Some((control.clone(), shown));
+        control.retire_stored_workers().await;
+        settle().await;
+        assert_eq!(
+            *answers.lock().unwrap(),
+            [(true, what == "nothing")],
+            "{what}"
+        );
     }
 }
 

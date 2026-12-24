@@ -17,7 +17,7 @@ use crate::relock::Relock;
 use super::super::AgentControl;
 use super::super::host::canonical_local_path_key;
 use super::super::text::waits;
-use super::super::types::{ControlTab, StoredSession, TabStatus, WorktreeRef};
+use super::super::types::{AgentMessage, ControlTab, StoredSession, TabStatus, WorktreeRef};
 use super::auto::{SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp};
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
@@ -458,6 +458,57 @@ impl AgentControl {
         })
     }
 
+    /// What says whether the worker in a local `session` is done with its folder, as a cleanup has to know it: the items
+    /// it worked for as the board has them now, and whether the person typed into it (`typed`: this launch saw it).
+    /// The transcript tells of earlier launches; one that cannot be read tells nothing. None: no item's worker.
+    pub(in crate::agentctl::service) async fn work_facts(
+        &self,
+        session: &str,
+        typed: bool,
+        messages: impl Future<Output = Vec<AgentMessage>>,
+    ) -> Option<String> {
+        let worked: Vec<(String, u32, String)> = {
+            let items = self.items();
+            let worked = items.worked_for(session).map(|(item, finished)| {
+                let held = item.status == "canceled" && !finished;
+                let held = if held { ", worker not released" } else { "" };
+                let status = format!("{}{held}", item.status);
+                (item.bot.clone(), item.number, status)
+            });
+            worked.collect()
+        };
+        if worked.is_empty() {
+            return None;
+        }
+        let items: Vec<String> = {
+            let bots = self.bots();
+            let line = |(bot, number, status): &(String, u32, String)| {
+                let bot = bots.find(bot).map_or("a deleted bot", |bot| &bot.name);
+                format!("item #{number} of {bot} is {status}")
+            };
+            worked.iter().map(line).collect()
+        };
+        let typed = if typed {
+            Some(true)
+        } else {
+            let messages = messages.await;
+            (!messages.is_empty()).then(|| SavedEnding::of(&messages).ending.person_prompted)
+        };
+        let typed = match typed {
+            Some(true) => "the user typed into it",
+            Some(false) => "the user typed nothing into it",
+            None => "whether the user typed into it is not known",
+        };
+        Some(format!("{}; {typed}", items.join("; ")))
+    }
+
+    /// Whether a message is still owed to the saved session, by either of its names.
+    fn owed_saved(&self, session: &str, path: &str) -> bool {
+        self.send_outbox.as_ref().is_some_and(|outbox| {
+            !outbox.owed_to(session, None).is_empty() || !outbox.owed_to(path, None).is_empty()
+        })
+    }
+
     /// Whether a message sent to the tab is still owed to it (not yet in its journal): work it has not done.
     pub(super) fn owed(&self, tab: &ControlTab) -> bool {
         matches!(
@@ -650,10 +701,7 @@ impl AgentControl {
         };
         if !finished()
             || !self.retirement_delivery(sender, &saved, receipts).await
-            || self.send_outbox.as_ref().is_some_and(|outbox| {
-                !outbox.owed_to(session, None).is_empty()
-                    || !outbox.owed_to(&row.path, None).is_empty()
-            })
+            || self.owed_saved(session, &row.path)
         {
             return Judged::Later;
         }
@@ -796,6 +844,7 @@ impl AgentControl {
                     && !wanted(&session)
                     && !wanted(&path)
                     && !held(&control.host.state().tabs, None, &session, None)
+                    && !control.owed_saved(&session, &path)
             });
         }
         removed

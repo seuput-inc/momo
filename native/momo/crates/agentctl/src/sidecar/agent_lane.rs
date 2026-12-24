@@ -2236,6 +2236,8 @@ fn opens_turn(event: &AgentEvent) -> bool {
 /// The resume handle's mark of a worker contract a backend without an instruction channel has not had yet.
 const WORKER_CONTRACT_KEY: &str = "workerContract";
 const PLAIN_WORKER: &str = "no-worktree";
+/// The same, opened by a bot's chat.
+const BOTS_PLAIN_WORKER: &str = "no-worktree-bot";
 const PENDING: &str = "pending";
 
 /// The person's own sections of a non-OMP chat's standing instructions: what omp's bridge puts in every system prompt
@@ -2365,6 +2367,8 @@ pub(super) struct AgentBackend {
     pub(super) paired_item: Option<(String, String, String)>,
     /// Only a fresh worker explicitly opened without a worktree. Never a permission grant.
     plain_worker: bool,
+    /// That worker's opener was a bot's chat (`bot_rules::plain_worker_contract`).
+    bots_worker: bool,
     /// A worker on a backend with no instruction channel (generic PTY) whose conversation does not hold the contract
     /// yet: every prompt carries it ahead of the message until one is delivered. Kept on the handle
     /// (`metadata.workerContract`).
@@ -2554,6 +2558,11 @@ impl AgentBackend {
             .and_then(speed::speed_of_handle)
             .unwrap_or_default();
         let title = resume_handle.as_ref().and_then(SessionTitle::of_handle);
+        let mark = resume_handle
+            .as_ref()
+            .and_then(|h| h.metadata.get(ResumeHandle::WORKER_KEY))
+            .cloned();
+        let mark = mark.as_deref();
         Self {
             mail_notes: Vec::new(),
             stopped_mail: Vec::new(),
@@ -2583,9 +2592,8 @@ impl AgentBackend {
                 .and_then(|h| h.metadata.get("effort").cloned()),
             worker: resume_handle.as_ref().is_some_and(ResumeHandle::is_worker),
             paired_item: None,
-            plain_worker: resume_handle.as_ref().is_some_and(|h| {
-                h.metadata.get(ResumeHandle::WORKER_KEY).map(String::as_str) == Some(PLAIN_WORKER)
-            }),
+            plain_worker: matches!(mark, Some(PLAIN_WORKER | BOTS_PLAIN_WORKER)),
+            bots_worker: mark == Some(BOTS_PLAIN_WORKER),
             worker_contract_pending: !super::bot_rules::takes_instructions(backend)
                 && resume_handle.as_ref().is_some_and(|h| {
                     h.metadata.get(WORKER_CONTRACT_KEY).map(String::as_str) == Some(PENDING)
@@ -3140,7 +3148,12 @@ impl AgentBackend {
         if self.worker {
             handle.metadata.insert(
                 ResumeHandle::WORKER_KEY.into(),
-                if self.plain_worker { PLAIN_WORKER } else { "1" }.into(),
+                match (self.plain_worker, self.bots_worker) {
+                    (true, true) => BOTS_PLAIN_WORKER,
+                    (true, false) => PLAIN_WORKER,
+                    _ => "1",
+                }
+                .into(),
             );
         } else {
             handle.metadata.remove(ResumeHandle::WORKER_KEY);
@@ -3266,7 +3279,7 @@ impl AgentBackend {
 
     fn worker_instructions(&self) -> &'static str {
         if self.plain_worker && self.maintenance_allowed() {
-            super::bot_rules::plain_worker_contract()
+            super::bot_rules::plain_worker_contract(self.bots_worker)
         } else {
             super::bot_rules::worker_contract()
         }
@@ -6459,6 +6472,7 @@ impl AgentBackend {
                 }
                 if !self.worker {
                     self.plain_worker = parsed["worktree"] == false;
+                    self.bots_worker = parsed["bot"] == true;
                 }
                 self.mark_worker(cwd);
                 Ok(DispatchOutcome::Immediate(json!({
@@ -7283,6 +7297,7 @@ impl AgentBackend {
         self.scratch = None;
         self.control_env.remove(crate::agent::worker_scratch::ENV);
         self.plain_worker = false;
+        self.bots_worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
         // The new conversation holds no digest yet: its first turn carries one.
@@ -10492,10 +10507,13 @@ mod tests {
     #[test]
     fn only_an_explicit_plain_worker_in_full_access_gets_external_cleanup_across_resume() {
         let id = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
-        for (fields, plain) in [
-            (json!({}), false),
-            (json!({"worktree":true}), false),
-            (json!({"worktree":false}), true),
+        for (fields, plain, bots) in [
+            (json!({}), false, false),
+            (json!({"worktree":true}), false, false),
+            (json!({"worktree":true,"bot":true}), false, false),
+            (json!({"worktree":false}), true, false),
+            (json!({"worktree":false,"bot":"true"}), true, false),
+            (json!({"worktree":false,"bot":true}), true, true),
         ] {
             let mut lane = AgentBackend::new(id, None, None, None);
             let (inbox, _rx) = mpsc::unbounded_channel();
@@ -10528,8 +10546,10 @@ mod tests {
                     );
                     assert_eq!(text.contains("msiexec"), cleanup);
                     assert_eq!(text.contains("Access Denied"), cleanup);
-                    let finished = text.contains("only when a bot delegated this session");
-                    assert_eq!(finished, cleanup);
+                    // Another session's worker hears nothing of the exception, whatever its brief says.
+                    let finished = text.contains("because a bot delegated it");
+                    assert_eq!(finished, cleanup && bots);
+                    assert_eq!(text.contains("canceled item"), cleanup && bots);
                     // An ordinary Full Access chat gets this text alone.
                     let ordinary = super::super::bot_rules::cleanup_guidance();
                     assert!(ordinary.contains("A worker brief alone grants no consent."));

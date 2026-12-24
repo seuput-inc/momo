@@ -171,7 +171,7 @@
           },
           "folder": {
             "type": "string",
-            "description": "Match folder substring."
+            "description": "Match folder substring. Rows of item workers then add the item's status and whether the user typed into the session."
           },
           "status": {
             "type": "string",

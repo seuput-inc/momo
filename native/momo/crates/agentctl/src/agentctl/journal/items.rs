@@ -810,6 +810,15 @@ impl Items {
         bound.then_some(true)
     }
 
+    /// The items a local session worked for, each with whether it is over for that session.
+    pub(crate) fn worked_for(&self, session: &str) -> impl Iterator<Item = (&ItemRecord, bool)> {
+        self.worker_bindings(None)
+            .filter(move |(device, saved, ..)| {
+                device.is_none() && same_local_worker(saved, session)
+            })
+            .map(|(.., finished, item)| (item, finished))
+    }
+
     pub fn revoked_worker(&self, device: Option<&str>, tab: &str, session: Option<&str>) -> bool {
         self.revocations.contains(device, tab, session)
     }

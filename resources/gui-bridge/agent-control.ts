@@ -110,8 +110,9 @@ Irreversible deletion requires the person’s explicit authorization. Check thei
  * which the core also sends a worker tab on another backend through its instruction channel (`sidecar/agent_lane.rs`).
  */
 export const WORKER_CONTRACT = WORKER.text.replace("{scope}", WORKER.checkout);
-/** `finished` stands here alone: any other Full Access chat gets `cleanup` without that exception. */
-const PLAIN_CONTRACT = WORKER.text.replace("{scope}", `${WORKER.plain}\n- ${WORKER.cleanup}\n${WORKER.finished}`);
+const PLAIN_CONTRACT = WORKER.text.replace("{scope}", `${WORKER.plain}\n- ${WORKER.cleanup}`);
+/** `finished` stands here alone: the plain worker a bot's chat opened. Any other worker or chat gets no such exception. */
+const BOTS_PLAIN_CONTRACT = WORKER.text.replace("{scope}", `${WORKER.plain}\n- ${WORKER.cleanup}\n${WORKER.finished}`);
 
 function text(value: unknown, field: string): string {
 	if (typeof value !== "string" || !value.trim()) throw new Error(`agent_control needs a ${field}`);
@@ -239,7 +240,12 @@ export function install(pi: ControlHost & Partial<MailHost> & RegistryHost, full
 		const data = worker?.data;
 		if (worker && !(data && typeof data === "object" && "worktree" in data && data.worktree === false))
 			return WORKER_CONTRACT;
-		if (fullAccess() && !latestBot(branch)) return worker ? PLAIN_CONTRACT : WORKER.cleanup;
+		if (fullAccess() && !latestBot(branch)) {
+			if (!worker) return WORKER.cleanup;
+			return data && typeof data === "object" && "bot" in data && data.bot === true
+				? BOTS_PLAIN_CONTRACT
+				: PLAIN_CONTRACT;
+		}
 		return worker ? WORKER_CONTRACT : undefined;
 	});
 	pi.on("before_agent_start", (_event, ctx) => {
@@ -661,7 +667,7 @@ export const methods: BridgeMethods = {
 				from,
 				at: Date.now(),
 				...(managed && { managed }),
-				...(record?.worktree === false && { worktree: false }),
+				...(record?.worktree === false && { worktree: false, ...(record.bot === true && { bot: true }) }),
 			});
 		return managed ? { itemFence: 1 } : {};
 	},
