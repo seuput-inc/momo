@@ -375,7 +375,11 @@ describe("a model the conversation outgrew", () => {
 		const nextTurn = () => sessionRuntimeStore<ModelStore>(id, "model")!.getState().nextTurn;
 		return { runtime, session, sent, apply, pick, nextTurn };
 	}
-	const settled = () => new Promise<void>(resolve => setImmediate(resolve));
+	/** Everything due has run, the lazily loaded compaction step included. */
+	const settled = async () => {
+		await vi.dynamicImportSettled();
+		await new Promise<void>(resolve => setImmediate(resolve));
+	};
 
 	it("compacts first, then switches, and a message sent meanwhile goes to the new model", async () => {
 		const answer = Promise.withResolvers<unknown>();
