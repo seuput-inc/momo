@@ -71,6 +71,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("sessions:rename", Risk::Tier(Change, &["sessions.rename"])),
     ("sessions:search", Risk::Tier(Read, &["sessions.search"])),
     ("sessions:messages", Risk::Never(SESSION_TOOLS)),
+    ("sessions:tail", Risk::Never(SESSION_TOOLS)),
     ("sessions:move", Risk::Never(SESSION_TOOLS)),
     (
         "sessions:hand-off",

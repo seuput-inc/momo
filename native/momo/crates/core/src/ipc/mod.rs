@@ -879,6 +879,10 @@ const OWNED: &[Owned] = &[
         handler: crate::sessions::ipc::ipc_sessions_summaries,
     },
     Owned {
+        channel: "sessions:tail",
+        handler: crate::sessions::ipc::ipc_sessions_tail,
+    },
+    Owned {
         channel: "sessions:targets",
         handler: crate::sessions::ipc::ipc_sessions_targets,
     },

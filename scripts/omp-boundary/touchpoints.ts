@@ -2030,7 +2030,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"loadSessionMessagesReadOnly",
 			"textContent",
 		],
-		tests: ["scripts/tooling/stock-helper-sessions.test.ts"],
+		tests: ["scripts/tooling/stock-helper-sessions.test.ts", "scripts/tooling/stored-tail-stock.test.ts"],
 	},
 	{
 		id: "H04",

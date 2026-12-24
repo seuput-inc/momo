@@ -6,6 +6,7 @@
  * than the usage poll does (lib/usage-reports.ts says why that matters). A stored session has no account until it runs.
  */
 import { create } from "zustand";
+import { onSessionRuntimeReleased } from "../stores/session-runtime-context";
 import { readUsageReports, USAGE_POLL_MS } from "./usage-reports";
 
 interface TabAccountsState {
@@ -16,6 +17,12 @@ interface TabAccountsState {
 export const useTabAccounts = create<TabAccountsState>()(() => ({ accounts: {} }));
 
 const readAt = new Map<string, number>();
+
+onSessionRuntimeReleased(tabId => {
+	readAt.delete(tabId);
+	if (!(tabId in useTabAccounts.getState().accounts)) return;
+	useTabAccounts.setState(({ accounts: { [tabId]: _closed, ...accounts } }) => ({ accounts }));
+});
 
 /** The labels of the accounts a `get_usage` answer marks as this session's, each once. */
 export function activeAccounts(reports: readonly { account?: string; active?: boolean }[]): string[] {
@@ -30,7 +37,8 @@ export function askTabAccount(tabId: string, now = Date.now()): void {
 	window.omp.rpc.commandForTab(tabId, { type: "get_usage" }).then(
 		response => {
 			const read = readUsageReports(response);
-			if (!read.ok) return;
+			// The tab can close before it answers.
+			if (!read.ok || !readAt.has(tabId)) return;
 			useTabAccounts.setState(state => ({
 				accounts: { ...state.accounts, [tabId]: activeAccounts(read.reports) },
 			}));

@@ -11,11 +11,15 @@
 import { enabledAccounts } from "../../shared/accounts";
 import { useAccountsStore } from "../stores/accounts";
 import { useOrchestrationStore } from "../stores/orchestration";
+import { onSessionRuntimeReleased } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { startingSelection } from "./coordinator-selection";
 
 /** Each tab and selection is tried once: a refused one leaves the banner and the picker to the person. */
 const tried = new Set<string>();
+onSessionRuntimeReleased(tabId => {
+	for (const key of tried) if (key.startsWith(`${tabId}\n`)) tried.delete(key);
+});
 
 /** Binds `tabId` to its starting selection when it waits for an account and never had one nor a conversation. */
 export async function bindWaitingTab(tabId: string | null | undefined): Promise<boolean> {

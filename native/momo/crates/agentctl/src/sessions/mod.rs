@@ -38,7 +38,10 @@ mod rules_tests;
 mod search;
 pub use search::open_checked;
 mod snippet;
+#[cfg(test)]
+mod switch_bench;
 pub use momo_base::sessions::source;
+mod tail;
 mod title;
 mod watch;
 

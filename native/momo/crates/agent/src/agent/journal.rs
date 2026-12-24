@@ -8,6 +8,7 @@ mod blobs;
 mod images;
 mod index;
 mod reports;
+mod tail;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use images::PICTURE_READS;

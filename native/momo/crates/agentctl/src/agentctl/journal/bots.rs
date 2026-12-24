@@ -349,7 +349,7 @@ impl BotRecord {
 }
 
 /// The registry.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct BotStorage {
     root: String,
     file: PathBuf,

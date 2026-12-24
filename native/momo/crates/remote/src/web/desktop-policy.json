@@ -246,6 +246,11 @@
 			"permission": "workspace",
 			"mode": "pass"
 		},
+		"sessions:tail": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
 		"sessions:move": {
 			"dir": "invoke",
 			"permission": "workspace",

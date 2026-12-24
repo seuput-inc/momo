@@ -13,7 +13,6 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use super::super::AgentControl;
-use super::super::Spend;
 use super::super::fail::{Fail, R};
 use super::super::host::{Deadline, HostState};
 use super::super::js::{one_line, trim};
@@ -21,6 +20,7 @@ use super::super::state::SessionState;
 use super::super::text::{ask_title, current_step, is_agent_card, transcript_page, waits};
 use super::super::types::{ClosedChild, ControlTab, CostSplit, StoredSession, TabStatus};
 use super::super::util::{Flight, join};
+use super::super::{Mem, Shared, Spend};
 use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 use crate::git::branches::{ReviewFacts, ReviewParent, ReviewPass, WorktreeRef};
 use crate::relock::Relock;
@@ -240,6 +240,52 @@ pub(super) fn cost_split_of(providers: &Map<String, Value>) -> CostSplit {
         }
     }
     split
+}
+
+impl Mem {
+    /// The read of the closed turn `place`, and whether the caller is the one to do it. A read whose reader went away
+    /// is started again.
+    pub(in crate::agentctl::service) fn closed_turn(
+        &mut self,
+        place: &str,
+    ) -> (Shared<Value>, bool) {
+        if let Some(known) = self
+            .closed_turns
+            .get(place)
+            .filter(|turn| !turn.abandoned())
+        {
+            return (known.clone(), false);
+        }
+        let turn: Shared<Value> = Flight::new();
+        self.closed_turns.delete(place);
+        self.closed_turns.set(place, turn.clone());
+        self.trim_closed_turns();
+        (turn, true)
+    }
+
+    /// The read `turn` settled: a failed one is asked again, unless a newer read took its place meanwhile.
+    pub(in crate::agentctl::service) fn closed_turn_read(
+        &mut self,
+        place: &str,
+        turn: &Shared<Value>,
+        failed: bool,
+    ) {
+        if failed
+            && self
+                .closed_turns
+                .get(place)
+                .is_some_and(|known| known.same(turn))
+        {
+            self.closed_turns.delete(place);
+        }
+        self.trim_closed_turns();
+    }
+
+    /// A read under way stays: let go of, the next ask would read the same file beside it.
+    fn trim_closed_turns(&mut self) {
+        self.closed_turns
+            .trim_only(super::super::CLOSED_TURNS_KEPT, |turn| !turn.pending());
+    }
 }
 
 impl AgentControl {
@@ -711,17 +757,7 @@ impl AgentControl {
             child.path,
             super::super::js::number(child.closed_at)
         );
-        let (turn, owner) = {
-            let mut mem = self.mem();
-            match mem.closed_turns.get(&place) {
-                Some(known) => (known.clone(), false),
-                None => {
-                    let turn: Flight<Result<Value, Fail>> = Flight::new();
-                    mem.closed_turns.insert(place.clone(), turn.clone());
-                    (turn, true)
-                }
-            }
-        };
+        let (turn, owner) = self.mem().closed_turn(&place);
         if owner {
             let guard = turn.guard();
             let row = StoredSession {
@@ -733,11 +769,10 @@ impl AgentControl {
                 ..StoredSession::default()
             };
             let read = self.stored_edits(&row, &child.cwd).await;
-            if read.is_err() {
-                self.mem().closed_turns.remove(&place);
-            }
+            let failed = read.is_err();
             turn.settle(read);
             drop(guard);
+            self.mem().closed_turn_read(&place, &turn, failed);
         }
         let edits = match turn.wait().await {
             Some(Ok(edits)) => edits,

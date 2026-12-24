@@ -13,6 +13,7 @@ import { setWebPwa } from "../web/pwa";
 import { setWebRuntime } from "../web/runtime";
 import { BOARD_BUSY, boardBusyStores, CHILDREN_WAIT, CHILDREN_WAIT_CALL } from "./fixture-board";
 import { CARD_LIVE_CALL } from "./fixture-card";
+import { withSwitchLoad } from "./fixture-switch";
 import { createHarnessTransport } from "./transport";
 
 const query = new URLSearchParams(location.search);
@@ -37,7 +38,7 @@ if (theme !== null) {
 	prefs.theme = theme === "system" ? "system" : schemeOfTheme(theme);
 }
 const { transport, harness } = createHarnessTransport(prefs);
-const api = createOmpApi(transport);
+const api = createOmpApi(withSwitchLoad(transport, harness.emit));
 // `fs.pathForFile` is the one member only Electron's preload can answer; a browser has no local path to give.
 window.omp = { ...api, fs: { ...api.fs, pathForFile: () => "" } };
 window.__harness = harness;

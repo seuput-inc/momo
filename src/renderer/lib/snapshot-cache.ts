@@ -43,6 +43,13 @@ export const KIND_LIMITS: Record<SnapshotKind, number> = {
 	/** A panel or page's last read (Stats, ai-memory): small, per host, read at the page's first frame. */
 	panel: 64,
 };
+/**
+ * Transcripts the storage had no room for stay in this page's memory, so going round more sessions than
+ * `KIND_LIMITS.transcript` still paints each at once. They are as private and as provisional as the stored ones.
+ */
+export const SPILL_ENTRIES = 48;
+/** Of all of them together: at most 12 MB as UTF-16, about half of it for Latin text. */
+export const SPILL_MAX_CHARS = 6_000_000;
 /** A snapshot older than this is not shown as the last known state (a month-old guess is a lie, not a hint). */
 export const SNAPSHOT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 /** An unchanged value kept (`keep`) is written again once its write is this old, so a value in use never ages out. */
@@ -175,6 +182,11 @@ export interface SnapshotCache {
 	 */
 	keep(kind: SnapshotKind, ns: string, key: string): boolean;
 	remove(kind: SnapshotKind, ns: string, key: string): void;
+	/**
+	 * No tab shows this entry any more: its copy in memory goes now, and none is made when the storage lets it go. What is
+	 * stored stays for the next open or launch, and a later write takes it back.
+	 */
+	release(kind: SnapshotKind, ns: string, key: string): void;
 	/** Forget everything of one namespace (an unpaired or blocked host, a signed-out device). */
 	clearNamespace(ns: string): void;
 	clearAll(): void;
@@ -182,6 +194,8 @@ export interface SnapshotCache {
 	pruneStale(): void;
 	/** Serialized size of what is stored now (tests, diagnostics). */
 	totalChars(): number;
+	/** What stands in this page's memory instead (tests, diagnostics). */
+	spilled(): { entries: number; chars: number };
 }
 
 export function createSnapshotCache({
@@ -195,6 +209,10 @@ export function createSnapshotCache({
 	/** `writeSoon`'s entries by storage key, oldest first, and the cancel of their scheduled batch. */
 	const queued = new Map<string, SnapshotWrite>();
 	let cancelSoon: (() => void) | null = null;
+	/** Evicted transcripts' stored text by storage key, least recently used first. */
+	const spilled = new Map<string, string>();
+	/** Stored entries no tab shows (`release`): a part of the index, so as bounded. */
+	const released = new Set<string>();
 
 	const readIndex = (): Index => {
 		if (index) return index;
@@ -251,6 +269,28 @@ export function createSnapshotCache({
 		}
 		delete readIndex()[storageKey];
 		written.delete(storageKey);
+		released.delete(storageKey);
+	};
+
+	const spilledChars = () => {
+		let chars = 0;
+		for (const text of spilled.values()) chars += text.length;
+		return chars;
+	};
+
+	/** `drop` for want of room, not because the entry is wrong or must be forgotten. */
+	const evict = (storageKey: string) => {
+		const raw = kindOfKey(storageKey) === "transcript" && !released.has(storageKey) ? stored(storageKey) : null;
+		drop(storageKey);
+		if (raw === null) return;
+		spilled.delete(storageKey);
+		spilled.set(storageKey, raw);
+		let chars = spilledChars();
+		for (const [oldestKey, text] of spilled) {
+			if (spilled.size <= SPILL_ENTRIES && chars <= SPILL_MAX_CHARS) break;
+			spilled.delete(oldestKey);
+			chars -= text.length;
+		}
 	};
 
 	const stored = (storageKey: string): string | null => {
@@ -299,6 +339,8 @@ export function createSnapshotCache({
 		for (const storageKey of planned.keys()) {
 			delete entries[storageKey];
 			written.delete(storageKey);
+			spilled.delete(storageKey);
+			released.delete(storageKey);
 		}
 		// Each kind keeps its newest entries: the batch's own (its last ones when it alone has more), then the newest of
 		// those stored before it in the room left.
@@ -316,7 +358,7 @@ export function createSnapshotCache({
 			}
 			const before = oldest(kind);
 			const room = limit - Math.min(keys.length, limit);
-			for (const storageKey of before.slice(0, Math.max(0, before.length - room))) drop(storageKey);
+			for (const storageKey of before.slice(0, Math.max(0, before.length - room))) evict(storageKey);
 		}
 		// The whole cache's budget: the least recently written go first, the batch's own oldest last.
 		let incoming = 0;
@@ -327,7 +369,7 @@ export function createSnapshotCache({
 			const next = older.shift();
 			if (next !== undefined) {
 				held -= entries[next]?.[1] ?? 0;
-				drop(next);
+				evict(next);
 				continue;
 			}
 			const [first] = planned;
@@ -348,7 +390,7 @@ export function createSnapshotCache({
 					// Quota: let the oldest entry go and try once more.
 					const next = oldest()[0];
 					if (next === undefined) break;
-					drop(next);
+					evict(next);
 				}
 			}
 			if (!stored) kept = false;
@@ -390,16 +432,23 @@ export function createSnapshotCache({
 			const storageKey = keyOf(kind, ns, key);
 			settled(storageKey);
 			try {
-				const raw = storage.getItem(storageKey);
+				const kept = spilled.get(storageKey);
+				const raw = storage.getItem(storageKey) ?? kept ?? null;
 				if (raw === null) return null;
+				if (kept !== undefined) {
+					spilled.delete(storageKey);
+					spilled.set(storageKey, kept);
+				}
 				const stored = JSON.parse(raw) as Stored<T>;
 				if (stored.v !== SNAPSHOT_VERSION || now() - stored.at > maxAgeMs || stored.at > now() + CLOCK_AHEAD_MS) {
+					spilled.delete(storageKey);
 					drop(storageKey);
 					saveIndex();
 					return null;
 				}
 				return { value: stored.d, at: stored.at };
 			} catch {
+				spilled.delete(storageKey);
 				drop(storageKey);
 				return null;
 			}
@@ -459,18 +508,30 @@ export function createSnapshotCache({
 		remove(kind, ns, key) {
 			const storageKey = keyOf(kind, ns, key);
 			unqueue(queuedKey => queuedKey === storageKey);
+			spilled.delete(storageKey);
 			drop(storageKey);
 			saveIndex();
 		},
 
+		release(kind, ns, key) {
+			const storageKey = keyOf(kind, ns, key);
+			settled(storageKey);
+			spilled.delete(storageKey);
+			if (storageKey in readIndex()) released.add(storageKey);
+		},
+
+		spilled: () => ({ entries: spilled.size, chars: spilledChars() }),
+
 		clearNamespace(ns) {
 			unqueue(storageKey => inNamespace(storageKey, ns));
+			for (const storageKey of [...spilled.keys()]) if (inNamespace(storageKey, ns)) spilled.delete(storageKey);
 			for (const storageKey of Object.keys(readIndex())) if (inNamespace(storageKey, ns)) drop(storageKey);
 			saveIndex();
 		},
 
 		clearAll() {
 			unqueue(() => true);
+			spilled.clear();
 			for (const storageKey of Object.keys(readIndex())) drop(storageKey);
 			saveIndex();
 		},

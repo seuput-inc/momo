@@ -16,15 +16,18 @@ import { workTurnStartedAt } from "../components/chat/work/work-turn";
 import { MODEL_WRITE_DELAY_MS, type ModelSeedBatch, seedModelStore, writeModelSnapshot } from "../lib/model-snapshot";
 import { recoverPromptPictures } from "../lib/prompt-images";
 import { reportRuntimeError } from "../lib/runtime-errors";
+import { forgetStoredTail, isTailOf, storedTail } from "../lib/stored-tail";
 import {
+	releaseTranscriptSnapshot,
 	reuseSeededRows,
+	seedStoredRows,
 	seedTranscript,
 	TRANSCRIPT_WRITE_DELAY_MS,
 	transcriptKey,
 	writeTranscriptSnapshot,
 } from "../lib/transcript-snapshot";
 import { useAccountsStore } from "../stores/accounts";
-import { type MessagesStore, mergeFetchedTranscript, useMessagesStore } from "../stores/messages";
+import { type MessagesStore, mergeFetchedTranscript, showsUnreadRows, useMessagesStore } from "../stores/messages";
 import {
 	chosenModelOf,
 	type ModelSelection,
@@ -49,9 +52,10 @@ import { type SettingsStore, useSettingsStore } from "../stores/settings";
 import { useSubagentGraphStore } from "../stores/subagent-graph";
 import { type SubagentsStore, useSubagentsStore } from "../stores/subagents";
 import { ensureTabRuntime } from "../stores/tab-runtime";
-import { isTabClosed, type SessionTab, sagaRetryInfo, useTabsStore } from "../stores/tabs";
+import { isTabClosed, type SessionTab, sagaRetryInfo, useTabsStore, visibleTabIds } from "../stores/tabs";
 import { useTodoStore } from "../stores/todo";
 import { type ToolsStore, useToolsStore } from "../stores/tools";
+import { webRuntime } from "../web/runtime";
 
 /**
  * Tabs with an auto-retry outstanding. `AgentSession` defers/coalesces the
@@ -566,6 +570,12 @@ export async function loadOlderTranscript(
 }
 
 const hydrationVersions = new WeakMap<SessionRuntime, number>();
+/**
+ * The newest hydration's baseline while its read is in flight, which rows seeded meanwhile move (`seedFromJournal`). It
+ * holds the rows the tab showed: kept longer, a hidden tab whose rows were let go (lib/tab-dehydration.ts) keeps them.
+ */
+const hydrationBaselines = new WeakMap<SessionRuntime, HydrationBaseline>();
+export const holdsHydrationBaselineForTest = (runtime: SessionRuntime): boolean => hydrationBaselines.has(runtime);
 /** Bumped by `supersedeTabHydration`: a read answered by the process before it may not land. */
 const restartGenerations = new WeakMap<SessionRuntime, number>();
 let legacyHydrationVersion = 0;
@@ -693,11 +703,10 @@ function commitHydration({
 	}
 
 	if (!focusUnchanged) return;
-	// The rows a snapshot seeded are a guess, not loaded history: the live page replaces them (rows with the
-	// same content keep their objects) whatever happened to the read, so the "updating" hint never outlives it.
-	const restored = messages?.getState().restoredAt != null;
+	// The rows a snapshot seeded are a guess, not loaded history, also after a read of theirs failed: the live page
+	// replaces them (rows with the same content keep their objects).
+	const restored = !!messages && showsUnreadRows(messages.getState());
 	if (messagesResult.status !== "fulfilled" || !messagesResult.value.success) {
-		if (restored) messages?.setState({ restoredAt: null });
 		const failed = messagesResult.status === "fulfilled" ? messagesResult.value : null;
 		const reason =
 			messagesResult.status === "rejected"
@@ -706,12 +715,16 @@ function commitHydration({
 					: String(messagesResult.reason)
 				: (failed && !failed.success && failed.error) || "Transcript page could not be loaded";
 		// The cause goes to gui-runtime.jsonl, as a history page's does: a paired host's 18.4 MB tail page refused by
-		// the link left nothing but the banner on the Windows PC (4 Nov 2026).
-		reportRuntimeError("background-task", messagesResult.status === "rejected" ? messagesResult.reason : reason, {
-			details: { task: "transcript-tail", code: (failed && !failed.success && failed.code) || null },
-		});
-		// Nothing of the transcript is on screen: the failure is shown with Retry, never an empty session.
-		if (messages && messages.getState().messages.length === 0) messages.setState({ pageError: reason });
+		// the link left nothing but the banner on the Windows PC (4 Nov 2026). The probe asks again while it fails: said once.
+		if (messages?.getState().pageError !== reason)
+			reportRuntimeError("background-task", messagesResult.status === "rejected" ? messagesResult.reason : reason, {
+				details: { task: "transcript-tail", code: (failed && !failed.success && failed.code) || null },
+			});
+		// The "updating" hint never outlives the read. No page of the transcript is on screen: the failure is shown with
+		// Retry, never an empty session and never a seed's last rows as the whole conversation. The liveness probe asks
+		// again too (`showsUnreadRows`).
+		if (messages && (restored || messages.getState().messages.length === 0))
+			messages.setState({ restoredAt: null, pageError: reason });
 		return;
 	}
 	// Only rows with no read error and no seed asked `ifVersion`: an unchanged answer has nothing to clear.
@@ -877,6 +890,7 @@ export function supersedeTabHydration(tabId: string): void {
 	const runtime = sessionRuntime(tabId);
 	if (!runtime) return;
 	hydrationVersions.set(runtime, (hydrationVersions.get(runtime) ?? 0) + 1);
+	hydrationBaselines.delete(runtime);
 	restartGenerations.set(runtime, (restartGenerations.get(runtime) ?? 0) + 1);
 	inFlightHydrations.delete(runtime);
 }
@@ -929,6 +943,58 @@ export const transcriptProbe = new Map<
 	{ seeded?: { key: string; found: boolean; at: number }; written?: { key: string; at: number } }
 >();
 
+/** The rows on screen are the guess seeded for the session this tab is on now, so a new start of its agent keeps them. */
+export function showsOwnSeed(tabId: string): boolean {
+	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+	const key = tab && transcriptKey(snapshotIdentity(tab));
+	return (
+		!!key &&
+		runtimeStores(tabId).messages?.getState().restoredAt != null &&
+		transcriptProbe.get(tabId)?.seeded?.key === key
+	);
+}
+
+/**
+ * Its agent does not answer yet, so its transcript cannot either. A ready tab's own read waits only for the route, which
+ * is a round trip of its own when the host is another computer.
+ */
+const awaitsTranscript = (tab: SessionTab): boolean =>
+	tab.ghost === true ||
+	tab.status === "starting" ||
+	tab.status === "asleep" ||
+	(tab.status === "ready" && (tab.device !== undefined || webRuntime() !== null));
+
+/**
+ * A tab on screen that waits for its transcript and shows nothing (no snapshot knew its session) paints its newest stored
+ * rows (lib/stored-tail.ts), as a snapshot's seed does: `restoredAt` set, never `historyRead`, replaced by the live
+ * page. Rows that arrive once the tab closed, moved to another session or was read are dropped (#996).
+ */
+async function seedFromJournal(tab: SessionTab, key: string): Promise<void> {
+	const { sessionPath } = snapshotIdentity(tab);
+	const runtime = sessionRuntime(tab.id);
+	if (!sessionPath || !runtime) return;
+	// The open asked by the reference it was given; the tab may know its session by another name already.
+	const answer = await storedTail(tab.pendingSessionPath ?? sessionPath, tab.device);
+	const now = useTabsStore.getState().tabs.find(entry => entry.id === tab.id);
+	if (!answer || !now || isTabClosed(tab.id) || sessionRuntime(tab.id) !== runtime) return;
+	if (transcriptKey(snapshotIdentity(now)) !== key || !isTailOf(answer, now)) return;
+	const rows = answer.messages;
+	const { messages, session, tools } = runtimeStores(tab.id);
+	if (!messages || session?.getState().isStreaming || !seedStoredRows(messages, rows)) return;
+	transcriptProbe.set(tab.id, {
+		...transcriptProbe.get(tab.id),
+		seeded: { key, found: true, at: Date.now() },
+	});
+	tools?.getState().hydrateMessages(rows, { turnIsLive: false });
+	// A read already in flight took its baseline before these rows: against it they would look like rows a live event
+	// appended meanwhile, and their tool cards like fresher ones.
+	const before = hydrationBaselines.get(runtime);
+	if (before && before.messages.length === 0) {
+		before.messages = rows;
+		before.toolsRevision = tools?.getState().revision;
+	}
+}
+
 /**
  * Seed every tab the store lists as soon as it (or its session file) is known, not when its omp is ready: a tab
  * a relaunch restored, a session opened from the sidebar and a web page's tabs show their last rows at once.
@@ -936,6 +1002,21 @@ export const transcriptProbe = new Map<
  */
 export function installTranscriptSeeding(): () => void {
 	const done = new Map<string, string>();
+	/** The session each tab on screen came with: asked once per showing, and never for a restart under the reader. */
+	const asked = new Map<string, string>();
+	const readJournals = () => {
+		const state = useTabsStore.getState();
+		const shown = new Set(visibleTabIds(state));
+		for (const id of asked.keys()) if (!shown.has(id)) asked.delete(id);
+		for (const tab of state.tabs) {
+			if (!shown.has(tab.id) || isTabClosed(tab.id)) continue;
+			const key = transcriptKey(snapshotIdentity(tab));
+			if (!key || asked.get(tab.id) === key) continue;
+			asked.set(tab.id, key);
+			if (awaitsTranscript(tab) && !runtimeStores(tab.id).messages?.getState().messages.length)
+				void seedFromJournal(tab, key);
+		}
+	};
 	const run = (tabs: readonly SessionTab[]) => {
 		const catalogs: ModelSeedBatch = new Map();
 		for (const tab of tabs) {
@@ -946,9 +1027,34 @@ export function installTranscriptSeeding(): () => void {
 			seedFromSnapshot(tab, runtimeStores(tab.id), catalogs);
 		}
 	};
+	/** What this module keeps by tab id, or for the session a closed tab showed, goes with the tab. */
+	const forgetClosed = (tabs: readonly SessionTab[], previous: readonly SessionTab[]) => {
+		const open = new Set(tabs.map(tab => tab.id));
+		const gone = previous.filter(tab => !open.has(tab.id));
+		if (gone.length === 0) return;
+		const sessionOf = (tab: SessionTab) => `${tab.device ?? ""}\0${transcriptKey(snapshotIdentity(tab))}`;
+		const shown = new Set(tabs.map(sessionOf));
+		for (const tab of gone) {
+			done.delete(tab.id);
+			transcriptProbe.delete(tab.id);
+			retryPendingTabs.delete(tab.id);
+			// Another tab of the same session still wants its rows.
+			if (shown.has(sessionOf(tab))) continue;
+			const identity = snapshotIdentity(tab);
+			releaseTranscriptSnapshot(identity);
+			for (const path of [identity.sessionPath, tab.sessionPath, tab.pendingSessionPath])
+				if (path) forgetStoredTail(path, tab.device);
+		}
+	};
 	run(useTabsStore.getState().tabs);
+	readJournals();
 	return useTabsStore.subscribe((state, previous) => {
-		if (state.tabs !== previous.tabs) run(state.tabs);
+		if (state.tabs !== previous.tabs) {
+			run(state.tabs);
+			forgetClosed(state.tabs, previous.tabs);
+		}
+		if (state.tabs !== previous.tabs || state.activeTabId !== previous.activeTabId || state.split !== previous.split)
+			readJournals();
 	});
 }
 
@@ -996,6 +1102,7 @@ async function loadTabSession(
 	if (tab) seedFromSnapshot(tab, stores);
 	watchTranscript(tabId, runtime, stores);
 	const before = captureHydrationBaseline(stores);
+	hydrationBaselines.set(runtime, before);
 
 	const coreResult = Promise.allSettled([
 		runtime.command({ type: "get_state", brief: true }),
@@ -1025,6 +1132,8 @@ async function loadTabSession(
 		settings?.syncApproval(),
 	]);
 	const [stateResult, messagesResult] = await coreResult;
+	// Nothing moves the baseline from here on: the commit below runs in this task. A newer read's own stays.
+	if (hydrationBaselines.get(runtime) === before) hydrationBaselines.delete(runtime);
 	if (!isCurrent()) return false;
 	const stateData =
 		stateResult.status === "fulfilled" && stateResult.value.success ? stateResult.value.data : undefined;

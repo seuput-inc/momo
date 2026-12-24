@@ -8,10 +8,11 @@
  * `prevCursor` (a cursor is bound to the live session snapshot), and `commitHydration` replaces it wholesale
  * instead of retaining it as loaded history.
  */
+import type { IpcSessionDeleted } from "../../shared/ipc-types";
 import { isNativeSessionId } from "../../shared/native-session";
 import type { AgentMessage } from "../../shared/rpc-types";
 import type { MessagesStore } from "../stores/messages";
-import { sameMessageContent } from "./message-identity";
+import { messageIdentity, sameMessageContent } from "./message-identity";
 import { ENTRY_MAX_CHARS, snapshotNs, snapshots } from "./snapshot-cache";
 
 /** Messages kept per session: the live tail page is 200 and the first paint needs far fewer. */
@@ -77,20 +78,78 @@ export function seedTranscript(
 	if (state.messages.length > 0 || state.liveMessages.length > 0) return null;
 	const snapshot = readTranscriptSnapshot(tab);
 	if (!snapshot) return null;
-	seeded.add(snapshot.messages);
-	store.setState({ messages: snapshot.messages, prevCursor: undefined, restoredAt: snapshot.at });
+	paintSeed(store, snapshot.messages, snapshot.at);
 	return snapshot.messages;
 }
 
-/** `fetched` with the seeded row's object wherever the content is the same, so unchanged rows do not re-render. */
+function paintSeed(store: { setState(patch: Partial<MessagesStore>): void }, rows: AgentMessage[], at: number): void {
+	seeded.add(rows);
+	store.setState({ messages: rows, prevCursor: undefined, restoredAt: at });
+}
+
+/**
+ * `seedTranscript` for rows read from the session's journal (lib/stored-tail.ts), which arrive later than the tab: false
+ * when the store has been read or shows anything by then, a failure included.
+ */
+export function seedStoredRows(
+	store: { getState(): MessagesStore; setState(patch: Partial<MessagesStore>): void },
+	rows: AgentMessage[],
+): boolean {
+	const state = store.getState();
+	if (state.historyRead || state.pageError !== null || state.messages.length > 0 || state.liveMessages.length > 0)
+		return false;
+	paintSeed(store, rows, Date.now());
+	return true;
+}
+
+/**
+ * `fetched` with the seeded row's object wherever the content is the same, so unchanged rows do not re-render. A row
+ * seeded from a journal has no entry id yet (lib/stored-tail.ts): it is found by its identity and takes the page's id.
+ */
 export function reuseSeededRows(fetched: AgentMessage[], current: readonly AgentMessage[]): AgentMessage[] {
 	if (!isSeededTranscript(current)) return fetched;
 	const byId = new Map<string, AgentMessage>();
-	for (const message of current) if (message.entryId) byId.set(message.entryId, message);
+	const unnamed = new Map<string, AgentMessage>();
+	for (const message of current) {
+		const identity = message.entryId ? undefined : messageIdentity(message);
+		if (message.entryId) byId.set(message.entryId, message);
+		else if (identity) unnamed.set(identity, message);
+	}
 	return fetched.map(message => {
-		const old = message.entryId ? byId.get(message.entryId) : undefined;
-		return old && sameMessageContent(old, message) ? old : message;
+		const named = message.entryId ? byId.get(message.entryId) : undefined;
+		const old = named ?? (unnamed.size > 0 ? unnamed.get(messageIdentity(message) ?? "") : undefined);
+		if (!old || !sameMessageContent(old, message)) return message;
+		if (!named) {
+			// Two rows that share an identity are two rows: the object stands for one of them.
+			unnamed.delete(messageIdentity(message) ?? "");
+			old.entryId = message.entryId;
+		}
+		return old;
 	});
+}
+
+/** The tab that showed this session closed: the page's memory keeps no copy of its rows (`SnapshotCache.release`). */
+export function releaseTranscriptSnapshot(tab: TabIdentity): void {
+	const key = transcriptKey(tab);
+	if (key) snapshots().release("transcript", snapshotNs(tab.device), snapshotKey(tab, key));
+}
+
+/**
+ * The session is deleted on its computer (`device` undefined: this one), and said so: its rows go from the storage too.
+ * `names` are all a tab may have shown it by; a delete that was refused or failed keeps them for the reopening.
+ */
+export function removeTranscriptSnapshots(names: readonly (string | null | undefined)[], device?: string): void {
+	for (const name of new Set(names)) {
+		if (!name) continue;
+		for (const tab of [{ sessionPath: name }, { sessionId: name }])
+			snapshots().remove("transcript", snapshotNs(device), snapshotKey(tab, transcriptKey(tab) ?? ""));
+	}
+}
+
+/** The names a delete's answer verified (`IpcSessionDeleted`); a paired computer from before that answer says none. */
+export function deletedNames(answer: IpcSessionDeleted | null | undefined): string[] {
+	const names: unknown = answer?.sessionPaths;
+	return Array.isArray(names) ? names.filter(name => typeof name === "string") : [];
 }
 
 /**

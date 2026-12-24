@@ -249,10 +249,12 @@ impl AgentControl {
         let fated = self.fated(tab, opener.and_then(ControlTab::saved_identity));
         self.fates().closed(fated, by);
         if let Some(opener) = opener {
-            self.mem().closed_openers.insert(
-                receiver_key(path, tab.device.as_deref()),
-                opener.tab_id.clone(),
-            );
+            let mut mem = self.mem();
+            let key = receiver_key(path, tab.device.as_deref());
+            // Closed again, it is the newest.
+            mem.closed_openers.delete(&key);
+            mem.closed_openers.set(&key, opener.tab_id.clone());
+            mem.closed_openers.trim(super::super::CLOSED_OPENERS_KEPT);
         }
     }
 
@@ -1035,7 +1037,7 @@ impl AgentControl {
             let mut mem = self.mem();
             mem.stored.delete(&row.id);
             mem.closed_openers
-                .remove(&receiver_key(&row.path, row.device.as_deref()));
+                .delete(&receiver_key(&row.path, row.device.as_deref()));
         }
         self.fates().deleted(
             FatedSession {

@@ -2790,6 +2790,66 @@ async fn an_old_hosts_unnamed_refusal_carries_the_file_for_a_manual_retry() {
     assert_eq!(main.asks("spawn"), 0);
 }
 
+/// Round after round of sessions opened, shown and closed leaves the pool holding what the first round left.
+#[tokio::test]
+async fn sessions_opened_switched_and_closed_leave_nothing_in_the_pool() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("stays", 1, None, true).await;
+    let instance = main.instance;
+    for round in 0..5 {
+        let tabs: Vec<_> = (0..40).map(|at| format!("t-{round}-{at}")).collect();
+        for tab in &tabs {
+            main.acquire(tab, 1, Some(&format!("/s/{tab}.jsonl")), true)
+                .await;
+        }
+        for tab in &tabs {
+            let shown = super::ipc_set_tab_view(
+                Some(instance),
+                1,
+                tab.clone(),
+                vec![tab.clone()],
+                Value::Null,
+                None,
+                true,
+            );
+            assert!(main.serve(shown).await);
+            main.feed(
+                tab,
+                "session",
+                json!({"sessionId": tab, "sessionFile": format!("/s/{tab}.jsonl")}),
+            )
+            .await;
+        }
+        for tab in &tabs {
+            assert!(main.release_if_idle(tab).await);
+        }
+        let held = main
+            .serve(super::on_pool(Some(instance), |ctx| {
+                Box::pin(async move {
+                    ctx.unwrap().with(|pool| {
+                        [
+                            pool.entries.len(),
+                            pool.detached.len(),
+                            pool.session_owners.len(),
+                            pool.request_owners.len(),
+                            pool.request_bodies.len(),
+                            pool.answered.len(),
+                            pool.claims.len(),
+                            pool.routed.len(),
+                            pool.stop_waits.len(),
+                            pool.active_by_window.len(),
+                            pool.visible_by_window.len(),
+                            pool.remembered_by_window.len(),
+                        ]
+                    })
+                })
+            }))
+            .await;
+        assert_eq!(held[..9], [1, 0, 0, 0, 0, 0, 0, 0, 0], "round {round}");
+        assert!(held[9..].iter().all(|windows| *windows <= 1), "{held:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_paired_window_can_spawn_in_an_explicit_host_worktree_without_a_desktop_cwd() {
     let mut main = Main::start(opts()).await;

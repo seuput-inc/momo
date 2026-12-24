@@ -44,6 +44,28 @@ impl<V> OrderedMap<V> {
         removed
     }
 
+    /// Keeps the `newest` keys set last, whatever was read since.
+    pub fn trim(&mut self, newest: usize) {
+        self.trim_only(newest, |_| true);
+    }
+
+    /// `trim` that lets go of the oldest values `may_go` allows: more than `newest` stay while the rest may not.
+    pub fn trim_only(&mut self, newest: usize, may_go: impl Fn(&V) -> bool) {
+        let mut over = self.order.len().saturating_sub(newest);
+        if over == 0 {
+            return;
+        }
+        let values = &mut self.values;
+        self.order.retain(|key| {
+            let goes = over > 0 && values.get(key).is_none_or(&may_go);
+            if goes {
+                values.remove(key);
+                over -= 1;
+            }
+            !goes
+        });
+    }
+
     /// The values in insertion order.
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.order.iter().filter_map(|key| self.values.get(key))
@@ -87,6 +109,21 @@ impl<T: Clone> Flight<T> {
                 false
             }
         });
+    }
+
+    /// Its producer still works on it.
+    pub fn pending(&self) -> bool {
+        matches!(*self.0.borrow(), Slot::Pending)
+    }
+
+    /// Its producer was dropped before it settled: nobody will ever settle it.
+    pub fn abandoned(&self) -> bool {
+        matches!(*self.0.borrow(), Slot::Abandoned)
+    }
+
+    /// The same result, not one started later under the same name.
+    pub fn same(&self, other: &Flight<T>) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     /// Settles it as abandoned when dropped before `settle`: waiters get None instead of waiting for ever.
@@ -159,5 +196,34 @@ pub mod join {
         })
         .await;
         results.into_iter().flatten().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trimmed_map_keeps_the_newest_keys_and_stays_whole() {
+        let mut map = OrderedMap::default();
+        for at in 0..1000 {
+            map.set(&at.to_string(), at);
+            map.trim(10);
+        }
+        assert_eq!(
+            map.values().copied().collect::<Vec<_>>(),
+            (990..1000).collect::<Vec<_>>()
+        );
+        assert_eq!((map.order.len(), map.values.len()), (10, 10));
+        assert_eq!((map.get("989"), map.get("990")), (None, Some(&990)));
+        // What may not go stays, over the limit too, and the next oldest goes in its place.
+        map.trim_only(9, |at| *at != 990);
+        assert_eq!((map.get("990"), map.get("991")), (Some(&990), None));
+        map.trim_only(0, |_| false);
+        assert_eq!((map.order.len(), map.values.len()), (9, 9));
+        map.set("991", 991);
+        map.delete("990");
+        map.trim(9);
+        assert_eq!(map.get("991"), Some(&991));
     }
 }

@@ -587,7 +587,10 @@ impl AgentControl {
                 }
             }
         }
-        self.mem().stored_judged.extend(judged);
+        let mut mem = self.mem();
+        // One due again is judged like one never seen.
+        mem.stored_judged.retain(|_, at| *at > now);
+        mem.stored_judged.extend(judged);
     }
 
     /// One finished worker's saved session on this computer.
