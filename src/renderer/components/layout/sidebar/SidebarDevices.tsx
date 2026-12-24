@@ -91,7 +91,8 @@ import { type SessionTab, tabChipLabel, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { webPwa } from "../../../web/pwa";
-import { botTreeFacts, sidebarBotProjection, sidebarListedBots } from "../../bots/bot-view";
+import { sidebarBotProjection, sidebarListedBots } from "../../bots/bot-projection";
+import { botTreeFacts } from "../../bots/bot-view";
 import {
 	anchorFromEvent,
 	anchorFromMenuKey,

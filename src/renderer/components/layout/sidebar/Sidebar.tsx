@@ -146,18 +146,15 @@ import { BotAvatar } from "../../bots/BotAvatar";
 import { BotHomeIcon, BotHomeRow } from "../../bots/BotHomeRow";
 import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
 import { botPageKey } from "../../bots/bot-page";
+import { botChatsDrawn, botChatsPlace, sidebarBotProjection, sidebarListedBots } from "../../bots/bot-projection";
 import {
 	type BotChatFacts,
 	type BotTreeFacts,
-	botChatsDrawn,
-	botChatsPlace,
 	botFacts,
 	botMatches,
 	botTree,
 	botTreeFacts,
 	botWorkRuns,
-	sidebarBotProjection,
-	sidebarListedBots,
 } from "../../bots/bot-view";
 import {
 	anchorFromEvent,

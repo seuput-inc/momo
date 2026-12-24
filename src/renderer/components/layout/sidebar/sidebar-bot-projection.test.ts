@@ -13,13 +13,8 @@ import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-m
 import { type RowGroup, type RowTab, type SidebarFacts, sidebarRows } from "../../../../shared/sidebar-rows";
 import { sessionDisplayTitle, sessionHasContent } from "../../../lib/session-title";
 import { reportLatency } from "../../../test-support/interaction-latency";
-import {
-	type BotChatsView,
-	type BotTreeFacts,
-	botChatsDrawn,
-	botChatsPlace,
-	sidebarBotProjection,
-} from "../../bots/bot-view";
+import { type BotChatsView, botChatsDrawn, botChatsPlace, sidebarBotProjection } from "../../bots/bot-projection";
+import type { BotTreeFacts } from "../../bots/bot-view";
 
 const HOST = "macbook";
 const HOME = "/Users/seuput";

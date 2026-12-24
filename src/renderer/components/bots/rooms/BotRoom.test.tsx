@@ -171,6 +171,12 @@ afterEach(async () => {
 	for (const spy of [command, watchRoom, respondExtensionUi]) spy.mockClear();
 });
 
+/** Notes what each frame reads of Ada in the room `id`. */
+function LiveReader({ id, seen }: { id: string; seen: string[] }) {
+	seen.push(`${id}:${useLiveRoom(id).ada?.text ?? ""}`);
+	return null;
+}
+
 describe("a room's live answers", () => {
 	it("adds each push from where it starts and asks again when one was missed", () => {
 		const row = { tabId: "t", phase: "writing" as const };
@@ -218,13 +224,9 @@ describe("a room's live answers", () => {
 		});
 		// What the first frame of the next room reads, before its own feed is asked for.
 		const seen: string[] = [];
-		function Reader({ id }: { id: string }) {
-			seen.push(`${id}:${useLiveRoom(id).ada?.text ?? ""}`);
-			return null;
-		}
 		await draw(
 			<>
-				<Reader id="r2" />
+				<LiveReader id="r2" seen={seen} />
 				<BotRoom room={asked("r2")} />
 			</>,
 		);

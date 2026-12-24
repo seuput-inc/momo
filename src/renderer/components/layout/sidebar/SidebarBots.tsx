@@ -63,14 +63,13 @@ import { BotLineText, botLineText } from "../../bots/BotLineText";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { openBotDialog, openBotHome, toastFailure } from "../../bots/bot-launch";
 import { botPageKey, openBotPage } from "../../bots/bot-page";
+import { botChatsPlace, memberChatsKey } from "../../bots/bot-projection";
 import {
 	type BotFacts,
-	botChatsPlace,
 	botOrderKey,
 	botWorkCounts,
 	foldedFaces,
 	keepUnshownOrder,
-	memberChatsKey,
 	reorderBots,
 	sortBots,
 } from "../../bots/bot-view";
@@ -370,10 +369,7 @@ export function SidebarBots({
 				icon: Trash2,
 				danger: true,
 				separatorBefore: true,
-				onSelect: () => {
-					setMenu(null);
-					openBotDialog({ kind: "delete", bot });
-				},
+				onSelect: () => openBotDialog({ kind: "delete", bot }),
 			},
 		];
 	};
@@ -658,7 +654,13 @@ export function SidebarBots({
 				{menu && (
 					<ContextMenu
 						ariaLabel={t("bots.menu.label", { name: menu.bot.name })}
-						items={menuItems(menu.bot, menu.room)}
+						items={menuItems(menu.bot, menu.room).map(item => ({
+							...item,
+							onSelect: modifiers => {
+								setMenu(null);
+								item.onSelect(modifiers);
+							},
+						}))}
 						onClose={() => setMenu(null)}
 						x={menu.x}
 						y={menu.y}

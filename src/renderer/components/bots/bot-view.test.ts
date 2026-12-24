@@ -5,6 +5,7 @@ import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
 import type { SessionSummary } from "../../../shared/session-summary";
 import { botTemplateWords } from "../../locales/bot-templates";
+import { withoutBotFolders } from "./bot-projection";
 import { BOT_TEMPLATES } from "./bot-templates";
 import {
 	type BotChatFacts,
@@ -26,7 +27,6 @@ import {
 	NO_ITEM_WORKERS,
 	reorderBots,
 	sortBots,
-	withoutBotFolders,
 } from "./bot-view";
 
 const bot = (id: string, over: Partial<Bot> = {}): Bot => ({

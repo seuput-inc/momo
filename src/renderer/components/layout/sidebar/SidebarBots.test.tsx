@@ -189,6 +189,19 @@ const inMenu = (label: string) =>
 	[...document.querySelectorAll('[role="menu"] button')].find(item => item.textContent?.includes(label));
 
 describe("bot groups", () => {
+	it("a group's menu asks before it deletes the group", async () => {
+		await show([crew(["ada", "rex"])]);
+		await click(container.querySelector('[data-bot-group-row="crew"]'), "contextmenu");
+		await act(() => vi.dynamicImportSettled());
+		await click(inMenu("Delete group"));
+		expect(document.querySelector('[role="menu"]')).toBeNull();
+		expect(command).not.toHaveBeenCalled();
+		const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]');
+		expect(dialog?.textContent).toContain("Crew");
+		await click([...(dialog?.querySelectorAll("button") ?? [])].at(-1));
+		expect(command).toHaveBeenCalledWith({ action: "roomDelete", id: "crew" });
+	});
+
 	it("a bot in two groups shows its chats under one of them, wherever they were unfolded last", async () => {
 		const ops = { ...crew(["ada"]), id: "ops", name: "Ops" };
 		await show([crew(["ada", "rex"]), ops]);

@@ -216,7 +216,13 @@ export function SidebarBotGroups({
 			{menu && (
 				<ContextMenu
 					ariaLabel={t("bots.groups.menuLabel", { name: menu.room.name })}
-					items={items(menu.room)}
+					items={items(menu.room).map(item => ({
+						...item,
+						onSelect: modifiers => {
+							setMenu(null);
+							item.onSelect(modifiers);
+						},
+					}))}
 					onClose={() => setMenu(null)}
 					x={menu.x}
 					y={menu.y}

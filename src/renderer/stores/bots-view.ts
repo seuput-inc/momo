@@ -7,7 +7,8 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import type { Bot, Room } from "../../shared/bots";
-import { BOT_SORTS, type BotChatsView, type BotSort, memberChatsKey } from "../components/bots/bot-view";
+import { type BotChatsView, memberChatsKey } from "../components/bots/bot-projection";
+import { BOT_SORTS, type BotSort } from "../components/bots/bot-view";
 import { useBotsStore } from "./bots";
 
 const STORAGE_KEY = "omp.botsView";
