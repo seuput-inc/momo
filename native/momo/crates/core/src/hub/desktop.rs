@@ -19,6 +19,8 @@ mod disk;
 mod memory;
 mod schedules;
 pub(crate) use memory::memory_launch;
+#[cfg(test)]
+pub(crate) use schedules::mirrors;
 pub(crate) use schedules::{mirror_typed, routine_activity, wake_done};
 mod managed;
 pub(crate) use managed::{check_peer_item, item_receipt, require_item_peer};

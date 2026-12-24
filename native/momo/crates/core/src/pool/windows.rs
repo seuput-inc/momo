@@ -2575,6 +2575,20 @@ mod switched_bot_tests {
     }
 
     #[tokio::test]
+    async fn what_is_typed_in_a_home_chat_is_never_mirrored() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let ctl = bot_control(&events, PORT, dir.path(), "/s/home.jsonl");
+        let mirrors = crate::hub::desktop::mirrors;
+        assert!(!mirrors(Some(&ctl), "/s/home.jsonl"));
+        assert!(mirrors(Some(&ctl), "/s/thread.jsonl"));
+        // Without the registry nobody can tell which chat is a home.
+        assert!(!mirrors(None, "/s/thread.jsonl"));
+        ctl.host.port().close();
+    }
+
+    #[tokio::test]
     async fn a_turn_typed_in_a_window_reaches_who_waits_on_its_tab() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         let (dir, _ctx) = test_desktop_without_omp();

@@ -3168,6 +3168,28 @@ impl Engine {
         })
     }
 
+    pub(super) fn thread_chats(&self) -> Vec<String> {
+        let rows = self.threads.values().flatten();
+        rows.filter_map(|row| text(row, "session"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Takes `chats` from the threads that had them. A thread keeps its switch and its posts for the next chat it opens.
+    pub(super) fn release_threads(&mut self, chats: &[String]) {
+        let mut released = false;
+        for row in self.threads.values_mut().flatten() {
+            if text(row, "session").is_some_and(|session| chats.iter().any(|chat| chat == session))
+            {
+                row.shift_remove("session");
+                released = true;
+            }
+        }
+        if released {
+            self.changed();
+        }
+    }
+
     /// A thread chat's row, changed by `change` (its mirror switch, what Slack said of it, one of its posts).
     pub fn change_thread(&mut self, id: &str, key: &str, change: impl FnOnce(&mut Object)) -> bool {
         let Some(row) = self

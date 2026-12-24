@@ -394,11 +394,9 @@ The system-permission calls main makes on macOS (`systemPreferences.isTrustedAcc
 
 The computer-use and device grants Settings shows are the shell's own (`tauri-shell/src/mac_permissions.rs`; it was
 main's `mac-permissions.ts`): `macPermissions.status {agentDesktop}` → the `MacPermissionStatus` object,
-`macPermissions.request {permission, paneOnly?, agentDesktop}` → the status after the ask and the System Settings pane,
-`macPermissions.askMissing {agentDesktop}` → `{asked}`, the launch's and each window focus's automatic pass (one
-missing, never-asked grant at a time; pref `macPermissionsRequested`, read from `<userData>/prefs.json` and written
-through the core's `prefs.update`). `agentDesktop` is the executable sessions run, or null. Off macOS the status is
-null and nothing is asked.
+`macPermissions.request {permission, paneOnly?, agentDesktop}` → the status after the ask and the System Settings pane.
+Nothing asks on its own. `agentDesktop` is the executable sessions run, or null. Off macOS the status is null and
+nothing is asked.
 
 ## 10. `net.*` (Electron's `net`)
 

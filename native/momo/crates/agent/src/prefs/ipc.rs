@@ -347,6 +347,27 @@ pub async fn sidebar_session_moved(
     Ok(())
 }
 
+/// Changes which sessions are hidden from agents (`sidebar::change_hidden`); every window hears of it.
+pub async fn sidebar_hidden(
+    ctx: &IpcContext,
+    change: impl FnOnce(&mut Vec<String>) + Send + 'static,
+) -> Result<bool, Fault> {
+    let moved = with_file(ctx.clone(), move |file| {
+        super::sidebar::change_hidden(file, change)
+    })
+    .await?;
+    if moved {
+        // The window that asked for the move did not write this itself, so it is told as well.
+        let mut told = ctx.clone();
+        told.caller.window = None;
+        changed(
+            &told,
+            json!({"key": super::sidebar::KEY, "refreshProjects": false, "log": null}),
+        );
+    }
+    Ok(moved)
+}
+
 fn device(payload: &Value) -> Option<&str> {
     momo_remote::remote::devices::machine::device(payload.get("device"))
 }

@@ -62,37 +62,51 @@ fn post_row(id: &str, text: &str, state: &str, now: i64) -> Object {
     post
 }
 
+/// One message on its way to a Slack thread.
+struct Outgoing<'a> {
+    id: &'a str,
+    key: &'a str,
+    post_id: &'a str,
+    text: &'a str,
+    /// The chat it was typed in; none for a Retry, which the owner asks for on the thread itself.
+    typed_in: Option<&'a str>,
+}
+
+/// The last look before a message goes out: the thread still posts, and the chat it was typed in is still that
+/// thread's. One made the bot's home chat meanwhile is not (`release_threads`).
+fn admitted(service: &Service, message: &Outgoing<'_>, external: bool, now: i64) -> bool {
+    service.with(|engine| {
+        let mut admitted = false;
+        engine.change_thread(message.id, message.key, |row| {
+            row.insert("external".into(), external.into());
+            let chat = row.get("session").and_then(Value::as_str);
+            admitted = slack_mirror::posts(row)
+                && message.typed_in.is_none_or(|typed| chat == Some(typed));
+            if admitted {
+                let post = post_row(message.post_id, message.text, "posting", now);
+                slack_mirror::with_post(row, message.post_id, Some(post));
+            }
+        });
+        admitted
+    })
+}
+
 /// Posts one message of a thread chat and records what became of it; a refusal that leaves the chat unable to post
 /// blocks it (Orca `slackMirrorBlockOf`).
-async fn send(
-    service: &Arc<Service>,
-    id: &str,
-    key: &str,
-    post_id: &str,
-    text: &str,
-    token: &str,
-) -> bool {
+async fn send(service: &Arc<Service>, message: Outgoing<'_>, token: &str) -> bool {
+    let Outgoing {
+        id,
+        key,
+        post_id,
+        text,
+        ..
+    } = message;
     let now = service.at(None);
     let Some((_, channel, thread)) = place_of(key) else {
         return false;
     };
     let external = slack_mirror::external(token, channel).await.unwrap_or(true);
-    let admitted = service.with(|engine| {
-        let mut admitted = false;
-        engine.change_thread(id, key, |row| {
-            row.insert("external".into(), external.into());
-            admitted = slack_mirror::posts(row);
-            if admitted {
-                slack_mirror::with_post(
-                    row,
-                    post_id,
-                    Some(post_row(post_id, text, "posting", now)),
-                );
-            }
-        });
-        admitted
-    });
-    if !admitted {
+    if !admitted(service, &message, external, now) {
         return false;
     }
     let sent = slack_mirror::post(token, channel, thread, text).await;
@@ -137,7 +151,14 @@ async fn mirror(call: Call) -> Result<Reply, Fault> {
         return Reply::json(&json!({ "posted": false }));
     };
     let post_id = format!("post-{now}-{}", super::uuid());
-    let posted = send(&service, &id, &key, &post_id, &params.text, &token).await;
+    let message = Outgoing {
+        id: &id,
+        key: &key,
+        post_id: &post_id,
+        text: &params.text,
+        typed_in: Some(&params.session),
+    };
+    let posted = send(&service, message, &token).await;
     Reply::json(&json!({ "posted": posted }))
 }
 
@@ -198,7 +219,14 @@ pub(super) async fn action(service: &Arc<Service>, request: Value) -> Result<Val
                     row.shift_remove("blocked");
                 })
             });
-            send(service, &params.id, &params.key, &post_id, &text, token).await;
+            let message = Outgoing {
+                id: &params.id,
+                key: &params.key,
+                post_id: &post_id,
+                text: &text,
+                typed_in: None,
+            };
+            send(service, message, token).await;
         }
         "dismiss" => {
             let post_id = params.post.clone().unwrap_or_default();
@@ -241,4 +269,54 @@ pub(super) fn register(registry: &mut Registry) {
         Reply::json(&())
     });
     registry.add("schedules.mirror", |call| Box::pin(mirror(call)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_message_goes_out_only_while_its_chat_is_still_the_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("schedules.json");
+        let stored = json!({
+            "schedules": [{
+                "id":"slack-1","name":"slack","prompt":"Answer","cwd":"/work","model":null,"autoApprove":false,
+                "enabled":true,"createdAt":"2026-11-01T09:00:00.000Z","wakeSession":"/bot/home.jsonl",
+                "frequency":{"kind":"event","event":{"source":"slack","account":"slack-a","from":["U1"]}},
+            }],
+            "threads": {"slack-1":[
+                {"key":"slack-a:C1:5.1","session":"/bot/c1.jsonl","at":"2026-11-01T09:00:00.000Z","chosen":true},
+            ]},
+        });
+        let name = super::super::open_for_test(&file, &stored);
+        let service = super::super::service_for_file(&file).unwrap();
+        let typed_in = |chat| Outgoing {
+            id: "slack-1",
+            key: "slack-a:C1:5.1",
+            post_id: "post-1",
+            text: "hi",
+            typed_in: chat,
+        };
+        assert!(admitted(
+            &service,
+            &typed_in(Some("/bot/c1.jsonl")),
+            false,
+            0
+        ));
+        // Typed while it was the thread's chat, made the bot's home before Slack answered.
+        super::super::release_threads(&file, &["/bot/c1.jsonl".to_owned()]);
+        assert!(!admitted(
+            &service,
+            &typed_in(Some("/bot/c1.jsonl")),
+            false,
+            0
+        ));
+        let row = service.with(|engine| {
+            assert!(engine.thread_of_session("/bot/c1.jsonl").is_none());
+            engine.thread_row("slack-1", "slack-a:C1:5.1").unwrap()
+        });
+        assert_eq!(row["chosen"], true, "the thread keeps its switch");
+        super::super::close_for_test(&name);
+    }
 }

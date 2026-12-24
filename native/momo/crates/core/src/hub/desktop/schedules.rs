@@ -104,10 +104,12 @@ pub(crate) async fn routine_activity(activity: Value, tab: Value) {
 }
 
 /// The owner typed `text` in `session`. The engine posts it when that is a Slack thread's chat set to post, and the
-/// chat's card shows what became of it.
+/// chat's card shows what became of it. A bot's home chat is private: nothing typed there gets this far.
 pub(crate) async fn mirror_typed(session: &str, text: &str) {
     let services = active().filter(|services| !services.scope.cancelled());
-    if let Some(services) = services {
+    if let Some(services) = services
+        && mirrors(services.control().as_ref(), session)
+    {
         let _ = services
             .call(
                 "schedules.mirror",
@@ -115,6 +117,11 @@ pub(crate) async fn mirror_typed(session: &str, text: &str) {
             )
             .await;
     }
+}
+
+/// Without the registry nobody can say whether `session` is a home chat, so nothing posts.
+pub(crate) fn mirrors(control: Option<&AgentControl>, session: &str) -> bool {
+    control.is_some_and(|control| !control.is_home_chat(session))
 }
 
 fn shell() -> Value {

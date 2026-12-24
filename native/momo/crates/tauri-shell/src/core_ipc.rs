@@ -1723,7 +1723,6 @@ mod tests {
         ] {
             assert_eq!(thread(method), Some(AskThread::Blocking), "{method}");
         }
-        assert_eq!(thread("macPermissions.askMissing"), None);
         assert_eq!(thread(""), None);
     }
 

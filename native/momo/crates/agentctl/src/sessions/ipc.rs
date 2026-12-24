@@ -778,6 +778,37 @@ async fn plan_move(index: &Binding, source: &str, target: &str) -> Result<String
         .ok_or_else(|| Fault::new("port_error", "Expected a session path"))
 }
 
+/// A session hidden from agents (`sidebar.agentHidden`) that goes from `from` to `to` is hidden at both until it has
+/// arrived. Whether that added `to`.
+async fn hide_arriving(ctx: &IpcContext, from: &str, to: &str) -> Result<bool, Fault> {
+    let (from, to) = (from.to_owned(), to.to_owned());
+    crate::prefs::ipc::sidebar_hidden(ctx, move |hidden| {
+        if hidden_stock(hidden, &from) && !hidden_stock(hidden, &to) {
+            hidden.push(to);
+        }
+    })
+    .await
+}
+
+/// The session arrived at `to` (`planned` unless stock answered another path): what hid it at `from` hides it there.
+async fn hide_moved(ctx: &IpcContext, from: &str, planned: &str, to: &str) -> Result<(), Fault> {
+    let [from, planned, to] = [from, planned, to].map(str::to_owned);
+    crate::prefs::ipc::sidebar_hidden(ctx, move |hidden| {
+        if !hidden_stock(hidden, &from) && !hidden_stock(hidden, &planned) {
+            return;
+        }
+        if !hidden_stock(hidden, &to) {
+            hidden.push(to.clone());
+        }
+        hidden.retain(|path| {
+            let left = |old: &str| hidden_stock(std::slice::from_ref(path), old);
+            hidden_stock(std::slice::from_ref(path), &to) || !(left(&from) || left(&planned))
+        });
+    })
+    .await
+    .map(drop)
+}
+
 /// This computer's file `path` moved to the project folder `cwd`; its path now.
 async fn move_file(
     ctx: &IpcContext,
@@ -806,10 +837,39 @@ async fn move_file(
     // The session may have left this path before, handed away or moved. The disk forgets that first: a tombstone
     // that came back after a restart would hide the session, or let a landing take its file for a leftover.
     super::deleted::forget(&planned)?;
-    let answer = stock(&index, "sessions.move", &source, Some(&target)).await?;
-    let moved = answer["sessionPath"]
-        .as_str()
-        .ok_or_else(|| Fault::new("port_error", "Expected a moved session path"))?;
+    // Hidden there before the file is: no agent sees it under its new path in between.
+    let hid = hide_arriving(ctx, &source, &planned).await?;
+    let answer = stock(&index, "sessions.move", &source, Some(&target)).await;
+    let moved = answer.and_then(|answer| {
+        answer["sessionPath"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Fault::new("port_error", "Expected a moved session path"))
+    });
+    let moved = match moved {
+        Ok(moved) => moved,
+        Err(fault) => {
+            // The helper may have moved it and lost its answer: a file there stays hidden.
+            if hid && !std::path::Path::new(&planned).exists() {
+                let gone = planned.clone();
+                let undone = crate::prefs::ipc::sidebar_hidden(ctx, move |hidden| {
+                    hidden.retain(|path| *path != gone)
+                });
+                if let Err(error) = undone.await {
+                    eprintln!("momo-core: a hidden session's entry stayed: {}", error.code);
+                }
+            }
+            return Err(fault);
+        }
+    };
+    let moved = moved.as_str();
+    if let Err(error) = hide_moved(ctx, &source, &planned, moved).await {
+        // It is where it was hidden above; only the entry of its old path stayed.
+        eprintln!(
+            "momo-core: a moved session's hidden entry stayed: {}",
+            error.code
+        );
+    }
     // The same path, unless stock changed how it names a project's folder.
     super::deleted::clear(moved);
     super::forget_text(super::ChangedPaths {

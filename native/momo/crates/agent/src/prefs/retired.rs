@@ -134,9 +134,10 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
         "workBoard",
         "The work board docks whenever the pane has room (`workBoardFits`).",
     ),
+    ("macPermissionsAsked", "Its ask never reached macOS."),
     (
-        "macPermissionsAsked",
-        "Its ask never reached macOS; `macPermissionsRequested` (tauri-shell `mac_permissions.rs`) records the asks that did.",
+        "macPermissionsRequested",
+        "Momo no longer asks for a macOS permission on its own (25 Dec 2026), so it keeps no list of what it asked.",
     ),
     (
         "sidebar.grouping",

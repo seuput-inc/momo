@@ -669,5 +669,23 @@ pub fn move_pin(file: &str, from: &str, to: &str) -> Result<bool, Fault> {
     Ok(moved)
 }
 
+/// The sessions hidden from agents as `change` leaves them, in one write. Whether that changed them.
+pub fn change_hidden(file: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<bool, Fault> {
+    let mut moved = false;
+    super::update(file, KEY, |current| {
+        let mut prefs = read(current);
+        let before = list_of(&prefs, "agentHidden");
+        let mut hidden = before.clone();
+        change(&mut hidden);
+        if hidden == before {
+            return None;
+        }
+        moved = true;
+        prefs.insert("agentHidden".into(), strings(&hidden));
+        Some(Value::Object(prefs))
+    })?;
+    Ok(moved)
+}
+
 #[cfg(test)]
 mod tests;

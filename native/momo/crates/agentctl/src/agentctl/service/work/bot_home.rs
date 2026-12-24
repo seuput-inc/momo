@@ -325,8 +325,36 @@ impl AgentControl {
         self.open_chat(id, true, true).await
     }
 
+    /// Whether `session` is some bot's home chat. What a person types there never leaves this computer for Slack.
+    pub fn is_home_chat(&self, session: &str) -> bool {
+        self.bots().all().iter().any(|bot| bot.is_home(session))
+    }
+
+    /// A Slack thread's chat that became a bot's Home, by the person's pick or because the old Home is gone, is no
+    /// longer that thread's: nothing typed there posts to it, and the thread's next ask opens a chat of its own.
+    pub(super) fn release_home_threads(&self) {
+        let schedules = self.bots().schedules_file();
+        let Ok(file) = schedules else {
+            return;
+        };
+        let mut chats = crate::schedules::thread_chats(&file);
+        chats.retain(|chat| self.is_home_chat(chat));
+        if !chats.is_empty() {
+            crate::schedules::release_threads(&file, &chats);
+        }
+    }
+
+    fn has_live_home(&self, bot: &BotRecord) -> bool {
+        let state = self.host.state();
+        bot.home.as_ref().is_some_and(|home| {
+            state.deleted_at_path(home, None).is_none()
+                && !crate::sessions::deleted::has(home, None)
+        })
+    }
+
     /// The chat a Slack thread's run wakes, in the folder of the bot whose connector it came through: `saved`, by the
-    /// id its session goes by now, or a new chat beside the bot's Home when the thread has none or it is gone.
+    /// id its session goes by now, or a new chat beside the bot's Home when the thread has none, it is gone or it became
+    /// the Home.
     pub async fn thread_chat(&self, folder: &str, saved: Option<&str>) -> R<String> {
         let (bot, profile) = {
             let bots = self.bots();
@@ -355,9 +383,13 @@ impl AgentControl {
                 } else {
                     Path::new(&chat).is_file()
                 };
-            if kept && !gone {
+            if kept && !gone && !self.is_home_chat(saved) && !self.is_home_chat(&chat) {
                 return Ok(chat);
             }
+        }
+        // The first chat of a bot without a Home becomes its Home: that one is never a thread's.
+        if !self.has_live_home(&bot) {
+            self.open_home_chat(&bot.id, false).await?;
         }
         let made = self.open_home_chat(&bot.id, true).await?;
         let chat = made["path"]
@@ -702,12 +734,7 @@ impl AgentControl {
         };
         // New chat adds a chat beside a live Home and never takes its place; only a bot without
         // one (first run, its Home deleted) gets the new chat as its Home.
-        let state = self.host.state();
-        let live_home = bot.home.as_ref().is_some_and(|home| {
-            state.deleted_at_path(home, None).is_none()
-                && !crate::sessions::deleted::has(home, None)
-        });
-        drop(state);
+        let live_home = self.has_live_home(&bot);
         if room || rotate && live_home {
             self.bots()
                 .change_peer(id, |b| {
