@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.41] - 2026-12-25
+
+여러 봇과 한 채팅방에서 대화하고, 용량이 큰 사진·동영상·3D 모델도 바로 첨부해 볼 수 있습니다.
+
+- **봇 그룹** — 사이드바에 `봇 그룹`이 따로 생겼습니다. 메시지를 보내면 그룹의 봇들이 동시에 답하고, 답을 쓰는 과정이 실시간으로 보입니다. `@이름`으로 원하는 봇만 부르거나, 누가 답할지와 봇끼리 몇 번까지 이어 부를지 정할 수 있습니다. 답변은 봇별로 또는 한꺼번에 멈출 수 있습니다. 이 컴퓨터의 봇은 그룹 전용 채팅에서 답하므로 홈 채팅에 그룹 대화가 섞이지 않습니다. 작업 항목에는 프로젝트 이름도 표시합니다.
+- **큰 파일 첨부** — 첨부 파일의 크기 제한을 없앴습니다. 디스크 공간이 허용하는 만큼 보낼 수 있고, 전송률을 확인하거나 도중에 취소할 수 있습니다. 사진과 동영상은 작은 미리보기를 먼저 보여 준 뒤 원본을 필요한 만큼 불러옵니다. 3D 모델은 채팅에서 바로 돌려 볼 수 있습니다. 연결된 컴퓨터의 파일도 같은 방식으로 열립니다.
+- **대화 열기** — 저장된 대화를 처음 열 때 몇 초씩 기다리던 문제를 고쳤습니다. 대화를 선택하면 바로 화면이 바뀝니다. 불러오는 동안 화면이 깜빡이거나 메시지가 사라지던 문제도 고쳤습니다.
+- **봇의 질문** — 봇이 여러 가지를 물으면 한 번에 한 문항씩 보여 줍니다. 문항마다 답을 직접 쓸 수 있고, 앞뒤로 이동해도 고른 답과 쓴 내용이 남습니다. 직접 쓴 답을 보내면 다른 문항에서 고른 답이 사라지던 문제를 고쳤습니다.
+- **긴 대화 압축** — Claude Code와 Codex에서도 `/compact`나 `지금 압축` 버튼으로 대화를 압축할 수 있습니다. API로 직접 연결한 모델은 실제 사용량에 맞춰 오래된 도구 출력을 먼저 줄이고, 그래도 부족하면 대화를 요약합니다. 컨텍스트 사용량에는 현재 차지하는 양과 최근 턴의 합계를 구분해 표시합니다.
+- **Antigravity** — 대화가 너무 길어지면 메시지를 보낼 때마다 시간 초과 오류가 나던 문제를 고쳤습니다. 이제 최근 메시지와 이전 내용의 요약을 새 대화로 옮겨 자동으로 이어 갑니다. `/compact`도 사용할 수 있습니다.
+- **봇 작업 방식** — 봇이 변경의 위험도에 맞춰 검토하고 필요한 검사만 실행하도록 기본 지침을 바꿔, 같은 검토와 검사를 반복하는 일을 줄였습니다.
+
+<!-- en -->
+
+You can now chat with several bots in one room, and attach and view large pictures, videos and 3D models right in the chat.
+
+- **Bot groups** — Bot groups now have their own section in the sidebar. Send a message and the bots in the group answer at the same time, with their replies appearing live. Use `@name` to ask specific bots, or choose who answers and how many times bots can call each other in a row. You can stop one bot or all of them. Bots on this computer answer in a separate chat for the group, so group messages stay out of their home chats. Work items also show their project name.
+- **Large attachments** — Attachments no longer have a size limit beyond available disk space. You can see how much of a file has been sent and cancel it partway. Pictures and videos show a small preview first, then load the original as needed. You can rotate 3D models right in the chat. Files on connected computers open the same way.
+- **Opening chats** — We fixed an issue where opening a saved chat for the first time could take several seconds. The screen now changes as soon as you select a chat. We also fixed flickering and disappearing messages while a chat loads.
+- **Questions from bots** — When a bot asks several questions, you now see them one at a time. You can write your own answer to each, and your choices and text are kept as you move back and forth. We fixed an issue where sending a written answer dropped the options you’d picked for other questions.
+- **Compacting long chats** — `/compact` and the `Compact now` button also work with Claude Code and Codex. For models connected directly by API, Momo uses measured usage to trim old tool output first, then summarizes the chat if that isn’t enough. Context usage now shows what’s currently in use separately from the last turn’s total.
+- **Antigravity** — We fixed an issue where every message in a very long chat could fail with a timeout. Momo now continues automatically in a new conversation, carrying over recent messages and a summary of earlier ones. You can also use `/compact`.
+- **How bots work** — We updated the built-in instructions so bots match reviews to the risk of a change and run only the checks it needs, with less repeated work.
+
 ## [0.18.40] - 2026-12-24
 
 저장된 대화를 열면 에이전트가 준비되는 동안 최근 메시지를 먼저 보여 줍니다.
