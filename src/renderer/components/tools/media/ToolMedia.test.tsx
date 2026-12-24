@@ -1,7 +1,7 @@
 /**
- * The chat's players, links, embeds and attachments. A local tab's audio/video
- * plays from main's `momo-media://` stream (any size, seekable); a paired host's
- * tab reads its bytes through `fs.readBinary` under the host's cap. Everything
+ * The chat's players, links, embeds and attachments. Audio and video play from
+ * the core's `fs.mediaStream` address (any size, seekable), a paired host's too;
+ * one too old to read a range sends its bytes through `fs.readBinary` under its cap. Everything
  * reads only once it nears the viewport, for the tab it belongs to; missing,
  * refused, oversized and undecodable recordings show their chip; a player never
  * autoplays or loops and starts muted.
@@ -12,6 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type {
+	IpcFsFilePreviewResult,
 	IpcFsMediaStreamResult,
 	IpcFsReadBinaryResult,
 	IpcFsReadImageResult,
@@ -25,7 +26,7 @@ import { useUiStore } from "../../../stores/ui";
 import { advance, useTimeoutClock } from "../../../test-support/clock";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
 import { MessageBubble } from "../../chat/MessageBubble";
-import { FileCard } from "./FileCard";
+import { FileCard, preloadFileCardPreviews } from "./FileCard";
 import { ChatMedia, ToolResultMedia } from "./ToolMedia";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -40,13 +41,15 @@ Object.assign(globalThis as Record<string, unknown>, {
 });
 
 type MediaStream = (path: string, tabId?: string) => Promise<IpcFsMediaStreamResult>;
+type FilePreview = (path: string, tabId?: string) => Promise<IpcFsFilePreviewResult>;
 type ReadBinary = (path: string, maxBytes?: number, tabId?: string) => Promise<IpcFsReadBinaryResult>;
-type ReadImage = (path: string, tabId?: string) => Promise<IpcFsReadImageResult>;
+type ReadImage = (path: string, tabId?: string, shown?: boolean) => Promise<IpcFsReadImageResult>;
 type ReadText = (path: string, maxBytes?: number, tabId?: string) => Promise<IpcFsReadResult>;
 
 interface FsMock {
 	mediaStream: Mock<MediaStream>;
 	releaseMediaStream: Mock<(url: string) => void>;
+	filePreview: Mock<FilePreview>;
 	readBinary: Mock<ReadBinary>;
 	readImage: Mock<ReadImage>;
 	read: Mock<ReadText>;
@@ -85,6 +88,7 @@ let root: Root;
 function install(overrides: Partial<FsMock> = {}): FsMock {
 	fs = {
 		mediaStream: streams({}),
+		filePreview: vi.fn<FilePreview>(async () => ({ ok: false, size: 0, mtimeMs: 0 })),
 		releaseMediaStream: vi.fn(),
 		readBinary: vi.fn<ReadBinary>(async () => binaryFailure("file_not_found")),
 		readImage: vi.fn<ReadImage>(async () => ({ ok: true, dataUrl: PNG, mime: "image/png", size: 8 })),
@@ -156,12 +160,28 @@ describe("chat media player", () => {
 		expect(video?.getAttribute("src")).toBe("momo-media://stream/out%2Fdemo.webm");
 		expect(video?.hasAttribute("controls")).toBe(true);
 		expect(video?.getAttribute("preload")).toBe("metadata");
+		expect(video?.hasAttribute("poster")).toBe(false);
 		expect(video?.muted).toBe(true);
 		expect(video?.hasAttribute("autoplay")).toBe(false);
 		expect(video?.hasAttribute("loop")).toBe(false);
 		expect(fs.readBinary).not.toHaveBeenCalled();
 		expect(URL.createObjectURL).not.toHaveBeenCalled();
 		expect(container.querySelector(".omp-chat-media-name")?.textContent).toBe("demo.webm");
+	});
+
+	it("reads none of a video before it plays once its computer drew a poster, and nothing for one still drawn", async () => {
+		const drawn = Promise.withResolvers<IpcFsFilePreviewResult>();
+		install({
+			mediaStream: streams({ "demo.mp4": { mime: "video/mp4", size: 600 } }),
+			filePreview: vi.fn<FilePreview>(() => drawn.promise),
+		});
+		await mount(<ChatMedia kind="video" path="demo.mp4" />);
+		const video = container.querySelector("video");
+		expect(video?.getAttribute("preload")).toBe("none");
+		await act(async () => drawn.resolve({ ok: true, size: 600, mtimeMs: 1, thumbnailDataUrl: PNG }));
+		expect(container.querySelector("video")).toBe(video);
+		expect(video?.getAttribute("poster")).toBe(PNG);
+		expect(video?.getAttribute("preload")).toBe("none");
 	});
 
 	it("plays a file of any size on this device: the stream has no cap", async () => {
@@ -213,7 +233,7 @@ describe("chat media player", () => {
 		}
 	});
 
-	it("reads a remote tab's file on its host: a blob under the host's cap, the cap as a chip", async () => {
+	it("reads a file whole from a host too old to stream it: a blob under the host's cap, the cap as a chip", async () => {
 		const remote = vi.fn<MediaStream>(async () => ({ ok: false, error: "remote", code: "remote_path_native" }));
 		install({
 			mediaStream: remote,
@@ -287,7 +307,7 @@ describe("chat media player", () => {
 });
 
 describe("files a reply names", () => {
-	beforeAll(() => preloadMarkdownPipeline());
+	beforeAll(() => Promise.all([preloadMarkdownPipeline(), preloadFileCardPreviews()]));
 
 	const render = (content: string) =>
 		renderToStaticMarkup(
@@ -304,6 +324,12 @@ describe("files a reply names", () => {
 		expect(html.querySelector("img")).toBeNull();
 		expect(html.querySelector("[data-file-card='pdf'] .omp-file-card-name")?.textContent).toBe("report");
 		expect(html.querySelector("[data-file-card='html'] .omp-file-card-name")?.textContent).toBe("site");
+	});
+
+	it("embeds a 3D model as its card, never as a picture that cannot be read", () => {
+		const html = parseHTML(`<div>${render("The bracket: ![bracket](out/bracket.glb)")}</div>`).document;
+		expect(html.querySelector("[data-file-card='model3d'] .omp-file-card-name")?.textContent).toBe("bracket");
+		expect(html.querySelector("img, p [data-file-card]")).toBeNull();
 	});
 
 	it("renders raw <video>/<audio> only as the chat player: no autoplay, loop, poster or handlers survive", () => {
@@ -375,7 +401,7 @@ describe("files a reply names", () => {
 		expect(link?.textContent).toBe("shot.png");
 		await act(async () => link?.dispatchEvent(new Event("click", { bubbles: true })));
 		await act(async () => vi.dynamicImportSettled());
-		expect(fs.readImage).toHaveBeenCalledWith("/other/my shot.png");
+		expect(fs.readImage).toHaveBeenCalledWith("/other/my shot.png", undefined, true);
 		expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe(PNG);
 		expect(useUiStore.getState().filePreviewPath).toBeNull();
 		await act(async () => document.querySelector<HTMLElement>("[data-dialog-close]")?.click());

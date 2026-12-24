@@ -454,7 +454,7 @@ export const IPC_COMMANDS = {
 	FS_READ_BINARY: "fs:read-binary",
 	/** An attachment card's picture and facts, read where the file is without copying it (IpcFsFilePreviewResult) */
 	FS_FILE_PREVIEW: "fs:file-preview",
-	/** An `momo-media://` stream URL for an audio/video file (range requests; this device's tabs only) */
+	/** A stream URL for an audio, video or picture file on the tab's computer (range requests) */
 	FS_MEDIA_STREAM: "fs:media-stream",
 	/** Forget a stream URL the renderer no longer plays (send, no reply) */
 	FS_MEDIA_RELEASE: "fs:media-release",
@@ -1801,6 +1801,8 @@ export interface IpcFsReadImagePayload {
 	 * size the answer is `unchanged`, with no bytes.
 	 */
 	known?: { mtimeMs: number; size: number };
+	/** A large picture as a small copy, enough to draw it in a reply or a card. */
+	shown?: boolean;
 }
 
 export interface IpcFsReadImageResult {
@@ -1814,6 +1816,10 @@ export interface IpcFsReadImageResult {
 	mtimeMs?: number;
 	/** The file still has the `known` mtime and size: the caller's copy is current, and no bytes came. */
 	unchanged?: true;
+	/** `dataUrl` is a small copy of the file (`shown`), whose own pixels are `width` by `height`. */
+	reduced?: boolean;
+	width?: number;
+	height?: number;
 	error?: string;
 	/** Stable failure code for the renderer's localized message (shared/ipc-error-codes). */
 	code?: IpcErrorCode;
@@ -1848,6 +1854,10 @@ export interface IpcFsFilePreviewResult {
 	tableRows?: string[][];
 	count?: number;
 	countKind?: IpcFsFilePreviewCountKind;
+	/** A picture's or a video's own pixels, and how long a video runs. */
+	width?: number;
+	height?: number;
+	durationMs?: number;
 	/** Sniffed MIME (signature first, then suffix), as `fs:read-binary` answers it. */
 	mime?: string;
 	/** Total file size in bytes (0 on failure). */
@@ -1876,20 +1886,23 @@ export interface IpcFsReadBinaryResult {
 	code?: IpcErrorCode;
 }
 
-/**
- * Largest file one `host.files.upload` carries: its base64 must fit one link frame (16 MiB). A larger one goes in
- * parts (`host.files.uploadPart`, `HOST_UPLOAD_PART_BYTES` each), which a host from before 0.69.0 does not take.
- */
-export const HOST_UPLOAD_FRAME_BYTES = 10 * 1024 * 1024;
-/** One part of a file sent in parts: its base64 (about 10.7 MB) fits a link frame with room to spare. */
-export const HOST_UPLOAD_PART_BYTES = 8 * 1024 * 1024;
-/** Largest file a prompt of a paired host's tab may carry: the host's own limit for an attached file (web/uploads.ts). */
-export const HOST_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+/** One part of a file a window attaches (`fs:upload-to-host`): the page holds this much of it at a time, not the file. */
+export const UPLOAD_PART_BYTES = 4 * 1024 * 1024;
 
-/** One part of a file read from a paired host to save here (`host.fs.readRange`): its base64 fits a link frame. */
-export const HOST_DOWNLOAD_PART_BYTES = 8 * 1024 * 1024;
-/** Largest file a desktop window saves from a paired host's tab (streamed to disk part by part). */
-export const HOST_DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024;
+/** One part of a file: parts of one `upload` go in order, each after the answer to the one before. */
+export interface IpcFsUploadPart {
+	/** The sender's name for the file, unguessable (`crypto.randomUUID()`). */
+	upload: string;
+	index: number;
+	last: boolean;
+}
+
+export interface UploadToHostOptions {
+	/** Stops the parts not sent yet; the computer drops what it has. */
+	signal?: AbortSignal;
+	/** The share of the file that has landed, 0 to 1 (only a file sent in parts). */
+	onProgress?: (share: number) => void;
+}
 
 /** Save a copy of a file the transcript names, read on the computer its tab runs on, where this window picks. */
 export interface IpcFsSaveCopyPayload {
@@ -1904,23 +1917,25 @@ export interface IpcFsSaveCopyResult {
 	/** Where the copy went on this computer (absent on a phone, whose browser saves it). */
 	savedTo?: string;
 	error?: string;
-	/** `file_not_found`, `not_a_file`, `file_too_large` (past HOST_DOWNLOAD_MAX_BYTES), `unsupported` (an older host past one frame). */
+	/** `file_not_found`, `not_a_file`, `file_too_large` (past 1 GiB from a paired host), `unsupported` (an older host past one frame). */
 	code?: IpcErrorCode;
 }
 
 export interface IpcFsUploadToHostResult {
 	ok: boolean;
-	/** The file's path on the host, for an `@` mention there. */
+	/** The file's path on the host, for an `@` mention there; absent after a part that is not the last. */
 	path?: string;
+	/** The bytes so far, after a part that is not the last. */
+	received?: number;
 	error?: string;
-	/** `file_too_large` past `HOST_UPLOAD_MAX_BYTES`, `upload_refused` (the host's daily limit), `unsupported` (older host). */
+	/** `disk_full`, `upload_refused` (too many at once), `file_too_large` or `unsupported` (an older host). */
 	code?: IpcErrorCode;
 }
 
 /**
- * `url` streams the file with range requests until released. Fails `unsupported`
- * for anything that does not sniff as audio/video, and `remote_path_native` for
- * a paired host's tab, whose file the renderer reads with `readBinary` instead.
+ * `url` streams the file with range requests until released, from this computer or, part by part, from the paired
+ * host the tab runs on. Fails `unsupported` for anything that does not sniff as audio, video or a picture, and
+ * `remote_path_native` for a host too old to read a range, whose file the renderer reads with `readBinary` instead.
  */
 export type IpcFsMediaStreamResult =
 	| { ok: true; url: string; mime: string; size: number }
@@ -3664,16 +3679,17 @@ export interface OmpApi {
 		onChanged(callback: (change: IpcFsChanged) => void): () => void;
 		format(request: IpcFsFormatRequest, tabId?: string): Promise<IpcFsFormatResult>;
 		search(request: IpcFsSearchRequest, tabId?: string): Promise<IpcFsSearchResult>;
-		readImage(path: string, tabId?: string): Promise<IpcFsReadImageResult>;
+		/** `shown`: a large picture comes as a small copy to draw (`reduced`); the file streams by `mediaStream`. */
+		readImage(path: string, tabId?: string, shown?: boolean): Promise<IpcFsReadImageResult>;
 		/** File bytes for the viewer: 100 MB cap on this device, 11 MB for a paired host's tab. */
 		readBinary(path: string, maxBytes?: number, tabId?: string): Promise<IpcFsReadBinaryResult>;
 		/** An attachment card's picture and facts for a file of any size, read on the tab's computer (no bytes copied). */
 		filePreview(path: string, tabId?: string): Promise<IpcFsFilePreviewResult>;
-		/** A seekable `momo-media://` URL for a local tab's audio/video file; release it when done. */
+		/** A seekable URL for an audio, video or picture file on the tab's computer; release it when done. */
 		mediaStream(path: string, tabId?: string): Promise<IpcFsMediaStreamResult>;
 		releaseMediaStream(url: string): void;
 		/** Sends a file attached to a prompt to the computer the tab runs on (a paired host, or this one for a pathless file); answers its path there. */
-		uploadToHost(tabId: string, file: File): Promise<IpcFsUploadToHostResult>;
+		uploadToHost(tabId: string, file: File, options?: UploadToHostOptions): Promise<IpcFsUploadToHostResult>;
 		/** A picture in a format models refuse, as the one stock's image path makes of it (PNG or JPEG). */
 		imageToModel(image: { data: string; mimeType: string }): Promise<{ data: string; mimeType: string }>;
 		/** Save a copy of `path` (read for the tab's computer) where this device picks: a save dialog here, the phone's download. */

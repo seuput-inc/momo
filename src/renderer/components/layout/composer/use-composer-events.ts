@@ -14,6 +14,7 @@ import {
 } from "../../../lib/composer-actions";
 import { composerListening } from "../../../lib/composer-handoff";
 import { dropReferencedPastes } from "../../../lib/paste-blobs";
+import { ownMessage } from "../../../lib/prompt-media";
 import {
 	appendToDraft,
 	type ComposerImage,
@@ -67,10 +68,11 @@ export function useComposerEvents({
 				}>
 			).detail;
 			if ((detail?.tabId ?? useTabsStore.getState().activeTabId) !== runtimeTabId) return;
-			const restoredImages = detail?.images ?? [];
-			if (!detail?.text && restoredImages.length === 0) return;
+			const own = ownMessage({ text: detail?.text ?? "", images: detail?.images });
+			const restoredImages = own.images ?? [];
+			if (!own.text && restoredImages.length === 0) return;
 			const composer = (sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer") ?? useComposerStore).getState();
-			const body = detail?.text ?? "";
+			const body = own.text;
 			const entry = detail?.prepend ? splitAttachedMentions(body, "draft") : { text: body, paths: [] };
 			if (entry.paths.length) composer.attachFiles(entry.paths);
 			const next = offsetPictureReferences(entry.text, restoredImages.length, composer.pictureSlots.length);

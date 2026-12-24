@@ -27,7 +27,7 @@ On iPhone or iPad, use **Share › Add to Home Screen** in Safari. On other supp
 
 Choose **+ › Attach files** in the composer. The same picker handles photos and documents. Wait for uploads to finish and check the attachments before sending. A document such as a PDF gets a temporary path on the computer. For a session on another paired computer, Momo can forward the file to that computer.
 
-The web upload limit is **25 MiB per file**. Up to **200 MiB per device** can be held in temporary uploads from the last 24 hours. Momo periodically removes temporary uploads older than 24 hours. If a draft refers to a missing upload, attach the file again. This cleanup applies only to the temporary copies.
+There is **no size limit per file**: large photos and videos upload as they are, as long as the computer has room on its disk. If it runs out, Momo says so and nothing is sent. Momo periodically removes temporary uploads older than 24 hours. If a draft refers to a missing upload, attach the file again. This cleanup applies only to the temporary copies.
 
 ## Manage access
 

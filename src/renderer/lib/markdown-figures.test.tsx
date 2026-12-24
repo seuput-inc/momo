@@ -21,14 +21,14 @@ Object.assign(globalThis as Record<string, unknown>, {
 });
 
 const readImage = vi.fn(
-	async (path: string, _tabId?: string): Promise<IpcFsReadImageResult> =>
+	async (path: string, _tabId?: string, _shown?: boolean): Promise<IpcFsReadImageResult> =>
 		path.includes("gone")
 			? { ok: false, dataUrl: null, mime: null, size: 0, error: "missing" }
 			: { ok: true, dataUrl: `data:image/png;base64,${btoa(path)}`, mime: "image/png", size: 8 },
 );
 Object.assign(window, {
 	omp: {
-		fs: { readImage, read: async () => ({ ok: false }) },
+		fs: { readImage, read: async () => ({ ok: false }), filePreview: async () => ({ ok: false }) },
 		system: { openPath: vi.fn(async () => ({ ok: true })) },
 	},
 });
@@ -37,6 +37,7 @@ Object.assign(window, {
 const { createRoot } = await import("react-dom/client");
 const { I18nProvider } = await import("./i18n");
 const { MarkdownRenderer, preloadMarkdownPipeline } = await import("./markdown");
+const { preloadImageViewer } = await import("../components/common/ZoomableImage");
 
 const { TabRuntimeProvider } = await import("./tab-runtime-provider");
 const { deleteSessionRuntime } = await import("../stores/session-runtime-context");
@@ -46,7 +47,7 @@ const { useTabsStore } = await import("../stores/tabs");
 let container: InstanceType<typeof HTMLElement>;
 let root: Root;
 
-beforeAll(() => preloadMarkdownPipeline());
+beforeAll(() => Promise.all([preloadMarkdownPipeline(), preloadImageViewer()]));
 
 async function render(content: string, tabId?: string): Promise<void> {
 	container = document.createElement("div");
@@ -143,7 +144,7 @@ it("reads decoded reply pictures through the paired pane even when a local tab h
 		"/shots/after.webp",
 		"./shots/chart.svg",
 	];
-	expect(readImage.mock.calls).toEqual([...paths, "gone.gif"].map(path => [path, tabId]));
+	expect(readImage.mock.calls).toEqual([...paths, "gone.gif"].map(path => [path, tabId, true]));
 	expect([...container.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual(
 		paths.map(path => `data:image/png;base64,${btoa(path)}`),
 	);
@@ -173,13 +174,13 @@ it("recovers failed bot pictures after the phone and the host tab reconnect with
 	readImage.mockResolvedValueOnce(detached);
 	await act(async () => useRemoteStore.setState({ awaitingReconnectState: false }));
 	expect(readImage.mock.calls).toEqual([
-		[path, tabId],
-		["./logo.png", tabId],
-		[path, tabId],
+		[path, tabId, true],
+		["./logo.png", tabId, true],
+		[path, tabId, true],
 	]);
 	await act(async () => useTabsStore.setState({ tabs: [{ ...tab, status: "starting" }] }));
 	await act(async () => useTabsStore.setState({ tabs: [tab] }));
-	expect(readImage.mock.calls.slice(3)).toEqual([[path, tabId]]);
+	expect(readImage.mock.calls.slice(3)).toEqual([[path, tabId, true]]);
 	expect(container.querySelectorAll("img")).toHaveLength(2);
 	expect(container.querySelector(".omp-md-image-chip")).toBeNull();
 });

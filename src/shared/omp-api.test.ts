@@ -2,9 +2,9 @@
  * `createOmpApi` over a recording transport: the wrappers the preload had (active-tab filtering, the
  * default RPC timeout, isolating a throwing listener) hold for any transport.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BOTS_COMMAND } from "./bots";
-import { IPC_COMMANDS, IPC_EVENTS } from "./ipc-types";
+import { IPC_COMMANDS, IPC_EVENTS, UPLOAD_PART_BYTES } from "./ipc-types";
 import { createOmpApi, type OmpTransport } from "./omp-api";
 import { timeoutForCommand } from "./rpc-client";
 
@@ -33,6 +33,50 @@ function recording() {
 }
 
 describe("createOmpApi", () => {
+	describe("a file attached to a prompt", () => {
+		const sent = (args: unknown[]) => args[0] as { data: Uint8Array; part?: { index: number; last: boolean } };
+
+		it("goes whole when one part holds it", async () => {
+			const { api, invoked, answers } = recording();
+			answers.set(IPC_COMMANDS.FS_UPLOAD_TO_HOST, { ok: true, path: "/up/a.txt" });
+			await expect(api.fs.uploadToHost("t", new File(["abc"], "a.txt"))).resolves.toMatchObject({
+				path: "/up/a.txt",
+			});
+			expect(invoked.map(call => call.args)).toEqual([
+				[{ tabId: "t", name: "a.txt", data: new Uint8Array([97, 98, 99]) }],
+			]);
+		});
+
+		it("goes in ordered parts past that, and never holds more than one of them", async () => {
+			const { api, invoked, answers } = recording();
+			answers.set(IPC_COMMANDS.FS_UPLOAD_TO_HOST, { ok: true, path: "/up/clip.mp4" });
+			const file = new File([new Uint8Array(2 * UPLOAD_PART_BYTES + 5)], "clip.mp4");
+			const whole = vi.spyOn(file, "arrayBuffer");
+			const shares: number[] = [];
+			await api.fs.uploadToHost("t", file, { onProgress: share => shares.push(share) });
+			expect(whole).not.toHaveBeenCalled();
+			expect(invoked.map(({ args }) => [sent(args).data.byteLength, sent(args).part])).toEqual([
+				[UPLOAD_PART_BYTES, { upload: expect.any(String), index: 0, last: false }],
+				[UPLOAD_PART_BYTES, { upload: expect.any(String), index: 1, last: false }],
+				[5, { upload: expect.any(String), index: 2, last: true }],
+			]);
+			expect(shares).toEqual([UPLOAD_PART_BYTES / file.size, (2 * UPLOAD_PART_BYTES) / file.size]);
+		});
+
+		it("stops at a refused part and at the person's word", async () => {
+			const { api, invoked, answers } = recording();
+			const file = new File([new Uint8Array(3 * UPLOAD_PART_BYTES)], "clip.mp4");
+			answers.set(IPC_COMMANDS.FS_UPLOAD_TO_HOST, { ok: false, code: "disk_full" });
+			await expect(api.fs.uploadToHost("t", file)).resolves.toMatchObject({ code: "disk_full" });
+			expect(invoked).toHaveLength(1);
+			answers.set(IPC_COMMANDS.FS_UPLOAD_TO_HOST, { ok: true, received: UPLOAD_PART_BYTES });
+			const stop = new AbortController();
+			const stopped = api.fs.uploadToHost("t", file, { signal: stop.signal, onProgress: () => stop.abort() });
+			await expect(stopped).rejects.toMatchObject({ name: "AbortError" });
+			expect(invoked).toHaveLength(2);
+		});
+	});
+
 	const preview = { chats: 1, workers: 0, kept: 2, digest: "a".repeat(64) };
 
 	it("targets only the selected computer when writing the tools update switch", async () => {

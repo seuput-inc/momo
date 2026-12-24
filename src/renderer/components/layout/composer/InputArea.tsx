@@ -153,7 +153,16 @@ export function InputArea() {
 	/** False once the composer unmounted: uploads, dictation and the $EDITOR round trip check it before writing. */
 	const mountedRef = useRef(true);
 	const regionRef = useRef<HTMLDivElement>(null);
-	const { fileInputRef, onFilesPicked, openFilePicker, attachFiles, sendingFiles, dragActive } = useComposerAttach({
+	const {
+		fileInputRef,
+		onFilesPicked,
+		openFilePicker,
+		attachFiles,
+		sendingFiles,
+		attaching,
+		attachFailures,
+		dragActive,
+	} = useComposerAttach({
 		cwd,
 		historyDevice,
 		runtimeTabId,
@@ -249,6 +258,8 @@ export function InputArea() {
 		text,
 		images,
 		sending,
+		attaching,
+		attachFailures,
 		status: sendStatus,
 		isStreaming,
 		queuedMessageCount,

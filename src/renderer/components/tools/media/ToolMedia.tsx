@@ -10,8 +10,11 @@ import { useNearViewport } from "../../../hooks/use-near-viewport";
 import { basename, formatBytes } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-runtime-context";
+import { MediaPlayer } from "../../common";
 import { useMediaSource } from "../../panels/viewers/media-source";
-import { type ChatMediaKind, toolResultMedia } from "./chat-media";
+import { filePicture, useFilePreview } from "../../panels/viewers/use-file-read";
+import { type ChatMediaKind, type ToolMediaKind, toolResultMedia } from "./chat-media";
+import { FileCard } from "./FileCard";
 import { FileChip } from "./FileChip";
 import { FileActions } from "./file-actions";
 import { PathLink } from "./PathLink";
@@ -22,9 +25,10 @@ const MEDIA_ICONS: Record<ChatMediaKind, LucideIcon> = {
 };
 
 /**
- * An inline player for a local audio or video file: native controls, the
- * first frame as its poster (`preload="metadata"`), never autoplaying or
- * looping, video muted until the user unmutes it.
+ * An inline player for an audio or video file: native controls, a video's
+ * poster drawn by the computer that has it (none of the video is read before it
+ * plays; its first frame when that computer draws none), never autoplaying
+ * or looping, video muted until the user unmutes it.
  */
 export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMediaKind; label?: string }) {
 	const t = useT();
@@ -33,6 +37,7 @@ export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMedia
 	const near = useNearViewport(ref);
 	const workspace = useWorkspaceAccess();
 	const state = useMediaSource(path, tabId, kind, workspace && near);
+	const preview = useFilePreview(path, tabId, workspace && near && kind === "video");
 	const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
 	const name = label || basename(path) || path;
@@ -70,13 +75,13 @@ export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMedia
 			{kind === "video" ? (
 				<span className="omp-chat-media-frame" aria-busy={loading || undefined}>
 					{url ? (
-						<video
-							aria-label={name}
-							controls
+						<MediaPlayer
+							kind="video"
+							label={name}
 							muted
 							onError={() => setFailedUrl(url)}
-							playsInline
-							preload="metadata"
+							poster={filePicture(preview)}
+							posterComing={preview === undefined}
 							src={url}
 						/>
 					) : (
@@ -84,7 +89,7 @@ export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMedia
 					)}
 				</span>
 			) : url ? (
-				<audio aria-label={name} controls onError={() => setFailedUrl(url)} preload="metadata" src={url} />
+				<MediaPlayer kind="audio" label={name} onError={() => setFailedUrl(url)} src={url} />
 			) : (
 				<span className="omp-chat-media-audio-slot" aria-busy={loading || undefined}>
 					<Icon aria-hidden className="omp-chat-media-placeholder" />
@@ -105,7 +110,12 @@ export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMedia
 	);
 }
 
-/** Players for the audio and video files a finished tool call produced or showed. */
+/** What a tool made or showed, in place: a player, or a 3D model's viewer. */
+export function ToolMediaItem({ path, kind }: { path: string; kind: ToolMediaKind }) {
+	return kind === "model3d" ? <FileCard path={path} /> : <ChatMedia kind={kind} path={path} />;
+}
+
+/** The audio, video and 3D models a finished tool call produced or showed. */
 export function ToolResultMedia({
 	toolName,
 	args,
@@ -120,7 +130,7 @@ export function ToolResultMedia({
 	return (
 		<div className="omp-tool-media">
 			{media.map(item => (
-				<ChatMedia key={item.path} kind={item.kind} path={item.path} />
+				<ToolMediaItem key={item.path} kind={item.kind} path={item.path} />
 			))}
 		</div>
 	);

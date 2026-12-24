@@ -215,6 +215,15 @@ export function formatElapsed(ms: number): string {
 	return translate("time.hoursMinutesShort", { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
 }
 
+/** How long a recording runs, as its player's clock writes it: "0:07", "12:30", "1:02:03". */
+export function formatPlayTime(ms: number): string {
+	const seconds = Math.max(0, Math.round(ms / 1000));
+	const pair = (value: number) => String(value).padStart(2, "0");
+	const minutes = Math.floor(seconds / 60);
+	const rest = pair(seconds % 60);
+	return minutes < 60 ? `${minutes}:${rest}` : `${Math.floor(minutes / 60)}:${pair(minutes % 60)}:${rest}`;
+}
+
 const EXT_LANG: Record<string, string> = {
 	ts: "typescript",
 	tsx: "tsx",

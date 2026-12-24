@@ -1,6 +1,7 @@
 import type { AgentMessage, ImageContent, MessagesPage } from "../../shared/rpc-types";
 import { WEB_BLOB_URL_PREFIX } from "../../shared/web-protocol";
 import { base64ToBytes } from "../web/download";
+import { attachedBlocks } from "./prompt-media";
 
 export const BLOB_REF_PREFIX = "blob:sha256:";
 
@@ -16,9 +17,31 @@ export function promptImages(images: readonly ImageContent[], deliveryId?: strin
 	return images.map(image => ({ ...image, clientMessageId }));
 }
 
+/** How long a message waits for its large pictures to land on the session's computer; then the copies go alone. */
+const ORIGINALS_WAIT_MS = 10_000;
+
+/** Puts on each block of a message about to go where the full picture it is a smaller copy of was kept. */
+export async function nameOriginals(
+	blocks: readonly ImageContent[],
+	originals: readonly (Promise<string | undefined> | undefined)[],
+): Promise<void> {
+	if (!originals.some(Boolean)) return;
+	const { promise: late, resolve } = Promise.withResolvers<undefined>();
+	const timer = setTimeout(resolve, ORIGINALS_WAIT_MS, undefined);
+	await Promise.all(
+		originals.map(async (original, at) => {
+			const path = await Promise.race([original, late]);
+			const block = blocks[at];
+			if (path && block) block.path = path;
+		}),
+	);
+	clearTimeout(timer);
+}
+
+/** The pictures the person attached. */
 export function pictures(message: AgentMessage): ImageContent[] {
 	return message.role === "user" && Array.isArray(message.content)
-		? message.content.filter(block => block.type === "image")
+		? attachedBlocks(message.content).filter(block => block.type === "image")
 		: [];
 }
 

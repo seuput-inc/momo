@@ -465,7 +465,10 @@ function Viewer({
 			{stage && stats && <Readout stats={stage.stats} />}
 			{stage && (
 				// The rows span the frame so they may use its whole width on a phone; only the rows take the pointer.
-				<div className="pointer-events-none absolute inset-x-1.5 bottom-1.5 flex flex-col items-center gap-1">
+				<div
+					className="pointer-events-none absolute inset-x-1.5 bottom-1.5 flex flex-col items-center gap-1"
+					data-a2ui-model3d-bars=""
+				>
 					{clips.length > 0 && (
 						<div
 							aria-label={t("a2ui.model3d.animation")}

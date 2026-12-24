@@ -10,6 +10,8 @@ import { bytesToBase64 } from "./base64";
 
 interface ImageContext {
 	path?: string;
+	/** The page holds a small copy of the file at `path`: save and copy take the file. */
+	reduced?: boolean;
 	tabId: string | null;
 	displayed?: HTMLImageElement | null;
 }
@@ -39,6 +41,11 @@ function inlineImage(url: string): Blob {
 
 async function imageBlob(src: string | Blob, context?: ImageContext): Promise<Blob> {
 	if (typeof src !== "string") return src;
+	if (context?.reduced && context.path) {
+		const read = await window.omp.fs.readImage(context.path, context.tabId ?? undefined).catch(() => undefined);
+		if (read?.ok && read.dataUrl) return inlineImage(read.dataUrl);
+		// Gone, or past what one read carries: the copy the page holds.
+	}
 	if (/^\s*data:/i.test(src)) return inlineImage(src);
 	// A paired page's large transcript picture is a same-origin HTTP resource. Its token can expire.
 	const webBlob = src.startsWith(WEB_BLOB_URL_PREFIX);
@@ -173,6 +180,11 @@ export async function saveImage(
 	name: string,
 	context?: ImageContext,
 ): Promise<{ saved: boolean; error?: string }> {
+	if (context?.reduced && context.path) {
+		// The file itself, copied by its computer: its bytes never pass through the page, whatever their size.
+		const copy = await window.omp.fs.saveCopy(context.path, context.tabId ?? undefined).catch(() => undefined);
+		if (copy?.ok || copy?.cancelled) return { saved: copy.ok };
+	}
 	const blob = await imageBlob(src, context);
 	const type = blob.type.split(";")[0] || "image/png";
 	const filename = context?.path ? safeFileName(context.path) : imageName(name, type);

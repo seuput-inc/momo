@@ -37,15 +37,30 @@ function note(kind: string, detail: unknown): void {
 	diagnostics.events.push(`+${Date.now() - startedAt}ms ${kind}: ${text.slice(0, 300)}`);
 }
 
+/**
+ * Base64 by the web view itself where it can (WebKit 18.2, Chromium 140): a file crosses in parts of megabytes, and
+ * a part spelled out here holds the page's one thread for tens of milliseconds.
+ */
+function toBase64(bytes: Uint8Array & { toBase64?: () => string }): string {
+	if (bytes.toBase64) return bytes.toBase64();
+	let text = "";
+	for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+	return btoa(text);
+}
+
+function fromBase64(text: string): Uint8Array {
+	const native = (Uint8Array as { fromBase64?: (text: string) => Uint8Array }).fromBase64;
+	if (native) return native.call(Uint8Array, text);
+	const raw = atob(text);
+	const bytes = new Uint8Array(raw.length);
+	for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+	return bytes;
+}
+
 function encode(value: unknown): string {
 	return JSON.stringify(value, (_key, item) => {
 		if (item instanceof ArrayBuffer) item = new Uint8Array(item);
-		if (item instanceof Uint8Array) {
-			let text = "";
-			for (let i = 0; i < item.length; i += 0x8000) text += String.fromCharCode(...item.subarray(i, i + 0x8000));
-			return { $bin: btoa(text) };
-		}
-		return item;
+		return item instanceof Uint8Array ? { $bin: toBase64(item) } : item;
 	});
 }
 
@@ -76,10 +91,7 @@ function decode(value: unknown): unknown {
 	const proto = Object.getPrototypeOf(value);
 	const record = value as Record<string, unknown>;
 	if (Object.hasOwn(record, "$bin") && typeof record.$bin === "string") {
-		const raw = atob(record.$bin);
-		const bytes = new Uint8Array(raw.length);
-		for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-		return bytes;
+		return fromBase64(record.$bin);
 	}
 	if (proto !== Object.prototype && proto !== null) {
 		// Copy only own enumerable properties into a clean plain object so inherited prototype

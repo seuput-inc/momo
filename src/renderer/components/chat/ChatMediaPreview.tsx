@@ -1,8 +1,8 @@
 import { type ReactElement, useState } from "react";
 import { basename } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { InlineNotice, PinchZoomArea } from "../common";
-import { type MediaKind, useMediaSource } from "../panels/viewers/media-source";
+import { InlineNotice, MediaPlayer, PinchZoomArea } from "../common";
+import { useFullPicture, useMediaSource } from "../panels/viewers/media-source";
 import { useImageFile } from "../panels/viewers/use-file-read";
 import { viewerStatusFallback } from "../panels/viewers/viewer-chrome";
 
@@ -12,6 +12,7 @@ function Picture({ path, tabId, loading }: Source) {
 	const t = useT();
 	const state = useImageFile(path, tabId);
 	const [failed, setFailed] = useState(false);
+	const full = useFullPicture(state.status === "ready" && state.reduced ? path : undefined, tabId);
 	if (state.status === "loading") return loading;
 	if (state.status !== "ready") return viewerStatusFallback(state, path);
 	if (failed) return <InlineNotice title={t("markdown.imageFailed")} tone="danger" />;
@@ -21,13 +22,13 @@ function Picture({ path, tabId, loading }: Source) {
 				alt={basename(path)}
 				className="mx-auto max-h-[72dvh] max-w-full object-contain"
 				onError={() => setFailed(true)}
-				src={state.src}
+				src={full ?? state.src}
 			/>
 		</PinchZoomArea>
 	);
 }
 
-function Player({ path, tabId, kind, loading }: Source & { kind: MediaKind }) {
+function Player({ path, tabId, kind, loading }: Source & { kind: "audio" | "video" }) {
 	const t = useT();
 	const state = useMediaSource(path, tabId, kind);
 	const [failed, setFailed] = useState(false);
@@ -36,20 +37,18 @@ function Player({ path, tabId, kind, loading }: Source & { kind: MediaKind }) {
 	}
 	if (state.status === "idle" || state.status === "loading") return loading;
 	if (state.status !== "ready") return viewerStatusFallback(state, path);
-	const props = {
-		"aria-label": basename(path),
-		controls: true,
-		onError: () => setFailed(true),
-		src: state.url,
-		tabIndex: 0,
-	};
-	return kind === "audio" ? (
-		<audio className="m-3 w-[calc(100%-1.5rem)]" {...props} />
-	) : (
-		<video className="max-h-[72dvh] w-full object-contain" playsInline {...props} />
+	return (
+		<MediaPlayer
+			className={kind === "audio" ? "m-3 w-[calc(100%-1.5rem)]" : "max-h-[72dvh] w-full object-contain"}
+			kind={kind}
+			label={basename(path)}
+			onError={() => setFailed(true)}
+			opened
+			src={state.url}
+		/>
 	);
 }
 
-export default function ChatMediaPreview({ kind, ...source }: Source & { kind: MediaKind | "image" }) {
+export default function ChatMediaPreview({ kind, ...source }: Source & { kind: "audio" | "video" | "image" }) {
 	return kind === "image" ? <Picture {...source} /> : <Player {...source} kind={kind} />;
 }

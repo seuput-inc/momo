@@ -67,6 +67,11 @@ export function promptSkills(text: string): string[] {
 const WORKER_CONTRACT = /^\s*<momo-worker>\r?\n[\s\S]*?\r?\n<\/momo-worker>(?:\r?\n[ \t]*\r?\n|\s*$)/;
 const BOT_NOTE = /(?:^|\r?\n[ \t]*\r?\n)<momo-bot-note>\r?\n[\s\S]*?\r?\n<\/momo-bot-note>\s*$/;
 
+/** The bot note after a prompt, or "" when it has none. */
+export function laneNote(text: string): string {
+	return text.includes("<momo-bot-note>") ? (BOT_NOTE.exec(text)?.[0] ?? "") : "";
+}
+
 /**
  * A prompt without what a lane of another backend wrapped around it on its way to the model: the worker contract
  * ahead of it and the bot note (`<momo-bot-note>`) after it. The backend's stored conversation keeps the message as it

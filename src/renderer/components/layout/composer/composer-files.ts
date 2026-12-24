@@ -64,8 +64,11 @@ export interface ComposerFileIntake {
 	mentions: string[];
 	/** Text of files that could not be referenced by path. */
 	texts: Array<{ name: string; content: string }>;
-	/** `message`: why a `notSent` file did not reach the computer, in words (the upload's error). */
-	rejected: Array<{ name: string; reason: ComposerFileRejection; message?: string }>;
+	/**
+	 * `message`: why a `notSent` file did not reach the computer, in words (the upload's error); `cancelled`: the
+	 * person stopped it.
+	 */
+	rejected: Array<{ name: string; reason: ComposerFileRejection; message?: string; cancelled?: true }>;
 	/** Files that named a path already in this batch. */
 	duplicates: number;
 }
@@ -169,6 +172,7 @@ export async function intakeComposerFiles(
 				name: file.name,
 				reason: "notSent",
 				message: error instanceof Error ? error.message : String(error),
+				...(error instanceof DOMException && error.name === "AbortError" && { cancelled: true }),
 			});
 		};
 		// A folder on this computer cannot reach a tab running on another one (its path means nothing there).

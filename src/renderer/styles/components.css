@@ -2740,6 +2740,11 @@ html[data-input="touch"] .omp-tool-field {
 	margin-top: var(--sc-space-2);
 }
 
+/* A 3D model a tool made keeps the width its viewer has in a reply. */
+:is(.omp-work-images, .omp-tool-media) > .omp-file-card {
+	flex: 0 1 28rem;
+}
+
 /* In the outcome row a player sits beside the thumbnails, a little wider than one. */
 .omp-work-images > .omp-chat-media {
 	flex: 0 0 min(16rem, 100%);
@@ -3015,12 +3020,56 @@ html[data-input="touch"] .omp-tool-field {
 	background: linear-gradient(135deg, var(--sc-info-soft), var(--sc-accent-soft));
 }
 
-.omp-file-card-video video {
+:is(.omp-file-card-video, .omp-file-card-model) > img {
 	position: absolute;
 	inset: 0;
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
+}
+
+.omp-file-card-model > img {
+	object-fit: contain;
+}
+
+/* Over a drawn model its format moves to the corner. */
+.omp-file-card-model > img + * {
+	position: absolute;
+	inset-block-end: var(--sc-space-2);
+	inset-inline-end: var(--sc-space-2);
+}
+
+/* A video that plays, or a model that turns, in its card. */
+/* Not `min(28rem, 100%)`: in a bubble as wide as what it holds, a percentage would keep the card's old width. */
+.omp-file-card:has(> [data-live]) {
+	width: 28rem;
+	max-width: 100%;
+}
+
+.omp-file-card-view[data-live] > :is(video, div, .omp-file-card-video) {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+}
+
+.omp-file-card-view[data-live][data-preview="model3d"] {
+	aspect-ratio: 4 / 3;
+}
+
+/* The model's picture shows through its viewer's placeholder, and goes once the viewer has drawn or failed. */
+.omp-file-card-view[data-live] > .omp-file-card-model {
+	position: absolute;
+	inset: 0;
+}
+
+.omp-file-card-view[data-live][data-preview="model3d"] .omp-skeleton {
+	background: transparent;
+}
+
+.omp-file-card-view[data-live]:has([data-a2ui-model3d-view], [data-a2ui-model3d-failed]):not(:has(.omp-skeleton))
+	> .omp-file-card-model {
+	display: none;
 }
 
 .omp-file-card-video > span {

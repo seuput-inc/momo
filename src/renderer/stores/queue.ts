@@ -14,6 +14,7 @@
 import { createStore } from "zustand/vanilla";
 import type { AgentMessage, ImageContent, RpcGetQueueResult, RpcQueuedMessage } from "../../shared/rpc-types";
 import { pictures, samePromptPictures } from "../lib/prompt-images";
+import { ownMessage } from "../lib/prompt-media";
 import { IMAGE_ONLY_CHIP, onlyPictureReferences, queueChipLabel } from "../lib/queue-chip";
 import { confirmPromptDelivery, onPromptDelivery, useMessagesStore, userText } from "./messages";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
@@ -88,6 +89,12 @@ export interface QueueStore {
 	noteMoved: (moved: QueueMoved) => void;
 }
 
+/** A row without what the core added for the model; one of pictures alone keeps stock's word for it. */
+function queuedAsTyped(item: RpcQueuedMessage): RpcQueuedMessage {
+	const own = ownMessage(item);
+	return own.text ? own : { ...own, text: IMAGE_ONLY_CHIP };
+}
+
 function withPictures(item: RpcQueuedMessage, images: ImageContent[] | undefined): RpcQueuedMessage {
 	const text = item.text === IMAGE_ONLY_CHIP ? queueChipLabel(item.text, images?.length ?? 0) : item.text;
 	if (!images) return text === item.text ? item : { ...item, text };
@@ -153,7 +160,7 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 			prunePending();
 			const nextText = new Map<string, string>();
 			const lanes = LANES.map(lane =>
-				snapshot[lane].map(item => {
+				snapshot[lane].map(queuedAsTyped).map(item => {
 					nextText.set(item.id, item.text);
 					if (textById.has(item.id) && textById.get(item.id) !== item.text) imagesById.delete(item.id);
 					// Native snapshots carry their own attachments, including an empty array for text-only rows.
@@ -181,7 +188,9 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 				return;
 			}
 			const items = get()[edit.lane];
-			const index = snapshot[edit.lane].findLastIndex(item => !seen.has(item.id) && item.text === edit.text);
+			const index = snapshot[edit.lane].findLastIndex(
+				item => !seen.has(item.id) && queuedAsTyped(item).text === edit.text,
+			);
 			if (index === -1) return;
 			pendingEdit = undefined;
 			get().noteMoved({
@@ -214,7 +223,7 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 				apply(snapshot);
 			},
 			recoverReceipts: snapshot => {
-				for (const lane of LANES) for (const item of snapshot[lane]) claim(lane, item);
+				for (const lane of LANES) for (const item of snapshot[lane]) claim(lane, queuedAsTyped(item));
 			},
 			expectPrompt: (echo, lane, uploading) => {
 				const entry: PendingPrompt = {

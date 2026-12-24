@@ -1,8 +1,8 @@
 /**
  * `window.omp.fs.pathForFile` for a phone: the browser has no local path for a picked or dropped file, so the
- * file goes to the host (`POST /upload`, multipart field `file`, 25 MB each) and the answer is the path it has
- * there, which the composer mentions like any local file. A file the host refuses or the network loses rejects
- * with `UploadFailed` (the shim words it), and the composer says the file was not sent.
+ * file goes to the host (`POST /upload`, multipart field `file`, of any size its disk has room for) and the answer
+ * is the path it has there, which the composer mentions like any local file. A file the host refuses or the network
+ * loses rejects with `UploadFailed` (the shim words it), and the composer says the file was not sent.
  *
  * The pictures a call carries (a prompt's attached photos) take the same road: `liftInlineImages` uploads each
  * image block's bytes and leaves a `WebUploadedImage` in its place, since a frame on the socket may hold 1 MB and
@@ -13,10 +13,7 @@ import { trackFilePick } from "../lib/file-pick";
 import { base64ToBytes } from "./download";
 import type { FetchLike } from "./session";
 
-/** The host's per-file limit (design §5.4). */
-export const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
-
-export type UploadFailure = "too-large" | "refused" | "network";
+export type UploadFailure = "disk-full" | "refused" | "network";
 
 export interface UploadDeps {
 	fetch: FetchLike;
@@ -81,14 +78,15 @@ export class UploadFailed extends Error {
 	}
 }
 
-/** `uploadFile` within the size limit, counted in {@link uploadsInFlight}; throws `UploadFailed`. */
+/** `uploadFile`, counted in {@link uploadsInFlight}; throws `UploadFailed`. */
 async function sendUpload(file: File, deps: UploadDeps): Promise<string> {
-	if (file.size > UPLOAD_MAX_BYTES) throw new UploadFailed("too-large");
 	inFlight++;
 	try {
 		return await uploadFile(file, deps);
 	} catch (error) {
-		throw error instanceof UploadRefused ? new UploadFailed("refused", error.status) : new UploadFailed("network");
+		if (!(error instanceof UploadRefused)) throw new UploadFailed("network");
+		// 507 Insufficient Storage.
+		throw new UploadFailed(error.status === 507 ? "disk-full" : "refused", error.status);
 	} finally {
 		inFlight--;
 	}

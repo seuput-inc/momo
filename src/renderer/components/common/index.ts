@@ -73,6 +73,7 @@ export {
 	type MasterDetailProps,
 	useMasterDetail,
 } from "./MasterDetail";
+export { MediaPlayer, type MediaPlayerProps } from "./MediaPlayer";
 export { Modal, type ModalAnchor, type ModalPlacement, type ModalProps, type ModalSize } from "./Modal";
 export { OptionGroup, type OptionGroupProps } from "./OptionGroup";
 export { OptionRow, type OptionRowProps } from "./OptionRow";

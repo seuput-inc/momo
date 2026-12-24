@@ -429,7 +429,7 @@ describe("ExtensionDialog ask", () => {
 			img.getAttribute("alt"),
 		);
 		expect(pictures).toEqual(["A: round", "B: square"]);
-		expect(readImage).toHaveBeenCalledWith("/shots/a.png", undefined);
+		expect(readImage).toHaveBeenCalledWith("/shots/a.png", undefined, true);
 		expect(respondExtensionUi).not.toHaveBeenCalled();
 	});
 

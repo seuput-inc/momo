@@ -10,7 +10,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
 	IpcFsFilePreviewResult,
 	IpcFsReadImageResult,
@@ -114,8 +114,10 @@ Object.assign(window, {
 
 // After the linkedom globals above: react-dom and the components read `document`/`window` when they load.
 const { createRoot } = await import("react-dom/client");
-const { FileCard, splitFileName } = await import("./FileCard");
+const { FileCard, preloadFileCardPreviews, splitFileName } = await import("./FileCard");
 const { DraftFileCards } = await import("../../layout/composer/DraftFileCards");
+
+beforeAll(() => preloadFileCardPreviews());
 
 let container: InstanceType<typeof HTMLElement>;
 let root: Root;
@@ -277,7 +279,8 @@ describe("FileCard", () => {
 		expect(container.querySelector("[data-zoomable-image] img.omp-file-card-svg")).not.toBeNull();
 	});
 
-	it("keeps large media and 3D attachments light and opens the detailed viewer", async () => {
+	it("shows a video's poster and length and a model's format from their host, with none of their bytes read", async () => {
+		filePreview.mockResolvedValueOnce({ ...large, thumbnailDataUrl: thumbnail, durationMs: 72_400 });
 		await render(
 			<>
 				<FileCard path="clip.mp4" />
@@ -286,26 +289,58 @@ describe("FileCard", () => {
 			</>,
 		);
 		expect(container.querySelectorAll('[data-shape="card"]')).toHaveLength(3);
-		expect(container.querySelector('[data-preview="video"] video[preload="metadata"]')).not.toBeNull();
-		expect(container.querySelector('[data-preview="video"] svg')).not.toBeNull();
-		expect(container.querySelector('[data-preview="audio"] svg')).not.toBeNull();
-		expect(container.querySelector('[data-preview="model3d"]')?.textContent).toContain("GLB");
-		expect(container.querySelector("canvas, audio")).toBeNull();
-		expect(readBinary).not.toHaveBeenCalled();
-		await click('[data-file-card="model3d"] .omp-file-card-open');
-		expect(useUiStore.getState().filePreviewPath).toBe("scene.glb");
-		await act(async () => {
-			root.render(null);
-		});
-		expect(releaseMediaStream).toHaveBeenCalledWith("momo-media://stream/clip");
-	});
-
-	it("keeps the play overlay on a paired tab without transferring the video", async () => {
-		useTabsStore.setState({ tabs: [{ id: "t1", device: "host-1" } as never], activeTabId: "t1" });
-		await render(<FileCard path="clip.mp4" />);
+		expect(container.querySelector('[data-preview="video"] img')?.getAttribute("src")).toBe(thumbnail);
 		expect(container.querySelector('[data-preview="video"] .lucide-play')).not.toBeNull();
+		expect(container.querySelector('[data-file-card="video"] [data-file-card-meta]')?.textContent).toBe(
+			"MP4 · 1:12 · 32.0 MB",
+		);
+		expect(container.querySelector('[data-preview="audio"] svg')).not.toBeNull();
+		expect(container.querySelector('[data-preview="model3d"] .omp-file-card-model')?.textContent).toContain("GLB");
+		expect(container.querySelector("canvas, audio, video")).toBeNull();
 		expect(mediaStream).not.toHaveBeenCalled();
 		expect(readBinary).not.toHaveBeenCalled();
+	});
+
+	it("shows a video and a model ready to open before their computer has drawn them", async () => {
+		const drawing = Promise.withResolvers<IpcFsFilePreviewResult>();
+		filePreview.mockReturnValueOnce(drawing.promise);
+		await render(<FileCard path="scene.glb" />);
+		const card = container.querySelector('[data-file-card="model3d"]');
+		expect(card?.getAttribute("data-shape")).toBe("card");
+		expect(meta()[0]).toContain("32.0 MB");
+		expect(container.querySelector('[data-live][data-preview="model3d"]')).not.toBeNull();
+		expect(container.querySelector('[data-preview="model3d"] img')).toBeNull();
+		await act(async () => drawing.resolve({ ...large, thumbnailDataUrl: thumbnail }));
+		expect(container.querySelector('[data-preview="model3d"] img')?.getAttribute("src")).toBe(thumbnail);
+	});
+
+	it.each([undefined, "host-1"])(
+		"plays a video in its card on a press and lets go of it (device %s)",
+		async device => {
+			useTabsStore.setState({ tabs: [{ id: "t1", ...(device && { device }) } as never], activeTabId: "t1" });
+			filePreview.mockResolvedValueOnce({ ...large, thumbnailDataUrl: thumbnail });
+			await render(<FileCard path="clip.mp4" />);
+			const play = container.querySelector(".omp-file-card-open");
+			expect(play?.getAttribute("aria-label")).toBe("Play clip.mp4");
+			expect(play?.hasAttribute("tabindex")).toBe(false);
+			await click(".omp-file-card-open");
+			const video = container.querySelector<HTMLVideoElement>("[data-live] video[controls]");
+			expect(video?.getAttribute("src")).toBe("momo-media://stream/clip");
+			expect(video?.getAttribute("poster")).toBe(thumbnail);
+			expect(readBinary).not.toHaveBeenCalled();
+			expect(useUiStore.getState().filePreviewPath).toBeNull();
+			await act(async () => root.render(null));
+			expect(video?.hasAttribute("src")).toBe(false);
+			expect(releaseMediaStream).toHaveBeenCalledExactlyOnceWith("momo-media://stream/clip");
+		},
+	);
+
+	it("is a model's viewer at once, with nothing to press first", async () => {
+		await render(<FileCard path="scene.glb" />);
+		expect(container.querySelector(".omp-file-card-open")).toBeNull();
+		await act(async () => vi.dynamicImportSettled());
+		expect(container.querySelector('[data-live] [data-viewer="model3d"]')).not.toBeNull();
+		expect(useUiStore.getState().filePreviewPath).toBeNull();
 	});
 
 	it("never requests a network thumbnail from metadata", async () => {
@@ -353,15 +388,15 @@ describe("FileCard", () => {
 		expect(container.textContent).not.toContain("Old file");
 	});
 
-	it("releases an unplayable stream and keeps the clickable play badge", async () => {
+	it("hands a video it cannot play to the preview and keeps the play badge", async () => {
 		await render(<FileCard path="clip.mp4" />);
+		await click(".omp-file-card-open");
 		await act(async () => {
 			container.querySelector("video")?.dispatchEvent(new Event("error"));
 		});
 		expect(releaseMediaStream).toHaveBeenCalledTimes(1);
 		expect(container.querySelector("video")).toBeNull();
 		expect(container.querySelector('[data-preview="video"] .lucide-play')).not.toBeNull();
-		await click(".omp-file-card-open");
 		expect(useUiStore.getState().filePreviewPath).toBe("clip.mp4");
 	});
 

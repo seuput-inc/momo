@@ -101,6 +101,7 @@ function installFs(fs: { read?: ReadFn; readBinary?: ReadBinaryFn; mediaStream?:
 		fs: {
 			...readers,
 			releaseMediaStream: vi.fn(),
+			filePreview: vi.fn(pending),
 			readImage: vi.fn(pending),
 		},
 		system: { openPath: vi.fn(async () => ({ ok: true })) },

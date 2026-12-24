@@ -31,7 +31,12 @@ html[data-input="touch"] [data-a2ui-model3d-timeline] [data-icon-button] {
 		word-spacing: -0.15em;
 	}
 
-	/* At 268px inside a phone card, seven 36px actions fit by sharing edges.
+	/* A phone's prompt card is 262px inside: the bars take the frame's own edge room. */
+	[data-a2ui-model3d-bars] {
+		inset-inline: 1px;
+	}
+
+	/* At 258px inside a phone card, seven 36px actions fit by sharing edges.
 	   Still narrower frames wrap the actions instead of shrinking or clipping them. */
 	html[data-input="touch"] [data-a2ui-model3d-controls] {
 		column-gap: 0;
