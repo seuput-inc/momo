@@ -5,14 +5,14 @@
  * when a room is first shown.
  *
  * - Header: the members' faces, the group's name, who is answering (else the members), who answers a post that names
- *   nobody (a menu), the members (each opens its own page: Home, settings, memory; then Edit group), Stop while anyone answers, and Delete (its bots and their chats stay).
+ *   nobody (a menu), the members (each opens its home chat or its settings; then Edit group), Stop while anyone answers, and Delete (its bots and their chats stay).
  * - Room: the posts, oldest first, the owner's on the right. Below them each member at work with its face, what it does
  *   (thinking, a tool by name, writing) and the text as it writes it (`room-live.ts`), each with a Stop of its own. A
  *   turn that ended without a post says why under the post that asked it.
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
  * - Items: the members' items in one list, filtered by bot with counts (`ItemsPane`, a group's list).
  */
-import { Bot as BotIcon, MoreHorizontal, Pencil, Square, Trash2, UsersRound } from "lucide-react";
+import { Bot as BotIcon, MoreHorizontal, Pencil, Settings2, Square, Trash2, UsersRound } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Bot, Room, RoomMessage, RoomReplyMode, RoomTurn } from "../../../../shared/bots";
 import { formatClock, formatTimeAgo } from "../../../lib/format";
@@ -37,7 +37,7 @@ import {
 } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
-import { openBotChat, openBotDialog } from "../bot-launch";
+import { openBotChat, openBotDialog, openBotHome } from "../bot-launch";
 import { botPageKey, openBotPage } from "../bot-page";
 import { ItemsPane } from "../items/ItemsPane";
 import { DeleteGroup } from "./DeleteGroup";
@@ -46,14 +46,22 @@ import { RoomBox } from "./RoomBox";
 import { GroupFaces, memberChat, roomAnswering, roomBots } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 
-type RoomTab = "room" | "items";
+export type RoomTab = "room" | "items";
 type Translate = ReturnType<typeof useT>;
 
-export function BotRoom({ room }: { room: Room }) {
+export function BotRoom({
+	room,
+	tab = "room",
+	onTab,
+}: {
+	room: Room;
+	/** The view its tab of the strip keeps, and who keeps it. */
+	tab?: RoomTab;
+	onTab?: (tab: RoomTab) => void;
+}) {
 	const t = useT();
 	const bots = useBotsStore(s => s.state.bots);
 	const members = useMemo(() => roomBots(room, bots), [room, bots]);
-	const [tab, setTab] = useState<RoomTab>("room");
 	useWatchedRoom(room.id);
 	const state = useBotsStore(s => s.state);
 	const needsYou = members.reduce(
@@ -69,7 +77,7 @@ export function BotRoom({ room }: { room: Room }) {
 				activeId={tab}
 				ariaLabel={room.name}
 				className="px-4 pt-2"
-				onChange={id => setTab(id as RoomTab)}
+				onChange={id => onTab?.(id as RoomTab)}
 				tabs={[
 					{ id: "room", label: t("bots.groups.tab.room") },
 					{ id: "items", label: t("bots.pane.items"), badge: needsYou > 0 ? needsYou : undefined },
@@ -158,7 +166,14 @@ function RoomHeader({ room, members }: { room: Room; members: readonly Bot[] }) 
 							label: bot.name,
 							description: bot.specialty,
 							icon: BotIcon,
-							onSelect: () => openBotPage(bot.id, "items", bot.device),
+							onSelect: () => void openBotHome(bot).catch(() => {}),
+						})),
+						...members.map((bot, index) => ({
+							id: `settings-${botPageKey(bot.id, bot.device)}`,
+							label: t("bots.groups.memberSettings", { name: bot.name }),
+							icon: Settings2,
+							separatorBefore: index === 0,
+							onSelect: () => openBotPage(bot.id, "settings", bot.device),
 						})),
 						{ id: "edit", label: t("bots.groups.edit"), icon: Pencil, separatorBefore: true, onSelect: edit },
 					]}

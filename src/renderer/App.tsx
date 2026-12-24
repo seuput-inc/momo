@@ -46,6 +46,7 @@ import { useProjectNames } from "./lib/project-origin";
 import { handleRegionKey } from "./lib/region-cycle";
 import { combinedTitle, sessionTitleParts } from "./lib/session-title";
 import { writeSidebarVisible } from "./lib/sidebar-memory";
+import { focusStripAt, stepStrip } from "./lib/strip-tabs";
 import { closeActiveTab } from "./lib/tab-close";
 import { followActivationFocus } from "./lib/tab-focus";
 import { installTabHistory, navigateHistory } from "./lib/tab-history";
@@ -78,20 +79,14 @@ import { useHostedSessionsSync } from "./stores/hosted-sessions";
 import { setInlineQuestionsChunkFailed } from "./stores/inline-questions";
 import { useMachineSetupStore } from "./stores/machine-setup";
 import { useModelWaitTogetherSync } from "./stores/model-wait-together";
+import { usePageTabs } from "./stores/page-tabs";
 import { usePreviewVisualEvents } from "./stores/preview-visuals";
 import { settleRemoteDirectory, useRemotePickerStore, useRemoteStateSync } from "./stores/remote";
 import { useSessionStore } from "./stores/session";
 import { focusedRuntimeTabId } from "./stores/session-runtime-context";
 import { useSettingsStore } from "./stores/settings";
 import { useStarterGuideStore } from "./stores/starter-guide";
-import {
-	focusedPaneKey,
-	stripTabsOf,
-	useActiveTabKind,
-	useSessionTabs,
-	useTabsStore,
-	visibleTabIds,
-} from "./stores/tabs";
+import { focusedPaneKey, useActiveTabKind, useSessionTabs, useTabsStore, visibleTabIds } from "./stores/tabs";
 import { toast, toastError } from "./stores/toast";
 import { isSidebarDrawerMode, migrateDefaultPanelTab, useUiStore } from "./stores/ui";
 import { checkForUpdatesInPlace, subscribeUpdaterStatus } from "./stores/updater";
@@ -718,9 +713,10 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					// ⇧⌘] steps the strip (the panes while a split shows: chats and views in reading order); ⌥⌘] the
 					// panes only.
 					const state = useTabsStore.getState();
-					if (actionId.startsWith("pane") && !state.split) return;
+					const onPageTab = ui.destination === "tab";
+					if (actionId.startsWith("pane") && (!state.split || onPageTab)) return;
 					const step = actionId.endsWith("next") ? 1 : -1;
-					if (state.split) {
+					if (state.split && !onPageTab) {
 						// A drawer layout (a phone, a portrait tablet) shows a split's chats only.
 						const drawer = isDrawerMode(currentShellMode());
 						const keys = splitLeaves(state.split)
@@ -732,18 +728,14 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 						void state.focusPane(keys[(index + step + keys.length) % keys.length]!);
 						return;
 					}
-					const ids = stripTabsOf(state).map(tab => tab.id);
-					if (ids.length < 2) return;
-					const from = state.activeTabId;
-					const index = from ? ids.indexOf(from) : -1;
-					void state.switchTab(ids[(index + step + ids.length) % ids.length]);
+					void stepStrip(step);
 					return;
 				}
 				case "tab.switcher":
 				case "tab.switcherBack":
 					// Opens on the previous tab (⌃⇥) or the oldest (⌃⇧⇥); the overlay
 					// takes further presses itself and commits when ⌃ is released.
-					if (useTabsStore.getState().tabs.length < 2) return;
+					if (useTabsStore.getState().tabs.length + usePageTabs.getState().tabs.length < 2) return;
 					useTabSwitcherStore.setState({ step: actionId === "tab.switcher" ? 1 : -1 });
 					useUiStore.setState({ tabSwitcherOpen: true });
 					return;
@@ -775,10 +767,10 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				case "tab.goto7":
 				case "tab.goto8":
 					// ⌘1…⌘8 — the tab at that strip position (no-op past the end).
-					void useTabsStore.getState().switchTabAt(Number(actionId.slice("tab.goto".length)));
+					void focusStripAt(Number(actionId.slice("tab.goto".length)));
 					return;
 				case "tab.gotoLast":
-					void useTabsStore.getState().switchTabAt("last");
+					void focusStripAt("last");
 					return;
 				case "tab.reopen":
 					void useTabsStore.getState().reopenClosedTab();
@@ -842,7 +834,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					return;
 				case "hotkeys":
 					// ⌘/ or ⌃/ — Settings › Keyboard (/hotkeys parity); again returns.
-					if (ui.destination === "settings" && ui.settingsTab === "keyboard") ui.closeDestination();
+					if (ui.destination === "settings" && ui.settingsTab === "keyboard") ui.leavePage();
 					else ui.openSettings("keyboard");
 					return;
 			}

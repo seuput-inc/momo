@@ -17,7 +17,7 @@ import { actionKbd } from "../../lib/keymap";
 import { navigateHistory, useTabHistoryStore } from "../../lib/tab-history";
 import { useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
-import { useUiStore } from "../../stores/ui";
+import { showsStripTab, useUiStore } from "../../stores/ui";
 import { BrandMark, IconButton } from "../common";
 import "./desktop-title-bar.css";
 import { PanelToggle } from "./PanelToggle";
@@ -36,7 +36,7 @@ export function DesktopTitleBar({
 	disabledContent?: boolean;
 }) {
 	const t = useT();
-	const sidebar = useUiStore(s => s.sidebarVisible && s.destination === "session");
+	const sidebar = useUiStore(s => s.sidebarVisible && showsStripTab(s));
 	const { list } = useSideFit();
 	const session = useUiStore(s => s.destination === "session");
 	const panel = useUiStore(s => s.panelVisible);

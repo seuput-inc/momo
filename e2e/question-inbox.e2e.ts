@@ -2,6 +2,7 @@ import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { type Bot, type BotsRequest, type BotsState, ITEMS_V2_CHANGED, type Item } from "../src/shared/bots";
+import { openBotTab } from "./bot-tab";
 import { freePort } from "./fixture/test-ports";
 import { captureTo } from "./harness";
 import { type Look, openLook } from "./responsive-audit";
@@ -308,10 +309,9 @@ for (const lang of ["en", "ko"] as const) {
 				}
 				const [desktop, phone] = pages as [Page, Page];
 				await expect(questionsCount(desktop)).toContainText("7");
-				// A destination keeps the rail and hides the session list, including its Bots link.
+				// A destination keeps the rail and hides the session list, its Bots section included.
 				await desktop.locator('[data-app-rail-item="sessions"]').click();
-				await desktop.locator("[data-sidebar-bots-open]:visible").click();
-				await desktop.locator('[data-bots-page-detail="Maple"]').click();
+				await openBotTab(desktop, "Maple");
 				const botNeeds = desktop.locator('[data-bot-items-group="needs_you"]');
 				for (const item of state.items.filter(item => item.bot === "Maple")) {
 					await expect(botNeeds.getByText(item.title, { exact: true })).toBeVisible();

@@ -1,5 +1,5 @@
 import { Columns2, FolderOpen, Info, MoreHorizontal } from "lucide-react";
-import { type RefObject, useRef, useState } from "react";
+import { type RefObject, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
@@ -7,11 +7,17 @@ import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { combinedTitle } from "../../lib/session-title";
+import { closePageTab, focusStripItem } from "../../lib/strip-tabs";
 import { closeTabsInScope, dismissSelectedTabs, dismissStripTab } from "../../lib/tab-close";
+import { useBotsStore } from "../../stores/bots";
+import { isPageTab, mergeStrip, type PageTab, stripItemsOf, usePageTabs } from "../../stores/page-tabs";
 import { useSessionStore } from "../../stores/session";
-import { focusSessionTab, stripTabsOf, tabChipParts, useTabsStore } from "../../stores/tabs";
+import { stripTabsOf, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
+import { BotAvatar } from "../bots/BotAvatar";
+import { botPageKey } from "../bots/bot-page";
+import { GroupFaces, roomAnswering, roomBots } from "../bots/rooms/room-faces";
 import {
 	ContextMenu,
 	type ContextMenuAnchor,
@@ -22,6 +28,7 @@ import {
 	type TabItem,
 	Tabs,
 } from "../common";
+import { usePageTabTitles } from "./page-tab-name";
 import { SessionBackendMark } from "./SessionBackendMark";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
 import { StatusIcon, useSessionStatus } from "./SessionStatus";
@@ -31,12 +38,11 @@ import { useStripGestures } from "./use-strip-gestures";
 /**
  * The focused tab's close-scope items (Orca's tab bar: `useTabGroupCloseScopeCommands`): the other tabs, or those to
  * its left or right in the strip. A tab that needs its own decision (a live run, a worktree, unsent notes, unsaved Files
- * edits) stays, and a toast says how many did (`closeTabsInScope`).
+ * edits) stays, and a toast says how many did (`closeTabsInScope`). A page tab offers the same.
  */
 function closeScopeItems(t: ReturnType<typeof useT>, tabId: string): ContextMenuItem[] {
-	const state = useTabsStore.getState();
-	const order = stripTabsOf(state)
-		.filter(tab => !tab.ghost)
+	const order = stripItemsOf()
+		.filter(tab => isPageTab(tab) || !tab.ghost)
 		.map(tab => tab.id);
 	const item = (id: string, scope: CloseScope, labelKey: string, separatorBefore = false): ContextMenuItem => ({
 		id,
@@ -153,19 +159,42 @@ function ActiveSessionActions({
 	);
 }
 
+/** A page tab's face: its bot's, or its group's members', at work or still. */
+function PageTabFace({ tab }: { tab: PageTab }) {
+	const room = useBotsStore(s =>
+		tab.kind === "room" ? s.state.rooms?.find(known => known.id === tab.key) : undefined,
+	);
+	const bots = useBotsStore(s => s.state.bots);
+	if (room) return <GroupFaces bots={roomBots(room, bots)} size={16} working={roomAnswering(room)} />;
+	const bot = bots.find(known => botPageKey(known.id, known.device) === tab.key);
+	return bot ? <BotAvatar bot={bot} size={16} /> : null;
+}
+
+/**
+ * The title row's strip: the window's session tabs and its page tabs (a bot group's room, a bot's page) in one order,
+ * with one set of gestures, keys and close rules.
+ */
 export function DesktopSessionTabs() {
 	const t = useT();
 	// The strip's tabs, the same array while they are the same objects: a background tab off the strip (an agent's
 	// worker, a bot's chat) changing does not render the strip again.
 	const stripTabs = useTabsStore(useShallow(stripTabsOf));
-	const activeId = useTabsStore(s => s.activeTabId);
+	const pages = usePageTabs();
+	const items = useMemo(() => mergeStrip(stripTabs, pages.tabs, pages.order), [stripTabs, pages]);
+	const pageTitles = usePageTabTitles();
+	const activeSession = useTabsStore(s => s.activeTabId);
+	// A page tab on screen, or under Settings, is the chosen one; the session below keeps running in its own chip.
+	const page = useUiStore(s => s.pageTab);
+	const shownPage = pages.tabs.find(tab => tab.id === page);
+	const activeId = shownPage?.id ?? activeSession;
 	const sessionId = useSessionStore(s => s.sessionId);
 	const listedRowOf = useTabListRows();
 	const runtimeTitle = useCurrentSessionTitle();
 	const state = useSessionStatus();
 	const trigger = useRef<HTMLButtonElement>(null);
-	const { picked, drop, clearSelection, onTabClick, handlers } = useStripGestures(stripTabs, activeId);
+	const { picked, drop, clearSelection, onTabClick, handlers } = useStripGestures(items, activeId);
 	const [selectionMenu, setSelectionMenu] = useState<ContextMenuAnchor | null>(null);
+	const [pageMenu, setPageMenu] = useState<(ContextMenuAnchor & { id: string }) | null>(null);
 	const closeSelected = picked.size > 1 ? t("tabs.menu.closeSelected", { count: picked.size }) : null;
 	const selectionItem: ContextMenuItem | undefined = closeSelected
 		? {
@@ -177,14 +206,58 @@ export function DesktopSessionTabs() {
 				},
 			}
 		: undefined;
-	const active = stripTabs.find(tab => tab.id === activeId);
-	const closable = stripTabs.some(tab => !tab.ghost && tab.id !== activeId);
+	const active = stripTabs.find(tab => tab.id === activeSession);
+	const closable = stripTabs.some(tab => !tab.ghost && tab.id !== activeSession);
 	if (!active) return null;
 	// A bot's home chat is `<bot> Home chat` in the strip, focused or not, from its listed row.
 	const focusedTitle =
 		active.ghost || (!sessionId && active.title) || listedRowOf(active)?.homeName
 			? tabChipParts(active, stripTabs, listedRowOf)
 			: runtimeTitle;
+	const pageItem = (tab: PageTab): TabItem => {
+		const selected = tab.id === activeId;
+		const grouped = picked.has(tab.id) ? closeSelected : null;
+		const parts = pageTitles.get(tab.id) ?? { title: "" };
+		const name = combinedTitle(parts);
+		return {
+			id: tab.id,
+			onClick: onTabClick,
+			attrs: { ...chipAttrs(tab.id, grouped), "data-page-tab-chip": tab.kind },
+			className: chipClass(tab.id, grouped),
+			label: name,
+			labelContent: (
+				<span className="flex min-w-0 items-center gap-1" data-titlebar-session-name={selected ? "" : undefined}>
+					<PageTabFace tab={tab} />
+					<SessionTitle parts={parts} noTooltip />
+				</span>
+			),
+			tooltip: name,
+			trailing: grouped ? <span className="sr-only">{grouped}</span> : undefined,
+			keyshortcuts: selected ? "Shift+F10" : undefined,
+			onContextMenu: event => {
+				event.preventDefault();
+				const at = { x: event.clientX, y: event.currentTarget.getBoundingClientRect().bottom + 4 };
+				if (grouped) setSelectionMenu(at);
+				else setPageMenu({ ...at, id: tab.id });
+			},
+			closeLabel: grouped || t("tabOverview.close", { title: name }),
+			onClose: () => {
+				if (!dismissSelectedTabs(tab.id)) closePageTab(tab.id);
+			},
+		};
+	};
+	const chipAttrs = (id: string, grouped: string | null) => ({
+		"data-picked": grouped ? "" : undefined,
+		"data-drop": drop?.id === id ? (drop.after ? "after" : "before") : undefined,
+	});
+	const chipClass = (id: string, grouped: string | null) =>
+		cx(
+			"max-w-56 select-none",
+			grouped && "bg-(--sc-selection)! text-(--sc-text)! inset-ring inset-ring-(--sc-accent-border)",
+			drop?.id === id &&
+				"after:pointer-events-none after:absolute after:inset-y-0 after:w-0.5 after:rounded-full after:bg-(--sc-accent)",
+			drop?.id === id && (drop.after ? "after:right-0" : "after:left-0"),
+		);
 	return (
 		<div
 			className="no-drag flex min-w-0 max-w-full items-center gap-1"
@@ -194,41 +267,36 @@ export function DesktopSessionTabs() {
 				if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
 				if (!(event.target as HTMLElement).closest('[role="tab"][aria-selected="true"]')) return;
 				event.preventDefault();
-				trigger.current?.click();
+				if (shownPage) {
+					const rect = (event.target as HTMLElement).getBoundingClientRect();
+					setPageMenu({ x: rect.left, y: rect.bottom + 4, id: shownPage.id });
+				} else trigger.current?.click();
 			}}
 		>
 			<h1 className="sr-only" data-titlebar-heading="">
-				{combinedTitle(focusedTitle)}
+				{combinedTitle((shownPage && pageTitles.get(shownPage.id)) ?? focusedTitle)}
 			</h1>
 			<Tabs
-				activeId={active.id}
+				activeId={activeId ?? active.id}
 				ariaLabel={t("sessionPicker.group.open")}
 				className="min-w-0"
 				compact
 				itemIdAttr="data-session-tab"
 				onChange={id => {
 					clearSelection();
-					void focusSessionTab(id);
+					void focusStripItem(id);
 				}}
-				tabs={stripTabs.map((tab): TabItem => {
-					const selected = tab.id === active.id;
+				tabs={items.map((tab): TabItem => {
+					if (isPageTab(tab)) return pageItem(tab);
+					const selected = tab.id === activeId;
 					const grouped = picked.has(tab.id) ? closeSelected : null;
 					const parts = selected ? focusedTitle : tabChipParts(tab, stripTabs, listedRowOf);
 					const name = combinedTitle(parts);
 					const item: TabItem = {
 						id: tab.id,
 						onClick: onTabClick,
-						attrs: {
-							"data-picked": grouped ? "" : undefined,
-							"data-drop": drop?.id === tab.id ? (drop.after ? "after" : "before") : undefined,
-						},
-						className: cx(
-							"max-w-56 select-none",
-							grouped && "bg-(--sc-selection)! text-(--sc-text)! inset-ring inset-ring-(--sc-accent-border)",
-							drop?.id === tab.id &&
-								"after:pointer-events-none after:absolute after:inset-y-0 after:w-0.5 after:rounded-full after:bg-(--sc-accent)",
-							drop?.id === tab.id && (drop.after ? "after:right-0" : "after:left-0"),
-						),
+						attrs: chipAttrs(tab.id, grouped),
+						className: chipClass(tab.id, grouped),
 						disabled: tab.ghost && !tab.opening,
 						label: name,
 						labelContent: (
@@ -296,7 +364,31 @@ export function DesktopSessionTabs() {
 					onClose={() => setSelectionMenu(null)}
 				/>
 			)}
-			{!active.ghost && (
+			{pageMenu && (
+				<ContextMenu
+					ariaLabel={t("titlebar.actions")}
+					items={[
+						{
+							id: "close",
+							label: t("tabOverview.close", {
+								title: combinedTitle(pageTitles.get(pageMenu.id) ?? { title: "" }),
+							}),
+							onSelect: () => closePageTab(pageMenu.id),
+						},
+						...closeScopeItems(t, pageMenu.id),
+					].map(item => ({
+						...item,
+						onSelect: () => {
+							setPageMenu(null);
+							item.onSelect();
+						},
+					}))}
+					onClose={() => setPageMenu(null)}
+					x={pageMenu.x}
+					y={pageMenu.y}
+				/>
+			)}
+			{!shownPage && !active.ghost && (
 				<ActiveSessionActions
 					key={`${active.id}:${sessionId ?? ""}`}
 					trigger={trigger}

@@ -2,8 +2,8 @@
  * The sidebar's nav rows (Orca's `SidebarNav`, the owner's decision of 25 Nov 2026): under the search line, one cell per
  * place the app goes besides a session: All sessions (the board, with how many sessions need the person and work now;
  * Orca's dashboard entry), Agents, Schedules, Stats and Phone (pairing a phone; not on the phone's own page). Bots has
- * no cell, as in Orca (sidebar/chrome/SidebarNav.tsx): the Bots section pinned atop the lists is its entry, its title
- * opening the Bots page (`SidebarBots.tsx`; the owner's call, 27 Nov 2026). Two cells to a row at every width (the
+ * no cell, as in Orca (sidebar/chrome/SidebarNav.tsx): the Bots section pinned atop the lists is where
+ * they are (`SidebarBots.tsx`), each bot's page a tab of the strip (the owner's call, #1019). Two cells to a row at every width (the
  * owner's request, 26 Nov 2026, restated 27 Nov 2026); All sessions takes a whole row, its counts need the room. A cell
  * too narrow for its words cuts its label after its icon, and the kit tooltip names it whole, with the Agents
  * shortcut a half cell has no room for (also its `aria-keyshortcuts`).

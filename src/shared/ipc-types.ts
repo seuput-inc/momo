@@ -482,7 +482,7 @@ export const IPC_COMMANDS = {
 	SESSION_CONSUME_PENDING: "session:consume-pending",
 	/** Spawn a tab (own sidecar) bound to the calling window */
 	SPAWN_TAB: "tab:spawn",
-	/** The Bots page on this computer requests a new chat or a registered transcript, never a launch identity. */
+	/** A bot's page on this computer requests a new chat or a registered transcript, never a launch identity. */
 	OPEN_BOT_CHAT: "tab:open-bot-chat",
 	/** Close a tab: release its sidecar; last tab leaves the window tab-less */
 	CLOSE_TAB: "tab:close",
@@ -3085,7 +3085,7 @@ export interface OmpApi {
 	preview: PreviewApi;
 	/** Scheduled `omp -p` runs on this machine (Settings › Schedules). */
 	schedules: SchedulesApi;
-	/** This computer's bots and their items (the Bots page; src/shared/bots.ts). */
+	/** This computer's bots and their items (a bot's tab; src/shared/bots.ts). */
 	bots: BotsApi;
 	/** Bots' Slack apps for their connectors (a bot's page › Connectors); tokens go one way. */
 	botConnectors: BotConnectorsApi;

@@ -13,6 +13,7 @@ caption buttons and reduces the macOS leading inset from 80 to 8 px.
 | --- | --- | --- |
 | Brand, collapse sidebar, reopen sidebar | Left end of the row. Windows shows the mark and application menu. macOS keeps the system menu and shows the app name. | Tab to the sidebar toggle, then Space. On Windows, Tab to the menu and press Enter. |
 | Command palette | Search row in the sidebar | Palette shortcut, or Tab to the search-row button and press Enter. |
+| A bot group's room, a bot's items and settings | Tabs in the same strip, with the faces of the group or bot and their own close menu. | Tab to the tab strip; arrow keys select a tab, Delete closes it. |
 | Back to the session from a destination | Back to session, before the tabs. The history arrows stay on the left. | Escape, or Tab to Back to session and press Enter. |
 | Session name and run, attention, or connection state | Active session tab; the accessible label includes the state. | Tab to the tab strip; arrow keys select a tab. A screen reader announces the active tab and its state. |
 | Rename and automatic title | Active tab menu, **Rename** for sessions other than bot Home | Open the tab menu by keyboard, choose Rename, edit, and press Enter. Tab to the automatic-title button to generate a title. |
@@ -35,6 +36,11 @@ New tabs append at the right. Sending, receiving and typing leave existing tabs 
 a tab appears is saved per window and restored even if runtime tab IDs change. A worker opened
 in the background stays off the strip until shown. Background messages do not bring back a
 dismissed tab.
+
+A bot group's room and a bot's page are tabs with no session behind them. The
+[page tab store](../../src/renderer/stores/page-tabs.ts) keeps their places among the session tabs,
+so dragging, stepping, closing and restoring treat both alike
+([tests](../../src/renderer/stores/page-tabs.test.ts)).
 
 [Strip gestures](../../src/renderer/components/layout/use-strip-gestures.ts) support Shift for a
 range, Command or Control to toggle selection and Escape to cancel. The menu can close selected

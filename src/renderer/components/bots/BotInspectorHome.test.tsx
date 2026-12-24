@@ -12,6 +12,7 @@ import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { useBotQuestionsUi } from "../../stores/bot-questions";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
+import { usePageTabs, useShownPageTab } from "../../stores/page-tabs";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
@@ -20,11 +21,11 @@ import { PanelContainer, preloadPanelViews } from "../layout/PanelContainer";
 import { PanelToggle } from "../layout/PanelToggle";
 import { loadSidebar } from "../layout/sidebar-chunk";
 import { BotInspectorHome } from "./BotInspectorHome";
-import { BotsPage } from "./BotsPage";
-import { botPageTab, openBotPage, useBotPage } from "./bot-page";
+import { botPageTab, openBotPage, useBotFileRequest } from "./bot-page";
 import { itemParticleField } from "./item-particles";
 import { itemPlace, panelItemsOwner, showBotItemInPanel } from "./items/item-place";
 import { useItemsUi } from "./items/item-store";
+import { PageTabView } from "./PageTabView";
 
 const AT = "2026-12-01T00:00:00Z";
 const bot: Bot = {
@@ -143,7 +144,8 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(async () => root.unmount());
 	resetShellModeForTests();
-	useBotPage.setState(useBotPage.getInitialState());
+	useBotFileRequest.setState(useBotFileRequest.getInitialState());
+	usePageTabs.setState({ tabs: [], order: [] });
 	useItemsUi.setState({ open: {}, pending: {} });
 	useUiStore.setState(initialUi);
 	resetBotsForTest();
@@ -823,9 +825,9 @@ describe("the bot Home's operations", () => {
 		]);
 		// The panel's own Settings tab takes the file: the chat stays in view.
 		await click('[data-bot-identity="memory"] button');
-		expect(useBotPage.getState().filePage).toBe("memory");
+		expect(useBotFileRequest.getState().filePage).toBe("memory");
 		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-settings", destination: "session" });
-		useBotPage.setState({ filePage: null });
+		useBotFileRequest.setState({ filePage: null });
 	});
 
 	it("draws the sheet's own parts in place: the head over the sections, the chat's work over the folded lines (#121)", async () => {
@@ -860,9 +862,9 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		await click('[data-bot-identity="soul"] button');
-		expect(useBotPage.getState().filePage).toBe("soul");
+		expect(useBotFileRequest.getState().filePage).toBe("soul");
 		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-settings", destination: "session" });
-		useBotPage.setState({ filePage: null });
+		useBotFileRequest.setState({ filePage: null });
 		useUiStore.setState({ panelTab: "bot-home" });
 
 		await act(async () =>
@@ -873,9 +875,14 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		await click('[data-bot-identity="soul"] button');
-		expect(useBotPage.getState()).toMatchObject({ tab: "settings", filePage: "soul" });
-		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-home", destination: "bots" });
-		useBotPage.setState({ filePage: null });
+		expect(useBotFileRequest.getState()).toEqual({ filePage: "soul", forPage: bot.id });
+		expect(usePageTabs.getState().tabs).toEqual([{ id: "bot:maple", kind: "bot", key: "maple", view: "settings" }]);
+		expect(useUiStore.getState()).toMatchObject({
+			panelTab: "bot-home",
+			destination: "tab",
+			pageTab: "bot:maple",
+		});
+		useBotFileRequest.setState({ filePage: null });
 	});
 });
 
@@ -2350,16 +2357,23 @@ describe("the bot chat's item chip", () => {
 	);
 });
 
+/** The page tab on screen, as the main area draws it. */
+function ShownPageTab() {
+	const id = useShownPageTab();
+	const tab = usePageTabs(s => s.tabs.find(known => known.id === id));
+	return tab ? <PageTabView tab={tab} /> : null;
+}
+const shownView = () => usePageTabs.getState().tabs.find(tab => tab.id === useUiStore.getState().pageTab)?.view;
+
 it("opens a bot on Items with only Items, Chats and Settings, including legacy Activity state", async () => {
-	expect(useBotPage.getState().tab).toBe("items");
 	expect(botPageTab("activity")).toBe("items");
 	openBotPage(bot.id, "settings");
 	openBotPage(bot.id);
-	expect(useBotPage.getState().tab).toBe("items");
+	expect(shownView()).toBe("items");
 	await act(async () =>
 		root.render(
 			<I18nProvider>
-				<BotsPage />
+				<ShownPageTab />
 			</I18nProvider>,
 		),
 	);
@@ -2369,8 +2383,11 @@ it("opens a bot on Items with only Items, Chats and Settings, including legacy A
 	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
 	await click('[data-bot-pane-tabs] [data-tab-id="settings"]');
 	expect(document.querySelector("[data-bot-settings] [data-bot-automations]")).not.toBeNull();
-	await click("[data-bots-page-detail]");
-	expect(useBotPage.getState().tab).toBe("items");
+	// The view is the tab's own: a look at the home chat and back finds it as it was; opening the bot again goes to Items.
+	expect(shownView()).toBe("settings");
+	await act(async () => openBotPage(bot.id));
+	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
+	expect(usePageTabs.getState().tabs).toHaveLength(1);
 });
 
 it("edits either axis of a legacy face in bot settings without overwriting the other", async () => {
@@ -2378,7 +2395,7 @@ it("edits either axis of a legacy face in bot settings without overwriting the o
 	await act(async () =>
 		root.render(
 			<I18nProvider>
-				<BotsPage />
+				<ShownPageTab />
 			</I18nProvider>,
 		),
 	);
@@ -2392,14 +2409,14 @@ function HomeTitle() {
 	return <h1>{useCurrentSessionTitle().title}</h1>;
 }
 
-it("names an unindexed Home in the title bar and opens it directly from the Bots list", async () => {
+it("names an unindexed Home in the title bar and opens it directly from the bot's own tab", async () => {
 	const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue(botTab.id);
 	try {
 		await act(async () =>
 			root.render(
 				<I18nProvider>
 					<HomeTitle />
-					<BotsPage />
+					<PageTabView tab={{ id: "bot:maple", kind: "bot", key: "maple", view: "items" }} />
 					<BotToolCard
 						kind="botOffers"
 						toolName="momo_bot"
@@ -2420,7 +2437,7 @@ it("names an unindexed Home in the title bar and opens it directly from the Bots
 		expect(document.querySelector("h1")?.textContent).toBe("Maple Home chat");
 		await act(async () => vi.dynamicImportSettled());
 		const openFromEverySurface = async () => {
-			await click('[data-bots-page-row="maple"]');
+			await click("[data-bot-open-home]");
 			for (const [group, text] of [
 				["botOffers", "Maple"],
 				["botRequests", "Maple"],

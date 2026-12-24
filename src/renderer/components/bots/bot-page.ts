@@ -1,8 +1,10 @@
 /**
- * Which bot the Bots page shows and on which tab (Orca's bot panel place, `settings-view/bot-settings-place.ts`):
- * the sidebar's row menu, a chat's bot banner, the palette and Settings › Bots open it here.
+ * A bot's page (its items, chats and settings) and a group's room, each a tab of the strip (`stores/page-tabs.ts`): the
+ * sidebar's rows and menus, a chat's bot banner, a room's member menu, the question inbox and New group open them here.
  */
 import { create } from "zustand";
+import { drawerModeNow } from "../../hooks/use-shell-mode";
+import { openPageTab } from "../../stores/page-tabs";
 import { useUiStore } from "../../stores/ui";
 
 export const BOT_PAGE_TABS = ["items", "chats", "settings"] as const;
@@ -11,17 +13,10 @@ export type BotPageTab = (typeof BOT_PAGE_TABS)[number];
 /** One of a bot's own files its Settings opens on (the side panel's Identity rows); taken once by `BotSettings`. */
 export type BotFilePage = "soul" | "memory";
 
-/** The Bots page's detail: a bot (on one of its tabs) or a group's room (`roomId`, which wins while set). */
-export const useBotPage = create<{
-	botId: string | null;
-	tab: BotPageTab;
-	roomId: string | null;
-	filePage: BotFilePage | null;
-}>()(() => ({
-	botId: null,
-	tab: "items",
-	roomId: null,
+/** The file asked for, and the bot's page (its `botPageKey`) that opens it; `forPage` null: the side panel's Settings. */
+export const useBotFileRequest = create<{ filePage: BotFilePage | null; forPage: string | null }>()(() => ({
 	filePage: null,
+	forPage: null,
 }));
 
 /** Older page state can still name the removed Activity tab. */
@@ -33,15 +28,20 @@ export function botPageKey(id: string, device?: string): string {
 	return device ? `${device}\0${id}` : id;
 }
 
-/** Shows the bot on the Bots page (its Items, or `tab`). */
+/** The tab shows in the drawer's place too, also when it was on screen already. */
+function putDrawerAway(): void {
+	if (drawerModeNow()) useUiStore.setState({ sidebarVisible: false });
+}
+
+/** Shows the bot's page in its tab (its Items, or `tab`). */
 export function openBotPage(botId: string, tab: BotPageTab = "items", device?: string): void {
-	useBotPage.setState({ botId: botPageKey(botId, device), tab: botPageTab(tab), roomId: null });
-	useUiStore.getState().openBots();
+	openPageTab("bot", botPageKey(botId, device), botPageTab(tab));
+	putDrawerAway();
 }
 
 /** Shows the bot's SOUL.md or MEMORY.md, read and edited in its Settings. */
 export function openBotFile(botId: string, file: BotFilePage, device?: string): void {
-	useBotPage.setState({ filePage: file });
+	useBotFileRequest.setState({ filePage: file, forPage: botPageKey(botId, device) });
 	openBotPage(botId, "settings", device);
 }
 
@@ -50,12 +50,12 @@ export function openBotFile(botId: string, file: BotFilePage, device?: string): 
  * for it: the chat stays in view.
  */
 export function openBotFileInPanel(file: BotFilePage): void {
-	useBotPage.setState({ filePage: file });
+	useBotFileRequest.setState({ filePage: file, forPage: null });
 	useUiStore.getState().setPanelTab("bot-settings");
 }
 
-/** Shows a group's room on the Bots page. */
+/** Shows a group's room in its tab. */
 export function openRoomPage(roomId: string): void {
-	useBotPage.setState({ roomId });
-	useUiStore.getState().openBots();
+	openPageTab("room", roomId);
+	putDrawerAway();
 }

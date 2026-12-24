@@ -9,6 +9,7 @@
  * order), so a second window never paints the first one's tabs. A web page has the one slot `web`.
  */
 import type { IpcTabWorktree, SessionKind } from "../../shared/ipc-types";
+import { windowSlot } from "./page-tab-memory";
 import { snapshotNs, snapshots } from "./snapshot-cache";
 
 /** What of a tab is worth guessing: who it is and what it is called; never its live status. */
@@ -40,14 +41,6 @@ export interface TabSnapshot {
 /** A window's tabs are few; a runaway list is not a tab strip. */
 const MAX_TABS = 60;
 const WRITE_DELAY_MS = 500;
-
-function windowSlot(): string {
-	try {
-		return new URLSearchParams(window.location.search).get("slot") ?? "0";
-	} catch {
-		return "0";
-	}
-}
 
 export function readTabSnapshot(): TabSnapshot | null {
 	const hit = snapshots().read<TabSnapshot>("tabs", snapshotNs(undefined), windowSlot());

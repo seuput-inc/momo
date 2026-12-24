@@ -52,7 +52,7 @@ export function SidebarDrawer({ desktop = false }: { desktop?: boolean }) {
 			if (leftActiveSession(previous, next)) closeDrawer();
 		});
 		const unsubscribeUi = useUiStore.subscribe((next, previous) => {
-			if (next.destination !== previous.destination) closeDrawer();
+			if (next.destination !== previous.destination || next.pageTab !== previous.pageTab) closeDrawer();
 		});
 		const onKey = (event: KeyboardEvent) => {
 			if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;

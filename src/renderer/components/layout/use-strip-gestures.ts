@@ -1,6 +1,11 @@
 import { type MouseEvent, type PointerEvent, useEffect, useRef, useState } from "react";
 import { isImeKeyEvent } from "../../lib/ime";
-import { focusSessionTab, type SessionTab, useTabsStore } from "../../stores/tabs";
+import { moveStripItems } from "../../lib/strip-move";
+import { focusStripItem } from "../../lib/strip-tabs";
+import { isPageTab, type StripItem } from "../../stores/page-tabs";
+import { useTabsStore } from "../../stores/tabs";
+
+const isGhost = (item: StripItem) => !isPageTab(item) && item.ghost === true;
 
 interface Drag {
 	pointer: number;
@@ -17,9 +22,9 @@ function tabButton(event: MouseEvent) {
 	return (event.target as HTMLElement).closest<HTMLElement>("[data-session-tab]:not([disabled])");
 }
 
-export function useStripGestures(strip: SessionTab[], active: string | null) {
+export function useStripGestures(strip: readonly StripItem[], active: string | null) {
 	const selection = useTabsStore(s => s.stripSelection);
-	const order = strip.filter(tab => !tab.ghost).map(tab => tab.id);
+	const order = strip.filter(tab => !isGhost(tab)).map(tab => tab.id);
 	const picked = new Set(order.filter(id => selection.has(id)));
 	const anchor = useRef<string | null>(null);
 	const drag = useRef<Drag | null>(null);
@@ -87,7 +92,7 @@ export function useStripGestures(strip: SessionTab[], active: string | null) {
 			const [only] = next;
 			resetPicks();
 			anchor.current = only ?? active;
-			if (only && only !== active) void focusSessionTab(only);
+			if (only && only !== active) void focusStripItem(only);
 			return;
 		}
 		useTabsStore.setState({ stripSelection: next });
@@ -97,7 +102,7 @@ export function useStripGestures(strip: SessionTab[], active: string | null) {
 		suppressClick.current = false;
 		const button = tabButton(event);
 		const id = button?.dataset.sessionTab;
-		if (!button || !id || event.button !== 0 || event.pointerType === "touch" || strip.some(tab => tab.ghost)) return;
+		if (!button || !id || event.button !== 0 || event.pointerType === "touch" || strip.some(isGhost)) return;
 		button.setPointerCapture?.(event.pointerId);
 		drag.current = { pointer: event.pointerId, start: event.clientX, ids: picked.has(id) ? picked : new Set([id]) };
 	}
@@ -134,11 +139,8 @@ export function useStripGestures(strip: SessionTab[], active: string | null) {
 		cancel();
 		const target = current.drop;
 		if (!target) return;
-		const store = useTabsStore.getState();
-		const index = store.tabs.findIndex(tab => tab.id === target.id);
-		if (index < 0 || store.tabs.some(tab => tab.ghost)) return;
-		const before = store.tabs.slice(0, index + Number(target.after)).filter(tab => !current.ids.has(tab.id));
-		void store.moveTab([...current.ids], before.length);
+		if (useTabsStore.getState().tabs.some(tab => tab.ghost)) return;
+		void moveStripItems(current.ids, target.id, target.after);
 	}
 
 	return {

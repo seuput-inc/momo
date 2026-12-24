@@ -1,51 +1,56 @@
 /**
- * ⇧⌘A tab overview: searchable list of open tabs (MRU or strip order) with
- * drag/button reordering and guarded close.
+ * ⇧⌘A tab overview: searchable list of open tabs (MRU or strip order), the page tabs (a bot group's room, a bot's
+ * page) among them, with drag/button reordering and guarded close.
  */
 
 import { ArrowDown, ArrowUp, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { combinedTitle } from "../../lib/session-title";
+import { moveStripItems } from "../../lib/strip-move";
+import { closePageTab, focusStripItem } from "../../lib/strip-tabs";
 import { performTabClose } from "../../lib/tab-close";
 import { useTabHistoryStore } from "../../lib/tab-history";
 import { tabSignalPresentation } from "../../lib/tab-signal";
-import { focusSessionTab, type SessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
+import { isPageTab, mergeStrip, type StripItem, usePageTabs } from "../../stores/page-tabs";
+import { tabChipParts, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { EmptyState, IconButton, SearchField, SessionTitle, Tabs } from "../common";
+import { usePageTabTitles } from "../layout/page-tab-name";
 import { PickerModal, usePickerNav } from "./picker-shell";
 
 export function TabOverviewDialog() {
 	const t = useT();
 	const open = useUiStore(s => s.tabOverviewOpen);
-	const tabs = useTabsStore(s => s.tabs);
+	const sessions = useTabsStore(s => s.tabs);
+	const pages = usePageTabs();
+	const pageTitles = usePageTabTitles();
+	const tabs = mergeStrip(sessions, pages.tabs, pages.order);
 	const listedRowOf = useTabListRows();
-	const activeTabId = useTabsStore(s => s.activeTabId);
+	const activeSession = useTabsStore(s => s.activeTabId);
+	const activeTabId = useUiStore(s => s.pageTab) ?? activeSession;
 	const mru = useTabHistoryStore(s => s.mru);
 	const [query, setQuery] = useState("");
 	const [sort, setSort] = useState<"recent" | "order">("recent");
 	const [dragging, setDragging] = useState<string | null>(null);
 	const close = () => useUiStore.setState({ tabOverviewOpen: false });
 
-	const partsOf = (tab: SessionTab) => tabChipParts(tab, tabs, listedRowOf);
-	const labelOf = (tab: SessionTab) => combinedTitle(partsOf(tab));
-	const rows = useMemo(() => {
-		const base = sort === "recent" ? mru.flatMap(id => tabs.find(tab => tab.id === id) ?? []) : tabs;
-		const listed = [...base, ...tabs.filter(tab => !base.includes(tab))];
-		const needle = query.trim().toLowerCase();
-		return needle
-			? listed.filter(tab =>
-					`${combinedTitle(tabChipParts(tab, tabs, listedRowOf))} ${tab.cwd}`.toLowerCase().includes(needle),
-				)
-			: listed;
-	}, [sort, mru, tabs, query, listedRowOf]);
+	const partsOf = (tab: StripItem) =>
+		isPageTab(tab) ? (pageTitles.get(tab.id) ?? { title: "" }) : tabChipParts(tab, sessions, listedRowOf);
+	const labelOf = (tab: StripItem) => combinedTitle(partsOf(tab));
+	const base = sort === "recent" ? mru.flatMap(id => tabs.find(tab => tab.id === id) ?? []) : tabs;
+	const listed = [...base, ...tabs.filter(tab => !base.includes(tab))];
+	const needle = query.trim().toLowerCase();
+	const rows = needle
+		? listed.filter(tab => `${labelOf(tab)} ${isPageTab(tab) ? "" : tab.cwd}`.toLowerCase().includes(needle))
+		: listed;
 	const reorderable = sort === "order" && !query.trim();
 
 	const pick = (tabId: string) => {
 		close();
-		void focusSessionTab(tabId);
+		void focusStripItem(tabId);
 	};
 
 	const nav = usePickerNav({
@@ -65,8 +70,11 @@ export function TabOverviewDialog() {
 		}
 	}, [open]);
 
-	const move = (tab: SessionTab, delta: number) =>
-		void useTabsStore.getState().moveTab(tab.id, tabs.indexOf(tab) + delta);
+	/** Puts `id` at `position` of the list: after the tab there when it comes from its left, else before it. */
+	const moveTo = (id: string, position: number) => {
+		const target = tabs[position];
+		if (target) void moveStripItems(new Set([id]), target.id, tabs.findIndex(tab => tab.id === id) < position);
+	};
 
 	return (
 		<PickerModal
@@ -131,7 +139,7 @@ export function TabOverviewDialog() {
 							}}
 							onDrop={e => {
 								e.preventDefault();
-								if (dragging && dragging !== tab.id) void useTabsStore.getState().moveTab(dragging, position);
+								if (dragging && dragging !== tab.id) moveTo(dragging, position);
 								setDragging(null);
 							}}
 							onKeyDown={e => !isImeKeyEvent(e) && e.key === "Enter" && pick(tab.id)}
@@ -148,7 +156,9 @@ export function TabOverviewDialog() {
 									parts={partsOf(tab)}
 									titleClassName="font-medium text-(--sc-text)"
 								/>
-								<span className="block truncate text-sc-xs text-(--sc-text-muted)">{tab.cwd}</span>
+								{!isPageTab(tab) && (
+									<span className="block truncate text-sc-xs text-(--sc-text-muted)">{tab.cwd}</span>
+								)}
 							</span>
 							{tab.id === activeTabId && (
 								<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("tabSwitcher.current")}</span>
@@ -164,18 +174,19 @@ export function TabOverviewDialog() {
 										})}
 										onClick={e => {
 											e.stopPropagation();
-											move(tab, delta);
+											moveTo(tab.id, position + delta);
 										}}
 										size="sm"
 									/>
 								))}
 							<IconButton
-								disabled={tabs.length < 2 || tabSignalPresentation(tab, false).running}
+								disabled={!isPageTab(tab) && (sessions.length < 2 || tabSignalPresentation(tab, false).running)}
 								icon={<X />}
 								label={t("tabOverview.close", { title: labelOf(tab) })}
 								onClick={e => {
 									e.stopPropagation();
-									performTabClose(tab);
+									if (isPageTab(tab)) closePageTab(tab.id);
+									else performTabClose(tab);
 								}}
 								size="sm"
 							/>

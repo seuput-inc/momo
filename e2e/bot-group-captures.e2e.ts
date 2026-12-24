@@ -1,13 +1,14 @@
 /**
  * Opt-in captures of a bot group (`MOMO_BOT_GROUP_SHOTS=<dir>`, #1013), on the dev harness (`vite.harness.config.ts`,
  * `?quiet=bot-group`, `fixture-bot-group.ts`): the sidebar's groups, New group and Edit group, the room with two members
- * answering at once,, its `@` list, items and members; 1280×860 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
+ * answering at once, its `@` list, items and members, and the group's and a bot's tabs in the strip (#1019); 1280×860 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
  * Behaviour is covered by `BotRoom.test.tsx` and `service/work/tests/rooms.rs`.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { type Browser, chromium, expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+import { openBotTab } from "./bot-tab";
 
 const SHOTS = process.env.MOMO_BOT_GROUP_SHOTS;
 
@@ -61,7 +62,9 @@ for (const theme of ["light", "dark"] as const)
 				await page.locator("[data-bot-groups]").scrollIntoViewIfNeeded();
 			};
 			try {
-				await page.goto(`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group${mobile ? "&web=1" : ""}`);
+				await page.goto(
+					`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group${mobile ? "&web=1" : "&platform=darwin"}`,
+				);
 				await page.locator("#root > *").first().waitFor({ timeout: 90_000 });
 				// Headless Chromium draws no backdrop blur: the app's own look for a computer without a GPU.
 				await page.evaluate(() => document.documentElement.setAttribute("data-gpu", "software"));
@@ -108,6 +111,37 @@ for (const theme of ["light", "dark"] as const)
 				await page.getByRole("menu").getByText("그룹 편집").click();
 				await dialog.waitFor();
 				await shot("edit");
+				await page.keyboard.press("Escape");
+				await dialog.waitFor({ state: "detached" });
+
+				// A member's settings open as a tab beside the group's (#1019); the strip keeps both, the list stays docked.
+				await room.locator("[data-bot-room-header]").getByRole("button", { name: "멤버" }).click();
+				await page.getByRole("menuitem", { name: "렉스 설정" }).click();
+				await expect(page.locator('[data-bot-settings="rex"]')).toBeVisible();
+				if (!mobile) await expect(page.locator("[data-page-tab-chip]")).toHaveCount(2);
+				await shot("tab-settings");
+				await drawer();
+				const bot = await openBotTab(page, "doc");
+				await expect(bot.locator("[data-bot-items]")).toBeVisible();
+				await shot("tab-items");
+				await drawer();
+				await shot("tab-list");
+				await page.locator("[data-bot-group-row]").click();
+				await room.getByRole("tab").first().click();
+				await expect(room.locator("[data-bot-room-box]")).toBeVisible();
+				await shot("tab-room");
+				// A restart brings the tabs back in their places, with the one that was on screen.
+				const chips = () =>
+					page.locator('[role="tab"][data-session-tab]').evaluateAll(tabs => tabs.map(tab => tab.textContent));
+				const before = await chips();
+				await page.reload();
+				await expect(room.locator("[data-bot-room-box]")).toBeVisible({ timeout: 90_000 });
+				if (!mobile) await expect.poll(chips).toEqual(before);
+				if (!mobile) {
+					await page.locator('[data-page-tab-chip="room"]').click({ button: "right" });
+					await page.getByRole("menu").waitFor();
+					await shot("tab-menu");
+				}
 			} finally {
 				await context.close();
 			}

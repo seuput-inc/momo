@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { BOTS_FOLDER } from "../src/shared/momo-paths";
+import { openBotTab } from "./bot-tab";
 import { exitApp } from "./harness";
 import { connectHost, freePort, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
@@ -35,10 +36,7 @@ async function kickoffIds(file: string, folder: string) {
 }
 
 async function showRoutine(page: Page, id: string) {
-	await page.locator("[data-sidebar-bots-open]").click();
-	await page.locator(`[data-bots-page-detail="${id}"]`).click();
-	const pane = page.locator(`[data-bot-pane="${id}"]`);
-	await pane.getByRole("tab", { name: "Settings", exact: true }).click();
+	const pane = await openBotTab(page, id, "settings");
 	return pane.locator("[data-bot-automations] .omp-list-row").filter({ hasText: label });
 }
 
@@ -66,11 +64,7 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		const host = b.page;
 		const client = a.page;
 		const device = await connectHost(host, client, "Studio");
-		await client.locator("[data-sidebar-bots-open]").click();
-		await client
-			.locator("[data-bots-page] [data-empty-actions]")
-			.getByRole("button", { name: "New bot", exact: true })
-			.click();
+		await client.locator("[data-bots-empty]").getByRole("button", { name: "New bot", exact: true }).click();
 		const form = client.locator("[data-new-bot]");
 		const computer = form.getByRole("combobox", { name: "Computer", exact: true });
 		await expect(computer.locator(`option[value="${device}"]`)).toBeEnabled(wait);

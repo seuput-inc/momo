@@ -43,7 +43,8 @@ const { sessionRuntimeStore } = await import("../../../stores/session-runtime-co
 const { SidebarBotGroups } = await import("../../layout/sidebar/SidebarBotGroups");
 const { BotDialogs } = await import("../BotDialogs");
 const { useBotDialogs } = await import("../bot-launch");
-const { useBotPage } = await import("../bot-page");
+const { pageTabId, usePageTabs } = await import("../../../stores/page-tabs");
+const { useUiStore } = await import("../../../stores/ui");
 const { BotItems } = await import("../items/BotItems");
 const { BotRoom } = await import("./BotRoom");
 const { flush } = await import("../../../test-support/clock");
@@ -165,7 +166,8 @@ afterEach(async () => {
 	for (const node of [...document.body.childNodes]) node.remove();
 	useBotsStore.getState().reset();
 	useBotDialogs.getState().close();
-	useBotPage.setState({ roomId: null });
+	usePageTabs.setState({ tabs: [], order: [] });
+	useUiStore.getState().closeDestination();
 	useTabsStore.setState({ tabs: [], activeTabId: null });
 	useHostedSessionsStore.setState({ summaries: {} });
 	for (const spy of [command, watchRoom, respondExtensionUi]) spy.mockClear();
@@ -438,13 +440,27 @@ describe("a member that asks somewhere else", () => {
 });
 
 describe("a room's members", () => {
-	it("open their own page from the header", async () => {
+	it("open their home chat or their settings from the header", async () => {
 		await draw(<BotRoom room={room()} />);
 		await click(button("Members"));
 		const items = $$('[role="menu"] button');
-		expect(items.map(entry => entry.textContent)).toEqual(["Ada", "Rex", "Mina", "Edit group…"]);
-		await click(items[1]);
-		expect(useBotPage.getState()).toMatchObject({ botId: "rex", tab: "items", roomId: null });
+		expect(items.map(entry => entry.textContent)).toEqual([
+			"Ada",
+			"Rex",
+			"Mina",
+			"Ada settings",
+			"Rex settings",
+			"Mina settings",
+			"Edit group…",
+		]);
+		await click(items[4]);
+		expect(usePageTabs.getState().tabs).toEqual([{ id: "bot:rex", kind: "bot", key: "rex", view: "settings" }]);
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: "bot:rex" });
+		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("t-rex");
+		await click(button("Members"));
+		await click($$('[role="menu"] button')[1]);
+		expect(open.mock.calls[0][0]).toMatchObject({ botHome: { id: "rex", rotate: false } });
+		expect(useUiStore.getState().destination).toBe("session");
 	});
 
 	it("have their project named on the group's items, and only where there is one", async () => {
@@ -506,7 +522,7 @@ describe("making and changing a group", () => {
 				},
 			],
 		]);
-		expect(useBotPage.getState().roomId).toBe("r2");
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: pageTabId("room", "r2") });
 	});
 
 	it("hands the lead on when the leader is taken out", async () => {
@@ -528,6 +544,6 @@ describe("making and changing a group", () => {
 		const row = $('[data-bot-group-row="r1"]');
 		expect($("[data-bot-groups]")?.textContent).toContain("Mina answering");
 		await click(row);
-		expect(useBotPage.getState().roomId).toBe("r1");
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: pageTabId("room", "r1") });
 	});
 });

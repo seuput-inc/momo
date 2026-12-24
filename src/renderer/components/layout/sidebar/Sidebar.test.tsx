@@ -72,6 +72,7 @@ import { setWebPwa, type WebPwa } from "../../../web/pwa";
 import * as web from "../../../web/runtime";
 import type { WsConnectionState } from "../../../web/ws-transport";
 import { BotChats } from "../../bots/BotChats";
+import { openBotPage } from "../../bots/bot-page";
 import { botHandoffs, handoff } from "../../bots/test-bot-handoffs";
 import { shouldSuppressTranscriptContextMenu } from "../../chat/ChatStream";
 import { loadSidebar } from "../sidebar-chunk";
@@ -666,7 +667,7 @@ function groupToggle(cwd: string): Element {
 }
 
 describe("Sidebar menus and pinned ordering", () => {
-	it("leads with the nav rows, the Bots section (once the bots feature is available) as the Bots page's entry, and ends with Settings and a help menu", async () => {
+	it("leads with the nav rows, the Bots section (once the bots feature is available), and ends with Settings and a help menu", async () => {
 		useBotsFeature.setState({ available: false });
 		installMockOmp(LIST);
 		seedStores();
@@ -683,7 +684,7 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(navRows()).toEqual(["board", "questions", "stats"]);
 		expect(container.querySelector("[data-sidebar-bots]")).toBeNull();
 		await act(async () => useBotsFeature.setState({ available: true }));
-		// No Bots nav row, as in Orca: the section pinned atop the lists is the entry.
+		// No Bots nav row, as in Orca: the section pinned atop the lists is where bots are.
 		expect(navRows()).toEqual(["board", "questions", "stats"]);
 		const list = container.querySelector('[data-tour="sessions"]');
 		const first = list?.querySelector("[data-sidebar-bots], [data-workspace-group]");
@@ -691,9 +692,12 @@ describe("Sidebar menus and pinned ordering", () => {
 		const bots = container.querySelector("[data-sidebar-bots]");
 		expect(bots?.querySelector('[aria-label="New bot"]')).not.toBeNull();
 		expect(bots?.textContent).toBe("Bots");
-		// Its title opens the Bots page; its chevron still folds it.
-		await fire(container.querySelector("[data-sidebar-bots-open]"), "onClick");
-		expect(useUiStore.getState().destination).toBe("bots");
+		// Once the bots are read and there is none, the section offers the first one.
+		await act(async () => useBotsStore.setState({ live: true }));
+		expect(bots?.querySelector("[data-bots-empty]")?.textContent).toBe("No bots yetNew botTemplates");
+		await act(async () => useBotsStore.setState({ live: false }));
+		// There is no page of bots to open: the whole header folds the section.
+		expect(container.querySelector("[data-destination='bots']")).toBeNull();
 		await fire(container.querySelector("[data-sidebar-bots-toggle]"), "onClick");
 		expect(container.querySelector("[data-sidebar-bots-toggle]")?.getAttribute("aria-expanded")).toBe("false");
 		await fire(container.querySelector("[data-sidebar-bots-toggle]"), "onClick");
@@ -4816,7 +4820,7 @@ describe("Sidebar device sections", () => {
 					const localWorker = !paired && kind === "worker";
 					showSavedTab(row);
 					await rightClick(rowFor(row.title!), 55, 76);
-					// Setting Home is a Bots page action only.
+					// Setting Home is an action of the bot's Chats only.
 					expect(menuItemLabels()).not.toContain(translate("bots.chats.setHome"));
 					await fire(menuItem(translate("sidebar.rename")), "onClick");
 					await commitRenameInput(row.title!, "Saved");
@@ -6250,7 +6254,7 @@ describe("Sidebar device sections", () => {
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});
 
-	it("exits Settings and Bots pages when clicking an already-open bot chat in the sidebar without triggering bot-chat-occupied", async () => {
+	it("exits Settings and a bot's tab when clicking an already-open bot chat in the sidebar without triggering bot-chat-occupied", async () => {
 		const home = session("/bots/ada/home.jsonl", "/bots/ada", { id: "ada-home", title: "Home" });
 		const other = session("/work/other.jsonl", "/work", { id: "other-s", title: "Other" });
 		const bot = {
@@ -6316,12 +6320,12 @@ describe("Sidebar device sections", () => {
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useToastStore.getState().toasts).toEqual([]);
 
-		// Background bot chat (active is t-other) -> Bots page -> click Ada bot row -> exits Bots, switches to t-bot.
+		// Background bot chat (active is t-other) -> Ada's own tab -> click Ada bot row -> leaves that tab, switches to t-bot.
 		act(() => {
 			useTabsStore.setState({ activeTabId: "t-other" });
-			useUiStore.getState().openBots();
+			openBotPage("ada");
 		});
-		expect(useUiStore.getState().destination).toBe("bots");
+		expect(useUiStore.getState().destination).toBe("tab");
 		await fire(botRow, "onClick");
 		expect(useUiStore.getState().destination).toBe("session");
 		expect(useTabsStore.getState().activeTabId).toBe("t-bot");

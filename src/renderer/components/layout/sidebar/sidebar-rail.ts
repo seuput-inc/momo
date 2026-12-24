@@ -5,7 +5,7 @@
  * in sidebar.css), always shown where the session list docks; the list
  * beside it is the second level, which ⌘B, the title bar's toggle and the rail's Sessions item show and hide.
  */
-import { useUiStore } from "../../../stores/ui";
+import { showsStripTab, useUiStore } from "../../../stores/ui";
 import type { SidebarNavRow } from "./SidebarNav";
 
 /** The list's element id: Sessions names it in `aria-controls` while the list shows. */
@@ -22,6 +22,7 @@ type RailState = { destination: string; settingsTab: string };
 export function railActiveItem(state: RailState): RailItemId | null {
 	switch (state.destination) {
 		case "session":
+		case "tab":
 			return "sessions";
 		case "board":
 		case "questions":
@@ -44,11 +45,11 @@ export function railActiveItem(state: RailState): RailItemId | null {
  */
 export function activateSessions(): void {
 	const ui = useUiStore.getState();
-	if (ui.destination === "session") {
+	if (showsStripTab(ui)) {
 		ui.toggleSidebar();
 		return;
 	}
-	ui.closeDestination();
+	ui.leavePage();
 	if (!useUiStore.getState().sidebarVisible) useUiStore.setState({ sidebarVisible: true });
 }
 

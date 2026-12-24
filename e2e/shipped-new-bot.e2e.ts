@@ -93,7 +93,7 @@ if (shots) {
 								: "It runs on this computer, in its own folder.";
 						const create = dialog.getByRole("button", { name: strings["bots.new.create"], exact: true });
 						const blank = page
-							.locator("[data-bots-page]")
+							.locator("[data-bots-empty]:visible")
 							.getByRole("button", { name: strings["bots.add.new"], exact: true });
 
 						// Hand to bot needs an open, indexed session in this viewer, not merely one in the desktop window.
@@ -142,7 +142,7 @@ if (shots) {
 						}
 						await shot(page, `${stem}-handoff`);
 						await cancel.click();
-						await (await sidebar()).locator("[data-sidebar-bots-open]").click();
+						await sidebar();
 						await blank.click();
 						await expect(name).toHaveValue("");
 						await expect(purpose).toHaveValue("");
@@ -280,11 +280,8 @@ if (shots) {
 				const made = await host.page.evaluate(() => window.omp.bots.command({ action: "create", name: "Archive" }));
 				const bot = made.bots.find(bot => bot.name === "Archive");
 				if (!bot) throw new Error("The legacy host did not create Archive");
-				await page.locator("[data-sidebar-bots-open]").click();
-				await page.locator(`[data-bots-page-detail=${cssString(bot.id)}]`).click();
-				const newBot = { name: ko["bots.add.new"], exact: true };
-				await page.locator(".omp-page-header").getByRole("button", newBot).click();
-				await page.getByRole("menuitem", newBot).click();
+				await page.locator(`[data-bot-row=${cssString(bot.id)}]`).click({ button: "right" });
+				await page.getByRole("menuitem", { name: ko["bots.add.new"], exact: true }).click();
 				const dialog = page.getByRole("dialog", { name: ko["bots.new.title"], exact: true });
 				const computer = dialog.getByRole("combobox", { name: ko["bots.new.computer"], exact: true });
 				const oldOption = computer.locator(`option[value=${cssString(device)}]`);

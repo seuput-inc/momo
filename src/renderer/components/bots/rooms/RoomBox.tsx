@@ -5,8 +5,10 @@
 import { AtSign, Send, UsersRound } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
+import { useShellInput } from "../../../hooks/use-shell-mode";
 import { useCurrentLang, useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
+import { focusIsAdrift } from "../../../lib/tab-focus";
 import { IconButton, OptionRow, PopoverSurface, TextArea } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { type MentionOption, mentionAt, mentionOptions, withMention } from "./room-mentions";
@@ -26,6 +28,7 @@ export function RoomBox({
 }) {
 	const t = useT();
 	const korean = useCurrentLang() === "ko";
+	const touch = useShellInput() === "touch";
 	const [text, setText] = useState(() => drafts.get(room.id) ?? "");
 	const [caret, setCaret] = useState(text.length);
 	const [index, setIndex] = useState(0);
@@ -50,6 +53,12 @@ export function RoomBox({
 	useEffect(() => {
 		if (at >= 0) document.getElementById(`${listId}-${at}`)?.scrollIntoView?.({ block: "nearest" });
 	}, [at, listId]);
+	// A room just shown is there to write in, as a session's composer is; a finger opens its keyboard itself.
+	useEffect(() => {
+		if (touch) return;
+		const active = document.activeElement;
+		if (focusIsAdrift(active) || active?.contains(field.current)) field.current?.focus({ preventScroll: true });
+	}, [touch]);
 	const write = (next: string, to: number) => {
 		setText(next);
 		setCaret(to);

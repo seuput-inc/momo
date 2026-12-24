@@ -69,21 +69,30 @@ import { BotLearning } from "./BotLearning";
 import { Automations, TidyUp } from "./BotSections";
 import { RowIcon, toastFailure } from "./bot-kit";
 import { openBotDialog, openBotHome } from "./bot-launch";
-import { botPageKey, useBotPage } from "./bot-page";
+import { botPageKey, useBotFileRequest } from "./bot-page";
 
 type Page = "learning" | "root" | "soul" | "memory" | "access";
 
 const STALE_CHOICES = [0, 3, 7, 14, 30] as const;
 
-export function BotSettings({ bot, onDeleted }: { bot: Bot; onDeleted?: () => void }) {
+export function BotSettings({
+	bot,
+	onDeleted,
+	page: own = null,
+}: {
+	bot: Bot;
+	onDeleted?: () => void;
+	/** The bot's page these settings are a view of (`botPageKey`); absent in the side panel. */
+	page?: string | null;
+}) {
 	const t = useT();
 	const [page, setPage] = useState<Page>("root");
 	// A file asked for from the side panel's Identity rows opens here, once.
-	const wanted = useBotPage(state => state.filePage);
+	const wanted = useBotFileRequest(state => (state.forPage === own ? state.filePage : null));
 	useEffect(() => {
 		if (!wanted) return;
 		setPage(wanted);
-		useBotPage.setState({ filePage: null });
+		useBotFileRequest.setState({ filePage: null, forPage: null });
 	}, [wanted]);
 	const back = () => setPage("root");
 	if (page === "learning")

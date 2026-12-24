@@ -3,9 +3,8 @@
  * 25 Nov 2026): one header like the Chats section's (fold, the folded bots' faces, collapse all, options, "+"), then
  * one row per bot, each unfolding to its chats (the session rows the list draws for the bot's folder, so a chat keeps
  * its status, menu and family). Mounted only while the bots feature is available (`useBotsAvailable`), pinned atop the
- * lists as Orca's `SidebarBotsSplit.tsx` pins it (without its resizable split). It is the Bots page's entry, as in Orca,
- * which has no Bots nav row: the header's chevron folds the section, its title opens the page (the owner's call,
- * 27 Nov 2026).
+ * lists as Orca's `SidebarBotsSplit.tsx` pins it (without its resizable split). There is no page of bots (the owner's
+ * call, 25 Dec 2026): each bot's items, chats and settings are a tab of the strip its row's menu opens.
  *
  * - "+" (Orca's :247-297): New bot, Browse templates, Import from another app, New group. Share by link is Orca
  *   Cloud's, so it is not here. The bot groups stand above the bots (`SidebarBotGroups`),
@@ -13,7 +12,7 @@
  * - Options (`BotSidebarOptionsMenu.tsx:16-90`): Sort by Manual, Agent activity, Recent or Name; Hide paused bots.
  * - A row: face and exception mark on the left, name and paired host above the open work counts, one line when idle.
  *   The fold is a separate control at the end of the row. A click on the bot opens its
- *   home chat; its menu renames it in place, opens its page or settings, pauses it, copies its folder, moves it in the
+ *   home chat; its menu renames it in place, opens its items or settings in a tab, pauses it, copies its folder, moves it in the
  *   person's order (Alt+↑/↓ too) and deletes it. Hovering it shows its details (`BotHoverCard`).
  * - A bot row drags to a new place (pointer, armed after a short move so a click still opens it, as a project does);
  *   the drop switches the sort to Manual and keeps the person's order, keyed by `botOrderKey` so a paired host's bot
@@ -55,8 +54,8 @@ import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { listedBotItems, useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
+import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
 import { toast, toastError } from "../../../stores/toast";
-import { useUiStore } from "../../../stores/ui";
 import { BotAvatar, type BotMark } from "../../bots/BotAvatar";
 import { BotHoverCard } from "../../bots/BotHoverCard";
 import { BotLineText, botLineText } from "../../bots/BotLineText";
@@ -159,6 +158,8 @@ function BotRow({
 		</span>
 	) : undefined;
 
+	// The bot's own tab on screen selects its row, as its home chat does.
+	const shown = useShownPageTab() === pageTabId("bot", botPageKey(bot.id, bot.device)) || entry.current;
 	return (
 		<ListRow
 			{...controls}
@@ -174,10 +175,10 @@ function BotRow({
 					)}
 				</>
 			}
-			rowProps={{ "data-active": entry.current, "data-current": entry.current || undefined }}
+			rowProps={{ "data-active": shown, "data-current": shown || undefined }}
 			secondary={secondary}
 			titleText={label || undefined}
-			selected={entry.current}
+			selected={shown}
 			size="sm"
 			title={
 				bot.device ? (
@@ -209,6 +210,8 @@ export function SidebarBots({
 	const command = useBotsStore(s => s.command);
 	const allBots = useBotsStore(s => s.state.bots);
 	const total = allBots.length;
+	// Before this computer's bots are read, none listed says nothing.
+	const live = useBotsStore(s => s.live);
 	const rooms = useBotsStore(s => s.state.rooms ?? NO_ROOMS);
 	// A paired host's bot whose host stays offline reads greyed (its owner label says "offline").
 	const lost = useOfflineBotHosts();
@@ -379,36 +382,19 @@ export function SidebarBots({
 			className="omp-sidebar-head group/head flex items-center rounded-(--sc-radius-md) hover:bg-(--sc-hover)"
 			data-flip-key="bots"
 		>
-			{/* The chevron and glyph fold the section; the title beside them opens the Bots page. */}
 			{/* Stretched to the header's height, which a touch screen sets as a minimum (mobile.css). */}
-			<span className="flex w-12 shrink-0 self-stretch">
-				<SidebarFoldButton
-					aria-label={t("bots.section.fold", {
-						total,
-						needsYou,
-					})}
-					className="text-(--sc-text-muted) hover:text-(--sc-text)"
-					data-roving-item="bots"
-					data-sidebar-bots-toggle
-					folded={folded}
-					icon={<BotMessageSquare aria-hidden className="size-(--sc-icon-sm) shrink-0" />}
-					onClick={() => view.setFolded(!folded)}
-					tabIndex={-1}
-				/>
-			</span>
-			{/* controls-ok: the section header's words, styled as the fold header beside them (SidebarFoldButton). */}
-			<button
-				aria-label={t("bots.section.openPage")}
-				className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-(--sc-radius-md) pr-1 text-left text-sc-xs font-semibold text-(--sc-text-muted) hover:text-(--sc-text) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--sc-focus-ring)"
-				data-destination="bots"
-				data-roving-item="bots:page"
-				data-sidebar-bots-open
-				onClick={() => useUiStore.getState().openBots()}
+			<SidebarFoldButton
+				aria-label={t("bots.section.fold", { total, needsYou })}
+				className={cx("self-stretch text-(--sc-text-muted) hover:text-(--sc-text)", folded && "flex-none!")}
+				data-roving-item="bots"
+				data-sidebar-bots-toggle
+				folded={folded}
+				icon={<BotMessageSquare aria-hidden className="size-(--sc-icon-sm) shrink-0" />}
+				onClick={() => view.setFolded(!folded)}
 				tabIndex={-1}
-				type="button"
 			>
-				<span className="min-w-0 truncate">{t("destination.bots")}</span>
-			</button>
+				{t("destination.bots")}
+			</SidebarFoldButton>
 			{folded && (
 				<span className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden" data-bot-faces>
 					{foldedFaces(sorted, facts)
@@ -629,7 +615,17 @@ export function SidebarBots({
 				{header}
 				<Collapse open={!folded}>
 					<div className="space-y-px" data-bot-lane ref={laneRef}>
-						{solo.length === 0 ? null : sorted.length === 0 && !filtering ? (
+						{total === 0 && live && !filtering ? (
+							<div className="omp-sidebar-empty-line" data-bots-empty>
+								<span>{t("bots.empty.title")}</span>
+								<Button onClick={() => openBotDialog({ kind: "new" })} size="sm" variant="ghost">
+									{t("bots.add.new")}
+								</Button>
+								<Button onClick={() => openBotDialog({ kind: "templates" })} size="sm" variant="ghost">
+									{t("bots.add.templatesShort")}
+								</Button>
+							</div>
+						) : solo.length === 0 ? null : sorted.length === 0 && !filtering ? (
 							<div className="omp-sidebar-empty-line">
 								<span>{t("bots.section.allHidden")}</span>
 								<Button onClick={() => view.setHidePaused(false)} size="sm" variant="ghost">
