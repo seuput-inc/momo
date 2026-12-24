@@ -673,8 +673,13 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			list: call(IPC_COMMANDS.GET_TABS),
 			seenSinceRun: call(IPC_COMMANDS.TABS_SEEN_SINCE_RUN),
 			spawn: call(IPC_COMMANDS.SPAWN_TAB),
-			openBotChat: (botId, sessionPath, home) =>
-				transport.invoke(IPC_COMMANDS.OPEN_BOT_CHAT, { botId, sessionPath, ...(home && { home }) }),
+			openBotChat: (botId, sessionPath, home, tabId) =>
+				transport.invoke(IPC_COMMANDS.OPEN_BOT_CHAT, {
+					botId,
+					sessionPath,
+					...(home && { home }),
+					...(tabId && { tabId }),
+				}),
 			close: async (tabId, expectedTurn, options) => {
 				const closed = await transport.invoke<boolean>(
 					IPC_COMMANDS.CLOSE_TAB,

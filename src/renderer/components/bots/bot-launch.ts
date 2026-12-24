@@ -294,7 +294,7 @@ export async function openBotChat(
 							? { botHome: { id: bot.id, rotate: false } }
 							: {}),
 					}
-				: { cwd, botHome: { id: bot.id, rotate }, ...where },
+				: { cwd, botHome: { id: bot.id, rotate }, ...where, ...(home && !held ? { expects: home } : {}) },
 		);
 	}
 	if (tabId) {

@@ -2233,6 +2233,8 @@ export interface IpcActiveTabEnvelope<T> {
 
 /** Spawn a tab bound to the calling window. Defaults: caller's cwd, fresh session. */
 export interface IpcSpawnTabPayload {
+	/** The id the window already shows the tab under (16 lowercase hex digits); a taken one gets another in the answer. */
+	tabId?: string;
 	workerRoute?: WorkerRoute;
 	role?: OrchestrationRoleKey;
 	botHome?: { id: string; rotate: boolean };
@@ -3476,7 +3478,13 @@ export interface OmpApi {
 		 * `{ tabId: null, ownerTabId, ownerWinId }` instead of spawning (F-OWN).
 		 */
 		spawn(payload: IpcSpawnTabPayload): Promise<IpcSpawnTabResult | null>;
-		openBotChat(botId: string, sessionPath: string | null, home?: "home" | "new"): Promise<IpcSpawnTabResult | null>;
+		/** `tabId` as in `IpcSpawnTabPayload`, only with a `sessionPath`. */
+		openBotChat(
+			botId: string,
+			sessionPath: string | null,
+			home?: "home" | "new",
+			tabId?: string,
+		): Promise<IpcSpawnTabResult | null>;
 		/** Release a tab's sidecar. False when the tab is unknown or foreign. */
 		close(tabId: string, expectedTurn?: AutoCloseTurn, options?: { rejectIfBusy?: boolean }): Promise<boolean>;
 		/** Move full event forwarding to this tab. False when unknown or foreign. */

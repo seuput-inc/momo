@@ -2288,6 +2288,46 @@ async fn peer_conversation_reopens_once_even_when_two_windows_request_it_togethe
     assert_eq!(payload["restoredAccount"]["role"], "review");
 }
 
+/// The page shows a picked session from the click on, under an id of its own (#1009). Taken as it is, nothing on screen
+/// is drawn anew; an id no tab may have, or one another tab has, gets a fresh one.
+#[tokio::test]
+async fn a_page_opens_a_tab_under_the_id_it_already_shows() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("old", 1, None, true).await;
+    let instance = Some(main.instance);
+    let picked = "0a1b2c3d4e5f6071";
+    let open = move |path: &str, tab: &str| {
+        super::spawn_page_tab(
+            instance,
+            1,
+            super::PageTab {
+                tab: Some(tab.into()),
+                session_path: Some(path.into()),
+                device: Some("peer".into()),
+                cwd: Some("/host/work".into()),
+                ..Default::default()
+            },
+        )
+    };
+    let first = main.serve(open("thread_1", picked)).await.unwrap();
+    assert_eq!(first["tabId"], picked);
+    for (path, id) in [
+        ("thread_2", picked),
+        ("thread_3", "../../etc/passwd"),
+        ("thread_4", "0A1B2C3D4E5F6071"),
+    ] {
+        let next = main.serve(open(path, id)).await.unwrap();
+        assert!(next["tabId"].is_string());
+        assert_ne!(next["tabId"], id);
+    }
+    // The session of a held tab answers with that tab, whatever id the page picked for it.
+    let again = main
+        .serve(open("thread_1", "ffffffffffffffff"))
+        .await
+        .unwrap();
+    assert_ne!(again["tabId"], "ffffffffffffffff");
+}
+
 #[tokio::test]
 async fn hidden_window_suspends_only_its_stream_and_rejoins_with_a_whole_update() {
     use crate::ipc::tabs::WindowVisibility;

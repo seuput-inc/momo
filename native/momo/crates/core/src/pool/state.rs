@@ -686,6 +686,21 @@ impl Pool {
         momo_base::snowflake::next()
     }
 
+    /// The id for a tab a page opens: the one the page picked, since it shows the tab from the click on and a second id
+    /// would draw it anew. An id of another shape, or one any tab here has or had until now, gives way to a fresh one.
+    pub(super) fn page_tab_id(&mut self, picked: Option<&str>) -> String {
+        match picked {
+            Some(id)
+                if id.len() == 16
+                    && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && self.entry_any(id).is_none() =>
+            {
+                id.to_owned()
+            }
+            _ => self.mint_tab_id(),
+        }
+    }
+
     pub(super) fn index(&self, tab_id: &str) -> Option<usize> {
         self.entries.iter().position(|entry| entry.tab_id == tab_id)
     }

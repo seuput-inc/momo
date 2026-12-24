@@ -21,7 +21,7 @@ import {
 	holdsHydrationBaselineForTest,
 	hydrateTabSession,
 	installTranscriptSeeding,
-	showsOwnSeed,
+	keepRowsForRestart,
 	supersedeTabHydration,
 } from "./session-hydration";
 
@@ -54,6 +54,7 @@ let page = Promise.withResolvers<void>();
 let names: string[] | undefined;
 /** What the live page answers with; an `Error`: the read fails. */
 let answered: { messages: AgentMessage[]; version: string; prevCursor?: string } | Error;
+let state: { sessionId: string; messageCount?: number } = { sessionId: "sid" };
 const readTail = vi.fn(async (path: string, _device?: string, _botId?: string) => {
 	const messages = await tail.promise;
 	return { sessionPaths: names ?? [path], messages };
@@ -81,13 +82,14 @@ beforeEach(() => {
 	tail = Promise.withResolvers();
 	page = Promise.withResolvers();
 	names = undefined;
+	state = { sessionId: "sid" };
 	answered = { messages: live, version: "v" };
 	readTail.mockClear();
 	resetSnapshotsForTest();
 	resetStoredTailsForTest();
 	const commandForTab = vi.fn(async (_tabId: string, cmd: RpcCommand) => {
 		const answer = (data: unknown) => ({ type: "response", command: cmd.type, success: true, data });
-		if (cmd.type === "get_state") return answer({ sessionId: "sid", isStreaming: false, todoPhases: [] });
+		if (cmd.type === "get_state") return answer({ ...state, isStreaming: false, todoPhases: [] });
 		if (cmd.type !== "get_transcript_page") return answer({});
 		await page.promise;
 		if (answered instanceof Error) return { ...answer(undefined), success: false, error: answered.message };
@@ -124,7 +126,6 @@ describe("a saved session's stored rows while its agent starts", () => {
 		expect(sessionRuntimeStore<ToolsStore>("t", "tools")!.getState().finishedTools.get("call-1")?.status).toBe(
 			"done",
 		);
-		expect(showsOwnSeed("t")).toBe(true);
 		const painted = messages().messages;
 
 		show({ status: "ready" });
@@ -253,6 +254,101 @@ describe("a saved session's stored rows while its agent starts", () => {
 		show(b);
 		await settle();
 		expect(messages().messages).toHaveLength(3);
+	});
+});
+
+describe("rows on screen", () => {
+	const page200 = (from: number, count: number): AgentMessage[] =>
+		Array.from({ length: count }, (_, i) => ({
+			role: "user",
+			content: [{ type: "text", text: `row ${from + i}` }],
+			timestamp: from + i,
+			entryId: `r-${from + i}`,
+		}));
+	/** Every state the pane went through: none of them may be empty (#1009). */
+	function watch(): () => number {
+		let fewest = messages().messages.length + messages().liveMessages.length;
+		const stop = sessionRuntimeStore<MessagesStore>("t", "messages")!.subscribe(state => {
+			fewest = Math.min(fewest, state.messages.length + state.liveMessages.length);
+		});
+		return () => {
+			stop();
+			return fewest;
+		};
+	}
+	async function read(rows: AgentMessage[], prevCursor?: string): Promise<void> {
+		answered = { messages: rows, version: "v", prevCursor };
+		page.resolve();
+		await hydrateTabSession("t");
+	}
+	beforeEach(() => {
+		state = { sessionId: "sid", messageCount: 3 };
+		show({ status: "ready" });
+	});
+
+	it("stay through a restart of the agent, the older pages the reader loaded included, until its page replaces them", async () => {
+		await read(page200(100, 50), "older");
+		const store = sessionRuntimeStore<MessagesStore>("t", "messages")!;
+		store.getState().prependPage({ messages: page200(50, 50), prevCursor: "oldest" } as never);
+		store.setState({ streamingText: "half a sen" });
+		const fewest = watch();
+		show({ status: "starting" });
+		expect(keepRowsForRestart("t")).toBe(true);
+		expect(messages().messages).toHaveLength(100);
+		expect(messages().streamingText).toBe("");
+		expect(showsUnreadRows(messages())).toBe(true);
+		show({ status: "ready" });
+		await read(page200(100, 51), "older");
+		expect(fewest()).toBe(100);
+		expect(texts()).toHaveLength(101);
+		expect(messages()).toMatchObject({ restoredAt: null, prevCursor: "oldest", historyRead: true });
+	});
+
+	it("are not kept for a tab with no saved session: nothing brings those back", () => {
+		useTabsStore.setState({
+			tabs: [tab({ status: "starting", sessionPath: undefined, pendingSessionPath: undefined })],
+			activeTabId: "t",
+		});
+		sessionRuntimeStore<MessagesStore>("t", "messages")!.setState({ messages: page200(0, 2) });
+		expect(keepRowsForRestart("t")).toBe(false);
+	});
+
+	it("outlive an empty page of an agent that has not replayed its journal, and take the next one", async () => {
+		vi.useFakeTimers();
+		try {
+			await read(live);
+			keepRowsForRestart("t");
+			const fewest = watch();
+			state = { sessionId: "sid", messageCount: 0 };
+			await read([]);
+			expect(texts()).toEqual(["e-0", "e-1", "e-2"]);
+			answered = { messages: page200(0, 4), version: "w" };
+			await vi.advanceTimersByTimeAsync(600);
+			expect(fewest()).toBe(3);
+			expect(texts()).toEqual(["r-0", "r-1", "r-2", "r-3"]);
+			expect(messages().restoredAt).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("go when the session really is empty: cleared, another one, or empty however often it is asked", async () => {
+		await read(live);
+		state = { sessionId: "sid", messageCount: 0 };
+		await read([]);
+		expect(messages().messages).toEqual([]);
+
+		await read(live);
+		state = { sessionId: "other", messageCount: 2 };
+		await read([]);
+		expect(messages().messages).toEqual([]);
+
+		state = { sessionId: "other", messageCount: 3 };
+		await read(live);
+		for (const kept of [3, 3, 0]) {
+			await read([]);
+			expect(messages().messages).toHaveLength(kept);
+		}
 	});
 });
 

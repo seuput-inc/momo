@@ -40,6 +40,7 @@ export function useTabListRows(): TabRowOf {
 		const row = rows?.find(
 			row =>
 				(tab.sessionPath !== undefined && row.path === tab.sessionPath) ||
+				(tab.openedAs !== undefined && (row.path === tab.openedAs || row.sessionRef === tab.openedAs)) ||
 				(tab.sessionId !== undefined && row.id === tab.sessionId),
 		);
 		const home = botHomeName(tab, bots);

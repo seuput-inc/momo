@@ -89,6 +89,7 @@ describe("openBotHome", () => {
 			cwd: bot.folder,
 			localBot: bot.id,
 			botHome: { id: bot.id, rotate: false },
+			expects: "thread_home",
 		});
 		expect(await openBotChat(bot, "thread_side")).toBe("side");
 		expect(focusSessionTab).toHaveBeenCalledExactlyOnceWith("side");
@@ -192,6 +193,7 @@ describe("openBotHome", () => {
 			cwd: "/far/bot",
 			botHome: { id: "b1", rotate: false },
 			device: "far",
+			expects: "/far/bot/home.jsonl",
 		});
 		tabsState.tabs = [
 			{ id: "home-tab", kind: "agent", cwd: "/far/bot", sessionPath: "/far/bot/home.jsonl", device: "far" },

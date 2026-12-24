@@ -782,7 +782,8 @@ describe("tabs store switch", () => {
 			} else {
 				expect(omp.tabs.openBotChat).toHaveBeenCalledExactlyOnceWith(
 					bot.id,
-					...(home ? [null, "home"] : [current]),
+					...(home ? [null, "home"] : [current, undefined]),
+					expect.any(String),
 				);
 				expect(opened).toBe("t0");
 			}
@@ -797,14 +798,14 @@ describe("tabs store switch", () => {
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "bot-tab", cwd: "/bot" });
 		const bot = { id: "bot", folder: "/caller" };
 		expect(await openBotChat(bot, null)).toBe("bot-tab");
-		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", null, "home");
+		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", null, "home", undefined);
 		expect(useTabsStore.getState().tabs.find(tab => tab.id === "bot-tab")?.cwd).toBe("/bot");
 		await useTabsStore.getState().switchTab("t1");
 		// A session NOT held in this window (e.g. held in another window or external omp) surfaces occupied
 		// and never falls back to an ordinary tabs.spawn.
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: null, refusal: "bot-chat-occupied" });
 		expect(await openBotChat(bot, "/elsewhere")).toBeNull();
-		expect(omp.tabs.openBotChat).toHaveBeenLastCalledWith("bot", "/elsewhere");
+		expect(omp.tabs.openBotChat).toHaveBeenLastCalledWith("bot", "/elsewhere", undefined, expect.any(String));
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.launch.occupied"));
@@ -855,7 +856,7 @@ describe("tabs store switch", () => {
 		omp.tabs.openBotChat.mockClear();
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: null, refusal: "bot-chat-occupied" });
 		expect(await openBotChat(bot, "/shared-bot-chat.jsonl")).toBeNull();
-		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", "/shared-bot-chat.jsonl");
+		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", "/shared-bot-chat.jsonl", undefined, expect.any(String));
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
 		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.launch.occupied"));
 
@@ -879,7 +880,12 @@ describe("tabs store switch", () => {
 		omp.tabs.openBotChat.mockClear();
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "bot-woken", cwd: botWithRegistered.folder });
 		expect(await openBotChat(botWithRegistered, "/var/bots/ada/home.jsonl")).toBe("bot-woken");
-		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", "/private/var/bots/ada/home.jsonl");
+		expect(omp.tabs.openBotChat).toHaveBeenCalledWith(
+			"bot",
+			"/private/var/bots/ada/home.jsonl",
+			undefined,
+			expect.any(String),
+		);
 		// Ordinary legacy sessions returned by openBotChat MUST NOT be stamped speculatively with `botChatId`:
 		// `botChatId` comes solely from Main's authoritative tab info (`reconcileTabs` / `TAB_STATUS`).
 		expect(useTabsStore.getState().tabs.find(tab => tab.id === "bot-woken")?.botChatId).toBeUndefined();
@@ -1472,7 +1478,11 @@ describe("tabs store close", () => {
 
 		omp.tabs.spawn.mockResolvedValue({ tabId: "t9", cwd: "/gamma" });
 		expect(await useTabsStore.getState().reopenClosedTab()).toBe("t9");
-		expect(omp.tabs.spawn).toHaveBeenLastCalledWith({ sessionPath: "/s/gamma.jsonl", kind: "chat" });
+		expect(omp.tabs.spawn).toHaveBeenLastCalledWith({
+			sessionPath: "/s/gamma.jsonl",
+			kind: "chat",
+			tabId: expect.any(String),
+		});
 		expect(useTabsStore.getState().closedTabs.map(tab => tab.sessionPath)).toEqual(["/s/beta.jsonl"]);
 
 		omp.tabs.spawn.mockResolvedValue({ tabId: "t8", cwd: "/beta" });
@@ -1482,6 +1492,7 @@ describe("tabs store close", () => {
 			sessionPath: "/s/beta.jsonl",
 			kind: "agent",
 			device: "host-b",
+			tabId: expect.any(String),
 		});
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t9", "t8"]);
 		expect(omp.tabs.reorder).not.toHaveBeenCalled();
@@ -1540,6 +1551,7 @@ describe("tabs store close", () => {
 				kind: "agent",
 				...(backend ? { backend } : {}),
 				...(resumeHandle ? { resumeHandle } : {}),
+				tabId: expect.any(String),
 			});
 		}
 

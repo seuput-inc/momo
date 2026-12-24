@@ -229,7 +229,7 @@ export function DesktopSessionTabs() {
 								"after:pointer-events-none after:absolute after:inset-y-0 after:w-0.5 after:rounded-full after:bg-(--sc-accent)",
 							drop?.id === tab.id && (drop.after ? "after:right-0" : "after:left-0"),
 						),
-						disabled: tab.ghost,
+						disabled: tab.ghost && !tab.opening,
 						label: name,
 						labelContent: (
 							<span
@@ -276,7 +276,7 @@ export function DesktopSessionTabs() {
 										}
 									: undefined,
 					};
-					return closable && !tab.ghost
+					return closable && (!tab.ghost || tab.opening)
 						? {
 								...item,
 								closeLabel: grouped || t("tabOverview.close", { title: name }),

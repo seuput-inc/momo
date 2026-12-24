@@ -244,13 +244,13 @@ pub(super) fn ipc_open_bot_chat(ctx: IpcContext, args: Vec<Value>) -> Handled {
     let payload = args.first().unwrap_or(&Value::Null);
     if let Some(id) = payload["botId"].as_str() {
         if let Some(home @ ("home" | "new")) = payload["home"].as_str() {
-            return open_home(ctx, id, home == "new", None, true, None);
+            return open_home(ctx, id, home == "new", None, true, None, payload);
         }
         if let Some(path) = payload["sessionPath"]
             .as_str()
             .filter(|path| momo_agentctl::schedules::rules::native_session_id(path))
         {
-            return open_home(ctx, id, false, None, true, Some(path));
+            return open_home(ctx, id, false, None, true, Some(path), payload);
         }
     }
     opening::bot(ctx, payload, false)
@@ -393,6 +393,7 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
             payload["device"].as_str().filter(|id| !id.is_empty()),
             false,
             payload["sessionPath"].as_str(),
+            &payload,
         );
     }
     // A page opens its own tab. Agent-only background spawn flags never reach the lane factory.
@@ -414,6 +415,7 @@ fn open_home(
     device: Option<&str>,
     dedicated: bool,
     session: Option<&str>,
+    page: &Value,
 ) -> Handled {
     if pool_window(&ctx).is_none() {
         return Box::pin(async { Ok(Some(Value::Null)) });
@@ -425,6 +427,8 @@ fn open_home(
     if let Some(session) = session.filter(|s| !s.is_empty()) {
         request["session"] = json!(session);
     }
+    // The id the page shows the tab under goes to the opening, never to the bot service.
+    let picked = page["tabId"].as_str().map(str::to_owned);
     Box::pin(async move {
         let home = super::bot_connectors::ipc_bots_command(ctx.clone(), vec![request.clone()])
             .await
@@ -437,11 +441,17 @@ fn open_home(
                 }
             })?
             .unwrap_or(Value::Null);
-        launch_home(ctx, &request, dedicated, home).await
+        launch_home(ctx, &request, dedicated, home, picked).await
     })
 }
 
-fn launch_home(ctx: IpcContext, request: &Value, dedicated: bool, home: Value) -> Handled {
+fn launch_home(
+    ctx: IpcContext,
+    request: &Value,
+    dedicated: bool,
+    home: Value,
+    picked: Option<String>,
+) -> Handled {
     let Some(path) = home["path"].as_str().filter(|p| !p.is_empty()) else {
         return Box::pin(async { Ok(Some(Value::Null)) });
     };
@@ -453,8 +463,9 @@ fn launch_home(ctx: IpcContext, request: &Value, dedicated: bool, home: Value) -
     let lease = (dedicated
         && home["resumeHandle"].is_null()
         && !crate::schedules::rules::native_session_id(path))
-    .then(|| json!({"botId": request["id"], "sessionPath": path}));
-    let mut payload = json!({"cwd": home["cwd"], "kind": "agent", "sessionPath": path});
+    .then(|| json!({"botId": request["id"], "sessionPath": path, "tabId": picked}));
+    let mut payload =
+        json!({"cwd": home["cwd"], "kind": "agent", "sessionPath": path, "tabId": picked});
     if let Some(device) = request.get("device") {
         payload["device"] = device.clone();
     }
@@ -591,6 +602,13 @@ mod tests {
                 .is_err()
         );
         assert!(deleted::asked(id));
+        // The page may name the id it shows the tab under, and nothing else.
+        for (key, reaches_the_launch) in [("tabId", true), ("cwd", false)] {
+            let mut link = link.clone();
+            link[key] = json!("0a1b2c3d4e5f6071");
+            let opened = opening::bot(ctx(Some(17), None), &link, false).await;
+            assert_eq!(opened.is_err(), reaches_the_launch, "{key}");
+        }
     }
 
     #[tokio::test]

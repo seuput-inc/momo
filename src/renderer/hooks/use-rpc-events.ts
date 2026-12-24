@@ -7,13 +7,13 @@ import {
 	hydrateLegacySession,
 	hydrateSession,
 	hydrateTabSession,
+	keepRowsForRestart,
 	nextPromptPatch,
 	recoverTabSession,
 	refreshModelState,
 	refreshSessionModes,
 	refreshSessionState,
 	retryPendingTabs,
-	showsOwnSeed,
 	syncCheckoutPeers,
 	syncGoal,
 	withLatestUsage,
@@ -863,20 +863,17 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				// the banner at once (#877).
 				missedProbes.delete(statusTabId);
 				// A paired host may still run the omp the page shows: transcript, cards and state stay on screen, and
-				// its `ready` reads only what was missed. A plain `starting` (any new omp) clears them, except in the window's
+				// its `ready` reads only what was missed. A plain `starting` (any new omp) clears them, but for the rows of a
+				// saved session, which its new omp reads again (`keepRowsForRestart`). Not in the window's
 				// boot read: it finds the stores as this page painted them (a restored tab's or a ghost's seeded rows, while
 				// main answers for its real tab), nothing of an earlier omp, and clearing them put the transcript skeleton
 				// in for the frames before the tab list adopted the ghost.
 				if (payload.reconnecting && statusTabId !== "") reattaching.add(statusTabId);
 				else if (!boot) {
 					reattaching.delete(statusTabId);
-					// A saved session just opened may show its stored rows before its first start is announced.
-					const wakingSeeded =
-						showsOwnSeed(statusTabId) ||
-						(sessionRuntimeStore<SessionStore>(statusTabId, "session")?.getState().status === "asleep" &&
-							awaitsLiveRows(statusTabId));
+					const rowsStay = keepRowsForRestart(statusTabId);
 					withSessionRuntime(statusTabId, () => {
-						if (!wakingSeeded) {
+						if (!rowsStay) {
 							useMessagesStore.getState().reset();
 							useToolsStore.getState().reset();
 						}

@@ -66,6 +66,8 @@ pub(super) struct Acquire {
 /// The sanitized page request after resolving any local catalog reference.
 #[derive(Default)]
 pub(crate) struct PageTab {
+    /// The id the page already shows the tab under (`Pool::page_tab_id`).
+    pub tab: Option<String>,
     pub agent_opened: bool,
     pub worker_route: Option<Value>,
     pub resume_handle: Option<crate::agent::ResumeHandle>,
@@ -252,6 +254,7 @@ pub(crate) async fn spawn_page_tab(
             let id = ctx
                 .open_window_tab(Acquire {
                     win,
+                    tab: ctx.with(|pool| pool.page_tab_id(request.tab.as_deref())),
                     device: request.device,
                     task: request.task,
                     worktree: request.worktree,
@@ -2036,6 +2039,7 @@ pub(crate) async fn attach_hosted(
     owner: String,
     path: String,
     kind: Option<String>,
+    picked: Option<String>,
 ) -> R<Value> {
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
@@ -2048,7 +2052,7 @@ pub(crate) async fn attach_hosted(
             if let Some(result) = ctx.reopen_held_file(win, &path, None, false, false).await? {
                 return Ok(result);
             }
-            let tab = ctx.with(Pool::mint_tab_id);
+            let tab = ctx.with(|pool| pool.page_tab_id(picked.as_deref()));
             let view = ctx
                 .ask(
                     "spawn",
@@ -2253,6 +2257,7 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
     let id = ctx
         .open_window_tab(Acquire {
             win,
+            tab: ctx.with(|pool| pool.page_tab_id(launch["tabId"].as_str())),
             cwd: cwd.into(),
             kind: "agent".into(),
             fresh: path.is_none(),

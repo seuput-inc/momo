@@ -153,6 +153,7 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
         };
         let device = text(&payload, "device");
         let mut path = text(&payload, "sessionPath");
+        let picked = text(&payload, "tabId");
 
         if device.is_none()
             && let Some(file) = path.as_deref()
@@ -165,7 +166,7 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
                     .iter()
                     .any(|lane| lane["ownerRef"] == live)
                 {
-                    return pool::attach_hosted(win, live, path.ok_or_else(ended)?, None)
+                    return pool::attach_hosted(win, live, path.ok_or_else(ended)?, None, picked)
                         .await
                         .map(Some);
                 }
@@ -190,6 +191,7 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
         };
         let handle = resume(&payload, path.as_deref(), backend)?;
         let mut request = PageTab {
+            tab: picked.clone(),
             session_path: path.clone(),
             device: device.clone(),
             backend,
@@ -219,9 +221,15 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
                     .find(|lane| lane["sessionPath"] == file)
             {
                 let owner = text(&lane, "ownerRef").unwrap_or_else(|| file.into());
-                return pool::attach_hosted(win, owner, file.into(), text(&payload, "kind"))
-                    .await
-                    .map(Some);
+                return pool::attach_hosted(
+                    win,
+                    owner,
+                    file.into(),
+                    text(&payload, "kind"),
+                    picked,
+                )
+                .await
+                .map(Some);
             }
             if device.is_none()
                 && request.resume_handle.is_none()
@@ -291,29 +299,33 @@ fn ended() -> Fault {
 pub(super) fn bot(ctx: IpcContext, request: &Value, home: bool) -> Handled {
     let id = text(request, "botId");
     let path = text(request, "sessionPath");
-    let valid = request
-        .as_object()
-        .is_some_and(|o| o.len() == 2 && o.contains_key("sessionPath"))
-        && (request["sessionPath"].is_null() || path.is_some());
+    let valid = request.as_object().is_some_and(|o| {
+        o.keys()
+            .all(|key| matches!(key.as_str(), "botId" | "sessionPath" | "tabId"))
+    }) && request
+        .get("sessionPath")
+        .is_some_and(|value| value.is_null() || path.is_some());
+    let picked = text(request, "tabId");
     Box::pin(async move {
         let (Some(win), Some(id), true) = (pool_window(&ctx), id, valid) else {
             return Ok(Some(Value::Null));
         };
         let opening = path.as_deref().map(|path| Opening::begin(path, None));
-        let launch = sessions::bot_launch(&id, path.as_deref()).await?;
+        let mut launch = sessions::bot_launch(&id, path.as_deref()).await?;
         if launch["botId"].is_null() {
             if path.is_none() {
                 return Ok(Some(Value::Null));
             }
             let reply = spawn(
                 ctx,
-                json!({"cwd":launch["cwd"],"kind":"agent","sessionPath":path}),
+                json!({"cwd":launch["cwd"],"kind":"agent","sessionPath":path,"tabId":picked}),
                 true,
             )
             .await?;
             settle(opening, reply.as_ref().unwrap_or(&Value::Null));
             return Ok(reply);
         }
+        launch["tabId"] = json!(picked);
         let reply = pool::open_bot(win, launch, home).await?;
         settle(opening, &reply);
         Ok(Some(reply))
