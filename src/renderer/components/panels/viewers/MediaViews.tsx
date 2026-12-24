@@ -1,12 +1,12 @@
 /**
- * Images through `fs.readImage` (sniffed data URL) shown with ZoomableImage;
- * audio and video through the shared media source (media-source.ts).
+ * Images through `fs.readImage` (a sniffed data URL, a small copy of a large file) shown with ZoomableImage, whose
+ * viewer draws the original; audio and video through the shared media source (media-source.ts).
  */
 import { useState } from "react";
 import { inlineFailure } from "../../../lib/error-detail";
 import { basename } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { ZoomableImage } from "../../common";
+import { MediaPlayer, ZoomableImage } from "../../common";
 import { useMediaSource } from "./media-source";
 import { useImageFile } from "./use-file-read";
 import {
@@ -28,6 +28,12 @@ export function ImageView({ path, tabId }: MediaViewProps) {
 	const [dimensions, setDimensions] = useState<{ src: string; width: number; height: number } | null>(null);
 	useReportStateInfo(state);
 	if (state.status !== "ready") return viewerStatusFallback(state, path);
+	const info =
+		state.reduced && state.width && state.height
+			? { width: state.width, height: state.height }
+			: dimensions?.src === state.src && !state.reduced
+				? dimensions
+				: undefined;
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-viewer="image">
 			{/* An SVG can be a whole page (scripts, links): the Preview shows it as one. */}
@@ -47,11 +53,13 @@ export function ImageView({ path, tabId }: MediaViewProps) {
 							height: e.currentTarget.naturalHeight,
 						})
 					}
+					path={path}
+					reduced={state.reduced}
 					src={state.src}
 				/>
-				{dimensions?.src === state.src && (
+				{info && (
 					<p className="mt-2 text-sc-xs text-(--sc-text-muted) tabular-nums" data-image-info>
-						{t("fileViewer.imageInfo", { width: dimensions.width, height: dimensions.height })}
+						{t("fileViewer.imageInfo", { width: info.width, height: info.height })}
 					</p>
 				)}
 			</div>
@@ -69,11 +77,13 @@ export function AvView({ path, tabId, kind }: MediaViewProps & { kind: "audio" |
 	if (state.status !== "ready") return viewerStatusFallback(state, path);
 	return (
 		<div className="flex h-full items-start justify-center overflow-auto p-3" data-viewer={kind}>
-			{kind === "audio" ? (
-				<audio className="w-full" controls src={state.url} />
-			) : (
-				<video className="max-h-full max-w-full" controls src={state.url} />
-			)}
+			<MediaPlayer
+				className={kind === "audio" ? "w-full" : "max-h-full max-w-full"}
+				kind={kind}
+				label={basename(path)}
+				opened
+				src={state.url}
+			/>
 		</div>
 	);
 }

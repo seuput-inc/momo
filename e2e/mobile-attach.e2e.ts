@@ -6,85 +6,39 @@
  * Photos: the composer's file input takes a camera JPEG (4032×3024, about 5 MB), a 12 MB JPEG and a HEIC; each one
  * shows as a thumbnail, goes to the computer by `POST /upload` (a socket frame holds 1 MB, which a phone photo
  * outgrows even scaled down), reaches omp as an image block of the prompt, and comes back as a picture in the sent
- * bubble.
+ * bubble. A photo the phone scaled down goes up as it was taken too, and the prompt names that file for the agent.
  *
  * Through the + menu as a person does it: tap +, pick Photos or Attach files, and the browser's chooser takes a
  * photo, a PDF and a text file while the page is hidden behind it (a phone's picker is another app) and the
  * agent's reply streams meanwhile, so the host drops those pushes and the page catches up in place on its
  * return (no reload). The pick still lands: the photo as a thumbnail and an image block, the PDF and the text file
- * uploaded with an upload chip while they go and named by their path on the computer in the prompt. A file over
- * 25 MB is refused with a message.
+ * uploaded with an upload chip while they go and named by their path on the computer in the prompt. A file has no
+ * size limit: one of 60 MB arrives whole.
  *
  * MOMO_MOBILE_ATTACH=<dir> also writes the composer and the bubble per picture.
- *
- * On macOS Playwright cannot attach to the host's WKWebView, so the desktop page is driven through the host's native
- * WebDriver (`launchNative`, scripts/tauri-native-smoke.ts) for the three things the phone side needs of it (wait for
- * the preload, turn Mobile web on, read its phase); the phone's browser is Playwright's WebKit there as everywhere.
- * Needs MOMO_TAURI_TEST_BINARY (a test-automation host, `bun run build:tauri -- --test-automation`) and the pinned Node
- * (`bun run build:tauri`); the host's logs and a failed launch's page diagnosis land in the test's output folder.
+ * What it runs against, and what macOS needs for it: e2e/fixture/phone-host.ts.
  */
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { type BrowserType, chromium, devices, expect, type Page, test, webkit } from "@playwright/test";
-import { _electron as electron } from "playwright";
+import { expect, type Page, test } from "@playwright/test";
 import sharp from "sharp";
-import { Driver, launchNative, saveFailure, stopNative, until } from "../scripts/tauri-native-smoke";
-import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscale-install";
-import { phonePaired, recordPhoneLoads, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { copyShellDiagnostics } from "./fixture/shell-launch";
-import { captureTo, closeBrowser, exitApp, fixtureOmp, launchBrowser } from "./harness";
+import {
+	ENGINES,
+	type Host,
+	makeProfile,
+	openPhonePage,
+	type Received,
+	receivedPrompt,
+	startHost,
+} from "./fixture/phone-host";
+import { captureTo, closeBrowser, launchBrowser } from "./harness";
 
 const CAPTURES = process.env.MOMO_MOBILE_ATTACH;
-
-const ENGINES: { name: string; type: BrowserType; device: (typeof devices)[string] }[] = [
-	{ name: "chromium", type: chromium, device: devices["Pixel 7"] },
-	{ name: "webkit", type: webkit, device: devices["iPhone 14"] },
-];
 
 interface Picture {
 	name: string;
 	mimeType: string;
 	buffer: Buffer;
-}
-
-/** A private app profile: its folders, the fake Tailscale, and the file the fake omp records its frames in. */
-interface Profile {
-	root: string;
-	desktop: string;
-	project: string;
-	agent: string;
-	env: Record<string, string>;
-	tailscale: FixtureTailscale;
-	record: string;
-}
-
-async function makeProfile(): Promise<Profile> {
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-mobile-attach-")));
-	const project = path.join(root, "project");
-	const desktop = path.join(root, "desktop");
-	const agent = path.join(root, "agent");
-	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
-	await fs.writeFile(
-		path.join(desktop, "prefs.json"),
-		JSON.stringify({ language: "en", themeName: "light", firstRunComplete: true, lastProject: project }),
-	);
-	const tailscale = await fixtureTailscale(root, { backendState: "Running" });
-	const record = path.join(root, "omp-received.jsonl");
-	const env: Record<string, string> = {};
-	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
-	Object.assign(env, {
-		PI_CODING_AGENT_DIR: agent,
-		PI_CONFIG_DIR: path.relative(os.homedir(), root),
-		OMP_PROFILE: "",
-		PI_PROFILE: "",
-		MOMO_OMP: await fixtureOmp(root),
-		MOMO_TEST_RECORD: record,
-		...tailscale.env,
-	});
-	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	return { root, desktop, project, agent, env, tailscale, record };
 }
 
 /**
@@ -112,22 +66,6 @@ function cameraJpeg(noise: number, quality: number): Promise<Buffer> {
 		.removeAlpha()
 		.jpeg({ quality, chromaSubsampling: "4:2:0", optimiseCoding: false })
 		.toBuffer();
-}
-
-interface Received {
-	type?: string;
-	message?: string;
-	images?: { type: string; mimeType: string; data: string }[];
-}
-
-/** The prompt omp was sent with `message`, as the fake recorded it. */
-async function receivedPrompt(record: string, message: string): Promise<Received | undefined> {
-	const text = await fs.readFile(record, "utf8").catch(() => "");
-	return text
-		.split("\n")
-		.filter(line => line.trim())
-		.map(line => JSON.parse(line) as Received)
-		.find(frame => frame.type === "prompt" && frame.message === message);
 }
 
 /** The pictures of the sent bubbles that decoded (a broken one shows the unavailable chip instead). */
@@ -180,111 +118,6 @@ function pictureSupport(phone: Page, heic: Buffer): Promise<{ drawsHeic: boolean
 		);
 		return { drawsHeic, scales: typeof OffscreenCanvas === "function" && typeof createImageBitmap === "function" };
 	}, heic.toString("base64"));
-}
-
-/** The desktop window's page, as far as this spec reaches it. */
-interface Desktop {
-	/** `expression` run in the page (a promise is awaited): its value. */
-	evaluate(expression: string): Promise<unknown>;
-	stop(): Promise<void>;
-}
-
-interface Host {
-	desktop: Desktop;
-	proxy: ServeProxy;
-}
-
-type Engine = (typeof ENGINES)[number];
-
-/** Windows: Playwright attaches to the host's WebView2 page. */
-async function launchWebView2Desktop(profile: Profile): Promise<Desktop> {
-	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
-			`--user-data-dir=${profile.desktop}`,
-		],
-		env: profile.env,
-	});
-	try {
-		const desk = await app.firstWindow();
-		await desk.waitForFunction(() => window.omp?.rpc != null);
-		return { evaluate: expression => desk.evaluate(expression), stop: () => exitApp(app) };
-	} catch (error) {
-		await exitApp(app).catch(() => undefined);
-		throw error;
-	}
-}
-
-/** macOS: the host's own WebDriver, the way scripts/tauri-native-smoke.ts drives the packaged app. */
-async function launchNativeDesktop(profile: Profile): Promise<Desktop> {
-	const app = await launchNative("mobile-attach-", {
-		profile: { root: profile.root, desktop: profile.desktop, project: profile.project, agent: profile.agent },
-		// Without MOMO_HEADLESS, the setup scripts/tauri-native-smoke.ts runs this host in on the runner: the transparent
-		// windows it asks for have not been tried under a driven WKWebView.
-		env: { ...profile.env, MOMO_HEADLESS: undefined },
-		output: test.info().outputPath("native-host"),
-	});
-	const driver = new Driver(app.port);
-	const stop = async () => {
-		await driver.evaluate("(setTimeout(() => window.omp.app.quit(), 0), true)").catch(() => undefined);
-		await Promise.race([app.code.catch(() => undefined), delay(15_000)]);
-		await stopNative(app);
-		copyShellDiagnostics(app.desktop, app.profile);
-	};
-	try {
-		await driver.attach(app.exited);
-		await until(
-			"The desktop page's preload",
-			async () => (await driver.evaluate("window.omp?.rpc != null")) === true,
-			app.exited,
-		);
-	} catch (error) {
-		await saveFailure(driver, app.profile, error);
-		await stop().catch(() => undefined);
-		throw error;
-	}
-	return { evaluate: expression => driver.evaluate(expression), stop };
-}
-
-/** The app with Mobile web ready and the fake serve in front of it. */
-async function startHost(engine: Engine, profile: Profile): Promise<Host> {
-	const desktop = await (process.platform === "darwin"
-		? launchNativeDesktop(profile)
-		: launchWebView2Desktop(profile));
-	try {
-		await desktop.evaluate(`window.omp.mobileWeb.command({ action: "enable" })`);
-		await expect
-			.poll(() => desktop.evaluate("window.omp.mobileWeb.getState().then(state => state.phase)"), {
-				timeout: 60_000,
-			})
-			.toBe("ready");
-		await expect.poll(() => serveSites(profile.tailscale).length, { timeout: 30_000 }).toBeGreaterThan(0);
-		const site = serveSites(profile.tailscale).at(-1);
-		if (!site) throw new Error("serve publishes no handler");
-		const proxy = await ServeProxy.start(site, "seuput@example.com", undefined, {
-			plainCookie: engine.name === "webkit",
-		});
-		return { desktop, proxy };
-	} catch (error) {
-		await desktop.stop().catch(() => undefined);
-		throw error;
-	}
-}
-
-/** The phone page with a tab of its own in the project (a web window starts with none). */
-async function openPhonePage(phone: Page, proxy: ServeProxy, project: string) {
-	const loads = recordPhoneLoads(phone);
-	await phone.goto(`${proxy.url}/`);
-	await phonePaired(phone);
-	try {
-		await phone.evaluate(cwd => window.omp.tabs.spawn({ cwd, kind: "agent" }), project);
-		await phone.reload();
-	} catch (error) {
-		await loads.attach("phone-loads.txt");
-		throw error;
-	}
-	await phonePaired(phone);
-	await expect(phone.locator("[data-composer-input]").first()).toBeVisible({ timeout: 60_000 });
 }
 
 /**
@@ -407,10 +240,13 @@ for (const engine of ENGINES)
 				if (picture.mimeType === "image/jpeg") {
 					expect(image?.mimeType).toBe("image/jpeg");
 					const sent = Buffer.from(image?.data ?? "", "base64").length;
-					// Scaled down on the phone (IMAGE_MAX_SIDE) and still a JPEG, larger than a frame as base64; a browser
-					// without OffscreenCanvas sends the picture as it was taken.
+					// Scaled down on the phone (IMAGE_MAX_SIDE) and still a JPEG, larger than a frame as base64; for a
+					// browser without OffscreenCanvas the computer scales it down (picture.rs).
+					// Either way the agent can open the photo as it was taken, at the path the prompt names.
 					if (support.scales) expect(sent).toBeLessThan(picture.buffer.length);
-					else expect(sent).toBe(picture.buffer.length);
+					const original = /Original: "([^"]+)"/.exec(prompt?.message ?? "")?.[1];
+					expect(original, prompt?.message).toBeTruthy();
+					expect((await fs.readFile(original ?? "")).equals(picture.buffer)).toBe(true);
 				}
 				// A send that fails after omp has the prompt puts the picture back in the composer: say what the page told.
 				await expect(thumbnails)
@@ -471,7 +307,9 @@ for (const engine of ENGINES)
 			// The bubbles above showed one picture per message sent, now 2 more.
 			await expect.poll(() => bubblePictures(phone), { timeout: 30_000 }).toBe(pictures.length + 2);
 			await captureTo(CAPTURES, phone, `${engine.name}-two-photos-sent`);
-			expect(uploads).toEqual(Array(pictures.length + 2).fill("POST 200"));
+			// One upload a picture, and the original beside each photo that went smaller.
+			const smaller = support.scales ? pictures.filter(p => p.mimeType === "image/jpeg").length + 2 : 0;
+			expect(uploads).toEqual(Array(pictures.length + 2 + smaller).fill("POST 200"));
 		} finally {
 			await closeBrowser(browser);
 			await host?.proxy.close();
@@ -518,7 +356,7 @@ async function replyWhileHidden(phone: Page, record: string, message: string) {
 }
 
 for (const engine of ENGINES)
-	test(`Through the + menu on the phone (${engine.name}), a PDF, a text file and a photo picked while the page hides behind the picker and a reply streams all reach omp; a file over 25 MB is refused with a message`, async () => {
+	test(`Through the + menu on the phone (${engine.name}), a PDF, a text file and a photo picked while the page hides behind the picker and a reply streams all reach omp; so does a file of 60 MB`, async () => {
 		test.setTimeout(240_000);
 		const profile = await makeProfile();
 		const browser = await launchBrowser(engine.type);
@@ -619,20 +457,19 @@ for (const engine of ENGINES)
 				.toBe(1);
 			await caughtUpInPlace(phone);
 
-			// Over the 25 MB a file may be: refused on the phone with a message, nothing sent.
-			const uploads: string[] = [];
-			phone.on("request", request => {
-				if (new URL(request.url()).pathname === "/upload") uploads.push(request.url());
-			});
+			// A file has no size limit of its own: it streams to the computer's disk.
 			await expect(field).toBeVisible({ timeout: 30_000 });
+			const huge = Buffer.alloc(60 << 20, "momo");
 			const big = await choose(phone, "Attach files");
-			await big.setFiles({ name: "huge.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(26 << 20) });
-			await expect(phone.getByText("huge.bin is larger than 25 MB and wasn't sent to your computer.")).toBeVisible({
-				timeout: 30_000,
-			});
-			await captureTo(CAPTURES, phone, `${engine.name}-too-large`);
-			expect(uploads).toEqual([]);
+			const source = path.join(profile.root, "huge.bin");
+			await fs.writeFile(source, huge);
+			await big.setFiles(source);
+			const attached = phone.locator("[data-draft-file-cards] [data-file-path]");
+			await expect(attached).toContainText("huge.bin", { timeout: 60_000 });
 			await expect(phone.locator("[data-upload-chip]")).toHaveCount(0);
+			await captureTo(CAPTURES, phone, `${engine.name}-large-file`);
+			const landed = await attached.getAttribute("data-file-path");
+			expect((await fs.readFile(landed ?? "")).equals(huge)).toBe(true);
 		} finally {
 			await closeBrowser(browser);
 			await host?.proxy.close();

@@ -85,6 +85,7 @@ allow-list beside the marker.
 | A panel fed by free-form data | `PanelErrorBoundary` (the app root alone has `RootErrorBoundary`) | an unguarded subtree |
 | Back to the newest row of a scrolled transcript | `JumpToLatest` | another floating button |
 | An image that opens full size | `ZoomableImage` | your own viewer |
+| A sound or a video that streams (`useMediaSource`) | `MediaPlayer` | a bare `<video>`, which keeps its file open after it leaves |
 | Content that zooms with two fingers on a touch screen (an opened file) | `PinchZoomArea` | the browser's page zoom (the page never zooms) |
 | Ages, costs, account usage | `TimeAgo`, `CostAmount`, `UsageGauges` | formatting them again |
 | Work going on | `LiveText` (`LiveShimmer`) on a title, `WorkingArc` in a status lane, `ParticleField` (`field` from `particle-field.ts` scales; `capacity` to fade dots in and out) behind a box whose work has figures | a new animation |

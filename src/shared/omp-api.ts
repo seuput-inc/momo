@@ -52,6 +52,8 @@ import {
 	type IpcFsChanged,
 	type IpcFsFilePreviewPayload,
 	type IpcFsSaveCopyPayload,
+	type IpcFsUploadPart,
+	type IpcFsUploadToHostResult,
 	type IpcHostSchedules,
 	type IpcInstallBrowserRelayPayload,
 	type IpcSessionLinksChanged,
@@ -61,6 +63,7 @@ import {
 	type MenuAction,
 	type OmpApi,
 	type RuntimeErrorReport,
+	UPLOAD_PART_BYTES,
 } from "./ipc-types";
 import { MAIL_ACCOUNTS_COMMAND, type MailAccountsApi } from "./mail-accounts";
 import {
@@ -838,19 +841,33 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				}),
 			format: (request, tabId) => transport.invoke(IPC_COMMANDS.FS_FORMAT, { request, tabId }),
 			search: (request, tabId) => transport.invoke(IPC_COMMANDS.FS_SEARCH, { request, tabId }),
-			readImage: (path, tabId) => transport.invoke(IPC_COMMANDS.FS_READ_IMAGE, { path, tabId }),
+			readImage: (path, tabId, shown) => transport.invoke(IPC_COMMANDS.FS_READ_IMAGE, { path, tabId, shown }),
 			readBinary: (path, maxBytes, tabId) =>
 				transport.invoke(IPC_COMMANDS.FS_READ_BINARY, { path, maxBytes, tabId }),
 			filePreview: (path, tabId) =>
 				transport.invoke(IPC_COMMANDS.FS_FILE_PREVIEW, { path, tabId } satisfies IpcFsFilePreviewPayload),
 			mediaStream: (path, tabId) => transport.invoke(IPC_COMMANDS.FS_MEDIA_STREAM, { path, tabId }),
 			releaseMediaStream: emit(IPC_COMMANDS.FS_MEDIA_RELEASE),
-			uploadToHost: async (tabId, file) =>
-				transport.invoke(IPC_COMMANDS.FS_UPLOAD_TO_HOST, {
-					tabId,
-					name: file.name,
-					data: new Uint8Array(await file.arrayBuffer()),
-				}),
+			uploadToHost: async (tabId, file, options) => {
+				const send = async (from: number, to: number, part?: IpcFsUploadPart) =>
+					transport.invoke<IpcFsUploadToHostResult>(IPC_COMMANDS.FS_UPLOAD_TO_HOST, {
+						tabId,
+						name: file.name,
+						data: new Uint8Array(await file.slice(from, to).arrayBuffer()),
+						...(part && { part }),
+					});
+				if (file.size <= UPLOAD_PART_BYTES) return send(0, file.size);
+				const upload = crypto.randomUUID();
+				for (let index = 0; ; index++) {
+					options?.signal?.throwIfAborted();
+					const from = index * UPLOAD_PART_BYTES;
+					const to = Math.min(from + UPLOAD_PART_BYTES, file.size);
+					const last = to === file.size;
+					const answer = await send(from, to, { upload, index, last });
+					if (!answer.ok || last) return answer;
+					options?.onProgress?.(to / file.size);
+				}
+			},
 			/** A picture in a format models refuse, as the one stock's image path makes of it (PNG or JPEG). */
 			imageToModel: call(IPC_COMMANDS.IMAGE_TO_MODEL),
 			revealCopy: call(IPC_COMMANDS.FS_REVEAL_COPY),

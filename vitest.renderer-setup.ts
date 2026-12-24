@@ -26,6 +26,10 @@ vi.mock(import("linkedom"), async importOriginal => {
 	element.matches = function (this: Element, selector: string) {
 		return selector === ":focus-visible" ? this.ownerDocument?.activeElement === this : matches.call(this, selector);
 	};
+
+	// Its media elements have no playback at all; a player lets go of its file as it leaves (MediaPlayer.tsx).
+	for (const player of dom.parseHTML("<video></video><audio></audio>").document.querySelectorAll("video, audio"))
+		Object.assign(Object.getPrototypeOf(player), { pause() {}, load() {} });
 	return dom;
 });
 

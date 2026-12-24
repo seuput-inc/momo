@@ -9,7 +9,7 @@
 import { AlertTriangle, ClipboardPaste, ImageIcon, TextCursorInput, X } from "lucide-react";
 import { memo, type RefObject, useCallback, useDeferredValue, useMemo, useState } from "react";
 import { removeFileMention } from "../../../../shared/file-mentions";
-import { cx } from "../../../lib/format";
+import { cx, uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import {
 	editPaste,
@@ -340,11 +340,28 @@ const UploadChips = memo(function UploadChips({ files }: { files: readonly Sendi
 	const t = useT();
 	return (
 		<ul aria-label={t("input.files.sendingList")} className="flex flex-wrap gap-1.5 px-3 pt-3">
-			{files.map(entry => (
-				<Chip as="li" data-upload-chip="" icon={<Spinner size="sm" />} key={entry.id}>
-					{t("input.files.sending", { name: entry.name })}
-				</Chip>
-			))}
+			{files.map(({ id, name, share, cancel }) => {
+				const chip = {
+					as: "li" as const,
+					"data-upload-chip": "",
+					icon: <Spinner size="sm" />,
+					children: (
+						<span className="tabular-nums">
+							{share === undefined
+								? t("input.files.sending", { name })
+								: t("input.files.sendingShare", {
+										name,
+										share: share.toLocaleString(uiLocale(), { style: "percent" }),
+									})}
+						</span>
+					),
+				};
+				return cancel ? (
+					<Chip {...chip} key={id} onRemove={cancel} removeLabel={t("input.files.stopSending", { name })} />
+				) : (
+					<Chip {...chip} key={id} />
+				);
+			})}
 		</ul>
 	);
 });

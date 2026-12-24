@@ -21,6 +21,14 @@ static PAIRED_SHELL: LazyLock<Value> = LazyLock::new(|| {
 });
 use tokio::task::JoinSet;
 
+/// What a page's call is handed besides its arguments.
+#[derive(Default)]
+struct Landed {
+    bytes: Option<Vec<u8>>,
+    /// The upload the call names, kept until this goes.
+    claim: Option<crate::ipc::fs::Claim>,
+}
+
 fn forbidden(reason: &str) -> Fault {
     Fault::new("web_forbidden", reason)
 }
@@ -297,6 +305,8 @@ impl Services {
             landed?;
             return Err(Fault::cancelled());
         }
+        // The upload stays for as long as the call that reads it.
+        let Landed { bytes, claim } = landed?;
         if charge.is_some() && member(&cfg["channels"]["rpc"], ch) {
             let tab = match args[0]["tabId"].as_str() {
                 Some(tab) => Some(tab.to_owned()),
@@ -311,7 +321,9 @@ impl Services {
         }
         let mut params = json!({"caller":caller,"channel":ch,"dir":event["dir"]});
         params["args"] = args;
-        let reply = self.call_bin("ipc.call", &params, landed?).await?;
+        let reply = self.call_bin("ipc.call", &params, bytes).await;
+        drop(claim);
+        let reply = reply?;
         let mut result: Value =
             serde_json::from_str(reply.result.get()).map_err(Fault::internal)?;
         let Some(value) = result.get_mut("value") else {
@@ -347,14 +359,25 @@ impl Services {
             // desktop handle as soon as its native file has been resolved.
             let url = value["url"].take();
             let opened = self.call("fs.media.open", json!({"url":url})).await;
-            crate::fs::media::release(Some(&url), window);
+            // A file on another paired computer keeps its handle until the blob goes.
+            let peer = url
+                .as_str()
+                .filter(|url| crate::fs::media::peer_file(url).is_some());
+            if peer.is_none() {
+                crate::fs::media::release(Some(&url), window);
+            }
             let opened = opened?;
             if opened["status"] != 200 {
                 return Err(Fault::new("file_not_found", "Media unavailable"));
             }
-            let source = match opened["file"]["path"].as_str() {
-                Some(path) => blobs::Source::File(path.into()),
-                None => blobs::Source::Bytes(Default::default()),
+            let source = match (opened["file"]["path"].as_str(), peer) {
+                (Some(path), _) => blobs::Source::File(path.into()),
+                (None, Some(url)) => {
+                    blobs::open(&self.profile)
+                        .set_media_opener(std::sync::Arc::new(crate::ipc::fs::PeerMedia));
+                    blobs::Source::Media(url.to_owned())
+                }
+                (None, None) => blobs::Source::Bytes(Default::default()),
             };
             value["url"] = json!(self.blob(
                 device,
@@ -400,14 +423,14 @@ impl Services {
         .await
     }
 
-    async fn land(&self, device: &str, ch: &Value, args: &mut Value) -> R<Option<Vec<u8>>> {
+    async fn land(&self, device: &str, ch: &Value, args: &mut Value) -> R<Landed> {
         let ipc = &config()["ipc"];
         if *ch == ipc["FS_UPLOAD_TO_HOST"] {
             let upload = args[0]["upload"]
                 .as_str()
                 .ok_or_else(|| Fault::new("invalid_path", "No uploaded file named"))?;
-            let bytes = uploads::open(&self.profile)
-                .take(device, upload)
+            let claimed = uploads::open(&self.profile)
+                .claim(device, upload)
                 .await
                 .map_err(|_| {
                     Fault::new(
@@ -415,16 +438,23 @@ impl Services {
                         "The file is no longer on the computer; attach it again",
                     )
                 })?;
-            args[0].as_object_mut().unwrap().remove("upload");
-            args[0]["data"] = json!({"$binRef":[0,bytes.len()]});
-            return Ok(Some(bytes));
+            let fields = args[0].as_object_mut().unwrap();
+            fields.remove("upload");
+            fields.remove("part");
+            // The handler reads the file from disk; it is never held whole.
+            let claim = crate::ipc::fs::claim_upload(claimed);
+            fields.insert("claim".into(), json!(claim.name()));
+            return Ok(Landed {
+                bytes: None,
+                claim: Some(claim),
+            });
         }
         if *ch == ipc["FS_MEDIA_RELEASE"] {
             if let Some(url) = args[0].as_str() {
                 blobs::open(&self.profile).release(device, url);
             }
             *args = json!([]);
-            return Ok(None);
+            return Ok(Landed::default());
         }
         let mut blocks = Vec::new();
         collect_images(args, 0, &mut blocks);
@@ -470,7 +500,7 @@ impl Services {
                 })?;
             }
         }
-        Ok(None)
+        Ok(Landed::default())
     }
 
     fn blob(
@@ -501,6 +531,7 @@ impl Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[tokio::test]
     async fn paired_pages_merge_preferences_and_charge_one_ledger() {
@@ -546,6 +577,41 @@ mod tests {
         assert_eq!(usage["requests"], 0);
         assert_eq!(usage["tokens"], 7);
         store.flush().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_upload_a_cancelled_call_named_is_let_go() {
+        let profile = tempfile::tempdir().unwrap();
+        let store = uploads::open(profile.path());
+        let services = Services::new(
+            crate::server::Events::capture().0,
+            profile.path().to_owned(),
+            json!({}),
+            &tokio::sync::mpsc::unbounded_channel().0,
+        );
+        let channel = config()["ipc"]["FS_UPLOAD_TO_HOST"].clone();
+        let send = async || {
+            let bytes = b"whole file".to_vec();
+            let kept = store
+                .store(now(), uploads::Limits::default(), "phone", "a.txt", bytes)
+                .await
+                .unwrap_or_else(|_| panic!("not stored"));
+            // A page cannot name a claim of its own.
+            let args = json!([{"tabId":"t","name":"a.txt","upload":kept.path,"claim":"mine"}]);
+            (kept.path, args)
+        };
+        let (path, mut args) = send().await;
+        let landed = services.land("phone", &channel, &mut args).await.unwrap();
+        let claim = landed.claim.as_ref().unwrap().name().to_owned();
+        assert_eq!(args[0]["claim"], claim);
+        assert!(crate::ipc::fs::claimed(&claim) && Path::new(&path).exists());
+        // Cancelled, timed out or dropped before the call took it: nothing of it stays.
+        drop(landed);
+        assert!(!crate::ipc::fs::claimed(&claim) && !Path::new(&path).exists());
+        // Another device's upload is not there to claim.
+        let (path, mut args) = send().await;
+        assert!(services.land("other", &channel, &mut args).await.is_err());
+        assert!(Path::new(&path).exists());
     }
 
     #[test]

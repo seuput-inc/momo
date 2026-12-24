@@ -31,7 +31,7 @@ export function Model3DFileView({ path, tabId }: { path: string; tabId: string |
 	const model = (
 		<div className="h-full overflow-hidden [container-type:size]" data-viewer="model3d">
 			<A2uiSurface
-				className="[&_[data-a2ui-model3d-frame]]:h-[100cqh]! [&_[data-a2ui-model3d-frame]]:max-h-none"
+				className="[&_[data-a2ui-model3d-frame]]:h-[100cqh]! [&_[data-a2ui-model3d-frame]]:max-h-none [&_[data-a2ui-model3d-frame]]:border-0"
 				fallback={<ViewerLoading />}
 				key={`${tabId ?? ""}\0${path}`}
 				messages={messages}

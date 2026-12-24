@@ -1,31 +1,32 @@
-//! Paired attachments stay in RAM until the last ordered part goes to the ordinary upload store.
+//! An attachment sent in ordered parts, by a paired computer to a tab it runs here or by this computer's own page. Each
+//! part goes to the file as it arrives (`uploads::Draft`), so a video of any length costs one part of memory. The sender
+//! waits for a part's answer before it sends the next; one that stops for [`IDLE`] loses what arrived.
 use momo_base::relock::Relock;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::clock;
 use crate::server::{Answer, Call, Fault, Reply, at_once};
-use crate::web::uploads;
+use crate::web::deps::UploadFailure;
+use crate::web::uploads::{self, Draft};
 
-const PER_DEVICE: usize = 2;
+/// Files on their way at once from one device.
+const PER_DEVICE: usize = 8;
 const IDLE: Duration = Duration::from_secs(120);
 
 type Key = (u64, String, String); // host service, authenticated device, sender's upload id
 
-#[derive(Default)]
-struct Parts {
-    chunks: Vec<Vec<u8>>,
-    size: usize,
-    next: u64,
-}
-
 struct Waiting {
-    parts: Parts,
-    timer: clock::Timer,
+    /// None before the first byte and while a part is being written.
+    draft: Option<Draft>,
+    /// The part expected next; none while one is being written.
+    next: Option<u64>,
+    timer: Option<clock::Timer>,
     token: u64,
 }
 
@@ -37,101 +38,225 @@ fn waiting() -> MutexGuard<'static, HashMap<Key, Waiting>> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Part {
-    owner: u64,
-    device_id: String,
-    upload: String,
-    index: u64,
-    last: bool,
-    user_data: Option<serde::de::IgnoredAny>,
+pub struct Part {
+    /// The host service the paired computer talks to, or the window here.
+    pub owner: u64,
+    pub device_id: String,
+    /// The sender's name for this file.
+    pub upload: String,
+    pub index: u64,
+    pub last: bool,
+    #[serde(default)]
+    pub name: String,
+    pub user_data: Option<std::path::PathBuf>,
 }
 
-// Claim the part in stdio order. No disk work or whole-file copy holds the read loop.
+fn refused(failure: UploadFailure) -> Fault {
+    match uploads::error_code(failure.status) {
+        Some(code) => Fault::new(code, failure.message),
+        None => Fault::new("upload_refused", failure.message),
+    }
+}
+
+/// The entry of a part being written: gone when the write fails or its request is dropped.
+struct Writing {
+    key: Key,
+    token: u64,
+    kept: bool,
+}
+
+impl Writing {
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        if !self.kept {
+            let mut held = waiting();
+            if held.get(&self.key).is_some_and(|e| e.token == self.token) {
+                held.remove(&self.key);
+            }
+        }
+    }
+}
+
 pub(super) fn receive(mut call: Call) -> Answer {
     let part: Part = match call.params() {
         Ok(part) => part,
         Err(e) => return at_once(Err(e)),
     };
+    let bytes = call.bin.take().unwrap_or_default();
+    let answer = accept(part, bytes);
+    Box::pin(async move { Reply::json(&answer.await?) })
+}
+
+type Accepted = Pin<Box<dyn Future<Output = Result<Value, Fault>> + Send>>;
+
+/// One part: `{received}` with the bytes so far, or `{path, name, size}` after the last. The part is claimed before
+/// this returns, in the order parts came; no disk work holds the caller.
+pub fn accept(part: Part, bytes: Vec<u8>) -> Accepted {
     let key = (part.owner, part.device_id, part.upload);
-    let mut held = waiting();
-    let previous = held.remove(&key).map(|entry| {
-        entry.timer.cancel();
-        entry.parts
-    });
-    if part.index != previous.as_ref().map_or(0, |p| p.next) {
-        return at_once(Err(Fault::new(
-            "invalid_path",
-            "A part of this file arrived out of order; attach it again",
-        )));
-    }
-    if previous.is_none()
-        && !part.last
-        && held.keys().filter(|k| k.0 == key.0 && k.1 == key.1).count() >= PER_DEVICE
-    {
-        return at_once(Err(Fault::new(
-            "upload_refused",
-            "Too many files are on their way from this device; try again later",
-        )));
-    }
-    let mut parts = previous.unwrap_or_default();
-    let chunk = call.bin.take().unwrap_or_default();
-    parts.size += chunk.len();
-    if parts.size > uploads::FILE_MAX_BYTES as usize {
-        return at_once(Err(Fault::new("file_too_large", "file too large")));
-    }
-    // Bound allocation overhead even if a peer sends the file a byte at a time.
-    if !chunk.is_empty() {
-        if let Some(tail) = parts.chunks.last_mut()
-            && tail.len() + chunk.len() <= 4096
-        {
-            tail.extend_from_slice(&chunk);
-        } else {
-            parts.chunks.push(chunk);
+    let token = super::next_id();
+    let draft = {
+        let mut held = waiting();
+        let others = || {
+            held.keys()
+                .filter(|k| k.0 == key.0 && k.1 == key.1 && **k != key)
+                .count()
+        };
+        if part.index == 0 && !part.last && others() >= PER_DEVICE {
+            return refuse(Fault::new(
+                "upload_refused",
+                "Too many files are on their way from this device; try again later",
+            ));
         }
-    }
-    if !part.last {
-        let size = parts.size;
-        parts.next += 1;
-        let token = super::next_id();
-        let expiring = key.clone();
-        let timer = clock::after(IDLE, move || {
-            let mut held = waiting();
-            if held.get(&expiring).is_some_and(|e| e.token == token) {
-                held.remove(&expiring);
-            }
-        });
+        let previous = held.remove(&key);
+        let expected = previous.as_ref().map_or(Some(0), |entry| entry.next);
+        if expected != Some(part.index) {
+            return refuse(Fault::new(
+                "invalid_path",
+                "A part of this file arrived out of order; attach it again",
+            ));
+        }
         held.insert(
-            key,
+            key.clone(),
             Waiting {
-                parts,
-                timer,
+                draft: None,
+                next: None,
+                timer: None,
                 token,
             },
         );
-        return at_once(Reply::json(&json!({"received": size})));
-    }
-    drop(held);
-    if part.user_data.is_none() {
-        return at_once(Err(Fault::new(
-            "unsupported",
-            "This computer does not take attached files",
-        )));
-    }
+        previous.and_then(|entry| {
+            if let Some(timer) = entry.timer {
+                timer.cancel();
+            }
+            entry.draft
+        })
+    };
+    let writing = Writing {
+        key,
+        token,
+        kept: false,
+    };
     Box::pin(async move {
-        call.bin = match parts.chunks.len() {
-            0 | 1 => parts.chunks.pop(),
-            _ => Some(
-                tokio::task::spawn_blocking(move || parts.chunks.concat())
-                    .await
-                    .map_err(Fault::internal)?,
-            ),
+        let Some(user_data) = part.user_data else {
+            return Err(Fault::new(
+                "unsupported",
+                "This computer does not take attached files",
+            ));
         };
-        uploads::store(call)
-            .await
-            .map_err(|error| match error.code.as_ref() {
-                "upload_413" => Fault::new("file_too_large", error.message),
-                code if code.starts_with("upload_") => Fault::new("upload_refused", error.message),
-                _ => error,
-            })
+        let mut draft = match draft {
+            Some(draft) => draft,
+            None => uploads::open(&user_data)
+                .begin(
+                    momo_base::clock::now_ms() as i64,
+                    uploads::Limits::default(),
+                    &writing.key.1,
+                    &part.name,
+                    0,
+                )
+                .await
+                .map_err(refused)?,
+        };
+        if !bytes.is_empty() {
+            draft.write(bytes).await.map_err(refused)?;
+        }
+        if part.last {
+            let upload = draft.finish().await.map_err(refused)?;
+            return Ok(json!({ "path": upload.path, "name": upload.name, "size": upload.size }));
+        }
+        let size = draft.size();
+        let expiring = writing.key.clone();
+        let timer = clock::after(IDLE, move || {
+            let mut held = waiting();
+            let gone = held
+                .get(&expiring)
+                .is_some_and(|e| e.token == token)
+                .then(|| held.remove(&expiring));
+            // Its file is removed without the lock.
+            drop(held);
+            drop(gone);
+        });
+        waiting().insert(
+            writing.key.clone(),
+            Waiting {
+                draft: Some(draft),
+                next: Some(part.index + 1),
+                timer: Some(timer),
+                token,
+            },
+        );
+        writing.keep();
+        Ok(json!({ "received": size }))
     })
+}
+
+fn refuse(fault: Fault) -> Accepted {
+    Box::pin(std::future::ready(Err(fault)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::{Events, Scope};
+
+    async fn send(
+        profile: &std::path::Path,
+        upload: &str,
+        index: u64,
+        last: bool,
+        bytes: &[u8],
+    ) -> Result<serde_json::Value, Fault> {
+        let params = json!({
+            "owner": 9001, "deviceId": "mac", "upload": upload, "index": index, "last": last,
+            "name": "clip.mov", "userData": profile,
+        });
+        let reply = receive(Call {
+            params: serde_json::value::to_raw_value(&params).unwrap(),
+            bin: Some(bytes.to_vec()),
+            scope: Scope::detached(),
+            events: Events::capture().0,
+        })
+        .await?;
+        Ok(serde_json::from_str(reply.result.get()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn ordered_parts_make_one_file_and_a_part_out_of_order_ends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = |index, last, bytes| send(dir.path(), "ordered", index, last, bytes);
+        assert_eq!(part(0, false, b"ab").await.unwrap()["received"], 2);
+        assert_eq!(part(1, false, b"cd").await.unwrap()["received"], 4);
+        let done = part(2, true, b"e").await.unwrap();
+        assert_eq!(done["name"], "clip.mov");
+        assert_eq!(
+            std::fs::read(done["path"].as_str().unwrap()).unwrap(),
+            b"abcde"
+        );
+
+        let part = |index, last| send(dir.path(), "skipped", index, last, b"x");
+        part(0, false).await.unwrap();
+        assert_eq!(part(2, false).await.unwrap_err().code, "invalid_path");
+        // What arrived is gone, so the next part has nothing to follow.
+        assert_eq!(part(1, true).await.unwrap_err().code, "invalid_path");
+        assert!(!waiting().keys().any(|key| key.2 == "skipped"));
+    }
+
+    #[tokio::test]
+    async fn a_device_has_a_bounded_number_of_files_on_their_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..=PER_DEVICE).map(|n| format!("many-{n}")).collect();
+        for name in &names[..PER_DEVICE] {
+            send(dir.path(), name, 0, false, b"x").await.unwrap();
+        }
+        let over = send(dir.path(), &names[PER_DEVICE], 0, false, b"x").await;
+        assert_eq!(over.unwrap_err().code, "upload_refused");
+        for name in &names[..PER_DEVICE] {
+            send(dir.path(), name, 1, true, b"y").await.unwrap();
+        }
+        assert!(!waiting().keys().any(|key| key.2.starts_with("many-")));
+    }
 }

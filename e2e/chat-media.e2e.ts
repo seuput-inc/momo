@@ -4,8 +4,8 @@
  * project, reads the clip and the PNG back (stock read's `details.mediaPath`),
  * speaks the MP3 with tts ("Saved … to out/tone.mp3"), and its reply embeds the
  * media and documents plus a file that is gone; a finished subagent made media of its own.
- * Players stream from main's `momo-media://` (metadata loads, the 40 MB file
- * seeks, nothing autoplays), the picture a tool already showed is not drawn
+ * Players stream from main's `momo-media://` (a video waits behind the poster its
+ * computer drew, metadata loads where there is none, the 40 MB file seeks, nothing autoplays), the picture a tool already showed is not drawn
  * twice, the PDF shows its first page, the page is drawn in an empty sandbox,
  * every card offers its place (Finder/Explorer here) and its menu, the missing
  * recording is a chip, and the subagent transcript sheet shows the same. Captures: light/dark × en/ko, a narrow window, a 2×2 split.
@@ -43,6 +43,8 @@ async function launch(
 }
 
 interface PlayerState {
+	/** A video that shows its computer's picture and has read nothing yet. */
+	poster: boolean;
 	readyState: number;
 	duration: number;
 	paused: boolean;
@@ -57,6 +59,7 @@ function playerState(player: Locator): Promise<PlayerState> {
 	return player.evaluate(element => {
 		const media = element as HTMLMediaElement;
 		return {
+			poster: media instanceof HTMLVideoElement && media.poster !== "" && media.preload === "none",
 			readyState: media.readyState,
 			duration: media.duration,
 			paused: media.paused,
@@ -64,7 +67,7 @@ function playerState(player: Locator): Promise<PlayerState> {
 			autoplay: media.autoplay,
 			loop: media.loop,
 			currentTime: media.currentTime,
-			src: media.currentSrc,
+			src: media.currentSrc || media.src,
 		};
 	});
 }
@@ -143,12 +146,15 @@ async function whyNotLoaded(player: Locator): Promise<string> {
 	return JSON.stringify(detail);
 }
 
-/** Metadata loads (duration known) through main's stream, and the player sits paused at the start. */
+/**
+ * The player sits paused at the start of main's stream: a video behind its poster, unread; otherwise with its metadata
+ * loaded (duration known).
+ */
 async function expectLoadedAndIdle(player: Locator, kind: "video" | "audio"): Promise<PlayerState> {
 	await expect
 		.poll(async () => {
 			const state = await playerState(player);
-			return state.readyState >= 1 && Number.isFinite(state.duration) && state.duration > 0;
+			return state.poster || (state.readyState >= 1 && Number.isFinite(state.duration) && state.duration > 0);
 		})
 		.toBe(true)
 		.catch(async (error: Error) => {
@@ -229,6 +235,11 @@ for (const language of variants(["en", "ko"] as const))
 				const long = playerNamed("long.mp4").locator("video");
 				await playerNamed("long.mp4").scrollIntoViewIfNeeded();
 				await expectLoadedAndIdle(long, "video");
+				await long.evaluate(element => {
+					const video = element as HTMLVideoElement;
+					video.preload = "metadata";
+				});
+				await expect.poll(async () => (await playerState(long)).duration).toBeGreaterThan(1);
 				await long.evaluate(element => {
 					(element as HTMLVideoElement).currentTime = 1;
 				});

@@ -30,6 +30,8 @@ export interface ComposerImage {
 	preview: string;
 	/** The picture's file name, when it came from a file: a missing draft picture is attached again by it. */
 	name?: string;
+	/** Where the full picture landed on the session's computer, when `content` is a smaller copy of it; never rejects. */
+	original?: Promise<string | undefined>;
 	/** The saved draft picture this one was read back from (draft-persistence.ts). */
 	draftRef?: DraftPictureRef;
 }

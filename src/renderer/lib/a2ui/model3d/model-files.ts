@@ -5,7 +5,8 @@
  *
  * A model is an agent's word, and the names inside it are whoever made the file's. So a side file (a glTF buffer or
  * picture, an OBJ's material library, an FBX or COLLADA texture) is only ever a relative path inside the model's own
- * folder with a suffix its kind allows. A scheme, an absolute path, `..`: never read. Formats whose tools write the
+ * folder with a suffix its kind allows. A scheme, an absolute path, `..`: never read. Its real path has to be in that
+ * folder too, links followed, which the computer that reads it checks (`beside` in base/src/fs/workspace.rs). Formats whose tools write the
  * artist's own absolute path (`C:\work\skin.png`) get one more try, the file of that name beside the model.
  */
 

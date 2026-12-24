@@ -417,7 +417,7 @@ describe("a bot chat on this computer or a paired host", () => {
 		expect(dialog?.getAttribute("aria-label")).toBe("result.png");
 		await act(async () => vi.dynamicImportSettled());
 		expect(dialog?.querySelector("img")?.getAttribute("alt")).toBe("result.png");
-		expect(readImage).toHaveBeenCalledWith("/repo/result.png", tabId);
+		expect(readImage).toHaveBeenCalledWith("/repo/result.png", tabId, true);
 		expect(!!dialog?.querySelector('[aria-label="Open in default app"]')).toBe(!device);
 		expect(useUiStore.getState()).toMatchObject({
 			panelVisible: panel.panelVisible,

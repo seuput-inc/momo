@@ -3,6 +3,7 @@
  */
 
 import { FS_LIST_MAX_ENTRIES, type FsTreeEntry } from "../../../../shared/ipc-types";
+import { loadChunk } from "../../../lib/chunk-load";
 import { pathMatcher } from "../../../lib/fuzzy-score";
 import type { ComposerImage } from "../../../stores/composer";
 
@@ -233,75 +234,9 @@ export function editFieldText(el: HTMLTextAreaElement, next: string): boolean {
 }
 
 /**
- * Longest side an attached picture keeps. Providers downscale anything larger
- * themselves (Anthropic's documented 1568 px), so sending more only grows the
- * IPC message, the session file and the request.
+ * The picture as an image attachment (attach-image.ts, which loads with the first picture: nothing on the phone's
+ * first screen reads one). Throws when it cannot be read or converted: the caller attaches it as a file.
  */
-export const IMAGE_MAX_SIDE = 1568;
-/** Formats re-encoded when downscaled; GIF (maybe animated) goes as it is. */
-const RESIZABLE_TYPES: Record<string, true> = { "image/png": true, "image/jpeg": true, "image/webp": true };
-/** The picture formats every provider takes (stock pi-ai's Anthropic, OpenAI and Gemini converters agree on these). */
-const MODEL_IMAGE_TYPES: Record<string, true> = { ...RESIZABLE_TYPES, "image/gif": true };
-
-function readDataUrl(blob: Blob): Promise<string> {
-	const { promise, resolve, reject } = Promise.withResolvers<string>();
-	const reader = new FileReader();
-	reader.onload = () => resolve(String(reader.result));
-	reader.onerror = () => reject(reader.error);
-	reader.readAsDataURL(blob);
-	return promise;
-}
-
-/** The picture scaled to fit {@link IMAGE_MAX_SIDE}, or null when it already fits or cannot be decoded here. */
-async function downscaled(file: File): Promise<Blob | null> {
-	if (!RESIZABLE_TYPES[file.type] || typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function")
-		return null;
-	let bitmap: ImageBitmap;
-	try {
-		bitmap = await createImageBitmap(file);
-	} catch {
-		return null;
-	}
-	try {
-		const scale = IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height);
-		if (scale >= 1) return null;
-		const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
-		const context = canvas.getContext("2d");
-		if (!context) return null;
-		context.imageSmoothingQuality = "high";
-		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-		return await canvas.convertToBlob({ type: file.type, quality: 0.9 });
-	} finally {
-		bitmap.close();
-	}
-}
-
-/** A format models take as it is: JPEG, PNG, GIF and WebP. */
-export function isModelImageType(mimeType: string): boolean {
-	return MODEL_IMAGE_TYPES[mimeType] === true;
-}
-
-/**
- * The picture as an image attachment: JPEG, PNG, GIF and WebP as they are (scaled to fit); any other format through
- * `toModel` (stock's image path in main), or as it is when there is none (a web page: the host converts it as it
- * lands). Throws when it cannot be read or converted: the caller attaches it as a file.
- */
-export async function fileToImage(
-	file: File,
-	toModel?: (image: { data: string; mimeType: string }) => Promise<{ data: string; mimeType: string }>,
-): Promise<ComposerImage> {
-	if (!isModelImageType(file.type) && toModel) {
-		const raw = await readDataUrl(file);
-		const converted = await toModel({ data: raw.slice(raw.indexOf(",") + 1), mimeType: file.type });
-		return {
-			content: { type: "image", data: converted.data, mimeType: converted.mimeType },
-			preview: `data:${converted.mimeType};base64,${converted.data}`,
-		};
-	}
-	const blob = (await downscaled(file)) ?? file;
-	const dataUrl = await readDataUrl(blob);
-	return {
-		content: { type: "image", data: dataUrl.slice(dataUrl.indexOf(",") + 1), mimeType: blob.type || "image/png" },
-		preview: dataUrl,
-	};
+export async function attachedImage(file: File, keep: (file: File) => Promise<string>): Promise<ComposerImage> {
+	return (await loadChunk(() => import("./attach-image"))).attachedImage(file, keep);
 }

@@ -21,11 +21,11 @@ import type {
 } from "../../shared/rpc-types";
 import { GUI_WORKTREE_BRANCH_PREFIX } from "../../shared/worktree-branch";
 import { fileTextAttachment, intakeComposerFiles } from "../components/layout/composer/composer-files";
-import { fileToImage } from "../components/layout/composer/input-area-utils";
+import { attachedImage } from "../components/layout/composer/input-area-utils";
 import { type InlineFailure, inlineFailure } from "../lib/error-detail";
 import { translate } from "../lib/i18n";
+import { nameOriginals } from "../lib/prompt-images";
 import { createTabRpc, type TabRpc } from "../lib/tab-rpc";
-import { webRuntime } from "../web/runtime";
 import { withoutKey } from "./store-collections";
 import { ensureTabRuntime } from "./tab-runtime";
 import { type SessionTab, useTabsStore } from "./tabs";
@@ -147,23 +147,28 @@ async function firstMessage(
 ): Promise<{ text: string; images: ImageContent[] }> {
 	const { prompt, files, device } = task.request;
 	if (files.length === 0) return { text: prompt, images: [] };
+	const sendToHost = async (file: File) => {
+		const sent = await window.omp.fs.uploadToHost(tabId, file);
+		if (sent.ok && sent.path) return sent.path;
+		throw new Error(sent.error ?? translate("newTask.fileNotSent", { name: file.name }));
+	};
 	const intake = await intakeComposerFiles(files, {
 		cwd,
 		pathFor: file => window.omp.fs.pathForFile(file),
 		remote: device !== undefined,
-		sendToHost: async file => {
-			const sent = await window.omp.fs.uploadToHost(tabId, file);
-			if (sent.ok && sent.path) return sent.path;
-			throw new Error(sent.error ?? translate("newTask.fileNotSent", { name: file.name }));
-		},
+		sendToHost,
 	});
 	for (const rejected of intake.rejected)
 		toast({
 			variant: "warning",
 			message: rejected.message ?? translate("newTask.fileNotSent", { name: rejected.name }),
 		});
-	const images = await Promise.all(
-		intake.images.map(file => fileToImage(file, webRuntime() ? undefined : window.omp.fs.imageToModel)),
+	const keep = async (file: File) => (!device && (await window.omp.fs.pathForFile(file))) || sendToHost(file);
+	const pictures = await Promise.all(intake.images.map(file => attachedImage(file, keep)));
+	const images = pictures.map(picture => ({ ...picture.content }));
+	await nameOriginals(
+		images,
+		pictures.map(picture => picture.original),
 	);
 	const text = [
 		prompt,
@@ -172,7 +177,7 @@ async function firstMessage(
 	]
 		.filter(part => part.trim())
 		.join("\n\n");
-	return { text, images: images.map(image => image.content) };
+	return { text, images };
 }
 
 async function runStep(id: string, step: NewTaskStepId): Promise<void> {

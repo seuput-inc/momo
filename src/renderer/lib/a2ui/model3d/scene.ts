@@ -133,6 +133,11 @@ const VIEW_DIRECTIONS: Record<Model3dView, Vector3> = {
 	// A three-quarter view from above.
 	iso: new Vector3(1, 0.55, 1).normalize(),
 };
+/** The strip the viewer's bars lie over (Model3DViewer.tsx), in CSS pixels: the toolbar, then a clip's timeline. */
+const BAR_STRIP = 52;
+/** A low frame keeps this share of its height for the model at least. */
+const BAR_STRIP_SHARE = 0.25;
+
 /** Room around the model's bounding sphere in the frame. */
 const FIT_MARGIN = 1.12;
 const MAX_PIXEL_RATIO = 2;
@@ -218,6 +223,8 @@ export class ModelStage implements Stage {
 	/** The person moved the camera: a resize keeps their view instead of framing the model again. */
 	private touched = false;
 	private framed = false;
+	/** How much of the frame's foot the bars take. */
+	private strip = 0;
 	/** The person pressed the model, so the wheel zooms it until the pointer leaves. */
 	private engaged = false;
 	private immersive = false;
@@ -527,8 +534,11 @@ export class ModelStage implements Stage {
 	/** Set the limits for the model and viewport. A restored manual view keeps its zoom and pan. */
 	private frameModel(direction?: Vector3): void {
 		const { center, radius } = this.bounds;
-		const vertical = MathUtils.degToRad(this.camera.fov) / 2;
-		const horizontal = Math.atan(Math.tan(vertical) * this.camera.aspect);
+		// The model is centered in the room above the bars (`resize`), which is lower than the frame.
+		const clear = 1 - this.strip / Math.max(this.host.clientHeight, 1);
+		const half = Math.tan(MathUtils.degToRad(this.camera.fov) / 2);
+		const vertical = Math.atan(half * clear);
+		const horizontal = Math.atan(half * this.camera.aspect);
 		const distance = (radius / Math.sin(Math.min(vertical, horizontal))) * FIT_MARGIN;
 		if (direction) {
 			this.camera.position.copy(center).addScaledVector(direction, distance);
@@ -548,7 +558,9 @@ export class ModelStage implements Stage {
 		const height = this.host.clientHeight;
 		if (this.disposed || !width || !height) return;
 		this.renderer.setSize(width, height, false);
+		this.strip = Math.min(BAR_STRIP * (this.clips.length ? 2 : 1), height * BAR_STRIP_SHARE);
 		this.camera.aspect = width / height;
+		this.camera.setViewOffset(width, height, 0, this.strip / 2, width, height);
 		// A model that turns by itself keeps the side it shows; only its distance follows the new shape.
 		if (!this.touched) {
 			this.frameModel(this.camera.position.clone().sub(this.controls.target).normalize());

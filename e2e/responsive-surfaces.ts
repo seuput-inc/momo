@@ -1468,6 +1468,19 @@ export const SURFACES: readonly Surface[] = [
 		parity: { session: "reply" },
 	},
 	{
+		id: "reply-model",
+		area: "A",
+		title: "A 3D model a reply embeds, turning in its card with nothing pressed",
+		open: async page => {
+			await showTurn(page, "fixture reply media");
+			await showInReply(page, page.locator('.markdown-body [data-file-card="model3d"]').first());
+		},
+		ready: '.markdown-body [data-file-card="model3d"] [data-a2ui-model3d-stage] canvas',
+		settle: 900,
+		when: () => false,
+		parity: { session: "reply" },
+	},
+	{
 		id: "reply-video-preview",
 		area: "A",
 		title: "Video preview opened from the filename under a reply's player",

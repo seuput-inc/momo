@@ -135,6 +135,24 @@ const pasted = await intakeComposerFiles([clipboard], options);
 assert.deepEqual(pasted.texts, [{ name: "report.txt", content: "clipboard text" }]);
 assert.deepEqual(pasted.rejected, []);
 assert.equal(uploads.length, 2);
+// Every byte crosses alike both ways, by the web view's own base64 and, where it has none (macOS 14's), by ours.
+const bytes = Uint8Array.from({ length: 70_001 }, (_, i) => i % 251);
+const crossed = async () => {
+	await page.omp.fs.uploadToHost("tab-1", new File([bytes], "clip.mov"));
+	const { $bin } = uploads.at(-1)?.data ?? { $bin: "" };
+	assert.equal($bin, Buffer.from(bytes).toString("base64"));
+	let read: unknown;
+	const stop = page.omp.prefs.onChanged((data: unknown) => {
+		read = data;
+	});
+	await page.__ompTauriPush(7, { channel: IPC_EVENTS.PREFS_CHANGED, args: [{ part: { $bin } }] });
+	stop();
+	assert.deepEqual((read as { part: Uint8Array }).part, bytes);
+};
+await crossed();
+Reflect.deleteProperty(Uint8Array.prototype, "toBase64");
+Reflect.deleteProperty(Uint8Array, "fromBase64");
+await crossed();
 // A subframe (Tauri injects the script into every frame on Windows) installs nothing and invokes nothing.
 const subframe: Record<string, unknown> = { ...context, top: {}, omp: undefined, __ompTauriPush: undefined };
 subframe.window = subframe;

@@ -26,6 +26,8 @@ describe("chat media kinds", () => {
 		expect(chatReferenceKind("src/app.ts")).toBeNull();
 		expect(chatReferenceKind("dist/app.zip")).toBe("file");
 		expect(chatReferenceKind("Momo.dmg")).toBe("file");
+		expect(chatReferenceKind("out/part.GLB")).toBe("model3d");
+		expect(chatReferenceKind("out/part.stl")).toBe("model3d");
 		expect(chatReferenceKind("notes.md")).toBeNull();
 	});
 
@@ -66,6 +68,18 @@ describe("tool result media", () => {
 			{ path: "/w/tone.mp3", kind: "audio" },
 		]);
 		expect(toolResultMedia("read", { path: "shot.png" }, read("/w/shot.png"))).toEqual([]);
+	});
+
+	it("shows a 3D model a tool made, by the path the call names when its backend reports none", () => {
+		expect(
+			toolResultMedia("write", { path: "a.obj" }, { content: [], details: { resolvedPath: "/w/a.obj" } }),
+		).toEqual([{ path: "/w/a.obj", kind: "model3d" }]);
+		expect(toolResultMedia("write", { file_path: "/w/b.gltf" }, { content: [] })).toEqual([
+			{ path: "/w/b.gltf", kind: "model3d" },
+		]);
+		expect(toolResultMedia("browser", {}, { details: { value: { modelPath: "/tmp/c.glb" } } })).toEqual([
+			{ path: "/tmp/c.glb", kind: "model3d" },
+		]);
 	});
 
 	it("takes a write's resolved path only when it is media", () => {

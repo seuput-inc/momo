@@ -446,9 +446,21 @@ html[data-shell="phone"] .omp-prompt-files > .omp-file-card[data-shape="card"] .
 	aspect-ratio: 5 / 2;
 }
 
-/* Keep host thumbnails at their desktop ratio. Tables and file lists need room for all four or five rows. */
-html[data-shell="phone"] .omp-prompt-files > .omp-file-card[data-shape="card"] .omp-file-card-view:has(.omp-file-card-thumbnail) {
+/* Keep host thumbnails, videos and models at their desktop ratio. Tables and file lists need room for all four or
+   five rows. */
+html[data-shell="phone"]
+	.omp-prompt-files
+	> .omp-file-card[data-shape="card"]
+	.omp-file-card-view:is([data-preview="video"], [data-preview="model3d"], :has(.omp-file-card-thumbnail)) {
 	aspect-ratio: 16 / 10;
+}
+
+html[data-shell="phone"] .omp-prompt-files > .omp-file-card[data-shape="card"]:has(> [data-live]) {
+	width: 28rem;
+}
+
+html[data-shell="phone"] .omp-prompt-files > .omp-file-card .omp-file-card-view[data-live][data-preview="model3d"] {
+	aspect-ratio: 4 / 3;
 }
 
 html[data-shell="phone"] .omp-file-card-view:is([data-preview="host"], [data-preview="csv"], [data-preview="markdown"]) {

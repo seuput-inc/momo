@@ -55,6 +55,8 @@ import { queueTurnSelection } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
 import { type FakeMic, FakeStream, installFakeMic, uninstallFakeMic } from "../../../test-support/dictation";
 import { CoordinatorModelPicker } from "../../dialogs/CoordinatorModelPicker";
+// Loaded up front: the first picture otherwise waits for its chunk, longer than a flush on a busy machine.
+import "./attach-image";
 import { preloadDictationViews } from "./ComposerUnderField";
 import { InputArea } from "./InputArea";
 import * as imageUtils from "./input-area-utils";
@@ -1908,7 +1910,7 @@ describe("InputArea file intake", () => {
 		"numbers a %s at the caret and keeps references in send order after a middle removal",
 		async source => {
 			await mount(true);
-			vi.spyOn(imageUtils, "fileToImage").mockImplementation(async file => {
+			vi.spyOn(imageUtils, "attachedImage").mockImplementation(async file => {
 				const data = btoa(await file.text());
 				return { content: { type: "image", mimeType: file.type, data }, preview: `data:image/png;base64,${data}` };
 			});
@@ -2051,7 +2053,7 @@ describe("InputArea file intake", () => {
 		const file = new File(["document"], "계약서 수정.docx");
 		await act(async () => dropFiles([file]));
 		await flush();
-		expect(upload).toHaveBeenCalledWith("t0", file);
+		expect(upload).toHaveBeenCalledWith("t0", file, expect.anything());
 		expect(document.querySelector("textarea")?.value).toBe("");
 		expect(document.querySelector("[data-draft-file-cards]")?.textContent).toContain(file.name);
 		await pressEnter(findTextarea());
@@ -2079,6 +2081,75 @@ describe("InputArea file intake", () => {
 		expect(chips()).toEqual([]);
 		expect(document.querySelector("textarea")?.value).toBe("");
 		expect(useComposerStore.getState().files).toEqual(["/up/dev/1/report.pdf"]);
+	});
+
+	it("sends a message once the files it waits for have landed, and keeps it when one did not", async () => {
+		await mountWithPaths({});
+		const uploads: PromiseWithResolvers<{ ok: boolean; path?: string; code?: string }>[] = [];
+		const signals: AbortSignal[] = [];
+		(window.omp.fs as unknown as Record<string, unknown>).uploadToHost = (
+			_tab: string,
+			_file: File,
+			options: { signal: AbortSignal; onProgress: (share: number) => void },
+		) => {
+			const upload = Promise.withResolvers<{ ok: boolean; path?: string; code?: string }>();
+			uploads.push(upload);
+			signals.push(options.signal);
+			options.onProgress(0.4);
+			return upload.promise;
+		};
+		const clip = () => new File([new Uint8Array(5 * 1024 * 1024)], "clip.mp4", { type: "video/mp4" });
+		const chip = () => document.querySelector("[data-upload-chip]");
+		await typeInto(findTextarea(), "what happens here?");
+		await act(async () => dropFiles([clip()]));
+		await flush();
+		expect(chip()?.textContent).toContain("40%");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(steer).not.toHaveBeenCalled();
+		await act(async () => uploads[0]?.resolve({ ok: true, path: "/up/clip.mp4" }));
+		await flush();
+		expect(steer.mock.calls[0]?.[0]).toBe("what happens here?\n@/up/clip.mp4");
+
+		await typeInto(findTextarea(), "and here?");
+		await act(async () => dropFiles([clip()]));
+		await flush();
+		await pressEnter(findTextarea());
+		await act(async () => uploads[1]?.resolve({ ok: false, code: "disk_full" }));
+		await flush();
+		expect(steer).toHaveBeenCalledTimes(1);
+		expect(document.querySelector("textarea")?.value).toBe("and here?");
+		expect(useToastStore.getState().toasts.map(entry => entry.message)).toContain(
+			translate("input.files.localDiskFull", { name: "clip.mp4" }),
+		);
+
+		useToastStore.setState({ toasts: [] });
+		await act(async () => dropFiles([clip()]));
+		await flush();
+		await click(chip()?.querySelector("button") as unknown as TestElement);
+		expect(signals[2]?.aborted).toBe(true);
+		await act(async () => uploads[2]?.reject(signals[2]?.reason));
+		await flush();
+		expect(chip()).toBeNull();
+		expect(useToastStore.getState().toasts).toEqual([]);
+	});
+
+	it("names the full picture behind a smaller copy as the message goes", async () => {
+		await mount(true);
+		const original = Promise.withResolvers<string>();
+		vi.spyOn(imageUtils, "attachedImage").mockResolvedValue({
+			content: { type: "image", mimeType: "image/jpeg", data: "AAAA" },
+			preview: "data:image/jpeg;base64,AAAA",
+			original: original.promise,
+		});
+		await act(async () => dropFiles([new File(["x"], "shot.png", { type: "image/png" })]));
+		await flush();
+		await pressEnter(findTextarea());
+		await flush();
+		expect(prompt).not.toHaveBeenCalled();
+		await act(async () => original.resolve("/up/shot.png"));
+		await flush();
+		expect(prompt.mock.calls[0]?.[1]).toMatchObject([{ data: "AAAA", path: "/up/shot.png" }]);
 	});
 
 	it("says why a file was not sent, once, and inserts nothing for it", async () => {

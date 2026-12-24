@@ -33,10 +33,7 @@ it("every window.omp call and subscription agrees with native ownership and pair
 	async function visit(group: object) {
 		for (const method of Object.values(group) as unknown[]) {
 			if (typeof method === "function") {
-				await method(
-					{ type: "get_state", command: { type: "get_state" } },
-					{ arrayBuffer: async () => new ArrayBuffer(0) },
-				);
+				await method({ type: "get_state", command: { type: "get_state" } }, new File([], "empty.txt"));
 			} else if (method && typeof method === "object") await visit(method);
 		}
 	}

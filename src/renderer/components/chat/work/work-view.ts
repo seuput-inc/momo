@@ -10,7 +10,7 @@ import { callIdOfEntryKey, type ToolEntry } from "../../../stores/tools";
 import { toolDiffStats } from "../../tools/diff-stats";
 import { asPerFileResults, workFilePathKey } from "../../tools/edit-args";
 import { getToolHeader } from "../../tools/index";
-import { type ChatMediaKind, toolResultMedia } from "../../tools/media/chat-media";
+import { type ToolMediaKind, toolResultMedia } from "../../tools/media/chat-media";
 import { normalizeYieldData } from "../../tools/renderers/task-render-utils";
 import { type BackgroundJobVerdict, exitCodeOf, waitedJobVerdicts } from "../completion-events";
 import { isInterruptedError } from "./WorkStatus";
@@ -199,10 +199,10 @@ function imageCaption(label: string): string {
 	return label.split(/[\\/]/).at(-1) ?? label;
 }
 
-/** An audio or video file the work wrote, recorded or read back; the row plays it in place. */
+/** An audio, video or 3D model file the work wrote, recorded or read back; the row shows it in place. */
 export interface WorkMediaOutcome {
 	path: string;
-	kind: ChatMediaKind;
+	kind: ToolMediaKind;
 }
 
 /** A skill the work used: read (`skill://<name>…`, `…/skills/<name>/SKILL.md`) or named by a `skill-prompt` message; one per name. */

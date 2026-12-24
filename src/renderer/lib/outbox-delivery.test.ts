@@ -2,7 +2,7 @@
  * What a person sends while the link to the computer is down waits in the outbox (stores/outbox.ts) and goes once
  * the link is back (lib/outbox-delivery.ts): in order, each once, and never silently dropped.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { IpcOpenExtensionRequest } from "../../shared/ipc-types";
 import type { ExtensionUIRequest, RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import type { ExtensionUiStore } from "../stores/extension-ui";
@@ -179,6 +179,127 @@ describe("outbox delivery", () => {
 		]);
 		expect(commandForTab.mock.calls.find(([, command]) => command.type === "prompt")?.[1]).toMatchObject({
 			streamingBehavior: "steer",
+		});
+	});
+
+	describe("the full pictures of a held message", () => {
+		const copy = { type: "image" as const, mimeType: "image/jpeg", data: "AQ==" };
+		const sentPaths = () =>
+			commandForTab.mock.calls.flatMap(([, command]) =>
+				command.type === "prompt" ? [command.images?.map(image => image.path)] : [],
+			);
+
+		it("go with it by path, one that landed before a reload too", async () => {
+			const first = await page();
+			const landed = Promise.withResolvers<string | undefined>();
+			first.holdMessage(first.tab, { text: "look", images: [copy, copy] }, [undefined, landed.promise]);
+			landed.resolve("/up/b.png");
+			await vi.waitFor(() =>
+				expect(first.useOutboxStore.getState().items[0]?.send).toMatchObject({
+					images: [copy, { ...copy, path: "/up/b.png" }],
+				}),
+			);
+			const second = await page();
+			setLink("open");
+			stop = second.installOutboxDelivery();
+			await vi.waitFor(() => expect(second.useOutboxStore.getState().items).toEqual([]));
+			expect(sentPaths()).toEqual([[undefined, "/up/b.png"]]);
+		});
+
+		it("name a message too large for the browser's store without losing it or bringing a sent one back", async () => {
+			const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
+			holdMessage(tab, { text: "sent by another window", images: [] });
+			holdMessage(tab, { text: "small", images: [] });
+			const setItem = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+				if (value.length > 1000) throw new DOMException("full", "QuotaExceededError");
+				stored.set(key, value);
+			});
+			onTestFinished(() => setItem.mockRestore());
+			const landed = Promise.withResolvers<string | undefined>();
+			const large = { ...copy, data: "A".repeat(2000) };
+			holdMessage(tab, { text: "large", images: [large] }, [landed.promise]);
+			const { items, patch, reload } = useOutboxStore.getState();
+			const waiting = () =>
+				useOutboxStore.getState().items.map(({ send }) => (send.kind === "message" ? send.text : send.kind));
+			expect(useOutboxStore.getState().saved).toBe(false);
+
+			landed.resolve("/up/large.png");
+			await vi.waitFor(() =>
+				expect(useOutboxStore.getState().items[2]?.send).toMatchObject({
+					images: [{ ...large, path: "/up/large.png" }],
+				}),
+			);
+			expect(waiting()).toEqual(["sent by another window", "small", "large"]);
+
+			// Another window sends the first one, which this window had changed without being able to store that.
+			patch(items[0].id, { tried: true });
+			stored.set("omp.outbox.v1", JSON.stringify([items[1]]));
+			reload();
+			expect(waiting()).toEqual(["small", "large"]);
+
+			setLink("open");
+			stop = installOutboxDelivery();
+			await vi.waitFor(() => expect(useOutboxStore.getState().items).toEqual([]));
+			expect(sentPrompts().map(sent => sent.message)).toEqual(["small", "large"]);
+			expect(sentPaths()).toEqual([[], ["/up/large.png"]]);
+			expect(useOutboxStore.getState().saved).toBe(true);
+			expect(stored.has("omp.outbox.v1")).toBe(false);
+		});
+
+		it("are waited for a while once the link is back, and hold no other session", async () => {
+			vi.useFakeTimers();
+			const { holdMessage, installOutboxDelivery, useOutboxStore, useTabsStore, tab } = await page();
+			const other = { ...tab, id: "t2", sessionId: "s2" } as SessionTab;
+			useTabsStore.setState({ tabs: [tab, other] });
+			const landed = Promise.withResolvers<string | undefined>();
+			holdMessage(tab, { text: "one", images: [copy] }, [landed.promise]);
+			holdMessage(tab, { text: "two", images: [copy] }, [Promise.withResolvers<undefined>().promise]);
+			holdMessage(other, { text: "elsewhere", images: [] });
+			setLink("open");
+			stop = installOutboxDelivery();
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(sentPrompts().map(sent => sent.message)).toEqual(["elsewhere"]);
+			landed.resolve("/up/a.png");
+			await vi.advanceTimersByTimeAsync(0);
+			expect(sentPrompts().map(sent => sent.message)).toEqual(["elsewhere", "one"]);
+			// One that never lands costs its message a wait, not the message.
+			await vi.advanceTimersByTimeAsync(34_000);
+			expect(sentPrompts().map(sent => sent.message)).toEqual(["elsewhere", "one", "two"]);
+			expect(sentPaths()).toEqual([[], ["/up/a.png"], [undefined]]);
+			expect(useOutboxStore.getState().items).toEqual([]);
+		});
+
+		it("are sent again once the link that cut them is back, and a refused one is not", async () => {
+			vi.useFakeTimers();
+			const { overLink, useTabsStore, tab } = await page();
+			const send = vi.fn(async () => "/up/a.png");
+			send.mockRejectedValueOnce(new Error("Failed to fetch"));
+			const kept = overLink(tab.id, send);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(send).toHaveBeenCalledTimes(1);
+			setLink("open");
+			await expect(kept).resolves.toBe("/up/a.png");
+			expect(linkListeners.size).toBe(0);
+
+			// The link seems up, but the call says it was not.
+			send.mockRejectedValueOnce({ ok: false, code: "remote_offline" });
+			const again = overLink(tab.id, send);
+			await vi.advanceTimersByTimeAsync(1000);
+			await expect(again).resolves.toBe("/up/a.png");
+
+			send.mockClear();
+			const full = { ok: false, code: "disk_full" };
+			send.mockRejectedValueOnce(full);
+			await expect(overLink(tab.id, send)).rejects.toBe(full);
+			expect(send).toHaveBeenCalledTimes(1);
+
+			// A closed tab ends the wait.
+			setLink("reconnecting");
+			send.mockRejectedValueOnce(new Error("Failed to fetch"));
+			const closed = expect(overLink(tab.id, send)).rejects.toThrow("Failed to fetch");
+			await vi.advanceTimersByTimeAsync(0);
+			useTabsStore.setState({ tabs: [] });
+			await closed;
 		});
 	});
 

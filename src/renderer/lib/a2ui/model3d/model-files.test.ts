@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ModelRangeReader } from "../../../../preload/tauri";
 import { IPC_COMMANDS } from "../../../../shared/ipc-types";
 import { WEB_HOST_CHANNELS } from "../../../../shared/web-host";
 import { createWebOmp, type ShimEnv } from "../../../web/shim";
@@ -158,6 +159,39 @@ describe("loadModel for a format other than glTF", () => {
 			"/art/missing.png",
 			"/art/passwd.png",
 		]);
+	});
+
+	it("names the model with every read of a side file, so its computer keeps it in the model's folder", async () => {
+		const gltf = { asset: { version: "2.0" }, buffers: [{ uri: "mesh.bin", byteLength: 4 }] };
+		installFiles({
+			"/art/crate.obj": new Uint8Array(4),
+			"/art/crate.mtl": new Uint8Array(4),
+			"/art/robot.gltf": new TextEncoder().encode(JSON.stringify(gltf)),
+			"/art/mesh.bin": new Uint8Array(4),
+		});
+		const { fs } = window.omp as unknown as { fs: ModelRangeReader };
+		const read = vi.spyOn(fs, "readModelRange");
+		await (await loadModel("/art/crate.obj", "obj", "tab")).side("crate.mtl", "material");
+		await loadModel("/art/robot.gltf", "gltf", "tab");
+		expect(read.mock.calls.map(([file, , , , model]) => [file, model])).toEqual([
+			["/art/crate.obj", undefined],
+			["/art/crate.mtl", "/art/crate.obj"],
+			["/art/robot.gltf", undefined],
+			["/art/mesh.bin", "/art/robot.gltf"],
+		]);
+	});
+
+	it("passes that model to the computer from a web page", async () => {
+		const invoke = vi.fn(async () => ({ ok: true, blobUrl: "/blob/a", size: 1, truncated: false }));
+		const transport = { invoke, send: vi.fn() };
+		const { api } = createWebOmp({ transport, fetch: async () => new Response("x") } as unknown as ShimEnv);
+		const { fs } = api as unknown as { fs: ModelRangeReader };
+		await fs.readModelRange("/art/mesh.bin", 0, 1, "tab", "/art/robot.gltf");
+		expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_COMMANDS.FS_READ_BINARY, {
+			path: "/art/mesh.bin",
+			tabId: "tab",
+			modelRange: { offset: 0, length: 1, model: "/art/robot.gltf" },
+		});
 	});
 
 	it("stops reading side files at the viewer's limits", async () => {

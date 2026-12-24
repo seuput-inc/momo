@@ -88,7 +88,7 @@ pub enum Range {
     Whole,
     /// It cannot be met (416).
     Invalid,
-    /// `start..=end`; `end` is -1 for a suffix of an empty body, as the TypeScript's arithmetic gave.
+    /// `start..=end`.
     Bytes { start: i64, end: i64 },
 }
 
@@ -114,7 +114,8 @@ pub fn parse_range(header: Option<&str>, size: u64) -> Range {
     let size_number = size as f64;
     if from.is_empty() {
         let suffix = number(to);
-        if suffix == 0.0 {
+        // An empty body has no last bytes, as `momo-media://` says of a file here (`fs/media.rs`).
+        if suffix == 0.0 || size == 0 {
             return Range::Invalid;
         }
         return Range::Bytes {
@@ -224,6 +225,9 @@ pub trait MediaOpener: Send + Sync {
         url: &'a str,
         range: Option<&'a str>,
     ) -> BoxFuture<'a, Option<MediaAnswer>>;
+
+    /// The blob is gone (released, expired, pushed out): what stands behind `url` may go too.
+    fn dropped(&self, _url: &str) {}
 }
 
 #[derive(Default)]
@@ -361,7 +365,7 @@ impl BlobStore {
         self.state().events.get_or_insert(events);
     }
 
-    /// Opens media streams with `opener` instead of asking main (a test's).
+    /// Opens media streams with `opener` instead of asking main.
     pub fn set_media_opener(&self, opener: Arc<dyn MediaOpener>) {
         self.state().opener = Some(opener);
     }
@@ -372,13 +376,15 @@ impl BlobStore {
 
     fn forget(&self, state: &mut State, token: &str) -> Option<Entry> {
         let entry = state.entries.remove(token)?;
-        if matches!(entry.source, Source::Media(_))
-            && let Some(events) = &state.events
-        {
-            events.send(
-                "web.media.drop",
-                &json!({ "userData": self.user_data, "token": token }),
-            );
+        if let Source::Media(url) = &entry.source {
+            if let Some(opener) = &state.opener {
+                opener.dropped(url);
+            } else if let Some(events) = &state.events {
+                events.send(
+                    "web.media.drop",
+                    &json!({ "userData": self.user_data, "token": token }),
+                );
+            }
         }
         Some(entry)
     }
@@ -1183,11 +1189,7 @@ mod tests {
         assert_eq!(parse_range(Some("bytes=5-500"), 10), bytes(5, 9));
         assert_eq!(parse_range(Some("bytes=-500"), 10), bytes(0, 9));
         assert_eq!(parse_range(Some("  bytes=2-3 "), 10), bytes(2, 3));
-        assert_eq!(
-            parse_range(Some("bytes=-5"), 0),
-            bytes(0, -1),
-            "a suffix of an empty body, as the TypeScript gave"
-        );
+        assert_eq!(parse_range(Some("bytes=-5"), 0), Range::Invalid);
     }
 
     #[test]

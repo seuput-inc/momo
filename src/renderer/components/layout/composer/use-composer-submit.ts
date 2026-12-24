@@ -22,7 +22,7 @@ import { clearSessionContext } from "../../../lib/messages";
 import { holdMessage, sendsHeld } from "../../../lib/outbox-delivery";
 import { danglingPasteFragment, dropReferencedPastes, expandPasteMarkers } from "../../../lib/paste-blobs";
 import { sendWithReceipt } from "../../../lib/prompt-delivery";
-import { promptImages } from "../../../lib/prompt-images";
+import { nameOriginals, promptImages } from "../../../lib/prompt-images";
 import { parseQueueShorthand, splitQueuedMessages } from "../../../lib/queue-input";
 import { parseSlashCommand } from "../../../lib/slash-command";
 import { useTabRpc } from "../../../lib/tab-rpc";
@@ -37,10 +37,19 @@ import { toast, toastError } from "../../../stores/toast";
 import { webRuntime } from "../../../web/runtime";
 import { withDraftFiles } from "./composer-files";
 
+/** The words of a draft without its pictures' numbers, which a picture that lands adds at the caret. */
+const withoutReferences = (text: string): string =>
+	text
+		.replace(/\[Image #\d+\]/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+
 export function useComposerSubmit({
 	text,
 	images,
 	sending,
+	attaching,
+	attachFailures,
 	status,
 	isStreaming,
 	queuedMessageCount,
@@ -55,6 +64,9 @@ export function useComposerSubmit({
 	text: string;
 	images: ComposerImage[];
 	sending: boolean;
+	/** Files are still on their way into the draft, and how many so far did not make it. */
+	attaching: boolean;
+	attachFailures: number;
 	status: string;
 	isStreaming: boolean;
 	queuedMessageCount: number;
@@ -77,12 +89,24 @@ export function useComposerSubmit({
 		(draft: string) => (emojiAutocomplete ? expandEmoticons(expandPasteMarkers(draft)) : expandPasteMarkers(draft)),
 		[emojiAutocomplete],
 	);
-	const heldSend = useRef<{ message: string; overrideText?: string; files: typeof files } | null>(null);
+	/** `failures` marks a send that waits for its files to land: they and the pictures' numbers change meanwhile. */
+	const heldSend = useRef<{
+		message: string;
+		overrideText?: string;
+		files: typeof files;
+		failures?: number;
+	} | null>(null);
 	const send = useCallback(
 		// `overrideText` sends a freshly computed value (voice dictation submit
 		// trigger) instead of the rendered `text` state, which lags a setText.
 		(overrideText?: string) => {
 			const message = (overrideText ?? text).trim();
+			// A file still landing belongs to this message: the send goes once it is there.
+			if (attaching) {
+				heldSend.current = { message, overrideText, files, failures: attachFailures };
+				toast({ variant: "info", message: t("input.files.sendsAfter") });
+				return;
+			}
 			if (!message && images.length === 0 && !files.length) return;
 			// The previous send is still being answered (a prompt's round trip, a `!` command's whole run): the Enter is
 			// held, not dropped, and goes out once that send settles (the effect below).
@@ -195,7 +219,11 @@ export function useComposerSubmit({
 					return;
 				}
 				rememberHistoryImages(expandedMessage, images, attachments, historyBody);
-				holdMessage(originTab, { text: expandedMessage, images: images.map(image => image.content) });
+				holdMessage(
+					originTab,
+					{ text: expandedMessage, images: images.map(image => image.content) },
+					images.map(image => image.original),
+				);
 				clearSentDraft(attachments);
 				dropReferencedPastes(message);
 				return;
@@ -306,6 +334,10 @@ export function useComposerSubmit({
 					let sent = 0;
 					let pending: AgentMessage | undefined;
 					try {
+						await nameOriginals(
+							payload,
+							images.map(image => image.original),
+						);
 						for (let index = 0; index < dispatchItems.length; index++) {
 							if (!originStillActive()) throw new Error("Tab changed during queue dispatch");
 							const item = dispatchItems[index] ?? "";
@@ -429,6 +461,10 @@ export function useComposerSubmit({
 						restoreDraft(message, previousImages, sentFiles);
 						return;
 					}
+					await nameOriginals(
+						payload,
+						previousImages.map(image => image.original),
+					);
 					const response = optimisticMessage
 						? await sendWithReceipt({
 								...receipt,
@@ -465,6 +501,8 @@ export function useComposerSubmit({
 			files,
 			setFiles,
 			sending,
+			attaching,
+			attachFailures,
 			status,
 			isStreaming,
 			queuedMessageCount,
@@ -487,11 +525,14 @@ export function useComposerSubmit({
 	latestSend.current = send;
 	useEffect(() => {
 		const held = heldSend.current;
-		if (sending || !held) return;
+		if (sending || attaching || !held) return;
 		heldSend.current = null;
-		if (held.files !== files || (held.overrideText === undefined && text.trim() !== held.message)) return;
+		const landed = held.failures !== undefined;
+		if (landed ? held.failures !== attachFailures : held.files !== files) return;
+		const words = landed ? withoutReferences : (value: string) => value.trim();
+		if (held.overrideText === undefined && words(text) !== words(held.message)) return;
 		latestSend.current(held.overrideText);
-	}, [sending, text, files]);
+	}, [sending, attaching, attachFailures, text, files]);
 
 	return send;
 }

@@ -78,7 +78,7 @@ const dataUrl =
 const readImage = vi.fn(async (_path: string) => ({ ok: true, mime: "image/png", dataUrl, size: 70 }));
 
 const stat = vi.fn(async (_path: string) => ({ ok: true, size: 100 }));
-const filePreview = vi.fn(async (_path: string) => null);
+const filePreview = vi.fn(async (_path: string) => ({ ok: false }));
 const mediaStream = vi.fn(async (path: string) => ({
 	ok: true,
 	url: `momo-media://stream/${encodeURIComponent(path)}`,
@@ -228,7 +228,7 @@ describe("rich A2UI cards", () => {
 			{ id: "unc", component: "File", path: "file://server/share/a.zip" },
 		]);
 		expect(mediaStream.mock.calls.map(([path]) => path)).toEqual(["out/first take.wav", "recording"]);
-		expect(filePreview.mock.calls.map(([path]) => path)).toEqual(["out/archive.zip"]);
+		expect(filePreview.mock.calls.map(([path]) => path).sort()).toEqual(["out/archive.zip", "recording"]);
 		expect(stat.mock.calls).toEqual([["out/archive.zip"]]);
 		expect(card.querySelector("audio[controls]")?.getAttribute("aria-label")).toBe("First take");
 		expect(card.querySelector("video[controls]")).not.toBeNull();

@@ -6,6 +6,7 @@
  */
 import { type DependencyList, useCallback, useEffect, useRef, useState } from "react";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
+import type { IpcFsFilePreviewResult } from "../../../../shared/ipc-types";
 import { type InlineFailure, inlineFailure } from "../../../lib/error-detail";
 import { useT } from "../../../lib/i18n";
 import { lastRead, rememberRead } from "../../../lib/last-read";
@@ -149,15 +150,64 @@ export function useBinaryFile(path: string, tabId: string | undefined, prefixByt
 	}, [path, tabId, prefixBytes]);
 }
 
+/** A card's picture from the computer that has the file. Never turn a URL in the answer into a request of this page's. */
+export function filePicture(preview: IpcFsFilePreviewResult | null | undefined): string | undefined {
+	return preview?.thumbnailDataUrl?.startsWith("data:image/") ? preview.thumbnailDataUrl : undefined;
+}
+
+/** What a file's card shows without its bytes: undefined while its computer reads it, null when it cannot. */
+export function useFilePreview(
+	path: string,
+	tabId: string | undefined,
+	enabled: boolean,
+): IpcFsFilePreviewResult | null | undefined {
+	const [preview, setPreview] = useState<IpcFsFilePreviewResult | null>();
+	useEffect(() => {
+		if (!enabled) return;
+		let live = true;
+		setPreview(undefined);
+		window.omp.fs.filePreview(path, tabId).then(
+			result => {
+				if (live) setPreview(result.ok ? result : null);
+			},
+			() => {
+				if (live) setPreview(null);
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [enabled, path, tabId]);
+	return preview;
+}
+
 export type ImageFileState = AsyncState<
-	{ status: "tooLarge"; size: number } | { status: "ready"; src: string; mime: string; size: number }
+	| { status: "tooLarge"; size: number }
+	| {
+			status: "ready";
+			src: string;
+			mime: string;
+			size: number;
+			/** `src` is a small copy; the file's own pixels are `width` by `height` (`useFullPicture` draws them). */
+			reduced: boolean;
+			width?: number;
+			height?: number;
+	  }
 >;
 
 export function useImageFile(path: string, tabId: string | undefined): ImageFileState {
 	return useAsyncLoad(async () => {
-		const result = await window.omp.fs.readImage(path, ...tabArg(tabId));
+		const result = await window.omp.fs.readImage(path, tabId, true);
 		if (result.ok && result.dataUrl)
-			return { status: "ready", src: result.dataUrl, mime: result.mime ?? "", size: result.size };
+			return {
+				status: "ready",
+				src: result.dataUrl,
+				mime: result.mime ?? "",
+				size: result.size,
+				reduced: result.reduced === true,
+				width: result.width,
+				height: result.height,
+			};
 		if (ipcErrorCode(result) === "image_too_large") return { status: "tooLarge", size: result.size };
 		throw result;
 	}, [path, tabId]);

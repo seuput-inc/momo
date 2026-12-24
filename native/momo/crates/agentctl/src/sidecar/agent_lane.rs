@@ -266,17 +266,64 @@ fn user_text_mut(msg: &mut Value) -> Option<&mut Value> {
 }
 
 /// A user row's text without what this lane wrapped around it on its way to the backend (the worker contract ahead
-/// of it, the bot note after it): the rows a resume or a journal reads back hold the message as it was sent.
+/// of it, the bot note after it): the rows a resume or a journal reads back hold the message as it was sent. The
+/// pictures too are the ones the person attached.
 fn without_lane_wrappers(mut msg: Value) -> Value {
-    if let Some(text) = user_text_mut(&mut msg)
-        && let Some(raw) = text.as_str()
+    let Some(raw) = user_text_mut(&mut msg).and_then(|text| text.as_str().map(str::to_owned))
+    else {
+        return msg;
+    };
+    let kept = super::bot_rules::owner_words(&raw);
+    if kept.len() == raw.len() {
+        return msg;
+    }
+    if let Some(text) = user_text_mut(&mut msg) {
+        *text = Value::String(kept.to_owned());
+    }
+    if let (_, Some(note)) = super::bot_rules::split_note(&raw)
+        && let Some(blocks) = msg["content"].as_array_mut()
     {
-        let kept = super::bot_rules::owner_words(raw);
-        if kept.len() != raw.len() {
-            *text = Value::String(kept.to_owned());
-        }
+        as_attached(blocks, note);
     }
     msg
+}
+
+/// Undoes in a row's blocks what the core's note on a turn's media says it did (`core/src/pool/turn_media.rs`, whose
+/// lines these are): a video's picture of moments goes, and a smaller copy names its original, as the page does for a
+/// row that still has its note (`src/renderer/lib/prompt-media.ts`).
+fn as_attached(blocks: &mut Vec<Value>, note: &str) {
+    let Some((_, lines)) = note.split_once("Attached media (added by Momo, not typed):\n") else {
+        return;
+    };
+    let mut originals = HashMap::new();
+    let mut added = HashSet::new();
+    for line in lines.lines() {
+        if let Some(line) = line.strip_prefix("- Picture ") {
+            let copy = line.split_once(" is a smaller copy. Original: \"");
+            if let Some((place, (path, _))) = copy.and_then(|(place, rest)| {
+                Some((place.parse::<usize>().ok()?, rest.split_once('"')?))
+            }) {
+                originals.insert(place, path);
+            }
+        } else if let Some(line) = line.strip_prefix("- Video \"")
+            && let Some((_, shown)) = line.split_once("). Picture ")
+            && let Some((place, _)) = shown.split_once(" shows ")
+            && let Ok(place) = place.parse::<usize>()
+        {
+            added.insert(place);
+        }
+    }
+    let mut place = 0;
+    blocks.retain_mut(|block| {
+        if block["type"] != "image" {
+            return true;
+        }
+        place += 1;
+        if let Some(path) = originals.get(&place) {
+            block["path"] = (*path).into();
+        }
+        !added.contains(&place)
+    });
 }
 
 /// A stored conversation's rows as the lane that reopens it would show them ([`AgentTranscriptBridge::hydrate_history`]).
@@ -3344,7 +3391,7 @@ impl AgentBackend {
         {
             return;
         }
-        input.prompt = format!("{}\n\n{}", input.prompt, super::bot_rules::note(digest));
+        input.prompt = super::bot_rules::with_note(&input.prompt, digest);
         self.bot_digest_carried = Some(digest.clone());
     }
 
@@ -10033,6 +10080,29 @@ mod tests {
             rows.iter()
                 .all(|row| !row.to_string().contains("</momo-bot-note>"))
         );
+    }
+
+    #[test]
+    fn a_read_back_user_row_holds_the_pictures_the_person_attached() {
+        let note = super::super::bot_rules::with_note(
+            "compare",
+            "Attached media (added by Momo, not typed):\n\
+             - Picture 2 is a smaller copy. Original: \"/up/wide shot.png\" (7680×4320, 24.1 MB).\n\
+             - Video \"/up/clip.mp4\" (0:12 long, 48.0 MB). Picture 3 shows 2 moments of it, left to right and top to bottom: 0:03, 0:09.",
+        );
+        let picture =
+            |data: &str| json!({ "type": "image", "mimeType": "image/png", "data": data });
+        let sent = json!([{ "type": "text", "text": note }, picture("a"), picture("b"), picture("moments")]);
+        let row = without_lane_wrappers(json!({ "role": "user", "content": sent }));
+        let mut original = picture("b");
+        original["path"] = json!("/up/wide shot.png");
+        assert_eq!(
+            row["content"],
+            json!([{ "type": "text", "text": "compare" }, picture("a"), original])
+        );
+        let typed =
+            json!({ "role": "user", "content": [{ "type": "text", "text": "a" }, picture("a")] });
+        assert_eq!(without_lane_wrappers(typed.clone()), typed);
     }
 
     const TOKEN: &str = "0123456789abcdef0123";

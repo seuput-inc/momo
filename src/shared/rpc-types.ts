@@ -2522,6 +2522,11 @@ export interface ImageContent {
 	data: string;
 	mimeType: string;
 	/**
+	 * Only on its way to a session: where the composer kept the full picture `data` is a smaller copy of, on the
+	 * computer the session runs on. The core names it to the agent and takes it off the block (`pool/turn_media.rs`).
+	 */
+	path?: string;
+	/**
 	 * A paired web page's only: the host kept a picture too large for a frame behind this `/blob/<token>` URL (`data` is
 	 * empty); the page loads it over HTTP with its device cookie (main/web/page-images.ts).
 	 */

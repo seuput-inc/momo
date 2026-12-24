@@ -457,11 +457,16 @@ impl TurnTicket {
         if !crate::sidecar::LocalCommand::is_page_turn(kind) {
             return Err(Fault::invalid_params("Expected a turn submission"));
         }
+        // Kept until the lane has a turn whose pictures or videos are made ready here, so the next cannot overtake it.
+        let has_media = super::turn_media::wanted(&command);
+        let order = super::turn_media::order(&self.tab)
+            .await
+            .filter(|_| has_media);
         ctx.wait_worker_setup(&self.tab).await?;
         if matches!(kind, "prompt" | "abort_and_prompt") {
             self.quota(ctx).await?;
         }
-        let (lane, cwd, stock) = ctx
+        let (lane, cwd, backend) = ctx
             .with(|pool| {
                 let entry = pool
                     .entry(&self.tab)
@@ -469,11 +474,11 @@ impl TurnTicket {
                 Some((
                     entry.local_lane.clone()?,
                     entry.cwd.clone().unwrap_or_default(),
-                    entry.backend.unwrap_or(crate::agent::BackendId::Omp)
-                        == crate::agent::BackendId::Omp,
+                    entry.backend.unwrap_or(crate::agent::BackendId::Omp),
                 ))
             })
             .ok_or_else(disconnected)?;
+        let stock = backend == crate::agent::BackendId::Omp;
         let target = lane.turn_target().await?;
         let text = command["message"].as_str().unwrap_or_default();
         if let Some(dir) = user_data.as_deref() {
@@ -482,6 +487,11 @@ impl TurnTicket {
                 return Err(Fault::new("attachment_gone", gone.join(", ")));
             }
         }
+        let media = if has_media {
+            Some(super::turn_media::prepare(&command, &cwd, user_data.as_deref(), backend).await)
+        } else {
+            None
+        };
         let same_lane = |e: &Entry| e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane));
         let valid = |e: &&mut Entry| self.owns(e) && e.status == "ready" && same_lane(e);
         ctx.session_settled(&self.tab).await?;
@@ -551,6 +561,9 @@ impl TurnTicket {
         {
             command["message"] = Value::String(enriched);
         }
+        if let Some(media) = media {
+            media.add(&mut command);
+        }
         let id = format!("gui-m-page-{}", self.token);
         command["id"] = json!(id);
         command.as_object_mut().unwrap().remove("deliveryId");
@@ -580,7 +593,10 @@ impl TurnTicket {
         if let Some(lease) = lease {
             lease.submitting();
         }
-        let answer = target.submit(self.token, command, timeout).await?;
+        // The first poll hands the turn to the lane; its answer may take long, and the next turn need not wait for it.
+        let submitted = target.submit(self.token, command, timeout);
+        let (answer, ()) = futures_util::future::join(submitted, async { drop(order) }).await;
+        let answer = answer?;
         // Only the page ticket identifies a person's input. Mail and schedules
         // can also produce a user message with no run_origin. An answer from
         // before a handoff must not reopen the replacement chat.

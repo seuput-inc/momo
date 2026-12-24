@@ -64,10 +64,84 @@ export function useSendsHeld(tabId: string | null): boolean {
 	return device !== undefined && hostState !== undefined && hostState !== "online";
 }
 
-/** Keep a message for `tab` until its link is back (the composer's send while `sendsHeld`). */
-export function holdMessage(tab: SessionTab, send: Omit<Extract<OutboxSend, { kind: "message" }>, "kind">): void {
+/** Settles once the link of tab `tabId` is up (true), or the tab is gone (false). */
+function linkBack(tabId: string): Promise<boolean> {
+	const { promise, resolve } = Promise.withResolvers<boolean>();
+	const stops: (() => void)[] = [];
+	const check = () => {
+		const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+		if (tab && !linkUp(tab)) return;
+		for (const stop of stops) stop();
+		resolve(tab !== undefined);
+	};
+	stops.push(useTabsStore.subscribe(check), useRemoteStore.subscribe(check), subscribeWebState(check));
+	check();
+	return promise;
+}
+
+/** Times `overLink` sends a file, and how much longer it waits before each when the link seems up. */
+const LINK_TRIES = 3;
+const LINK_RETRY_MS = 1000;
+/** What says the link to the computer failed, not the file. */
+const LINK_CODES: Partial<Record<string, true>> = { remote_offline: true, remote_timeout: true };
+
+/** `send` to tab `tabId`'s computer, again once the link is back when that is what cut it or kept it from starting. */
+export async function overLink<T>(tabId: string | null, send: () => Promise<T>): Promise<T> {
+	for (let tries = 1; ; tries++) {
+		try {
+			return await send();
+		} catch (error) {
+			const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+			const down = sendsHeld(tab);
+			if (!tab || tries >= LINK_TRIES || !(down || LINK_CODES[ipcErrorCode(error) ?? ""])) throw error;
+			// The page may hear of a lost link only after the call it cut.
+			if (!down) await new Promise(resolve => setTimeout(resolve, LINK_RETRY_MS * tries));
+			if (!(await linkBack(tab.id))) throw error;
+		}
+	}
+}
+
+/** How long a message whose link is back waits for its large pictures to follow; then the copies go alone. */
+const HELD_ORIGINALS_WAIT_MS = 30_000;
+
+/**
+ * The full pictures of waiting messages still on their way, by item: how many, and until when the message waits for
+ * them once it could go. Only this page's: a reload ends the uploads, and what landed before it is in the item.
+ */
+const originalsOnTheirWay = new Map<string, { left: number; until?: number }>();
+
+/** Whether `item` should wait a little longer for a full picture of its own. */
+function awaitsOriginals(item: OutboxItem): boolean {
+	const waiting = originalsOnTheirWay.get(item.id);
+	if (!waiting) return false;
+	waiting.until ??= Date.now() + HELD_ORIGINALS_WAIT_MS;
+	return Date.now() < waiting.until;
+}
+
+/**
+ * Keep a message for `tab` until its link is back (the composer's send while `sendsHeld`). `originals`: for each
+ * picture that is a smaller copy, where the full one lands (`ComposerImage.original`), named with it once it has.
+ */
+export function holdMessage(
+	tab: SessionTab,
+	send: Omit<Extract<OutboxSend, { kind: "message" }>, "kind">,
+	originals: readonly (Promise<string | undefined> | undefined)[] = [],
+): void {
+	const id = crypto.randomUUID();
+	const waiting = { left: 0 };
+	originals.forEach((original, at) => {
+		if (!original) return;
+		waiting.left++;
+		originalsOnTheirWay.set(id, waiting);
+		void original.then(path => {
+			if (path) useOutboxStore.getState().nameOriginal(id, at, path);
+			if (--waiting.left > 0) return;
+			originalsOnTheirWay.delete(id);
+			deliverOutbox();
+		});
+	});
 	useOutboxStore.getState().hold({
-		id: crypto.randomUUID(),
+		id,
 		session: outboxSession(tab),
 		at: Date.now(),
 		state: "held",
@@ -274,6 +348,10 @@ async function pass(): Promise<void> {
 			// Don't tie up other sessions or start a receipt while this tab waits
 			// for a model. The normal retry pass checks the live tab again.
 			if (item.send.kind === "message" && modelSelectionPending(tab.id)) {
+				waiting = true;
+				break;
+			}
+			if (awaitsOriginals(item)) {
 				waiting = true;
 				break;
 			}

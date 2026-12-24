@@ -17,6 +17,8 @@ pub mod menu;
 pub mod shellops;
 #[path = "sys_mac/thumbnail.rs"]
 pub mod thumbnail;
+#[path = "sys_mac/video_frames.rs"]
+pub mod video_frames;
 #[path = "sys_mac/window.rs"]
 pub mod window;
 

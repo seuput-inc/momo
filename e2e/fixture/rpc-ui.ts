@@ -3228,14 +3228,27 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			`![Social preview](${shot("social.png")})`,
 		].join("\n");
 	};
-	// The rest of what a reply can show by file or fence: an svg figure, a video, a sound and a table file's card, the
-	// files written into the session's folder (parity surfaces `reply-media`, `reply-media-zoom`).
+	// The rest of what a reply can show by file or fence: an svg figure, a video, a sound, a 3D model and a table file's
+	// card, the files written into the session's folder (parity surfaces `reply-media`, `reply-media-zoom`, `reply-model`).
 	const replyMedia = (): string => {
 		const out = nodePath.join(process.cwd(), "shots");
 		fs.mkdirSync(out, { recursive: true });
 		for (const name of ["clip.webm", "tone.mp3"])
 			fs.copyFileSync(nodePath.join(E2E_DIR, "media", name), nodePath.join(out, name));
 		fs.writeFileSync(nodePath.join(out, "results.csv"), "check,before,after\nfirst screen JS,2156302,2158239\n");
+		// An L-shaped bracket: its outline, twice, and the sides between.
+		const outline = [
+			[0, 0],
+			[3, 0],
+			[3, 1],
+			[1, 1],
+			[1, 3],
+			[0, 3],
+		];
+		const side = outline.map((_, at) => `f ${at + 1} ${((at + 1) % 6) + 1} ${((at + 1) % 6) + 7} ${at + 7}`);
+		const corners = [0, 2].flatMap(depth => outline.map(([x, y]) => `v ${x} ${y} ${depth}`));
+		const caps = ["f 4 3 2 1", "f 6 5 4 1", "f 7 8 9 10", "f 7 10 11 12"];
+		fs.writeFileSync(nodePath.join(out, "bracket.obj"), `${[...corners, ...caps, ...side].join("\n")}\n`);
 		return [
 			"## Media",
 			"",
@@ -3252,6 +3265,8 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			`![The recorded run](${nodePath.join(out, "clip.webm")})`,
 			"",
 			`![The alert sound](${nodePath.join(out, "tone.mp3")})`,
+			"",
+			`![The bracket](${nodePath.join(out, "bracket.obj")})`,
 			"",
 			`The numbers: ![results](${nodePath.join(out, "results.csv")})`,
 		].join("\n");

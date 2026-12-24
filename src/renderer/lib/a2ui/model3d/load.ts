@@ -55,7 +55,8 @@ export async function loadModel(
 	const limit = chromePlatform() === "web" ? MODEL3D_WEB_MAX_BYTES : MODEL3D_MAX_BYTES;
 	const fs = window.omp.fs as typeof window.omp.fs & ModelRangeReader;
 	let reserved = 0;
-	const read = async (file: string): Promise<Uint8Array> => {
+	/** `beside`: the model a side file belongs to. A link in its folder can lead out of it, which only the host sees. */
+	const read = async (file: string, ...beside: [model?: string]): Promise<Uint8Array> => {
 		signal?.throwIfAborted();
 		const meta = await fs.stat(file, tabId).catch(() => undefined);
 		if (!meta?.ok || meta.directory || !Number.isSafeInteger(meta.size) || meta.size < 0)
@@ -70,7 +71,7 @@ export async function loadModel(
 			for (let offset = 0; offset < size; offset += PART_BYTES) {
 				signal?.throwIfAborted();
 				const length = Math.min(PART_BYTES, size - offset);
-				const result = await fs.readModelRange(file, offset, length, tabId).catch(() => undefined);
+				const result = await fs.readModelRange(file, offset, length, tabId, ...beside).catch(() => undefined);
 				if (result && ipcErrorCode(result) === "file_too_large") throw new ModelError("tooLarge", result.size);
 				if (
 					!result?.ok ||
@@ -88,10 +89,11 @@ export async function loadModel(
 			throw error;
 		}
 	};
+	const readSide = (file: string) => read(file, path);
 	const name = basename(path);
 	const bytes = await read(path);
 	if (format === "glb" || format === "gltf") {
-		return { format, ...(await packModel(format, bytes, path, read, limit)), name, side: async () => undefined };
+		return { format, ...(await packModel(format, bytes, path, readSide, limit)), name, side: async () => undefined };
 	}
 
 	// Each file is read once, whichever of its names asked first; a name that led nowhere is not tried again.
@@ -103,7 +105,7 @@ export async function loadModel(
 			let pending = reads.get(file);
 			if (!pending) {
 				if (reads.size >= MODEL3D_MAX_SIBLINGS) return undefined;
-				pending = read(file).catch(() => undefined);
+				pending = readSide(file).catch(() => undefined);
 				reads.set(file, pending);
 			}
 			const data = await pending;

@@ -174,9 +174,21 @@ function dropEmptyTextures(root: Object3D): void {
 
 const text = (bytes: ArrayBuffer | Uint8Array) => new TextDecoder().decode(bytes);
 
+/** Whether every point says which way it faces: many exporters write `facet normal 0 0 0`, which would draw black. */
+function facesLight(geometry: BufferGeometry): boolean {
+	const normal = geometry.getAttribute("normal");
+	if (!normal) return false;
+	for (let at = 0; at < normal.count; at++)
+		if (!(Math.hypot(normal.getX(at), normal.getY(at), normal.getZ(at)) > 0)) return false;
+	return true;
+}
+
 /** A bare surface (STL, PLY) as a mesh under the studio light, in its own vertex colours when it has them. */
 function solid(geometry: BufferGeometry): Mesh {
-	if (!geometry.hasAttribute("normal")) geometry.computeVertexNormals();
+	if (!facesLight(geometry)) {
+		geometry.deleteAttribute("normal");
+		geometry.computeVertexNormals();
+	}
 	const colored = geometry.hasAttribute("color");
 	return new Mesh(
 		geometry,

@@ -57,6 +57,8 @@ interface OutboxStore {
 	saved: boolean;
 	hold: (item: OutboxItem) => void;
 	patch: (id: string, change: Partial<Pick<OutboxItem, "state" | "tried" | "error" | "misses">>) => void;
+	/** Where the full picture behind the copy at `at` of a waiting message was kept. */
+	nameOriginal: (id: string, at: number, path: string) => void;
 	drop: (id: string) => void;
 	/** Read the list again (another window or page changed it). */
 	reload: () => void;
@@ -91,10 +93,30 @@ function settled(items: OutboxItem[]): OutboxItem[] {
 }
 
 export const useOutboxStore = create<OutboxStore>()((set, get) => {
-	/** Apply `change` to the stored list (another window may have changed it since this one read it) and keep it. */
+	// What the last failed save (a full store) left in this window alone: items the store never had, and its own
+	// newer version of items it does have (null: dropped here).
+	let neverStored: OutboxItem[] = [];
+	let changedHere = new Map<string, OutboxItem | null>();
+	/** The stored list, which another window may have changed, with what only this window holds. */
+	const merged = (stored: OutboxItem[]) => [
+		...stored.flatMap(item => (changedHere.has(item.id) ? (changedHere.get(item.id) ?? []) : item)),
+		...neverStored,
+	];
+	/** Apply `change` to the list and keep it; what cannot be stored stays in this window. */
 	const write = (change: (items: OutboxItem[]) => OutboxItem[]) => {
-		const next = change(persistence.read() ?? get().items);
+		const stored = persistence.read();
+		const next = change(stored ? merged(stored) : get().items);
 		const saved = persistence.write(next);
+		neverStored = [];
+		changedHere = new Map();
+		if (!saved) {
+			const inStore = new Set(stored?.map(item => item.id));
+			neverStored = next.filter(item => !inStore.has(item.id));
+			for (const item of stored ?? []) {
+				const mine = next.find(entry => entry.id === item.id) ?? null;
+				if (mine !== item) changedHere.set(item.id, mine);
+			}
+		}
 		set({ items: next, saved });
 	};
 	return {
@@ -110,12 +132,24 @@ export const useOutboxStore = create<OutboxStore>()((set, get) => {
 					return next;
 				}),
 			),
+		nameOriginal: (id, at, path) =>
+			write(items =>
+				items.map(item => {
+					if (item.id !== id || item.send.kind !== "message") return item;
+					const images = item.send.images.map((image, index) => (index === at ? { ...image, path } : image));
+					return { ...item, send: { ...item.send, images } };
+				}),
+			),
 		drop: id => write(items => items.filter(item => item.id !== id)),
 		reload: () => {
 			const stored = persistence.read();
-			if (stored) set({ items: stored });
+			if (stored) set({ items: merged(stored) });
 		},
-		reset: () => set({ items: [], saved: true }),
+		reset: () => {
+			neverStored = [];
+			changedHere = new Map();
+			set({ items: [], saved: true });
+		},
 	};
 });
 

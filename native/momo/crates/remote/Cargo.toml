@@ -33,13 +33,16 @@ hyper = { version = "1", default-features = false, features = ["client", "server
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
 sha2 = "0.11"
+# An upload's boundary is looked for through every byte of the file (`web/uploads.rs`).
+memchr = "2"
 # The remote link (`remote/`; native-rust ledger R1-R3), as `remote/crypto.ts` and `wire.ts` spelled it with
-# node:crypto and node:zlib, one RustCrypto generation: X25519 static and ephemeral keys, the HKDF-SHA256 key
-# schedule, the SHA-256 transcript, AES-256-GCM frames under a counter nonce (no `getrandom`: keys come from the
-# handshake, random bytes from `sys::random`). base64url for the raw keys.
+# node:crypto and node:zlib: RustCrypto's X25519 static and ephemeral keys, the HKDF-SHA256 key schedule and the
+# SHA-256 transcript (no `getrandom`: keys come from the handshake, random bytes from `sys::random`), and AES-256-GCM
+# frames under a counter nonce by ring, which rustls already builds: its cipher is compiled code, where a generic
+# crate's would be built into this unoptimized one (20 MB/s). base64url for the raw keys.
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
 hkdf = "0.13"
-aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
 base64 = "0.23"
 # Raw deflate with a preset dictionary (the link's context, `deflateRawSync({dictionary})`): `set_dictionary` needs a
 # zlib backend, which miniz_oxide is not; zlib-rs is zlib in Rust (no C toolchain), and yawc's permessage-deflate

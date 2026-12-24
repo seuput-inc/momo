@@ -27,6 +27,10 @@ const TURN_WAIT: Duration = Duration::from_secs(1);
 const RUNNING: usize = 2;
 /// The largest box an ask may name (the card asks 480×300).
 const MAX_SIDE: u64 = 1024;
+/// The most frames of a video one ask names, and how long all of them may take.
+const MAX_FRAMES: usize = 16;
+#[cfg(target_os = "macos")]
+const FRAMES_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn ask(params: &Value) -> Result<Value, WireError> {
     let path = params["path"]
@@ -54,6 +58,51 @@ pub(crate) fn ask(params: &Value) -> Result<Value, WireError> {
     })
 }
 
+/// `fs.videoFrames`: the frames of a video at the asked seconds, for the sheet the core shows a model when the
+/// computer has no `ffmpeg` (`core/src/ipc/fs/video.rs`): `{frames: [{at, jpeg}]}` in order, each within `side`
+/// pixels, those the system could draw within [`FRAMES_TIMEOUT`]. Only macOS has a system decoder this shell asks.
+pub(crate) fn frames(params: &Value) -> Result<Value, WireError> {
+    let path = params["path"]
+        .as_str()
+        .ok_or_else(|| WireError::invalid("fs.videoFrames needs a path"))?;
+    let side = params["side"]
+        .as_u64()
+        .filter(|side| (1..=MAX_SIDE).contains(side))
+        .ok_or_else(|| WireError::invalid("fs.videoFrames needs a side"))?;
+    let at = params["at"]
+        .as_array()
+        .filter(|at| (1..=MAX_FRAMES).contains(&at.len()))
+        .and_then(|at| {
+            at.iter()
+                .map(|at| at.as_f64().filter(|at| (0.0..1e9).contains(at)))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| WireError::invalid("fs.videoFrames needs moments"))?;
+    if !cfg!(target_os = "macos") || !drawable(path) {
+        return Ok(json!({"frames": []}));
+    }
+    let turn = FRAME_TURNS
+        .take(TURN_WAIT)
+        .ok_or_else(|| WireError::new("busy", "another video is being read"))?;
+    let frames: Vec<Value> = native_frames(path, at, side as u32, turn)
+        .into_iter()
+        .map(|(at, jpeg)| {
+            json!({"at": at, "jpeg": base64::engine::general_purpose::STANDARD.encode(jpeg)})
+        })
+        .collect();
+    Ok(json!({ "frames": frames }))
+}
+
+#[cfg(target_os = "macos")]
+fn native_frames(path: &str, at: Vec<f64>, side: u32, turn: Turn<'static>) -> Vec<(f64, Vec<u8>)> {
+    crate::sys_mac::video_frames::within(path, at, side, FRAMES_TIMEOUT, turn)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn native_frames(_: &str, _: Vec<f64>, _: u32, _: Turn<'static>) -> Vec<(f64, Vec<u8>)> {
+    Vec::new()
+}
+
 /// A file the system may be asked to draw: an absolute local path (never a share: the core refused those already,
 /// and opening one makes Windows sign in there) that is a file now.
 fn drawable(path: &str) -> bool {
@@ -71,6 +120,8 @@ struct Turns {
 }
 
 static TURNS: Turns = Turns::new(RUNNING);
+/// One video is decoded at a time.
+static FRAME_TURNS: Turns = Turns::new(1);
 
 impl Turns {
     const fn new(running: usize) -> Turns {
@@ -186,6 +237,20 @@ mod tests {
         let gone = dir.path().join("gone.ppt");
         let params = json!({"path": gone, "width": 480, "height": 300});
         assert_eq!(ask(&params).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn frames_need_bounded_moments_and_a_file() {
+        for params in [
+            json!({"path": "/a.mp4", "side": 960, "at": []}),
+            json!({"path": "/a.mp4", "side": 960, "at": [-1.0]}),
+            json!({"path": "/a.mp4", "side": 9600, "at": [0.0]}),
+            json!({"path": "/a.mp4", "side": 960, "at": vec![0.0; MAX_FRAMES + 1]}),
+        ] {
+            assert_eq!(frames(&params).unwrap_err().code, "invalid", "{params}");
+        }
+        let gone = json!({"path": "/gone/a.mp4", "side": 960, "at": [0.0]});
+        assert_eq!(frames(&gone).unwrap(), json!({"frames": []}));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::agentctl::service::js::{is_space, trim};
 
 /// Stock's `utils/file-mentions.extractFileMentions`, as in `src/shared/file-mentions.ts`.
 /// Neither the page's JavaScript nor stock runs in the core before submission.
-fn mentions(text: &str) -> Vec<&str> {
+pub(super) fn mentions(text: &str) -> Vec<&str> {
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
     let mut rest = text;

@@ -381,7 +381,7 @@ fn build_catalog_index() -> CatalogIndex {
 
 /// When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of a markdown
 /// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-contracts.ts`). A bot's owner-approval question stays on `momo_item`.
-pub const A2UI_USE_HINT: &str = "Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Use (Progress), (Stat), (Table), (Chart), (Diagram), (Media), (File), (Diff), (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals.";
+pub const A2UI_USE_HINT: &str = "Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Use (Progress), (Stat), (Table), (Chart), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals.";
 
 /// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
 pub fn a2ui_tool_schema() -> ToolSchema {

@@ -132,6 +132,8 @@ fn image_url(
             known: request.get("known").filter(|_| peer).cloned(),
             // 16 MB of base64 plus the JSON envelope fits a 16 MiB link frame.
             cap: peer.then_some(12_000_000),
+            shown: (request["shown"] == true)
+                .then(|| read::Shown(profile.map(super::media_cache::MediaCache::new))),
         },
         Some(raw),
     )?;
@@ -248,6 +250,31 @@ fn real_file(root: Option<&str>, path: &str, relative: bool) -> Result<String, F
         }
     }
     Ok(disk::spelled(&real))
+}
+
+/// A picture or video `raw` names in the tab's folder `root`, as [`real_file`] gives it: nothing given relative to
+/// that folder or spelled inside it may end outside it.
+pub fn media_file(root: Option<&str>, raw: &str) -> Result<String, Fault> {
+    let target = Value::from(raw);
+    checked_path(&target)?;
+    let path = read_path(root, &target)?;
+    let inside = !path::is_absolute(cfg!(windows), &expand_home(raw))
+        || root.is_some_and(|root| !root.is_empty() && Path::new(&path).starts_with(root));
+    real_file(root, &path, inside)
+}
+
+/// The real path of `path` when it is a file under `folder`, both as they really are.
+pub fn file_under(folder: &Path, path: &str) -> Result<String, Fault> {
+    real_file(folder.to_str(), path, true)
+}
+
+/// The file a 3D model `model` names next to it (a texture, a buffer): its real path has to be in the folder the
+/// model's own path is in, whatever links lie on the way.
+fn beside(root: Option<&str>, model: &Value, side: &str) -> Result<String, Fault> {
+    checked_path(model)?;
+    let model = read_path(root, model)?;
+    let folder = Path::new(&model).parent().ok_or_else(invalid_path)?;
+    file_under(folder, side)
 }
 
 /// `path` with every link on it (a symlink, a Windows junction) followed by hand instead of by the system, so a path
@@ -422,7 +449,10 @@ impl Read {
                 cap: binary_cap as f64,
             })?,
             Self::Range { offset, length } => read::read_range(&read::RangeParams {
-                path: target()?,
+                path: match payload.get("beside") {
+                    Some(model) => beside(root, model, &target()?)?,
+                    None => target()?,
+                },
                 offset,
                 length: Some(length.into()),
                 cap: length as f64,

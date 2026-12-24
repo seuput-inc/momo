@@ -23,6 +23,7 @@ import { forkSessionFromMessageInNewTab, isRenderableMessageText } from "../../l
 import { extractModelMentions, type ModelMentionChip } from "../../lib/model-mentions";
 import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-group";
 import { PREVIEW_SCROLL_LG } from "../../lib/preview";
+import { attachedBlocks } from "../../lib/prompt-media";
 import { promptDisplayText, readAgentPrompt, readMailPrefix, withoutLaneWrappers } from "../../lib/prompt-text";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
@@ -109,7 +110,7 @@ function mentionLink(path: string): string | null {
 }
 
 /**
- * An attached picture. Stock restores a journal's blob references when it loads
+ * An attached picture; one with a `path` is a smaller copy of that file (`lib/prompt-media.ts`). Stock restores a journal's blob references when it loads
  * the session; one that survives (its blob was collected), empty data, or bytes
  * that do not decode show as the unavailable-image chip, never a broken image.
  */
@@ -118,7 +119,8 @@ function InlineImage({ image, gallery }: { image: ImageContent; gallery: readonl
 	return (
 		<ToolImage
 			src={extractResultImage(image)?.src ?? null}
-			path=""
+			path={image.path ?? ""}
+			reduced={image.path !== undefined}
 			label={t("chat.attachedImage")}
 			gallery={gallery}
 			className="my-1 max-h-48 max-w-64 rounded-(--sc-radius-md) border border-(--sc-line) object-contain"
@@ -131,7 +133,7 @@ function messageGallery(blocks: readonly MessageContent[], alt: string): Gallery
 	return blocks.flatMap(block => {
 		if (block.type !== "image") return [];
 		const src = extractResultImage(block)?.src;
-		return src ? [{ src, alt }] : [];
+		return src ? [{ src, alt, ...(block.path && { path: block.path, reduced: true }) }] : [];
 	});
 }
 
@@ -700,11 +702,12 @@ export const MessageBubble = memo(function MessageBubble({
 	if (!shown) return null;
 
 	const isUser = message.role === "user";
-	const raw: MessageContent[] = Array.isArray(shown.content)
+	const sent: MessageContent[] = Array.isArray(shown.content)
 		? shown.content
 		: typeof shown.content === "string"
 			? [{ type: "text", text: shown.content }]
 			: [];
+	const raw = isUser ? attachedBlocks(sent) : sent;
 	// A transcript read back from another backend's stored conversation holds what its lane sent around the owner's
 	// words (the bot note after them, a worker contract ahead): the bubble shows the words alone (#252).
 	const content: MessageContent[] =

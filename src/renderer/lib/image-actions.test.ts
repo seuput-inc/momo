@@ -27,6 +27,25 @@ afterEach(() => {
 });
 
 describe("image actions under the desktop and phone connect-src policy", () => {
+	it("saves the file behind a small copy where the person picks, without its bytes in the page", async () => {
+		const saveCopy = vi.fn().mockResolvedValue({ ok: true, savedTo: "/d/shot.png" });
+		vi.stubGlobal("window", { omp: { fs: { saveCopy }, system: { saveImage: save } } });
+		const context = { path: "/up/shot.png", tabId: "host", reduced: true };
+		await expect(saveImage("data:image/jpeg;base64,AQ==", "shot", context)).resolves.toEqual({ saved: true });
+		expect(saveCopy).toHaveBeenCalledWith("/up/shot.png", "host");
+		expect(save).not.toHaveBeenCalled();
+		saveCopy.mockResolvedValueOnce({ ok: false, cancelled: true });
+		await expect(saveImage("data:image/jpeg;base64,AQ==", "shot", context)).resolves.toEqual({ saved: false });
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it("saves the copy the page holds when the file behind it is gone", async () => {
+		const failed = async () => ({ ok: false, code: "file_not_found" });
+		vi.stubGlobal("window", { omp: { fs: { saveCopy: failed, readImage: failed }, system: { saveImage: save } } });
+		await saveImage("data:image/jpeg;base64,AQ==", "shot", { path: "/up/shot.jpg", tabId: null, reduced: true });
+		expect(save).toHaveBeenCalledWith("shot.jpg", "image/jpeg", "AQ==");
+	});
+
 	it.each(["data:image/png; base64,AQ==", "  data:image/png;charset=utf-8;  BASE64  ,AQ==  "])(
 		"decodes the base64 flag with whitespace in %s",
 		async src => {

@@ -1,13 +1,13 @@
 import { parseHTML } from "linkedom";
-import { act, type ReactElement } from "react";
+import { act, type ComponentProps, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { motionMs } from "../../lib/motion";
 import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { useToastStore } from "../../stores/toast";
 import { createGalleryRows, GalleryRowsContext } from "./gallery-rows";
-import { ZoomableImage } from "./ZoomableImage";
+import { preloadImageViewer, ZoomableImage } from "./ZoomableImage";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -45,6 +45,8 @@ async function click(element: Element | null): Promise<void> {
 	await settle();
 }
 
+beforeAll(() => preloadImageViewer());
+
 const viewer = () => document.body.querySelector('[role="dialog"]');
 
 afterEach(async () => {
@@ -57,6 +59,76 @@ afterEach(async () => {
 });
 
 describe("ZoomableImage", () => {
+	describe("of a large file", () => {
+		const COPY = "data:image/jpeg;base64,AAAA";
+		const releaseMediaStream = vi.fn();
+		const mediaStream = vi.fn();
+		const decode = vi.fn();
+		const image = (props: Partial<ComponentProps<typeof ZoomableImage>> = {}) => (
+			<ZoomableImage alt="shot" path="/up/shot.png" reduced src={COPY} {...props} />
+		);
+		const shown = () => viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("src");
+
+		beforeEach(() => {
+			releaseMediaStream.mockReset();
+			decode.mockReset().mockResolvedValue(undefined);
+			mediaStream.mockReset().mockImplementation(async (path: string) => ({
+				ok: true,
+				url: `momo-media://stream${path}`,
+				mime: "image/png",
+				size: 1,
+			}));
+			vi.stubGlobal(
+				"Image",
+				class {
+					src = "";
+					decode = decode;
+				},
+			);
+			Reflect.set(window, "omp", { fs: { mediaStream, releaseMediaStream } });
+		});
+
+		it("draws the copy in the chat and the file in the viewer, and lets go of it on close", async () => {
+			await mount(image());
+			expect(mediaStream).not.toHaveBeenCalled();
+			await click(container.querySelector("[data-zoomable-image]"));
+			expect(mediaStream).toHaveBeenCalledExactlyOnceWith("/up/shot.png");
+			expect(shown()).toBe("momo-media://stream/up/shot.png");
+			expect(container.querySelector("img")?.getAttribute("src")).toBe(COPY);
+			await click(viewer()?.querySelector('button[aria-label="Close"]') ?? null);
+			expect(releaseMediaStream).toHaveBeenCalledExactlyOnceWith("momo-media://stream/up/shot.png");
+		});
+
+		it("keeps the copy when the file is gone or does not decode", async () => {
+			mediaStream.mockResolvedValueOnce({ ok: false, code: "file_not_found" });
+			await mount(image());
+			await click(container.querySelector("[data-zoomable-image]"));
+			expect(shown()).toBe(COPY);
+			await click(viewer()?.querySelector('button[aria-label="Close"]') ?? null);
+			decode.mockRejectedValue(new Error("corrupt"));
+			await click(container.querySelector("[data-zoomable-image]"));
+			expect(shown()).toBe(COPY);
+		});
+
+		it("holds one file at a time as the gallery steps", async () => {
+			await mount(
+				<div className="markdown-body">
+					{image()}
+					{image({ path: "/up/next.png", alt: "next" })}
+					{image({ path: "/up/small.png", alt: "small", reduced: false })}
+				</div>,
+			);
+			await click(container.querySelector("[data-zoomable-image]"));
+			await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
+			expect(shown()).toBe("momo-media://stream/up/next.png");
+			expect(releaseMediaStream.mock.calls).toEqual([["momo-media://stream/up/shot.png"]]);
+			await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
+			expect(shown()).toBe(COPY);
+			expect(mediaStream).toHaveBeenCalledTimes(2);
+			expect(releaseMediaStream).toHaveBeenCalledTimes(2);
+		});
+	});
+
 	it("opens the picture full size on click, toggles actual size, and closes", async () => {
 		await mount(<ZoomableImage alt="screenshot" className="max-h-48" src="data:image/png;base64,AAAA" />);
 		expect(viewer()).toBeNull();

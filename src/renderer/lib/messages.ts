@@ -35,6 +35,7 @@ import { useTabsStore } from "../stores/tabs";
 import { toast, toastError } from "../stores/toast";
 import { withCompactionRun } from "./compaction-action";
 import { translate } from "./i18n";
+import { ownMessage } from "./prompt-media";
 import { promptDisplayText } from "./prompt-text";
 import { IMAGE_ONLY_CHIP } from "./queue-chip";
 import type { TabRpc } from "./tab-rpc";
@@ -332,12 +333,15 @@ export function restoreAbortedQueue(
 	if (entries.length === 0) return;
 	const toImages = (contents: ImageContent[] | undefined): ComposerImage[] =>
 		(contents ?? []).map(content => ({ content, preview: `data:${content.mimeType};base64,${content.data}` }));
-	const items = entries.map(({ lane, entry }) => ({
-		lane,
-		text: entry.text === IMAGE_ONLY_CHIP && entry.images?.length ? "" : entry.text,
-		images: toImages(entry.images),
-		...(kept ? { kept } : {}),
-	}));
+	const items = entries.map(({ lane, entry }) => {
+		const { text, images } = ownMessage(entry);
+		return {
+			lane,
+			text: text === IMAGE_ONLY_CHIP && images?.length ? "" : text,
+			images: toImages(images),
+			...(kept ? { kept } : {}),
+		};
+	});
 	if (composer.restoredTrayMounted > 0) composer.holdRestored(items);
 	else composer.mergeQueuedDrafts(items);
 	if (restored.truncated) toast({ variant: "warning", message: translate("input.queueRestore.truncated") });
@@ -607,9 +611,10 @@ export async function branchSessionFromEntry(entryId: string): Promise<"branched
  */
 export function fileBranchDraft(result: RpcForkFromResult, device: string | undefined): void {
 	const keys = draftKeys({ device, sessionFile: result.sessionPath, empty: false });
-	if (!keys || !result.draft?.text.trim()) return;
+	const text = result.draft && ownMessage(result.draft).text;
+	if (!keys || !text?.trim()) return;
 	try {
-		if (typeof localStorage !== "undefined") saveDraft(localStorage, keys, result.draft.text);
+		if (typeof localStorage !== "undefined") saveDraft(localStorage, keys, text);
 	} catch {
 		// A page without storage: the prompt is still in the session it was branched from.
 	}
@@ -645,9 +650,10 @@ export async function forkSessionFromEntryInNewTab(
 	if (data.draft) {
 		ensureTabRuntime(tabId);
 		const composer = sessionRuntimeStore<ComposerStore>(tabId, "composer")?.getState();
-		composer?.setDraft(data.draft.text);
+		const { text, images } = ownMessage(data.draft);
+		composer?.setDraft(text);
 		composer?.setImages(
-			data.draft.images.map(content => ({ content, preview: `data:${content.mimeType};base64,${content.data}` })),
+			images.map(content => ({ content, preview: `data:${content.mimeType};base64,${content.data}` })),
 		);
 	}
 	return "opened";

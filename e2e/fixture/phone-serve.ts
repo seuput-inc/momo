@@ -8,6 +8,7 @@
  */
 import * as http from "node:http";
 import * as net from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, type Page, test } from "@playwright/test";
 import type { FixtureTailscale } from "./fake-tailscale-install";
 
@@ -20,9 +21,13 @@ export async function phonePaired(page: Page): Promise<void> {
 	await expect
 		.poll(
 			() =>
-				page
-					.evaluate(async () => location.pathname === "/" && Array.isArray(await window.omp.tabs.list()))
-					.catch(() => false),
+				Promise.race([
+					page
+						.evaluate(async () => location.pathname === "/" && Array.isArray(await window.omp.tabs.list()))
+						.catch(() => false),
+					// WebKit on macOS can leave a call unanswered when the page moves on under it: ask again.
+					delay(5000, false),
+				]),
 			{ timeout: 60_000, message: "the phone's page is paired" },
 		)
 		.toBe(true);

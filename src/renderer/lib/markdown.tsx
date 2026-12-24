@@ -846,8 +846,9 @@ const MARKDOWN_IMAGE_CLASS = `my-1 ${PREVIEW_HEIGHT_LG} max-w-full rounded-(--sc
  */
 const MARKDOWN_IMAGE_ROW_CLASS = "omp-md-image";
 
-/** What a local picture's read gave: its data URL, false when it failed; absent while it runs. */
-type ImageReads = ReadonlyMap<string, string | false>;
+/** What a local picture's read gave: its data URL (a small copy of a large file), false when it failed; absent while it runs. */
+type ImageRead = { src: string; reduced: boolean } | false;
+type ImageReads = ReadonlyMap<string, ImageRead>;
 
 /** A snapshot can paint before the phone reconnects or the host binds the tab on its new link.
  * Keep successful pictures in place across either transition and retry only missing ones. */
@@ -869,16 +870,17 @@ function useImageReads(paths: readonly string[], near: boolean): ImageReads {
 	);
 	const key = JSON.stringify([tabId, device, paths]);
 	const [state, setState] = useState<{ key: string; reads: ImageReads }>(() => ({ key, reads: new Map() }));
-	const reads = state.key === key ? state.reads : new Map<string, string | false>();
+	const reads = state.key === key ? state.reads : new Map<string, ImageRead>();
 	const missing = useEffectEvent(() => [...new Set(paths)].filter(path => !reads.get(path)));
 	useEffect(() => {
 		if (!workspace || !near || attaching || (link && link !== "online")) return;
 		let cancelled = false;
 		for (const path of missing()) {
 			window.omp.fs
-				.readImage(path, tabId ?? undefined)
+				.readImage(path, tabId ?? undefined, true)
 				.then(
-					result => (result.ok && result.dataUrl ? result.dataUrl : false),
+					result =>
+						result.ok && result.dataUrl ? { src: result.dataUrl, reduced: result.reduced === true } : false,
 					() => false as const,
 				)
 				.then(read => {
@@ -990,7 +992,7 @@ function LocalMarkdownImage({
 	if (!read) return <MarkdownImageFallback ref={chip} alt={alt} path={path} failed={read === false} />;
 	return (
 		<LoadedMarkdownImage
-			src={read}
+			{...read}
 			path={path}
 			alt={alt}
 			title={title ?? alt}
@@ -1056,21 +1058,21 @@ function FigureRow({ images }: { images: readonly FigureImage[] }) {
 			{images.map((image, index) => {
 				const { source } = image;
 				const path = source.kind === "local" ? source.path : undefined;
-				const src = source.kind === "local" ? reads.get(source.path) : source.src;
+				const read = source.kind === "local" ? reads.get(source.path) : { src: source.src };
 				return (
 					<figure className="omp-md-figure" key={index}>
-						{typeof src === "string" ? (
+						{read ? (
 							<LoadedMarkdownImage
 								alt={image.alt}
 								caption={image.alt}
 								className="omp-md-figure-image"
 								path={path}
-								src={src}
+								{...read}
 								thumbClassName="block w-full"
 								title={image.title ?? image.alt}
 							/>
 						) : (
-							<MarkdownImageFallback alt={image.alt} path={path} failed={src === false} />
+							<MarkdownImageFallback alt={image.alt} path={path} failed={read === false} />
 						)}
 					</figure>
 				);

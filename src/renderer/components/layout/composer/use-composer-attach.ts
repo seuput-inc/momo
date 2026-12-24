@@ -4,23 +4,26 @@
  */
 import type { ChangeEvent, RefObject } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HOST_UPLOAD_MAX_BYTES } from "../../../../shared/ipc-types";
+import { UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
 import { FILE_DRAG_TYPE, readFileDrag } from "../../../lib/file-drag";
 import { trackFilePick } from "../../../lib/file-pick";
-import { formatBytes } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
+import { overLink } from "../../../lib/outbox-delivery";
 import { useComposerStore } from "../../../stores/composer";
 import { useHostView } from "../../../stores/remote";
 import { toast } from "../../../stores/toast";
 import { webRuntime } from "../../../web/runtime";
-import { UPLOAD_MAX_BYTES } from "../../../web/upload";
 import { intakeComposerFiles } from "./composer-files";
-import { fileToImage } from "./input-area-utils";
+import { attachedImage } from "./input-area-utils";
 
-/** A file on its way to the computer (a web page's `pathForFile` upload), shown as a chip until it lands. */
+/** A file on its way to the computer, shown as a chip until it lands. */
 export interface SendingFile {
 	id: number;
 	name: string;
+	/** How much of it has landed, 0 to 1; absent for one that goes whole. */
+	share?: number;
+	/** Stops it. A web page's upload to its own host has none. */
+	cancel?: () => void;
 }
 
 export interface ComposerAttach {
@@ -32,9 +35,16 @@ export interface ComposerAttach {
 	openFilePicker: (accept?: string) => void;
 	attachFiles: (files: readonly File[], options?: { directories?: ReadonlySet<File> }) => Promise<void>;
 	sendingFiles: readonly SendingFile[];
+	/** Files were handed over and have not all landed in the draft: a send waits for them. */
+	attaching: boolean;
+	/** How many files so far did not make it: a send that waited for one of them does not go. */
+	attachFailures: number;
 	/** Files are dragged over the session pane: the composer shows its drop overlay. */
 	dragActive: boolean;
 }
+
+/** Why a file the person stopped did not arrive: nothing to say about it. */
+const CANCELLED = new DOMException("Stopped", "AbortError");
 
 /** Whether a drag carries files (or a Files-tree row), not text or a link. */
 const draggingFiles = (event: DragEvent): boolean => {
@@ -75,14 +85,24 @@ export function useComposerAttach({
 	const endPickRef = useRef<(() => void) | null>(null);
 	const [sendingFiles, setSendingFiles] = useState<SendingFile[]>([]);
 	const sendingFileId = useRef(0);
+	const [attachingCount, setAttachingCount] = useState(0);
+	const [attachFailures, setAttachFailures] = useState(0);
 	const [dragActive, setDragActive] = useState(false);
 	const hostName = useHostView(historyDevice)?.name ?? historyDevice ?? "";
 
-	/** Shows a file's chip while `sending` runs, whatever it ends with. */
-	const withSendingChip = <T>(name: string, sending: Promise<T>): Promise<T> => {
+	/** Shows a file's chip while `send` runs, whatever it ends with. */
+	const withSendingChip = <T>(
+		name: string,
+		send: (onProgress: (share: number) => void) => Promise<T>,
+		cancel?: () => void,
+	): Promise<T> => {
 		const id = ++sendingFileId.current;
-		setSendingFiles(previous => [...previous, { id, name }]);
-		return sending.finally(() => {
+		setSendingFiles(previous => [...previous, { id, name, cancel }]);
+		const onProgress = (share: number) => {
+			if (mountedRef.current)
+				setSendingFiles(previous => previous.map(entry => (entry.id === id ? { ...entry, share } : entry)));
+		};
+		return send(onProgress).finally(() => {
 			if (mountedRef.current) setSendingFiles(previous => previous.filter(entry => entry.id !== id));
 		});
 	};
@@ -93,20 +113,41 @@ export function useComposerAttach({
 	 */
 	const sendToHost = async (file: File): Promise<string> => {
 		const local = historyDevice === undefined;
-		const max = local ? UPLOAD_MAX_BYTES : HOST_UPLOAD_MAX_BYTES;
 		const reason = (key: Parameters<typeof t>[0], extra: Record<string, string> = {}) =>
-			new Error(t(key, { name: file.name, device: hostName, size: formatBytes(max), ...extra }));
-		const tooLarge = local ? "input.files.localTooLarge" : "input.files.hostTooLarge";
+			new Error(t(key, { name: file.name, device: hostName, ...extra }));
 		const failed = local ? "input.files.localFailed" : "input.files.hostFailed";
 		if (!runtimeTabId) throw reason(failed, { reason: "no tab" });
-		if (file.size > max) throw reason(tooLarge);
-		const result = await withSendingChip(file.name, window.omp.fs.uploadToHost(runtimeTabId, file));
+		const stop = new AbortController();
+		const result = await withSendingChip(
+			file.name,
+			onProgress => window.omp.fs.uploadToHost(runtimeTabId, file, { onProgress, signal: stop.signal }),
+			// Only a file of several parts has a moment to stop at.
+			file.size > UPLOAD_PART_BYTES && !webRuntime() ? () => stop.abort(CANCELLED) : undefined,
+		);
 		if (result.ok && result.path) return result.path;
-		if (result.code === "file_too_large") throw reason(tooLarge);
+		if (result.code === "disk_full") throw reason(local ? "input.files.localDiskFull" : "input.files.hostDiskFull");
+		// Only a Momo from before files of any size still has a limit.
+		if (result.code === "file_too_large" && !local) throw reason("input.files.hostTooLarge");
 		if (result.code === "upload_refused")
 			throw reason(local ? "input.files.localRefused" : "input.files.hostRefused");
 		if (result.code === "unsupported" && !local) throw reason("input.files.remoteBinary");
 		throw reason(failed, { reason: result.error ?? "" });
+	};
+
+	/**
+	 * The full picture behind a smaller copy, on the tab's computer; its chip never shows (the picture is attached).
+	 * One the link cut, or that was attached while it was down, goes again once it is back.
+	 */
+	const keepOriginal = async (file: File): Promise<string> => {
+		const send = async () => {
+			const path = historyDevice === undefined ? await window.omp.fs.pathForFile(file) : "";
+			if (path) return path;
+			if (!runtimeTabId) throw new Error("no tab");
+			const result = await window.omp.fs.uploadToHost(runtimeTabId, file);
+			if (!result.path) throw result;
+			return result.path;
+		};
+		return overLink(runtimeTabId, send);
 	};
 
 	/**
@@ -124,13 +165,14 @@ export function useComposerAttach({
 		options?: { directories?: ReadonlySet<File>; asFiles?: ReadonlySet<File> },
 	): Promise<void> => {
 		if (files.length === 0) return;
+		setAttachingCount(count => count + 1);
 		try {
 			const intake = await intakeComposerFiles(files, {
 				cwd,
 				pathFor: file => {
 					const path = window.omp.fs.pathForFile(file);
 					// This machine's own path answers at once; an upload shows its chip until it lands.
-					return typeof path === "string" ? path : withSendingChip(file.name, path);
+					return typeof path === "string" ? path : withSendingChip(file.name, () => path);
 				},
 				remote: historyDevice !== undefined,
 				sendToHost,
@@ -144,7 +186,9 @@ export function useComposerAttach({
 				unreadable: "input.files.unreadable",
 				remoteFolder: "input.files.remoteFolder",
 			} as const;
+			if (intake.rejected.length > 0) setAttachFailures(count => count + intake.rejected.length);
 			for (const rejection of intake.rejected) {
+				if (rejection.cancelled) continue;
 				if (rejection.reason === "notSent")
 					toast({ variant: "error", message: rejection.message ?? rejection.name });
 				else
@@ -158,8 +202,7 @@ export function useComposerAttach({
 				const notImages = new Set<File>();
 				const read = await Promise.all(
 					intake.images.map(file =>
-						// A format models refuse goes through stock's conversion in main; a web page's host converts it.
-						fileToImage(file, webRuntime() ? undefined : window.omp.fs.imageToModel).then(
+						attachedImage(file, keepOriginal).then(
 							// The name lets a picture a saved draft lost be attached again in its place.
 							image => ({ ...image, name: file.name }),
 							() => {
@@ -180,6 +223,7 @@ export function useComposerAttach({
 			}
 			if (duplicates > 0) toast({ variant: "info", message: t("input.files.duplicates", { count: duplicates }) });
 		} finally {
+			if (mountedRef.current) setAttachingCount(count => count - 1);
 			// However the files went in, typing goes on in the field (the picker's button kept focus otherwise).
 			if (mountedRef.current) textareaRef.current?.focus();
 		}
@@ -276,5 +320,14 @@ export function useComposerAttach({
 		};
 	}, [regionRef, attachDraftFiles, textareaRef]);
 
-	return { fileInputRef, onFilesPicked, openFilePicker, attachFiles, sendingFiles, dragActive };
+	return {
+		fileInputRef,
+		onFilesPicked,
+		openFilePicker,
+		attachFiles,
+		sendingFiles,
+		attaching: attachingCount > 0,
+		attachFailures,
+		dragActive,
+	};
 }

@@ -4,6 +4,7 @@ mod cache;
 mod download;
 mod images;
 mod previews;
+mod stream;
 mod upload;
 
 use super::{Fault, IpcContext, Read};
@@ -12,9 +13,21 @@ use crate::remote::devices::host_call;
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-pub(super) use upload::{register, upload, window_closed};
+pub(crate) use stream::PeerMedia;
+pub(super) use stream::{open as media_stream, released as media_released};
+pub(super) use upload::{File, Part, upload, upload_part};
 
-// HOST_UPLOAD_PART_BYTES and HOST_DOWNLOAD_PART_BYTES, bounded by the link's JSON frame.
+pub(super) fn register(registry: &mut crate::server::Registry) {
+    upload::register(registry);
+    stream::register(registry);
+}
+
+pub(super) fn window_closed(win: i64) {
+    upload::window_closed(win);
+    stream::released();
+}
+
+/// The largest part of a file one request carries, bounded by the link's JSON frame.
 pub(super) const PART: usize = 8 * 1024 * 1024;
 
 /// The host takes the workspace from the authenticated view, never params.cwd.
@@ -35,13 +48,14 @@ pub(crate) async fn serve(
             Ok(workspace::peer_image(cwd, caller.user_data.clone(), params).await)
         }
         workspace::FILE_PREVIEW => {
-            Ok(super::drawn(workspace::file_preview(cwd, params).await).await)
+            let preview = workspace::file_preview(cwd, params).await;
+            Ok(super::drawn(preview, caller.user_data.as_deref()).await)
         }
         "host.fs.readBinary" => Ok(Read::peer_binary(cwd, params, None).await),
         "host.fs.readRange" => {
             let offset = params["offset"]
                 .as_u64()
-                .filter(|n| *n <= download::DESKTOP_MAX)
+                .filter(|n| *n < (1 << 53))
                 .ok_or_else(invalid)?;
             let length = params["length"]
                 .as_u64()
@@ -166,11 +180,20 @@ impl<'a> Peer<'a> {
 
 /// The same wire interface for the real client and an older host in the transfer tests.
 trait Host {
+    /// Refuses once the window no longer shows the tab.
+    async fn shown(&self) -> Result<(), Fault>;
     async fn request(&self, method: &str, params: Value, timeout: u64) -> Result<Value, Value>;
     fn knows(&self, code: &str) -> bool;
 }
 
 impl Host for Transfer<'_> {
+    async fn shown(&self) -> Result<(), Fault> {
+        self.current()
+            .await?
+            .map(drop)
+            .ok_or_else(|| Fault::new("unknown_tab", "Tab not found"))
+    }
+
     async fn request(&self, method: &str, params: Value, timeout: u64) -> Result<Value, Value> {
         let peer = self
             .current()
@@ -217,6 +240,10 @@ fn decode(host: &impl Host, reply: Value) -> Option<(Value, Vec<u8>)> {
         "size": reply["size"].as_u64().filter(|size| *size < (1 << 53))?,
         "truncated": reply["truncated"].as_bool()?,
     });
+    // Tells a file from another of its size; hosts from before ranged reads do not send it.
+    if let Some(modified) = reply.get("mtimeMs") {
+        meta["mtimeMs"] = modified.as_f64()?.into();
+    }
     if let Some(message) = reply.get("error") {
         meta["error"] = message.as_str()?.into();
     }

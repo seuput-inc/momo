@@ -39,7 +39,7 @@ Momo retries automatically. When the same session is still running, the tab catc
 
 ## Transfer files
 
-- When you attach files from this computer to a remote tab, supported images go with the message and text up to 5 MiB goes inline. Momo uploads documents such as PDFs, other binary files and larger text files to the host, up to 25 MiB per file and 200 MiB per device in 24 hours. Uploaded files expire after 24 hours. Attach individual files from a folder.
+- When you attach files from this computer to a remote tab, supported images go with the message and text up to 5 MiB goes inline. Momo uploads documents such as PDFs, other binary files and larger text files to the host. There is no size limit per file as long as the host has room on its disk. Uploaded files expire after 24 hours. Attach individual files from a folder.
 - On a file card in a remote reply, choose **Save to this computer** for files up to 1 GiB. On Mobile web, **Save to this device** supports up to 100 MiB.
 
 ## Find a paired host from the CLI

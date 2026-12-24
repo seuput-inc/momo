@@ -292,7 +292,7 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		],
 	],
 	[
-		"src/renderer/components/common/ZoomableImage.tsx (the transcript image gallery: scope, ends, focus recovery, step announcement)",
+		"src/renderer/components/common/ZoomableImage.tsx and ImageViewer.tsx (the transcript image gallery: scope, ends, focus recovery, step announcement)",
 		[
 			`${ORCA_NC}/media/images/gallery/NativeChatImageGalleryDialog.tsx`,
 			`${ORCA_NC}/media/images/gallery/NativeChatImageGallery.tsx`,

@@ -440,12 +440,15 @@ describe("the web shim", () => {
 			expect(uploadsInFlight()).toBe(0);
 		});
 
-		it("does not upload a file over 25 MB", async () => {
-			const { web, fetches } = setup();
+		it("uploads a file of any size, and says when the computer has no room for it", async () => {
+			const { web, fetches, fetchReply } = setup();
 			const huge = new File(["x"], "huge.bin");
-			Object.defineProperty(huge, "size", { value: 26 * 1024 * 1024 });
-			await expect(web.api.fs.pathForFile(huge)).rejects.toThrow('web.upload.tooLarge{"name":"huge.bin"}');
-			expect(fetches).toEqual([]);
+			Object.defineProperty(huge, "size", { value: 900 * 1024 * 1024 });
+			fetchReply.current = () => new Response("{}", { status: 507 });
+			await expect(web.api.fs.pathForFile(huge)).rejects.toThrow('web.upload.diskFull{"name":"huge.bin"}');
+			fetchReply.current = () => new Response(JSON.stringify({ path: "/up/huge.bin" }));
+			await expect(web.api.fs.pathForFile(huge)).resolves.toBe("/up/huge.bin");
+			expect(fetches).toHaveLength(2);
 		});
 
 		it("says the network failed when the request throws", async () => {

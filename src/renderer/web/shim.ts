@@ -202,7 +202,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 	}
 
 	const failureText: Record<UploadFailure, string> = {
-		"too-large": "web.upload.tooLarge",
+		"disk-full": "web.upload.diskFull",
 		refused: "web.upload.refused",
 		network: "web.upload.network",
 	};
@@ -216,7 +216,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 
 	/** Why a call's picture did not reach the computer (the call is not sent then). */
 	const imageFailureText: Record<UploadFailure, string> = {
-		"too-large": "web.upload.imageTooLarge",
+		"disk-full": "web.upload.imageDiskFull",
 		refused: "web.upload.imageRefused",
 		network: "web.upload.imageNetwork",
 	};
@@ -523,8 +523,12 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			...shared.fs,
 			pathForFile,
 			uploadToHost,
-			readModelRange: (path, offset, length, tabId) =>
-				readBytes(C.FS_READ_BINARY, [{ path, tabId, modelRange: { offset, length } }], true),
+			readModelRange: (path, offset, length, tabId, model) =>
+				readBytes(
+					C.FS_READ_BINARY,
+					[{ path, tabId, modelRange: { offset, length, ...(model !== undefined && { model }) } }],
+					true,
+				),
 		},
 	};
 

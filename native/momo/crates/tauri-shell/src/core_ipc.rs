@@ -1081,6 +1081,10 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         "fs.osThumbnail" => (AskThread::Blocking, |_, params| {
             crate::os_thumbnail::ask(params)
         }),
+        // Decodes a video for at most 10 s, one at a time.
+        "fs.videoFrames" => (AskThread::Blocking, |_, params| {
+            crate::os_thumbnail::frames(params)
+        }),
         "macPermissions.status" | "macPermissions.request" => {
             (AskThread::Blocking, crate::mac_permissions::core_ask)
         }
@@ -1698,6 +1702,7 @@ mod tests {
             "shell.trashItem",
             "fs.saveDestination",
             "fs.osThumbnail",
+            "fs.videoFrames",
             "ipc.paired",
             "net.online",
             "macPermissions.status",
@@ -1727,6 +1732,7 @@ mod tests {
             "shell.trashItem",
             "fs.saveDestination",
             "fs.osThumbnail",
+            "fs.videoFrames",
             "macPermissions.request",
         ] {
             let (_, run) = port_ask(method).unwrap();

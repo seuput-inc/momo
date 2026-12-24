@@ -530,8 +530,10 @@ impl AgentControl {
                         "it is more than that computer takes as one file".to_owned()
                     }
                     Some("upload_refused") => {
-                        "that computer refused it: its upload limit for today is used up".to_owned()
+                        "that computer refused it: too many files are arriving there at once"
+                            .to_owned()
                     }
+                    Some("disk_full") => "that computer is out of disk space".to_owned(),
                     Some("unsupported") => {
                         "Momo on that computer is too old to take attached files".to_owned()
                     }

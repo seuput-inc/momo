@@ -88,6 +88,8 @@ export const IPC_ERROR_CODES = [
 	"file_too_large",
 	// A paired host refused a file attached to a prompt there (its daily upload limit, an empty file).
 	"upload_refused",
+	// The disk of the computer a file goes to has no room for it.
+	"disk_full",
 	"path_escapes_roots",
 	"unknown_tab",
 	"no_window",

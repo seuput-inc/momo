@@ -3,7 +3,9 @@
 mod notebook;
 mod os_thumbnail;
 mod peer;
+pub(crate) mod video;
 pub(super) use notebook::request as notebook;
+pub(crate) use peer::PeerMedia;
 pub(crate) use peer::read as read_peer;
 pub(crate) use peer::serve as serve_peer;
 
@@ -15,7 +17,7 @@ use crate::fs::{
 use crate::server::{Fault, Scope};
 use momo_base::relock::Relock;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 /// The copies "Save a copy" wrote on this computer: only these are revealed for `fs:reveal-copy` (its toast's "Reveal
@@ -188,7 +190,7 @@ async fn peer_file_call(
 }
 
 async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::BinOutcome {
-    let p = payload(args);
+    let mut p = payload(args);
     // Keep ranges on the existing workspace-only binary channel. Each part rechecks
     // the caller's tab and fits a host.fs.readRange frame, even on the local path.
     let op = if let (Read::Binary, Some(range)) = (op, p.get("modelRange")) {
@@ -207,6 +209,12 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
             .as_u64()
             .filter(|n| *n <= max - length)
             .ok_or_else(invalid)?;
+        let model = range.get("model").cloned();
+        // The model a texture or buffer belongs to: the file must really be in its folder.
+        p.as_object_mut().and_then(|fields| fields.remove("beside"));
+        if let Some(model) = model {
+            p["beside"] = model;
+        }
         Read::Range { offset, length }
     } else {
         op
@@ -220,7 +228,9 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
             let fields: &[&str] = match op {
                 Read::List => &["path", "maxDepth", "maxEntries", "filters"],
                 Read::Text | Read::Binary => &["path", "maxBytes"],
-                Read::Image | Read::Stat | Read::Range { .. } => &["path"],
+                Read::Image => &["path", "shown"],
+                Read::Range { .. } => &["path", "beside"],
+                Read::Stat => &["path"],
             };
             let mut request = Value::Object(
                 fields
@@ -291,7 +301,8 @@ pub(super) fn file_preview(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 workspace::preview_failure(Fault::new("unknown_tab", "Tab not found"))
             }
             Workspace::Local(root) => {
-                drawn(workspace::file_preview(root, json!({"path":p["path"]})).await).await
+                let preview = workspace::file_preview(root, json!({"path":p["path"]})).await;
+                drawn(preview, ctx.user_data.as_deref()).await
             }
         };
         Ok(Some(answer))
@@ -300,14 +311,42 @@ pub(super) fn file_preview(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 /// The card, with the computer's own thumbnail (`os_thumbnail.rs`: Quick Look on macOS, the shell's thumbnail
 /// handlers on Windows) when the file carried no picture; without one the card shows the file's text, or a chip.
-async fn drawn(preview: workspace::FilePreview) -> Value {
+///
+/// A picture the computer drew is kept on disk, so a card shown again, also after a restart, starts no thumbnailer.
+async fn drawn(preview: workspace::FilePreview, user_data: Option<&std::path::Path>) -> Value {
+    use files::media_cache::{MediaCache, Source};
+    const MADE: &str = "poster";
     let workspace::FilePreview {
         mut answer,
         os_thumbnail: unpictured,
     } = preview;
-    if let Some(path) = unpictured
-        && let Some(url) = os_thumbnail::url(&path, &answer).await
-    {
+    let Some(path) = unpictured else {
+        return answer;
+    };
+    let source = Source {
+        path: &path,
+        size: answer["size"].as_u64().unwrap_or(0),
+        mtime_ms: answer["mtimeMs"].as_f64().unwrap_or(0.0),
+    };
+    let cache = user_data.map(MediaCache::new);
+    let kept = cache
+        .as_ref()
+        .and_then(|cache| String::from_utf8(cache.get(source, MADE)?).ok())
+        .filter(|url| url.starts_with("data:image/"));
+    let made = kept.is_none();
+    let url = match kept {
+        Some(url) => Some(url),
+        None => match os_thumbnail::url(&path, &answer).await {
+            Some(url) => Some(url),
+            None => video::poster(&path, &answer)
+                .await
+                .and_then(|frame| files::preview::os_thumbnail_picture(&frame)),
+        },
+    };
+    if let Some(url) = url {
+        if let Some(cache) = cache.filter(|_| made) {
+            cache.put(source, MADE, url.as_bytes());
+        }
         answer["thumbnailDataUrl"] = url.into();
     }
     answer
@@ -506,18 +545,37 @@ pub(super) fn image_to_model(_: IpcContext, args: Vec<Value>) -> Handled {
 pub(super) fn media_stream(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let p = payload(args);
-        let Workspace::Local(root) = workspace(&ctx, p["tabId"].as_str()).await? else {
-            return Ok(Some(
-                json!({"ok":false,"error":"This file is on a paired device","code":"remote_path_native"}),
-            ));
+        let root = match workspace(&ctx, p["tabId"].as_str()).await? {
+            // As in `read_file`: a detached tab may have been a paired computer's, whose absolute path is not ours.
+            Workspace::Local(None) if p["tabId"].is_string() => {
+                return Ok(Some(workspace::failure(Fault::new(
+                    "unknown_tab",
+                    "Tab not found",
+                ))));
+            }
+            Workspace::Local(root) => root,
+            Workspace::Remote { device, tab_id } => {
+                return peer::media_stream(&ctx, &device, &tab_id, &p["path"])
+                    .await
+                    .map(Some);
+            }
         };
         let result = workspace::resolve_media(root, p["path"].clone()).await;
         if result["ok"] != true {
             return Ok(Some(result));
         }
         let owner = files::media::owner(&ctx);
-        crate::pool::register_media(owner, result).await.map(Some)
+        crate::pool::register_media(owner, move || files::media::register(result, owner))
+            .await
+            .map(Some)
     })
+}
+
+/// `fs:media-release`: the page is done with an address; a paired host's parts kept for it go too.
+pub(super) fn media_release(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    files::media::release(args.first(), files::media::owner(&ctx));
+    peer::media_released();
+    Box::pin(async { Ok(None) })
 }
 
 pub(crate) fn window_closed(win: i64) {
@@ -651,54 +709,121 @@ fn attachment(data: &Value, mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// A phone's upload a call took over, until the call that names it (`upload_to_host`) reads it: `hub/desktop/page.rs`
+/// lands it and passes this name, which no page can guess.
+static CLAIMS: LazyLock<Mutex<HashMap<String, crate::web::uploads::Claimed>>> =
+    LazyLock::new(Mutex::default);
+
+pub(crate) fn claim_upload(claimed: crate::web::uploads::Claimed) -> Claim {
+    let name = crate::web::uploads::uuid();
+    CLAIMS.relock().insert(name.clone(), claimed);
+    Claim(name)
+}
+
+#[cfg(test)]
+pub(crate) fn claimed(name: &str) -> bool {
+    CLAIMS.relock().contains_key(name)
+}
+
+/// A claim named to a call. One the call did not take, for any reason, goes with this.
+pub(crate) struct Claim(String);
+
+impl Claim {
+    pub(crate) fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let claimed = CLAIMS.relock().remove(&self.0);
+        drop(claimed);
+    }
+}
+
+/// A file attached here goes to the store on the computer the tab runs on. `data` carries it whole, or one part of it
+/// in order when `part` names one, so a file of any size crosses in frames of a few megabytes.
 pub(super) fn upload_to_host(
     ctx: IpcContext,
     args: Vec<Value>,
     bin: Option<Vec<u8>>,
 ) -> HandledBin {
     Box::pin(async move {
-        use crate::web::uploads;
         let p = payload(args);
-        let (Some(name), Some(bytes)) = (
-            p["name"].as_str(),
-            bin.and_then(|bytes| attachment(&p["data"], bytes)),
-        ) else {
+        let claimed = p["claim"]
+            .as_str()
+            .and_then(|name| CLAIMS.relock().remove(name));
+        let bytes = bin.and_then(|bytes| attachment(&p["data"], bytes));
+        let (Some(name), true) = (p["name"].as_str(), claimed.is_some() || bytes.is_some()) else {
             return Ok((
                 Some(json!({"ok":false,"error":"No file to send","code":"invalid_path"})),
                 None,
             ));
         };
+        let part = match &p["part"] {
+            Value::Null => None,
+            part => Some(peer::Part {
+                upload: part["upload"]
+                    .as_str()
+                    .filter(|s| (8..=64).contains(&s.len()))
+                    .ok_or_else(|| Fault::invalid_params("Invalid part"))?
+                    .to_owned(),
+                index: part["index"]
+                    .as_u64()
+                    .ok_or_else(|| Fault::invalid_params("Invalid part"))?,
+                last: part["last"] == true,
+            }),
+        };
+        let bytes = bytes.unwrap_or_default();
         if let Workspace::Remote { device, tab_id } = workspace(&ctx, p["tabId"].as_str()).await? {
-            let answer = peer::upload(&ctx, &device, &tab_id, name, bytes).await?;
+            let answer = if let Some(part) = part {
+                peer::upload_part(&ctx, &device, &tab_id, name, part, &bytes).await?
+            } else {
+                let file = match &claimed {
+                    Some(claimed) => peer::File::Disk {
+                        path: claimed.path.clone(),
+                        size: claimed.size,
+                    },
+                    None => peer::File::Held(bytes),
+                };
+                peer::upload(&ctx, &device, &tab_id, name, &file).await?
+            };
             return Ok((Some(answer), None));
         }
         let result = if ctx.caller.window.is_some_and(|win| win < 0) || ctx.caller.conn_id.is_some()
         {
             json!({"ok":false,"error":"This tab runs on this computer","code":"invalid_path"})
-        } else if let Some(dir) = ctx.user_data {
-            match uploads::open(&dir)
-                .store(
-                    momo_base::clock::now_ms() as i64,
-                    uploads::Limits::default(),
-                    uploads::LOCAL_DEVICE,
-                    name,
-                    bytes,
-                )
-                .await
-            {
-                Ok(upload) => json!({"ok":true,"path":upload.path}),
-                Err(error) => {
-                    let mut answer = json!({"ok":false,"error":error.message});
-                    match error.status {
-                        413 => answer["code"] = "file_too_large".into(),
-                        429 => answer["code"] = "upload_refused".into(),
-                        _ => {}
-                    }
+        } else {
+            use crate::remote::upload_parts;
+            let whole = || peer::Part {
+                upload: crate::web::uploads::uuid(),
+                index: 0,
+                last: true,
+            };
+            let peer::Part {
+                upload,
+                index,
+                last,
+            } = part.unwrap_or_else(whole);
+            let accepted = upload_parts::accept(
+                upload_parts::Part {
+                    owner: ctx.caller.window.unwrap_or(0).unsigned_abs(),
+                    device_id: crate::web::uploads::LOCAL_DEVICE.to_owned(),
+                    upload,
+                    index,
+                    last,
+                    name: name.to_owned(),
+                    user_data: ctx.user_data,
+                },
+                bytes,
+            );
+            match accepted.await {
+                Ok(mut answer) => {
+                    answer["ok"] = true.into();
                     answer
                 }
+                Err(fault) => json!({"ok":false,"error":fault.message,"code":fault.code}),
             }
-        } else {
-            json!({"ok":false,"error":"This computer does not take attached files","code":"unsupported"})
         };
         Ok((Some(result), None))
     })

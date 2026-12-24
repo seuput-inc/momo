@@ -3,16 +3,17 @@
 //! every payload is `counter(12) || AES-256-GCM(body) || tag(16)` with the 96-bit counter as the nonce, one key per
 //! direction, received counters strictly increasing. A body is the message's JSON, or `0x00 || deflate-raw(JSON)`
 //! (level 3, a message of 1 KiB or more, when smaller), or `0x01 || deflate-raw(JSON)` against the last 32 KiB of
-//! the messages that crossed that way before it (level 6 up to 64 KiB, else 3; 64 B or more; when smaller).
+//! the messages that crossed that way before it (level 6 up to 64 KiB, else 3; 64 B or more; when smaller), or
+//! `0x02` and the JSON with its long base64 strings taken out, then their bytes (`raw`), or `0x03` and that deflated.
 //!
 //! No socket and no timer: the link task (`link.rs`) owns those and asks this module for bytes.
 
 use std::borrow::Cow;
 
-use aes_gcm::aead::AeadInOut;
-use aes_gcm::aead::KeyInit;
-use aes_gcm::{Aes256Gcm, Nonce, Tag};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// The smallest message worth deflating on its own.
@@ -28,6 +29,16 @@ const DEFLATE_LEVEL: u32 = 3;
 /// The first byte of a deflated body; a JSON one starts with `{` (or white space).
 const DEFLATED: u8 = 0x00;
 const DEFLATED_IN_CONTEXT: u8 = 0x01;
+/// Says in the hello, and in the host's answer to it, that this end reads a [`RAW`] body.
+pub const RAW_BASE64: &str = "rawBase64";
+/// The first byte of a body whose base64 crosses as the bytes it stands for.
+const RAW: u8 = 0x02;
+/// The first byte of a [`RAW`] body deflated: a 3D model's bytes shrink, a photo's do not.
+const RAW_DEFLATED: u8 = 0x03;
+/// The bytes tried before a whole raw body is deflated.
+const RAW_SAMPLE_BYTES: usize = 16 * 1024;
+/// The shortest base64 that crosses as its bytes (a whole number of its groups of four).
+const RAW_MIN_CHARS: usize = 16 * 1024;
 const HEADER_BYTES: usize = 4;
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
@@ -42,10 +53,12 @@ pub enum CodecError {
     CounterNotIncreasing,
     /// The tag did not verify.
     Auth,
-    /// A `0x00` or `0x01` payload before the link is secure: an unauthenticated peer never gets this side to inflate.
+    /// A payload behind a marker before the link is secure: an unauthenticated peer never gets this side to inflate.
     DeflatedBeforeSecure,
     /// The deflate stream is damaged, or ends before its end marker.
     Inflate,
+    /// A `0x02` body whose lengths do not add up.
+    Raw,
     /// The inflated message is past the 16 MiB cap.
     InflatedTooLarge,
     /// `JSON.parse` would throw.
@@ -67,6 +80,7 @@ impl std::fmt::Display for CodecError {
                 f.write_str("deflated frame before the link is secure")
             }
             CodecError::Inflate => f.write_str("deflated frame did not inflate"),
+            CodecError::Raw => f.write_str("frame of raw bytes does not add up"),
             CodecError::InflatedTooLarge => f.write_str("inflated frame exceeds the 16 MiB cap"),
             CodecError::NotJson => f.write_str("message is not JSON"),
             CodecError::NotObject => f.write_str("not an object"),
@@ -133,6 +147,12 @@ impl FrameDecoder {
     }
 }
 
+/// ring's AES-GCM, not a generic crate's: generic code is compiled into this crate, which ships unoptimized
+/// (`Cargo.toml` › profile.release), and there a 4 MiB part took 200 ms to seal and as long to open.
+fn cipher(key: &[u8; 32]) -> LessSafeKey {
+    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).expect("an AES-256 key is 32 bytes"))
+}
+
 fn nonce(counter: u128) -> [u8; NONCE_BYTES] {
     let bytes = counter.to_be_bytes();
     let mut iv = [0u8; NONCE_BYTES];
@@ -142,14 +162,14 @@ fn nonce(counter: u128) -> [u8; NONCE_BYTES] {
 
 /// Encrypts outgoing payloads under one direction key with a counting nonce, from 0.
 pub struct Sealer {
-    cipher: Aes256Gcm,
+    cipher: LessSafeKey,
     counter: u128,
 }
 
 impl Sealer {
     pub fn new(key: &[u8; 32]) -> Sealer {
         Sealer {
-            cipher: Aes256Gcm::new(key.into()),
+            cipher: cipher(key),
             counter: 0,
         }
     }
@@ -165,9 +185,13 @@ impl Sealer {
         frame.extend_from_slice(plain);
         let tag = self
             .cipher
-            .encrypt_inout_detached(&Nonce::from(iv), &[], (&mut frame[NONCE_BYTES..]).into())
+            .seal_in_place_separate_tag(
+                Nonce::assume_unique_for_key(iv),
+                Aad::empty(),
+                &mut frame[NONCE_BYTES..],
+            )
             .expect("AES-GCM seals any payload under the frame cap");
-        frame.extend_from_slice(&tag);
+        frame.extend_from_slice(tag.as_ref());
         frame
     }
 
@@ -183,14 +207,14 @@ impl Sealer {
 
 /// Decrypts incoming payloads; refuses a bad tag and a counter that did not increase.
 pub struct Opener {
-    cipher: Aes256Gcm,
+    cipher: LessSafeKey,
     last: Option<u128>,
 }
 
 impl Opener {
     pub fn new(key: &[u8; 32]) -> Opener {
         Opener {
-            cipher: Aes256Gcm::new(key.into()),
+            cipher: cipher(key),
             last: None,
         }
     }
@@ -200,24 +224,18 @@ impl Opener {
             return Err(CodecError::Short);
         }
         let (iv, rest) = frame.split_at(NONCE_BYTES);
-        let (cipher_text, tag) = rest.split_at(rest.len() - TAG_BYTES);
         let iv: [u8; NONCE_BYTES] = iv.try_into().expect("split at the nonce length");
-        let tag: [u8; TAG_BYTES] = tag.try_into().expect("split at the tag length");
         let mut wide = [0u8; 16];
         wide[4..].copy_from_slice(&iv);
         let counter = u128::from_be_bytes(wide);
         if self.last.is_some_and(|last| counter <= last) {
             return Err(CodecError::CounterNotIncreasing);
         }
-        let mut plain = cipher_text.to_vec();
+        let mut plain = rest.to_vec();
         self.cipher
-            .decrypt_inout_detached(
-                &Nonce::from(iv),
-                &[],
-                (&mut plain[..]).into(),
-                &Tag::from(tag),
-            )
+            .open_in_place(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut plain)
             .map_err(|_| CodecError::Auth)?;
+        plain.truncate(rest.len() - TAG_BYTES);
         self.last = Some(counter);
         Ok(plain)
     }
@@ -255,7 +273,115 @@ impl Context {
     }
 }
 
-/// What a message crosses as: its JSON itself, or the deflated form behind its marker.
+fn is_base64(b: &u8) -> bool {
+    matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/')
+}
+
+/// A long run of base64 in a message: where it starts, its characters, the bytes they stand for.
+struct Run {
+    start: usize,
+    chars: usize,
+    bytes: Vec<u8>,
+}
+
+/// The runs of `RAW_MIN_CHARS` or more, whole groups of four without the padding (that stays in the JSON). It reads
+/// text, not JSON, so what is put back is byte for byte what was taken out. A message without base64 costs a probe
+/// every 8 KiB.
+fn base64_runs(json: &[u8]) -> Vec<Run> {
+    const STEP: usize = RAW_MIN_CHARS / 2;
+    let mut runs = Vec::new();
+    let mut from = 0;
+    // The first half of a long enough run holds a probe.
+    let mut at = STEP;
+    while let Some(probe) = json.get(at..at + 16) {
+        let mut start = at;
+        at += STEP;
+        if !probe.iter().all(is_base64) {
+            continue;
+        }
+        while start > from && is_base64(&json[start - 1]) {
+            start -= 1;
+        }
+        let Some(head) = json.get(start..start + RAW_MIN_CHARS) else {
+            break;
+        };
+        // Cheap to refuse, before a long text is read to its end.
+        if STANDARD.decode(head).is_err() {
+            continue;
+        }
+        let end = scan::plain_end(json, start);
+        let padding = json[..end].iter().rev().take(2).filter(|b| **b == b'=');
+        let chars = (end - padding.count() - start) / 4 * 4;
+        if let Ok(bytes) = STANDARD.decode(&json[start..start + chars]) {
+            from = start + chars;
+            runs.push(Run {
+                start,
+                chars,
+                bytes,
+            });
+        }
+        at = at.max(end + STEP);
+    }
+    runs
+}
+
+/// `0x02 || length(4) || rest || (at(4) || length(4) || bytes)*`: `rest` is `json` without its base64 runs, and each
+/// run's bytes go back into it at `at`. A photo or a part of a video is incompressible: deflating its base64 wins the
+/// same quarter back at 20 ms a MiB, this at under one. None when the runs are not most of the message.
+fn raw(json: &[u8]) -> Option<Vec<u8>> {
+    let runs = base64_runs(json);
+    let rest = json.len() - runs.iter().map(|run| run.chars).sum::<usize>();
+    if rest > json.len() / 4 {
+        return None;
+    }
+    let bytes: usize = runs.iter().map(|run| 8 + run.bytes.len()).sum();
+    let mut body = Vec::with_capacity(5 + rest + bytes);
+    body.push(RAW);
+    body.extend_from_slice(&(rest as u32).to_be_bytes());
+    let mut at = 0;
+    for run in &runs {
+        body.extend_from_slice(&json[at..run.start]);
+        at = run.start + run.chars;
+    }
+    body.extend_from_slice(&json[at..]);
+    let mut taken = 0;
+    for run in &runs {
+        body.extend_from_slice(&((run.start - taken) as u32).to_be_bytes());
+        body.extend_from_slice(&(run.bytes.len() as u32).to_be_bytes());
+        body.extend_from_slice(&run.bytes);
+        taken += run.chars;
+    }
+    Some(body)
+}
+
+/// The JSON of a [`raw`] body, without its marker.
+fn from_raw(body: &[u8]) -> Result<Vec<u8>, CodecError> {
+    fn length(body: &[u8]) -> Result<(usize, &[u8]), CodecError> {
+        let (length, after) = body.split_first_chunk().ok_or(CodecError::Raw)?;
+        Ok((u32::from_be_bytes(*length) as usize, after))
+    }
+    let (length_of_rest, after) = length(body)?;
+    let (rest, mut runs) = after
+        .split_at_checked(length_of_rest)
+        .ok_or(CodecError::Raw)?;
+    let mut json = Vec::with_capacity(rest.len() + runs.len().div_ceil(3) * 4);
+    let mut at = 0;
+    while !runs.is_empty() {
+        let (next, after) = length(runs)?;
+        let (bytes, after) = length(after)?;
+        let (bytes, after) = after.split_at_checked(bytes).ok_or(CodecError::Raw)?;
+        json.extend_from_slice(rest.get(at..next).ok_or(CodecError::Raw)?);
+        json.extend_from_slice(STANDARD.encode(bytes).as_bytes());
+        (at, runs) = (next, after);
+    }
+    json.extend_from_slice(&rest[at..]);
+    if json.len() > MAX_FRAME_BYTES {
+        return Err(CodecError::InflatedTooLarge);
+    }
+    Ok(json)
+}
+
+/// What a message crosses as: its JSON itself, or the deflated or raw form behind its marker.
 pub struct Body<'a> {
     pub bytes: Cow<'a, [u8]>,
     /// The message joins the sent context once it is written (`Outgoing::commit`).
@@ -266,6 +392,7 @@ pub struct Body<'a> {
 #[derive(Default)]
 pub struct Outgoing {
     deflate: bool,
+    raw: bool,
     /// What this end deflates against; none while it does not.
     context: Option<Context>,
     /// One state per level, reset for each message: a deflate state is a few hundred KB to allocate.
@@ -287,11 +414,33 @@ impl Outgoing {
         }
     }
 
+    /// Long base64 crosses as its bytes from now on (`raw`), ahead of any deflating.
+    pub fn raw(&mut self) {
+        self.raw = true;
+    }
+
     /// The body for `json` (before sealing). A message past the cap is refused whatever it would deflate to: the
     /// cap is the receiver's after inflating.
     pub fn body<'a>(&mut self, json: &'a [u8]) -> Result<Body<'a>, CodecError> {
         if json.len() > MAX_FRAME_BYTES {
             return Err(CodecError::FrameTooLarge(json.len()));
+        }
+        if self.raw
+            && json.len() >= RAW_MIN_CHARS
+            && let Some(bytes) = raw(json)
+        {
+            let sample = &bytes[(bytes.len() / 2).saturating_sub(RAW_SAMPLE_BYTES / 2)..];
+            let sample = &sample[..sample.len().min(RAW_SAMPLE_BYTES)];
+            let shrinks = self
+                .pack(sample, DEFLATE_LEVEL, RAW_DEFLATED, false)
+                .is_some_and(|packed| packed.len() < sample.len() / 8 * 7);
+            let packed = shrinks
+                .then(|| self.pack(&bytes[1..], DEFLATE_LEVEL, RAW_DEFLATED, false))
+                .flatten();
+            return Ok(Body {
+                bytes: Cow::Owned(packed.unwrap_or(bytes)),
+                in_context: false,
+            });
         }
         let packed = match &self.context {
             Some(_) if json.len() >= CONTEXT_MIN_BYTES => {
@@ -365,13 +514,15 @@ impl Incoming {
         Incoming::default()
     }
 
-    /// The message's JSON from a payload's body. `secure`: whether the link was secured when it arrived (a `0x00` or
-    /// `0x01` before is a protocol error: the handshake is JSON).
+    /// The message's JSON from a payload's body. `secure`: whether the link was secured when it arrived (a marker
+    /// before is a protocol error: the handshake is JSON).
     pub fn json<'a>(&mut self, body: &'a [u8], secure: bool) -> Result<Cow<'a, [u8]>, CodecError> {
         let marker = body.first().copied();
         if !secure {
             return match marker {
-                Some(DEFLATED | DEFLATED_IN_CONTEXT) => Err(CodecError::DeflatedBeforeSecure),
+                Some(DEFLATED | DEFLATED_IN_CONTEXT | RAW | RAW_DEFLATED) => {
+                    Err(CodecError::DeflatedBeforeSecure)
+                }
                 _ => Ok(Cow::Borrowed(body)),
             };
         }
@@ -387,6 +538,8 @@ impl Incoming {
                 context.append(&json);
                 Ok(Cow::Owned(json))
             }
+            Some(RAW) => Ok(Cow::Owned(from_raw(&body[1..])?)),
+            Some(RAW_DEFLATED) => Ok(Cow::Owned(from_raw(&self.inflate(&body[1..], None)?)?)),
             _ => Ok(Cow::Borrowed(body)),
         }
     }
@@ -465,6 +618,35 @@ pub mod scan {
         pub t: Option<(usize, usize)>,
     }
 
+    /// Where the text a string holds as it is ends: the first quote, backslash or control character from `at` on, or
+    /// the end. Eight bytes at a time: a part of a file is megabytes of base64 in one string.
+    pub fn plain_end(src: &[u8], mut at: usize) -> usize {
+        const LOW: u64 = 0x0101_0101_0101_0101;
+        const HIGH: u64 = 0x8080_8080_8080_8080;
+        const QUOTES: u64 = LOW * b'"' as u64;
+        const BACKSLASHES: u64 = LOW * b'\\' as u64;
+        const CONTROLS: u64 = LOW * 0x20;
+        while let Some(chunk) = src.get(at..).and_then(<[u8]>::first_chunk::<8>) {
+            let word = u64::from_le_bytes(*chunk);
+            let (quote, backslash) = (word ^ QUOTES, word ^ BACKSLASHES);
+            // A byte below n borrows into its high bit. A false hit only ever follows a true one in the same word.
+            let hit = (quote.wrapping_sub(LOW) & !quote)
+                | (backslash.wrapping_sub(LOW) & !backslash)
+                | (word.wrapping_sub(CONTROLS) & !word);
+            if hit & HIGH != 0 {
+                break;
+            }
+            at += 8;
+        }
+        while src
+            .get(at)
+            .is_some_and(|b| !matches!(b, b'"' | b'\\' | 0..=0x1f))
+        {
+            at += 1;
+        }
+        at
+    }
+
     fn is_space(b: u8) -> bool {
         matches!(b, b' ' | b'\t' | b'\n' | b'\r')
     }
@@ -480,6 +662,7 @@ pub mod scan {
     pub fn string_end(src: &[u8], at: usize) -> Result<usize, Bad> {
         let mut i = at + 1;
         loop {
+            i = plain_end(src, i);
             match *src.get(i).ok_or(Bad)? {
                 b'"' => return Ok(i + 1),
                 b'\\' => match *src.get(i + 1).ok_or(Bad)? {
@@ -493,8 +676,7 @@ pub mod scan {
                     }
                     _ => return Err(Bad),
                 },
-                0..=0x1f => return Err(Bad),
-                _ => i += 1,
+                _ => return Err(Bad),
             }
         }
     }
@@ -906,6 +1088,31 @@ mod tests {
     }
 
     #[test]
+    fn a_long_string_ends_where_its_quote_is_wherever_that_falls_in_a_word() {
+        for text in [
+            "",
+            "abc",
+            "0123456789+/",
+            "\u{ac00}\u{ac01}\u{ac02} \u{7f}~",
+        ] {
+            for lead in 0..20 {
+                let run = format!("{}{text}", "x".repeat(lead));
+                let string = |inner: &str| format!("\"{inner}\",\"after\"").into_bytes();
+                let end = scan::string_end(&string(&run), 0).ok();
+                assert_eq!(end, Some(run.len() + 2), "{run:?}");
+                let escaped = format!("{run}\\\"\\u00e9{run}");
+                let end = scan::string_end(&string(&escaped), 0).ok();
+                assert_eq!(end, Some(escaped.len() + 2), "{escaped:?}");
+                for control in ["\n", "\0", "\u{1f}"] {
+                    let bad = string(&format!("{run}{control}{}", "y".repeat(20)));
+                    assert!(scan::string_end(&bad, 0).is_err(), "{run:?} {control:?}");
+                }
+                assert!(scan::string_end(format!("\"{run}").as_bytes(), 0).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn frames_encode_as_the_typescript_does_and_the_cap_is_inclusive() {
         for row in captured()["encodeFrame"].as_array().unwrap() {
             let payload = unhex(row["payload"].as_str().unwrap());
@@ -1215,6 +1422,101 @@ mod tests {
             assert_eq!(body.bytes.first() == Some(&1), deflated, "context {len}");
             assert_eq!(body.in_context, deflated, "context {len}");
         }
+    }
+
+    /// `len` bytes that do not deflate, as a photo's.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut random = 0x1234_5678u32;
+        std::iter::repeat_with(|| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 24) as u8
+        })
+        .take(len)
+        .collect()
+    }
+
+    #[test]
+    fn long_base64_crosses_as_its_bytes_and_arrives_as_it_was_written() {
+        let mut outgoing = Outgoing::new();
+        outgoing.deflate(true);
+        outgoing.raw();
+        let mut incoming = Incoming::new();
+        let mut cross = |json: &[u8]| {
+            let body = outgoing.body(json).unwrap();
+            let (marker, wire) = (body.bytes[0], body.bytes.len());
+            assert_eq!(incoming.json(&body.bytes, true).unwrap(), json);
+            (marker, wire)
+        };
+        // Every length of the last group, a data URL, two in one message, quotes around them escaped or not.
+        for size in [200_000, 200_001, 200_002] {
+            let data = STANDARD.encode(noise(size));
+            for json in [
+                serde_json::json!({"t": "req", "params": {"dataBase64": data}}).to_string(),
+                format!(r#"{{"t":"res","url":"data:image/png;base64,{data}","w":3}}"#),
+                format!(r#"{{"t":"res","a":["{data}","short","{data}"],"note":"\"{data}\""}}"#),
+            ] {
+                let (marker, wire) = cross(json.as_bytes());
+                assert_eq!(marker, RAW);
+                assert!(wire < json.len() * 3 / 4 + 100, "{wire} of {}", json.len());
+            }
+        }
+        // Numbers, as a 3D model's: their bytes deflate.
+        let model: Vec<u8> = (0..60_000u32).flat_map(|n| (n / 7).to_le_bytes()).collect();
+        let json = serde_json::json!({"t": "res", "d": STANDARD.encode(&model)}).to_string();
+        let (marker, wire) = cross(json.as_bytes());
+        assert_eq!(marker, RAW_DEFLATED);
+        assert!(wire < model.len() / 2, "{wire}");
+        // Text that only starts like base64, a picture beside more text than itself, and one too short to matter.
+        let words = "all the same words ".repeat(20_000);
+        let short = STANDARD.encode(noise(RAW_MIN_CHARS / 4 * 3 - 3));
+        for json in [
+            format!(r#"{{"t":"x","p":"{}.{words}"}}"#, "A".repeat(40_000)),
+            format!(
+                r#"{{"t":"x","p":"{words}","q":"{}"}}"#,
+                STANDARD.encode(noise(30_000))
+            ),
+            format!(r#"{{"t":"x","p":"{short}"}}"#),
+        ] {
+            assert_eq!(cross(json.as_bytes()).0, DEFLATED_IN_CONTEXT);
+        }
+    }
+
+    #[test]
+    fn a_raw_body_that_does_not_add_up_is_refused() {
+        let json = serde_json::json!({"t": "x", "d": STANDARD.encode(noise(30_000))}).to_string();
+        let body = raw(json.as_bytes()).unwrap();
+        let mut incoming = Incoming::new();
+        assert_eq!(
+            incoming.json(&body, false),
+            Err(CodecError::DeflatedBeforeSecure)
+        );
+        for cut in [1, 4, 5, 10, body.len() / 2, body.len() - 1] {
+            assert_eq!(
+                incoming.json(&body[..cut], true),
+                Err(CodecError::Raw),
+                "{cut}"
+            );
+        }
+        // Where the bytes go is past the text, or before the ones already put back.
+        let run = |at: u32| [&at.to_be_bytes()[..], &1u32.to_be_bytes(), b"x"].concat();
+        for places in [vec![3], vec![2, 1]] {
+            let mut bad = [&[RAW][..], &2u32.to_be_bytes(), b"{}"].concat();
+            places.into_iter().for_each(|at| bad.extend(run(at)));
+            assert_eq!(incoming.json(&bad, true), Err(CodecError::Raw));
+        }
+        // Its JSON would pass the cap though the frame does not.
+        let bytes = vec![0; MAX_FRAME_BYTES / 4 * 3];
+        let length = (bytes.len() as u32).to_be_bytes();
+        let big = [
+            &[RAW][..],
+            &2u32.to_be_bytes(),
+            b"{}",
+            &[0; 4],
+            &length,
+            &bytes,
+        ]
+        .concat();
+        assert_eq!(incoming.json(&big, true), Err(CodecError::InflatedTooLarge));
     }
 
     #[test]

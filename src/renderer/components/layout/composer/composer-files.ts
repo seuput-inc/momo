@@ -8,7 +8,7 @@
  * upload that failed is refused with its reason. A file the tab's machine
  * cannot reach by path (a remote tab, or a clipboard blob without a path)
  * falls back to its text, wrapped like a pasted attachment; a remote tab's
- * binary or oversized file is sent to the computer the tab runs on (this one
+ * binary, 3D model or oversized file is sent to the computer the tab runs on (this one
  * for a pathless file of a local tab) and named by its path there; anything
  * else is refused with a reason. A picture that cannot be read as one (a
  * format the composer cannot draw, a damaged file) is attached as a file.
@@ -16,6 +16,7 @@
 
 import { extractFileMentions } from "../../../../shared/file-mentions";
 import type { DraftFile } from "../../../stores/composer";
+import { viewerKind } from "../../panels/viewers/file-kind";
 
 /** Stock auto-read ceiling for a mentioned text file (`MAX_AUTO_READ_TEXT_BYTES`). */
 export const MAX_INLINE_TEXT_BYTES = 5 * 1024 * 1024;
@@ -49,6 +50,11 @@ const DOCUMENT_EXTENSIONS = new Set([
 	"hwpx",
 ]);
 
+/** A file that goes by its path whatever its bytes look like: a document, or a 3D model, often plain text itself. */
+function neverInline(file: File): boolean {
+	return isDocument(file) || viewerKind(file.name) === "model3d";
+}
+
 function isDocument(file: File): boolean {
 	const extension = /\.([^.]+)$/.exec(file.name)?.[1]?.toLowerCase();
 	return file.type === "application/pdf" || (extension !== undefined && DOCUMENT_EXTENSIONS.has(extension));
@@ -64,8 +70,11 @@ export interface ComposerFileIntake {
 	mentions: string[];
 	/** Text of files that could not be referenced by path. */
 	texts: Array<{ name: string; content: string }>;
-	/** `message`: why a `notSent` file did not reach the computer, in words (the upload's error). */
-	rejected: Array<{ name: string; reason: ComposerFileRejection; message?: string }>;
+	/**
+	 * `message`: why a `notSent` file did not reach the computer, in words (the upload's error); `cancelled`: the
+	 * person stopped it.
+	 */
+	rejected: Array<{ name: string; reason: ComposerFileRejection; message?: string; cancelled?: true }>;
 	/** Files that named a path already in this batch. */
 	duplicates: number;
 }
@@ -81,8 +90,8 @@ export interface ComposerFileIntakeOptions {
 	/** The tab's omp runs on another device, so this machine's paths mean nothing there. */
 	remote: boolean;
 	/**
-	 * A file with no path the tab's computer can read that is no text to inline (a .docx, a PDF, a binary, a text
-	 * over the inline cap): sends it to the computer the tab runs on, a paired host or this one, and answers its path
+	 * A file with no path the tab's computer can read that is no text to inline (a .docx, a PDF, a 3D model, a binary,
+	 * a text over the inline cap): sends it to the computer the tab runs on, a paired host or this one, and answers its path
 	 * there. Rejects with why it was not sent, in words.
 	 */
 	sendToHost: (file: File) => Promise<string>;
@@ -169,6 +178,7 @@ export async function intakeComposerFiles(
 				name: file.name,
 				reason: "notSent",
 				message: error instanceof Error ? error.message : String(error),
+				...(error instanceof DOMException && error.name === "AbortError" && { cancelled: true }),
 			});
 		};
 		// A folder on this computer cannot reach a tab running on another one (its path means nothing there).
@@ -187,8 +197,8 @@ export async function intakeComposerFiles(
 			mention(path);
 			continue;
 		}
-		// No path to name it by: a document, a binary or an oversized file goes to the computer the tab runs on.
-		const text = isDocument(file) ? "binary" : await readText(file);
+		// No path to name it by: a document, a 3D model, a binary or an oversized file goes to the computer the tab runs on.
+		const text = neverInline(file) ? "binary" : await readText(file);
 		if (text === "binary" || text === "tooLarge") {
 			try {
 				mention(await options.sendToHost(file));

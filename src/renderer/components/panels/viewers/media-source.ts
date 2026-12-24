@@ -1,18 +1,15 @@
 /**
- * Where an audio/video element gets its file, for the Files viewer and the
- * chat's players alike. A tab on this device streams through main's
- * `momo-media://` URL (`fs.mediaStream`: fs.readBinary's roots, audio/video
- * only, range requests, so any size plays and seeks without its bytes in the
- * renderer). A paired host's tab has no stream: its bytes come through
- * `fs.readBinary` into a blob (CSP `media-src blob:`) under the host's cap.
- * One source per tab and file is shared by every element showing it and
- * released when the last one unmounts.
+ * Where a player, or the full-size view of a large picture, gets its file, for the Files viewer and the chat alike:
+ * `fs.mediaStream`'s URL, on this computer or on the paired host the tab runs on (fs.readBinary's roots, audio, video
+ * and pictures only). It answers range requests, so a file of any size plays and seeks without its bytes in the
+ * renderer. A host too old to read a range sends the whole file through `fs.readBinary` into a blob, under its cap.
+ * One source per tab and file is shared by every element showing it and released when the last one unmounts.
  */
 import { useEffect, useState } from "react";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { tabArg } from "./use-file-read";
 
-export type MediaKind = "audio" | "video";
+export type MediaKind = "audio" | "video" | "image";
 
 export type MediaSource =
 	| { status: "ready"; url: string; mime: string; size: number }
@@ -38,7 +35,7 @@ async function loadMedia(path: string, tabId: string | undefined, kind: MediaKin
 		}
 		// IPC structured clone always backs the bytes with a plain ArrayBuffer, never a shared one.
 		const bytes = read.data as Uint8Array<ArrayBuffer>;
-		const mime = /^(?:audio|video)\//.test(read.mime) ? read.mime : `${kind}/*`;
+		const mime = /^(?:audio|video|image)\//.test(read.mime) ? read.mime : `${kind}/*`;
 		return { status: "ready", url: URL.createObjectURL(new Blob([bytes], { type: mime })), mime, size: read.size };
 	} catch (error) {
 		return { status: "unavailable", error };
@@ -84,4 +81,27 @@ export function useMediaSource(
 		};
 	}, [enabled, path, tabId, kind]);
 	return state;
+}
+
+/**
+ * The full picture behind a small copy (`reduced`), once it can be drawn: undefined until then, and for good when its
+ * computer cannot give it, so the copy stays. The page holds the decoded original only while this is mounted.
+ */
+export function useFullPicture(path: string | undefined, tabId: string | undefined): string | undefined {
+	const source = useMediaSource(path ?? "", tabId, "image", path !== undefined);
+	const url = path !== undefined && source.status === "ready" ? source.url : undefined;
+	const [drawable, setDrawable] = useState<string>();
+	useEffect(() => {
+		if (!url) return;
+		const image = new Image();
+		image.src = url;
+		image.decode().then(
+			() => setDrawable(url),
+			() => undefined,
+		);
+		return () => {
+			image.src = "";
+		};
+	}, [url]);
+	return drawable === url ? url : undefined;
 }
