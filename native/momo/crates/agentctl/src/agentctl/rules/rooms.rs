@@ -55,10 +55,14 @@ const PARTICLES: &[&str] = &[
     "로",
 ];
 
-/// Whether the name before `rest` ends there: no letter or digit follows, or only a Korean particle does.
+/// Whether the name before `rest` ends there: no letter or digit follows, also not behind a `_` or a hyphen that joins
+/// it (`@Ada_test` and `@Ada-2` are other names), or only a Korean particle does.
 fn ends_name(rest: &str) -> bool {
     let word_ends = |text: &str| {
-        text.chars()
+        let joined = text.trim_start_matches('_');
+        let joined = joined.strip_prefix('-').unwrap_or(joined);
+        joined
+            .chars()
             .next()
             .is_none_or(|next| !next.is_alphanumeric())
     };
@@ -219,6 +223,32 @@ mod tests {
         assert_eq!(named("hi @Ada Lovelace!", &["Ada", "Ada Lovelace"]), [1]);
         assert_eq!(named("@Ada, then @Bo and @ada", &["Bo", "Ada"]), [0, 1]);
         assert!(!mentions("mail me@ada.dev", &["Ada"]).any());
+    }
+
+    #[test]
+    fn a_name_joined_to_more_by_an_underscore_or_a_hyphen_is_another_name() {
+        let names = ["Ada", "Ada-2"];
+        for other in [
+            "@Ada_test",
+            "@Ada__x",
+            "@Ada-test",
+            "@Ada-테스트",
+            "@ada_2 hi",
+        ] {
+            assert!(named(other, &names).is_empty(), "{other}");
+        }
+        assert_eq!(named("@Ada-2 hi", &names), [1]);
+        for ada in [
+            "@Ada - hi",
+            "@Ada-",
+            "@Ada -hi",
+            "_@Ada_ hi",
+            "@Ada--hi",
+            "@Ada, hi",
+            "@Ada.",
+        ] {
+            assert_eq!(named(ada, &names), [0], "{ada}");
+        }
     }
 
     #[test]

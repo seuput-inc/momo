@@ -21,7 +21,7 @@ use super::super::host::Deadline;
 use super::super::types::{ControlTab, RoomArgs};
 use super::bots::new_id;
 use super::bots_share::AskedRoom;
-use super::room_runs::Said;
+use super::room_runs::{Said, goes_on};
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{MEMBERS_MAX, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
@@ -405,9 +405,9 @@ impl AgentControl {
             .collect()
     }
 
-    /// Stops the turn the chat `home` of this computer runs; whether one did.
-    pub(super) async fn stop_home(&self, home: &str) -> bool {
-        let Some(tab) = self.chat_tab(home).filter(|tab| tab.busy) else {
+    /// Stops the turn the chat `path` of this computer runs, or waits to go on with; whether one did.
+    pub(super) async fn stop_chat(&self, path: &str) -> bool {
+        let Some(tab) = self.chat_tab(path).filter(|tab| tab.busy || goes_on(tab)) else {
             return false;
         };
         let _ = self
@@ -538,10 +538,15 @@ impl AgentControl {
                 let said = match (&bot.device, own) {
                     (Some(_), _) => Said::Remote,
                     (None, true) => Said::During,
+                    (None, false) if self.speaks_for_a_group(&bot.id, caller) => Said::Elsewhere,
                     (None, false) => Said::Unasked,
                 };
                 let handed = self.member_post(&room.id, &bot, text, None, said)?;
                 Ok(match handed.len() {
+                    0 if said == Said::Elsewhere => format!(
+                        "Posted in {}. A post from another group's question asks nobody.",
+                        room.name
+                    ),
                     0 => format!("Posted in {}.", room.name),
                     _ => format!(
                         "Posted in {}; asked {} to answer.",
@@ -556,6 +561,22 @@ impl AgentControl {
             }
             other => fail(format!("momo_room has no action {other}.")),
         }
+    }
+
+    /// Whether the chat `caller` of this computer's bot answers for a group: a room chat (whether or not that group is
+    /// still there), one without a file to tell by, or the home chat while the turn a paired device's group asked runs.
+    fn speaks_for_a_group(&self, bot: &str, caller: &ControlTab) -> bool {
+        let Some(path) = caller.session_path.as_deref() else {
+            return true;
+        };
+        let (room_chat, home) = {
+            let bots = self.bots();
+            let Some(bot) = bots.find(bot) else {
+                return true;
+            };
+            (bot.is_room_chat(path), bot.home.as_deref() == Some(path))
+        };
+        room_chat || home && self.across().hands_off(bot, caller.last_run.as_ref())
     }
 
     /// `momo_room` on a group of a paired device: a post goes back to that device, which holds the room.
@@ -622,7 +643,12 @@ impl AgentControl {
         if room.is_empty() || text("mailId").is_empty() {
             return fail("roomAsk needs room and mailId.");
         }
+        let tab = self.chat_tab(home);
+        let busy = tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab));
         self.across().remember(AskedRoom {
+            turns: 1 + u8::from(busy),
+            own: !busy,
+            last: tab.and_then(|tab| tab.last_run),
             bot: bot.id.clone(),
             room: room.to_owned(),
             name: name.to_owned(),
@@ -638,11 +664,28 @@ impl AgentControl {
         Ok(json!({ "asked": true }))
     }
 
-    /// A paired device stopped its group: the turn this computer's bot runs for it stops (`roomAskStop {id}`).
+    /// A paired device stopped its group (`roomAskStop {id, room, mailId}`): a question still waiting here is withdrawn,
+    /// and the home chat's turn stops only while it is the one that question went into.
     pub async fn room_ask_stop(&self, request: &Value) -> R<Value> {
-        let bot = self.bot_named(request.get("id").and_then(Value::as_str).unwrap_or(""))?;
+        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
+        let bot = self.bot_named(text("id"))?;
+        let _ = self.host.fresh().await;
         if let Some(home) = bot.home.as_deref() {
-            self.stop_home(home).await;
+            let waits = self
+                .host
+                .outbox()
+                .filter(|outbox| outbox.holds(text("mailId")));
+            if let Some(outbox) = waits {
+                outbox.discard(text("mailId"));
+                return Ok(json!({ "stopped": true }));
+            }
+            let last = self.chat_tab(home).and_then(|tab| tab.last_run);
+            let started = self
+                .across()
+                .started_by(&bot.id, text("room"), last.as_ref());
+            if started {
+                self.stop_chat(home).await;
+            }
         }
         Ok(json!({ "stopped": true }))
     }

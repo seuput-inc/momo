@@ -22,6 +22,7 @@ use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
 use super::bot_package;
 use super::bots_share::Kind;
 use super::items::item_store_error;
+use super::room_runs::RoomAsk;
 use super::schedule::is_absolute;
 use crate::agent::ResumeHandle;
 use crate::agentctl::journal::attachments::sha256_hex;
@@ -152,15 +153,15 @@ struct OutboxTabs<'a> {
     control: &'a AgentControl,
 }
 
-/// The tab may switch sessions even after reach returns. The receiver checks
-/// the path at delivery and echoes it when acknowledging the journal entry.
 /// A mail that starts a turn whatever its kind: an idle chat starts its turn, a running one reads it at its next step.
 pub(super) const WAKING: MailDelivery = MailDelivery {
     trigger_turn: true,
     aside: true,
 };
 
-fn session_mail_details(mail: &Mail, session: &str) -> Value {
+/// The tab may switch sessions even after reach returns. The receiver checks
+/// the path at delivery and echoes it when acknowledging the journal entry.
+pub(super) fn session_mail_details(mail: &Mail, session: &str) -> Value {
     let mut details = mail_details(mail);
     details["itemSession"] = json!(session);
     details
@@ -184,6 +185,14 @@ impl RedeliverDeps for OutboxTabs<'_> {
 
     async fn send(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
         let host = &self.control.host;
+        // Withdrawn since this pass listed it (a stop, a deleted bot).
+        if !host.outbox()?.holds(&mail.id) {
+            return None;
+        }
+        // A group's question goes in under its room's gate, and only while the room still waits for it.
+        if let Some(ask) = RoomAsk::of(mail) {
+            return self.control.room_redeliver(ask, tab_id, mail).await;
+        }
         let pin = host.pin_at(tab_id, &mail.session_path, mail.device.as_deref());
         for_session(pin, self.hand(tab_id, mail)).await
     }
@@ -539,6 +548,8 @@ impl AgentControl {
                 let workers = std::mem::take(&mut bot.workers);
                 let mut pins = std::mem::take(&mut bot.chat_pins);
                 let mut aliases = std::mem::take(&mut bot.superseded_sessions);
+                let room_chats: HashSet<String> =
+                    std::mem::take(&mut bot.room_chats).into_iter().collect();
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;
@@ -589,7 +600,7 @@ impl AgentControl {
                         .iter()
                         .filter(|pin| bot.home.as_ref() == Some(&pin.path))
                         .chain(&pins)
-                        .find(|pin| !deleted(&pin.path));
+                        .find(|pin| !room_chats.contains(&pin.path) && !deleted(&pin.path));
                     if native_home {
                         fields.insert("chatHome".into(), json!(bot.home));
                     } else if let Some(home) = live_pin {
@@ -601,9 +612,11 @@ impl AgentControl {
                         fields.insert("sessions".into(), json!(live_sessions));
                     }
                     if bot.home.as_deref().is_some_and(deleted) {
-                        let replacement = live_pin
-                            .map(|pin| pin.path.as_str())
-                            .or_else(|| live_sessions.first().map(|path| path.as_str()));
+                        let replacement = live_pin.map(|pin| pin.path.as_str()).or_else(|| {
+                            let mut chats = live_sessions.iter();
+                            let own = chats.find(|path| !room_chats.contains(path.as_str()));
+                            own.map(|path| path.as_str())
+                        });
                         fields.insert("home".into(), json!(replacement));
                     }
                     // The ordinary catalog omits native bot chats. Resolve only registered

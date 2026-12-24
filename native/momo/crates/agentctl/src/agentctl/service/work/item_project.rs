@@ -1,12 +1,12 @@
 //! The project an item's work runs in, as the lists label it (`project` of an item row): the item's own worker, else
-//! the newest session it links that runs in one. Its folder is the open tab's, else the one the bot's worker record
-//! kept. Named as the sidebar names it (the person's name for the project first), else by the repository the folder is
+//! the newest session it links that runs in one. Its folder is the open tab's, whether or not the bot keeps a worker
+//! record of it, else the one that record kept. Named as the sidebar names it (the person's name for the project first), else by the repository the folder is
 //! a checkout of, else by the folder. A bot's own folder and a project-less chat are no project: the row has no label.
 
 use std::path::Path;
 
 use super::bots::worker_tab;
-use super::items::work_tab;
+use super::items::{linked_tab, work_tab};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::ItemRecord;
 use crate::agentctl::service::host::HostState;
@@ -51,10 +51,12 @@ pub(super) fn item_project(
         .into_iter()
         .chain(sessions.map(|link| link.target.as_str()))
         .find_map(|session| {
-            let worker = workers.iter().rev().find(|worker| {
+            let Some(worker) = workers.iter().rev().find(|worker| {
                 worker.session == session
                     || worker_tab(worker, &state.tabs).is_some_and(|tab| tab.tab_id == session)
-            })?;
+            }) else {
+                return linked_tab(state, item, session).and_then(of_tab);
+            };
             if let Some(tab) = worker_tab(worker, &state.tabs) {
                 return of_tab(tab);
             }
@@ -177,6 +179,56 @@ mod tests {
             name("/code/shop", None, false, &listed).as_deref(),
             Some("shop")
         );
+    }
+
+    #[test]
+    fn a_linked_session_without_a_worker_record_still_names_its_project() {
+        let state: HostState = serde_json::from_value(serde_json::json!({ "tabs": [
+            { "tabId": "t1", "status": "ready", "cwd": "/code/shop", "sessionPath": "/s/one.jsonl" },
+            { "tabId": "t2", "status": "ready", "cwd": "/code/api", "sessionPath": "/s/two.jsonl" },
+            { "tabId": "t3", "status": "ready", "cwd": "/far/web", "sessionPath": "/s/one.jsonl", "device": "desk" },
+            { "tabId": "t4", "status": "ready", "cwd": "/bots/ada", "sessionPath": "/s/home.jsonl" },
+        ] }))
+        .unwrap();
+        let bot = BotRecord {
+            folder: "/bots/ada".into(),
+            ..BotRecord::default()
+        };
+        let listed = Listed::of(&["/code/shop"], &[], &[("/code/shop", "Shop front")], &[]);
+        let linked = |targets: &[&str], work: Option<serde_json::Value>| {
+            let links: Vec<_> = targets
+                .iter()
+                .map(|target| serde_json::json!({ "kind": "session", "ref": target }))
+                .collect();
+            let mut item = ItemRecord {
+                links: serde_json::from_value(links.into()).unwrap(),
+                ..ItemRecord::default()
+            };
+            item.work = work.map(|work| serde_json::from_value(work).unwrap());
+            item_project(&item, Some(&bot), &state, &listed)
+        };
+        // By its session file or its tab, the newest that runs in a project first.
+        assert_eq!(
+            linked(&["/s/one.jsonl"], None).as_deref(),
+            Some("Shop front")
+        );
+        assert_eq!(linked(&["t2"], None).as_deref(), Some("api"));
+        assert_eq!(
+            linked(&["t2", "/s/one.jsonl", "/s/home.jsonl"], None).as_deref(),
+            Some("Shop front")
+        );
+        // The item's own worker, on its computer, also after its assignment was released.
+        let work = |released: bool| {
+            serde_json::json!({
+                "generation": 1, "requestedBy": "b", "effectKey": "e", "device": "desk",
+                "released": released, "acceptedTab": null, "session": "/s/one.jsonl",
+            })
+        };
+        for released in [false, true] {
+            assert_eq!(linked(&[], Some(work(released))).as_deref(), Some("web"));
+        }
+        // No tab holds it and no record names its folder: no label, never a guess.
+        assert_eq!(linked(&["/s/gone.jsonl", "/s/home.jsonl"], None), None);
     }
 
     #[test]

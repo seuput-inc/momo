@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
+use super::super::types::RunOutcome;
 use crate::agentctl::journal::{read_array, stringify, write_text};
 
 // Between whole seeds, a crash can recover this much of the compact feed. Past it the host
@@ -684,6 +685,13 @@ impl Copies {
 /// A group on a paired device that asked one of this computer's bots (`roomAsk`): the bot's post to it goes back there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AskedRoom {
+    /// The home chat's last outcome when it was asked, or as `hands_off` last saw it.
+    pub last: Option<RunOutcome>,
+    /// How many of its turns can still be the one that answers: one asked while a turn ran reads the question in that
+    /// turn or in the next.
+    pub turns: u8,
+    /// The turn that runs until another outcome shows is surely this group's: the chat was idle when it was asked.
+    pub own: bool,
     pub bot: String,
     pub room: String,
     pub name: String,
@@ -709,10 +717,37 @@ impl Across {
         }
     }
 
+    /// Whether what the home chat of `bot` says now can be in answer to a device's group, `last` being its last outcome:
+    /// such a post asks nobody in a group of this computer. Unsure counts as yes.
+    pub fn hands_off(&mut self, bot: &str, last: Option<&RunOutcome>) -> bool {
+        let mut answering = false;
+        for asked in self.asked.iter_mut().filter(|asked| asked.bot == bot) {
+            if asked.last.as_ref() != last {
+                asked.last = last.cloned();
+                asked.turns = asked.turns.saturating_sub(1);
+                asked.own = false;
+            }
+            answering |= asked.turns > 0;
+        }
+        answering
+    }
+
+    /// Whether the turn the home chat of `bot` runs is surely the one the device's group `room` started (`own`). Only
+    /// that turn stops with the group.
+    pub fn started_by(&self, bot: &str, room: &str, last: Option<&RunOutcome>) -> bool {
+        self.asked.iter().any(|asked| {
+            asked.own && asked.bot == bot && asked.room == room && asked.last.as_ref() == last
+        })
+    }
+
     /// Remembers that `asked.device`'s group asked `asked.bot` (its name and the device's as they are now).
-    pub fn remember(&mut self, asked: AskedRoom) {
-        self.asked
-            .retain(|known| !(known.bot == asked.bot && known.room == asked.room));
+    pub fn remember(&mut self, mut asked: AskedRoom) {
+        self.asked.retain(|known| {
+            let again = known.bot == asked.bot && known.room == asked.room;
+            // Asked again while its turn for the same group still runs.
+            asked.own |= again && known.own && known.last == asked.last;
+            !again
+        });
         self.asked.push(asked);
     }
 }
@@ -727,6 +762,45 @@ mod tests {
             "items": items.iter().map(|(id, status)| json!({ "id": id, "status": status })).collect::<Vec<_>>(),
             "rooms": [{ "id": "room-1" }],
         })
+    }
+
+    #[test]
+    fn a_home_chat_answers_a_devices_group_until_the_turn_that_can_answer_is_over() {
+        let outcome = |id| RunOutcome {
+            id: Some(id),
+            stop_reason: "stop".into(),
+            error_message: None,
+            reply: None,
+        };
+        let asked = |turns| AskedRoom {
+            last: Some(outcome(1)),
+            turns,
+            own: turns == 1,
+            bot: "ada".into(),
+            room: "room-b".into(),
+            name: "Team".into(),
+            device: "dev-b".into(),
+            device_name: "MacBook".into(),
+        };
+        let mut across = Across::started(None);
+        across.remember(asked(1));
+        assert!(across.started_by("ada", "room-b", Some(&outcome(1))));
+        assert!(!across.started_by("ada", "room-c", Some(&outcome(1))));
+        assert!(across.hands_off("ada", Some(&outcome(1))));
+        // Asked again meanwhile: the turn that runs is still the group's.
+        across.remember(asked(2));
+        assert!(across.started_by("ada", "room-b", Some(&outcome(1))));
+        across.remember(asked(1));
+        assert!(!across.hands_off("bo", Some(&outcome(1))));
+        // Its turn is over: the next one is the person's again.
+        assert!(!across.hands_off("ada", Some(&outcome(2))));
+        assert!(!across.started_by("ada", "room-b", Some(&outcome(2))));
+        // Asked while a turn of the person's ran: that one is never stopped, and the next may be the answer too.
+        across.asked.clear();
+        across.remember(asked(2));
+        assert!(!across.started_by("ada", "room-b", Some(&outcome(1))));
+        assert!(across.hands_off("ada", Some(&outcome(2))));
+        assert!(!across.hands_off("ada", Some(&outcome(3))));
     }
 
     #[test]
