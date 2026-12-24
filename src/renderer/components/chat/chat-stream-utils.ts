@@ -395,21 +395,25 @@ export function hasStreamingTranscriptContent(
 	return false;
 }
 
+/** The thoughts a reader can open in these messages. */
+export function countThoughts(messages: readonly AgentMessage[]): number {
+	return messages.flatMap(messageContent).filter(block => block.type === "thinking" && isVisibleMessageBlock(block))
+		.length;
+}
+
 function summarizeProcess(messages: AgentMessage[]): ProcessMeta {
-	let thinkingCount = 0;
 	let failedEvents = 0;
 	const toolCallIds: string[] = [];
 	const toolNames: string[] = [];
 	for (const message of messages) {
 		failedEvents += completionFailureCount(message);
 		for (const block of messageContent(message)) {
-			if (block.type === "thinking" && isVisibleMessageBlock(block)) thinkingCount++;
 			if (block.type !== "toolCall") continue;
 			toolCallIds.push(toolEntryKey(block));
 			toolNames.push(block.name);
 		}
 	}
-	return { stepCount: thinkingCount + toolCallIds.length, failedEvents, toolCallIds, toolNames };
+	return { stepCount: countThoughts(messages) + toolCallIds.length, failedEvents, toolCallIds, toolNames };
 }
 
 /**

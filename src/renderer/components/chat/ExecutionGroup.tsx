@@ -494,8 +494,7 @@ export function ExecutionGroup({
 			// The counts the toggle draws come first, in words; what the calls did and every fact follow.
 			aria-label={label}
 		>
-			{/* Keep the time and activity on one line. A narrow header drops whole counts
-			    from the end, while its accessible name still reads every one. */}
+			{/* The time and every activity, on one line while they fit and never dropped. */}
 			<span className="omp-summary-line">
 				{toggleDuration ? (
 					<span className="omp-summary-part omp-execution-group-duration tabular-nums text-(--sc-text-subtle)">

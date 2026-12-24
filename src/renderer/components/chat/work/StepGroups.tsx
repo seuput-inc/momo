@@ -1,18 +1,20 @@
 import { BookOpen, ListChecks } from "lucide-react";
 import { memo, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentMessage, ReadGroupTarget } from "../../../../shared/rpc-types";
+import { APPROVAL_TITLE_PREFIX } from "../../../../shared/tool-approval";
 import { useListMotion } from "../../../hooks/use-list-motion";
 import { useDisplayPreference } from "../../../lib/display-preferences";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isRenderableMessageText } from "../../../lib/messages";
-import { awaitedInput, useExtensionUiStore } from "../../../stores/extension-ui";
+import { awaitedInput, isApprovalRequest, useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
 import { selectToolEntry, type ToolEntry, useToolsStore } from "../../../stores/tools";
 import { Badge, Collapse, DisclosureButton } from "../../common";
 import { ReadGroupCard } from "../../tools/renderers/ReadGroupCard";
 import {
 	ROW_VERB_CLASS,
+	SCROLL_ROWS,
 	type StepThoughts,
 	ThoughtCount,
 	TOOL_ROW_CLASS,
@@ -309,25 +311,23 @@ export type LiveCard = { id: string; name: string; args: Record<string, unknown>
 // sees that the run has more steps than the preview.
 const PREVIEW_ROWS = 3;
 
-// From this many rows an open list scrolls inside the card instead of pushing the transcript away.
-const SCROLL_ROWS = 10;
-
 /** Keep running rows (including grouped calls) first, then fill with recent results.
  * Select by priority but render in the original order. Streaming cards already have their slots.
  * `limit` includes the cut row. When the rows fill it, the one that matters least leads, whatever its place in the
- * run: a call still running or waiting for approval stays whole. */
+ * run. `waiting` is the row an approval holds, which always gets a slot and never the cut one.
+ * `approval` is the tool the person is asked about, or null. */
 function previewRows(
 	grouped: StepRow[],
 	live: ReadonlyMap<string, ToolEntry>,
-	approval: boolean,
+	approval: string | null,
 	limit: number,
 	streaming: number,
 	showIdle: boolean,
 ) {
-	if (streaming >= limit) return { rows: [], between: false };
-	const active: number[] = [];
+	let active: number[] = [];
 	const finished: number[] = [];
 	let pending: number | undefined;
+	let asking: number | undefined;
 	for (const [index, row] of grouped.entries()) {
 		if (row.kind === "message" && row.thinkingOnly) continue;
 		if (!live.size) {
@@ -338,21 +338,27 @@ function previewRows(
 		let running = false;
 		let queued = 0;
 		for (const key of keys) {
-			const status = live.get(key)?.status;
-			if (status === "running") running = true;
-			if (status === "pending") queued++;
+			const entry = live.get(key);
+			if (entry?.status === "running") {
+				running = true;
+				if (entry.toolName === approval) asking ??= index;
+			}
+			if (entry?.status === "pending") queued++;
 		}
 		if (queued) pending ??= index;
 		if (running) active.push(index);
-		else if (!(approval && index === pending) && (!queued || queued < keys.length)) finished.push(index);
+		else if (!(approval !== null && index === pending) && (!queued || queued < keys.length)) finished.push(index);
 	}
-	// An approval can block the next call even while other tools are running, so it is the last to give up its slot.
+	// An approval can block the next call even while other tools run, in the same row too, so its row is the last to give
+	// up its slot. omp asks once the call has started: with no call queued, the running one of that tool is meant.
+	const waiting = approval === null ? undefined : (pending ?? asking);
+	if (waiting !== undefined) active = [...active.filter(index => index !== waiting), waiting];
 	// Before tool_execution_start, keep the first queued call even after a message or error.
-	if (pending !== undefined && !active.includes(pending) && (approval || (!active.length && !streaming)))
-		active.push(pending);
+	else if (pending !== undefined && !active.length && !streaming) active.push(pending);
 	// An idle gap takes one slot even before the model sends reasoning text.
 	const between = showIdle && !streaming && !active.length;
-	const slots = limit - streaming - Number(between);
+	const slots = Math.max(limit - streaming - Number(between), Number(waiting !== undefined));
+	if (slots < 1) return { rows: [], between };
 	const selected = new Set(active.slice(-slots));
 	let least = selected.values().next().value;
 	for (let i = finished.length - 1; i >= 0 && selected.size < slots; i--) {
@@ -361,7 +367,11 @@ function previewRows(
 	}
 	const order = [...selected].sort((a, b) => a - b);
 	if (least !== undefined && order.length === slots) order.unshift(...order.splice(order.indexOf(least), 1));
-	return { rows: order.map(index => grouped[index]!), between };
+	return {
+		rows: order.map(index => grouped[index]!),
+		between,
+		waiting: waiting === undefined ? undefined : grouped[waiting]?.key,
+	};
 }
 
 /**
@@ -401,17 +411,24 @@ export const StepGroups = memo(function StepGroups({
 	const readTargets = useMessagesStore(state => state.readTargets);
 	const grouped = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
 	const live = useToolsStore(state => (preview ? state.liveTools : null));
-	const approval = useExtensionUiStore(state => preview && awaitedInput(state) === "approval");
+	const approval = useExtensionUiStore(state =>
+		preview && awaitedInput(state) === "approval"
+			? (state.pendingRequests
+					.find(isApprovalRequest)
+					?.title.slice(APPROVAL_TITLE_PREFIX.length)
+					.split("\n", 1)[0] ?? null)
+			: null,
+	);
 	// A reply takes over the progress cue, but without tools the reasoning row is still
 	// the whole preview. Keep its disclosure mounted through the first reply token.
 	const previewTools =
 		(mode !== null && mode !== "progress") ||
 		(preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message")));
-	const { rows, between } = useMemo(
+	const { rows, between, waiting } = useMemo(
 		() =>
 			previewTools && live
 				? previewRows(grouped, live, approval, limit, liveCards.length, mode === "tools")
-				: { rows: grouped, between: false },
+				: { rows: grouped, between: false, waiting: undefined },
 		[grouped, live, previewTools, approval, liveCards.length, limit, mode],
 	);
 	const stageCall = useStageCall();
@@ -448,11 +465,20 @@ export const StepGroups = memo(function StepGroups({
 	if (showThinking) {
 		add("live:thinking", <ReasoningRow live liveLabel={t("chat.thinking.live")} />);
 	}
-	for (const card of preview ? streaming.slice(-limit) : streaming) {
+	// A call still arriving can be the one waiting too. The oldest card then gives up its place, not the waiting one.
+	const waitingCard =
+		approval !== null && waiting === undefined
+			? streaming.find(card => live?.get(card.id)?.status === "pending")
+			: undefined;
+	let cards = preview ? streaming.slice(rows.length - limit) : streaming;
+	if (waitingCard && !cards.includes(waitingCard)) cards = [waitingCard, ...cards.slice(1)];
+	for (const card of cards) {
 		add(card.id, <ToolCard args={card.args} runningIndicator="dot" toolCallId={card.id} toolName={card.name} />);
 	}
 	if (between) add("live:thinking", <WorkProgress />);
 	const cut = preview && shown.length > whole;
+	const [first, second] = shown;
+	if (cut && first && second && first.key === (waiting ?? waitingCard?.id)) shown.splice(0, 2, second, first);
 	const routed = preview ? [] : routedSkills;
 	const usage = !mode && quietUsage;
 	return shown.length || routed.length || usage ? (

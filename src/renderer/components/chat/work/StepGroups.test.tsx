@@ -195,6 +195,110 @@ describe("StepGroups", () => {
 		expect(peek()).toEqual(["c"]);
 	});
 
+	const ask = (title: string) =>
+		act(async () =>
+			useExtensionUiStore.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "approve",
+				method: "select",
+				title,
+				options: ["Approve", "Deny"],
+			}),
+		);
+
+	it("keeps a group whole when one of its calls runs and another waits for approval", async () => {
+		const ids = ["c", "d", "e", "f"];
+		const history = [
+			assistant([call("a", "bash", { command: "a" }, "Checking"), call("b", "bash", { command: "b" }, "Checking")]),
+			...ids.map(id => assistant([call(id, "read_file", { path: id })])),
+		];
+		await mount(history, []);
+		const show = (running: string[]) =>
+			act(async () => {
+				useToolsStore.setState(
+					toolEntriesState([
+						["a", bash("a", "running")],
+						["b", bash("b", "pending")],
+						...ids
+							.map(id => [id, entry("read_file", {}, running.includes(id) ? "running" : "done")] as const)
+							.map(([id, tool]): [string, ToolEntry] => [id, tool]),
+					]),
+				);
+				root?.render(
+					<I18nProvider>
+						<StepGroups messages={history} preview />
+					</I18nProvider>,
+				);
+			});
+		await ask("Allow tool: bash\nb");
+		// As many running rows as places: the group is the oldest of them, then one more than fits.
+		for (const running of [ids.slice(1), ids]) {
+			await show(running);
+			expect(groups()).toHaveLength(1);
+			expect(groups()[0]?.closest("[inert]")).toBeNull();
+			expect(cards()).toEqual(["d", "e", "f"]);
+			expect(peek()).toEqual(["d"]);
+		}
+	});
+
+	it("keeps the call omp already started whole while it asks for approval", async () => {
+		const ids = ["a", "b", "c", "d", "e"];
+		const history = ids.map(id => assistant([call(id, id === "a" ? "bash" : "read_file", { path: id })]));
+		await mount(
+			history,
+			ids.map(id => [id, entry(id === "a" ? "bash" : "read_file", {}, "running")]),
+		);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		expect(cards()).toEqual(["b", "c", "d", "e"]);
+		await ask("Allow tool: bash\nCommand: a");
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
+	});
+
+	it("never gives the approval's place or its whole row to calls still arriving", async () => {
+		const history = [assistant([call("a", "bash", { command: "a" })])];
+		const arriving = ["s", "t", "u", "v", "w"];
+		await mount(history, []);
+		const show = (waiting: string, streaming: string[]) =>
+			act(async () => {
+				useToolsStore.setState(
+					toolEntriesState(
+						["a", ...arriving].map(id => [
+							id,
+							bash(id, id === waiting ? "pending" : id === "a" ? "done" : "running"),
+						]),
+					),
+				);
+				root?.render(
+					<I18nProvider>
+						<StepGroups
+							messages={history}
+							preview
+							appendOnly
+							liveCards={streaming.map(id => ({ id, name: "bash", args: { command: id } }))}
+						/>
+					</I18nProvider>,
+				);
+			});
+		await ask("Allow tool: bash\na");
+		await show("a", arriving.slice(0, 3));
+		expect(cards()).toEqual(["s", "a", "t", "u"]);
+		expect(peek()).toEqual(["s"]);
+		await show("a", arriving);
+		expect(cards()).toEqual(["u", "a", "v", "w"]);
+		expect(peek()).toEqual(["u"]);
+		// The one waiting is itself still arriving.
+		await show("s", arriving);
+		expect(cards()).toEqual(["u", "s", "v", "w"]);
+		expect(peek()).toEqual(["u"]);
+	});
+
 	it("shows the first pending tool after a message while its start event is in flight", async () => {
 		const history = [assistant([{ type: "text", text: "Checking" }, call("a", "bash", {}), call("b", "bash", {})])];
 		await mount(history, [

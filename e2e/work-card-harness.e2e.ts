@@ -87,5 +87,75 @@ for (const look of [
 			// At its end the list lets the page go on: it must not trap the reader.
 			await expect(list).toHaveCSS("overscroll-behavior-y", "auto");
 		});
+
+		test("a settled head shows all five counts whole, each with its own tooltip", async ({ page }) => {
+			await page.goto(`${origin}/harness.html?theme=light&lang=en&card=pass&activities=all`);
+			const card = page.locator(".omp-execution-group").last();
+			const head = card.locator(".omp-execution-group-header");
+			await expect(head).toBeVisible({ timeout: 30_000 });
+			// The time and five two-digit figures beside a long goal.
+			await expect(card.locator(".omp-work-narrative")).toContainText("Ship a work board");
+			await expect(card.locator(".omp-execution-group-duration")).toBeVisible();
+			const counts = card.locator(".omp-summary-part[title]");
+			await expect(counts).toHaveCount(5);
+			const seen = await counts.evaluateAll(parts =>
+				parts.map(part => {
+					const rect = part.getBoundingClientRect();
+					// Every ancestor that clips must hold the part whole, and the pointer must land on it from edge to edge.
+					let whole = rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
+					for (
+						let box = part.parentElement;
+						box && !box.matches(".omp-execution-group");
+						box = box.parentElement
+					) {
+						const style = getComputedStyle(box);
+						if (style.display === "contents" || (style.overflowX === "visible" && style.overflowY === "visible"))
+							continue;
+						const clip = box.getBoundingClientRect();
+						whole &&= rect.right <= clip.right + 1 && rect.bottom <= clip.bottom + 1;
+					}
+					const y = rect.top + rect.height / 2;
+					const hit = [rect.left + 1, rect.left + rect.width / 2, rect.right - 1].every(
+						x => document.elementFromPoint(x, y)?.closest("[title]") === part,
+					);
+					return { figure: part.querySelector("[data-count]")?.getAttribute("data-count"), whole, hit };
+				}),
+			);
+			expect(seen.map(part => part.figure)).toEqual(["12", "23", "3", "12", "2"]);
+			for (const part of seen) expect(part).toMatchObject({ whole: true, hit: true });
+			for (const part of await counts.all()) {
+				// Playwright itself fails a hover that lands on something else, the head's Copy button included.
+				await part.hover();
+				expect(await part.evaluate(element => element.matches(":hover"))).toBe(true);
+			}
+			await expect(counts.first()).toHaveAttribute("title", "12 thoughts");
+			// A click on a count still opens the card, as one beside them does.
+			await counts.nth(2).click();
+			await expect(head).toHaveAttribute("aria-expanded", "true");
+			// The toggle's hit area covers the title, which Playwright would report as a covered click.
+			await card.locator(".omp-work-narrative").click({ force: true });
+			await expect(head).toHaveAttribute("aria-expanded", "false");
+		});
+
+		test("a long run of reads scrolls inside the card once opened", async ({ page }) => {
+			await page.goto(`${origin}/harness.html?theme=light&lang=en&card=one&reads=12`);
+			const card = page.locator(".omp-execution-group").last();
+			await card.locator(".omp-execution-group-header").click({ timeout: 30_000 });
+			await expect(card.locator(".omp-step-scroll").first()).not.toHaveAttribute("data-scroll");
+			await card.locator(".omp-read-group-header").click();
+			const list = card.locator(".omp-read-group-body[data-scroll]");
+			await expect.poll(() => list.evaluate(element => element.clientHeight)).toBe(look.row * 9.5);
+			await list.scrollIntoViewIfNeeded();
+			await list.hover();
+			await page.mouse.wheel(0, 2_000);
+			await expect(list.locator(".omp-tool-card").last()).toBeInViewport({ ratio: 1 });
+			// In a list that already scrolls, the reads are part of that one scroll.
+			await page.goto(`${origin}/harness.html?theme=light&lang=en&card=pass&reads=12`);
+			await card.locator(".omp-execution-group-header").click({ timeout: 30_000 });
+			await card.locator(".omp-read-group-header").click();
+			await expect(card.locator(".omp-step-scroll[data-scroll]").first()).toHaveCSS("overflow-y", "auto");
+			await expect(list).toHaveCSS("overflow-y", "visible");
+			await expect(list.locator(".omp-tool-card")).toHaveCount(12);
+		});
 	});
 }

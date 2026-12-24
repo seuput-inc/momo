@@ -71,6 +71,7 @@ import { ChatFilePreview } from "./ChatFilePreview";
 import {
 	buildTranscriptHistory,
 	claimRowEntrances,
+	countThoughts,
 	createRowEntranceState,
 	endsOnSteer,
 	type HistoryRow,
@@ -1652,17 +1653,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 	const streamingMessage = useMessagesStore(s => (live ? s.streamingMessage : null));
 	const hasThinking = useMessagesStore(s => live && isRenderableMessageText(s.streamingThinking));
 	const hideThinking = useDisplayPreference("hideThinkingBlock");
-	const savedThoughts = useMemo(
-		() =>
-			hideThinking
-				? 0
-				: row.messages
-						.flatMap(message =>
-							message.role === "assistant" && Array.isArray(message.content) ? message.content : [],
-						)
-						.filter(block => block.type === "thinking" && isRenderableMessageText(block.thinking)).length,
-		[hideThinking, row.messages],
-	);
+	const savedThoughts = useMemo(() => (hideThinking ? 0 : countThoughts(row.messages)), [hideThinking, row.messages]);
 	const hasText = useMessagesStore(s => live && showsReplyText(s));
 	const liveTools = useToolsStore(s => (live && streamingMessage ? s.liveTools : NO_LIVE_TOOLS));
 	const liveCards = useMemo(

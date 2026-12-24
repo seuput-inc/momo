@@ -89,8 +89,8 @@ describe("summary row on a narrow card", () => {
 		expect(line?.querySelector("[title]")?.getAttribute("title")).toBe("2 tools · Edited 1 file and ran 1 command");
 		const box = rule(".omp-summary-line");
 		expect(box).toContain("flex-wrap: wrap");
-		expect(box).toContain("height: 1lh");
-		expect(box).toContain("overflow: hidden");
+		// A fixed height would hide the counts that wrap.
+		expect(box).not.toMatch(/height|overflow/);
 		expect(rule(".omp-summary-line .omp-execution-group-summary")).toContain("display: contents");
 		expect(rule(".omp-summary-part")).toContain("white-space: nowrap");
 		const label = container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label");

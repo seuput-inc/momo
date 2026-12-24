@@ -187,14 +187,12 @@ button.omp-children-at-work-row:hover {
 	font-size: var(--sc-font-xs);
 }
 
-/* The completed summary drops whole parts when they do not fit. */
+/* The completed summary drops no part: what does not fit beside the rest goes on to the next line. */
 .omp-summary-line {
 	display: flex;
 	flex-wrap: wrap;
 	column-gap: var(--sc-space-2);
-	height: 1lh;
 	min-width: 0;
-	overflow: hidden;
 	font-variant-numeric: tabular-nums;
 }
 
@@ -207,6 +205,8 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-summary-part {
+	/* Above the toggle's hit area, so its tooltip shows; a click still reaches the button around it. */
+	position: relative;
 	display: flex;
 	flex: none;
 	white-space: nowrap;
@@ -1528,7 +1528,7 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 
 @supports (animation-timeline: scroll()) {
 	/* A long open list fades the same way at its top and bottom. */
-	.omp-step-scroll[data-scroll] {
+	.omp-execution-group-body .omp-step-scroll[data-scroll] {
 		mask-image: linear-gradient(
 			to bottom,
 			transparent,

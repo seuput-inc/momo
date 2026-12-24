@@ -126,7 +126,9 @@ describe("work card on a narrow window (#21)", () => {
 		const head = ".omp-execution-group > .omp-live-step > .omp-work-head";
 		expect(rule(stylesheet, head)).toContain("position: relative");
 		expect(rule(stylesheet, `html[data-input="touch"] ${head}`)).toContain("min-height: var(--sc-touch-target)");
-		expect(rule(stylesheet, ".omp-execution-group-header::after")).toContain("inset: 0");
+		expect(rule(stylesheet, ".omp-execution-group-header::before")).toContain("inset: 0");
+		// The counts stand above that area, or their tooltips never show (e2e/work-card-harness.e2e.ts hovers them).
+		expect(rule(stylesheet, ".omp-summary-part")).toContain("position: relative");
 		// The crossfade's raised incoming frame otherwise intercepts taps on the title.
 		expect(rule(stylesheet, ".omp-work-head-text")).toContain("isolation: isolate");
 		expect(stylesheet).toMatch(/\.omp-work-head-side \.omp-work-copy \{[^}]*z-index: var\(--sc-z-raised\)/);
@@ -156,12 +158,12 @@ describe("work card on a narrow window (#21)", () => {
 
 	// The head's columns (whole summary parts, never a cut figure) are pinned on a real layout by the work-card case of
 	// e2e/responsive-smoke.e2e.ts.
-	it("lets the summary row drop whole parts inside the card", () => {
+	it("keeps the summary row inside the card and drops none of its parts", () => {
 		expect(rule(stylesheet, ".omp-work-head-side")).toContain("min-width: 0");
-		// The summary line drops whole parts instead of ellipsizing each (ExecutionGroup.summary-and-notes.test.tsx).
+		// What does not fit takes another line (ExecutionGroup.summary-and-notes.test.tsx).
 		const summary = rule(stylesheet, ".omp-summary-line");
 		expect(summary).toContain("min-width: 0");
-		expect(summary).toContain("overflow: hidden");
+		expect(summary).not.toContain("overflow");
 		// The row's negative end margin is matched by its max width, or Chromium clamps it short of
 		// its content and cuts the counts at normal width (seen as "1 s… · 187 tokens").
 		const row = rule(stylesheet, ".omp-execution-group-header--embedded");

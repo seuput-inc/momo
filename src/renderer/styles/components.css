@@ -1953,12 +1953,13 @@ html[data-input="touch"] [data-update-notice] {
 }
 
 /* data-row-hit leaves the disclosure static so its hit area spans the whole head,
-   including the title and live preview. Copy stays above it. */
+   including the title and live preview. Copy stays above it, and so do the counts (`.omp-summary-part`), whose
+   tooltips need the pointer: it comes first in the button, under what is positioned after it. */
 html[data-input="touch"] .omp-execution-group > .omp-live-step > .omp-work-head {
 	min-height: var(--sc-touch-target);
 }
 
-.omp-execution-group-header::after {
+.omp-execution-group-header::before {
 	content: "";
 	position: absolute;
 	inset: 0;
@@ -1978,8 +1979,8 @@ html[data-input="touch"] .omp-execution-group > .omp-live-step > .omp-work-head 
    in the quiet small figures, and the step toggle's chevron at the line's end. The narrow transcript's second line
    (work-card.css) is for a running head, never for this one. */
 .omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head {
-	/* A long goal gives way before the counts do. */
-	grid-template-columns: var(--sc-icon-sm) minmax(0, max-content) minmax(min(14rem, 45%), 1fr);
+	/* A long goal gives way before the counts do: their column never gets narrower than all of them on one line. */
+	grid-template-columns: var(--sc-icon-sm) minmax(0, max-content) minmax(max-content, 1fr);
 	align-items: center;
 	column-gap: var(--sc-space-2);
 	min-height: var(--sc-control-md);
@@ -2000,6 +2001,7 @@ html[data-input="touch"] .omp-execution-group > .omp-live-step > .omp-work-head 
 	grid-column: auto;
 	justify-content: flex-start;
 	gap: var(--sc-space-1);
+	min-width: 14rem;
 	margin: 0;
 }
 
@@ -2028,6 +2030,7 @@ html[data-input="touch"] .omp-execution-group > .omp-live-step > .omp-work-head 
 
 	.omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head > .omp-work-head-side {
 		flex: 1 1 auto;
+		min-width: 0;
 	}
 
 	.omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head > .omp-work-head-side::before {
@@ -2065,6 +2068,11 @@ html:not([data-input="touch"])
 	margin: 0;
 	translate: 0 -50%;
 	background: var(--sc-surface-canvas);
+}
+
+/* Its place stays free, or it would cover the last count and that count's tooltip. */
+html:not([data-input="touch"]) .omp-execution-group:not([data-state="running"]) .omp-summary-line {
+	padding-inline-end: calc(var(--sc-control-sm) + var(--sc-space-2));
 }
 
 html:not([data-input="touch"])
@@ -2377,13 +2385,13 @@ html[data-input="touch"] .omp-execution-group-body {
 
 /* A long open list keeps to about ten rows, the last one cut in half so it reads as more to scroll to. At either end
    the scroll goes on to the transcript: a box this tall must not trap a finger or a wheel. */
-.omp-step-scroll[data-scroll] {
+.omp-execution-group-body .omp-step-scroll[data-scroll] {
 	max-height: min(calc(var(--sc-step-row) * 9.5), 70vh);
 	overflow: hidden auto;
 }
 
 /* Inside a list that already scrolls, an open group is part of that one scroll. */
-.omp-step-scroll[data-scroll] .omp-step-scroll {
+.omp-execution-group-body .omp-step-scroll[data-scroll] .omp-step-scroll {
 	max-height: none;
 	overflow: visible;
 	mask-image: none;

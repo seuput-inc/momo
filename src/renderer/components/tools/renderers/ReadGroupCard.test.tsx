@@ -70,6 +70,30 @@ afterEach(async () => {
 	useToolsStore.getState().reset();
 });
 
+describe("ReadGroupCard long groups", () => {
+	it.each([
+		[9, false],
+		[10, true],
+	])("scrolls %i opened reads inside the work card: %s", async (count, scrolls) => {
+		container = document.createElement("div") as unknown as HTMLElement;
+		document.body.appendChild(container as never);
+		root = createRoot(container as unknown as Element);
+		const reads = Array.from({ length: count }, (_, index) => {
+			const path = `src/${index}.ts`;
+			return { callId: path, toolKey: path, path, args: { path } };
+		});
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<ReadGroupCard entries={reads} forceOpen />
+				</I18nProvider>,
+			),
+		);
+		expect(container.querySelectorAll(".omp-step-scroll .omp-tool-card")).toHaveLength(count);
+		expect(container.querySelector(".omp-step-scroll")?.hasAttribute("data-scroll")).toBe(scrolls);
+	});
+});
+
 describe("ReadGroupCard running indicators", () => {
 	it("keeps one group spinner when multiple running reads are expanded", async () => {
 		await mount();

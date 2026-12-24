@@ -8,7 +8,8 @@ the reply starts.
 The first tool takes the place of the reasoning row. Up to three whole rows align with the finished
 timeline. When the run has more, the lower half of a fourth row fades in above them (#1005). It is a
 hint, so it takes no focus or tap, and it is never a call waiting for approval. Each tool keeps its own time, status and disclosure. Running calls and approvals take
-priority. Recent results fill the remaining places in chronological order. Between calls the same
+priority. Recent results fill the remaining places in chronological order. The row a
+person has to approve keeps a whole place even when more calls run than fit, or run in the same group. Between calls the same
 limit of whole rows includes one wait or thinking row. Only the finished summary opens the full list.
 See [ChatStream.live-work.test.tsx](../src/renderer/components/chat/ChatStream.live-work.test.tsx).
 
@@ -87,8 +88,8 @@ outside the card. A finished run can retain its own read-only todo snapshot.
 The summary header appears only when the group ends. It shows elapsed time and activity.
 Every activity is an icon and its count (#1005): thoughts, tools, skills, memory and agents. The words,
 and what the tools did, are the tooltip and the accessible name. Routed skills, reads and named skill operations count once
-per name. Skill management alone does not create a Skills used finding. On narrow screens
-counts that do not fit beside the title take a second line. A goal or todo
+per name. Skill management alone does not create a Skills used finding. A long
+title gives way before the counts do. On narrow screens the counts take a second line, and none is dropped. A goal or todo
 phase can name a clean run. An error, interruption or unfinished todo list takes precedence
 over a success title.
 
