@@ -114,6 +114,9 @@ it("binds the paired computer requests sent by the native clients exactly once",
 	// peer_delete selects the wire method before calling request(host, method, ...).
 	const deletion = source("agentctl/src/sessions/ipc/lifecycle.rs").split("fn peer_delete(")[1].split("\n}")[0];
 	for (const name of methods(deletion)) sent.add(name);
+	// stored_transcript selects the wire method before calling request(device, method, ...).
+	const stored = source("agentctl/src/sessions/ipc.rs").split("fn stored_transcript(")[1].split("\n}")[0];
+	for (const name of methods(stored)) sent.add(name);
 	expect([...registered, ...machine].sort()).toEqual([...sent].sort());
 });
 
