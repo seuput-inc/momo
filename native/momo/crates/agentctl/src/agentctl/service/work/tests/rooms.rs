@@ -103,8 +103,11 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
         "bots.createHome" => {
             let folder = args["cwd"].as_str().unwrap().to_owned();
             let n = made.fetch_add(1, Ordering::Relaxed);
-            let name = folder.rsplit('/').next().unwrap().to_owned();
-            let path = format!("/s/{name}-{n}.jsonl");
+            let name = std::path::Path::new(&folder).file_name().unwrap();
+            let name = name.to_str().unwrap().to_owned();
+            // A stock session's file is absolute, which on Windows takes a drive.
+            let drive = if cfg!(windows) { "C:" } else { "" };
+            let path = format!("{drive}/s/{name}-{n}.jsonl");
             let chat = Chat {
                 folder,
                 ..Chat::default()
@@ -1009,7 +1012,11 @@ async fn a_question_stopped_on_its_way_is_stopped_when_it_arrives() {
     let next = team.questions("Ada")[1].clone();
     assert!(next.contains("@Ada two"), "{next}");
     team.says("Ada", "Two.").await;
-    assert_eq!(team.turns()[..2], [["Ada:stopped"], ["Ada:replied"]]);
+    // Handed over is not yet accepted: a turn that ends in between is settled right after it is.
+    team.until("replied", |team| {
+        team.turns()[..2] == [["Ada:stopped"], ["Ada:replied"]]
+    })
+    .await;
 }
 
 #[tokio::test]

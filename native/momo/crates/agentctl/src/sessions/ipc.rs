@@ -1271,7 +1271,11 @@ pub(super) mod tests {
             json!({"sessionPaths":[file],"messages":[{"role":"user","content":"saved"}]})
         );
         let folder = folder.unwrap();
-        assert_eq!(folder["folder"], json!(profile));
+        // As every folder is compared: on Windows without `canonicalize`'s `\\?\`, which this profile has.
+        assert_eq!(
+            folder["folder"],
+            json!(momo_base::fs::disk::spelled(&profile))
+        );
         assert_eq!(
             (&folder["id"], &folder["missing"]),
             (&json!("chat"), &json!(false))
