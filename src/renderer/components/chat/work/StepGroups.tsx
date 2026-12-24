@@ -318,29 +318,35 @@ const rowCallKeys = (row: StepRow) => (row.kind === "intent" ? row.callKeys : it
  * the title "Allow tool: <name>" with what it allows on the lines below. A call of that tool whose own argument stands
  * there is surest, then the first queued call of that tool, then the first running one (omp asks once a call has
  * started). Some backends name the tool otherwise than its call, so an argument counts by itself too. A queued call of
- * another tool is the last guess.
+ * another tool is the last guess. Of several arguments that stand there the longest counts: a whole line before the
+ * part after its label, a whole command before one of its lines.
  */
 function askedCall(title: string, keys: readonly string[], live: ReadonlyMap<string, ToolEntry>): string | undefined {
 	const [head = "", ...details] = title.split("\n");
 	const tool = head.slice(APPROVAL_TITLE_PREFIX.length).trim().toLowerCase();
-	const said = `\n${details.join("\n")}\n`;
+	// The text from each line on, also without the label that may start it ("Command: "). A later ": " is the value's own.
+	const said = details.flatMap((_, line) => {
+		const text = `${details.slice(line).join("\n")}\n`;
+		return [text, text.replace(/^[^\s:]+: /, "")];
+	});
 	let asked: string | undefined;
 	let best = 0;
+	let longest = 0;
 	for (const key of keys) {
 		const entry = live.get(key);
 		if (entry?.status !== "pending" && entry?.status !== "running") continue;
 		const queued = entry.status === "pending";
 		const named = entry.toolName.toLowerCase() === tool;
-		// A whole line, or what follows a "Command: " label.
-		const stated = Object.values(entry.args).some(
-			value =>
-				typeof value === "string" &&
-				value.trim() !== "" &&
-				(said.includes(`\n${value.trim()}\n`) || said.includes(`: ${value.trim()}\n`)),
-		);
+		let stated = 0;
+		// A call still arriving, or one from another backend, may carry no arguments yet.
+		for (const value of entry.args && typeof entry.args === "object" ? Object.values(entry.args) : []) {
+			const words = typeof value === "string" ? value.trim() : "";
+			if (words.length > stated && said.some(text => text.startsWith(`${words}\n`))) stated = words.length;
+		}
 		const rank = named ? (stated ? 5 : queued ? 4 : 3) : stated ? 2 : queued ? 1 : 0;
-		if (rank > best) {
+		if (rank > best || (rank === best && stated > longest)) {
 			best = rank;
+			longest = stated;
 			asked = key;
 		}
 	}

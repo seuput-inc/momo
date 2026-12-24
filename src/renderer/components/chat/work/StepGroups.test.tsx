@@ -287,6 +287,33 @@ describe("StepGroups", () => {
 		expect(peek()).toEqual(["c"]);
 	});
 
+	it.each([
+		["echo status: pwd", "Command: echo status: pwd"],
+		["echo status: pwd", "echo status: pwd\nin /repo"],
+		["status: pwd", "status: pwd"],
+		["cd src\npwd", "Command: cd src\npwd"],
+	])("tells the started %j from a queued pwd before it", async (command, details) => {
+		const ids = ["q", "a", "b", "c", "d"];
+		const input = (id: string) => (id === "q" ? { command: "pwd" } : id === "a" ? { command } : { path: id });
+		const name = (id: string) => (id === "q" || id === "a" ? "bash" : "read_file");
+		const history = ids.map(id => assistant([call(id, name(id), input(id))]));
+		await mount(history, [
+			...ids.map((id): [string, ToolEntry] => [id, entry(name(id), input(id), id === "q" ? "pending" : "running")]),
+			// Its arguments have not arrived.
+			["d", { ...entry("bash", {}, "running"), args: null as unknown as ToolEntry["args"] }],
+		]);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		await ask(`Allow tool: bash\n${details}`);
+		expect(cards()).toEqual(["b", "a", "c", "d"]);
+		expect(peek()).toEqual(["b"]);
+	});
+
 	it("falls back to the first queued call when no call fits the request", async () => {
 		const ids = ["a", "b", "c", "d", "e"];
 		const history = ids.map(id => assistant([call(id, "read_file", { path: id })]));
