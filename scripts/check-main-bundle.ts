@@ -522,6 +522,8 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // A picked session shows in the frame after the click and rows on screen are never replaced by nothing (#1009, 24 Dec
 // 2026): the opening tab in stores/tabs.ts, the guards in session-hydration.ts and ChatStream.tsx, all of it on the path
 // of a pick on the first screen, so none of it can load later: measured 2,343,824 locally (+7,279 bytes over 2,336,545).
+// The guards its review asked for (a newest pick over a late list, a called-off open's view) are on that path too; what
+// saves and copies a picture (lib/image-bytes.ts) loads with the first use instead: measured 2,342,287 locally.
 const WEB_FIRST_SCREEN_JS_BYTES = 2_344_000;
 
 // out/preload/tauri.js is a classic script the Tauri host injects into every page before its own
