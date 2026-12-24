@@ -1,5 +1,5 @@
 /**
- * `?quiet=bot-group`: four bots, a group of three of them and its room at work, for `e2e/bot-group-captures.e2e.ts`. A
+ * `?quiet=bot-group`: six bots, a group of three of them and its room at work, for `e2e/bot-group-captures.e2e.ts`. A
  * post, two answers side by side, a hand-off, and two members answering now; `groupLive` is what `bots:roomLive` pushes
  * of them.
  */
@@ -27,13 +27,29 @@ const bot = (id: string, name: string, specialty: string, over: Partial<Bot> = {
 
 export function groupBots(): Bot[] {
 	const text = ko()
-		? ["제품 흐름과 화면을 설계해요", "변경을 검토하고 위험을 찾아요", "릴리스와 배포를 맡아요", "문서를 정리해요"]
-		: ["Designs flows and screens", "Reviews changes, finds risks", "Ships releases", "Keeps the docs"];
+		? [
+				"제품 흐름과 화면을 설계해요",
+				"변경을 검토하고 위험을 찾아요",
+				"릴리스와 배포를 맡아요",
+				"문서를 정리해요",
+				"문의에 답해요",
+				"지표를 살펴요",
+			]
+		: [
+				"Designs flows and screens",
+				"Reviews changes, finds risks",
+				"Ships releases",
+				"Keeps the docs",
+				"Answers questions",
+				"Watches the numbers",
+			];
 	return [
 		bot("ada", ko() ? "에이다" : "Ada", text[0], { avatarColor: "iris", avatarShape: "orb" }),
 		bot("rex", ko() ? "렉스" : "Rex", text[1], { avatarColor: "mint", avatarShape: "cat" }),
 		bot("mina", ko() ? "미나" : "Mina", text[2], { avatarColor: "apricot", avatarShape: "cloud" }),
 		bot("doc", ko() ? "도도" : "Dodo", text[3], { avatarColor: "sky", avatarShape: "pebble" }),
+		bot("sora", ko() ? "소라" : "Sora", text[4], { avatarColor: "mint", avatarShape: "orb" }),
+		bot("haru", ko() ? "하루" : "Haru", text[5], { avatarColor: "iris", avatarShape: "cloud" }),
 	];
 }
 

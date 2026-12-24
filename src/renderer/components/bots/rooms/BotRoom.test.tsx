@@ -476,6 +476,7 @@ describe("making and changing a group", () => {
 		act(async () => handlers($(`[data-bot-group-member="${id}"] input`)).onChange({ target: { checked } }));
 
 	it("opens New group from the sidebar and leads with the first bot picked", async () => {
+		useBotsStore.setState({ state: { ...answer, rooms: [room({ members: ["ada"] })] } });
 		await draw(
 			<>
 				<SidebarBotGroups entries={[]} member={() => null} rooms={[room()]} />
@@ -521,7 +522,7 @@ describe("making and changing a group", () => {
 		// The owner's case: a paired computer's bot has the very name the group gets.
 		const far = { ...bot("far", "Night crew"), device: "desk" };
 		const remote = [{ device: "desk", name: "Desktop", online: true, bots: [far], items: [] }];
-		useBotsStore.setState({ state: { ...answer, bots: [...BOTS, far], remote } as never });
+		useBotsStore.setState({ state: { ...answer, bots: [...BOTS, far], remote, rooms: [] } as never });
 		await draw(<BotDialogs />);
 		await act(async () => useBotDialogs.setState({ dialog: { kind: "group" } }));
 		await rename("Night crew");
@@ -537,6 +538,30 @@ describe("making and changing a group", () => {
 		expect(leader()).toBe("Night crew (Desktop) first");
 		expect($("[data-bot-group-picked]")?.textContent).toBe("3 picked: Rex, Mina, Night crew");
 		expect($$("[data-bot-group-dialog] select")).toHaveLength(1);
+	});
+
+	it("offers only this group's bots and those in no group", async () => {
+		const offered = () => $$("[data-bot-group-member]").map(row => row.getAttribute("data-bot-group-member"));
+		const show = async (rooms: Room[], id?: string) => {
+			useBotsStore.setState({ state: { ...answer, bots: [...BOTS, bot("solo", "Solo")], rooms } });
+			await act(async () => useBotDialogs.setState({ dialog: { kind: "group", room: id } }));
+		};
+		const crew = room({ members: ["ada", "rex"] });
+		const other = room({ id: "r2", name: "Other", members: ["mina"] });
+		await draw(<BotDialogs />);
+		await show([crew, other]);
+		expect(offered()).toEqual(["solo"]);
+		await show([crew, other], "r1");
+		expect(offered()).toEqual(["ada", "rex", "solo"]);
+		// One taken out can be put back before saving.
+		await pick("rex", false);
+		expect(offered()).toEqual(["ada", "rex", "solo"]);
+		// In two groups from before: each still lists it.
+		await show([crew, room({ id: "r2", members: ["ada", "mina"] })], "r2");
+		expect(offered()).toEqual(["ada", "mina", "solo"]);
+		await show([crew, room({ id: "r2", members: ["mina", "solo"] })]);
+		expect(offered()).toEqual([]);
+		expect($("[data-bot-group-none]")?.textContent).toBe("Every bot is already in a group.");
 	});
 
 	it("saves the leader it shows when the one before is not listed", async () => {

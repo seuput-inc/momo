@@ -2,7 +2,8 @@
  * New group, and a group's members and leader (Orca's `BotGroupMembersDialog.tsx:1-408`, `NewBotDialog`'s group path,
  * MIT, re-implemented; FK-B41): a name, the bots it holds (at least one) and who answers a post that names nobody (the
  * first bot picked until another is chosen). The bots picked are named under the list, which scrolls: the leader can be
- * out of sight in it. A new group opens its room. A chunk of its own, loaded when the dialog is first opened.
+ * out of sight in it. A bot is in one group at most, so those of other groups are not offered. A new group opens its
+ * room. A chunk of its own, loaded when the dialog is first opened.
  */
 import { useId, useState } from "react";
 import { ROOM_NAME_MAX, type Room, type RoomReplyMode } from "../../../../shared/bots";
@@ -18,6 +19,7 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 	const t = useT();
 	const bots = useBotsStore(s => s.state.bots);
 	const remote = useBotsStore(s => s.state.remote);
+	const rooms = useBotsStore(s => s.state.rooms);
 	const command = useBotsStore(s => s.command);
 	const [name, setName] = useState(room?.name ?? "");
 	const [members, setMembers] = useState<readonly string[]>(room?.members ?? []);
@@ -25,6 +27,8 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 	const legend = useId();
 	const { busy, error, run } = useFormAction();
 	const ready = name.trim().length > 0 && members.length > 0;
+	const elsewhere = new Set(rooms?.flatMap(other => (other.id === room?.id ? [] : other.members)));
+	const offered = bots.filter(bot => room?.members.includes(bot.id) || !elsewhere.has(bot.id));
 	const known = members.flatMap(id => bots.find(bot => bot.id === id) ?? []);
 	// A leader taken out of the group, or one no list names, hands the lead to the first bot left: the choice shown is
 	// the one saved.
@@ -76,7 +80,12 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 					{t("bots.groups.members")}
 				</legend>
 				<div className="-mx-1 flex max-h-64 flex-col gap-2 overflow-y-auto p-1">
-					{bots.map(bot => (
+					{offered.length === 0 && (
+						<p className="text-sc-sm text-(--sc-text-muted)" data-bot-group-none>
+							{t("bots.groups.noneFree")}
+						</p>
+					)}
+					{offered.map(bot => (
 						<ChoiceLabel
 							control={
 								<Checkbox

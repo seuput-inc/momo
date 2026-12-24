@@ -210,6 +210,20 @@ impl Rooms {
         })
     }
 
+    /// The first of `members` that another group holds, and that group: a bot is in one group at most. Those the group
+    /// `id` has already are let be, also when an older Momo put one in two groups.
+    pub fn held_elsewhere(&self, id: &str, members: &[String]) -> Option<(String, RoomRecord)> {
+        let own = self.rooms.iter().find(|room| room.id == id);
+        members
+            .iter()
+            .filter(|bot| own.is_none_or(|room| !room.members.contains(bot)))
+            .find_map(|bot| {
+                let mut others = self.rooms.iter().filter(|room| room.id != id);
+                let other = others.find(|room| room.members.contains(bot))?;
+                Some((bot.clone(), other.clone()))
+            })
+    }
+
     pub fn add(&mut self, room: RoomRecord) {
         self.rooms.push(room);
         self.save();

@@ -2,7 +2,7 @@
 //! `BotGroupMembersDialog.tsx`, `shared/bots/bot-group.ts`, re-implemented; control-tools.md › Bots, items and rooms).
 //!
 //! - The owner makes a group of bots (`roomCreate {name, bots, replyMode?}`), changes any of these
-//!   (`roomUpdate {id, …}`) and deletes it (`roomDelete`): the bots and their chats stay.
+//!   (`roomUpdate {id, …}`) and deletes it (`roomDelete`): the bots and their chats stay. A bot is in one group at most.
 //! - The owner's post (`roomPost {id, text, messageId}`; a repeat of one message id posts once) asks exactly the members
 //!   it @mentions, everyone on `@all` / `@전체`, and with no mention who the reply mode names (`rules::rooms`). They are
 //!   asked together, each in its own chat for the room (`room_runs.rs`), with the room's posts since that chat last
@@ -229,6 +229,22 @@ impl AgentControl {
         Ok(members)
     }
 
+    /// Refuses `members` for the group `id` (empty: a new one) when another group holds one that is new to it.
+    fn free_for(&self, id: &str, members: &[String]) -> R<()> {
+        let held = self.rooms().held_elsewhere(id, members);
+        let Some((bot, other)) = held else {
+            return Ok(());
+        };
+        let mut named = self.room_members_of(&other).into_iter();
+        let name = named
+            .find(|member| member.id == bot)
+            .map_or(bot, |member| member.name);
+        fail(format!(
+            "{name} is already in the group \"{}\". A bot is in one group at a time.",
+            other.name
+        ))
+    }
+
     /// The owner's group change (`BotsRequest` `roomCreate`, `roomUpdate`, `roomDelete`, `roomPost`, `roomStop`).
     pub async fn owner_room(&self, request: &Value) -> R<()> {
         let text = |key: &str| {
@@ -266,6 +282,7 @@ impl AgentControl {
                     .cloned()
                     .unwrap_or_default();
                 let members = self.room_members(&keys)?;
+                self.free_for("", &members)?;
                 // The first bot picked leads: it answers what the owner asks nobody by name.
                 let reply_mode = mode_of(text("replyMode"), &members)?
                     .unwrap_or_else(|| format!("bot:{}", members[0]));
@@ -291,6 +308,9 @@ impl AgentControl {
                     Some(keys) => Some(self.room_members(keys)?),
                     None => None,
                 };
+                if let Some(members) = &members {
+                    self.free_for(&room.id, members)?;
+                }
                 let mode = mode_of(text("replyMode"), members.as_ref().unwrap_or(&room.members))?;
                 let leaving: Vec<String> = members.as_ref().map_or_else(Vec::new, |members| {
                     let gone = room.members.iter().filter(|bot| !members.contains(bot));
@@ -298,6 +318,10 @@ impl AgentControl {
                 });
                 for bot in &leaving {
                     self.stop_turns(&room, Some(bot)).await;
+                }
+                // Another change may have taken one of them during the stop.
+                if let Some(members) = &members {
+                    self.free_for(&room.id, members)?;
                 }
                 self.rooms().change(&room.id, |record| {
                     if let Some(name) = name {

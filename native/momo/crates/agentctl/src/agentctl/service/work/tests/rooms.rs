@@ -214,6 +214,18 @@ impl Team {
         self.control.bots_command(request).await.unwrap();
     }
 
+    /// A second group, "Two", that holds bots of the first, as an older Momo could make one. Its id.
+    fn second_group(&self, bots: &[&str]) -> String {
+        self.control.rooms().add(RoomRecord {
+            id: "room-two".into(),
+            name: "Two".into(),
+            members: bots.iter().map(|bot| self.ids[*bot].clone()).collect(),
+            reply_mode: "all".into(),
+            ..RoomRecord::default()
+        });
+        "room-two".into()
+    }
+
     async fn update(&self, mut change: Value) {
         change["action"] = json!("roomUpdate");
         change["id"] = json!(self.room);
@@ -914,23 +926,55 @@ async fn a_room_chat_made_the_home_is_never_asked_or_stopped_for_the_room() {
 }
 
 #[tokio::test]
+async fn a_bot_joins_one_group_and_one_already_in_two_stays_until_it_is_taken_out() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    for name in ["Cy", "Di"] {
+        let (text, is_error) = run(
+            &team.control,
+            "momo_bot",
+            json!({ "action": "create", "name": name }),
+        )
+        .await;
+        assert!(!is_error, "{text}");
+    }
+    let make = |bots: Value| {
+        let request = json!({ "action": "roomCreate", "name": "Other", "bots": bots });
+        team.control.bots_command(request)
+    };
+    let refused = make(json!(["Cy", "Ada"])).await.unwrap_err();
+    assert_eq!(
+        refused.message(),
+        "Ada is already in the group \"Team\". A bot is in one group at a time."
+    );
+    assert_eq!(team.control.rooms().all().len(), 1);
+    make(json!(["Cy"])).await.unwrap();
+    let join = |bots: Value| {
+        let request = json!({ "action": "roomUpdate", "id": team.room, "bots": bots });
+        team.control.bots_command(request)
+    };
+    assert!(join(json!(["Ada", "Bo", "Cy"])).await.is_err());
+    assert_eq!(team.record().members.len(), 2);
+    join(json!(["Ada", "Bo", "Di"])).await.unwrap();
+
+    // In two groups from before: both still change, and once taken out of one it cannot come back.
+    let two = team.second_group(&["Ada", "Bo"]);
+    join(json!(["Ada", "Di"])).await.unwrap();
+    let update =
+        json!({ "action": "roomUpdate", "id": two, "name": "Pair", "bots": ["Ada", "Bo"] });
+    team.command(update).await;
+    assert!(join(json!(["Ada", "Bo", "Di"])).await.is_err());
+    // Out of its last group it is free again.
+    team.command(json!({ "action": "roomDelete", "id": two }))
+        .await;
+    join(json!(["Ada", "Bo", "Di"])).await.unwrap();
+}
+
+#[tokio::test]
 async fn two_groups_never_hand_each_other_a_new_budget() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo"]).await;
-    let two = team
-        .control
-        .bots_command(json!({ "action": "roomCreate", "name": "Two", "bots": ["Ada", "Bo"] }))
-        .await
-        .unwrap();
-    let two = two["rooms"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|room| room["name"] == "Two")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let two = team.second_group(&["Ada", "Bo"]);
     team.post("@Ada start").await;
     team.working(&["Ada"], 1).await;
     // From the first group's chat into the second: the post is there, and asks nobody.
