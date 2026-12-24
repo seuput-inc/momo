@@ -7,6 +7,8 @@
 //! - `python-bytecode`: `__pycache__/` holding only `.pyc` files;
 //! - `build-tool-output`: the output directory of a build tool the package depends on and names in one of its
 //!   scripts (or a `--outDir`-style flag a script passes), as that tool's config sets it;
+//! - `next-output`: a `.next…` folder (`distDir` is often computed: `.next-dev`, `.next-e2e`) of a package that depends
+//!   on Next, holding the build manifest Next itself writes there;
 //! - `gitignore-build-section`: the tracked `.gitignore` line that ignores it sits under a comment saying it is build
 //!   output, artifacts, generated files, a cache or dependencies.
 //!
@@ -40,6 +42,10 @@ pub trait Source {
     fn cache_dir_tagged(&self, relative: &str) -> bool;
     /// Every file under the directory ends with `.pyc` (false past `BYTECODE_SCAN_LIMIT` entries).
     fn only_bytecode(&self, relative: &str) -> bool;
+    /// The directory holds the manifest a Next build or dev server writes.
+    fn next_manifest(&self, _relative: &str) -> bool {
+        false
+    }
 }
 
 /// What the rules read of the worktree, gathered once.
@@ -80,6 +86,9 @@ const BUILD_SECTION: [&str; 16] = [
     "dist",
 ];
 const BYTECODE_SCAN_LIMIT: usize = 5000;
+/// Where Next (checked in 13.5, 14.2, 15.3 and 16.0) writes its `BUILD_MANIFEST` below `distDir`: a build and, before
+/// 16, a dev server at the top; Next 16's dev server in a folder of its own.
+const NEXT_MANIFESTS: [&str; 2] = ["build-manifest.json", "dev/build-manifest.json"];
 
 /// How a script invokes a tool's build: `first` (any of) then, when given, white space and `second` (any of).
 /// `dash_before`: a `-` before the first word is allowed (`\b`), where `vite`'s rule refuses one (`(?<![\w-])`), so
@@ -789,6 +798,16 @@ fn set(outputs: &mut Outputs, key: String, evidence: String) {
 }
 
 impl<S: Source> Evidence<S> {
+    /// Whether the tracked `package.json` at `manifest_path` names `pkg` among its dependencies.
+    fn depends_on(&self, manifest_path: &str, pkg: &str) -> bool {
+        self.source
+            .read_text(manifest_path)
+            .and_then(|text| serde_json::from_str::<Manifest>(&text).ok())
+            .is_some_and(
+                |manifest| matches!(manifest, Manifest::Object { deps, .. } if deps.contains(pkg)),
+            )
+    }
+
     /// The directories (relative to the package at `dir`) the package's own build makes, with the evidence.
     fn declared_outputs(&self, dir: &str) -> Result<Outputs, Fault> {
         let mut outputs = Outputs::new();
@@ -924,6 +943,16 @@ impl<S: Source> Evidence<S> {
                     if let Some(why) = why {
                         return found("build-tool-output", why);
                     }
+                    let manifest = join(dir, "package.json");
+                    if name.starts_with(".next")
+                        && self.source.next_manifest(target)
+                        && self.depends_on(&manifest, "next")
+                    {
+                        return found(
+                            "next-output",
+                            format!("next in {manifest}, its build manifest in {target}"),
+                        );
+                    }
                     break;
                 }
                 if dir.is_empty() {
@@ -1034,6 +1063,13 @@ impl Source for Disk {
     fn only_bytecode(&self, relative: &str) -> bool {
         let mut seen = 0;
         only_bytecode(&under(&self.root, relative), &mut seen)
+    }
+
+    fn next_manifest(&self, relative: &str) -> bool {
+        let folder = under(&self.root, relative);
+        NEXT_MANIFESTS.iter().any(|name| {
+            std::fs::symlink_metadata(folder.join(name)).is_ok_and(|meta| meta.is_file())
+        })
     }
 }
 

@@ -18,9 +18,9 @@ const PRESSURE_FREE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 const CHANNEL: &str = "disk-care:state";
 type Receipt = watch::Receiver<Option<Result<Value, Fault>>>;
 type SessionFiles = fn(PathBuf) -> crate::server::Closing<'static, Option<Vec<String>>>;
-type CargoSweep = fn(Scope, u64) -> crate::server::Closing<'static, Result<(u64, usize), Fault>>;
+type ArtifactSweep = fn(Scope, u64) -> crate::server::Closing<'static, Result<(u64, usize), Fault>>;
 struct DesktopHooks {
-    cargo: CargoSweep,
+    artifacts: ArtifactSweep,
     sessions: SessionFiles,
     paired: fn(&str, &Value),
 }
@@ -28,10 +28,10 @@ static HOOKS: OnceLock<DesktopHooks> = OnceLock::new();
 
 /// Install the higher layer's live index projection. A missing or unavailable
 /// index keeps every terminal's history.
-pub fn bind_desktop(sessions: SessionFiles, cargo: CargoSweep, paired: fn(&str, &Value)) {
+pub fn bind_desktop(sessions: SessionFiles, artifacts: ArtifactSweep, paired: fn(&str, &Value)) {
     let _ = HOOKS.set(DesktopHooks {
         sessions,
-        cargo,
+        artifacts,
         paired,
     });
 }
@@ -220,7 +220,7 @@ impl Desktop {
                 let cutoff = started.saturating_sub(hours * 3_600_000);
                 let sweep = tokio::select! {
                     _ = self.scope.on_cancel() => return Err(Fault::cancelled()),
-                    result = (hooks.cargo)(self.scope.clone(), cutoff) => result,
+                    result = (hooks.artifacts)(self.scope.clone(), cutoff) => result,
                 };
                 match sweep {
                     Ok((bytes, count)) if count > 0 => {

@@ -770,9 +770,64 @@ pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Va
     Ok(json!(branches::discard_remove(&git, &tree, tip).await?))
 }
 
+/// The checkout of a worker whose item is done or canceled stays while its branch is not landed here or it holds local
+/// changes. It keeps every file of that work and gives back what its project makes again (`set_aside_artifacts`). `tab`:
+/// the worker's own, at rest; any other tab in the checkout keeps it whole. An open that comes meanwhile waits for the
+/// short part under the claim and goes on: the checkout stays. Null: kept whole for now.
+pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value> {
+    // No inventory of the folders processes work in: nothing shows the checkout is free.
+    if cfg!(windows) {
+        return Ok(Value::Null);
+    }
+    let tree: branches::WorktreeRef =
+        serde_json::from_value(args["worktree"].clone()).map_err(Fault::invalid_params)?;
+    let runner = default_git_runner()
+        .await
+        .ok_or_else(|| Fault::new("git_missing", "Git is unavailable"))?;
+    let scope = Scope::detached();
+    let git = Git::new(runner, scope.clone());
+    let primary = read::primary_root(&git, &tree.base_cwd).await?;
+    let aside = {
+        let _lock = checkout::lock(&primary).await;
+        let (repo, path) = worktree::registered_linked(&git, &tree.path).await?;
+        let home = momo_base::paths::momo_home();
+        if !momo_base::paths::same_folder(Path::new(&repo), Path::new(&primary))
+            || !crate::git::momo_made_below(&home, Path::new(&path)).await
+        {
+            return Ok(Value::Null);
+        }
+        let own = args["tab"].as_str();
+        let Ok(_claim) = claim_beside(ctx, Path::new(&path), true, own).await else {
+            return Ok(Value::Null);
+        };
+        let working = ctx.with(|pool| {
+            own.and_then(|tab| pool.entry(tab))
+                .is_some_and(|e| e.busy())
+        });
+        if working {
+            return Ok(Value::Null);
+        }
+        crate::disk::set_aside_artifacts(&git, &repo, &path, None, &scope).await?
+    };
+    let Some(aside) = aside else {
+        return Ok(Value::Null);
+    };
+    // One at a time: a batch of items closed together would fill the disk's queue.
+    static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = FREEING.lock().await;
+    let (bytes, count) = aside.free(&scope).await?;
+    if count > 0 {
+        eprintln!(
+            "[disk-care] freed {bytes} bytes of build output in {}",
+            tree.path
+        );
+    }
+    Ok(json!({"bytes":bytes, "count":count}))
+}
+
 /// A disk-care run owns the scope. Work on the pool thread so the claim blocks
 /// new tabs for exactly the lifetime of each checkout's examination.
-pub(crate) fn sweep_cargo(
+pub(crate) fn sweep_artifacts(
     scope: Scope,
     cutoff: u64,
 ) -> crate::server::Closing<'static, R<(u64, usize)>> {
@@ -818,20 +873,27 @@ pub(crate) fn sweep_cargo(
                         .filter_map(|row| row["path"].as_str())
                     {
                         crate::disk::tree::live(&scope)?;
-                        let _lock = checkout::lock(repo).await;
-                        let Ok(claim) = claim_folder(&ctx, Path::new(wt)).await else {
-                            continue;
+                        let aside = {
+                            let _lock = checkout::lock(repo).await;
+                            let Ok(claim) = claim_folder(&ctx, Path::new(wt)).await else {
+                                continue;
+                            };
+                            let _claim = claim.inside();
+                            crate::disk::set_aside_artifacts(&git, repo, wt, Some(cutoff), &scope)
+                                .await
                         };
-                        let _claim = claim.inside();
-                        match crate::disk::drop_idle_cargo_targets(&git, repo, wt, cutoff, &scope)
-                            .await
-                        {
+                        let freed = match aside {
+                            Ok(Some(aside)) => aside.free(&scope).await,
+                            Ok(None) => continue,
+                            Err(error) => Err(error),
+                        };
+                        match freed {
                             Ok((bytes, count)) => {
                                 total.0 += bytes;
                                 total.1 += count;
                             }
                             Err(e) => {
-                                eprintln!("[disk-care] kept Cargo outputs in {wt}: {}", e.message)
+                                eprintln!("[disk-care] kept build output in {wt}: {}", e.message)
                             }
                         }
                     }
@@ -1212,6 +1274,64 @@ mod tests {
             tab.cwd = Some(cwd.to_owned());
             p.entries.push(tab);
         });
+    }
+
+    /// A done worker whose branch landed only on `test` keeps its tab and its checkout. The checkout gives back its build
+    /// output all the same, but not while another tab or a removal is in it, and only one Momo made does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_workers_checkout_gives_back_its_builds_beside_its_own_tab_only() {
+        use crate::git::{repo_at, sh};
+        if !isolated("a_finished_workers_checkout_gives_back_its_builds_beside_its_own_tab_only") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let base = root.join("repo");
+        repo_at(&base);
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let home = momo_base::paths::momo_home();
+        let ours = momo_base::paths::workspaces_root(&home).join("repo/worker");
+        std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
+        let worker = |tree: &Path, branch: &str| {
+            let path = tree.to_str().unwrap();
+            sh(&base, &["worktree", "add", "-qb", branch, path]);
+            std::fs::write(tree.join(".gitignore"), "target/\n.env\n").unwrap();
+            sh(tree, &["add", "-A"]);
+            sh(tree, &["commit", "-qm", "not landed here"]);
+            std::fs::create_dir(tree.join("target")).unwrap();
+            let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+            std::fs::write(tree.join("target/CACHEDIR.TAG"), tag).unwrap();
+            std::fs::write(tree.join(".env"), "KEY=1").unwrap();
+            json!({"worktree":{"baseCwd":base,"branch":branch,"path":path},"tab":"other"})
+        };
+        let args = worker(&ours, "momo/agent/worker");
+        another_tab(&ctx, ours.to_str().unwrap());
+
+        let mut stranger = args.clone();
+        stranger["tab"] = Value::Null;
+        assert!(reclaim(&ctx, &stranger).await.unwrap().is_null());
+        let real = disk::real(&ours).await.unwrap();
+        let removal = Claim::take(&ctx, &real, true).unwrap();
+        assert!(reclaim(&ctx, &args).await.unwrap().is_null());
+        drop(removal);
+        assert!(ours.join("target/CACHEDIR.TAG").exists());
+
+        let freed = reclaim(&ctx, &args).await.unwrap();
+        assert_eq!(freed["count"], 1, "{freed}");
+        assert!(!ours.join("target").exists());
+        assert_eq!(std::fs::read_to_string(ours.join(".env")).unwrap(), "KEY=1");
+        assert_eq!(sh(&ours, &["log", "-1", "--format=%s"]), "not landed here");
+        // The checkout stays, and so does everyone's way into it.
+        let way = removing::way(&ctx, ours.to_str().unwrap()).await;
+        assert!(matches!(way, removing::Way::Clear));
+
+        // The person's own linked worktree.
+        let theirs = root.join("theirs");
+        let mut args = worker(&theirs, "theirs");
+        args["tab"] = Value::Null;
+        assert!(reclaim(&ctx, &args).await.unwrap().is_null());
+        assert!(theirs.join("target/CACHEDIR.TAG").exists());
     }
 
     /// A caller may know the folder by another name: through a link, or on Windows as `canonicalize` spells it

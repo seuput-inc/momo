@@ -17,7 +17,7 @@ use crate::relock::Relock;
 use super::super::AgentControl;
 use super::super::host::canonical_local_path_key;
 use super::super::text::waits;
-use super::super::types::{ControlTab, StoredSession, TabStatus};
+use super::super::types::{ControlTab, StoredSession, TabStatus, WorktreeRef};
 use super::auto::{SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp};
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
@@ -777,7 +777,7 @@ impl AgentControl {
         if in_use || !free() {
             return false;
         }
-        match self
+        let removed = match self
             .host
             .remove_safe_worktree(&worktree, None, Some(&row.path))
             .await
@@ -787,7 +787,65 @@ impl AgentControl {
                 eprintln!("[auto-close] kept {}: {}", worktree.path, error.message());
                 false
             }
+        };
+        if !removed && assigned && free() {
+            self.reclaim_checkout(worktree, None);
         }
+        removed
+    }
+
+    /// The worker at rest in `tab` keeps its checkout (its branch is not landed here, or it holds local changes). Once
+    /// its item is done or canceled, the checkout gives back what its project makes again. The person's own session, one
+    /// they look at and one on another computer keep everything.
+    pub(super) fn reclaim_finished(&self, tab: &ControlTab) {
+        let Some(tree) = tab.worktree.as_ref().filter(|_| tab.device.is_none()) else {
+            return;
+        };
+        if tab.user_touched
+            || tab.looked
+            || self.worker_item_finished(tab) != Some(true)
+            || self.moved_from(tab, |now| now.auto_closable && !now.looked)
+        {
+            return;
+        }
+        self.reclaim_checkout(tree.reference(), Some(tab));
+    }
+
+    /// Asks this computer to drop the build output and dependencies of a finished worker's checkout (`tab`: the worker's
+    /// own, still open). One that something uses now is asked again later; its files, commits and branch stay either way.
+    /// Deleting takes a while, and neither the item's close nor the pass waits for it.
+    fn reclaim_checkout(&self, worktree: WorktreeRef, tab: Option<&ControlTab>) {
+        let now = self.now();
+        let turn = tab.and_then(|tab| tab.close_turn.clone());
+        let known = (turn.clone(), now + STORED_RECHECK_MS);
+        {
+            let mut mem = self.mem();
+            let due = mem.reclaim_after.get(&worktree.path);
+            if due.is_some_and(|(asked, after)| *asked == turn && *after > now) {
+                return;
+            }
+            mem.reclaim_after.insert(worktree.path.clone(), known);
+        }
+        let (control, tab) = (self.clone(), tab.map(|tab| tab.tab_id.clone()));
+        tokio::spawn(async move {
+            match control
+                .host
+                .reclaim_worktree(&worktree, tab.as_deref())
+                .await
+            {
+                Ok(true) => {
+                    let mut mem = control.mem();
+                    mem.reclaim_after
+                        .insert(worktree.path, (turn, f64::INFINITY));
+                }
+                Ok(false) => {}
+                Err(error) => eprintln!(
+                    "[auto-close] kept the build output of {}: {}",
+                    worktree.path,
+                    error.message()
+                ),
+            }
+        });
     }
 }
 

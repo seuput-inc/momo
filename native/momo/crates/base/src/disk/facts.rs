@@ -421,20 +421,32 @@ fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
     Some(newest)
 }
 
-/// The caller holds the repository lock and the pool's open-folder claim.
-/// Only an ignored, tagged Cargo cache beside a tracked manifest qualifies.
-/// A directory called target alone (or an untracked directory) proves nothing.
-pub async fn drop_idle_cargo_targets(
+/// The evidence that lets a pass nobody asked for drop a folder: a tool's own mark, a tracked lockfile or a declared
+/// build. A heading in `.gitignore` is not enough here: `# build env` sits above `.env` files too.
+const RECLAIMED: [&str; 5] = [
+    "cachedir-tag",
+    "lockfile-dependencies",
+    "python-bytecode",
+    "build-tool-output",
+    "next-output",
+];
+
+/// Moves what the project makes again (`regenerable`, `RECLAIMED`) out of one linked checkout; `SetAside::free` then
+/// deletes it. Only whole ignored folders go. Tracked, changed and untracked files, commits, `.env` files and every
+/// other ignored file stay, landed or not. The caller holds the repository lock and the pool's folder claim until this
+/// returns. None: kept whole for a reason that can pass (a process in it, a git operation half done, a lock, activity
+/// since `cutoff`). `cutoff` none: its work is over, so nothing has to age.
+pub async fn set_aside_artifacts(
     git: &Git,
     primary: &str,
     worktree: &str,
-    cutoff: u64,
+    cutoff: Option<u64>,
     scope: &Scope,
-) -> Result<(u64, usize), Fault> {
+) -> Result<Option<SetAside>, Fault> {
     use crate::git::worktree::registered_linked;
     let (repo, real) = registered_linked(git, worktree).await?;
     if repo != primary || real != worktree || in_progress(git, worktree).await?.is_some() {
-        return Ok((0, 0));
+        return Ok(None);
     }
     let (cut_off, held) = (real.clone(), scope.clone());
     blocking(move || drop_set_aside(Path::new(&cut_off), &held)).await?;
@@ -442,38 +454,41 @@ pub async fn drop_idle_cargo_targets(
     let mut entries = Vec::new();
     let mut ignored = Vec::new();
     for entry in files.ignored {
-        let Some(rule) = entry.regenerable else {
-            ignored.push(entry.path);
-            continue;
-        };
-        if rule.reason == "cachedir-tag"
-            && let Some(prefix) = entry.path.strip_suffix("target/")
-            && (prefix.is_empty() || prefix.ends_with('/'))
-            && files.tracked.contains(&format!("{prefix}Cargo.toml"))
-        {
-            entries.push(entry.path);
+        match entry.regenerable {
+            None => ignored.push(entry.path),
+            Some(rule)
+                if entry.path.ends_with('/') && RECLAIMED.contains(&rule.reason.as_str()) =>
+            {
+                entries.push((entry.path, rule.reason));
+            }
+            Some(_) => {}
         }
     }
     if entries.is_empty() {
-        return Ok((0, 0));
+        return Ok(Some(SetAside::default()));
     }
-    let activity = Activity {
-        tracked: files.tracked,
-        untracked_files: files.untracked_files,
-        ignored,
-        sessions_root: crate::fs::path::omp_agent_dir().join("sessions"),
-        home: crate::paths::momo_home(),
-        temp: std::env::temp_dir(),
-    };
-    if last_activity(git, worktree, activity, scope)
-        .await?
-        .is_none_or(|time| time >= cutoff as f64)
-        || in_progress(git, worktree).await?.is_some()
+    if let Some(cutoff) = cutoff {
+        let activity = Activity {
+            tracked: files.tracked,
+            untracked_files: files.untracked_files,
+            ignored,
+            sessions_root: crate::fs::path::omp_agent_dir().join("sessions"),
+            home: crate::paths::momo_home(),
+            temp: std::env::temp_dir(),
+        };
+        if last_activity(git, worktree, activity, scope)
+            .await?
+            .is_none_or(|time| time >= cutoff as f64)
+        {
+            return Ok(None);
+        }
+    }
+    if in_progress(git, worktree).await?.is_some()
         || process_folders(scope)
             .await?
             .is_none_or(|dirs| dirs.iter().any(|dir| Path::new(dir).starts_with(worktree)))
     {
-        return Ok((0, 0));
+        return Ok(None);
     }
     let list = git
         .text(primary, &["worktree", "list", "--porcelain", "-z"])
@@ -482,39 +497,56 @@ pub async fn drop_idle_cargo_targets(
         .iter()
         .any(|p| super::cleanup::holds(p, worktree))
     {
-        return Ok((0, 0));
+        return Ok(None);
     }
     let scope = scope.clone();
     blocking(move || {
-        use regenerable::Source;
-        let disk = Disk { root: real.clone() };
-        entries.retain(|entry| {
-            let name = entry.trim_end_matches('/');
-            let target = under(&real, name);
-            target.canonicalize().is_ok_and(|p| p == target)
-                && target
-                    .join("CACHEDIR.TAG")
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file())
-                && target
-                    .metadata()
-                    .is_ok_and(|m| mtime_ms(&m) < cutoff as f64)
-                && disk.cache_dir_tagged(name)
-        });
+        entries.retain(|(entry, reason)| still_reclaimable(&real, entry, reason, cutoff));
         #[cfg(test)]
         tests::judged_idle(&real);
-        let mut dropped = (0, 0);
-        for entry in entries {
-            if let Some(bytes) = drop_cargo_target(Path::new(&real), &entry, &scope)? {
-                dropped.0 += bytes;
-                dropped.1 += 1;
-            }
-        }
-        Ok(dropped)
+        move_out(Path::new(&real), &entries, &scope)
     })
     .await?
 }
 
+/// Whether the folder is still what it was judged to be: a real one reached through no link, untouched since `cutoff`,
+/// its tag in place, its packages as their install left them.
+fn still_reclaimable(root: &str, entry: &str, reason: &str, cutoff: Option<u64>) -> bool {
+    use regenerable::Source;
+    let name = entry.trim_end_matches('/');
+    let target = under(root, name);
+    let aged = |meta: std::fs::Metadata| {
+        meta.is_dir() && cutoff.is_none_or(|cutoff| mtime_ms(&meta) < cutoff as f64)
+    };
+    if !target.canonicalize().is_ok_and(|path| path == target)
+        || !target.symlink_metadata().is_ok_and(aged)
+    {
+        return false;
+    }
+    match reason {
+        "cachedir-tag" => {
+            let tag = target.join("CACHEDIR.TAG").symlink_metadata();
+            tag.is_ok_and(|meta| meta.is_file())
+                && Disk {
+                    root: root.to_owned(),
+                }
+                .cache_dir_tagged(name)
+        }
+        "lockfile-dependencies" => {
+            let untouched = super::saved::installed_untouched(&target);
+            if !untouched {
+                eprintln!(
+                    "[disk-care] kept {}: changed after its install",
+                    target.display()
+                );
+            }
+            untouched
+        }
+        _ => true,
+    }
+}
+
+/// Also what an older Momo named the Cargo caches it moved out, so a pass finds what one of them left.
 const SET_ASIDE: &str = ".momo-cargo-";
 
 /// Where a cache of `worktree` waits for its deletion: beside the checkout, so on its volume and in nobody's `git
@@ -548,29 +580,62 @@ fn processes_in(folders: &[&Path]) -> bool {
     })
 }
 
-/// Drops one Cargo cache, or none when somebody came to the checkout since it was judged idle. A process can enter the
-/// folder at any moment up to its deletion, which takes long, so it goes out of the checkout first, in one step: from
-/// then on nobody can enter it by its name, and who had is found by the folder's new one. Then it goes back.
-fn drop_cargo_target(worktree: &Path, entry: &str, scope: &Scope) -> Result<Option<u64>, Fault> {
-    super::tree::live(scope)?;
-    let target = under(&worktree.to_string_lossy(), entry.trim_end_matches('/'));
-    let aside = set_aside(worktree)?;
-    if let Err(error) = std::fs::rename(&target, &aside) {
-        eprintln!("[disk-care] kept {}: {error}", target.display());
-        return Ok(None);
+/// Caches moved out of their checkout. Nobody reaches them by their old names, so they are deleted without the
+/// repository lock and the folder claim, which others wait for. What is not deleted here a later pass finishes.
+#[derive(Default)]
+pub struct SetAside(Vec<std::path::PathBuf>);
+
+impl SetAside {
+    /// The bytes and folders deleted.
+    pub async fn free(self, scope: &Scope) -> Result<(u64, usize), Fault> {
+        let scope = scope.clone();
+        blocking(move || {
+            let mut freed = (0, 0);
+            for path in self.0 {
+                let bytes = super::sizes::measure(&path, None, 0.0, &scope)?.bytes;
+                super::tree::remove(&path, true, &scope)?;
+                freed.0 += bytes;
+                freed.1 += 1;
+            }
+            Ok(freed)
+        })
+        .await?
     }
-    if processes_in(&[worktree, &aside]) {
+}
+
+/// Moves the caches out of the checkout, or none when somebody came to it since it was judged free. A process can enter
+/// a folder at any moment up to its deletion, which takes long, so each goes out first, in one step: from then on
+/// nobody can enter it by its name, and who had is found by the folder's new one. Then all of them go back.
+fn move_out(
+    worktree: &Path,
+    entries: &[(String, String)],
+    scope: &Scope,
+) -> Result<Option<SetAside>, Fault> {
+    let mut moved = Vec::new();
+    for (entry, _) in entries {
+        super::tree::live(scope)?;
+        let target = under(&worktree.to_string_lossy(), entry.trim_end_matches('/'));
+        let aside = set_aside(worktree)?;
+        match std::fs::rename(&target, &aside) {
+            Ok(()) => moved.push((target, aside)),
+            Err(error) => eprintln!("[disk-care] kept {}: {error}", target.display()),
+        }
+    }
+    let mut folders = vec![worktree];
+    folders.extend(moved.iter().map(|(_, aside)| aside.as_path()));
+    if moved.is_empty() || !processes_in(&folders) {
+        let asides = moved.into_iter().map(|(_, aside)| aside).collect();
+        return Ok(Some(SetAside(asides)));
+    }
+    for (target, aside) in moved {
         // A build that began meanwhile may have made a new one. It stays, and a later pass drops this one.
         if std::fs::symlink_metadata(&target).is_ok() {
             eprintln!("[disk-care] {} was made again", target.display());
         } else if let Err(error) = std::fs::rename(&aside, &target) {
             eprintln!("[disk-care] {} not put back: {error}", target.display());
         }
-        return Ok(None);
     }
-    let bytes = super::sizes::measure(&aside, None, 0.0, scope)?.bytes;
-    super::tree::remove(&aside, true, scope)?;
-    Ok(Some(bytes))
+    Ok(None)
 }
 
 /// Finishes what an earlier pass set aside and could not delete (the app ended, a process was in it): of this checkout,
@@ -705,13 +770,13 @@ mod tests {
         ));
         let (git, scope) = (git(), Scope::detached());
         let primary = main.to_str().unwrap();
-        let sweep = || drop_idle_cargo_targets(&git, primary, cwd, u64::MAX, &scope);
-        let kept = sweep().await;
+        let sweep = || set_aside_artifacts(&git, primary, cwd, Some(u64::MAX), &scope);
+        let kept = sweep().await.unwrap().is_none();
         let output = fs::read_to_string(debug.join("app"));
         let mut shell = inside.lock().unwrap().take().unwrap();
         shell.kill().unwrap();
         shell.wait().unwrap();
-        assert_eq!(kept.unwrap(), (0, 0));
+        assert!(kept);
         assert_eq!(output.unwrap(), "output");
         // An earlier pass that ended halfway left one behind, and so did one for a checkout that is gone.
         for checkout in ["worker", "gone", "main"] {
@@ -719,7 +784,8 @@ mod tests {
             fs::create_dir(&aside).unwrap();
             fs::write(aside.join("app"), "output").unwrap();
         }
-        assert_eq!(sweep().await.unwrap().1, 1);
+        let aside = sweep().await.unwrap().unwrap();
+        assert_eq!(aside.free(&scope).await.unwrap().1, 1);
         assert!(!tree.join("target").exists());
         let left: Vec<_> = fs::read_dir(&root)
             .unwrap()
@@ -759,18 +825,113 @@ mod tests {
         sh(&tree, &["commit", "-qm", "unmerged"]);
         let git = git();
         let scope = Scope::detached();
-        let sweep = |cutoff| drop_idle_cargo_targets(&git, primary, cwd, cutoff, &scope);
-        assert_eq!(sweep(0).await.unwrap(), (0, 0));
+        let sweep = |cutoff| set_aside_artifacts(&git, primary, cwd, cutoff, &scope);
+        assert!(sweep(Some(0)).await.unwrap().is_none());
         sh(&main, &["worktree", "lock", cwd]);
-        assert_eq!(sweep(u64::MAX).await.unwrap(), (0, 0));
+        assert!(sweep(None).await.unwrap().is_none());
         sh(&main, &["worktree", "unlock", cwd]);
-        let (bytes, count) = sweep(u64::MAX).await.unwrap();
+        let aside = sweep(Some(u64::MAX)).await.unwrap().unwrap();
+        let (bytes, count) = aside.free(&scope).await.unwrap();
         assert_eq!(count, 2);
         assert!(bytes > 0);
         assert!(!tree.join("native/momo/target").exists());
         assert!(!tree.join("native/momo/crates/tauri-shell/target").exists());
         assert!(tree.join("manual/target/debug/app").exists());
         assert_eq!(sh(&tree, &["log", "-1", "--format=%s"]), "unmerged");
+    }
+
+    /// A finished checkout whose branch never landed here gives back only what its project makes again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_checkout_gives_back_its_builds_and_keeps_every_file_of_its_work() {
+        use crate::git::{repo_at, run::test_support::git, sh};
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (main, tree) = (root.join("main"), root.join("worker"));
+        let (primary, cwd) = (main.to_str().unwrap(), tree.to_str().unwrap());
+        repo_at(&main);
+        sh(&main, &["worktree", "add", "-qb", "worker", cwd]);
+        let put = |path: &str, text: &str| {
+            let path = tree.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        put(
+            ".gitignore",
+            "node_modules/\n.next*/\ndist/\nnotes/\nlinked\n\n# build env\n.env*\nsecrets/\n",
+        );
+        put(
+            "package.json",
+            r#"{"scripts":{"build":"vite build && next build"},"dependencies":{"next":"16"},"devDependencies":{"vite":"8"}}"#,
+        );
+        put("bun.lock", "{}");
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "not landed"]);
+        put(
+            "package.json",
+            &(fs::read_to_string(tree.join("package.json")).unwrap() + "\n"),
+        );
+        put("untracked.ts", "mine");
+        let builds = [
+            ".next/BUILD_ID",
+            ".next-e2e/build-manifest.json",
+            ".next-dev/dev/build-manifest.json",
+            "dist/app.js",
+            "node_modules/next/package.json",
+        ];
+        for path in builds {
+            put(path, "{}");
+        }
+        fs::create_dir(tree.join("node_modules/.bin")).unwrap();
+        // Ignored too, but no tool makes them again.
+        let mine = [
+            ".env.local",
+            "secrets/key.pem",
+            "notes/plan.md",
+            ".next-notes/todo.md",
+        ];
+        for path in mine {
+            put(path, "mine");
+        }
+        fs::create_dir(root.join("elsewhere")).unwrap();
+        fs::write(root.join("elsewhere/kept"), "mine").unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), tree.join("linked")).unwrap();
+        let (git, scope) = (git(), Scope::detached());
+        let status = sh(&tree, &["status", "--porcelain"]);
+
+        // Just written: too young for the idle sweep, but the work here is over.
+        let idle = set_aside_artifacts(&git, primary, cwd, Some(0), &scope).await;
+        assert!(idle.unwrap().is_none());
+        let aside = set_aside_artifacts(&git, primary, cwd, None, &scope).await;
+        let (bytes, count) = aside.unwrap().unwrap().free(&scope).await.unwrap();
+
+        assert_eq!(count, builds.len());
+        assert!(bytes > 0);
+        for path in builds {
+            assert!(!tree.join(path).exists(), "{path}");
+        }
+        for path in mine {
+            assert_eq!(fs::read_to_string(tree.join(path)).unwrap(), "mine");
+        }
+        assert!(root.join("elsewhere/kept").exists());
+        assert_eq!(sh(&tree, &["status", "--porcelain"]), status);
+        assert_eq!(sh(&tree, &["log", "-1", "--format=%s"]), "not landed");
+        let left = fs::read_dir(&root).unwrap().flatten();
+        assert_eq!(left.count(), 3, "nothing stays set aside");
+
+        // A package edited after its install is work the lockfile does not make again.
+        put("node_modules/next/package.json", "{}");
+        put("node_modules/next/patched.js", "fixed by hand");
+        fs::create_dir_all(tree.join("node_modules/.bin")).unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        let bin = fs::File::open(tree.join("node_modules/.bin")).unwrap();
+        bin.set_modified(std::time::SystemTime::now() - hour)
+            .unwrap();
+        let aside = set_aside_artifacts(&git, primary, cwd, None, &scope).await;
+        let freed = aside.unwrap().unwrap().free(&scope).await.unwrap();
+        assert_eq!(freed, (0, 0));
+        assert!(tree.join("node_modules/next/patched.js").exists());
     }
 
     const FOLDERS_ENV: &str = "MOMO_TEST_PROCESS_FOLDERS";

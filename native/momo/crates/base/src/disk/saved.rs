@@ -225,7 +225,7 @@ const INSTALL_MARKERS: [&str; 4] = [
 /// patched by hand later, a file in a top-level folder that is no package (outside the tools' own dot folders and files
 /// at the top), no receipt at all, or anything that cannot be read says no: disk care then keeps the whole folder.
 /// Links are not followed.
-fn installed_untouched(folder: &Path) -> bool {
+pub(super) fn installed_untouched(folder: &Path) -> bool {
     use std::time::SystemTime;
     let modified = |path: &Path| -> Option<SystemTime> {
         std::fs::symlink_metadata(path).ok()?.modified().ok()

@@ -157,6 +157,10 @@ pub struct Mem {
     /// (epoch ms) to judge each again: never for one deleted, hidden or typed into; later for one an unlanded worktree,
     /// an unread transcript or a list that did not show it kept (`work/retire.rs`).
     pub stored_judged: HashMap<(Option<String>, String), f64>,
+    /// Checkouts of finished items' workers that stay, by path: the turn their worker had ended when their build output
+    /// was asked for, and when (epoch ms) to ask again after that turn: never once it went (`work/retire.rs`
+    /// `reclaim_checkout`).
+    pub reclaim_after: HashMap<String, (Option<crate::close_turn::AutoCloseTurn>, f64)>,
     /// Per child tab, the dispatch and ended turn whose `done` report or fallback wakeup main sent for it
     /// (`#autoDoneFor`): `dN#turn`.
     pub auto_done_for: HashMap<String, String>,

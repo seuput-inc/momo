@@ -44,7 +44,7 @@ mod desktop_gui;
 mod desktop_watch;
 mod desktop_worktree;
 pub(crate) mod peer;
-pub(crate) use desktop_gui::repository::sweep_cargo;
+pub(crate) use desktop_gui::repository::sweep_artifacts;
 mod desktop_launch;
 mod desktop_paired;
 pub(crate) use desktop_paired::connect_restored_tabs;

@@ -153,6 +153,27 @@ fn removals_of(asked: &Asked) -> Vec<Value> {
         .collect()
 }
 
+/// Every checkout main was asked to free of its build output, with the tab it excepted.
+fn reclaims_of(asked: &Asked) -> Vec<(String, Value)> {
+    let asked = asked.lock().unwrap();
+    let reclaims = asked
+        .iter()
+        .filter(|(method, _)| method == "reclaimWorktree");
+    reclaims
+        .map(|(_, args)| {
+            let branch = args["worktree"]["branch"].as_str().unwrap();
+            (branch.to_owned(), args["tab"].clone())
+        })
+        .collect()
+}
+
+/// Lets the reclaims the last pass started ask main.
+async fn settle() {
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
 /// Every tab the window was asked to close.
 fn closes_of(asked: &Asked) -> Vec<String> {
     asked
@@ -432,7 +453,7 @@ async fn typed_sessions_unlanded_worktrees_and_unreadable_hosts_are_never_retire
     };
     let world = json!({ "enabled": true, "tabs": [tab("main0001", json!({ "sessionPath": "/s/boss.jsonl" }))],
                         "windowOf": { "main0001": "w" } });
-    let (control, _) = rig_files(
+    let (control, asked) = rig_files(
         world,
         Caps {
             services: super::super::super::host::Services::Desktop,
@@ -465,8 +486,95 @@ async fn typed_sessions_unlanded_worktrees_and_unreadable_hosts_are_never_retire
     let removals = removals.lock().unwrap().clone();
     assert_eq!(removals.len(), 1, "{removals:?}");
     assert_eq!(removals[0]["worktree"]["branch"], "worker");
+    // The checkout that stays gives back its build output, asked for once.
+    settle().await;
+    assert_eq!(
+        reclaims_of(&asked),
+        [("worker".to_owned(), Value::Null)],
+        "only the finished worker's"
+    );
     // A paired host's list is never read for it.
     assert!(stored_on.lock().unwrap().iter().all(Value::is_null));
+}
+
+/// A worker whose pull request landed on a branch its parent checkout does not follow (`test`) reads as unmerged here:
+/// its tab and worktree stay, and disk care passes over a folder an open tab holds. Its item's close frees the build
+/// output, once, and again only after the worker ran again. An open item's worker, one the person typed into or looks
+/// at and one whose checkout is in use keep theirs.
+#[tokio::test]
+async fn a_done_items_unmerged_worktree_stays_and_gives_back_its_build_output() {
+    let root = Scratch::new();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    let names = ["finished", "open", "typed", "looked", "used"];
+    let trees = names.map(|name| {
+        let checkout = momo_worktree(&root, &repo, name);
+        std::fs::write(checkout.join("README.md"), name).unwrap();
+        crate::git::sh(&checkout, &["commit", "-qam", name]);
+        checkout
+    });
+    let reply = main_of(move |method, args| match method {
+        "reclaimWorktree" if args["tab"] == "used" => Some(Value::Null),
+        "reclaimWorktree" => Some(json!({ "bytes": 9, "count": 2 })),
+        _ => None,
+    });
+    let mut tabs = vec![tab("bot1", json!({ "sessionPath": "/s/bot.jsonl" }))];
+    let mut parents = json!({});
+    for (name, checkout) in names.iter().zip(&trees) {
+        parents[name] = json!({ "callerTabId": "bot1" });
+        tabs.push(tab(
+            name,
+            json!({ "title": name, "cwd": checkout, "sessionPath": format!("/s/{name}.jsonl"),
+                    "autoClosable": true, "userTouched": *name == "typed", "looked": *name == "looked",
+                    "worktree": { "path": checkout, "branch": name, "baseCwd": repo },
+                    "lastRun": { "id": 1, "stopReason": "stop", "reply": "Merged into test.\nResult: ok" },
+                    "closeTurn": { "pool": 1, "entry": 2, "turn": 1 } }),
+        ));
+    }
+    let world =
+        json!({ "enabled": true, "tabs": tabs, "parents": parents, "windowOf": { "bot1": "w" } });
+    let caps = Caps {
+        services: super::super::super::host::Services::Desktop,
+        ..Caps::default()
+    };
+    let (control, asked) = rig_files(world.clone(), caps, &retire_files(&root), reply);
+    let world = World::new(&control, world);
+    for name in names {
+        let status = if name == "open" { "working" } else { "done" };
+        finished_item(
+            &control,
+            name,
+            status,
+            work(&format!("/s/{name}.jsonl"), name),
+        );
+    }
+    let sorted = || {
+        let mut reclaims = reclaims_of(&asked);
+        reclaims.sort_by(|a, b| a.0.cmp(&b.0));
+        reclaims
+    };
+
+    for _ in 0..2 {
+        control.auto_close("bot1").await.unwrap();
+        settle().await;
+    }
+    let first = [
+        ("finished".to_owned(), json!("finished")),
+        ("used".to_owned(), json!("used")),
+    ];
+    assert_eq!(sorted(), first);
+    assert!(closes_of(&asked).is_empty() && removals_of(&asked).is_empty());
+
+    // The worker is handed more work and builds again.
+    world.change(|world| {
+        let finished = &mut world["tabs"][1];
+        finished["lastRun"]["id"] = json!(2);
+        finished["closeTurn"]["turn"] = json!(2);
+    });
+    control.auto_close("bot1").await.unwrap();
+    settle().await;
+    let branches: Vec<_> = sorted().into_iter().map(|(branch, _)| branch).collect();
+    assert_eq!(branches, ["finished", "finished", "used"]);
 }
 
 /// Workers bound to an item that is still open, or canceled before its worker was released, are never retired.
