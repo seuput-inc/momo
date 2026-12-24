@@ -4,8 +4,14 @@
 //! nothing else is moved or deleted.
 //!
 //! `Judged` (what may go) → `SetAside` (moved out of the checkout in one step each) → `settle` (looked at again where
-//! nobody reaches it by its name) → `free`. Until `free` it all can go back (`put_back`).
+//! nobody reaches it by its name) → `confirm` (the last word, and the folders get the names of what is to be deleted)
+//! → `Confirmed::free`. Until `confirm` it all can go back (`put_back`).
+//!
+//! A folder has one of two names beside the checkout. `HELD`: only moved, and nothing but the pass that moved it ever
+//! touches it. One that could not go back keeps that name, and no later pass deletes it. `CONFIRMED`: its deletion was
+//! decided, and the name says which folder it was decided for, so a later pass can finish that one and no other.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::tree::{live, under};
@@ -16,8 +22,9 @@ use crate::server::{Fault, Scope};
 pub(super) struct Candidate {
     /// Relative, `/`-separated, without a slash at its end.
     pub entry: String,
-    pub reason: String,
     pub id: at::Id,
+    /// When its install ended, in seconds (`node_modules` alone): a package's own key file is no newer.
+    pub installed: Option<i64>,
 }
 
 /// The folders of one checkout that may go.
@@ -50,7 +57,6 @@ impl Judged {
         if free && go() {
             return Some(aside);
         }
-        aside.put_back();
         None
     }
 }
@@ -61,11 +67,32 @@ struct Moved {
     name: String,
 }
 
-/// Folders moved out of their checkout. Nobody reaches them by their old names, so they are deleted without the
-/// repository lock and the folder claim, which others wait for. What is not deleted here a later pass finishes.
+/// Before the name of a folder that is only moved out: `.momo-aside-<token>-<checkout>`.
+const HELD: &str = ".momo-aside-";
+/// Before the name of a folder that is to be deleted: `.momo-freed-<its device and inode>-<checkout>`.
+const CONFIRMED: &str = ".momo-freed-";
+
+/// The folder a name says is to be deleted, and its checkout.
+pub(super) fn confirmed(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix(CONFIRMED)?.split_once('-')
+}
+
+fn checkout_name(worktree: &Path) -> io::Result<&str> {
+    let name = worktree.file_name().and_then(|name| name.to_str());
+    name.ok_or_else(|| io::Error::other("a checkout without a name"))
+}
+
+/// Folders moved out of their checkout, where nobody reaches them by their old names. All but `confirm` ends with every
+/// one back in its place, a pass that is called off in the middle too (`Drop`).
 pub struct SetAside {
     worktree: PathBuf,
     moved: Vec<Moved>,
+}
+
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        self.put_back();
+    }
 }
 
 impl SetAside {
@@ -75,8 +102,9 @@ impl SetAside {
 
     fn take(&mut self, candidate: Candidate) -> Result<(), String> {
         let kept = |why: &dyn std::fmt::Display| format!("{}: {why}", candidate.entry);
-        let name =
-            super::facts::aside_name(&self.worktree).map_err(|fault| kept(&fault.message))?;
+        let token = super::random_token().map_err(|fault| kept(&fault.message))?;
+        let checkout = checkout_name(&self.worktree).map_err(|error| kept(&error))?;
+        let name = format!("{HELD}{token}-{checkout}");
         at::rename(
             (&self.worktree, &candidate.entry),
             (self.beside(), &name),
@@ -87,11 +115,11 @@ impl SetAside {
         Ok(())
     }
 
-    /// Every folder back under its name. A build that began meanwhile may have made a new one: that stays, and a later
-    /// pass drops the old one unless it holds somebody's data.
-    pub fn put_back(self) {
-        for moved in &self.moved {
-            self.restore(moved);
+    /// Every folder back under its name. A build that began meanwhile may have made a new one: that stays, and so does
+    /// the old one beside the checkout, which no later pass deletes.
+    fn put_back(&mut self) {
+        for moved in std::mem::take(&mut self.moved) {
+            self.restore(&moved);
         }
     }
 
@@ -100,8 +128,9 @@ impl SetAside {
         let from = (self.beside(), moved.name.as_str());
         if let Err(error) = at::rename(from, (&self.worktree, entry), moved.candidate.id) {
             eprintln!(
-                "[disk-care] {} not put back: {error}",
-                under(&self.worktree.to_string_lossy(), entry).display()
+                "[disk-care] {} not put back, it stays in {}: {error}",
+                under(&self.worktree.to_string_lossy(), entry).display(),
+                self.beside().join(&moved.name).display()
             );
         }
     }
@@ -121,41 +150,91 @@ impl SetAside {
             );
             let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
             if !self.moved.is_empty() && super::facts::processes_in(&folders) {
-                self.put_back();
                 return None;
             }
-            let mut moved = std::mem::take(&mut self.moved);
-            moved.retain(|moved| {
-                let folder = (self.beside(), moved.name.as_str());
-                let place = Some((self.worktree.as_path(), moved.candidate.entry.as_str()));
-                let kept = at::keeps(folder, place, &moved.candidate.reason, &scope);
-                if let Some(why) = &kept {
-                    eprintln!("[disk-care] kept {}: {why}", moved.candidate.entry);
-                    self.restore(moved);
+            let out: Vec<(&str, PathBuf)> = (self.moved.iter())
+                .map(|moved| {
+                    let path = self.beside().join(&moved.name);
+                    (moved.candidate.entry.as_str(), path)
+                })
+                .collect();
+            let kept: Vec<Option<String>> = (self.moved.iter())
+                .map(|moved| {
+                    let place = Place {
+                        worktree: &self.worktree,
+                        entry: &moved.candidate.entry,
+                        moved: &out,
+                    };
+                    let folder = (self.beside(), moved.name.as_str());
+                    at::keeps(folder, Some(&place), moved.candidate.installed, &scope)
+                })
+                .collect();
+            for (moved, why) in std::mem::take(&mut self.moved).into_iter().zip(kept) {
+                match why {
+                    None => self.moved.push(moved),
+                    Some(why) => {
+                        eprintln!("[disk-care] kept {}: {why}", moved.candidate.entry);
+                        self.restore(&moved);
+                    }
                 }
-                kept.is_none()
-            });
-            self.moved = moved;
+            }
             Some(self)
         })
         .await
     }
 
+    /// The last word before the deletion: at a no of `go` everything is back in its place and the answer is none. From
+    /// here on the folders have the names of what is to be deleted. Quick, as `Judged::set_aside`.
+    pub fn confirm(mut self, go: &dyn Fn() -> bool) -> Option<Confirmed> {
+        if !go() {
+            return None;
+        }
+        let mut folders = Vec::new();
+        for moved in std::mem::take(&mut self.moved) {
+            let id = moved.candidate.id;
+            let renamed = checkout_name(&self.worktree).and_then(|checkout| {
+                let name = format!("{CONFIRMED}{}-{checkout}", id.text());
+                at::rename((self.beside(), &moved.name), (self.beside(), &name), id)?;
+                Ok(name)
+            });
+            match renamed {
+                Ok(name) => folders.push((name, id)),
+                Err(error) => {
+                    eprintln!("[disk-care] kept {}: {error}", moved.candidate.entry);
+                    self.restore(&moved);
+                }
+            }
+        }
+        Some(Confirmed {
+            beside: self.beside().to_owned(),
+            folders,
+        })
+    }
+}
+
+/// Folders whose deletion is decided. They are deleted without the repository lock and the folder claim, which others
+/// wait for. What is not deleted here a later pass finishes (`facts::drop_confirmed`).
+pub struct Confirmed {
+    beside: PathBuf,
+    folders: Vec<(String, at::Id)>,
+}
+
+impl Confirmed {
     /// The bytes and folders deleted.
     pub async fn free(self, scope: &Scope) -> Result<(u64, usize), Fault> {
         let scope = scope.clone();
         blocking(move || {
             let mut freed = (0, 0);
-            for moved in &self.moved {
+            for (name, id) in &self.folders {
                 live(&scope)?;
-                let path = self.beside().join(&moved.name);
+                let path = self.beside.join(name);
                 let bytes = super::sizes::measure(&path, None, 0.0, &scope)?.bytes;
-                at::remove((self.beside(), &moved.name), moved.candidate.id, &scope).map_err(
-                    |error| match live(&scope) {
+                at::remove((&self.beside, name), *id, &scope).map_err(|error| {
+                    match live(&scope) {
                         Ok(()) => super::tree::fault(&error, "rm", &path),
                         Err(cancelled) => cancelled,
-                    },
-                )?;
+                    }
+                })?;
                 freed.0 += bytes;
                 freed.1 += 1;
             }
@@ -165,10 +244,10 @@ impl SetAside {
     }
 }
 
-/// Whether a name says that a person's data or secrets are in the file: an environment file, a local database (its
-/// journals too), and outside installed packages, whose tests ship some, a key. A `.git` is a repository of its own.
+/// Whether a name says that a person's data or secrets are in the file: an environment file or a local database (its
+/// journals too). A `.git` is a repository of its own.
 #[cfg(unix)]
-fn personal(name: &str, reason: &str) -> bool {
+fn personal(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let end = name.rsplit_once('.').map_or("", |(_, end)| end);
     name == ".git"
@@ -178,28 +257,109 @@ fn personal(name: &str, reason: &str) -> bool {
         || matches!(end, "db" | "db3")
         || end.starts_with("db-")
         || end.starts_with("db3-")
-        || reason != "lockfile-dependencies" && matches!(end, "pem" | "key" | "p12" | "pfx")
 }
 
-/// Whether a link at `entry` in the checkout, read by its words alone, leads out of the checkout.
 #[cfg(unix)]
-fn leads_out(worktree: &Path, entry: &Path, to: &Path) -> bool {
-    use std::path::Component;
-    let inside = to.strip_prefix(worktree);
-    let mut depth = match inside {
-        Ok(_) => 0,
-        Err(_) if to.is_absolute() => return true,
-        Err(_) => entry.components().count().saturating_sub(1),
+fn key(name: &str) -> bool {
+    let end = Path::new(name).extension().unwrap_or_default();
+    ["pem", "key", "p12", "pfx"]
+        .iter()
+        .any(|kind| end.eq_ignore_ascii_case(kind))
+}
+
+/// Whether the file at `path` in a `node_modules` is in a package's own folder: not at the top, not in a scope's, a
+/// nested `node_modules`' or a tool's hidden folder (`.cache`). pnpm and bun keep packages in `.pnpm/<id>/node_modules`.
+#[cfg(unix)]
+fn in_a_package(path: &Path) -> bool {
+    let folders = path.parent().unwrap_or(Path::new("")).components();
+    let folders: Vec<_> = folders
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    let folders: Vec<&str> = folders.iter().map(|name| name.as_ref()).collect();
+    let folders = match folders.as_slice() {
+        [".pnpm" | ".bun", _, "node_modules", rest @ ..] => rest,
+        folders => folders,
     };
-    for part in inside.unwrap_or(to).components() {
-        match part {
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            Component::ParentDir if depth > 0 => depth -= 1,
-            _ => return true,
-        }
+    let own = usize::from(folders.first().is_some_and(|name| name.starts_with('@'))) + 1;
+    folders.len() >= own
+        && folders.last() != Some(&"node_modules")
+        && !folders.iter().any(|name| name.starts_with('.'))
+}
+
+/// Where a folder stands in its checkout, while it is there or moved out: its links are read from there.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "Windows reads no folder, see `at` below")
+)]
+pub(super) struct Place<'a> {
+    pub worktree: &'a Path,
+    pub entry: &'a str,
+    /// The folders that are out of the checkout now, and where each one is.
+    pub moved: &'a [(&'a str, PathBuf)],
+}
+
+#[cfg(unix)]
+impl Place<'_> {
+    /// Where `path` of the checkout is now.
+    fn now(&self, path: &Path) -> PathBuf {
+        let out = self.moved.iter().find_map(|(entry, now)| {
+            let rest = path.strip_prefix(entry).ok()?;
+            Some(now.join(rest))
+        });
+        out.unwrap_or_else(|| self.worktree.join(path))
     }
-    false
+
+    /// Whether the link at `path` of the checkout ends at something in the checkout. Every name on the way is read:
+    /// one that is a link itself can lead out. A link that ends nowhere, or in a circle, proves nothing.
+    fn leads_inside(&self, path: &Path, to: &Path) -> bool {
+        use std::path::Component;
+        let mut at = path.parent().unwrap_or(Path::new("")).to_owned();
+        let mut ahead: Vec<PathBuf> = Vec::new();
+        let mut links = 0;
+        let mut follow = |to: &Path, at: &mut PathBuf, ahead: &mut Vec<PathBuf>| {
+            links += 1;
+            let to = if to.is_absolute() {
+                let Ok(rest) = to.strip_prefix(self.worktree) else {
+                    return false;
+                };
+                *at = PathBuf::new();
+                rest
+            } else {
+                to
+            };
+            ahead.extend(
+                to.components()
+                    .rev()
+                    .map(|part| PathBuf::from(part.as_os_str())),
+            );
+            links <= 40
+        };
+        if !follow(to, &mut at, &mut ahead) {
+            return false;
+        }
+        while let Some(part) = ahead.pop() {
+            match part.components().next() {
+                Some(Component::Normal(name)) => at.push(name),
+                Some(Component::ParentDir) if at.pop() => continue,
+                Some(Component::CurDir) => continue,
+                _ => return false,
+            }
+            let now = self.now(&at);
+            let Ok(meta) = now.symlink_metadata() else {
+                return false;
+            };
+            if meta.is_symlink() {
+                let Ok(to) = std::fs::read_link(&now) else {
+                    return false;
+                };
+                at.pop();
+                if !follow(&to, &mut at, &mut ahead) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 /// The calls, each relative to a folder held open. `(root, relative)`: `root` absolute and real.
@@ -212,8 +372,8 @@ pub(super) mod at {
     use std::path::{Component, Path, PathBuf};
 
     use rustix::fs::{
-        AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat, fstat, open, openat, readlinkat,
-        renameat_with, statat, unlinkat,
+        Access, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat, accessat, fstat, open,
+        openat, readlinkat, renameat_with, statat, unlinkat,
     };
 
     use crate::server::Scope;
@@ -229,6 +389,10 @@ pub(super) mod at {
         )]
         fn of(stat: &Stat) -> Id {
             Id(stat.st_dev as u64, stat.st_ino as u64)
+        }
+
+        pub fn text(self) -> String {
+            format!("{:x}.{:x}", self.0, self.1)
         }
     }
 
@@ -294,6 +458,9 @@ pub(super) mod at {
         if id_in(&to, new).is_ok_and(|moved| moved == id) {
             return Ok(());
         }
+        #[cfg(test)]
+        super::super::facts::tests::stage("returning", root);
+        // When its name is taken by now it keeps the new one, which marks nothing for deletion (`HELD`).
         renameat_with(&to, new, &from, name, RenameFlags::NOREPLACE)?;
         Err(other("replaced since it was judged"))
     }
@@ -329,61 +496,87 @@ pub(super) mod at {
         Ok(found)
     }
 
-    /// Why the folder has to stay whole, or none: something in it is a person's by its name (`personal`), a link leads
-    /// out of the checkout, there is a socket or device, or a part of it cannot be read. A link that stays in the
-    /// checkout holds nothing: package managers and builds are made of them, and deleting one follows none. `place`:
-    /// the checkout and the folder's name in it, where its links are read from (none: unknown, links are not read).
+    /// Why the folder has to stay whole, or none: something in it is a person's by its name (`personal`), a file or
+    /// folder of it cannot be read, a link leads out of the checkout or nowhere, or there is a socket or device. A key
+    /// counts too, unless a package came with it (`installed`: when the packages did). A link that stays in the
+    /// checkout holds nothing: package managers and builds are made of them, and deleting one follows none. `place`
+    /// none: unknown, links are not read.
     pub fn keeps(
         at: (&Path, &str),
-        place: Option<(&Path, &str)>,
-        reason: &str,
+        place: Option<&super::Place>,
+        installed: Option<i64>,
         scope: &Scope,
     ) -> Option<String> {
         let look = || {
             let (dir, name) = holder(at)?;
             let dir = openat(&dir, name, FOLDER, Mode::empty())?;
-            let (worktree, entry) = place.map_or((None, name), |(root, entry)| (Some(root), entry));
-            look_in(&dir, worktree, Path::new(entry), reason, scope)
+            let look = Look {
+                place,
+                installed,
+                scope,
+            };
+            look.inside(&dir, Path::new(""))
         };
         look().unwrap_or_else(|error: io::Error| Some(error.to_string()))
     }
 
-    fn look_in(
-        dir: &OwnedFd,
-        worktree: Option<&Path>,
-        path: &Path,
-        reason: &str,
-        scope: &Scope,
-    ) -> io::Result<Option<String>> {
-        if scope.cancelled() {
-            return Err(other("cancelled"));
-        }
-        for entry in entries(dir)? {
-            let at = path.join(entry.os());
-            let holds = |what: &str| Ok(Some(format!("{} is {what}", at.display())));
-            if super::personal(&entry.os().to_string_lossy(), reason) {
-                return holds("somebody's data");
+    struct Look<'a> {
+        place: Option<&'a super::Place<'a>>,
+        installed: Option<i64>,
+        scope: &'a Scope,
+    }
+
+    impl Look<'_> {
+        /// `path`: of `dir` in the folder that is looked at.
+        fn inside(&self, dir: &OwnedFd, path: &Path) -> io::Result<Option<String>> {
+            if self.scope.cancelled() {
+                return Err(other("cancelled"));
             }
-            match entry.kind {
-                FileType::RegularFile => {}
-                FileType::Directory => {
-                    let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
-                    if let Some(why) = look_in(&inner, worktree, &at, reason, scope)? {
-                        return Ok(Some(why));
-                    }
+            for entry in entries(dir)? {
+                let at = path.join(entry.os());
+                let holds = |what: &str| Ok(Some(format!("{} is {what}", at.display())));
+                let name = entry.os().to_string_lossy();
+                if super::personal(&name) || super::key(&name) && !self.shipped(dir, &entry, &at)? {
+                    return holds("somebody's data");
                 }
-                FileType::Symlink => {
-                    let Some(worktree) = worktree else { continue };
-                    let to = readlinkat(dir, entry.os(), Vec::new())?;
-                    if super::leads_out(worktree, &at, Path::new(OsStr::from_bytes(to.to_bytes())))
-                    {
-                        return holds("a link out of the checkout");
+                match entry.kind {
+                    FileType::RegularFile => {
+                        if accessat(dir, entry.os(), Access::READ_OK, AtFlags::empty()).is_err() {
+                            return holds("not readable");
+                        }
                     }
+                    FileType::Directory => {
+                        let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
+                        if let Some(why) = self.inside(&inner, &at)? {
+                            return Ok(Some(why));
+                        }
+                    }
+                    FileType::Symlink => {
+                        let Some(place) = self.place else { continue };
+                        let to = readlinkat(dir, entry.os(), Vec::new())?;
+                        let to = Path::new(OsStr::from_bytes(to.to_bytes()));
+                        if !place.leads_inside(&Path::new(place.entry).join(&at), to) {
+                            return holds("a link out of the checkout or to nothing");
+                        }
+                    }
+                    _ => return holds("neither a file nor a folder"),
                 }
-                _ => return holds("neither a file nor a folder"),
             }
+            Ok(None)
         }
-        Ok(None)
+
+        /// Whether the key came with a package's install: in the package's own folder, and neither written nor put
+        /// there since. A copy can carry an old time of writing, never an old time of change.
+        fn shipped(&self, dir: &OwnedFd, entry: &Entry, path: &Path) -> io::Result<bool> {
+            let Some(installed) = self.installed.filter(|_| super::in_a_package(path)) else {
+                return Ok(false);
+            };
+            let stat = statat(dir, entry.os(), AtFlags::SYMLINK_NOFOLLOW)?;
+            Ok(
+                entry.kind == FileType::RegularFile
+                    && stat.st_mtime.max(stat.st_ctime) <= installed,
+            )
+        }
     }
 
     /// Deletes the folder `id` and what is in it, following no link.
@@ -438,6 +631,12 @@ pub(super) mod at {
     #[derive(Clone, Copy)]
     pub struct Id;
 
+    impl Id {
+        pub fn text(self) -> String {
+            String::new()
+        }
+    }
+
     pub fn id(_at: (&Path, &str)) -> io::Result<Id> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -448,8 +647,8 @@ pub(super) mod at {
 
     pub fn keeps(
         _at: (&Path, &str),
-        _place: Option<(&Path, &str)>,
-        _reason: &str,
+        _place: Option<&super::Place>,
+        _installed: Option<i64>,
         _scope: &Scope,
     ) -> Option<String> {
         Some("not read on Windows".to_owned())

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::aside::{Candidate, Judged, at};
+use super::aside::{Candidate, Judged, Place, at, confirmed};
 use super::regenerable::{self, Disk, Evidence, Regenerable};
 use super::tree::under;
 use crate::fs::disk::{self, mtime_ms};
@@ -429,12 +429,12 @@ fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
 }
 
 /// What the project of one linked checkout makes again, for a pass nobody asked for: `Judged::set_aside` moves it out
-/// and `SetAside::free` deletes it. A folder counts only while all of this holds, and stays whole at any doubt:
+/// and `Confirmed::free` deletes it. A folder counts only while all of this holds, and stays whole at any doubt:
 ///
 /// - the evidence is `Evidence::strict`'s;
 /// - git ignores the folder itself and tracks nothing in it, asked again last (`ignored_only`);
 /// - it is a real folder reached through no link, and nothing in it is somebody's by its name, leads out of the checkout
-///   or cannot be read (`aside::at::keeps`).
+///   or to nothing, or cannot be read (`aside::at::keeps`).
 ///
 /// Tracked, changed and untracked files, commits, `.env` files and every other ignored file stay, landed or not. The
 /// caller holds the repository lock and the pool's folder claim until the folders are moved and settled. None: kept
@@ -453,7 +453,7 @@ pub async fn judge_artifacts(
         return Ok(None);
     }
     let (cut_off, held) = (real.clone(), scope.clone());
-    blocking(move || drop_set_aside(Path::new(&cut_off), &held)).await?;
+    blocking(move || drop_confirmed(Path::new(&cut_off), &held)).await?;
     let files = read_files(git, worktree, true).await?;
     let mut entries = Vec::new();
     let mut ignored = Vec::new();
@@ -599,33 +599,25 @@ fn reclaimable(
             .then(|| "changed after its install".to_owned()),
         _ => None,
     };
-    if let Some(why) = kept.or_else(|| at::keeps(at, Some(at), &reason, scope)) {
+    let installed = (reason == "lockfile-dependencies")
+        .then(|| super::saved::install_receipt(&target))
+        .flatten()
+        .and_then(|receipt| receipt.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_secs().cast_signed());
+    let place = Place {
+        worktree: Path::new(root),
+        entry: &entry,
+        moved: &[],
+    };
+    if let Some(why) = kept.or_else(|| at::keeps(at, Some(&place), installed, scope)) {
         eprintln!("[disk-care] kept {}: {why}", target.display());
         return None;
     }
-    Some(Candidate { entry, reason, id })
-}
-
-/// Also what an older Momo named the Cargo caches it moved out, so a pass finds what one of them left.
-const SET_ASIDE: &str = ".momo-cargo-";
-
-/// Where a cache of `worktree` waits for its deletion: beside the checkout, so on its volume and in nobody's `git
-/// status`. The name holds a token of a fixed length, then the checkout's name (`set_aside_of`).
-pub(super) fn aside_name(worktree: &Path) -> Result<String, Fault> {
-    let name = worktree
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| Fault::internal("A checkout without a name"))?;
-    Ok(format!("{SET_ASIDE}{}-{name}", super::random_token()?))
-}
-
-/// The checkout `name` was set aside for.
-fn set_aside_of(name: &str) -> Option<&str> {
-    let (token, checkout) = name.strip_prefix(SET_ASIDE)?.split_at_checked(32)?;
-    token
-        .bytes()
-        .all(|b| b.is_ascii_hexdigit())
-        .then(|| checkout.strip_prefix('-'))?
+    Some(Candidate {
+        entry,
+        id,
+        installed,
+    })
 }
 
 /// Whether a process works in one of `folders`; also yes when this system cannot tell.
@@ -639,33 +631,39 @@ pub(super) fn processes_in(folders: &[&Path]) -> bool {
     })
 }
 
-/// Finishes what an earlier pass set aside and could not delete (the app ended, a process was in it): of this checkout,
-/// whose claim the caller holds, and of checkouts that are gone. One that got something of a person's before it could go
-/// back (`SetAside::put_back`) stays.
-fn drop_set_aside(worktree: &Path, scope: &Scope) {
+/// Finishes what an earlier pass had decided to delete and could not (the app ended, a process was in it): of this
+/// checkout, whose claim the caller holds, and of checkouts that are gone. Only the very folder its name was given for
+/// goes (`aside::confirmed`), by descriptors and following no link. Everything else beside a checkout stays: a folder
+/// that was only moved out and could not go back, one somebody put under such a name, and the `.momo-cargo-…` folders of
+/// an older Momo, whose names do not say what they were.
+fn drop_confirmed(worktree: &Path, scope: &Scope) {
     let (Some(parent), Some(own)) = (worktree.parent(), worktree.file_name()) else {
         return;
     };
     for entry in std::fs::read_dir(parent).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let Some(checkout) = name.to_str().and_then(set_aside_of) else {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some((id, checkout)) = confirmed(name) else {
             continue;
         };
         let gone = || {
             let found = std::fs::symlink_metadata(parent.join(checkout));
             found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         };
-        let due = own == checkout || gone();
-        if !due || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        let at = (parent, name);
+        let Some(found) = at::id(at).ok().filter(|found| found.text() == id) else {
+            continue;
+        };
+        if own != checkout && !gone() || processes_in(&[&entry.path()]) {
             continue;
         }
-        let path = entry.path();
-        let kept = || at::keeps((parent, name.to_str().unwrap_or("")), None, "", scope);
-        if !processes_in(&[&path])
-            && kept().is_none()
-            && let Err(error) = super::tree::remove(&path, true, scope)
-        {
-            eprintln!("[disk-care] kept {}: {}", path.display(), error.message);
+        // A package's own keys were let go when it was decided.
+        let kept = at::keeps(at, None, Some(i64::MAX), scope);
+        let kept = kept.or_else(|| Some(at::remove(at, found, scope).err()?.to_string()));
+        if let Some(why) = kept {
+            eprintln!("[disk-care] kept {}: {why}", entry.path().display());
         }
     }
 }
@@ -719,7 +717,7 @@ fn read_process_folders() -> Option<Vec<String>> {
 #[cfg(test)]
 pub(super) mod tests {
     #[cfg(unix)]
-    use super::super::aside::SetAside;
+    use super::super::aside::Confirmed;
     use super::*;
 
     type Enter = Box<dyn FnOnce() + Send>;
@@ -727,7 +725,8 @@ pub(super) mod tests {
     static STAGES: std::sync::Mutex<Vec<Hook>> = std::sync::Mutex::new(Vec::new());
 
     /// Stands in for somebody who comes to the checkout once it was judged free (`judged`), between the look at a
-    /// folder and its move (`moving`), or once its folders are out (`moved`).
+    /// folder and its move (`moving`), before one moved by mistake goes back (`returning`), or once its folders are out
+    /// (`moved`).
     pub(in crate::disk) fn stage(name: &str, worktree: &Path) {
         let hook = {
             let mut hooks = STAGES.lock().unwrap();
@@ -747,18 +746,18 @@ pub(super) mod tests {
         hooks.push((name, worktree.to_owned(), Box::new(hook)));
     }
 
-    /// Judged, moved out and looked at again, as the callers do it.
+    /// Judged, moved out, looked at again and confirmed, as the callers do it.
     #[cfg(unix)]
     async fn set_aside(
         git: &Git,
         primary: &str,
         worktree: &str,
         cutoff: Option<u64>,
-    ) -> Option<SetAside> {
+    ) -> Option<Confirmed> {
         let scope = Scope::detached();
         let judged = judge_artifacts(git, primary, worktree, cutoff, &scope).await;
         let aside = judged.unwrap()?.set_aside(&|| true)?;
-        aside.settle(&scope).await.unwrap()
+        aside.settle(&scope).await.unwrap()?.confirm(&|| true)
     }
 
     /// F33: a shell steps into `target/debug` between the last look at the running processes and the deletion.
@@ -807,16 +806,14 @@ pub(super) mod tests {
         assert_eq!(output.unwrap(), "output");
         // An earlier pass that ended halfway left one behind, and so did one for a checkout that is gone.
         for checkout in ["worker", "gone", "main"] {
-            let aside = root.join(aside_name(&root.join(checkout)).unwrap());
-            fs::create_dir(&aside).unwrap();
-            fs::write(aside.join("app"), "output").unwrap();
+            doomed(&root, checkout);
         }
         let aside = sweep().await.unwrap();
         assert_eq!(aside.free(&scope).await.unwrap().1, 1);
         assert!(!tree.join("target").exists());
         let left: Vec<_> = fs::read_dir(&root)
             .unwrap()
-            .filter_map(|e| set_aside_of(e.unwrap().file_name().to_str()?).map(str::to_owned))
+            .filter_map(|e| Some(confirmed(e.unwrap().file_name().to_str()?)?.1.to_owned()))
             .collect();
         assert_eq!(left, ["main"], "another checkout's is not ours to touch");
     }
@@ -901,7 +898,7 @@ pub(super) mod tests {
         );
         put("untracked.ts", "mine");
         let builds = [
-            ".next/BUILD_ID",
+            ".next/build-manifest.json",
             ".next-e2e/build-manifest.json",
             ".next-dev/dev/build-manifest.json",
             "dist/app.js",
@@ -923,6 +920,8 @@ pub(super) mod tests {
             fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(to, at).unwrap();
         };
+        put("node_modules/next/cli.js", "{}");
+        fs::create_dir_all(tree.join("packages/ui")).unwrap();
         link("../next/cli.js", "node_modules/.bin/next");
         link("../../packages/ui", "node_modules/@work/ui");
         link("../../node_modules/next", ".next/node_modules/next-1a2b");
@@ -975,6 +974,24 @@ pub(super) mod tests {
         assert!(tree.join("node_modules/next/patched.js").exists());
     }
 
+    /// A folder an earlier pass had decided to delete for `checkout`, beside it.
+    #[cfg(unix)]
+    fn doomed(root: &Path, checkout: &str) -> std::path::PathBuf {
+        let made = root.join("doomed");
+        std::fs::create_dir(&made).unwrap();
+        std::fs::write(made.join("app"), "output").unwrap();
+        let id = at::id((root, "doomed")).unwrap().text();
+        let named = root.join(format!(".momo-freed-{id}-{checkout}"));
+        std::fs::rename(made, &named).unwrap();
+        named
+    }
+
+    #[cfg(unix)]
+    fn is_aside(entry: &std::fs::DirEntry) -> bool {
+        let name = entry.file_name();
+        name.to_str().unwrap().starts_with(".momo-aside-")
+    }
+
     #[cfg(unix)]
     const NEXT: &str =
         r#"{"pages":{},"devFiles":[],"polyfillFiles":[],"lowPriorityFiles":[],"rootMainFiles":[]}"#;
@@ -1024,7 +1041,7 @@ pub(super) mod tests {
             std::fs::write(target.join("CACHEDIR.TAG"), tag).unwrap();
         }
 
-        async fn set_aside(&self) -> Option<SetAside> {
+        async fn set_aside(&self) -> Option<Confirmed> {
             let git = crate::git::run::test_support::git();
             set_aside(&git, &self.primary, self.tree.to_str().unwrap(), None).await
         }
@@ -1074,6 +1091,186 @@ pub(super) mod tests {
         symlink("/etc", work.tree.join("[b]/target/etc")).unwrap();
         symlink("debug/app", work.tree.join("c/target/app")).unwrap();
         assert_eq!(work.left().await, ["a", "[b]"]);
+
+        // Each link's own words stay in the checkout: a name on the way leads out, the end is missing, or it turns in
+        // a circle.
+        let work = Tagged::new();
+        let shared = work.root.join("theirs");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("file"), "mine").unwrap();
+        symlink(&shared, work.tree.join("shared")).unwrap();
+        symlink("../../shared/file", work.tree.join("a/target/link")).unwrap();
+        symlink("../../gone/file", work.tree.join("[b]/target/link")).unwrap();
+        symlink("round", work.tree.join("c/target/round")).unwrap();
+        assert_eq!(work.left().await, ["a", "[b]", "c"]);
+        assert_eq!(fs::read(shared.join("file")).unwrap(), b"mine");
+
+        // Links from one output to another, through a link that stays, go with both.
+        let work = Tagged::new();
+        symlink("a", work.tree.join("same")).unwrap();
+        let app = work.tree.join("same/target/debug/app");
+        symlink(
+            "../../same/target/debug/app",
+            work.tree.join("c/target/one"),
+        )
+        .unwrap();
+        symlink(&app, work.tree.join("[b]/target/two")).unwrap();
+        assert!(work.left().await.is_empty());
+        assert_eq!(work.beside(), 2);
+    }
+
+    /// What cannot be read cannot be judged, whatever its name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_output_folder_with_a_file_nobody_can_read_stays_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let work = Tagged::new();
+        let file = work.tree.join("[b]/target/debug/saved");
+        std::fs::write(&file, "mine").unwrap();
+        let mode = |mode| std::fs::set_permissions(&file, PermissionsExt::from_mode(mode));
+        mode(0o000).unwrap();
+        if std::fs::read(&file).is_ok() {
+            // Root reads everything.
+            return;
+        }
+        assert_eq!(work.left().await, ["[b]"]);
+        mode(0o400).unwrap();
+        assert!(work.left().await.is_empty());
+    }
+
+    /// A package may ship a key of its own (its tests). Any other key in `node_modules` is a person's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_key_in_node_modules_goes_only_as_part_of_an_untouched_package() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+        let hour = Duration::from_secs(3600);
+        for (key, goes) in [
+            ("tls/test/server.key", true),
+            ("@scope/tls/test/server.PEM", true),
+            (".pnpm/tls@1/node_modules/tls/server.pem", true),
+            ("private.key", false),
+            (".cache/server.pem", false),
+            (".pnpm/private.key", false),
+            ("@scope/private.key", false),
+            ("tls/.cache/server.pem", false),
+            ("tls/node_modules/private.key", false),
+        ] {
+            for late in [false, true] {
+                let work = Tagged::new();
+                let modules = work.tree.join("node_modules");
+                let put = |path: &str| {
+                    let path = modules.join(path);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(&path, "{}").unwrap();
+                    path
+                };
+                put("tls/package.json");
+                put("@scope/tls/package.json");
+                put(".pnpm/tls@1/node_modules/tls/package.json");
+                let key_file = put(key);
+                let marker = put(".package-lock.json");
+                let set = |path: &Path, at: SystemTime| {
+                    fs::File::open(path).unwrap().set_modified(at).unwrap();
+                };
+                // Put there after the install with its old time of writing (`cp -p`).
+                if late {
+                    let now = SystemTime::now();
+                    set(&marker, now - hour);
+                    set(&key_file, now - hour * 2);
+                }
+                fs::write(work.tree.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+                fs::write(work.tree.join("package.json"), "{}").unwrap();
+                fs::write(work.tree.join("bun.lock"), "{}").unwrap();
+                crate::git::sh(&work.tree, &["add", "-A"]);
+                work.left().await;
+                assert_eq!(!modules.exists(), goes && !late, "{key}, late {late}");
+                assert_eq!(key_file.exists(), !goes || late, "{key}, late {late}");
+            }
+        }
+    }
+
+    /// Only the folder a deletion was decided for is one an earlier pass left.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_later_pass_deletes_no_folder_whose_deletion_was_not_decided() {
+        use std::fs;
+        // A folder that came into the judged one's place, whose way back is taken by then.
+        let work = Tagged::new();
+        let tree = work.tree.clone();
+        at_stage("moving", &work.tree, move || {
+            for package in ["a", "[b]", "c"] {
+                let target = tree.join(package).join("target");
+                fs::rename(&target, tree.join(package).join("was")).unwrap();
+                fs::create_dir(&target).unwrap();
+                fs::write(target.join("notes.md"), "mine").unwrap();
+            }
+        });
+        let tree = work.tree.clone();
+        at_stage("returning", &work.tree, move || {
+            for package in ["a", "[b]", "c"] {
+                let _ = fs::create_dir(tree.join(package).join("target"));
+            }
+        });
+        let notes = || {
+            let beside = fs::read_dir(&work.root).unwrap().flatten();
+            let aside: Vec<_> = beside.filter(is_aside).collect();
+            assert_eq!(aside.len(), 1);
+            fs::read_to_string(aside[0].path().join("notes.md")).unwrap()
+        };
+        work.left().await;
+        assert_eq!(notes(), "mine");
+        work.left().await;
+        assert_eq!(notes(), "mine");
+
+        let work = Tagged::new();
+        let ours = doomed(&work.root, "worker");
+        // The name of one folder on another, an older Momo's name, and a link under such a name.
+        let copy = doomed(&work.root, "worker-2");
+        let id = copy.file_name().unwrap().to_str().unwrap().to_owned();
+        let other = work.root.join(id.replace("-worker-2", "-gone"));
+        fs::create_dir(&other).unwrap();
+        fs::remove_dir_all(&copy).unwrap();
+        let old = work
+            .root
+            .join(format!(".momo-cargo-{}-worker", "0".repeat(32)));
+        fs::create_dir(&old).unwrap();
+        let theirs = work.root.join("theirs");
+        work.build(&theirs);
+        let link = doomed(&work.root, "worker");
+        fs::remove_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(&theirs, &link).unwrap();
+        // One with a person's file in it by now.
+        let held = doomed(&work.root, "gone");
+        fs::write(held.join("app.db"), "mine").unwrap();
+        assert!(work.left().await.is_empty());
+        assert!(!ours.exists());
+        assert!(other.exists() && old.exists() && link.is_symlink() && held.exists());
+        assert!(theirs.join("target/debug/app").exists());
+    }
+
+    /// The caller's word right before the deletion: at a no everything is back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_no_at_the_last_word_puts_every_folder_back() {
+        use crate::git::run::test_support::git;
+        let work = Tagged::new();
+        let (git, scope, cwd) = (git(), Scope::detached(), work.tree.to_str().unwrap());
+        let judged = judge_artifacts(&git, &work.primary, cwd, None, &scope).await;
+        let aside = judged.unwrap().unwrap().set_aside(&|| true).unwrap();
+        let aside = aside.settle(&scope).await.unwrap().unwrap();
+        assert_eq!(work.beside(), 5);
+        assert!(aside.confirm(&|| false).is_none());
+        assert_eq!(work.beside(), 2);
+        // Called off before it: the pass is dropped.
+        let judged = judge_artifacts(&git, &work.primary, cwd, None, &scope).await;
+        let aside = judged.unwrap().unwrap().set_aside(&|| true).unwrap();
+        assert_eq!(work.beside(), 5);
+        drop(aside.settle(&scope).await.unwrap().unwrap());
+        assert_eq!(work.beside(), 2);
+        for package in ["a", "[b]", "c"] {
+            assert!(work.tree.join(package).join("target/debug/app").exists());
+        }
     }
 
     /// `git add -f` in an ignored folder: git still calls the folder ignored.
@@ -1176,7 +1373,7 @@ pub(super) mod tests {
             let (root, tree) = (work.root.clone(), work.tree.clone());
             at_stage("moved", &work.tree, move || {
                 for entry in std::fs::read_dir(&root).unwrap().flatten() {
-                    if set_aside_of(entry.file_name().to_str().unwrap()).is_some() {
+                    if is_aside(&entry) {
                         std::fs::write(entry.path().join("app.db"), "mine").unwrap();
                     }
                 }

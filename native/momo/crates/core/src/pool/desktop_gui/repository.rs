@@ -770,14 +770,17 @@ pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Va
     Ok(json!(branches::discard_remove(&git, &tree, tip).await?))
 }
 
+/// Held by the one reclaim that runs.
+static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The checkout of a worker whose item is done or canceled stays while its branch is not landed here or it holds local
 /// changes. It keeps every file of that work and gives back what its project makes again (`judge_artifacts`). `tab`:
 /// the worker's own, at rest; any other tab in the checkout keeps it whole. An open that comes meanwhile waits for the
 /// short part under the claim and goes on: the checkout stays. Null: kept whole for now.
 ///
 /// Reading the checkout takes a while, and the worker can be taken up again meanwhile. So all that made it free is asked
-/// again right before each folder moves, on the pool's own thread, where no turn begins in between, and once more
-/// before anything is deleted: the service's judgement of the item, the session and the person (`ask`), the turn the
+/// again right before each folder moves, on the pool's own thread, where no turn begins in between, and once more right
+/// before the deletion (`SetAside::confirm`), with nothing to wait for after it: the service's judgement of the item, the session and the person (`ask`), the turn the
 /// worker had ended (`closeTurn`), and whether somebody looked, typed or opened the folder. At any change all of it goes
 /// back.
 pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value> {
@@ -787,13 +790,20 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
     }
     let tree: branches::WorktreeRef =
         serde_json::from_value(args["worktree"].clone()).map_err(Fault::invalid_params)?;
+    // Before the first wait: a look during it counts.
+    let own = args["tab"].as_str();
+    let turn = AutoCloseTurn::parse(&args["closeTurn"]);
+    let seen = ctx.with(|pool| own.and_then(|tab| pool.entry(tab)).map(|e| e.seen_at));
     let runner = default_git_runner()
         .await
         .ok_or_else(|| Fault::new("git_missing", "Git is unavailable"))?;
     let scope = Scope::detached();
     let git = Git::new(runner, scope.clone());
+    // One at a time: a batch of items closed together would fill the disk's queue. Waited for before anything is asked
+    // or moved, so nothing waits between the last word and the deletion.
+    let _turn = FREEING.lock().await;
     let primary = read::primary_root(&git, &tree.base_cwd).await?;
-    let aside = {
+    let confirmed = {
         let _lock = checkout::lock(&primary).await;
         let (repo, path) = worktree::registered_linked(&git, &tree.path).await?;
         let home = momo_base::paths::momo_home();
@@ -802,9 +812,6 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
         {
             return Ok(Value::Null);
         }
-        let own = args["tab"].as_str();
-        let turn = AutoCloseTurn::parse(&args["closeTurn"]);
-        let seen = ctx.with(|pool| own.and_then(|tab| pool.entry(tab)).map(|e| e.seen_at));
         let Ok(claim) = claim_beside(ctx, Path::new(&path), true, own).await else {
             return Ok(Value::Null);
         };
@@ -834,16 +841,12 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
         };
         #[cfg(test)]
         tests::judged(&tree.path).await;
-        if !free() {
-            aside.put_back();
+        let Some(confirmed) = aside.confirm(&free) else {
             return Ok(Value::Null);
-        }
-        aside
+        };
+        confirmed
     };
-    // One at a time: a batch of items closed together would fill the disk's queue.
-    static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _turn = FREEING.lock().await;
-    let (bytes, count) = aside.free(&scope).await?;
+    let (bytes, count) = confirmed.free(&scope).await?;
     if count > 0 {
         eprintln!(
             "[disk-care] freed {bytes} bytes of build output in {}",
@@ -860,12 +863,14 @@ async fn idle_artifacts(
     checkout: &str,
     cutoff: u64,
     scope: &Scope,
-) -> R<Option<crate::disk::SetAside>> {
+) -> R<Option<crate::disk::Confirmed>> {
     let judged = crate::disk::judge_artifacts(git, repo, checkout, Some(cutoff), scope).await?;
-    match judged.and_then(|judged| judged.set_aside(&|| !scope.cancelled())) {
-        Some(aside) => aside.settle(scope).await,
-        None => Ok(None),
-    }
+    let go = || !scope.cancelled();
+    let Some(aside) = judged.and_then(|judged| judged.set_aside(&go)) else {
+        return Ok(None);
+    };
+    let settled = aside.settle(scope).await?;
+    Ok(settled.and_then(|aside| aside.confirm(&go)))
 }
 
 /// A disk-care run owns the scope. Work on the pool thread so the claim blocks
@@ -1481,6 +1486,20 @@ mod tests {
                 assert!(tag.exists(), "{what} at {stage}");
                 change(false);
             }
+        }
+
+        // It waits for another checkout's deletion with nothing moved, and what happens meanwhile counts.
+        for (what, change) in &changes {
+            let deleting = FREEING.lock().await;
+            let taken_up = async {
+                tokio::task::yield_now().await;
+                assert!(tag.exists(), "{what}");
+                change(true);
+                drop(deleting);
+            };
+            let (kept, ()) = tokio::join!(reclaim(&ctx, &args), taken_up);
+            assert!(kept.unwrap().is_null() && tag.exists(), "{what}");
+            change(false);
         }
 
         // An open of the folder goes first too, and finds the checkout whole.
