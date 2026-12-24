@@ -533,33 +533,8 @@ export async function loadOlderTranscript(
 	store.setState({ isLoadingPage: true, pageError: null });
 	try {
 		let response = await command({ type: "get_transcript_page", cursor, limit: TRANSCRIPT_TAIL_LIMIT });
-		// A live commit invalidates the snapshot-bound cursor. Refresh its tail,
-		// then walk back to the old leading entry rather than lose loaded history.
-		if (!response.success && response.code === "stale_cursor") {
-			response = await command({ type: "get_transcript_page", fromEnd: true, limit: TRANSCRIPT_TAIL_LIMIT });
-			const target = before[0]?.entryId;
-			while (response.success) {
-				const page = response.data as MessagesPage;
-				if (!page.prevCursor || page.messages.some(message => message.entryId === target)) break;
-				response = await command({
-					type: "get_transcript_page",
-					cursor: page.prevCursor,
-					limit: TRANSCRIPT_TAIL_LIMIT,
-				});
-			}
-			// The page holding the old leading entry may also hold older rows in front of
-			// it: prepend that page itself (prependPage drops the rows already loaded).
-			// Only when the entry opens its page is the page before it the next one.
-			const found = response.success ? (response.data as MessagesPage) : undefined;
-			const opensPage = found?.messages[0]?.entryId === target;
-			if (found?.prevCursor && opensPage) {
-				response = await command({
-					type: "get_transcript_page",
-					cursor: found.prevCursor,
-					limit: TRANSCRIPT_TAIL_LIMIT,
-				});
-			}
-		}
+		if (!response.success && response.code === "stale_cursor")
+			response = await (await import("./stale-page")).pageBefore(before[0]?.entryId, command, TRANSCRIPT_TAIL_LIMIT);
 		if (!response.success) throw new Error(response.error ?? "Transcript page could not be loaded");
 		const jobs = prepare?.(response.data as MessagesPage) ?? [];
 		if (jobs.length > 0) await afterNextPaint();

@@ -80,7 +80,6 @@ import { normalizeSessionPathKey, sameSessionPath } from "../../shared/session-p
 import { failureOf } from "../../shared/session-summary";
 import { attachTabSession, hydrateTabSession, resetRetryPending, supersedeTabHydration } from "../hooks/use-rpc-events";
 import { maxSplitPanes } from "../hooks/use-shell-mode";
-import { autoCloseHeld } from "../lib/agent-auto-close";
 import { basename } from "../lib/format";
 import { translate } from "../lib/i18n";
 import { sameValue } from "../lib/same-value";
@@ -526,7 +525,7 @@ const liveTabCount = (tabs: readonly SessionTab[]) => tabs.filter(entry => !entr
 const showsOpening = ({ tabs, activeTabId }: Pick<TabsStore, "tabs" | "activeTabId">) =>
 	tabs.some(tab => tab.id === activeTabId && tab.opening);
 
-function closeRefusal(
+export function closeRefusal(
 	state: { tabs: readonly SessionTab[] },
 	id: string,
 ): Exclude<AgentCloseOutcome, "closing" | "in-use"> | null {
@@ -2859,18 +2858,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			else if (calledOff && shown.joined) await letGo({ tabId });
 			return;
 		}
-		const { host: device, holder, sessionPath, kind } = shown;
-		toast({
-			variant: holder ? "info" : "warning",
-			message: holder ? translate("tabs.openElsewhere", { device: holder }) : translate("sidebar.openFailed"),
-			action: sessionPath
-				? {
-						key: tabSessionKeys({ device, sessionPath })[0],
-						label: translate("common.retry"),
-						run: () => void get().openTab({ device, sessionPath, kind }),
-					}
-				: undefined,
-		});
+		(await import("./tab-open-refusal")).showOpenElsewhere(shown);
 	},
 
 	applyAgentView: async ({ tabId, how, auto, closeId, expectedTurn }) => {
@@ -2878,29 +2866,10 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// have been applied yet, so an unknown tab is reconciled first. Still unknown afterwards: nothing to show.
 		if (!get().tabs.some(tab => tab.id === tabId)) await get().reconcileTabs();
 		const known = get().tabs.some(tab => tab.id === tabId);
-		if (how !== "close" && (!known || isTabClosed(tabId))) return;
-		if (how === "close") {
-			const outcome: AgentCloseOutcome =
-				!known || isTabClosed(tabId)
-					? "not-here"
-					: auto && autoCloseHeld(tabId, visibleTabIds(get()))
-						? "in-use"
-						: (closeRefusal(get(), tabId) ?? "closing");
-			const answer = (final: AgentCloseOutcome) => {
-				if (closeId !== undefined)
-					void window.omp.tabs.answerAgentClose({ tabId, closeId, outcome: final }).catch(() => undefined);
-			};
-			if (expectedTurn !== undefined && outcome === "closing") {
-				await get().closeTab(tabId, expectedTurn);
-				answer(get().tabs.some(tab => tab.id === tabId) ? "in-use" : "closing");
-			} else {
-				answer(outcome);
-				if (outcome === "closing" || (outcome === "unsaved-edits" && expectedTurn === undefined)) {
-					await get().closeTab(tabId);
-				}
-			}
-			return;
-		}
+		const here = known && !isTabClosed(tabId);
+		if (how === "close")
+			return (await import("../lib/agent-close")).closeForAgent({ tabId, auto, closeId, expectedTurn }, here);
+		if (!here) return;
 		useUiStore.getState().closeDestination();
 		if (how === "focus" || visibleTabIds(get()).includes(tabId)) {
 			await get().switchTab(tabId);

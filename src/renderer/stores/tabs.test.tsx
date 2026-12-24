@@ -4591,6 +4591,7 @@ describe("agent control view requests", () => {
 		const closing = useTabsStore
 			.getState()
 			.applyAgentView({ tabId: "t1", how: "close", auto: true, closeId: 7, expectedTurn });
+		await vi.dynamicImportSettled(); // The close is answered by lib/agent-close, loaded on demand.
 		expect(omp.tabs.close).toHaveBeenCalledWith("t1", expectedTurn);
 		expect(tabOf("t1")).toBeDefined();
 		release.resolve(false);

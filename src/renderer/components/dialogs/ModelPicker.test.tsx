@@ -33,7 +33,13 @@ if (typeof elementPrototype.scrollIntoView !== "function") elementPrototype.scro
 const ok = (data: unknown) => ({ type: "response", command: "x", success: true, data });
 let recent: unknown = { selectors: ["openai/gpt-5", "gone/model", "anthropic/claude"] };
 const setModel = vi.fn(async (provider: string, id: string) => ok({ provider, id }));
-const command = vi.fn(async () => ok({}));
+const command = vi.fn(async (request?: { type: string }) =>
+	ok(
+		request?.type === "get_state"
+			? { sessionId: "s", isStreaming: false, isCompacting: false, messageCount: 0, todoPhases: [] }
+			: {},
+	),
+);
 const setModelRole = vi.fn(async () => ok({}));
 const setThinkingLevel = vi.fn(async (level: string) => ok({ thinkingLevel: level, thinkingConfigured: level }));
 const getModelReleaseDates = vi.fn(async () => ok({ dates: { old: 100, "new-a": 200, "new-b": 200 } }));
