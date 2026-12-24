@@ -47,7 +47,7 @@ import { useFirstRunStore } from "../../stores/first-run";
 import { type MessagesStore, transcriptRows, useMessagesStore } from "../../stores/messages";
 import { useHostView } from "../../stores/remote";
 import { type TranscriptView, useSessionStore } from "../../stores/session";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
 import { useActiveTabKind, useAwaitingConnection, useCutOff, useResuming, useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
 import { type TodoSnapshot, useTodoStore } from "../../stores/todo";
@@ -184,8 +184,9 @@ export function ChatStream() {
 	const tabId = useRuntimeTabId();
 	const sessionId = useSessionStore(s => s.sessionId);
 	// One transcript per session (nextTranscriptIdentity); a new identity remounts it.
-	const [transcript, setTranscript] = useState({ sessionId, generation: 0 });
-	const next = nextTranscriptIdentity(transcript, sessionId);
+	const stores = useSessionRuntime();
+	const [transcript, setTranscript] = useState({ sessionId, stores: stores as unknown, generation: 0 });
+	const next = nextTranscriptIdentity(transcript, sessionId, stores);
 	if (next !== transcript) setTranscript(next);
 	return (
 		<ChatFilePreview key={`${tabId ?? ""}:${next.generation}`}>
@@ -447,6 +448,8 @@ function SessionTranscript() {
 		shellMode === null ? null : { width: columnWidthRef.current ?? window.innerWidth, phone: shellMode === "phone" };
 	const rowSizesRef = useRef(new RowSizeLearner());
 	const placeRowsPendingRef = useRef(false);
+	const followTailRef = useRef(false);
+	const canvasHeightRef = useRef(0);
 	// The row a reader who scrolled up keeps in place while a commit's changed rows are measured (content-anchor.ts),
 	// and the rows and keys the last commit showed, to tell which rows the next one changed.
 	const contentAnchorRef = useRef<ContentAnchor | null>(null);
@@ -478,9 +481,21 @@ function SessionTranscript() {
 					const target = held.start - anchor.offset;
 					if (Math.abs(target - (instance.scrollOffset ?? 0)) >= 0.5) instance.scrollToOffset(target);
 				}
+				// After the rows sit at their measured places: the live edge read before that was the estimates', and a
+				// long newest reply showed its beginning for two frames before the view went on to its end (#1009).
+				const view = parentRef.current;
+				const canvas = canvasRef.current;
+				if (followTailRef.current && view && canvas && pinnedRef.current) {
+					// The canvas still has its last render's height, and the view cannot scroll past it. Padding gives the
+					// growth its room without resizing the canvas's content box: the observer below watches that one, and
+					// a resize it cannot be told of within the frame is reported as an error of the page.
+					const room = instance.getTotalSize() - canvasHeightRef.current;
+					if (room > 0) canvas.style.paddingBottom = `${room}px`;
+					scrollTranscriptToTail(instance, view);
+				}
+				followTailRef.current = false;
 			});
 		}
-		const el = parentRef.current;
 		const range = instance.range;
 		const size = instance.getTotalSize();
 		if (range) {
@@ -502,8 +517,8 @@ function SessionTranscript() {
 		// new text is painted below the fold.
 		if (size === followedSizeRef.current) return;
 		followedSizeRef.current = size;
-		if (!el || !pinnedRef.current) return;
-		scrollTranscriptToTail(instance, el);
+		// The microtask above is still ahead of this batch of measurements.
+		followTailRef.current = true;
 	}, []);
 
 	const STARTERS = [
@@ -669,16 +684,35 @@ function SessionTranscript() {
 	// A pinned view, including a returning tab with a now stale offset,
 	// reads the first rows it gets from the tail. Ranged at offset 0, that commit
 	// mounted and laid out the top of the page only for the tail follow a frame
-	// later to replace them with the rows the reader sees. The follow below still
-	// moves the element there before the frame paints.
+	// later to replace them with the rows the reader sees. The layout effect
+	// below moves the element there in the same commit.
+	// So does one whose rows were replaced by more of them (a seed by the transcript it was the end of, a re-read after
+	// the agent restarted): ranged at the old offset, that commit swapped every row on screen for ones far above the
+	// tail and back again two frames later (#1009).
 	const tailStartPendingRef = useRef(pinned);
-	if (tailStartPendingRef.current && rows.length > 0) {
+	const tailRangedRef = useRef(false);
+	const shownKeys = shownRowsRef.current.keys;
+	const regrown = shownKeys.length > 0 && shownKeys !== rowKeys && shownKeys[0] !== rowKeys[0];
+	if ((tailStartPendingRef.current || regrown) && rows.length > 0) {
 		tailStartPendingRef.current = false;
-		if (pinnedRef.current)
+		if (pinnedRef.current) {
 			virtualizer.scrollOffset = Math.max(0, virtualizer.getTotalSize() - (virtualizer.scrollRect?.height ?? 0));
+			tailRangedRef.current = true;
+		}
 	}
 	const totalSize = virtualizer.getTotalSize();
 	const virtualItems = virtualizer.getVirtualItems();
+	// The rendered height takes over from the padding that stood in for it.
+	useLayoutEffect(() => {
+		canvasHeightRef.current = totalSize;
+		const canvas = canvasRef.current;
+		if (canvas?.style.paddingBottom) canvas.style.paddingBottom = "";
+		// The view goes to the rows it was ranged for in the same commit: the follow below runs in a passive effect,
+		// and a frame painted before that showed an empty pane at the old offset.
+		const view = parentRef.current;
+		if (tailRangedRef.current && view && pinnedRef.current) scrollTranscriptToTail(virtualizer, view);
+		tailRangedRef.current = false;
+	});
 	useLayoutEffect(() => {
 		mountedRowKeysRef.current = new Set(virtualItems.map(item => String(item.key)));
 	}, [virtualItems]);
@@ -705,10 +739,14 @@ function SessionTranscript() {
 		if (!prevCursor || isLoadingPage) return;
 		await loadOlderTranscript(tabId ?? undefined, capturePrependAnchor, prewarmPageTail);
 	}, [prevCursor, isLoadingPage, tabId, capturePrependAnchor]);
-	/** Without a read under the rows, the failed page was the transcript's first: it is read again, not an older one. */
+	/**
+	 * Without a read under the rows, or with rows waiting for a newer one (an empty page a restarted agent answered with),
+	 * the failed page was the transcript's end: it is read again, not an older one.
+	 */
+	const owesTail = !historyRead || restoredAt !== null || rows.length === 0;
 	const retryPage = useCallback(
-		() => (tabId && (!historyRead || rows.length === 0) ? hydrateTabSession(tabId) : requestOlder()),
-		[tabId, historyRead, rows.length, requestOlder],
+		() => (tabId && owesTail ? hydrateTabSession(tabId) : requestOlder()),
+		[tabId, owesTail, requestOlder],
 	);
 	// A page that failed while the session's process was away (a paired host restarting for an update closed the link
 	// mid-request, 4 Nov 2026) is read again by itself once the session is ready again, instead of leaving the failure
@@ -1369,7 +1407,7 @@ function SessionTranscript() {
 					<div
 						ref={canvasRef}
 						className="omp-transcript-canvas"
-						style={{ height: totalSize, position: "relative", width: "100%" }}
+						style={{ boxSizing: "content-box", height: totalSize, position: "relative", width: "100%" }}
 					>
 						{/* The rows' containing block keeps one size: the canvas height changes with every
 					    measurement and page, and as the rows' containing block it laid every mounted

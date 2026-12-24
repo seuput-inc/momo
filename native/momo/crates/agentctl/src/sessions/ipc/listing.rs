@@ -834,8 +834,8 @@ pub async fn catalog_row(ctx: IpcContext, path: &str) -> Result<Value, Fault> {
     Ok(row)
 }
 
-/// `catalog_row` for a tab that is about to open `path`, which reads the row's path and live holder only. A saved
-/// journal no lane runs, nearly every open, is settled without listing the owner's other sessions.
+/// `catalog_row` for a tab that is about to open `path`, which reads the row's path and live holder only: nearly every
+/// open, also of a conversation a lane runs or a model switch continued, is settled without listing the owner's others.
 pub async fn opening_row(ctx: IpcContext, path: &str) -> Result<Value, Fault> {
     let index = binding();
     if let (Some(profile), Some(bots)) = (&ctx.user_data, &index.bots) {
@@ -845,8 +845,8 @@ pub async fn opening_row(ctx: IpcContext, path: &str) -> Result<Value, Fault> {
             json!({"profile":profile,"bots":bots,"device":device,"lanes":lanes,"sessionRef":path}),
         )
         .map_err(Fault::internal)?;
-        if let Some(path) = blocking(move || catalog::unheld(input)).await? {
-            return Ok(json!({"path":path}));
+        if let Some(opened) = blocking(move || catalog::opened(input)).await? {
+            return Ok(json!(opened));
         }
     }
     catalog_row(ctx, path).await

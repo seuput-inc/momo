@@ -29,7 +29,8 @@ export function leftActiveSession(
 	next: Pick<TabsStore, "activeTabId">,
 ) {
 	if (next.activeTabId === previous.activeTabId || previous.activeTabId === null) return false;
-	return previous.tabs.find(tab => tab.id === previous.activeTabId)?.ghost !== true;
+	const left = previous.tabs.find(tab => tab.id === previous.activeTabId);
+	return left?.ghost !== true || left.opening === true;
 }
 
 /**

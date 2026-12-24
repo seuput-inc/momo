@@ -64,18 +64,33 @@ export interface MountedTranscriptRow {
 /** Which mounted transcript a tab shows: `generation` changes when its session does, which remounts it. */
 export interface TranscriptIdentity {
 	sessionId: string;
+	/** The tab's stores (its session runtime): another session gets new ones. */
+	stores: unknown;
 	generation: number;
 }
 
+/** The id a Provider CLI conversation has until its first turn names it (the core's `previousPendingId`). */
+const PROVISIONAL_ID = /^momo-pending-/;
+
 /**
- * The transcript for the tab's current session id. A switch to another session is a new transcript.
- * A tab only learning its first id ("" until get_state lands) keeps the one it shows, since nothing in it
- * belonged to another session: on a loaded machine the id lands after the empty transcript's first-run
- * setup is up, and remounting there dropped a provider sign-in in flight.
+ * The transcript for the tab's current session. A switch to another session is a new transcript; a remount under the
+ * same conversation is a blank frame, a lost scroll position and every row drawn again (#1009), so it keeps the one it
+ * shows while:
+ * - it only learns its first id ("" until get_state lands): on a loaded machine the id lands after the empty
+ *   transcript's first-run setup is up, and remounting there dropped a provider sign-in in flight;
+ * - its agent restarts: the id is unknown until the new process answers, and the stores stay the tab's;
+ * - a new CLI conversation gets its real id during its first turn.
  */
-export function nextTranscriptIdentity(current: TranscriptIdentity, sessionId: string): TranscriptIdentity {
-	if (current.sessionId === sessionId) return current;
-	return { sessionId, generation: current.sessionId === "" ? current.generation : current.generation + 1 };
+export function nextTranscriptIdentity(
+	current: TranscriptIdentity,
+	sessionId: string,
+	stores: unknown,
+): TranscriptIdentity {
+	if (current.stores === stores && (sessionId === "" || sessionId === current.sessionId)) return current;
+	const keeps =
+		current.sessionId === "" ||
+		(current.stores === stores && PROVISIONAL_ID.test(current.sessionId) && !PROVISIONAL_ID.test(sessionId));
+	return { sessionId, stores, generation: keeps ? current.generation : current.generation + 1 };
 }
 
 /** Bookkeeping for which rows have already been treated as arriving content. */

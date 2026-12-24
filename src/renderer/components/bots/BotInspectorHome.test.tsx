@@ -2440,7 +2440,12 @@ it("names an unindexed Home in the title bar and opens it directly from the Bots
 		await act(async () => useTabsStore.setState({ activeTabId: plainTab.id, tabs: [plainTab] }));
 		await openFromEverySurface();
 		expect(open).toHaveBeenCalledTimes(3);
-		expect(open).toHaveBeenCalledWith({ cwd: bot.folder, localBot: bot.id, botHome: { id: bot.id, rotate: false } });
+		expect(open).toHaveBeenCalledWith({
+			cwd: bot.folder,
+			localBot: bot.id,
+			botHome: { id: bot.id, rotate: false },
+			expects: bot.home,
+		});
 	} finally {
 		open.mockRestore();
 	}

@@ -47,6 +47,11 @@ struct Audience {
     /// The journal ids of `managed`, by the backend whose naming made them: every journal of a list asks.
     managed_journals: RefCell<HashMap<BackendId, HashSet<String>>>,
     foreign: Vec<PathBuf>,
+    /// `foreign` as the disk names them, asked once per list: every row of a list would ask for every one of them.
+    #[cfg(windows)]
+    foreign_real: std::cell::OnceCell<Vec<PathBuf>>,
+    /// What `visible` said of a folder: the sessions of a list share a few.
+    seen: RefCell<HashMap<String, bool>>,
     bots: BotFolders,
 }
 
@@ -74,24 +79,50 @@ impl Audience {
                 foreign,
                 managed,
                 managed_journals: RefCell::default(),
+                #[cfg(windows)]
+                foreign_real: std::cell::OnceCell::new(),
+                seen: RefCell::default(),
             },
             JournalStore::new(scope.profile.join("agent-journals")),
         ))
     }
 
     fn visible(&self, cwd: &str) -> bool {
-        let folder = PathBuf::from(key(cwd));
-        #[cfg(windows)]
-        if let Ok(real) = folder.canonicalize()
-            && self
-                .foreign
-                .iter()
-                .filter_map(|root| root.canonicalize().ok())
-                .any(|root| real.starts_with(root))
-        {
-            return false;
+        if let Some(seen) = self.seen.borrow().get(cwd) {
+            return *seen;
         }
-        !self.foreign.iter().any(|root| folder.starts_with(root))
+        let visible = !self.is_foreign(&PathBuf::from(key(cwd)));
+        self.seen.borrow_mut().insert(cwd.to_owned(), visible);
+        visible
+    }
+
+    fn is_foreign(&self, folder: &Path) -> bool {
+        let named = self.foreign.iter().any(|root| folder.starts_with(root));
+        #[cfg(windows)]
+        if !named
+            && !self.foreign.is_empty()
+            && let Ok(real) = folder.canonicalize()
+        {
+            let roots = self.foreign_real.get_or_init(|| {
+                self.foreign
+                    .iter()
+                    .filter_map(|root| root.canonicalize().ok())
+                    .collect()
+            });
+            return roots.iter().any(|root| real.starts_with(root));
+        }
+        named
+    }
+
+    /// `lane` runs a session of the owner's list: no worker's, deleted, foreign or bot's one.
+    fn lists(&self, lane: &Lane) -> bool {
+        !lane.session_path.as_ref().is_some_and(|id| {
+            self.managed.contains(id) || super::deleted::has_of(id, None, lane.backend)
+        }) && self.visible(&lane.cwd)
+            && self
+                .bots
+                .owner(&lane.cwd, lane.session_path.as_deref(), None)
+                .is_none()
     }
 
     /// A worker's journal, by a session id this owner manages.
@@ -227,6 +258,9 @@ pub(super) struct Lookup {
     session_ref: String,
     #[serde(default)]
     hidden: Vec<String>,
+    /// The bot whose registered chat a person picks (`tail` only).
+    #[serde(default)]
+    bot: Option<String>,
 }
 
 fn journal_native_id(header: &JournalHeader) -> Option<String> {
@@ -524,12 +558,27 @@ struct OwnerRefs {
     unsaved: HashSet<String>,
 }
 
-static REFS: LazyLock<Mutex<HashMap<(PathBuf, String), OwnerRefs>>> =
-    LazyLock::new(Default::default);
+type OwnerKey = (PathBuf, String);
+
+static REFS: LazyLock<Mutex<HashMap<OwnerKey, OwnerRefs>>> = LazyLock::new(Default::default);
+
+/// The refs this owner's lists keep, from the file the last run left on the first ask.
+fn owner_refs(catalogs: &mut HashMap<OwnerKey, OwnerRefs>, key: OwnerKey) -> &mut OwnerRefs {
+    let profile = key.0.clone();
+    catalogs.entry(key).or_insert_with(|| OwnerRefs {
+        unsaved: HashSet::new(),
+        saved: profile
+            .canonicalize()
+            .ok()
+            .and_then(|p| super::open_checked(&p.join("owner-session-refs.json")))
+            .and_then(|f| serde_json::from_reader(f).ok())
+            .unwrap_or_default(),
+    })
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Unheld {
+pub(super) struct Opening {
     #[serde(flatten)]
     scope: Scope,
     device: String,
@@ -537,16 +586,28 @@ pub(super) struct Unheld {
     session_ref: String,
 }
 
-/// The saved journal `session_ref` names when no lane runs it, from that journal and the refs the last list kept: an
-/// open asks this instead of listing every session of the owner. None is no refusal, only a case the list must settle:
-/// a held, provisional, continued or unknown conversation.
-pub(super) fn unheld(input: Unheld) -> Result<Option<String>, Fault> {
+/// What an open reads of a row: its path and the lane that runs it, if any.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Opened {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_tab_id: Option<String>,
+}
+
+/// The row `session_ref` names, from the journal, the lanes and the refs the lists keep: a list reads every session of
+/// the owner, seconds on a busy computer, which a pick waited for. None is no refusal, only a case the list must
+/// settle: a conversation of several lanes, a provisional or an unknown one.
+pub(super) fn opened(input: Opening) -> Result<Option<Opened>, Fault> {
     let named = &input.session_ref;
-    let path = {
-        let catalogs = REFS.relock();
-        let Some(state) = catalogs.get(&(input.scope.profile.clone(), input.device)) else {
-            return Ok(None);
-        };
+    let (path, run) = {
+        let mut catalogs = REFS.relock();
+        let state = owner_refs(
+            &mut catalogs,
+            (input.scope.profile.clone(), input.device.clone()),
+        );
         let mut rows = state
             .saved
             .iter()
@@ -554,7 +615,7 @@ pub(super) fn unheld(input: Unheld) -> Result<Option<String>, Fault> {
             .map(|(path, _)| path);
         let path = match (rows.next(), rows.next()) {
             (None, _) => named,
-            (Some(path), None) if named.starts_with("momo-live:") => path,
+            (Some(path), None) => path,
             _ => return Ok(None),
         };
         if state
@@ -564,30 +625,66 @@ pub(super) fn unheld(input: Unheld) -> Result<Option<String>, Fault> {
         {
             return Ok(None);
         }
-        path.clone()
+        // A file is a row only once a list named it: it may lie outside this owner's index.
+        let run: Vec<_> = input
+            .lanes
+            .into_iter()
+            .map(|lane| {
+                let saved = lane.saved();
+                let listed = saved
+                    .as_ref()
+                    .is_some_and(|saved| state.saved.contains_key(saved));
+                (lane, saved, listed)
+            })
+            .collect();
+        (path.clone(), run)
     };
     let (audience, store) = Audience::load(input.scope)?;
-    let Some(header) =
-        referenced_header(&store, &path).filter(|h| audience.native_visible(h, |_, _| false))
-    else {
-        return Ok(None);
+    let journal = |path: &str| {
+        referenced_header(&store, path)
+            .filter(|h| audience.native_visible(h, |_, _| false))
+            .filter(|h| {
+                !h.metadata
+                    .get("catalogNativeId")
+                    .is_some_and(|id| crate::agent::journal::is_pending_native_id(id))
+            })
     };
-    if header
-        .metadata
-        .get("catalogNativeId")
-        .is_some_and(|id| crate::agent::journal::is_pending_native_id(id))
-    {
+    let header = journal(&path);
+    let provisional = header
+        .as_ref()
+        .and_then(pending_alias)
+        .map(|(_, old, _)| old);
+    let mut holders = run.into_iter().filter(|(lane, saved, _)| {
+        lane.owner_ref == *named
+            || lane
+                .continued_from
+                .iter()
+                .chain(saved)
+                .any(|id| id == named || *id == path || Some(id) == provisional.as_ref())
+    });
+    let Some((lane, saved, listed)) = holders.next() else {
+        return Ok(header.is_some().then_some(Opened {
+            path,
+            live_ref: None,
+            owner_tab_id: None,
+        }));
+    };
+    if holders.next().is_some() || !audience.lists(&lane) {
         return Ok(None);
     }
-    let provisional = pending_alias(&header).map(|(_, old, _)| old);
-    let held = input.lanes.iter().any(|lane| {
-        lane.owner_ref == *named
-            || lane.continued_from.contains(&path)
-            || lane
-                .saved()
-                .is_some_and(|saved| saved == path || Some(&saved) == provisional.as_ref())
-    });
-    Ok((!held).then_some(path))
+    let path = match saved {
+        // It has saved nothing yet, so only the lane itself is there to open.
+        None => lane.owner_ref.clone(),
+        Some(saved) if Some(&saved) == provisional.as_ref() => path,
+        Some(saved) if saved.starts_with(JOURNAL) && journal(&saved).is_some() => saved,
+        Some(saved) if listed && !saved.starts_with(JOURNAL) => saved,
+        Some(_) => return Ok(None),
+    };
+    Ok(Some(Opened {
+        path,
+        live_ref: Some(lane.owner_ref),
+        owner_tab_id: lane.tab_id,
+    }))
 }
 
 pub(super) fn list(input: List) -> Result<Reply, Fault> {
@@ -659,14 +756,7 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
     let mut continuations = Vec::new();
     for mut lane in input.lanes {
         lane.title = lane.title.filter(|text| usable_session_title(text));
-        if lane.session_path.as_ref().is_some_and(|id| {
-            audience.managed.contains(id) || super::deleted::has_of(id, None, lane.backend)
-        }) || !audience.visible(&lane.cwd)
-            || audience
-                .bots
-                .owner(&lane.cwd, lane.session_path.as_deref(), None)
-                .is_some()
-        {
+        if !audience.lists(&lane) {
             continue;
         }
         let saved = lane.saved();
@@ -713,15 +803,7 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
     }
     let mut catalogs = REFS.relock();
     let file = catalog_key.0.join("owner-session-refs.json");
-    let state = catalogs.entry(catalog_key).or_insert_with(|| OwnerRefs {
-        unsaved: HashSet::new(),
-        saved: file
-            .parent()
-            .and_then(|p| p.canonicalize().ok())
-            .and_then(|p| super::open_checked(&p.join("owner-session-refs.json")))
-            .and_then(|f| serde_json::from_reader(f).ok())
-            .unwrap_or_default(),
-    });
+    let state = owner_refs(&mut catalogs, catalog_key);
     let refs = &mut state.saved;
     let mut changed = false;
     for (old, new) in promoted {
@@ -992,8 +1074,17 @@ pub(super) fn bot_chat_owner(
 fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fault> {
     let missing = || unavailable("Saved conversation unavailable");
     let (audience, store) = Audience::load(input.scope)?;
+    let bot = input.bot.as_deref();
     let header = referenced_header(&store, &input.session_ref)
-        .filter(|h| audience.native_visible(h, |_, _| false))
+        // A journal in a bot's folder is not its chat yet: the registry names those.
+        .filter(|h| {
+            bot.is_none_or(|bot| {
+                std::iter::once(input.session_ref.clone())
+                    .chain(header_names(&store, h))
+                    .any(|name| audience.bots.has_chat(bot, &name))
+            })
+        })
+        .filter(|h| audience.native_visible(h, |id, _| Some(id) == bot))
         .ok_or_else(missing)?;
     if journal_hidden(&input.hidden, &input.session_ref, &header) {
         return Err(missing());
@@ -1028,7 +1119,7 @@ pub(super) fn tail(input: Lookup) -> Result<(Vec<String>, Vec<Value>), Fault> {
     let input = if input.session_ref.starts_with(JOURNAL) {
         input
     } else {
-        let handle = by_native_id(input.clone(), false)?.ok_or_else(missing)?;
+        let handle = by_native_id(input.clone(), input.bot.is_some())?.ok_or_else(missing)?;
         let id = handle.journal_id().ok_or_else(missing)?;
         Lookup {
             session_ref: journal_ref(handle.backend, &id),
@@ -1765,9 +1856,9 @@ mod tests {
         }
     }
 
-    /// What an open is told without the list, and what the list itself says of the same reference.
+    /// What an open is told without the list is what the list itself says of the same reference.
     #[test]
-    fn an_unheld_journal_opens_as_the_list_says_and_every_other_case_waits_for_the_list() {
+    fn an_open_is_settled_as_the_list_says_without_the_list() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
@@ -1782,50 +1873,64 @@ mod tests {
             params["device"] = json!("test-host");
             params["lanes"] = lanes;
             params["sessionRef"] = json!(reference);
-            unheld(serde_json::from_value(params).unwrap()).unwrap()
+            json!(opened(serde_json::from_value(params).unwrap()).unwrap())
         };
-        let plain = save(backend, "plain");
-        // Before the first list nothing is known of the owner's references.
-        assert_eq!(ask(&plain, json!([])), None);
         let listed = |reference: &str, lanes: Value| {
-            read(root, json!([]), lanes)["sessions"]
+            let answer = read(root, json!([]), lanes);
+            let row = answer["sessions"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|row| row["sessionRef"] == reference || row["path"] == reference)
-                .cloned()
+                .find(|row| row["sessionRef"] == reference || row["path"] == reference);
+            row.map_or(Value::Null, |row| {
+                let mut told = json!({"path":row["path"]});
+                for key in ["liveRef", "ownerTabId"] {
+                    if !row[key].is_null() {
+                        told[key] = row[key].clone();
+                    }
+                }
+                told
+            })
         };
-        assert_eq!(listed(&plain, json!([])).unwrap()["path"], plain);
-        assert_eq!(ask(&plain, json!([])), Some(plain.clone()));
+        // Asked first, so what the list then keeps has no part in the answer.
+        let same = |reference: &str, lanes: Value| {
+            let told = ask(reference, lanes.clone());
+            assert_eq!(told, listed(reference, lanes.clone()), "{reference}");
+            assert_eq!(told, ask(reference, lanes), "{reference}");
+            told
+        };
+        let plain = save(backend, "plain");
+        assert_eq!(same(&plain, json!([])), json!({"path":plain}));
 
         // A conversation that began in a tab keeps that tab's reference after it closed.
         let mut lane = json!({"ownerRef":"momo-live:one","tabId":"tab","cwd":root,"kind":"agent",
             "backend":backend,"stamp":0,"status":"ready"});
-        read(root, json!([]), json!([lane]));
+        let live = |path: &str| json!({"path":path,"liveRef":"momo-live:one","ownerTabId":"tab"});
+        assert_eq!(same("momo-live:one", json!([lane])), live("momo-live:one"));
         let started = save(backend, "started");
         lane["sessionPath"] = json!("started");
-        let running = listed("momo-live:one", json!([lane])).unwrap();
-        assert_eq!(
-            (&running["path"], &running["liveRef"]),
-            (&json!(started), &json!("momo-live:one"))
-        );
-        assert_eq!(ask("momo-live:one", json!([lane])), None);
-        assert_eq!(ask(&started, json!([lane])), None);
-        assert_eq!(listed("momo-live:one", json!([])).unwrap()["path"], started);
-        assert_eq!(ask("momo-live:one", json!([])), Some(started.clone()));
-        assert_eq!(ask(&started, json!([])), Some(started.clone()));
+        for reference in ["momo-live:one", &started] {
+            assert_eq!(same(reference, json!([lane])), live(&started));
+        }
+        for reference in ["momo-live:one", &started] {
+            assert_eq!(same(reference, json!([])), json!({"path":started}));
+        }
 
         // A model handoff goes on in another journal: the old one names no conversation of its own.
         lane["backend"] = json!(other);
         lane["continuedFrom"] = json!([started]);
         lane["sessionPath"] = json!("handed");
         let handed = save(other, "handed");
-        assert_eq!(ask(&started, json!([lane])), None);
-        read(root, json!([]), json!([lane]));
-        assert!(listed(&started, json!([])).is_none());
-        assert_eq!(ask(&started, json!([])), None);
-        assert_eq!(listed("momo-live:one", json!([])).unwrap()["path"], handed);
-        assert_eq!(ask("momo-live:one", json!([])), Some(handed));
+        assert_eq!(same("momo-live:one", json!([lane])), live(&handed));
+        assert_eq!(same("momo-live:one", json!([])), json!({"path":handed}));
+        assert_eq!(same(&started, json!([])), Value::Null);
+
+        // Two lanes under one name, or a journal its lane has not confirmed: the list settles those.
+        let mut twin = lane.clone();
+        twin["ownerRef"] = json!("momo-live:two");
+        assert_eq!(ask(&handed, json!([lane, twin])), Value::Null);
+        lane["sessionPath"] = json!("unsaved");
+        assert_eq!(ask("momo-live:one", json!([lane])), Value::Null);
 
         // A worker's journal is no session of the owner's, whichever way it is asked for.
         std::fs::write(
@@ -1835,10 +1940,91 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        assert!(listed(&plain, json!([])).is_none());
-        assert_eq!(ask(&plain, json!([])), None);
-        assert_eq!(ask("momo-live:gone", json!([])), None);
-        assert_eq!(ask("momo-journal:codex:absent", json!([])), None);
+        lane["sessionPath"] = json!("plain");
+        lane["backend"] = json!(backend);
+        assert_eq!(same(&plain, json!([lane])), Value::Null);
+        assert_eq!(same(&plain, json!([])), Value::Null);
+        assert_eq!(same("momo-live:gone", json!([])), Value::Null);
+        assert_eq!(same("momo-journal:codex:absent", json!([])), Value::Null);
+    }
+
+    /// The conversation a closed tab went on in keeps the first one's reference, also for the first ask of a run.
+    #[test]
+    fn a_continued_conversation_opens_by_its_first_reference_before_any_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let save = |native: &str| {
+            let id = cli_journal_id(backend, native);
+            message(&journal(root, backend, &id), &id);
+            journal_ref(backend, &id)
+        };
+        let (old, new) = (save("old"), save("new"));
+        std::fs::write(
+            root.join("owner-session-refs.json"),
+            json!({&old: format!("{CONTINUED}{new}"), &new: old}).to_string(),
+        )
+        .unwrap();
+        let mut params = scope(root);
+        params["device"] = json!("test-host");
+        params["lanes"] = json!([]);
+        params["sessionRef"] = json!(old);
+        let told = opened(serde_json::from_value(params).unwrap()).unwrap();
+        assert_eq!(json!(told), json!({"path":new}));
+        let answer = read(root, json!([]), json!([]));
+        assert_eq!(answer["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["sessions"][0]["path"], new);
+        assert_eq!(answer["sessions"][0]["sessionRef"], old);
+    }
+
+    #[test]
+    fn a_bots_chat_gives_its_tail_only_to_a_pick_of_that_bot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let folder = root.join("bots").join("ada");
+        std::fs::create_dir_all(&folder).unwrap();
+        let store = JournalStore::new(root.join("agent-journals"));
+        let save = |native: &str| {
+            let id = cli_journal_id(backend, native);
+            let mut header = JournalHeader::new(&id, backend);
+            header.cwd = Some(folder.clone());
+            header
+                .metadata
+                .insert("catalogNativeId".into(), native.into());
+            header.metadata.insert("accountId".into(), "acc".into());
+            store.create_new(&header).unwrap();
+            message(&store, &id);
+        };
+        save("home");
+        save("stray");
+        std::fs::write(
+            root.join("accounts.json"),
+            json!({"version":2,"revision":1,"accounts":[{"id":"acc","kind":"provider_cli","backend":backend,
+                "label":"a","enabled":true,"storageSpec":{"kind":"managed_cli_home","relative_dir":"codex/acc",
+                "isolated":true,"env_var":"CODEX_HOME"},"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1}]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("bots.json"),
+            json!([{"id":"b1","name":"ada","folder":folder,"home":"home","sessions":["home"]},
+                {"id":"b2","name":"bob","folder":root.join("bots").join("bob"),"home":null,"sessions":[]}])
+            .to_string(),
+        )
+        .unwrap();
+        let ask = |session: &str, bot: Option<&str>| {
+            let mut query = scope(root);
+            query["sessionRef"] = json!(session);
+            query["bot"] = json!(bot);
+            tail(serde_json::from_value(query).unwrap())
+        };
+        let (names, rows) = ask("home", Some("b1")).unwrap();
+        assert!(names.contains(&"home".to_owned()));
+        assert_eq!(rows.len(), 1);
+        for (session, bot) in [("home", None), ("home", Some("b2")), ("stray", Some("b1"))] {
+            assert!(ask(session, bot).is_err(), "{session} {bot:?}");
+        }
     }
 
     #[test]

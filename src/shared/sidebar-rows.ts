@@ -51,6 +51,8 @@ export interface RowTab {
 	status: string;
 	/** Last run's strip painted before main answers: nothing runs behind it. */
 	ghost?: boolean;
+	/** The person just picked the session and main still opens it (`SessionTab.opening`): in use, though a ghost. */
+	opening?: boolean;
 	/** A new session nobody wrote to yet: no session until its first run, though its folder keeps its group. */
 	unstarted?: boolean;
 	/** The empty start tab: no session and no group. */
@@ -247,6 +249,10 @@ export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, type Sessi
 
 type LookupTab = Pick<FamilyTab, "id" | "sessionPath" | "sessionId"> & {
 	ghost?: boolean;
+	/** A ghost of a session on its way in (`SessionTab.opening`): it holds its row like a live tab. */
+	opening?: boolean;
+	/** The reference it was opened by (`SessionTab.openedAs`), which its row still goes by until the next list. */
+	openedAs?: string;
 	backend?: { kind: string; provider?: string };
 };
 type LookupRow = FamilySession & Pick<SessionInfo, "sessionRef" | "device" | "ownerTabId" | "viewPath" | "backendKind">;
@@ -261,9 +267,12 @@ export function indexRowTabs<T extends LookupTab>(tabs: readonly T[], options?: 
 	const byRef = new Map<string, T>();
 	const byProvider = new Map<string, Map<string, T>>();
 	const bySessionId = new Map<string, T>();
-	const byPath = indexBySessionPath(tabs, tab => (tab.ghost ? undefined : tab.sessionPath), options);
+	const byOpened = new Map<string, T>();
+	const pictured = (tab: T) => tab.ghost === true && !tab.opening;
+	const byPath = indexBySessionPath(tabs, tab => (pictured(tab) ? undefined : tab.sessionPath), options);
 	for (const tab of tabs) {
-		if (tab.ghost) continue;
+		if (pictured(tab)) continue;
+		if (tab.openedAs && !byOpened.has(tab.openedAs)) byOpened.set(tab.openedAs, tab);
 		if (!byId.has(tab.id)) byId.set(tab.id, tab);
 		if (tab.sessionId !== undefined && !bySessionId.has(tab.sessionId)) bySessionId.set(tab.sessionId, tab);
 		if (!tab.sessionPath) continue;
@@ -285,7 +294,9 @@ export function indexRowTabs<T extends LookupTab>(tabs: readonly T[], options?: 
 		(session.sessionRef ? byRef.get(session.sessionRef) : undefined) ??
 		(session.liveTabId ? byId.get(session.liveTabId) : undefined) ??
 		byPath(session.path) ??
-		bySessionId.get(session.id);
+		bySessionId.get(session.id) ??
+		(session.sessionRef ? byOpened.get(session.sessionRef) : undefined) ??
+		byOpened.get(session.path);
 }
 
 /** One-off lookup. List renders share the same index across rows. */
@@ -475,7 +486,8 @@ export function workspaceProjectOf(cwd: string, projects: readonly string[]): st
  * - A file stock wrote before the first message is no conversation yet, and lists nowhere; an open tab that owns it
  *   keeps its live row. A new tab nobody wrote to (`unstarted`) and the empty start tab have no row.
  * - Who holds a session: any tab of the viewer's (asleep and ghost ones too), and any the computer says it holds
- *   (`heldOnHost`, `usedThere`). Who uses it: those, but never a tab of the viewer's restored asleep or a ghost.
+ *   (`heldOnHost`, `usedThere`). Who uses it: those, but never a tab of the viewer's restored asleep or a ghost
+ *   of last time's (one the person just picked, still opening, is used).
  * - A session's project is its own folder's. A session another session's agent opened is also a row of that opener's
  *   family, whatever its folder: only one in its opener's project lists there alone. One no opener row holds and
  *   nobody holds folds into its project's group, listed there only while it needs a look: one main recorded closing
@@ -494,7 +506,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	for (const tab of facts.tabs) {
 		const keys = [tab.sessionPath, tab.sessionId].filter((key): key is string => Boolean(key));
 		for (const key of keys) heldKeys.add(key);
-		if (tab.ghost === true || tab.status === "asleep") continue;
+		if ((tab.ghost === true && !tab.opening) || tab.status === "asleep") continue;
 		usedKeys.add(tab.id);
 		for (const key of keys) usedKeys.add(key);
 	}

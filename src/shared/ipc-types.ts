@@ -1269,8 +1269,8 @@ export interface IpcTabListChangedPayload {
  * the device showing the session. Keep the retry target even if the refusal arrives before the spawn reply.
  */
 export type IpcShownElsewhere =
-	| { tabId: string }
-	| { host: string; holder?: string; sessionPath?: string; kind?: SessionKind };
+	/** `joined`: this refusal made the window's view of the tab. One it had before is not the refused open's to end. */
+	{ tabId: string; joined?: true } | { host: string; holder?: string; sessionPath?: string; kind?: SessionKind };
 
 /** `PREFS_CHANGED` event payload: the preference key another window wrote. */
 export interface IpcPrefsChangedPayload {
@@ -2235,6 +2235,8 @@ export interface IpcActiveTabEnvelope<T> {
 
 /** Spawn a tab bound to the calling window. Defaults: caller's cwd, fresh session. */
 export interface IpcSpawnTabPayload {
+	/** The id the window already shows the tab under (16 lowercase hex digits); a taken one gets another in the answer. */
+	tabId?: string;
 	workerRoute?: WorkerRoute;
 	role?: OrchestrationRoleKey;
 	botHome?: { id: string; rotate: boolean };
@@ -2323,6 +2325,8 @@ export interface IpcSpawnTabResult {
 	saved?: IpcSavedFolder;
 	/** The session was already open in another window's tab, and this window now views that tab (`tabId`). */
 	attached?: true;
+	/** With `attached`: this open made the window's view, which an open called off meanwhile lets go of again. */
+	joined?: true;
 }
 
 export interface IpcFileEditReportPayload {
@@ -3400,8 +3404,11 @@ export interface OmpApi {
 		search(query: string, scope: "local" | "global", device?: string): Promise<SessionContentMatch[]>;
 		/** One stored session's messages along its persisted leaf, read with no omp (this computer's journal, or `device`'s). */
 		messages(sessionPath: string, device?: string): Promise<AgentMessage[]>;
-		/** The newest rows of `messages`, bounded in rows and bytes and without picture bytes: a guess to paint, never a page. */
-		tail(sessionPath: string, device?: string): Promise<IpcStoredTail>;
+		/**
+		 * The newest rows of `messages`, bounded in rows and bytes and without picture bytes: a guess to paint, never a
+		 * page. A bot's chat is read only for that bot's own chat list (`botId`).
+		 */
+		tail(sessionPath: string, device?: string, botId?: string): Promise<IpcStoredTail>;
 		/** Move a stored session to `cwd`; resolves with its new path. */
 		move(sessionPath: string, cwd: string, device?: string): Promise<string>;
 		/**
@@ -3475,7 +3482,13 @@ export interface OmpApi {
 		 * `{ tabId: null, ownerTabId, ownerWinId }` instead of spawning (F-OWN).
 		 */
 		spawn(payload: IpcSpawnTabPayload): Promise<IpcSpawnTabResult | null>;
-		openBotChat(botId: string, sessionPath: string | null, home?: "home" | "new"): Promise<IpcSpawnTabResult | null>;
+		/** `tabId` as in `IpcSpawnTabPayload`, only with a `sessionPath`. */
+		openBotChat(
+			botId: string,
+			sessionPath: string | null,
+			home?: "home" | "new",
+			tabId?: string,
+		): Promise<IpcSpawnTabResult | null>;
 		/** Release a tab's sidecar. False when the tab is unknown or foreign. */
 		close(tabId: string, expectedTurn?: AutoCloseTurn, options?: { rejectIfBusy?: boolean }): Promise<boolean>;
 		/** Move full event forwarding to this tab. False when unknown or foreign. */

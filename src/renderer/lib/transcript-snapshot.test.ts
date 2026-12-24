@@ -73,6 +73,26 @@ describe("transcript snapshot", () => {
 		expect(trimForSnapshot([user(1), { ...user(2), optimistic: true } as AgentMessage])).toHaveLength(1);
 	});
 
+	it("keeps the end of a newest row that does not fit whole, so its tab never comes back blank (#1009)", () => {
+		const reply = {
+			role: "assistant",
+			content: [
+				{ type: "image", data: "i".repeat(300_000) },
+				{ type: "text", text: `${"long ".repeat(80_000)}the end` },
+			],
+			timestamp: 2,
+			entryId: "e2",
+		} as unknown as AgentMessage;
+		const [kept, ...more] = trimForSnapshot([user(1), reply]).slice(-1);
+		expect(more).toEqual([]);
+		const [text, ...rest] = (kept?.content ?? []) as { type: string; text: string }[];
+		expect(rest).toEqual([]);
+		expect(text?.text.endsWith("the end")).toBe(true);
+		expect(JSON.stringify(kept).length).toBeLessThan(20_000);
+		// The live row itself is not touched.
+		expect((reply.content as unknown[]).length).toBe(2);
+	});
+
 	it("seeds an empty store once, marks it restored and has no cursor", () => {
 		const tab = { sessionPath: "/s.jsonl" };
 		writeTranscriptSnapshot(tab, [user(1), user(2)]);
@@ -120,5 +140,29 @@ describe("transcript snapshot", () => {
 		expect(merged[0]).toBe(seeded[0]);
 		expect(merged[1]).toBe(live[1]);
 		expect(merged[2]).toBe(live[2]);
+	});
+
+	it("gives a row whose text outside its content was cut the page's whole one, and keeps the others", () => {
+		const tab = { sessionId: "s" };
+		const row = (n: number, fields: object): AgentMessage => ({ timestamp: n, ...fields }) as AgentMessage;
+		const long = "x".repeat(40_000);
+		const cut = `…${long.slice(-16_000)}`;
+		for (const [role, field] of [
+			["bashExecution", "output"],
+			["pythonExecution", "output"],
+			["compactionSummary", "summary"],
+			["branchSummary", "summary"],
+		] as const) {
+			writeTranscriptSnapshot(tab, [row(1, { role, [field]: cut }), row(2, { role, [field]: "short" })]);
+			const store = createMessagesStore();
+			seedTranscript(store, tab);
+			const seeded = store.getState().messages;
+			const live = [row(1, { role, [field]: long, entryId: "a" }), row(2, { role, [field]: "short", entryId: "b" })];
+			const merged = reuseSeededRows(live, seeded);
+			expect(merged[0]).toBe(live[0]);
+			expect(merged[1]).toBe(seeded[1]);
+			resetSnapshotsForTest();
+			storage.map.clear();
+		}
 	});
 });

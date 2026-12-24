@@ -156,10 +156,10 @@ fn opening_a_saved_conversation_among_many() {
     open["device"] = json!("bench");
     open["lanes"] = json!([]);
     open["sessionRef"] = json!(reference);
-    let opened = timed("one row of an open (sessions::unheld)", 5, || {
-        super::catalog::unheld(serde_json::from_value(open.clone()).unwrap()).unwrap()
+    let opened = timed("one row of an open (sessions::opened)", 5, || {
+        super::catalog::opened(serde_json::from_value(open.clone()).unwrap()).unwrap()
     });
-    assert_eq!(opened, Some(reference.clone()));
+    assert_eq!(serde_json::json!(opened)["path"], reference);
     let end = timed("stored tail (sessions.tail)", 5, || {
         super::catalog::tail(lookup()).unwrap().1
     });

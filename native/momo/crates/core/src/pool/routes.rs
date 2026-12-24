@@ -4,7 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::state::{
-    ANSWERED_KEPT, Answered, Ctx, Entry, Held, Kinds, Opening, Owner, Pool, R, Routed, RunOrigin,
+    ANSWERED_KEPT, Answered, Ctx, Entry, Held, Kinds, Opening, Pool, R, Routed, RunOrigin,
     StopWait, owner_key,
 };
 use crate::agentctl::service::wrap::{AGENT_CARD_PREFIX, message_request, parse_agent_message};
@@ -136,14 +136,11 @@ impl Ctx {
                 entry.provisional_file = pending;
             }
             entry.session_file = Some(file.to_owned());
-            let owner = Owner {
-                tab_id: entry.tab_id.clone(),
-                win_id: entry.win_id,
-            };
+            let win = entry.win_id;
             let key = owner_key(entry.device.as_deref(), file);
             let held = entry.tracking.run.running || entry.awaiting_connection;
             let tab = entry.tab_id.clone();
-            pool.session_owners.insert(key, owner);
+            pool.own_session(key, tab.clone(), win);
             Some((changed, held, tab))
         });
         let Some((changed, held, tab)) = changed else {

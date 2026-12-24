@@ -2288,6 +2288,46 @@ async fn peer_conversation_reopens_once_even_when_two_windows_request_it_togethe
     assert_eq!(payload["restoredAccount"]["role"], "review");
 }
 
+/// The page shows a picked session from the click on, under an id of its own (#1009). Taken as it is, nothing on screen
+/// is drawn anew; an id no tab may have, or one another tab has, gets a fresh one.
+#[tokio::test]
+async fn a_page_opens_a_tab_under_the_id_it_already_shows() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("old", 1, None, true).await;
+    let instance = Some(main.instance);
+    let picked = "0a1b2c3d4e5f6071";
+    let open = move |path: &str, tab: &str| {
+        super::spawn_page_tab(
+            instance,
+            1,
+            super::PageTab {
+                tab: Some(tab.into()),
+                session_path: Some(path.into()),
+                device: Some("peer".into()),
+                cwd: Some("/host/work".into()),
+                ..Default::default()
+            },
+        )
+    };
+    let first = main.serve(open("thread_1", picked)).await.unwrap();
+    assert_eq!(first["tabId"], picked);
+    for (path, id) in [
+        ("thread_2", picked),
+        ("thread_3", "../../etc/passwd"),
+        ("thread_4", "0A1B2C3D4E5F6071"),
+    ] {
+        let next = main.serve(open(path, id)).await.unwrap();
+        assert!(next["tabId"].is_string());
+        assert_ne!(next["tabId"], id);
+    }
+    // The session of a held tab answers with that tab, whatever id the page picked for it.
+    let again = main
+        .serve(open("thread_1", "ffffffffffffffff"))
+        .await
+        .unwrap();
+    assert_ne!(again["tabId"], "ffffffffffffffff");
+}
+
 #[tokio::test]
 async fn hidden_window_suspends_only_its_stream_and_rejoins_with_a_whole_update() {
     use crate::ipc::tabs::WindowVisibility;
@@ -2762,11 +2802,32 @@ async fn a_phone_follows_its_computers_remote_tab_without_changing_the_desktops_
     let (wins, data) = redirects[0];
     assert_eq!(wins, &[-7]);
     assert_eq!(data["closed"], json!(["phone"]));
-    assert_eq!(data["shown"], json!({"tabId":"desktop"}));
+    // The view came with a plain list before: the redirect says itself that it made it.
+    let first = changes
+        .iter()
+        .find(|(wins, data)| wins == &[-7] && data["tabs"][0]["tabId"] == "desktop");
+    assert!(first.unwrap().1["shown"].is_null());
+    assert_eq!(data["shown"], json!({"tabId":"desktop","joined":true}));
     assert_eq!(data["tabs"][0]["tabId"], "desktop");
     assert_eq!(data["tabs"][0]["shared"], true);
     assert_eq!(main.owner("native-id", Some("host")).await["winId"], 1);
     assert_eq!(main.asks("spawn"), 0);
+
+    // A second refused open leads to the view the phone has by now: that one is not this open's to end.
+    main.call(
+        "seed",
+        json!({"tabs":[{"tab":"again","win":-7,"device":"host","sessionFile":"other-ref"}]}),
+    )
+    .await;
+    main.feed(
+        "again",
+        "shownElsewhere",
+        json!({"device":"this-computer","rtab":"desktop","name":""}),
+    )
+    .await;
+    let (_, data) = main.sends("TAB_LIST_CHANGED").pop().unwrap();
+    assert_eq!(data["closed"], json!(["again"]));
+    assert_eq!(data["shown"], json!({"tabId":"desktop"}));
 }
 
 #[tokio::test]
@@ -4777,6 +4838,91 @@ async fn canonical_owner_lookup_blocks_closing_a_live_running_session_via_symlin
         .expect("closeSessionTab settled");
     assert_eq!(settled["ok"], true);
     assert_eq!(settled["value"], false);
+}
+
+/// Every open looks for the session's owner three times on the pool's one thread. It read the disk for every tab each
+/// time, so an open took longer with each tab held (#1009).
+#[cfg(unix)]
+#[test]
+fn a_lookup_reads_an_owners_file_from_the_disk_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, alias) = (dir.path().join("real"), dir.path().join("alias"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    std::fs::write(real.join("chat.jsonl"), "{}\n").unwrap();
+    let held = alias.join("chat.jsonl").to_string_lossy().into_owned();
+    let other = real.join("chat.jsonl").to_string_lossy().into_owned();
+    let mut pool = super::state::Pool::default();
+    pool.own_session(held.clone(), "t".into(), 1);
+    let owner = |pool: &super::state::Pool| {
+        pool.find_owner(None, &other)
+            .map(|(_, owner)| owner.tab_id.clone())
+    };
+    assert_eq!(owner(&pool).as_deref(), Some("t"));
+    // With the link gone a second read of the disk could no longer tell the two spellings are one file, also after the
+    // tab said its file again.
+    std::fs::remove_file(&alias).unwrap();
+    assert_eq!(owner(&pool).as_deref(), Some("t"));
+    pool.own_session(held, "t".into(), 1);
+    assert_eq!(owner(&pool).as_deref(), Some("t"));
+    // An id is no path: it names its own session only.
+    pool.own_session("chat.jsonl".into(), "id".into(), 1);
+    assert!(pool.find_owner(None, "./chat.jsonl").is_none());
+}
+
+/// A tab found by its own spelling only never had its links resolved, so once the link was gone the file it led to had
+/// no owner. A file its tab says before it is written is still followed once it is.
+#[cfg(unix)]
+#[test]
+fn an_owner_found_by_its_own_name_only_still_owns_the_file_after_its_link_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let mut pool = super::state::Pool::default();
+    for (name, written_first) in [("early", true), ("late", false)] {
+        let (alias, file) = (dir.path().join(name), real.join(format!("{name}.jsonl")));
+        let held = alias.join(format!("{name}.jsonl"));
+        let held = held.to_string_lossy().into_owned();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        if written_first {
+            std::fs::write(&file, "{}\n").unwrap();
+        }
+        pool.own_session(held.clone(), name.into(), 1);
+        assert!(pool.find_owner(None, &held).is_some());
+        std::fs::write(&file, "{}\n").unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        let found = pool.find_owner(None, &file.to_string_lossy());
+        assert_eq!(found.map(|(_, owner)| owner.tab_id.as_str()), Some(name));
+    }
+}
+
+/// A link in an owned path that leads to another folder once the tab says its file again: the tab owns the file it leads
+/// to, and the one it left has no owner.
+#[cfg(unix)]
+#[test]
+fn an_owner_said_again_follows_its_link_to_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let alias = dir.path().join("alias");
+    let files = ["a", "b"].map(|name| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("chat.jsonl"), "{}\n").unwrap();
+        folder.join("chat.jsonl").to_string_lossy().into_owned()
+    });
+    let held = alias.join("chat.jsonl").to_string_lossy().into_owned();
+    let mut pool = super::state::Pool::default();
+    let owned = |pool: &super::state::Pool| {
+        files
+            .each_ref()
+            .map(|file| pool.find_owner(None, file).is_some())
+    };
+    std::os::unix::fs::symlink(dir.path().join("a"), &alias).unwrap();
+    pool.own_session(held.clone(), "t".into(), 1);
+    assert_eq!(owned(&pool), [true, false]);
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("b"), &alias).unwrap();
+    pool.own_session(held, "t".into(), 1);
+    assert_eq!(owned(&pool), [false, true]);
 }
 
 #[tokio::test]

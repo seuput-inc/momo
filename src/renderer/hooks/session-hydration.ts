@@ -27,7 +27,14 @@ import {
 	writeTranscriptSnapshot,
 } from "../lib/transcript-snapshot";
 import { useAccountsStore } from "../stores/accounts";
-import { type MessagesStore, mergeFetchedTranscript, showsUnreadRows, useMessagesStore } from "../stores/messages";
+import {
+	EMPTY_MESSAGE_STREAM,
+	isWaitingEcho,
+	type MessagesStore,
+	mergeFetchedTranscript,
+	showsUnreadRows,
+	useMessagesStore,
+} from "../stores/messages";
 import {
 	chosenModelOf,
 	type ModelSelection,
@@ -480,6 +487,24 @@ function afterNextPaint(): Promise<void> {
 	return promise;
 }
 
+/** A window that paints nothing (hidden, covered) runs no frame: rows never wait on one longer than this. */
+const PICK_PAINT_CAP_MS = 100;
+
+/**
+ * The frame that shows a session just picked: its row, its chip and its pane. The stored rows are often here before
+ * that frame, and laying them out first held the answer to the click back for as long as they take (#1009).
+ */
+function pickPainted(): Promise<void> {
+	if (typeof requestAnimationFrame !== "function") return Promise.resolve();
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const cap = setTimeout(resolve, PICK_PAINT_CAP_MS);
+	void afterNextPaint().then(() => {
+		clearTimeout(cap);
+		resolve();
+	});
+	return promise;
+}
+
 function retainLoadedHistory(fetched: AgentMessage[], current: AgentMessage[]): AgentMessage[] {
 	const firstId = fetched[0]?.entryId;
 	const overlap = firstId ? current.findIndex(message => message.entryId === firstId) : -1;
@@ -508,33 +533,8 @@ export async function loadOlderTranscript(
 	store.setState({ isLoadingPage: true, pageError: null });
 	try {
 		let response = await command({ type: "get_transcript_page", cursor, limit: TRANSCRIPT_TAIL_LIMIT });
-		// A live commit invalidates the snapshot-bound cursor. Refresh its tail,
-		// then walk back to the old leading entry rather than lose loaded history.
-		if (!response.success && response.code === "stale_cursor") {
-			response = await command({ type: "get_transcript_page", fromEnd: true, limit: TRANSCRIPT_TAIL_LIMIT });
-			const target = before[0]?.entryId;
-			while (response.success) {
-				const page = response.data as MessagesPage;
-				if (!page.prevCursor || page.messages.some(message => message.entryId === target)) break;
-				response = await command({
-					type: "get_transcript_page",
-					cursor: page.prevCursor,
-					limit: TRANSCRIPT_TAIL_LIMIT,
-				});
-			}
-			// The page holding the old leading entry may also hold older rows in front of
-			// it: prepend that page itself (prependPage drops the rows already loaded).
-			// Only when the entry opens its page is the page before it the next one.
-			const found = response.success ? (response.data as MessagesPage) : undefined;
-			const opensPage = found?.messages[0]?.entryId === target;
-			if (found?.prevCursor && opensPage) {
-				response = await command({
-					type: "get_transcript_page",
-					cursor: found.prevCursor,
-					limit: TRANSCRIPT_TAIL_LIMIT,
-				});
-			}
-		}
+		if (!response.success && response.code === "stale_cursor")
+			response = await (await import("./stale-page")).pageBefore(before[0]?.entryId, command, TRANSCRIPT_TAIL_LIMIT);
 		if (!response.success) throw new Error(response.error ?? "Transcript page could not be loaded");
 		const jobs = prepare?.(response.data as MessagesPage) ?? [];
 		if (jobs.length > 0) await afterNextPaint();
@@ -603,6 +603,7 @@ interface HydrationStores {
 interface HydrationBaseline {
 	messages: AgentMessage[];
 	liveMessages: AgentMessage[];
+	sessionId: string | undefined;
 	eventVersion: number | undefined;
 	runStatusVersion: number | undefined;
 	nativeUsageUpdate: SessionStore["nativeUsageUpdate"] | undefined;
@@ -615,6 +616,7 @@ function captureHydrationBaseline({ messages, session, tools, model }: Hydration
 	return {
 		messages: transcript?.messages ?? [],
 		liveMessages: transcript?.liveMessages ?? [],
+		sessionId: session?.getState().sessionId,
 		eventVersion: session?.getState().eventVersion,
 		runStatusVersion: session?.getState().runStatusVersion,
 		nativeUsageUpdate: session?.getState().nativeUsageUpdate,
@@ -638,7 +640,54 @@ interface HydrationCommit {
 	applyEventlessState: (wire: RpcSessionState, selectionUntouched: boolean) => void;
 }
 
-/** Land a `get_state` + transcript-tail pair: the one commit path for tab and legacy hydration. */
+/** Empty pages over rows a store shows that the session's own state speaks against: so many are asked for again at once. */
+const EMPTY_PAGES_DOUBTED = 2;
+/** How often in a row page and state both have to say a restarted agent's session is empty before its rows go. */
+const EMPTY_PAGES_BELIEVED = 3;
+/**
+ * What the empty pages since a store's last read were: how many of the newest the state agreed with, and how many it did
+ * not. Kept until a page lands: rows whose read failed (`restoredAt` null again) still wait for one.
+ */
+const emptyPages = new WeakMap<StoreApi<MessagesStore>, { agreed: number; doubted: number }>();
+
+/** A read that failed is no answer: the empty pages before it are not in a row with the next one. */
+function breakEmptyPages(messages: StoreApi<MessagesStore> | null | undefined): void {
+	if (messages && (messages.getState().restoredAt !== null || emptyPages.has(messages)))
+		emptyPages.set(messages, { agreed: 0, doubted: 0 });
+}
+
+/**
+ * What an empty page over a conversation on screen means (#1009). `empty`: the state read beside it says the session
+ * holds nothing (cleared, rewound) or is another one. Over rows waiting for a read (a restarted agent may answer before
+ * it replayed the journal they came from) both have to say so three times in a row. `unread`: the state counts messages,
+ * or could not be read. However often that comes, it is a read that failed: it never takes the rows away, nor counts
+ * towards the three.
+ */
+function judgeEmptyPage(
+	messages: StoreApi<MessagesStore>,
+	wire: RpcSessionState | null,
+	before: HydrationBaseline,
+): "empty" | "ask" | "unread" {
+	const shown = messages.getState();
+	// Rows of a run that ended are on screen too before a page brings them.
+	if (shown.messages.length === 0 && shown.liveMessages.every(isWaitingEcho)) return "empty";
+	if (wire && before.sessionId && wire.sessionId !== before.sessionId) return "empty";
+	const held = emptyPages.get(messages);
+	const { agreed, doubted } = held ?? { agreed: 0, doubted: 0 };
+	if (wire?.messageCount === 0) {
+		const waiting = held !== undefined || shown.restoredAt !== null;
+		if (!waiting || agreed + 1 >= EMPTY_PAGES_BELIEVED) return "empty";
+		emptyPages.set(messages, { agreed: agreed + 1, doubted });
+		return "ask";
+	}
+	emptyPages.set(messages, { agreed: 0, doubted: doubted + 1 });
+	return doubted < EMPTY_PAGES_DOUBTED ? "ask" : "unread";
+}
+
+/**
+ * Land a `get_state` + transcript-tail pair: the one commit path for tab and legacy hydration. False when the page has
+ * to be asked for again (`judgeEmptyPage`): the rows on screen stay until it comes.
+ */
 function commitHydration({
 	stores: { messages, session, tools, model },
 	before,
@@ -649,7 +698,7 @@ function commitHydration({
 	subscribe = true,
 	applyState,
 	applyEventlessState,
-}: HydrationCommit): void {
+}: HydrationCommit): boolean {
 	const eventsUnchanged = session?.getState().eventVersion === before.eventVersion;
 	// `get_state` is the only witness to a live turn. A failed read counts as not
 	// live: a card left spinning never resolves, while a wrongly aborted card is
@@ -668,7 +717,7 @@ function commitHydration({
 	// An unchanged tail (`ifVersion`) leaves the rows this store holds as they are: they are the transcript's.
 	const unchanged = page?.unchanged === true;
 	const turnStartedAt = page
-		? workTurnStartedAt(unchanged ? (messages?.getState().messages ?? []) : page.messages)
+		? workTurnStartedAt(unchanged ? (messages?.getState().messages ?? []) : (page.messages ?? []))
 		: undefined;
 
 	if (eventsUnchanged && focusUnchanged && wire != null) {
@@ -702,11 +751,19 @@ function commitHydration({
 		);
 	}
 
-	if (!focusUnchanged) return;
+	if (!focusUnchanged) return true;
 	// The rows a snapshot seeded are a guess, not loaded history, also after a read of theirs failed: the live page
-	// replaces them (rows with the same content keep their objects).
+	// replaces them (rows with the same content keep their objects). Rows that were read once are history, waiting for
+	// a restarted agent's page or not.
 	const restored = !!messages && showsUnreadRows(messages.getState());
-	if (messagesResult.status !== "fulfilled" || !messagesResult.value.success) {
+	const guessed = restored && !messages.getState().historyRead;
+	const emptyPage =
+		messages && page && !unchanged && !page.messages?.length ? judgeEmptyPage(messages, wire, before) : null;
+	if (messages && emptyPage === "ask") {
+		if (messages.getState().restoredAt === null) messages.setState({ restoredAt: Date.now() });
+		return false;
+	}
+	if (messagesResult.status !== "fulfilled" || !messagesResult.value.success || emptyPage === "unread") {
 		const failed = messagesResult.status === "fulfilled" ? messagesResult.value : null;
 		const reason =
 			messagesResult.status === "rejected"
@@ -720,21 +777,26 @@ function commitHydration({
 			reportRuntimeError("background-task", messagesResult.status === "rejected" ? messagesResult.reason : reason, {
 				details: { task: "transcript-tail", code: (failed && !failed.success && failed.code) || null },
 			});
+		if (!emptyPage) breakEmptyPages(messages);
 		// The "updating" hint never outlives the read. No page of the transcript is on screen: the failure is shown with
 		// Retry, never an empty session and never a seed's last rows as the whole conversation. The liveness probe asks
 		// again too (`showsUnreadRows`).
-		if (messages && (restored || messages.getState().messages.length === 0))
-			messages.setState({ restoredAt: null, pageError: reason });
-		return;
+		if (messages && emptyPage)
+			// Still waiting for their read, so the probe asks again, and pages the reader loaded stay with them.
+			messages.setState({ pageError: reason });
+		else if (messages && (restored || messages.getState().messages.length === 0))
+			messages.setState({ restoredAt: null, historyRead: false, pageError: reason });
+		return true;
 	}
+	if (messages) emptyPages.delete(messages);
 	// Only rows with no read error and no seed asked `ifVersion`: an unchanged answer has nothing to clear.
 	if (!unchanged) {
 		const fetched = page?.messages ?? [];
 		const current = messages?.getState().messages ?? [];
 		const merged = mergeFetchedTranscript(fetched, before.messages, current, messages?.getState().liveMessages);
-		const retained = restored ? reuseSeededRows(merged, before.messages) : retainLoadedHistory(merged, current);
+		const retained = guessed ? reuseSeededRows(merged, before.messages) : retainLoadedHistory(merged, current);
 		const prevCursor =
-			!restored && retained.length > merged.length ? messages?.getState().prevCursor : page?.prevCursor;
+			!guessed && retained.length > merged.length ? messages?.getState().prevCursor : page?.prevCursor;
 		messages?.getState().reconcileFetched(retained, !!prevCursor);
 		messages?.setState({
 			prevCursor,
@@ -757,6 +819,37 @@ function commitHydration({
 		// their fresher entries (`keepChangedSince`); calls they never touched still wait as `pending`.
 		runningCallIds: stateIsStreaming ? wire?.runningToolCallIds : undefined,
 	});
+	return true;
+}
+
+/** How soon an empty page over shown rows is asked for again. */
+const EMPTY_PAGE_RETRY_MS = 500;
+
+/**
+ * A new agent process starts for the session on screen (a crash, a wake, an account switch): its rows stay as the guess
+ * the new process's page replaces, instead of going and coming back (#1009). What only the old process knew goes: the
+ * partial reply, and the calls it ran. A tab with no saved session has nothing a new process could bring back.
+ */
+export function keepRowsForRestart(tabId: string): boolean {
+	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+	const { messages, tools } = runtimeStores(tabId);
+	const shown = messages?.getState();
+	if (!messages || !shown || !tab || !transcriptKey(snapshotIdentity(tab))) return false;
+	// Delivered rows the page has not brought yet are on screen too; a prompt still waiting for its delivery is not said.
+	const liveMessages = shown.liveMessages.filter(message => !isWaitingEcho(message));
+	if (shown.messages.length === 0 && liveMessages.length === 0) return false;
+	emptyPages.delete(messages);
+	messages.setState({
+		...EMPTY_MESSAGE_STREAM,
+		liveMessages,
+		restoredAt: shown.restoredAt ?? Date.now(),
+		tailVersion: null,
+		pageError: null,
+		isLoadingPage: false,
+	});
+	tools?.getState().reset();
+	tools?.getState().hydrateMessages([...shown.messages, ...liveMessages], { turnIsLive: false });
+	return true;
 }
 
 export async function hydrateLegacySession(fallbackName?: string, initialState?: RpcResponse): Promise<void> {
@@ -943,17 +1036,6 @@ export const transcriptProbe = new Map<
 	{ seeded?: { key: string; found: boolean; at: number }; written?: { key: string; at: number } }
 >();
 
-/** The rows on screen are the guess seeded for the session this tab is on now, so a new start of its agent keeps them. */
-export function showsOwnSeed(tabId: string): boolean {
-	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
-	const key = tab && transcriptKey(snapshotIdentity(tab));
-	return (
-		!!key &&
-		runtimeStores(tabId).messages?.getState().restoredAt != null &&
-		transcriptProbe.get(tabId)?.seeded?.key === key
-	);
-}
-
 /**
  * Its agent does not answer yet, so its transcript cannot either. A ready tab's own read waits only for the route, which
  * is a round trip of its own when the host is another computer.
@@ -974,12 +1056,20 @@ async function seedFromJournal(tab: SessionTab, key: string): Promise<void> {
 	const runtime = sessionRuntime(tab.id);
 	if (!sessionPath || !runtime) return;
 	// The open asked by the reference it was given; the tab may know its session by another name already.
-	const answer = await storedTail(tab.pendingSessionPath ?? sessionPath, tab.device);
+	const [answer] = await Promise.all([
+		storedTail(tab.pendingSessionPath ?? sessionPath, tab.device, tab.botChatId),
+		tab.opening ? pickPainted() : undefined,
+	]);
 	const now = useTabsStore.getState().tabs.find(entry => entry.id === tab.id);
 	if (!answer || !now || isTabClosed(tab.id) || sessionRuntime(tab.id) !== runtime) return;
-	if (transcriptKey(snapshotIdentity(now)) !== key || !isTailOf(answer, now)) return;
-	const rows = answer.messages;
+	if (transcriptKey(snapshotIdentity(now)) !== key) return;
 	const { messages, session, tools } = runtimeStores(tab.id);
+	// A reference read again (the tab was away, the answer let go of) may lead elsewhere by now. The rows on screen are
+	// still the first read's: its names stay with them, so a status naming another conversation takes them away.
+	if (!runtime.readAs || !messages?.getState().messages.length)
+		runtime.readAs = { sessionPaths: answer.sessionPaths, device: tab.device };
+	if (!isTailOf(answer, now)) return;
+	const rows = answer.messages;
 	if (!messages || session?.getState().isStreaming || !seedStoredRows(messages, rows)) return;
 	transcriptProbe.set(tab.id, {
 		...transcriptProbe.get(tab.id),
@@ -1013,7 +1103,8 @@ export function installTranscriptSeeding(): () => void {
 			const key = transcriptKey(snapshotIdentity(tab));
 			if (!key || asked.get(tab.id) === key) continue;
 			asked.set(tab.id, key);
-			if (awaitsTranscript(tab) && !runtimeStores(tab.id).messages?.getState().messages.length)
+			// Rows a snapshot painted do not say where a reference leads: the read does (`SessionRuntime.readAs`).
+			if (awaitsTranscript(tab) && (tab.openedAs || !runtimeStores(tab.id).messages?.getState().messages.length))
 				void seedFromJournal(tab, key);
 		}
 	};
@@ -1152,11 +1243,12 @@ async function loadTabSession(
 	const held = stores.messages?.getState();
 	const neverRead = !!held && !held.historyRead && held.pageError === null && held.messages.length === 0;
 	if (readOnly && !coreOk && !neverRead) {
+		breakEmptyPages(stores.messages);
 		await subagentsResult;
 		await secondaryResult;
 		return false;
 	}
-	commitHydration({
+	const landed = commitHydration({
 		stores,
 		before,
 		stateResult,
@@ -1179,6 +1271,10 @@ async function loadTabSession(
 		applyEventlessState: (wire, selectionUntouched) =>
 			withSessionRuntime(tabId, () => writeEventlessState(wire, selectionUntouched)),
 	});
+	if (!landed)
+		setTimeout(() => {
+			if (isCurrent()) void hydrateTabSession(tabId, fallbackName);
+		}, EMPTY_PAGE_RETRY_MS);
 
 	// Subagents and secondary chips do not hold the transcript hostage. Their
 	// requests still begin in parallel, but the core session can paint first.
