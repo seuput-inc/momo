@@ -3,6 +3,8 @@
 //!
 //! - A picture larger than a model takes in goes as a smaller copy ([`MODEL`]). The picture itself stays a file here.
 //! - A video the message names (`@path`) goes as one picture of moments spread over it (`ipc/fs/video.rs`).
+//! - Only what a read of the tab may open is read (`workspace::media_file`): nothing the message names relative to the
+//!   tab's folder, or by a link in it, is read outside it, and an original is a file of the upload store or that folder.
 //! - A note after the message, which the page takes off again (`prompt-text.ts`), tells the agent each file's path,
 //!   size and length, and which picture shows what, so it can open the original.
 //!
@@ -11,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
@@ -23,6 +25,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::agent::BackendId;
 use crate::fs::picture::{self, MODEL, Picture};
+use crate::fs::workspace;
 use crate::ipc::fs::video::{self, Seen};
 use crate::web::uploads;
 
@@ -57,30 +60,22 @@ pub(super) async fn order(tab: &str) -> Option<OwnedMutexGuard<()>> {
     tokio::time::timeout(ORDER, lane.lock_owned()).await.ok()
 }
 
-/// The videos on this computer `text` names, by their real spelling here.
-fn videos(text: &str, cwd: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for path in super::turn_uploads::mentions(text) {
-        let video = path
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| VIDEOS.iter().any(|v| ext.eq_ignore_ascii_case(v)));
-        if !video {
-            continue;
-        }
-        let path = crate::fs::path::resolve(cfg!(windows), path, cwd);
-        // Never a share: opening one makes Windows sign in there.
-        let share = path.starts_with("//") || path.starts_with("\\\\");
-        if !share && !path.contains(['"', '\n', '\r']) && !found.contains(&path) {
-            found.push(path);
-        }
-    }
-    found
+/// The videos `text` names, as it writes them.
+fn videos(text: &str) -> Vec<String> {
+    super::turn_uploads::mentions(text)
+        .into_iter()
+        .filter(|path| {
+            path.rsplit_once('.')
+                .is_some_and(|(_, ext)| VIDEOS.iter().any(|v| ext.eq_ignore_ascii_case(v)))
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether `command` carries a picture or names a video.
 pub(super) fn wanted(command: &Value) -> bool {
     command["images"].as_array().is_some_and(|i| !i.is_empty())
-        || !videos(command["message"].as_str().unwrap_or_default(), "").is_empty()
+        || !videos(command["message"].as_str().unwrap_or_default()).is_empty()
 }
 
 fn amount(bytes: u64) -> String {
@@ -124,14 +119,18 @@ fn extension(mime: &str) -> &'static str {
     }
 }
 
-/// The original a page kept for a picture it made smaller itself: a file here, named beside the block.
-fn kept_original(block: &mut Value) -> Option<(String, u64, (u32, u32))> {
+/// The original a page kept for a picture it made smaller itself: a file here, named beside the block. It is in the
+/// upload store or the tab's folder; any other path is the page's word only.
+fn kept_original(block: &mut Value, folders: &[PathBuf]) -> Option<(String, u64, (u32, u32))> {
     let path = block.as_object_mut()?.remove("path")?;
     let path = path
         .as_str()
         .filter(|path| Path::new(path).is_absolute() && !path.contains(['"', '\n', '\r']))?;
     let mut head = Vec::new();
-    let file = std::fs::File::open(path).ok()?;
+    let real = folders
+        .iter()
+        .find_map(|folder| workspace::file_under(folder, path).ok())?;
+    let file = std::fs::File::open(real).ok()?;
     let size = file
         .metadata()
         .ok()
@@ -169,7 +168,7 @@ pub(super) async fn prepare(
     backend: BackendId,
 ) -> Media {
     let blocks = command["images"].as_array().cloned().unwrap_or_default();
-    let (mut images, mut note) = pictures(blocks, user_data).await;
+    let (mut images, mut note) = pictures(blocks, cwd, user_data).await;
     let text = command["message"].as_str().unwrap_or_default();
     // A slash command keeps its words to itself.
     if text.trim_start().starts_with('/') {
@@ -177,11 +176,11 @@ pub(super) async fn prepare(
         return Media { images, note };
     }
     let ready_by = tokio::time::Instant::now() + DRAWING;
-    for (index, path) in videos(text, cwd).into_iter().enumerate() {
-        let drawn = video::seen(path.clone(), user_data, index < SHEETS);
+    for (index, (path, real)) in readable(videos(text), cwd).await.into_iter().enumerate() {
+        let drawn = video::seen(real.clone(), user_data, index < SHEETS);
         let seen = match tokio::time::timeout_at(ready_by, drawn).await {
             Ok(seen) => seen,
-            Err(_) => video::seen(path.clone(), user_data, false).await,
+            Err(_) => video::seen(real, user_data, false).await,
         };
         let Some(seen) = seen else {
             continue;
@@ -195,16 +194,52 @@ pub(super) async fn prepare(
     Media { images, note }
 }
 
-async fn pictures(mut blocks: Vec<Value>, user_data: Option<&Path>) -> (Vec<Value>, String) {
+/// The files among `named` a turn may read: each one's path on this computer, and the real one it is read by.
+async fn readable(named: Vec<String>, cwd: &str) -> Vec<(String, String)> {
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let cwd = cwd.to_owned();
+    let checked = move || {
+        let mut found: Vec<(String, String)> = Vec::new();
+        for raw in named {
+            let root = Some(cwd.as_str());
+            let Ok(real) = workspace::media_file(root, &raw) else {
+                continue;
+            };
+            let Ok(path) = workspace::read_path(root, &raw.into()) else {
+                continue;
+            };
+            if !path.contains(['"', '\n', '\r']) && !found.iter().any(|(have, _)| *have == path) {
+                found.push((path, real));
+            }
+        }
+        found
+    };
+    crate::server::on_pool(checked, "Checking a turn's videos panicked")
+        .await
+        .unwrap_or_default()
+}
+
+async fn pictures(
+    mut blocks: Vec<Value>,
+    cwd: &str,
+    user_data: Option<&Path>,
+) -> (Vec<Value>, String) {
     let mut note = String::new();
     if blocks.is_empty() {
         return (blocks, note);
     }
+    let folders: Vec<PathBuf> = user_data
+        .map(uploads::folder)
+        .into_iter()
+        .chain((!cwd.is_empty()).then(|| PathBuf::from(cwd)))
+        .collect();
     let made = tokio::task::spawn_blocking(move || {
         let made: Vec<_> = blocks
             .iter_mut()
             .map(|block| {
-                let kept = kept_original(block);
+                let kept = kept_original(block, &folders);
                 let shrunk = block["data"].as_str().and_then(shrink);
                 (kept, shrunk)
             })
@@ -317,7 +352,11 @@ mod tests {
     }
 
     async fn ready(command: &mut Value, profile: &Path, backend: BackendId) {
-        let media = prepare(command, "/", Some(profile), backend).await;
+        ready_in(command, profile, profile, backend).await;
+    }
+
+    async fn ready_in(command: &mut Value, cwd: &Path, profile: &Path, backend: BackendId) {
+        let media = prepare(command, cwd.to_str().unwrap(), Some(profile), backend).await;
         media.add(command);
     }
 
@@ -334,7 +373,8 @@ mod tests {
             "/../../../../e2e/media/clip.mp4"
         );
         std::fs::copy(fixture, &path).unwrap();
-        let path = path.to_string_lossy().into_owned();
+        // As the turn reads it: a temporary folder may sit behind a link.
+        let path = workspace::media_file(None, path.to_str().unwrap()).unwrap();
         let meta = crate::fs::disk::stat(&path).unwrap();
         let source = Source {
             path: &path,
@@ -395,6 +435,79 @@ mod tests {
         );
         assert!(note(&command).contains(&named), "{command}");
         assert!(!note(&command).contains("Picture 2"));
+    }
+
+    #[tokio::test]
+    async fn an_original_outside_the_tabs_folder_and_the_upload_store_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (profile, cwd) = (dir.path().join("profile"), dir.path().join("work"));
+        std::fs::create_dir(&cwd).unwrap();
+        let outside = dir.path().join("private.png");
+        std::fs::write(&outside, png(300, 200)).unwrap();
+        let kept = uploads::open(&profile)
+            .store(
+                momo_base::clock::now_ms() as i64,
+                uploads::Limits::default(),
+                "phone",
+                "sent.png",
+                png(300, 200),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("not stored"))
+            .path;
+        let mut paths = vec![
+            kept.clone(),
+            outside.to_string_lossy().into_owned(),
+            cwd.join("../private.png").to_string_lossy().into_owned(),
+        ];
+        let link = cwd.join("link.png");
+        if crate::fs::disk::test_symlink(&outside, &link) {
+            paths.push(link.to_string_lossy().into_owned());
+        }
+        let blocks: Vec<_> = paths
+            .iter()
+            .map(|path| json!({"type":"image","data":STANDARD.encode(png(30, 20)),"mimeType":"image/png","path":path}))
+            .collect();
+        let mut command = json!({"type":"prompt","message":"look","images":blocks});
+        ready_in(&mut command, &cwd, &profile, CLAUDE).await;
+        let note = note(&command);
+        assert!(note.contains(&format!(
+            "- Picture 1 is a smaller copy. Original: \"{kept}\" ("
+        )));
+        assert_eq!(note.matches("Original").count(), 1, "{note}");
+        assert!(!note.contains("private") && !note.contains("link"));
+    }
+
+    #[tokio::test]
+    async fn a_video_that_leaves_the_tabs_folder_is_not_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("work");
+        std::fs::create_dir(&cwd).unwrap();
+        let outside = clip(dir.path());
+        std::fs::copy(&outside, dir.path().join("away.mp4")).unwrap();
+        let mut named = vec!["../away.mp4"];
+        if crate::fs::disk::test_symlink(Path::new(&outside), &cwd.join("link.mp4")) {
+            named.push("link.mp4");
+        }
+        let link = cwd.join("link.mp4").to_string_lossy().into_owned();
+        named.push(&link);
+        for path in named {
+            let message = format!("what is in @\"{path}\"?");
+            let mut command = json!({"type":"prompt","message":message});
+            ready_in(&mut command, &cwd, dir.path(), CLAUDE).await;
+            assert_eq!(command, json!({"type":"prompt","message":message}));
+        }
+        // One in the folder goes, by its relative path; an absolute path may name any file, as every read may.
+        std::fs::copy(&outside, cwd.join("inside.mp4")).unwrap();
+        for (path, shown) in [
+            ("inside.mp4", "work/inside.mp4"),
+            (&outside, "clip one.mp4"),
+        ] {
+            let mut command = json!({"type":"prompt","message":format!("see @\"{path}\"")});
+            ready_in(&mut command, &cwd, dir.path(), CLAUDE).await;
+            let note = note(&command).replace('\\', "/");
+            assert!(note.contains(&format!("{shown}\" (0:01 long")), "{command}");
+        }
     }
 
     #[tokio::test]

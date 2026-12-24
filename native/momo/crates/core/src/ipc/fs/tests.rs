@@ -97,6 +97,84 @@ async fn a_missing_image_tab_never_reads_a_matching_path_on_the_relay() {
 }
 
 #[tokio::test]
+async fn a_detached_tab_never_streams_a_matching_path_on_the_relay() {
+    let profile = tempdir().unwrap();
+    let file = profile.path().join("clip.webm");
+    std::fs::write(&file, b"\x1aE\xdf\xa3webm").unwrap();
+    let mut phone = ctx(profile.path());
+    phone.caller.window = Some(-406);
+    phone.caller.conn_id = Some("phone".into());
+    phone.caller.device_id = Some("paired".into());
+    phone.caller.native_window = Some(false);
+    for page in [phone, ctx(profile.path())] {
+        let refused = media_stream(page, vec![json!({"tabId":"detached","path":file})])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refused["code"], "unknown_tab", "{refused}");
+        assert!(refused.get("url").is_none() && refused.get("abs").is_none());
+    }
+}
+
+/// A model's textures and buffers name themselves: only what is really in the model's folder is read, on this
+/// computer and on a paired one.
+#[tokio::test]
+async fn a_models_side_file_is_read_only_from_the_models_own_folder() {
+    let profile = tempdir().unwrap();
+    let ctx = ctx(profile.path());
+    let root = profile.path().join("notes");
+    std::fs::create_dir_all(root.join("models/textures")).unwrap();
+    std::fs::write(root.join("secret.bin"), b"secret").unwrap();
+    std::fs::write(root.join("models/textures/wood.png"), b"wood").unwrap();
+    std::fs::write(root.join("models/robot.gltf"), b"{}").unwrap();
+    let mut cases = vec![
+        ("models/textures/wood.png", None),
+        ("secret.bin", Some("path_escapes_workspace")),
+        (
+            "models/textures/../../secret.bin",
+            Some("path_escapes_workspace"),
+        ),
+    ];
+    if crate::fs::disk::test_symlink(&root.join("secret.bin"), &root.join("models/link.bin")) {
+        cases.push(("models/link.bin", Some("path_escapes_workspace")));
+    }
+    if crate::fs::disk::test_symlink(&root, &root.join("models/away")) {
+        cases.push(("models/away/secret.bin", Some("path_escapes_workspace")));
+    }
+    if crate::fs::disk::test_symlink(
+        &root.join("models/textures/wood.png"),
+        &root.join("models/inner.png"),
+    ) {
+        cases.push(("models/inner.png", None));
+    }
+    let absolute = root.join("models/robot.gltf");
+    for (path, code) in cases {
+        for model in [json!("models/robot.gltf"), json!(absolute)] {
+            let range = json!({"offset":0,"length":64,"model":model});
+            let request = json!({"tabId":"~scratch","path":path,"modelRange":range});
+            let (meta, data) = read_binary(ctx.clone(), vec![request], None).await.unwrap();
+            let meta = meta.unwrap();
+            assert_eq!(meta["code"].as_str(), code, "{path}: {meta}");
+            assert_eq!(data.unwrap().is_empty(), code.is_some(), "{path}");
+
+            let params = json!({"path":path,"offset":0,"length":64,"beside":model});
+            let events = crate::server::Events::capture().0;
+            let cwd = Some(root.to_string_lossy().into_owned());
+            let there = peer::serve("host.fs.readRange", cwd, params, 1, &ctx, events)
+                .await
+                .unwrap();
+            assert_eq!(there["code"].as_str(), code, "{path}: {there}");
+            assert_eq!(there["data"] == "", code.is_some(), "{path}");
+        }
+    }
+    // The model itself may be a link, and a page names no folder outside a range read.
+    let request = json!({"tabId":"~scratch","path":"secret.bin","beside":"models/robot.gltf",
+        "modelRange":{"offset":0,"length":64}});
+    let (meta, _) = read_binary(ctx, vec![request], None).await.unwrap();
+    assert_eq!(meta.unwrap()["ok"], true);
+}
+
+#[tokio::test]
 async fn image_conversion_rejects_an_incomplete_attachment_before_starting_a_worker() {
     let profile = tempdir().unwrap();
     for image in [

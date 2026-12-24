@@ -57,6 +57,8 @@ interface OutboxStore {
 	saved: boolean;
 	hold: (item: OutboxItem) => void;
 	patch: (id: string, change: Partial<Pick<OutboxItem, "state" | "tried" | "error" | "misses">>) => void;
+	/** Where the full picture behind the copy at `at` of a waiting message was kept. */
+	nameOriginal: (id: string, at: number, path: string) => void;
 	drop: (id: string) => void;
 	/** Read the list again (another window or page changed it). */
 	reload: () => void;
@@ -108,6 +110,14 @@ export const useOutboxStore = create<OutboxStore>()((set, get) => {
 					const next = { ...item, ...change };
 					if (change.error === undefined && "error" in change) delete next.error;
 					return next;
+				}),
+			),
+		nameOriginal: (id, at, path) =>
+			write(items =>
+				items.map(item => {
+					if (item.id !== id || item.send.kind !== "message") return item;
+					const images = item.send.images.map((image, index) => (index === at ? { ...image, path } : image));
+					return { ...item, send: { ...item.send, images } };
 				}),
 			),
 		drop: id => write(items => items.filter(item => item.id !== id)),

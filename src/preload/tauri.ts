@@ -10,7 +10,14 @@ import { describePreloadFailure } from "../shared/preload-failure";
 
 /** A model range uses the Files viewer's existing authenticated binary channel. */
 export interface ModelRangeReader {
-	readModelRange(path: string, offset: number, length: number, tabId?: string): Promise<IpcFsReadBinaryResult>;
+	/** `model`: the 3D model `path` is a side file of, whose folder the computer keeps the read in. */
+	readModelRange(
+		path: string,
+		offset: number,
+		length: number,
+		tabId?: string,
+		model?: string,
+	): Promise<IpcFsReadBinaryResult>;
 }
 
 type Kind = "invoke" | "send" | "ready" | "preloadError" | "profileRead" | "profileAck" | "windowControl";
@@ -656,8 +663,12 @@ if (window.top !== window) {
 			...shared,
 			fs: {
 				...shared.fs,
-				readModelRange: (path, offset, length, tabId) =>
-					transport.invoke(IPC_COMMANDS.FS_READ_BINARY, { path, tabId, modelRange: { offset, length } }),
+				readModelRange: (path, offset, length, tabId, model) =>
+					transport.invoke(IPC_COMMANDS.FS_READ_BINARY, {
+						path,
+						tabId,
+						modelRange: { offset, length, ...(model !== undefined && { model }) },
+					}),
 				// WKWebView/WebView2 File objects expose bytes, not an authenticated local path.
 				pathForFile: () => "",
 			},

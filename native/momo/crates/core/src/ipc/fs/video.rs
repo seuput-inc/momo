@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 use crate::fs::frames::{self, FRAME_SIDE};
 use crate::fs::media_cache::{MediaCache, Source};
 use crate::fs::picture::{MODEL, Picture};
+use crate::fs::workspace::media_file;
 use crate::fs::{disk, mime, video};
 
 /// The shell gives up on the system's decoder sooner (10 s, after at most 1 s for its turn).
@@ -67,7 +68,9 @@ pub(crate) fn arrived(user_data: &Path, path: &str) {
     if mime::viewer(&[], path).starts_with("video/")
         && let Ok(runtime) = tokio::runtime::Handle::try_current()
     {
-        let (user_data, path) = (user_data.to_owned(), path.to_owned());
+        // Kept under the real path, which a message's video is read by.
+        let path = media_file(None, path).unwrap_or_else(|_| path.to_owned());
+        let user_data = user_data.to_owned();
         runtime.spawn(async move { seen(path, Some(&user_data), true).await });
     }
 }

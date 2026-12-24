@@ -180,11 +180,20 @@ impl<'a> Peer<'a> {
 
 /// The same wire interface for the real client and an older host in the transfer tests.
 trait Host {
+    /// Refuses once the window no longer shows the tab.
+    async fn shown(&self) -> Result<(), Fault>;
     async fn request(&self, method: &str, params: Value, timeout: u64) -> Result<Value, Value>;
     fn knows(&self, code: &str) -> bool;
 }
 
 impl Host for Transfer<'_> {
+    async fn shown(&self) -> Result<(), Fault> {
+        self.current()
+            .await?
+            .map(drop)
+            .ok_or_else(|| Fault::new("unknown_tab", "Tab not found"))
+    }
+
     async fn request(&self, method: &str, params: Value, timeout: u64) -> Result<Value, Value> {
         let peer = self
             .current()
@@ -231,6 +240,10 @@ fn decode(host: &impl Host, reply: Value) -> Option<(Value, Vec<u8>)> {
         "size": reply["size"].as_u64().filter(|size| *size < (1 << 53))?,
         "truncated": reply["truncated"].as_bool()?,
     });
+    // Tells a file from another of its size; hosts from before ranged reads do not send it.
+    if let Some(modified) = reply.get("mtimeMs") {
+        meta["mtimeMs"] = modified.as_f64()?.into();
+    }
     if let Some(message) = reply.get("error") {
         meta["error"] = message.as_str()?.into();
     }

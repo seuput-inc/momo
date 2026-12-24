@@ -35,8 +35,8 @@ use crate::server::{Call, Fault, Registry, Reply};
 
 /// No cap of its own: the disk's room decides.
 const UNCAPPED: u64 = i64::MAX as u64;
-/// What a device may always send in a day while the disk takes it.
-const DEVICE_DAILY_MIN_BYTES: u64 = 200 * 1024 * 1024;
+/// What devices may send of a day although the disk is down to what it keeps for everything else.
+const SMALL_BYTES: u64 = 200 * 1024 * 1024;
 /// A picture a call names is read into memory whole.
 const PICTURE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const TTL_MS: i64 = 24 * 60 * 60 * 1000;
@@ -47,6 +47,8 @@ pub const BODIES_MAX: usize = 8;
 pub const BODY_IDLE_MS: u64 = 60_000;
 /// Multipart framing around the file: a request may be a little over the file limit.
 const MULTIPART_OVERHEAD_BYTES: u64 = 64 * 1024;
+/// Blanks a form may put between a delimiter and its line break; a browser puts none.
+const DELIMITER_BLANKS_MAX: usize = 1024;
 /// A body's bytes are written to the file this many at a time.
 const WRITE_BYTES: usize = 1024 * 1024;
 /// A file still arriving, in its upload's folder; `safe_name` never gives a name that starts with a dot.
@@ -119,12 +121,32 @@ fn io_failure(error: &io::Error) -> UploadFailure {
     refuse(500, "internal")
 }
 
-/// What one device's uploads may hold on a volume with `free` of `total` bytes when `live` of them are its own: half
-/// of what is left once the volume keeps a hundredth of itself (512 MiB to 2 GiB) for everything else, so no paired
-/// device can fill the disk, and a small attachment still goes through on a nearly full one.
-fn allowance(free: u64, total: u64, live: u64) -> u64 {
-    let keep = (total / 100).clamp(512 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
-    (free.saturating_sub(keep).saturating_add(live) / 2).max(DEVICE_DAILY_MIN_BYTES)
+/// The disk as a reservation sees it.
+#[derive(Clone, Copy)]
+struct Disk {
+    free: u64,
+    total: u64,
+    /// What this device's uploads in flight, and those of every other device, hold and have not written yet: `free`
+    /// still counts it.
+    own: u64,
+    others: u64,
+}
+
+/// How much more one device may hold on the disk when `mine` bytes are its own, on it or on their way: half of what is
+/// left once the volume keeps a hundredth of itself (512 MiB to 2 GiB) for everything else, so no paired device can
+/// fill the disk. What any device's upload in flight holds is gone already, so several devices at once cannot either.
+/// A small attachment still goes through on a nearly full disk, at most [`SMALL_BYTES`] of them at once and never the
+/// last half of what is left.
+fn allowance(disk: Disk, mine: u64) -> u64 {
+    let keep = (disk.total / 100).clamp(512 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
+    let left = disk
+        .free
+        .saturating_sub(disk.own.saturating_add(disk.others));
+    let half = left.saturating_sub(keep).saturating_add(mine) / 2;
+    let small = SMALL_BYTES
+        .saturating_sub(mine.saturating_add(disk.others))
+        .min(left / 2);
+    half.saturating_sub(mine).max(small)
 }
 
 /// The error code a refusal's page or paired computer shows (`IpcErrorCode`).
@@ -137,10 +159,19 @@ pub fn error_code(status: u16) -> Option<&'static str> {
     }
 }
 
+/// What uploads in flight hold of the disk and of their device's day, and how much of it is written already.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Held {
+    bytes: u64,
+    written: u64,
+}
+
 struct Inner {
     root: PathBuf,
-    /// Bytes of uploads in flight, so parallel requests cannot together pass the daily cap.
-    pending: Mutex<HashMap<String, u64>>,
+    /// By device, so parallel requests cannot together pass the daily cap, nor every device's together the disk.
+    pending: Mutex<HashMap<String, Held>>,
+    /// The free and total bytes of the volume a path is on.
+    volume: fn(&Path) -> Option<(u64, u64)>,
     /// Counts the reservations given back: a reservation whose file landed while another request read the folder is
     /// counted by neither the folder it read nor the pending bytes it then sees, so that request reads again.
     released: AtomicU64,
@@ -159,13 +190,19 @@ fn stores() -> MutexGuard<'static, HashMap<PathBuf, Arc<UploadStore>>> {
     STORES.relock()
 }
 
+/// Where the uploads of this `userData` are.
+pub fn folder(user_data: &Path) -> PathBuf {
+    resolve(&user_data.join(FOLDER))
+}
+
 /// The one store of this `userData` in the process.
 pub fn open(user_data: &Path) -> Arc<UploadStore> {
-    let root = resolve(&user_data.join(FOLDER));
+    let root = folder(user_data);
     Arc::clone(stores().entry(root.clone()).or_insert_with(|| {
         Arc::new(UploadStore {
             inner: Arc::new(Inner {
                 root,
+                volume: crate::disk::volume_space,
                 pending: Mutex::default(),
                 released: AtomicU64::new(0),
                 bodies: AtomicUsize::new(0),
@@ -314,22 +351,29 @@ impl Room {
 struct Reserved {
     inner: Arc<Inner>,
     device: String,
-    bytes: u64,
+    held: Held,
+}
+
+impl Reserved {
+    /// `bytes` more of what is held are in the file, so the disk's free space no longer counts them.
+    fn wrote(&mut self, bytes: u64) {
+        self.held.written += bytes;
+        if let Some(all) = self.inner.pending.relock().get_mut(&self.device) {
+            all.written += bytes;
+        }
+    }
 }
 
 impl Drop for Reserved {
     fn drop(&mut self) {
         let mut pending = self.inner.pending.relock();
         self.inner.released.fetch_add(1, Ordering::SeqCst);
-        let left = pending
-            .get(&self.device)
-            .copied()
-            .unwrap_or(0)
-            .saturating_sub(self.bytes);
-        if left > 0 {
-            pending.insert(self.device.clone(), left);
-        } else {
-            pending.remove(&self.device);
+        if let Some(all) = pending.get_mut(&self.device) {
+            all.bytes = all.bytes.saturating_sub(self.held.bytes);
+            all.written = all.written.saturating_sub(self.held.written);
+            if all.bytes == 0 {
+                pending.remove(&self.device);
+            }
         }
     }
 }
@@ -498,8 +542,8 @@ impl Draft {
         if size > self.room.bytes {
             return Err(self.room.refusal());
         }
-        if size > self.reserved.bytes {
-            let more = size - self.reserved.bytes;
+        if size > self.reserved.held.bytes {
+            let more = size - self.reserved.held.bytes;
             let room = self
                 .store
                 .hold(&self.reserved.device, self.limits, self.now, |room| {
@@ -510,7 +554,7 @@ impl Draft {
                     }
                 })
                 .await?;
-            self.reserved.bytes = size;
+            self.reserved.held.bytes = size;
             self.room = Room {
                 bytes: size + (room.bytes - more),
                 ..room
@@ -523,6 +567,7 @@ impl Draft {
             .await
             .map_err(|error| io_failure(&error))?;
         self.file = Some(file);
+        self.reserved.wrote(size - self.size);
         self.size = size;
         Ok(())
     }
@@ -599,8 +644,8 @@ impl UploadStore {
                 .all(|part| matches!(part, Component::Normal(_)))
     }
 
-    /// Holds what `want` asks of the room the device has left, counting its files on disk and what its other uploads
-    /// in flight hold; answers with that room.
+    /// Holds what `want` asks of the room the device has left, counting its files on disk, what its other uploads in
+    /// flight hold, and what every other device's hold of the disk; answers with that room.
     async fn hold(
         &self,
         device: &str,
@@ -608,33 +653,47 @@ impl UploadStore {
         now: i64,
         want: impl FnOnce(Room) -> Result<u64, UploadFailure>,
     ) -> Result<Room, UploadFailure> {
-        let (mut pending, live, share) = loop {
-            let seen = self.inner.released.load(Ordering::SeqCst);
+        let (mut pending, live, volume, written) = loop {
+            let (seen, written) = {
+                let pending = self.inner.pending.relock();
+                // Before the disk is read: what is written meanwhile then counts twice, never not at all.
+                (self.inner.released.load(Ordering::SeqCst), pending.clone())
+            };
             let inner = Arc::clone(&self.inner);
             let name = device.to_owned();
-            let (live, share) = blocking(move || {
+            let (live, volume) = blocking(move || {
                 let live = inner.live_bytes(&name, now, limits.ttl_ms);
                 // The store's folder may not exist yet.
-                let volume = inner
-                    .root
-                    .ancestors()
-                    .find_map(crate::disk::volume_space)
-                    .map_or(UNCAPPED, |(free, total)| allowance(free, total, live));
-                (live, volume)
+                (live, inner.root.ancestors().find_map(inner.volume))
             })
             .await;
             let pending = self.inner.pending.relock();
             if self.inner.released.load(Ordering::SeqCst) == seen {
-                break (pending, live, share);
+                break (pending, live, volume, written);
             }
         };
-        let used = live + pending.get(device).copied().unwrap_or(0);
+        let unwritten = |of: &str| {
+            let held = pending.get(of).map_or(0, |held| held.bytes);
+            held.saturating_sub(written.get(of).map_or(0, |held| held.written))
+        };
+        let used = live + pending.get(device).map_or(0, |held| held.bytes);
+        let day = limits.daily_max.saturating_sub(used);
+        let disk = volume.map_or(UNCAPPED, |(free, total)| {
+            let others = pending.keys().filter(|other| *other != device);
+            let disk = Disk {
+                free,
+                total,
+                own: unwritten(device),
+                others: others.map(|other| unwritten(other)).sum(),
+            };
+            allowance(disk, used)
+        });
         let room = Room {
-            bytes: limits.daily_max.min(share).saturating_sub(used),
-            disk: share < limits.daily_max,
+            bytes: day.min(disk),
+            disk: disk < day,
         };
         let bytes = want(room)?;
-        *pending.entry(device.to_owned()).or_insert(0) += bytes;
+        pending.entry(device.to_owned()).or_default().bytes += bytes;
         Ok(room)
     }
 
@@ -651,7 +710,7 @@ impl UploadStore {
         let mut reserved = Reserved {
             inner: Arc::clone(&self.inner),
             device: device.to_owned(),
-            bytes: 0,
+            held: Held::default(),
         };
         let room = self
             .hold(device, limits, now, |room| {
@@ -664,7 +723,7 @@ impl UploadStore {
                 }
             })
             .await?;
-        reserved.bytes = expected;
+        reserved.held.bytes = expected;
         let folder = self.inner.device_dir(device).join(uuid());
         let partial = folder.join(PARTIAL);
         let made = folder.clone();
@@ -1033,6 +1092,9 @@ impl Form {
                         .iter()
                         .take_while(|byte| matches!(byte, b' ' | b'\t'))
                         .count();
+                    if blank > DELIMITER_BLANKS_MAX {
+                        return Err(());
+                    }
                     match self.held.get(blank..).unwrap_or_default() {
                         [b'\r', b'\n', ..] => {
                             self.held.drain(..blank + 2);
@@ -1053,9 +1115,9 @@ impl Form {
                     } else {
                         return Ok(events);
                     };
+                    self.skip(end)?;
                     let entry = entry_of(&self.held[..length])?;
                     self.held.drain(..end);
-                    self.skip(end)?;
                     let mut file = false;
                     if entry.0 == "file" && !self.met {
                         self.met = true;
@@ -1308,6 +1370,8 @@ mod tests {
         }
     }
 
+    const GIB: u64 = 1024 * 1024 * 1024;
+
     const SMALL: Limits = Limits {
         file_max: 1000,
         daily_max: 2500,
@@ -1548,6 +1612,7 @@ mod tests {
         let restarted = UploadStore {
             inner: Arc::new(Inner {
                 root: store.inner.root.clone(),
+                volume: store.inner.volume,
                 pending: Mutex::default(),
                 released: AtomicU64::new(0),
                 bodies: AtomicUsize::new(0),
@@ -1839,12 +1904,124 @@ mod tests {
     }
 
     #[test]
+    fn what_follows_a_delimiter_cannot_grow_without_end() {
+        let start = |first: &[u8]| {
+            let mut form = Form::new("multipart/form-data; boundary=b").unwrap();
+            form.push(first).map(|_| form)
+        };
+        // A few blanks are allowed, as the format says.
+        let mut form = start(b"--b \t").unwrap();
+        form.push(b" \r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\nx")
+            .unwrap();
+        let chunk = [b' '; 512];
+        let mut form = start(b"--b").unwrap();
+        assert!((0..3).any(|_| form.push(&chunk).is_err()));
+        assert!(form.held.len() <= DELIMITER_BLANKS_MAX + chunk.len());
+        assert!(start(&[b"--b".as_slice(), &[b'\t'; 4096], b"\r\n"].concat()).is_err());
+        // Nor can an entry's headers, ended or not.
+        let headers = [b"--b\r\nX: ".as_slice(), &[b'x'; 70 * 1024]].concat();
+        assert!(start(&headers).is_err());
+        assert!(start(&[&headers, b"\r\n\r\n".as_slice()].concat()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_body_of_blanks_is_refused_before_it_ends() {
+        let scratch = Scratch::new();
+        let store = open(&scratch.0);
+        let mut body = b"--b".to_vec();
+        body.resize(4096, b' ');
+        let refused = receive(
+            &store,
+            "dev1",
+            ("multipart/form-data; boundary=b".into(), body),
+            false,
+        )
+        .await;
+        assert_eq!(status(&refused), 400);
+    }
+
+    #[test]
     fn a_device_never_gets_the_disk_and_a_small_file_still_fits_a_full_one() {
-        const GIB: u64 = 1024 * 1024 * 1024;
-        assert_eq!(allowance(102 * GIB, 500 * GIB, 0), 50 * GIB);
-        // What it already sent counts in its half, so the share does not shrink as it sends.
-        assert_eq!(allowance(82 * GIB, 500 * GIB, 20 * GIB), 50 * GIB);
-        assert_eq!(allowance(GIB / 4, 500 * GIB, 0), DEVICE_DAILY_MIN_BYTES);
+        let room = |free, own, others, mine| {
+            let disk = Disk {
+                free,
+                total: 500 * GIB,
+                own,
+                others,
+            };
+            allowance(disk, mine)
+        };
+        assert_eq!(room(102 * GIB, 0, 0, 0), 50 * GIB);
+        // What it already sent counts in its half, so the share does not shrink as it sends, written or on its way.
+        assert_eq!(room(82 * GIB, 0, 0, 20 * GIB), 30 * GIB);
+        assert_eq!(room(102 * GIB, 20 * GIB, 0, 20 * GIB), 30 * GIB);
+        // What another device's upload still has to write is not there to give.
+        assert_eq!(room(102 * GIB, 0, 60 * GIB, 0), 20 * GIB);
+        assert_eq!(room(102 * GIB, 0, 200 * GIB, 0), 0);
+        // On a full disk small files go through, together and never to its end.
+        assert_eq!(room(GIB, 0, 0, 0), SMALL_BYTES);
+        assert_eq!(room(GIB, 0, SMALL_BYTES / 2, 0), SMALL_BYTES / 2);
+        assert_eq!(room(GIB, 0, SMALL_BYTES, 0), 0);
+        assert_eq!(room(GIB / 4, 0, 0, 0), GIB / 8);
+        assert_eq!(room(0, 0, 0, 0), 0);
+    }
+
+    /// A store on a disk of 100 GiB with 10 GiB free, of which 1 GiB is kept for everything else.
+    fn on_a_small_disk(scratch: &Scratch) -> UploadStore {
+        UploadStore {
+            inner: Arc::new(Inner {
+                root: folder(&scratch.0),
+                volume: |_| Some((10 * GIB, 100 * GIB)),
+                pending: Mutex::default(),
+                released: AtomicU64::new(0),
+                bodies: AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn devices_uploading_at_once_cannot_together_reserve_more_than_the_disk_has() {
+        let scratch = Scratch::new();
+        let store = on_a_small_disk(&scratch);
+        // Each alone may hold 4.5 GiB.
+        let begun = futures_join(
+            (0..6)
+                .map(|index| {
+                    let store = store.clone();
+                    tokio::spawn(async move {
+                        let device = format!("dev{index}");
+                        store
+                            .begin(now_ms(), Limits::default(), &device, "a.mov", 4 * GIB)
+                            .await
+                    })
+                })
+                .collect(),
+        )
+        .await;
+        for refused in begun.iter().filter(|begun| begun.is_err()) {
+            assert_eq!(status(refused), 507);
+        }
+        let held = |store: &UploadStore| -> u64 {
+            let pending = store.inner.pending.relock();
+            pending.values().map(|held| held.bytes).sum()
+        };
+        assert_eq!(held(&store), 4 * GIB, "the second would need 4 of 5 GiB");
+        // A growing upload meets the same room as a declared one.
+        let mut growing = store
+            .begin(now_ms(), Limits::default(), "growing", "b.mov", 0)
+            .await
+            .fine();
+        assert_eq!(growing.room.bytes, 5 * GIB / 2);
+        growing.write(vec![1; 1000]).await.fine();
+        assert_eq!(held(&store), 4 * GIB + 1000);
+        drop(growing);
+        // Given back, it is there for the next device.
+        drop(begun);
+        assert_eq!(held(&store), 0);
+        store
+            .begin(now_ms(), Limits::default(), "late", "c.mov", 4 * GIB)
+            .await
+            .fine();
     }
 
     #[tokio::test]
@@ -1857,7 +2034,9 @@ mod tests {
             .await
             .fine();
         draft.write(vec![1; 600]).await.fine();
-        assert_eq!(store.inner.pending.relock()["dev1"], 600);
+        let held = store.inner.pending.relock()["dev1"];
+        // The disk's free space already lacks what is written.
+        assert_eq!((held.bytes, held.written), (600, 600));
         assert_eq!(store.inner.live_bytes("dev1", now_ms(), TTL_MS), 0);
         assert_eq!(status(&draft.write(vec![1; 500]).await), 413);
         drop(draft);

@@ -219,7 +219,11 @@ export function useComposerSubmit({
 					return;
 				}
 				rememberHistoryImages(expandedMessage, images, attachments, historyBody);
-				holdMessage(originTab, { text: expandedMessage, images: images.map(image => image.content) });
+				holdMessage(
+					originTab,
+					{ text: expandedMessage, images: images.map(image => image.content) },
+					images.map(image => image.original),
+				);
 				clearSentDraft(attachments);
 				dropReferencedPastes(message);
 				return;

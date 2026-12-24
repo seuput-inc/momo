@@ -99,6 +99,25 @@ describe("intakeComposerFiles", () => {
 		expect(intake.rejected).toEqual([{ name: "empty.txt", reason: "empty" }]);
 	});
 
+	it("sends a 3D model written as text to the tab's computer, never as its text, here and on a paired one", async () => {
+		const models = [
+			new File(["solid bracket\nendsolid bracket\n"], "bracket.STL"),
+			new File(["v 0 0 0\n"], "crate.obj"),
+			new File(['{"asset":{"version":"2.0"}}'], "robot.gltf", { type: "model/gltf+json" }),
+			new File(["ply\nformat ascii 1.0\nend_header\n"], "room.ply"),
+		];
+		for (const remote of [false, true]) {
+			const intake = await intakeComposerFiles(models, {
+				...local({}),
+				remote,
+				sendToHost: async file => `/up/1/${file.name}`,
+			});
+			expect(intake.paths).toEqual(["/up/1/bracket.STL", "/up/1/crate.obj", "/up/1/robot.gltf", "/up/1/room.ply"]);
+			expect(intake.texts).toEqual([]);
+			expect(intake.rejected).toEqual([]);
+		}
+	});
+
 	it("attaches a picture it cannot read as one as a file, and an SVG as the text it is", async () => {
 		const heic = new File([new Uint8Array([0, 0, 0, 24])], "photo.heic", { type: "image/heic" });
 		const svg = new File(["<svg/>"], "logo.svg", { type: "image/svg+xml" });

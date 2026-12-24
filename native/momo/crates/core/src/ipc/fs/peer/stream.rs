@@ -4,11 +4,11 @@
 //! [`AHEAD`] are asked for while the player takes this one, and the last [`KEPT`] stay in memory for every player
 //! together, so a loop or a short seek back asks the host nothing.
 //!
-//! Every part goes through [`Transfer`], so it is refused once the window no longer shows the tab, and one whose file
-//! is no longer the size it was registered with ends the stream instead of mixing two files. A link that drops for a
+//! Every part goes through [`Transfer`], a kept one too, so it is refused once the window no longer shows the tab, and
+//! one whose file is no longer the size or the age it was registered with ends the stream instead of mixing two files. A link that drops for a
 //! moment is waited for ([`WAITS`]).
 use super::{Host, Transfer, failed, missing, read_bytes};
-use crate::fs::media::{self, OpenParams, PeerFile};
+use crate::fs::media::{self, OpenParams, PeerFile, PeerRange};
 use crate::ipc::IpcContext;
 use crate::server::{Fault, Registry, Reply};
 use crate::web::blobs::{MediaAnswer, MediaOpener};
@@ -17,6 +17,7 @@ use hyper::body::Bytes;
 use momo_base::relock::Relock;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{OnceCell, mpsc};
@@ -121,35 +122,66 @@ async fn fetch(host: &impl Host, file: &PeerFile, index: u64) -> Result<Bytes, F
     }
 }
 
-async fn part(url: &Arc<str>, file: &Arc<PeerFile>, index: u64) -> Result<Bytes, Fault> {
-    let (slot, _) = PARTS.slot(url, index);
-    let transfer = Transfer {
+fn transfer(file: &PeerFile) -> Transfer<'_> {
+    Transfer {
         device: &file.device,
         tab: &file.tab,
         window: Some(file.window),
-    };
-    slot.get_or_try_init(|| fetch(&transfer, file, index))
-        .await
-        .cloned()
+    }
+}
+
+/// A part, kept or from the host. A kept one asked nobody, so whether the window still shows the tab is asked here.
+async fn part(
+    host: &impl Host,
+    url: &Arc<str>,
+    file: &PeerFile,
+    index: u64,
+) -> Result<Bytes, Fault> {
+    let (slot, _) = PARTS.slot(url, index);
+    let bytes = slot
+        .get_or_try_init(|| fetch(host, file, index))
+        .await?
+        .clone();
+    host.shown().await?;
+    Ok(bytes)
 }
 
 /// The bytes from `offset` to the end of its part, at most `length`; the parts after it are asked for meanwhile.
 async fn read(url: &str, offset: u64, length: u64) -> Result<Bytes, Fault> {
-    let gone = || Fault::new("file_not_found", "The stream has ended");
-    let file = media::peer_file(url).ok_or_else(gone)?;
-    if offset >= file.size {
-        return Err(gone());
-    }
+    let file = streamed(url)?;
+    let bytes = cut(&transfer(&file), url, &file, offset, length).await?;
     let url: Arc<str> = url.into();
     let index = offset / PART;
-    let bytes = part(&url, &file, index).await?;
     for next in (index + 1..=index + AHEAD).filter(|next| next * PART < file.size) {
         let (slot, known) = PARTS.slot(&url, next);
         if !known && slot.get().is_none() {
             let (url, file) = (Arc::clone(&url), Arc::clone(&file));
-            tokio::spawn(async move { part(&url, &file, next).await });
+            tokio::spawn(async move { part(&transfer(&file), &url, &file, next).await });
         }
     }
+    Ok(bytes)
+}
+
+fn streamed(url: &str) -> Result<Arc<PeerFile>, Fault> {
+    media::peer_file(url).ok_or_else(ended)
+}
+
+fn ended() -> Fault {
+    Fault::new("file_not_found", "The stream has ended")
+}
+
+async fn cut(
+    host: &impl Host,
+    url: &str,
+    file: &PeerFile,
+    offset: u64,
+    length: u64,
+) -> Result<Bytes, Fault> {
+    if offset >= file.size {
+        return Err(ended());
+    }
+    let index = offset / PART;
+    let bytes = part(host, &url.into(), file, index).await?;
     let from = (offset - index * PART) as usize;
     let to = bytes.len().min(from.saturating_add(length as usize));
     Ok(bytes.slice(from.min(to)..to))
@@ -238,6 +270,31 @@ pub fn on_another_device() -> Value {
     json!({"ok":false,"error":"This file is on a paired device","code":"remote_path_native"})
 }
 
+/// A range's bytes one after another, until the first that is refused.
+fn parts<R>(
+    range: RangeInclusive<u64>,
+    read: impl Fn(u64, u64) -> R + Send + 'static,
+) -> mpsc::Receiver<Bytes>
+where
+    R: Future<Output = Result<Bytes, Fault>> + Send,
+{
+    // One part waits for the page; the parts after it are read ahead anyway.
+    let (sender, body) = mpsc::channel(1);
+    tokio::spawn(async move {
+        let (mut at, end) = range.into_inner();
+        while at <= end {
+            let Ok(bytes) = read(at, end - at + 1).await else {
+                break;
+            };
+            at += bytes.len() as u64;
+            if bytes.is_empty() || sender.send(bytes).await.is_err() {
+                break;
+            }
+        }
+    });
+    body
+}
+
 /// Serves a paired page's blob of a file on another paired computer.
 pub struct PeerMedia;
 
@@ -254,23 +311,16 @@ impl MediaOpener for PeerMedia {
                 method: "GET".into(),
                 range: range.map(str::to_owned),
             });
-            // One part waits for the page; the parts after it are read ahead anyway.
-            let (sender, body) = mpsc::channel(1);
-            if let Some(range) = opened.peer {
-                let url = url.to_owned();
-                tokio::spawn(async move {
-                    let mut at = range.start;
-                    while at <= range.end {
-                        let Ok(bytes) = read(&url, at, range.end - at + 1).await else {
-                            break;
-                        };
-                        at += bytes.len() as u64;
-                        if bytes.is_empty() || sender.send(bytes).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
+            let body = match opened.peer {
+                Some(PeerRange { start, end }) => {
+                    let url: Arc<str> = url.into();
+                    parts(start..=end, move |at, length| {
+                        let url = Arc::clone(&url);
+                        async move { read(&url, at, length).await }
+                    })
+                }
+                None => mpsc::channel(1).1,
+            };
             Some(MediaAnswer {
                 status: opened.status,
                 headers: opened
@@ -295,6 +345,7 @@ impl MediaOpener for PeerMedia {
 mod tests {
     use super::*;
     use crate::ipc::fs::peer::tests::{HostFn, slice};
+    use std::sync::atomic::AtomicBool;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn file(size: u64) -> PeerFile {
@@ -306,6 +357,43 @@ mod tests {
             size,
             modified: None,
         }
+    }
+
+    /// A host that is never asked, its tab shown or not.
+    struct Kept<'a>(&'a AtomicBool);
+
+    impl Host for Kept<'_> {
+        async fn shown(&self) -> Result<(), Fault> {
+            let shown = self.0.load(Ordering::SeqCst);
+            shown
+                .then_some(())
+                .ok_or_else(|| Fault::new("unknown_tab", "Tab not found"))
+        }
+
+        async fn request(&self, _: &str, _: Value, _: u64) -> Result<Value, Value> {
+            unreachable!("a kept part asks the host nothing")
+        }
+
+        fn knows(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_replaced_by_one_of_its_size_ends_the_stream() {
+        let modified = std::cell::Cell::new(1_700_000_000_000.25_f64);
+        let host = HostFn(|_, _: Value, _| {
+            let mut reply = slice(&[7; 5], 5);
+            reply["mtimeMs"] = modified.get().into();
+            std::future::ready(Ok(reply))
+        });
+        let known = PeerFile {
+            modified: Some(modified.get().to_bits()),
+            ..file(5)
+        };
+        assert_eq!(fetch(&host, &known, 0).await.unwrap(), vec![7; 5]);
+        modified.set(1_700_000_000_001.25);
+        assert_eq!(fetch(&host, &known, 0).await.unwrap_err().code, "changed");
     }
 
     #[tokio::test(start_paused = true)]
@@ -373,17 +461,34 @@ mod tests {
             PARTS.slot(&shared, index).0.set(bytes.into()).unwrap();
         }
         let range = format!("bytes={}-", PART - 10);
-        let mut answer = PeerMedia.open("t", &url, Some(&range)).await.unwrap();
+        let answer = PeerMedia.open("t", &url, Some(&range)).await.unwrap();
         assert_eq!(answer.status, 206);
         assert!(answer.headers.contains(&(
             "content-range".into(),
             format!("bytes {}-{}/{size}", PART - 10, size - 1)
         )));
+        let shows = Arc::new(AtomicBool::new(true));
+        let page = |range| {
+            let (url, shows) = (Arc::clone(&shared), Arc::clone(&shows));
+            parts(range, move |at, length| {
+                let (url, shows) = (Arc::clone(&url), Arc::clone(&shows));
+                async move {
+                    let file = streamed(&url)?;
+                    cut(&Kept(&shows), &url, &file, at, length).await
+                }
+            })
+        };
+        let mut body = page(PART - 10..=size - 1);
         let mut all = Vec::new();
-        while let Some(chunk) = answer.body.recv().await {
+        while let Some(chunk) = body.recv().await {
             all.extend_from_slice(&chunk);
         }
         assert_eq!(all, [vec![1; 10], vec![2; 100]].concat());
+        // The tab moved to another window: the old address gives nothing, not even what is kept here.
+        shows.store(false, Ordering::SeqCst);
+        assert!(page(0..=size - 1).recv().await.is_none());
+        let refused = read(&url, 0, 1).await.unwrap_err();
+        assert_eq!(refused.code, "unknown_tab", "no window shows this tab");
         PeerMedia.dropped(&url);
         assert!(media::peer_file(&url).is_none());
         assert_eq!(PeerMedia.open("t", &url, None).await.unwrap().status, 404);

@@ -8,6 +8,7 @@ import { UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
 import { FILE_DRAG_TYPE, readFileDrag } from "../../../lib/file-drag";
 import { trackFilePick } from "../../../lib/file-pick";
 import { useT } from "../../../lib/i18n";
+import { overLink } from "../../../lib/outbox-delivery";
 import { useComposerStore } from "../../../stores/composer";
 import { useHostView } from "../../../stores/remote";
 import { toast } from "../../../stores/toast";
@@ -133,14 +134,20 @@ export function useComposerAttach({
 		throw reason(failed, { reason: result.error ?? "" });
 	};
 
-	/** The full picture behind a smaller copy, on the tab's computer; its chip never shows (the picture is attached). */
+	/**
+	 * The full picture behind a smaller copy, on the tab's computer; its chip never shows (the picture is attached).
+	 * One the link cut, or that was attached while it was down, goes again once it is back.
+	 */
 	const keepOriginal = async (file: File): Promise<string> => {
-		const path = historyDevice === undefined ? await window.omp.fs.pathForFile(file) : "";
-		if (path) return path;
-		if (!runtimeTabId) throw new Error("no tab");
-		const result = await window.omp.fs.uploadToHost(runtimeTabId, file);
-		if (!result.path) throw result;
-		return result.path;
+		const send = async () => {
+			const path = historyDevice === undefined ? await window.omp.fs.pathForFile(file) : "";
+			if (path) return path;
+			if (!runtimeTabId) throw new Error("no tab");
+			const result = await window.omp.fs.uploadToHost(runtimeTabId, file);
+			if (!result.path) throw result;
+			return result.path;
+		};
+		return overLink(runtimeTabId, send);
 	};
 
 	/**

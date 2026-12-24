@@ -88,7 +88,7 @@ pub enum Range {
     Whole,
     /// It cannot be met (416).
     Invalid,
-    /// `start..=end`; `end` is -1 for a suffix of an empty body, as the TypeScript's arithmetic gave.
+    /// `start..=end`.
     Bytes { start: i64, end: i64 },
 }
 
@@ -114,7 +114,8 @@ pub fn parse_range(header: Option<&str>, size: u64) -> Range {
     let size_number = size as f64;
     if from.is_empty() {
         let suffix = number(to);
-        if suffix == 0.0 {
+        // An empty body has no last bytes, as `momo-media://` says of a file here (`fs/media.rs`).
+        if suffix == 0.0 || size == 0 {
             return Range::Invalid;
         }
         return Range::Bytes {
@@ -1188,11 +1189,7 @@ mod tests {
         assert_eq!(parse_range(Some("bytes=5-500"), 10), bytes(5, 9));
         assert_eq!(parse_range(Some("bytes=-500"), 10), bytes(0, 9));
         assert_eq!(parse_range(Some("  bytes=2-3 "), 10), bytes(2, 3));
-        assert_eq!(
-            parse_range(Some("bytes=-5"), 0),
-            bytes(0, -1),
-            "a suffix of an empty body, as the TypeScript gave"
-        );
+        assert_eq!(parse_range(Some("bytes=-5"), 0), Range::Invalid);
     }
 
     #[test]

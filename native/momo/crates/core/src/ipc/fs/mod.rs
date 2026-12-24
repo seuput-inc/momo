@@ -190,7 +190,7 @@ async fn peer_file_call(
 }
 
 async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::BinOutcome {
-    let p = payload(args);
+    let mut p = payload(args);
     // Keep ranges on the existing workspace-only binary channel. Each part rechecks
     // the caller's tab and fits a host.fs.readRange frame, even on the local path.
     let op = if let (Read::Binary, Some(range)) = (op, p.get("modelRange")) {
@@ -209,6 +209,12 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
             .as_u64()
             .filter(|n| *n <= max - length)
             .ok_or_else(invalid)?;
+        let model = range.get("model").cloned();
+        // The model a texture or buffer belongs to: the file must really be in its folder.
+        p.as_object_mut().and_then(|fields| fields.remove("beside"));
+        if let Some(model) = model {
+            p["beside"] = model;
+        }
         Read::Range { offset, length }
     } else {
         op
@@ -223,7 +229,8 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
                 Read::List => &["path", "maxDepth", "maxEntries", "filters"],
                 Read::Text | Read::Binary => &["path", "maxBytes"],
                 Read::Image => &["path", "shown"],
-                Read::Stat | Read::Range { .. } => &["path"],
+                Read::Range { .. } => &["path", "beside"],
+                Read::Stat => &["path"],
             };
             let mut request = Value::Object(
                 fields
@@ -539,6 +546,13 @@ pub(super) fn media_stream(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let p = payload(args);
         let root = match workspace(&ctx, p["tabId"].as_str()).await? {
+            // As in `read_file`: a detached tab may have been a paired computer's, whose absolute path is not ours.
+            Workspace::Local(None) if p["tabId"].is_string() => {
+                return Ok(Some(workspace::failure(Fault::new(
+                    "unknown_tab",
+                    "Tab not found",
+                ))));
+            }
             Workspace::Local(root) => root,
             Workspace::Remote { device, tab_id } => {
                 return peer::media_stream(&ctx, &device, &tab_id, &p["path"])
@@ -700,16 +714,31 @@ fn attachment(data: &Value, mut bytes: Vec<u8>) -> Option<Vec<u8>> {
 static CLAIMS: LazyLock<Mutex<HashMap<String, crate::web::uploads::Claimed>>> =
     LazyLock::new(Mutex::default);
 
-pub(crate) fn claim_upload(claimed: crate::web::uploads::Claimed) -> String {
+pub(crate) fn claim_upload(claimed: crate::web::uploads::Claimed) -> Claim {
     let name = crate::web::uploads::uuid();
     CLAIMS.relock().insert(name.clone(), claimed);
-    name
+    Claim(name)
 }
 
-/// A claim whose call ended without reading it.
-pub(crate) fn drop_claim(name: &str) {
-    let claimed = CLAIMS.relock().remove(name);
-    drop(claimed);
+#[cfg(test)]
+pub(crate) fn claimed(name: &str) -> bool {
+    CLAIMS.relock().contains_key(name)
+}
+
+/// A claim named to a call. One the call did not take, for any reason, goes with this.
+pub(crate) struct Claim(String);
+
+impl Claim {
+    pub(crate) fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let claimed = CLAIMS.relock().remove(&self.0);
+        drop(claimed);
+    }
 }
 
 /// A file attached here goes to the store on the computer the tab runs on. `data` carries it whole, or one part of it

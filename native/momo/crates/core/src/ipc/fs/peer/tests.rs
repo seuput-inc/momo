@@ -8,6 +8,10 @@ where
     F: Fn(String, Value, u64) -> R,
     R: Future<Output = Result<Value, Value>>,
 {
+    async fn shown(&self) -> Result<(), Fault> {
+        Ok(())
+    }
+
     async fn request(&self, method: &str, params: Value, timeout: u64) -> Result<Value, Value> {
         (self.0)(method.into(), params, timeout).await
     }
@@ -31,6 +35,10 @@ async fn decode_validates_binary_replies_and_only_forwards_known_codes_and_field
     assert!(meta.get("data").is_none());
     meta["data"] = json!("AAEC");
     assert_eq!(meta, good);
+    let mut dated = good.clone();
+    dated["mtimeMs"] = json!(1_700_000_000_123.5);
+    let (meta, _) = read(dated).await.unwrap();
+    assert_eq!(meta["mtimeMs"], 1_700_000_000_123.5);
     let mut newer = good.clone();
     newer["code"] = json!("from_a_newer_host");
     newer["extra"] = json!("extra");
@@ -48,6 +56,7 @@ async fn decode_validates_binary_replies_and_only_forwards_known_codes_and_field
         ("ok", Value::Null),
         ("code", json!(false)),
         ("error", json!(5)),
+        ("mtimeMs", json!("yesterday")),
     ] {
         let mut bad = good.clone();
         bad[key] = v;

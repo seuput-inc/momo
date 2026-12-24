@@ -523,8 +523,12 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			...shared.fs,
 			pathForFile,
 			uploadToHost,
-			readModelRange: (path, offset, length, tabId) =>
-				readBytes(C.FS_READ_BINARY, [{ path, tabId, modelRange: { offset, length } }], true),
+			readModelRange: (path, offset, length, tabId, model) =>
+				readBytes(
+					C.FS_READ_BINARY,
+					[{ path, tabId, modelRange: { offset, length, ...(model !== undefined && { model }) } }],
+					true,
+				),
 		},
 	};
 
