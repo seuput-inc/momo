@@ -103,7 +103,17 @@ for (const shell of ["desktop", "phone"] as const)
 					);
 					await page.locator("[data-bot-questions-bar]").click({ timeout: 90_000 });
 					const card = page.locator('[data-bot-question-card="ask-7"]');
-					if (!(await card.isVisible())) await page.locator("[data-bot-question-next]").click();
+					// The card's chunk may still be loading; the bar opens the first item's card, the pager goes on to ours.
+					const shown = page.locator("[data-bot-question-card]");
+					await expect(shown).toBeVisible();
+					if ((await shown.getAttribute("data-bot-question-card")) !== "ask-7")
+						await page.locator("[data-bot-question-next]").click();
+					await expect(card).toBeVisible();
+					/** Nothing on the page reaches past its side. */
+					const fits = () =>
+						expect
+							.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+							.toBe(true);
 					const box = card.locator("textarea");
 					const [first, second, third] = WRITTEN[lang];
 					/** The step is shown with its words and check, and the card's own motion is over. */
@@ -113,6 +123,8 @@ for (const shell of ["desktop", "phone"] as const)
 						const tab = card.locator(`[data-ask-step="${step}"]`);
 						await expect(tab).toHaveAttribute("aria-selected", "true");
 						await expect(tab.locator("svg")).toBeVisible();
+						await fits();
+						expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
 						await card.evaluate(async node => {
 							await document.fonts.ready;
 							const ending = node
@@ -146,8 +158,7 @@ for (const shell of ["desktop", "phone"] as const)
 					await expect(row.locator('[data-answer-step="1"] textarea')).toBeInViewport();
 					await expect(page.locator("[data-inbox-send]")).toContainText("2");
 					await shoot("inbox-open");
-					// The card never leaves the screen sideways.
-					expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+					await fits();
 				} finally {
 					await context.close();
 				}

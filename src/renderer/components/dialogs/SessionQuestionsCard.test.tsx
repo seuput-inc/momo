@@ -617,6 +617,47 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 		expect(host.answered.map(entry => entry.text)).toEqual(["Which region? → ap\nWhich checks? → pairing"]);
 	});
 
+	it("leaves the answers to a replaced inbox question out of the open ones and reports the change", async () => {
+		const q1 = makeItem("q1", 1, { question: SEVERAL });
+		const q2 = makeItem("q2", 2, { question: { ...SEVERAL, id: 32 } });
+		const host = setupHost({ bots: [bot], items: [q1, q2] });
+		await mountTree(<QuestionInbox />);
+		const row = (id: string) => document.querySelector(`[data-item-id="${id}"]`);
+		const send = () => document.querySelector("[data-inbox-send]");
+		await type(row("q1")?.querySelector<HTMLTextAreaElement>("textarea") ?? null, "old answer");
+		await type(row("q2")?.querySelector<HTMLTextAreaElement>("textarea") ?? null, "ap");
+		await act(async () => {
+			const replaced = { ...q1, question: { ...SEVERAL, id: 41 } };
+			useBotsStore.setState({ state: { bots: [bot], items: [replaced, q2] } });
+		});
+		expect(row("q1")?.textContent).toContain("The question changed.");
+
+		// Only q2's own two are open, and Send leads there, not to the question q1 asks now.
+		await click(send());
+		expect(send()?.textContent).toBe("2 unanswered · Send anyway");
+		expect(row("q1")?.querySelector("[data-answer-step]")?.getAttribute("data-answer-step")).toBe("0");
+		expect(row("q2")?.querySelector("[data-answer-step]")?.getAttribute("data-answer-step")).toBe("1");
+		settle();
+		await click(send());
+		expect(host.answered.map(entry => entry.id)).toEqual(["q2"]);
+		expect(document.querySelectorAll('[data-inbox-outcome="changed"]')).toHaveLength(1);
+		expect(document.querySelectorAll('[data-inbox-outcome="sent"]')).toHaveLength(1);
+	});
+
+	it("sends without a second press when only a replaced inbox question was left open", async () => {
+		const q1 = makeItem("q1", 1, { question: SEVERAL });
+		const host = setupHost({ bots: [bot], items: [q1] });
+		await mountTree(<QuestionInbox />);
+		await type(document.querySelector<HTMLTextAreaElement>('[data-item-id="q1"] textarea'), "old answer");
+		await act(async () => {
+			const replaced = { ...q1, question: { ...SEVERAL, id: 41 } };
+			useBotsStore.setState({ state: { bots: [bot], items: [replaced] } });
+		});
+		await click(document.querySelector("[data-inbox-send]"));
+		expect(host.answered).toEqual([]);
+		expect(document.querySelectorAll('[data-inbox-outcome="changed"]')).toHaveLength(1);
+	});
+
 	it("sends a fully answered inbox ask at the first press", async () => {
 		const host = setupHost({ bots: [bot], items: [makeItem("q2", 2)] });
 		await mountTree(<QuestionInbox />);

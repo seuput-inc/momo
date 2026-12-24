@@ -73,6 +73,23 @@ it("reads answers an older version held, where a string that names an option was
 	expect(heldAnswers("i", 1, [ONE])).toEqual([null]);
 });
 
+it("reads picks held beside words by an older version, without the options since dropped", async () => {
+	const both = { picks: ["smoke", "gone"], text: "full" };
+	stored.set("bot-item-answers:i:1", JSON.stringify([both, { picks: [], text: "mine" }, { picks: "smoke" }]));
+	const { heldAnswers } = await openPage();
+	expect(heldAnswers("i", 1, [MANY, MANY, MANY])).toEqual([{ picks: ["smoke"], text: "full" }, "mine", null]);
+});
+
+it("never brings back answers older than a month, and drops them as they are read", async () => {
+	const { holdAnswers, heldAnswers } = await openPage();
+	holdAnswers("i", 1, ["words"]);
+	vi.setSystemTime(Date.parse(at) + 30 * DAY);
+	expect(heldAnswers("i", 1, [ONE])).toEqual(["words"]);
+	vi.setSystemTime(Date.parse(at) + 31 * DAY);
+	expect(heldAnswers("i", 1, [ONE])).toEqual([null]);
+	expect(stored.size).toBe(0);
+});
+
 it("drops the answers of an ask that was answered, replaced, closed or removed, and only those", async () => {
 	const { holdAnswers, push } = await openPage();
 	for (const id of ["open", "answered", "replaced", "closed", "removed"]) holdAnswers(id, 1, ["words"]);

@@ -173,10 +173,17 @@ export function QuestionInbox() {
 	const reviewHeading = useRef<HTMLHeadingElement>(null);
 	const resultsHeading = useRef<HTMLHeadingElement>(null);
 	const ready = drafts.filter(draft => answersText(draft.question, draft.answers));
-	const partial = ready.filter(draft => {
-		const { count, total } = answerProgress(draft.question, draft.answers);
-		return count < total;
-	});
+	/**
+	 * Answers that leave some of their ask's questions open, in the page's order. Only those to the question asked now:
+	 * the ones to a question replaced meanwhile are sent as they are, and the host's refusal says it changed.
+	 */
+	const partial = rows.flatMap(row =>
+		ready.filter(draft => {
+			if (row.source !== "item" || draft.key !== row.key || draft.question.id !== row.item.question.id) return false;
+			const { count, total } = answerProgress(draft.question, draft.answers);
+			return count < total;
+		}),
+	);
 	const open = partial.reduce((sum, draft) => {
 		const { count, total } = answerProgress(draft.question, draft.answers);
 		return sum + total - count;
@@ -211,7 +218,7 @@ export function QuestionInbox() {
 	/** Opens the first question left without an answer. */
 	const showOpen = () => {
 		setShownOpen(drafts);
-		const draft = rows.flatMap(row => partial.filter(entry => entry.key === row.key))[0];
+		const [draft] = partial;
 		if (!draft) return;
 		const step = decisionsOf(draft.question).findIndex((_, at) => !answerWords(draft.answers[at] ?? null));
 		const row = [...(inbox.current?.querySelectorAll("[data-question-key]") ?? [])].find(

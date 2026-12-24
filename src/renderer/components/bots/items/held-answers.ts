@@ -46,12 +46,15 @@ function heldAt(key: string): number | undefined {
 	}
 }
 
+/** Past the age limit. Answers held before they were dated have no age to go by. */
+const expired = (at: number | undefined) => at !== undefined && Date.now() - at > HELD_MS;
+
 /** Before a new ask is held: its item's earlier asks, the expired ones and the oldest over the cap go. */
 function makeRoomToHold(item: string): void {
 	const kept: { key: string; at: number }[] = [];
 	for (const key of [...allHeldKeys()]) {
 		const at = heldAt(key);
-		if (heldAsk(key).item === item || (at !== undefined && Date.now() - at > HELD_MS)) dropHeld(key);
+		if (heldAsk(key).item === item || expired(at)) dropHeld(key);
 		// Answers held before they were dated count as the oldest.
 		else kept.push({ key, at: at ?? 0 });
 	}
@@ -61,12 +64,20 @@ function makeRoomToHold(item: string): void {
 const heldAnswer = z.nullable(z.object({ selected: z.array(z.string()), other: z.string() }));
 const heldRecord = z.object({ at: z.number(), answers: z.array(heldAnswer) });
 
-/** Answers held before picks and words were told apart: a string that names an option was a pick. */
+const legacyBoth = z.object({ picks: z.array(z.string()), text: z.string() });
+
+/** Answers held before picks and words were always told apart: a string that names an option was a pick. */
 function legacyAnswer(answer: unknown, { options, multi }: ItemDecision): DecisionAnswer {
 	if (Array.isArray(answer))
 		return answerOf(
 			answer.filter(pick => options.includes(pick)),
 			"",
+		);
+	const both = legacyBoth.safeParse(answer);
+	if (both.success)
+		return answerOf(
+			both.data.picks.filter(pick => options.includes(pick)),
+			both.data.text,
 		);
 	if (typeof answer !== "string" || !answer) return null;
 	if (options.includes(answer)) return [answer];
@@ -76,8 +87,10 @@ function legacyAnswer(answer: unknown, { options, multi }: ItemDecision): Decisi
 
 /** The answers held on this device for `question` of `item`, one per question line (null: none). */
 export function heldAnswers(item: string, question: number, decisions: readonly ItemDecision[]): DecisionAnswer[] {
+	const key = heldKey(item, question);
 	try {
-		const raw: unknown = JSON.parse(localStorage.getItem(heldKey(item, question)) ?? "[]");
+		if (expired(heldAt(key))) dropHeld(key);
+		const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
 		if (Array.isArray(raw)) return decisions.map((decision, index) => legacyAnswer(raw[index], decision));
 		const { answers } = heldRecord.parse(raw);
 		return decisions.map(({ options }, index) => {
