@@ -4849,6 +4849,35 @@ fn a_lookup_reads_an_owners_file_from_the_disk_once() {
     assert!(pool.find_owner(None, "./chat.jsonl").is_none());
 }
 
+/// A link in an owned path that leads to another folder once the tab says its file again: the tab owns the file it leads
+/// to, and the one it left has no owner.
+#[cfg(unix)]
+#[test]
+fn an_owner_said_again_follows_its_link_to_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let alias = dir.path().join("alias");
+    let files = ["a", "b"].map(|name| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("chat.jsonl"), "{}\n").unwrap();
+        folder.join("chat.jsonl").to_string_lossy().into_owned()
+    });
+    let held = alias.join("chat.jsonl").to_string_lossy().into_owned();
+    let mut pool = super::state::Pool::default();
+    let owned = |pool: &super::state::Pool| {
+        files
+            .each_ref()
+            .map(|file| pool.find_owner(None, file).is_some())
+    };
+    std::os::unix::fs::symlink(dir.path().join("a"), &alias).unwrap();
+    pool.own_session(held.clone(), "t".into(), 1);
+    assert_eq!(owned(&pool), [true, false]);
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("b"), &alias).unwrap();
+    pool.own_session(held, "t".into(), 1);
+    assert_eq!(owned(&pool), [false, true]);
+}
+
 #[tokio::test]
 async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_before_agent_start() {
     let mut main = Main::start(json!({})).await;

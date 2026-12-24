@@ -600,8 +600,22 @@ pub(super) struct Window {
 pub(super) struct Owner {
     pub tab_id: String,
     pub win_id: i64,
-    /// The owned local file with its links resolved, read from the disk once, by the first lookup that needs it.
-    real: std::cell::OnceCell<String>,
+    /// The owned local file with its links resolved, as the first lookup that needed it read it from the disk.
+    real: std::cell::RefCell<Option<String>>,
+    /// The tab said its file (again) since that read: a link in its path may lead elsewhere by now.
+    said: std::cell::Cell<bool>,
+}
+
+impl Owner {
+    /// Whether the file owned as `key` is `target` once its links are resolved. A path that leads nowhere now is still
+    /// the file it was.
+    fn is_file(&self, key: &str, target: &str) -> bool {
+        let mut real = self.real.borrow_mut();
+        if self.said.replace(false) && (real.is_none() || std::path::Path::new(key).exists()) {
+            *real = Some(canonical_local_path_key(key));
+        }
+        real.as_deref() == Some(target)
+    }
 }
 
 /// A request a shared tab answered: the tab and the answering window (none for a device: nobody's later answer wins).
@@ -770,7 +784,7 @@ impl Pool {
 
     /// Tab `tab_id` of window `win_id` owns the session `key` names (`owner_key`).
     pub(super) fn own_session(&mut self, key: String, tab_id: String, win_id: i64) {
-        // A tab says its file again on every status: what the disk said of it stays.
+        // A tab says its file again on every status: the next lookup alone reads the disk for it, once.
         let real = self.session_owners.get(&key).map(|held| held.real.clone());
         self.session_owners.insert(
             key,
@@ -778,6 +792,7 @@ impl Pool {
                 tab_id,
                 win_id,
                 real: real.unwrap_or_default(),
+                said: true.into(),
             },
         );
     }
@@ -789,7 +804,8 @@ impl Pool {
     ///
     /// Every open asks three times, on the pool's one thread: it resolved the links of every tab's file each time, so an
     /// open took longer with each tab held, and all of them waited on one slow volume (#1009). A name that is no path
-    /// (a native id, a catalog reference) has no other spelling, and an owner's file is resolved once.
+    /// (a native id, a catalog reference) has no other spelling, and an owner's file is resolved once per time its tab
+    /// says it.
     pub(super) fn find_owner(
         &self,
         device: Option<&str>,
@@ -822,9 +838,7 @@ impl Pool {
         self.session_owners
             .iter()
             .find(|(key, owner)| {
-                !key.contains('\0')
-                    && names_file(key)
-                    && *owner.real.get_or_init(|| canonical_local_path_key(key)) == target
+                !key.contains('\0') && names_file(key) && owner.is_file(key, &target)
             })
             .map(|(key, owner)| (key.clone(), owner))
     }
@@ -1211,12 +1225,12 @@ impl Pool {
     }
 }
 
-/// F-OWN key: the same path on another device is another file.
 /// Whether a session goes by a file's path, in this computer's or a Windows spelling, rather than by an id.
 fn names_file(session: &str) -> bool {
     session.contains(['/', '\\'])
 }
 
+/// F-OWN key: the same path on another device is another file.
 pub(super) fn owner_key(device: Option<&str>, session_path: &str) -> String {
     match device {
         Some(device) if !device.is_empty() => format!("{device}\u{0}{session_path}"),
