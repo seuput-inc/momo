@@ -372,9 +372,14 @@ describe("session targets", () => {
 
 		it("stays within the limits when the pictures asked for after it left are never answered", async () => {
 			artwork.mockImplementation(() => new Promise(() => {}));
-			// The last answer is the one that goes over: no later one trims after it.
+			const answer = targets.getMockImplementation()!;
+			targets.mockImplementation(async (asked, device) => {
+				await new Promise(resolve => setTimeout(resolve, 10));
+				return answer(asked, device);
+			});
+			// The last answer is the one that goes over: nothing trims after it, the leaving view did before them all.
 			requestSessionTargets("host", rows.slice(0, 9 * SESSION_TARGET_BATCH))();
-			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(10);
 			expect(artwork.mock.calls.flatMap(([roots]) => roots).length).toBeGreaterThan(ARTWORKS_KEPT);
 			within();
 		});
