@@ -43,9 +43,11 @@ const { sessionRuntimeStore } = await import("../../../stores/session-runtime-co
 const { SidebarBotGroups } = await import("../../layout/sidebar/SidebarBotGroups");
 const { BotDialogs } = await import("../BotDialogs");
 const { useBotDialogs } = await import("../bot-launch");
-const { useBotPage } = await import("../bot-page");
+const { openPageTab, pageTabId, usePageTabs } = await import("../../../stores/page-tabs");
+const { useUiStore } = await import("../../../stores/ui");
 const { BotItems } = await import("../items/BotItems");
 const { BotRoom } = await import("./BotRoom");
+const { RoomPanel } = await import("./RoomPanel");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
 await Promise.all([import("../../dialogs/prompt/PromptSurface"), import("../../dialogs/prompt/QuestionCard")]);
@@ -94,8 +96,6 @@ const room = (over: Partial<Room> = {}): Room => ({
 	lastSeq: 0,
 	seen: {},
 	threads: { ada: "/s/ada-room.jsonl", rex: "/s/rex-room.jsonl" },
-	maxHandoffDepth: 2,
-	maxHandoffsPerTurn: 3,
 	...over,
 });
 
@@ -112,7 +112,15 @@ Reflect.set(window, "omp", {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
-		itemsV2: async () => ({ protocol: 2, kind: "seed", version: "desk.1", open: [], counts: {}, bots: [] }),
+		itemsV2: async () => ({
+			protocol: 2,
+			kind: "seed",
+			version: "desk.1",
+			open: [],
+			counts: {},
+			bots: answer.bots,
+			rooms: answer.rooms,
+		}),
 		onItemsV2Changed: () => () => {},
 	},
 	ui: { respondExtensionUi, submitWorkQuestion: respondExtensionUi },
@@ -165,7 +173,8 @@ afterEach(async () => {
 	for (const node of [...document.body.childNodes]) node.remove();
 	useBotsStore.getState().reset();
 	useBotDialogs.getState().close();
-	useBotPage.setState({ roomId: null });
+	usePageTabs.setState({ tabs: [], order: [] });
+	useUiStore.getState().closeDestination();
 	useTabsStore.setState({ tabs: [], activeTabId: null });
 	useHostedSessionsStore.setState({ summaries: {} });
 	for (const spy of [command, watchRoom, respondExtensionUi]) spy.mockClear();
@@ -438,13 +447,45 @@ describe("a member that asks somewhere else", () => {
 });
 
 describe("a room's members", () => {
-	it("open their own page from the header", async () => {
+	const showMembers = async (shown = room()) => {
+		useBotsStore.setState({ state: { ...answer, rooms: [shown] } });
+		await act(async () => openPageTab("room", shown.id));
+		await draw(<RoomPanel view="room-members" />);
+	};
+
+	it("open their home chat or their settings from the side panel", async () => {
+		await showMembers();
+		const rows = $$("[data-room-member]").map(row => row.getAttribute("data-room-member"));
+		expect(rows).toEqual(["ada", "rex", "mina"]);
+		await click(button("Rex settings"));
+		expect(usePageTabs.getState().tabs.at(-1)).toEqual({
+			id: "bot:rex",
+			kind: "bot",
+			key: "rex",
+			view: "settings",
+		});
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: "bot:rex" });
+		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("t-rex");
+		await act(async () => openPageTab("room", "r1"));
+		await click($('[data-room-member="rex"] button'));
+		expect(open.mock.calls[0][0]).toMatchObject({ botHome: { id: "rex", rotate: false } });
+		expect(useUiStore.getState().destination).toBe("session");
+	});
+
+	it("say what they do while they answer, beside who answers and Edit group", async () => {
+		await showMembers(room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] }));
+		expect($('[data-room-member="rex"]')?.textContent).toContain("Starting");
+		expect($('[data-room-member="ada"]')?.textContent).not.toContain("Starting");
+		await act(async () => handlers($("[data-room-mode]")).onChange({ target: { value: "all" } }));
+		expect(command.mock.calls).toEqual([[{ action: "roomUpdate", id: "r1", replyMode: "all" }]]);
+		await click(button("Edit group…"));
+		expect(useBotDialogs.getState().dialog).toEqual({ kind: "group", room: "r1" });
+	});
+
+	it("leave the room itself nothing but the chat: no header, no tabs of its own", async () => {
 		await draw(<BotRoom room={room()} />);
-		await click(button("Members"));
-		const items = $$('[role="menu"] button');
-		expect(items.map(entry => entry.textContent)).toEqual(["Ada", "Rex", "Mina", "Edit group…"]);
-		await click(items[1]);
-		expect(useBotPage.getState()).toMatchObject({ botId: "rex", tab: "items", roomId: null });
+		expect($$('[data-bot-room] [role="tab"], [data-bot-room] header')).toEqual([]);
+		expect($("[data-bot-room] .omp-composer-shell [data-bot-room-box]")).not.toBeNull();
 	});
 
 	it("have their project named on the group's items, and only where there is one", async () => {
@@ -478,6 +519,7 @@ describe("making and changing a group", () => {
 		act(async () => handlers($(`[data-bot-group-member="${id}"] input`)).onChange({ target: { checked } }));
 
 	it("opens New group from the sidebar and leads with the first bot picked", async () => {
+		useBotsStore.setState({ state: { ...answer, rooms: [room({ members: ["ada"] })] } });
 		await draw(
 			<>
 				<SidebarBotGroups entries={[]} member={() => null} rooms={[room()]} />
@@ -501,12 +543,84 @@ describe("making and changing a group", () => {
 					name: "Night crew",
 					bots: ["rex", "mina"],
 					replyMode: "bot:rex",
-					maxHandoffDepth: 2,
-					maxHandoffsPerTurn: 3,
 				},
 			],
 		]);
-		expect(useBotPage.getState().roomId).toBe("r2");
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: pageTabId("room", "r2") });
+	});
+
+	/** The choice `Who answers` shows, as a browser draws it: the option its value names. */
+	const leader = () => {
+		const value: unknown = Reflect.get(handlers($("[data-bot-group-mode]")), "value");
+		return $$("[data-bot-group-mode] option").find(option => option.getAttribute("value") === value)?.textContent;
+	};
+	const rename = (value: string) =>
+		act(async () =>
+			handlers($('[data-bot-group-dialog] input:not([type="checkbox"])')).onChange({ target: { value } }),
+		);
+	const lead = (value: string) =>
+		act(async () => handlers($("[data-bot-group-mode]")).onChange({ target: { value } }));
+
+	it("names the bot that leads, never the group, and every bot picked", async () => {
+		// The owner's case: a paired computer's bot has the very name the group gets.
+		const far = { ...bot("far", "Night crew"), device: "desk" };
+		const remote = [{ device: "desk", name: "Desktop", online: true, bots: [far], items: [] }];
+		useBotsStore.setState({ state: { ...answer, bots: [...BOTS, far], remote, rooms: [] } as never });
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group" } }));
+		await rename("Night crew");
+		await pick("rex", true);
+		await pick("mina", true);
+		expect(leader()).toBe("Rex first");
+		expect($("[data-bot-group-picked]")?.textContent).toBe("2 picked: Rex, Mina");
+		await lead("bot:mina");
+		expect(leader()).toBe("Mina first");
+		// That bot says whose it is, so it does not read as the group.
+		await pick("far", true);
+		await lead("bot:far");
+		expect(leader()).toBe("Night crew (Desktop) first");
+		expect($("[data-bot-group-picked]")?.textContent).toBe("3 picked: Rex, Mina, Night crew");
+		expect($$("[data-bot-group-dialog] select")).toHaveLength(1);
+		// Two to a row where there is room, one on a phone; a long name or specialty is cut inside its cell.
+		const cell = $('[data-bot-group-member="far"]');
+		expect(cell?.parentElement?.className).toMatch(/grid-cols-1.*sm:grid-cols-2/);
+		expect(cell?.className).toContain("min-w-0");
+		expect(cell?.querySelector(".truncate")?.textContent).toBe("Night crew");
+	});
+
+	it("offers only this group's bots and those in no group", async () => {
+		const offered = () => $$("[data-bot-group-member]").map(row => row.getAttribute("data-bot-group-member"));
+		const show = async (rooms: Room[], id?: string) => {
+			useBotsStore.setState({ state: { ...answer, bots: [...BOTS, bot("solo", "Solo")], rooms } });
+			await act(async () => useBotDialogs.setState({ dialog: { kind: "group", room: id } }));
+		};
+		const crew = room({ members: ["ada", "rex"] });
+		const other = room({ id: "r2", name: "Other", members: ["mina"] });
+		await draw(<BotDialogs />);
+		await show([crew, other]);
+		expect(offered()).toEqual(["solo"]);
+		await show([crew, other], "r1");
+		expect(offered()).toEqual(["ada", "rex", "solo"]);
+		// One taken out can be put back before saving.
+		await pick("rex", false);
+		expect(offered()).toEqual(["ada", "rex", "solo"]);
+		// In two groups from before: each still lists it.
+		await show([crew, room({ id: "r2", members: ["ada", "mina"] })], "r2");
+		expect(offered()).toEqual(["ada", "mina", "solo"]);
+		await show([crew, room({ id: "r2", members: ["mina", "solo"] })]);
+		expect(offered()).toEqual([]);
+		expect($("[data-bot-group-none]")?.textContent).toBe("Every bot is already in a group.");
+		expect($("[data-bot-group-none]")?.className).toContain("sm:col-span-2");
+	});
+
+	it("saves the leader it shows when the one before is not listed", async () => {
+		answer = { ...answer, rooms: [room({ members: ["gone", "rex", "mina"], replyMode: "bot:gone" })] };
+		useBotsStore.setState({ state: answer });
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group", room: "r1" } }));
+		expect(leader()).toBe("Rex first");
+		await act(async () => handlers($("[data-bot-group-dialog]")).onSubmit({ preventDefault() {} }));
+		expect(command.mock.calls[0][0]).toMatchObject({ action: "roomUpdate", replyMode: "bot:rex" });
 	});
 
 	it("hands the lead on when the leader is taken out", async () => {
@@ -528,6 +642,6 @@ describe("making and changing a group", () => {
 		const row = $('[data-bot-group-row="r1"]');
 		expect($("[data-bot-groups]")?.textContent).toContain("Mina answering");
 		await click(row);
-		expect(useBotPage.getState().roomId).toBe("r1");
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: pageTabId("room", "r1") });
 	});
 });

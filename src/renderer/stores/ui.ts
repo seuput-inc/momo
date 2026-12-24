@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { CustomProviderView, IpcSavedFolder, SessionInfo } from "../../shared/ipc-types";
 import type { SshTarget } from "../../shared/ssh-tools";
 import { KEYMAP_ACTIONS, type KeymapOverrides, sanitizeOverrides } from "../lib/keymap";
+import { readPageTabs } from "../lib/page-tab-memory";
 import { PREFS_BOOT_RETRY_MS, readPref } from "../lib/prefs-read";
 import { readSidebarVisible, writeSidebarVisible } from "../lib/sidebar-memory";
 import { readPrepaintThemeMode, type ThemeMode } from "../lib/theme";
@@ -71,7 +72,16 @@ export const CLOSED_FILE_VIEW: Pick<
  * What the side panel shows: a session view or one subagent's transcript (`panelSubagent`). The subagent view stays
  * out of `PANEL_TABS`, which feeds the default-view setting and the `panel.*` shortcuts.
  */
-export type InspectorTab = PanelTab | "work" | "agents" | "checks" | "bot-home" | "bot-chats" | "bot-settings";
+export type InspectorTab =
+	| PanelTab
+	| "work"
+	| "agents"
+	| "checks"
+	| "bot-home"
+	| "bot-chats"
+	| "bot-settings"
+	| "room-items"
+	| "room-members";
 
 /**
  * The view an ordinary (project) session's panel opens on: the Work summary (WorkSummaryPanel: worktree, todos,
@@ -121,11 +131,20 @@ export function withFileTab(tabs: FileTab[], path: string, keep: boolean): FileT
 }
 
 /**
- * What fills the main area: the open session (transcript + composer) or one
- * of the destination pages. The sidebar stays visible for all of them.
+ * What fills the main area: the open session (transcript + composer), a page tab of the strip (`tab`: a bot group's
+ * room or a bot's page, `pageTab` says which) or one of the destination pages.
  */
-export type Destination = "session" | "agents" | "board" | "bots" | "questions" | "insights" | "settings";
-export type PageDestination = Exclude<Destination, "session">;
+export type Destination = "session" | "tab" | "agents" | "board" | "questions" | "insights" | "settings";
+export type PageDestination = Exclude<Destination, "session" | "tab">;
+/** The main area shows a tab of the strip: the session list docks beside it, where a destination page hides it. */
+export const showsStripTab = (state: { destination: string }): boolean =>
+	state.destination === "session" || state.destination === "tab";
+/** The bot group's page tab on screen (its id), whose side panel is the group's; null on anything else. */
+export const shownRoom = (state: Pick<UiStore, "destination" | "pageTab">): string | null =>
+	state.destination === "tab" && state.pageTab?.startsWith("room:") ? state.pageTab : null;
+/** The side panel stands beside a chat: a session's, or a bot group's. */
+export const showsPanel = (state: Pick<UiStore, "destination" | "pageTab">): boolean =>
+	state.destination === "session" || shownRoom(state) !== null;
 export type AgentsTab = "live" | "definitions" | "prs" | "github";
 export type InsightsTab = "stats" | "usage";
 export type InsightsStatsScope = "session" | "all";
@@ -250,6 +269,8 @@ interface UiStore {
 	modelPickerOpen: boolean;
 	/** What the main area shows: the session or a destination page. */
 	destination: Destination;
+	/** The page tab on screen, or the one a destination page stands over (its Back returns to it). */
+	pageTab: string | null;
 	agentsTab: AgentsTab;
 	boardView: BoardView;
 	insightsTab: InsightsTab;
@@ -367,13 +388,15 @@ interface UiStore {
 	closeModelPicker: () => void;
 	/** Open a destination page; `section` selects its tab/section when valid. */
 	openDestination: (destination: PageDestination, section?: string) => void;
-	/** Back to the session view (Esc on a page, selecting a session). */
+	/** To the session view, from a page or a page tab (selecting a session). */
 	closeDestination: () => void;
+	/** Back from a destination page to the tab it stood over (Esc, its Back): a page tab, else the session. */
+	leavePage: () => void;
+	/** Shows a page tab of the strip (`openPageTab` in stores/page-tabs.ts opens one). */
+	showPageTab: (id: string) => void;
 	openAgents: (tab?: AgentsTab) => void;
 	/** The all-sessions page (board or inbox). */
 	openBoard: (view?: BoardView) => void;
-	/** The Bots page (only reachable while `useBotsAvailable`, lib/bots-source.ts). */
-	openBots: () => void;
 	openInsights: (tab?: InsightsTab, scope?: InsightsStatsScope) => void;
 	/** Settings page; without `tab` a cold open lands on the default section and a re-open keeps the current one. */
 	openSettings: (tab?: string) => void;
@@ -522,6 +545,9 @@ function editKeymap(edit: KeymapEdit): void {
 	void loadKeymap([]);
 }
 
+/** The page tab this window showed last (read once): the first frame shows it again. */
+const RESTORED_PAGE_TAB = readPageTabs().active;
+
 /** Session-scoped controls all start closed and close together on a session switch. */
 const closedSessionOverlays = {
 	commandPaletteOpen: false,
@@ -553,7 +579,11 @@ const closedSessionOverlays = {
 
 // A palette action from the phone drawer or a page needs the focused session visible beneath it.
 function sessionControls() {
-	return { destination: "session" as const, ...(isSidebarDrawerMode() ? { sidebarVisible: false } : {}) };
+	return {
+		destination: "session" as const,
+		pageTab: null,
+		...(isSidebarDrawerMode() ? { sidebarVisible: false } : {}),
+	};
 }
 
 export const useUiStore = create<UiStore>()((set, get) => ({
@@ -586,7 +616,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	filePreviewExpanded: false,
 	fileViewModes: new Map(),
 	previewUrl: null,
-	destination: "session",
+	destination: RESTORED_PAGE_TAB === null ? "session" : "tab",
+	pageTab: RESTORED_PAGE_TAB,
 	agentsTab: "live",
 	boardView: "board",
 	insightsTab: "stats",
@@ -721,16 +752,28 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 		if (destination === "settings") get().openSettings(section);
 		else if (destination === "agents")
 			get().openAgents(section && AGENTS_TABS.includes(section) ? (section as AgentsTab) : undefined);
-		else if (destination === "bots") get().openBots();
 		else if (destination === "questions") transitionView(() => set({ destination }));
 		else if (destination === "board")
 			get().openBoard(section && BOARD_VIEWS.includes(section) ? (section as BoardView) : undefined);
 		else get().openInsights(section && INSIGHTS_TABS.includes(section) ? (section as InsightsTab) : undefined);
 	},
-	closeDestination: () => transitionView(() => set({ destination: "session" })),
+	closeDestination: () => {
+		const update = () => set({ destination: "session", pageTab: null });
+		// From one tab of the strip to another is a tab switch: at once, as between sessions.
+		if (get().destination === "tab") update();
+		else transitionView(update);
+	},
+	leavePage: () => {
+		if (get().destination === "tab") return;
+		transitionView(() => set(state => ({ destination: state.pageTab === null ? "session" : "tab" })));
+	},
+	showPageTab: id => {
+		const update = () => set({ destination: "tab", pageTab: id });
+		if (showsStripTab(get())) update();
+		else transitionView(update);
+	},
 	openAgents: tab =>
 		transitionView(() => set(state => ({ destination: "agents", agentsTab: tab ?? state.agentsTab }))),
-	openBots: () => transitionView(() => set({ destination: "bots" })),
 	openBoard: view =>
 		transitionView(() => set(state => ({ destination: "board", boardView: view ?? state.boardView }))),
 	openInsights: (tab, scope) =>

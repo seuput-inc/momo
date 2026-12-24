@@ -8,10 +8,10 @@
 //! a post.
 //!
 //! One member is asked one question at a time, oldest first (`room_next`, under the room's gate for it): the next goes
-//! in once the turn of the one before it is over, so every run answers exactly one question and spends that question's
-//! budget. A question waits in the mail outbox like any mail, and is `delivered`, with the room `seen` up to it, only
-//! once its chat took it (`room_hand`, also for the outbox's own passes). A stop withdraws it from there; one that was
-//! on its way at that moment is stopped as soon as it arrived.
+//! in once the turn of the one before it is over, so every run answers exactly one question and hands on in that
+//! question's chain. A question waits in the mail outbox like any mail, and is `delivered`, with the room `seen` up to
+//! it, only once its chat took it (`room_hand`, also for the outbox's own passes). A stop withdraws it from there; one
+//! that was on its way at that moment is stopped as soon as it arrived.
 //!
 //! A turn is `asked` until its run ends. The run is known by the tab's last outcome (`ControlTab.last_run`) changing
 //! after the question went in, so a relaunch that finds a delivered question without its run waits `LOST_MS` for it to
@@ -33,7 +33,7 @@ use super::rooms::{Member, POST_MAX, ask_text, room_mail};
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn};
 use crate::agentctl::rules::mail::mail_text;
-use crate::agentctl::rules::rooms::{Budget, Mentions, handoffs, mentions};
+use crate::agentctl::rules::rooms::{Chain, Mentions, handoffs, mentions};
 use crate::agentctl::service::host::for_session;
 use crate::aimemory::value::iso;
 use crate::routines::room_feeds;
@@ -202,7 +202,7 @@ pub(super) enum Said {
     /// Its home chat or another chat of its own: no question of the room's.
     Unasked,
     /// A chat that speaks for a group (this room's asks go to another one of its chats), or a home chat answering a
-    /// paired device's group: the post is kept, but it asks nobody. Else two rooms would hand each other a new budget
+    /// paired device's group: the post is kept, but it asks nobody. Else two rooms would start each other a new chain
     /// without end.
     Elsewhere,
     /// `momo_room` in its room chat, while its turn runs: the turn ends by itself.
@@ -228,7 +228,13 @@ impl AgentControl {
                 .collect();
             room.threads = now.into_iter().collect();
         }
-        serde_json::to_value(rooms).unwrap_or_else(|_| json!([]))
+        let mut view = serde_json::to_value(rooms).unwrap_or_else(|_| json!([]));
+        // A page of an older Momo refuses a group without the limits it could set. What it sends back is not read.
+        for room in view.as_array_mut().into_iter().flatten() {
+            room["maxHandoffDepth"] = json!(5);
+            room["maxHandoffsPerTurn"] = json!(8);
+        }
+        view
     }
 
     /// The chat of `room` that `bot` answers in, as it is named now. None when it has none, also when the owner made
@@ -777,31 +783,38 @@ impl AgentControl {
     /// How a room chat answers, and whether it may still call another member.
     fn room_instruction(&self, room: &RoomRecord, seq: u64, member: &Member) -> String {
         let mut text = "Momo posts the last words of this turn in the room as your message, so answer the room there and nowhere else. End with a line NO_REPLY when you have nothing to add.".to_owned();
-        let root = room
-            .messages
-            .iter()
-            .find(|message| message.seq == seq)
-            .map_or((0, 0), |message| (message.hops + 1, message.root));
-        let left = Budget {
-            hops: root.0,
-            max_depth: room.max_handoff_depth,
-            handed: 0,
-            max_handoffs: room.max_handoffs_per_turn,
-            chain: room.chain_asks(root.1),
+        let members = self.room_members_of(room);
+        let author = members.iter().position(|other| other.id == member.id);
+        let others = members.iter().filter(|other| other.id != member.id).count();
+        if others == 0 {
+            return text;
         }
-        .left();
-        if room.members.iter().any(|id| *id != member.id) {
-            text.push_str(if left > 0 {
-                " Write @Name for a member only when it must answer next: that asks it."
-            } else {
-                " Leave out @names: this answer asks no other member."
-            });
+        let everyone = Mentions {
+            everyone: true,
+            ..Mentions::default()
+        };
+        let base = ask_at(room, &member.id, seq);
+        let open = hand_over(room, &members, author, &everyone, base.as_ref());
+        if open.is_empty() {
+            text.push_str(" Leave out @names: this answer asks no other member.");
+            return text;
+        }
+        text.push_str(" Write @Name for a member only when it must answer next: that asks it.");
+        if open.len() < others {
+            let names: Vec<String> = open
+                .iter()
+                .map(|other| format!("@{}", other.name))
+                .collect();
+            text.push_str(&format!(
+                " Only {} can still be asked for this question.",
+                names.join(", ")
+            ));
         }
         text
     }
 
     /// A member's post: kept once by its `id`, its questions end as `said` tells, and the members it @mentions are asked
-    /// next while the budget lasts. The members asked.
+    /// next as far as the chain lets them. The members asked.
     pub(super) fn member_post(
         &self,
         room_id: &str,
@@ -829,7 +842,7 @@ impl AgentControl {
                 .map(|(ask, _)| ask.seq)
                 .collect()
         };
-        // One change: members answering at the same moment share the chain's budget.
+        // One change: members answering at the same moment share the chain.
         self.rooms().change(&room.id, |record| {
             if record.messages.iter().any(|message| message.id == id) {
                 return;
@@ -1257,7 +1270,7 @@ impl AgentControl {
     }
 }
 
-/// The members `author` hands to, by the budget of the question it answers. A stopped turn hands to nobody.
+/// The members `author` hands to, by the chain of the question it answers. A stopped turn hands to nobody.
 fn hand_over(
     record: &RoomRecord,
     members: &[Member],
@@ -1268,14 +1281,17 @@ fn hand_over(
     if base.is_some_and(|base| base.turn.state == "stopped") {
         return Vec::new();
     }
-    let budget = Budget {
-        hops: base.map_or(0, |base| base.hops + 1),
-        max_depth: record.max_handoff_depth,
-        handed: base.map_or(0, |base| base.turn.handed),
-        max_handoffs: record.max_handoffs_per_turn,
-        chain: base.map_or(0, |base| record.chain_asks(base.root)),
-    };
-    handoffs(members.len(), author, called, budget)
+    let place = |id: &str| members.iter().position(|member| member.id == id);
+    let chain = base.map_or_else(Chain::default, |base| Chain {
+        hops: base.hops + 1,
+        called: record
+            .chain_calls(base.root)
+            .filter(|(from, _)| author.is_some() && place(from) == author)
+            .filter_map(|(_, to)| place(to))
+            .collect(),
+        asks: record.chain_calls(base.root).count(),
+    });
+    handoffs(members.len(), author, called, &chain)
         .into_iter()
         .map(|index| members[index].clone())
         .collect()

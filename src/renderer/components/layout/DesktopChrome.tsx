@@ -5,7 +5,7 @@ import { type ChromeViewer, chromeLayout } from "../../lib/chrome-layout";
 import { useT } from "../../lib/i18n";
 import { useMachineSetupStore } from "../../stores/machine-setup";
 import { toastError } from "../../stores/toast";
-import { useUiStore } from "../../stores/ui";
+import { showsStripTab, useUiStore } from "../../stores/ui";
 import { IconButton } from "../common";
 import { DesktopSessionTabs } from "./DesktopSessionTabs";
 import { DesktopTitleBar } from "./DesktopTitleBar";
@@ -13,7 +13,7 @@ import { DesktopTitleBar } from "./DesktopTitleBar";
 export function DesktopChrome({ viewer }: { viewer: ChromeViewer }) {
 	const t = useT();
 	const setup = useMachineSetupStore(s => s.takeover);
-	const onPage = useUiStore(s => s.destination !== "session");
+	const onPage = useUiStore(s => !showsStripTab(s));
 	const [state, setState] = useState<NativeWindowState>({ maximized: false, fullscreen: false });
 	useLayoutEffect(() => {
 		const native = window.omp?.windowChrome?.native;
@@ -57,7 +57,7 @@ export function DesktopChrome({ viewer }: { viewer: ChromeViewer }) {
 					className="no-drag"
 					icon={<ArrowLeft />}
 					label={t("shell.backToSession")}
-					onClick={() => useUiStore.getState().closeDestination()}
+					onClick={() => useUiStore.getState().leavePage()}
 					size="sm"
 				/>
 			)}

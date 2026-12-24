@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { openBotTab } from "./bot-tab";
 import { controlToolCaller, exitApp, untilAnswered } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 import { before, shot, shots, withPhone } from "./shipped-capture";
@@ -119,13 +120,12 @@ if (shots) {
 						}
 					};
 					await drawer();
-					const bots = page.locator("[data-sidebar-bots-open]:visible");
+					const bots = page.locator("[data-sidebar-bots-toggle]:visible");
 					await expect(bots).toBeVisible();
 					if (before) await expect(page.locator(badge)).toHaveCount(0);
 					else await expect(page.locator(badge)).toContainText("3", { timeout });
 					await picture("sidebar");
-					await bots.click();
-					await page.locator(`[data-bots-page-detail="${bot.id}"]:visible`).click();
+					await openBotTab(page, bot.id);
 					const needs = page.locator("[data-bot-needs-you]");
 					await expect(needs.getByRole("heading")).toContainText("3", { timeout });
 					await expect(needs).toContainText(release);

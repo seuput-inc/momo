@@ -1,5 +1,5 @@
 /**
- * What the sidebar, the Bots page and the palette say of a bot, decided once from its chats' rows and its items (the
+ * What the sidebar, a bot's tab and the palette say of a bot, decided once from its chats' rows and its items (the
  * sidebar's "one source" rule: a bot row reads its chats' summaries, never a second status). After Orca's
  * `shared/bots/bot-row-line.ts:89-167` (the second line), `bot-sidebar-view.ts:26-105` (sort and filter) and
  * `bot-collapsed-preview.ts:24-33` (the folded faces' order), re-implemented on Momo's rows.

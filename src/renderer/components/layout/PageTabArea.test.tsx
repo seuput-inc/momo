@@ -1,0 +1,101 @@
+/** A page tab on screen: the bar of a page without the strip, and a bot's page kept mounted behind other tabs. */
+import { parseHTML } from "linkedom";
+import { act, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { I18nProvider } from "../../lib/i18n";
+import { setBotFileDraft, unsavedBotFiles } from "../../stores/bot-file-drafts";
+import { openPageTab, type PageTab, usePageTabs } from "../../stores/page-tabs";
+import { useUiStore } from "../../stores/ui";
+
+const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
+Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
+
+let mounts = 0;
+vi.mock("../bots/PageTabView", () => ({
+	PageTabView: ({ tab }: { tab: PageTab }) => {
+		const [mount] = useState(() => ++mounts);
+		return <p data-view={tab.id}>{mount}</p>;
+	},
+}));
+const { PageTabArea } = await import("./PageTabArea");
+
+let root: Root;
+const $ = (selector: string) => document.querySelector(selector) as unknown as HTMLElement | null;
+const draw = (desktopChrome: boolean) =>
+	act(async () =>
+		root.render(
+			<I18nProvider>
+				<PageTabArea desktopChrome={desktopChrome} />
+			</I18nProvider>,
+		),
+	);
+
+beforeEach(() => {
+	const container = document.createElement("div");
+	document.body.appendChild(container);
+	root = createRoot(container as unknown as Element);
+});
+afterEach(async () => {
+	await act(async () => root.unmount());
+	document.body.innerHTML = "";
+	usePageTabs.setState({ tabs: [], order: [] });
+	useUiStore.setState({ destination: "session", pageTab: null, sidebarVisible: false });
+});
+
+it("keeps a bot's page mounted behind the other tabs, and a group's room only while it shows", async () => {
+	await draw(true);
+	expect($("[data-view]")).toBeNull();
+	await act(async () => openPageTab("bot", "ada"));
+	const first = $('[data-view="bot:ada"]')?.textContent;
+	expect(first).toBeTruthy();
+	// The desktop has its strip: no second bar.
+	expect($("[data-page-tab-bar]")).toBeNull();
+
+	await act(async () => openPageTab("room", "r1"));
+	expect($('[data-view="room:r1"]')?.parentElement?.className).not.toBe("hidden");
+	expect($('[data-view="bot:ada"]')?.parentElement?.className).toBe("hidden");
+	await act(async () => useUiStore.getState().closeDestination());
+	expect($('[data-view="room:r1"]')).toBeNull();
+	await act(async () => openPageTab("bot", "ada"));
+	expect($('[data-view="bot:ada"]')?.textContent).toBe(first);
+});
+
+it("asks before ✕ drops a bot's unsaved edits: Cancel keeps them, Discard closes the tab", async () => {
+	const base = { exists: true, content: "Kind.", mtimeMs: 1, topics: [], history: [] };
+	const button = (name: string) =>
+		[...document.querySelectorAll('[role="dialog"] button')].find(
+			known => known.textContent === name,
+		) as unknown as HTMLElement;
+	await draw(false);
+	await act(async () => openPageTab("bot", "ada"));
+	await act(async () => setBotFileDraft("ada", "SOUL.md", { base, content: "Brief." }));
+	await act(async () => $("[data-page-tab-close]")?.click());
+	expect($('[role="dialog"]')?.textContent).toContain("SOUL.md");
+	await act(async () => button("Cancel").click());
+	expect($('[role="dialog"]')).toBeNull();
+	expect(usePageTabs.getState().tabs).toHaveLength(1);
+	expect(unsavedBotFiles("ada")).toEqual(["SOUL.md"]);
+	await act(async () => $("[data-page-tab-close]")?.click());
+	await act(async () => button("Discard").click());
+	expect(usePageTabs.getState().tabs).toEqual([]);
+	expect(unsavedBotFiles("ada")).toEqual([]);
+});
+
+it("gives a page without the strip the list's button and the tab's ✕", async () => {
+	await draw(false);
+	await act(async () => openPageTab("room", "r1"));
+	expect($("[data-page-tab-bar]")?.textContent).toContain("Bot groups");
+	await act(async () => $("[data-page-tab-bar] button")?.click());
+	expect(useUiStore.getState().sidebarVisible).toBe(true);
+	// A room has the side panel's button, as a chat's bar does; a bot's page has no panel beside it.
+	useUiStore.setState({ panelVisible: false });
+	await act(async () => $("[data-page-tab-bar] [data-panel-toggle] button")?.click());
+	expect(useUiStore.getState().panelVisible).toBe(true);
+	await act(async () => $("[data-page-tab-close]")?.click());
+	await act(async () => openPageTab("bot", "ada"));
+	expect($("[data-page-tab-bar] [data-panel-toggle]")).toBeNull();
+	await act(async () => $("[data-page-tab-close]")?.click());
+	expect(usePageTabs.getState().tabs).toEqual([]);
+	expect(useUiStore.getState().destination).toBe("session");
+});

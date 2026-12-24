@@ -227,6 +227,18 @@ impl Team {
         self.control.bots_command(request).await.unwrap();
     }
 
+    /// A second group, "Two", that holds bots of the first, as an older Momo could make one. Its id.
+    fn second_group(&self, bots: &[&str]) -> String {
+        self.control.rooms().add(RoomRecord {
+            id: "room-two".into(),
+            name: "Two".into(),
+            members: bots.iter().map(|bot| self.ids[*bot].clone()).collect(),
+            reply_mode: "all".into(),
+            ..RoomRecord::default()
+        });
+        "room-two".into()
+    }
+
     async fn update(&self, mut change: Value) {
         change["action"] = json!("roomUpdate");
         change["id"] = json!(self.room);
@@ -433,11 +445,7 @@ async fn a_post_asks_exactly_who_it_mentions_and_the_mode_only_without_a_mention
         .await;
     team.update(json!({ "bots": ["Ada", "Cy"] })).await;
     assert_eq!(team.record().reply_mode, format!("bot:{}", team.ids["Ada"]));
-    for bad in [
-        json!({ "replyMode": "bot:nobody" }),
-        json!({ "maxHandoffDepth": 6 }),
-        json!({ "maxHandoffsPerTurn": 0 }),
-    ] {
+    for bad in [json!({ "replyMode": "bot:nobody" }), json!({ "bots": [] })] {
         let mut request = bad.clone();
         request["action"] = json!("roomUpdate");
         request["id"] = json!(team.room);
@@ -446,38 +454,77 @@ async fn a_post_asks_exactly_who_it_mentions_and_the_mode_only_without_a_mention
 }
 
 #[tokio::test]
-async fn a_hand_off_runs_until_the_groups_limits_and_never_back_to_its_author() {
+async fn one_answer_asks_every_member_it_names_and_the_leader_gathers() {
     let root = Scratch::new();
-    let team = Team::new(&root, &["Ada", "Bo", "Cy", "Di"]).await;
-    team.update(json!({ "maxHandoffDepth": 1, "maxHandoffsPerTurn": 2 }))
-        .await;
-    team.post("@Ada start").await;
+    let team = Team::new(&root, &["Ada", "Bo", "Cy", "Di", "Ed"]).await;
+    team.post("start").await;
     team.working(&["Ada"], 1).await;
-    // Itself never, and two of the three it names.
-    team.says("Ada", "@Ada @Bo @Cy @Di your turn").await;
-    assert_eq!(team.turns()[1], ["Bo:asked", "Cy:asked"]);
-    team.working(&["Bo", "Cy"], 1).await;
     assert!(team.questions("Ada")[0].contains("Write @Name"));
-    assert!(team.questions("Bo")[0].contains("Leave out @names"));
-    // One hand-off deep: their mentions ask nobody.
-    team.says("Bo", "@Ada what about you?").await;
+    // Itself never, and all four it names.
+    team.says("Ada", "@Ada @Bo @Cy @Di @Ed your turn").await;
+    assert_eq!(
+        team.turns()[1],
+        ["Bo:asked", "Cy:asked", "Di:asked", "Ed:asked"]
+    );
+    team.working(&["Bo", "Cy", "Di", "Ed"], 1).await;
+    // On through another member, then back to the leader: Ada → Bo → Cy → Ada.
+    team.says("Bo", "@Cy check mine").await;
+    assert_eq!(team.last().turns.len(), 1);
+    team.says("Cy", "Mine is done.").await;
+    team.working(&["Cy"], 2).await;
+    team.says("Cy", "Checked. @Ada").await;
+    assert_eq!((team.last().root, team.last().hops), (1, 3));
+    assert_eq!(team.last().turns[0].name, "Ada");
+    team.says("Di", "@Ada done").await;
+    assert_eq!(team.last().turns[0].name, "Ada");
+    // The leader asked everyone already for this question.
+    team.working(&["Ada"], 2).await;
+    assert!(team.questions("Ada")[1].contains("Leave out @names"));
+    team.says("Ada", "All done, thanks @Cy").await;
     assert!(team.last().turns.is_empty());
-    assert_eq!(team.last().hops, 2);
-    assert_eq!(team.last().root, 1);
-    // None at all.
-    team.says("Cy", "ok").await;
-    team.update(json!({ "maxHandoffDepth": 0 })).await;
-    team.post("@Di go").await;
-    team.working(&["Di"], 1).await;
-    team.says("Di", "@Ada?").await;
-    assert!(team.last().turns.is_empty());
+}
+
+#[tokio::test]
+async fn two_bots_that_call_each_other_stop_until_the_owner_posts_again() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    // What an older page still sends limits nothing.
+    team.update(json!({ "maxHandoffDepth": 0, "maxHandoffsPerTurn": 99 }))
+        .await;
+    for round in 1..=2 {
+        team.post("@Ada start").await;
+        let root = team.last().seq;
+        team.working(&["Ada"], 2 * round - 1).await;
+        team.says("Ada", "@Bo?").await;
+        team.working(&["Bo"], round).await;
+        team.says("Bo", "@Ada?").await;
+        assert_eq!(team.last().turns[0].name, "Ada");
+        team.working(&["Ada"], 2 * round).await;
+        let again = team.questions("Ada")[2 * round - 1].clone();
+        assert!(again.contains("Only @Cy can still be asked"), "{again}");
+        team.says("Ada", "@Bo?").await;
+        assert!(team.last().turns.is_empty(), "the same call again");
+        assert_eq!((team.last().root, team.last().hops), (root, 3));
+    }
+}
+
+#[tokio::test]
+async fn a_group_an_older_page_reads_still_names_its_limits() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let state = team
+        .control
+        .bots_command(json!({ "action": "get" }))
+        .await
+        .unwrap();
+    assert_eq!(state["rooms"][0]["maxHandoffDepth"], 5);
+    assert_eq!(state["rooms"][0]["maxHandoffsPerTurn"], 8);
 }
 
 #[tokio::test]
 async fn a_turns_own_posts_share_its_hand_offs_and_its_last_words_are_not_posted_twice() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo", "Cy", "Di"]).await;
-    team.update(json!({ "maxHandoffsPerTurn": 2 })).await;
     team.post("@Ada start").await;
     team.working(&["Ada"], 1).await;
     let tool = |text: &'static str| {
@@ -493,10 +540,10 @@ async fn a_turns_own_posts_share_its_hand_offs_and_its_last_words_are_not_posted
         }
     };
     assert!(tool("@Bo first").await.contains("asked Bo"));
-    // The second post of the same turn has one hand-off left, not two.
+    // The second post of the same turn does not ask Bo again.
     assert_eq!(
-        tool("@Cy @Di more").await,
-        "Posted in Team; asked Cy to answer."
+        tool("@Bo @Cy @Di more").await,
+        "Posted in Team; asked Cy, Di to answer."
     );
     assert_eq!(team.turns()[0], ["Ada:asked"], "its turn still runs");
     team.says("Ada", "Posted both.").await;
@@ -892,23 +939,55 @@ async fn a_room_chat_made_the_home_is_never_asked_or_stopped_for_the_room() {
 }
 
 #[tokio::test]
+async fn a_bot_joins_one_group_and_one_already_in_two_stays_until_it_is_taken_out() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    for name in ["Cy", "Di"] {
+        let (text, is_error) = run(
+            &team.control,
+            "momo_bot",
+            json!({ "action": "create", "name": name }),
+        )
+        .await;
+        assert!(!is_error, "{text}");
+    }
+    let make = |bots: Value| {
+        let request = json!({ "action": "roomCreate", "name": "Other", "bots": bots });
+        team.control.bots_command(request)
+    };
+    let refused = make(json!(["Cy", "Ada"])).await.unwrap_err();
+    assert_eq!(
+        refused.message(),
+        "Ada is already in the group \"Team\". A bot is in one group at a time."
+    );
+    assert_eq!(team.control.rooms().all().len(), 1);
+    make(json!(["Cy"])).await.unwrap();
+    let join = |bots: Value| {
+        let request = json!({ "action": "roomUpdate", "id": team.room, "bots": bots });
+        team.control.bots_command(request)
+    };
+    assert!(join(json!(["Ada", "Bo", "Cy"])).await.is_err());
+    assert_eq!(team.record().members.len(), 2);
+    join(json!(["Ada", "Bo", "Di"])).await.unwrap();
+
+    // In two groups from before: both still change, and once taken out of one it cannot come back.
+    let two = team.second_group(&["Ada", "Bo"]);
+    join(json!(["Ada", "Di"])).await.unwrap();
+    let update =
+        json!({ "action": "roomUpdate", "id": two, "name": "Pair", "bots": ["Ada", "Bo"] });
+    team.command(update).await;
+    assert!(join(json!(["Ada", "Bo", "Di"])).await.is_err());
+    // Out of its last group it is free again.
+    team.command(json!({ "action": "roomDelete", "id": two }))
+        .await;
+    join(json!(["Ada", "Bo", "Di"])).await.unwrap();
+}
+
+#[tokio::test]
 async fn two_groups_never_hand_each_other_a_new_budget() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo"]).await;
-    let two = team
-        .control
-        .bots_command(json!({ "action": "roomCreate", "name": "Two", "bots": ["Ada", "Bo"] }))
-        .await
-        .unwrap();
-    let two = two["rooms"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|room| room["name"] == "Two")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let two = team.second_group(&["Ada", "Bo"]);
     team.post("@Ada start").await;
     team.working(&["Ada"], 1).await;
     // From the first group's chat into the second: the post is there, and asks nobody.
@@ -1052,7 +1131,6 @@ async fn a_stop_before_the_turn_shows_stops_it_once_it_does() {
 async fn quick_questions_are_answered_in_order_each_with_its_own_budget() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
-    team.update(json!({ "maxHandoffsPerTurn": 1 })).await;
     for text in ["@Ada first", "@Ada second", "@Ada third"] {
         team.post(text).await;
     }
@@ -1298,7 +1376,7 @@ async fn a_paired_rooms_post_from_another_groups_chat_is_only_kept() {
         ]
     );
 
-    // From there: Rex has a question of this group with its whole budget left.
+    // From there: Rex has a question of this group and asked nobody for it.
     team.rex(&["Ada", "Bo", "Rex"]).await;
     team.host_says(2, json!({ "over": false }));
     team.post("@Rex look").await;
@@ -1393,7 +1471,6 @@ async fn a_paired_member_gets_its_next_question_once_the_one_before_is_over() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo"]).await;
     team.rex(&["Ada", "Bo", "Rex"]).await;
-    team.update(json!({ "maxHandoffsPerTurn": 1 })).await;
     let sent = |team: &Team| -> Vec<Value> {
         let asks = team.asked_there("roomAsk").into_iter();
         asks.map(|ask| ask["mailId"].clone()).collect()
@@ -1420,8 +1497,8 @@ async fn a_paired_member_gets_its_next_question_once_the_one_before_is_over() {
     team.until("the second", |team| sent(team).len() == 2).await;
     assert_eq!(team.turn_of(1).state, "replied");
     assert!(team.turn_of(2).open() && team.turn_of(3).open());
-    // A late word of the first turn spends what is left of that one, which is nothing.
-    team.rex_posts("Also @Bo", "p2", json!({ "mailId": mail(1) }))
+    // A late word of the first turn stays in its chain, where it asked Ada already.
+    team.rex_posts("Also @Ada", "p2", json!({ "mailId": mail(1) }))
         .await;
     assert!(team.last().turns.is_empty());
     assert_eq!(team.turn_of(2).handed, 0);

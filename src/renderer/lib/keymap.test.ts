@@ -22,6 +22,7 @@ import {
 	formatChord,
 	formatShortcut,
 	KEYMAP_ACTIONS,
+	keymapActionHeld,
 	keymapActionsForGroup,
 	parseChord,
 	platformDefaults,
@@ -420,5 +421,25 @@ describe("sanitizeOverrides", () => {
 		expect(sanitizeOverrides(KEYMAP_ACTIONS, null)).toEqual({});
 		expect(sanitizeOverrides(KEYMAP_ACTIONS, ["ctrl+o"])).toEqual({});
 		expect(sanitizeOverrides(KEYMAP_ACTIONS, "ctrl+o")).toEqual({});
+	});
+});
+
+describe("keymapActionHeld", () => {
+	const held = (destination: string, overlayOpen = false) =>
+		KEYMAP_ACTIONS.filter(action => keymapActionHeld(action, { destination, overlayOpen })).map(action => action.id);
+	const unsafe = KEYMAP_ACTIONS.filter(action => !action.overlaySafe).map(action => action.id);
+
+	it("holds nothing on a session, and all but the overlay-safe actions under an overlay or on a page", () => {
+		expect(held("session")).toEqual([]);
+		expect(held("settings")).toEqual(unsafe);
+		for (const destination of ["session", "tab"]) expect(held(destination, true)).toEqual(unsafe);
+	});
+
+	it("leaves every tab chord working on a group's or a bot's tab, and never reaches the session under it (#1019)", () => {
+		const onTab = held("tab");
+		expect(onTab.filter(id => /^(?:tab|nav)\./.test(id))).toEqual([]);
+		expect(onTab).toEqual(
+			expect.arrayContaining(["retry", "dequeue", "thinking.cycle", "model.cycleBackward", "find", "pane.next"]),
+		);
 	});
 });

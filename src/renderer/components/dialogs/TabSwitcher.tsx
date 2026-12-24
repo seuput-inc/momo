@@ -5,10 +5,13 @@ import { create } from "zustand";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
+import { focusStripItem } from "../../lib/strip-tabs";
 import { useTabHistoryStore } from "../../lib/tab-history";
-import { focusSessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
+import { usePageTabs } from "../../stores/page-tabs";
+import { tabChipParts, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { Modal, OptionRow, SessionTitle } from "../common";
+import { usePageTabTitles } from "../layout/page-tab-name";
 
 export const useTabSwitcherStore = create<{ step: 1 | -1 }>()(() => ({ step: 1 }));
 const initialPick = (count: number, step: 1 | -1) => (step > 0 ? Math.min(1, count - 1) : count - 1);
@@ -21,7 +24,14 @@ export function TabSwitcher() {
 	const tabs = useTabsStore(state => state.tabs);
 	const listedRowOf = useTabListRows();
 	const mru = useTabHistoryStore(state => state.mru);
-	const ordered = mru.flatMap(id => tabs.find(tab => tab.id === id) ?? []);
+	const pageTitles = usePageTabTitles();
+	const ordered = mru.flatMap(id => {
+		const tab = tabs.find(entry => entry.id === id);
+		const parts = tab ? tabChipParts(tab, tabs, listedRowOf) : pageTitles.get(id);
+		return parts ? { id, parts } : [];
+	});
+	const activeTabId = useTabsStore(state => state.activeTabId);
+	const current = useUiStore(state => state.pageTab) ?? activeTabId;
 	const [moved, setMoved] = useState<number | null>(null);
 	const index = moved ?? initialPick(ordered.length, step);
 	const listId = useId();
@@ -35,10 +45,10 @@ export function TabSwitcher() {
 			if (!useUiStore.getState().tabSwitcherOpen) return;
 			const target = document.querySelector<HTMLElement>(`#${CSS.escape(listId)} [aria-selected="true"]`);
 			closeTabSwitcher();
-			const { tabs: liveTabs } = useTabsStore.getState();
+			const liveTabs = [...useTabsStore.getState().tabs, ...usePageTabs.getState().tabs];
 			const order = useTabHistoryStore.getState().mru.filter(id => liveTabs.some(tab => tab.id === id));
 			const tabId = target?.dataset.tabId ?? order[initialPick(order.length, useTabSwitcherStore.getState().step)];
-			if (tabId) void focusSessionTab(tabId);
+			if (tabId) void focusStripItem(tabId);
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (!useUiStore.getState().tabSwitcherOpen) return;
@@ -88,16 +98,13 @@ export function TabSwitcher() {
 						key={tab.id}
 						onClick={() => {
 							closeTabSwitcher();
-							void focusSessionTab(tab.id);
+							void focusStripItem(tab.id);
 						}}
 						onMouseEnter={() => setMoved(position)}
 						size="sm"
 					>
-						<SessionTitle
-							className="flex-1 text-sc-md text-(--sc-text)"
-							parts={tabChipParts(tab, tabs, listedRowOf)}
-						/>
-						{tab.id === useTabsStore.getState().activeTabId && (
+						<SessionTitle className="flex-1 text-sc-md text-(--sc-text)" parts={tab.parts} />
+						{tab.id === current && (
 							<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("tabSwitcher.current")}</span>
 						)}
 					</OptionRow>

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { BOTS_FOLDER } from "../src/shared/momo-paths";
+import { openBotTab } from "./bot-tab";
 import { exitApp, launchApp, untilAnswered } from "./harness";
 
 // A bot's rename reaches more than its prompt (the owner's report, Nov 2026: the folder stayed under the old name, its
@@ -143,9 +144,7 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 	);
 	await expect.poll(async () => (await childTab())?.status).toBe("running");
 
-	await page.locator("[data-sidebar-bots-open]:visible").first().click();
-	if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
-		await page.locator("[data-bots-page-detail]:visible").first().click();
+	await openBotTab(page, null);
 	await page.getByRole("button", { name: "Rename Rex" }).click();
 	const input = page.getByRole("textbox", { name: "Rename Rex" });
 	await input.fill("Ruby");

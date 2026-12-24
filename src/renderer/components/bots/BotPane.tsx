@@ -1,8 +1,8 @@
 /**
- * One bot's page (Orca's bot panel, `BotActivityPanel.tsx:52-100`, `BotPanelHeader.tsx:143-276`, `BotPausedBanner`):
+ * One bot's page, the body of its tab (Orca's bot panel, `BotActivityPanel.tsx:52-100`, `BotPanelHeader.tsx:143-276`, `BotPausedBanner`):
  * its header (face with its exception mark, name renamed in place, its now line, Open home chat, the gear for its
- * settings and More: pause or resume, copy its folder) and three tabs: Items (its count of what needs the
- * person; FK-B35), Chats and Settings (FK-B12, B08).
+ * settings and More: pause or resume, copy its folder) and two tabs: Items (its count of what needs the person;
+ * FK-B35) and Settings (FK-B12, B08), with Chats between them only while the bot has no home chat to open.
  * A paused bot says so across the top with Resume (FK-B25).
  */
 import { House, Settings2 } from "lucide-react";
@@ -21,13 +21,24 @@ import { BotFirstScreen, NeedsYou, Workers } from "./BotSections";
 import { BotSettings } from "./BotSettings";
 import { BotTabs } from "./BotTabs";
 import { openBotHome } from "./bot-launch";
-import { botPageKey, botPageTab, useBotPage } from "./bot-page";
+import { type BotPageTab, botPageKey } from "./bot-page";
 import type { BotFacts } from "./bot-view";
 import { ItemsPane } from "./items/ItemsPane";
 
-export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; onDeleted: () => void }) {
+export function BotPane({
+	bot,
+	facts,
+	tab,
+	onTab,
+	onDeleted,
+}: {
+	bot: Bot;
+	facts: BotFacts;
+	tab: BotPageTab;
+	onTab: (tab: BotPageTab) => void;
+	onDeleted: () => void;
+}) {
 	const t = useT();
-	const tab = useBotPage(s => botPageTab(s.tab));
 	const command = useBotsStore(s => s.command);
 	const [renaming, setRenaming] = useState(false);
 	const [draft, setDraft] = useState(bot.name);
@@ -54,7 +65,7 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 	const hostName = useBotHostName(bot.device);
 	const offline = useOfflineBotHosts().has(bot.device ?? "");
 	return (
-		<div className="flex min-h-0 min-w-0 flex-col" data-bot-pane={bot.id}>
+		<div className="flex min-h-0 min-w-0 flex-1 flex-col" data-bot-pane={bot.id}>
 			{bot.paused && (
 				<Banner
 					actions={
@@ -117,7 +128,7 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 					data-bot-pane-gear
 					icon={<Settings2 />}
 					label={t("bots.menu.settings")}
-					onClick={() => useBotPage.setState({ tab: "settings" })}
+					onClick={() => onTab("settings")}
 					size="sm"
 				/>
 				<BotActionsMenu bot={bot} />
@@ -125,9 +136,10 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 			<BotTabs
 				activeId={tab}
 				bot={bot}
+				chats={!bot.home}
 				className="border-b border-(--sc-line) px-4 pt-1"
 				data-bot-pane-tabs
-				onChange={tab => useBotPage.setState({ tab })}
+				onChange={onTab}
 			/>
 			<div className="flex min-h-0 flex-1 flex-col" role="tabpanel">
 				{tab === "items" && (
@@ -150,8 +162,16 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 						}
 					/>
 				)}
-				{tab === "chats" && <BotChats bot={bot} />}
-				{tab === "settings" && <BotSettings bot={bot} onDeleted={onDeleted} />}
+				{/* Items scrolls its own list; these two are as tall as they are, as in the side panel. */}
+				{tab !== "items" && (
+					<div className="min-h-0 flex-1 overflow-y-auto" data-bot-pane-scroll key={tab}>
+						{tab === "chats" ? (
+							<BotChats bot={bot} />
+						) : (
+							<BotSettings bot={bot} onDeleted={onDeleted} page={botPageKey(bot.id, bot.device)} />
+						)}
+					</div>
+				)}
 			</div>
 		</div>
 	);

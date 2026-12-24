@@ -5,6 +5,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { STRESS_PROMPT } from "../src/renderer/dev-harness/fixture";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
+import { openBotTab } from "./bot-tab";
 import {
 	availableSummary,
 	availableVersion,
@@ -542,15 +543,11 @@ async function ensureParityItems(page: Page): Promise<void> {
 	}
 }
 
-/** The Bots page on the parity bot's page, its Items tab chosen and its list shown (not an item another surface opened). */
+/** The parity bot's tab, its Items view chosen and its list shown (not an item another surface opened). */
 async function openParityItems(page: Page, look: Look): Promise<void> {
 	await ensureParityItems(page);
 	await openDrawer(page, look);
-	await page.locator("[data-sidebar-bots-open]:visible").first().click();
-	// A phone shows the list first, and a group's room may be the page: the bot's row opens its page.
-	if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
-		await page.locator("[data-bots-page-detail]:visible").first().click();
-	await page.locator('[data-bot-pane-tabs] [data-tab-id="items"]:visible').first().click();
+	await openBotTab(page, null);
 	await closeParityItem(page);
 }
 
@@ -2740,16 +2737,11 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "bot-pane",
 		area: "B",
-		title: "The Bots page: the bots' list and a bot's page (header, Items, Chats, Settings tabs)",
+		title: "A bot's tab: its page (header, Items, Chats, Settings views)",
 		open: async (page, look) => {
 			await ensureParityBot(page);
 			await openDrawer(page, look);
-			await page.locator("[data-sidebar-bots-open]:visible").first().click();
-			// A phone shows the list first: the bot's row opens its page.
-			const row = page.locator("[data-bots-page-detail]:visible").first();
-			if ((await page.locator("[data-bot-pane]:visible").count()) === 0) await row.click();
-			// The page keeps the tab it was last on.
-			await page.locator('[data-bot-pane-tabs] [data-tab-id="items"]:visible').first().click();
+			await openBotTab(page, null);
 		},
 		ready: "[data-bot-pane] [data-bot-items]",
 		settle: 600,
@@ -2805,10 +2797,7 @@ export const SURFACES: readonly Surface[] = [
 			open: async (page, look) => {
 				await ensureParityBot(page);
 				await openDrawer(page, look);
-				await page.locator('[data-sidebar-nav-row="bots"]:visible').first().click();
-				if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
-					await page.locator("[data-bots-page-detail]:visible").first().click();
-				await page.locator('[data-bot-pane-tabs] [data-tab-id="settings"]:visible').first().click();
+				await openBotTab(page, null, "settings");
 				if (step === "learning") {
 					await page.locator("[data-bot-learning-open]:visible").first().click();
 					return;
@@ -2869,9 +2858,7 @@ export const SURFACES: readonly Surface[] = [
 		// parity.e2e.ts seeds both computers' last copy of PC-C's bots (`seedAwayHostBots`); PC-C never comes back.
 		open: async (page, look) => {
 			await openDrawer(page, look);
-			await page.locator("[data-sidebar-bots-open]:visible").first().click();
-			await page.locator(`[data-bots-page-detail="${AWAY_HOST_BOT}"]:visible`).first().click();
-			await page.locator('[data-bot-pane-tabs] [data-tab-id="items"]:visible').first().click();
+			await openBotTab(page, AWAY_HOST_BOT);
 		},
 		ready: `[data-bot-pane="${AWAY_HOST_BOT}"] [data-bot-offline-banner]`,
 		settle: 600,
@@ -2914,7 +2901,7 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "bot-room",
 		area: "B",
-		title: "A bot group's room: its faces and menu, the Room and Items tabs, the posts and the post box",
+		title: "A bot group's room: its posts and its box, laid out as a session's chat",
 		open: async (page, look) => {
 			await ensureParityBot(page);
 			await page.evaluate(async () => {
@@ -2923,8 +2910,7 @@ export const SURFACES: readonly Surface[] = [
 					await window.omp.bots.command({ action: "roomCreate", name: "Parity group", bots: [state.bots[0].id] });
 			});
 			await openDrawer(page, look);
-			await page.locator("[data-sidebar-bots-open]:visible").first().click();
-			await page.locator("[data-bots-page-room]:visible").first().click();
+			await page.locator("[data-bot-group-row]:visible").first().click();
 		},
 		ready: "[data-bot-room] [data-bot-room-box]",
 		settle: 600,

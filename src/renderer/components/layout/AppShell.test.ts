@@ -4,7 +4,7 @@
  */
 
 import { parseHTML } from "linkedom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { showSettingsOf } from "../../lib/settings-device";
 import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
@@ -91,6 +91,36 @@ describe("leavePageOnSessionSelect", () => {
 		expect(useUiStore.getState().destination).toBe("session");
 		useTabsStore.setState({ switchTab, tabs: [] });
 		setFocusedSessionRuntime(null);
+		stop();
+	});
+});
+
+describe("leavePageOnSessionSelect over a page tab", () => {
+	const tab = (id: string): SessionTab => ({ id, cwd: "/p", status: "ready", kind: "agent", unreadDone: false });
+	const start = () => {
+		useTabsStore.setState({ tabs: [tab("t1"), tab("t2")], activeTabId: "t1" });
+		useUiStore.getState().showPageTab("room:r1");
+		return leavePageOnSessionSelect();
+	};
+	afterEach(() => useTabsStore.getState().reset());
+
+	it("keeps a group's room as the session under it changes by itself", () => {
+		const stop = start();
+		useSessionStore.setState({ sessionId: "s1" });
+		// A chat that rotated, and a closed tab's neighbour taking the focus.
+		useSessionStore.setState({ sessionId: "s2" });
+		useTabsStore.setState({ tabs: [tab("t2")], activeTabId: "t2" });
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: "room:r1" });
+		stop();
+	});
+
+	it("gives way to a session the person picks", async () => {
+		const stop = start();
+		const answer = async () => true;
+		Object.assign(window, { omp: { tabs: { list: async () => [], setActive: answer, setView: answer } } });
+		onTestFinished(() => void Reflect.deleteProperty(window, "omp"));
+		await useTabsStore.getState().switchTab("t2");
+		expect(useUiStore.getState()).toMatchObject({ destination: "session", pageTab: null });
 		stop();
 	});
 });

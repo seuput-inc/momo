@@ -452,22 +452,13 @@ export interface Room {
 	seen: Record<string, number>;
 	/** Per member of this computer that was asked, the session of its chat for the room. */
 	threads: Record<string, string>;
-	/** How many times in a row one bot may call the next (0: never). */
-	maxHandoffDepth: number;
-	/** Members one turn may call. */
-	maxHandoffsPerTurn: number;
 }
 
-/** The hand-off limits an owner may set (core `rules/rooms.rs`), and what a new group starts with. */
-export const ROOM_DEPTH_MAX = 5;
-export const ROOM_DEPTH_DEFAULT = 2;
-export const ROOM_HANDOFFS_MAX = 8;
-export const ROOM_HANDOFFS_DEFAULT = 3;
 /** The `@` addresses of every member (core `rules/rooms.rs` `EVERYONE`). */
 export const ROOM_EVERYONE = ["all", "전체"] as const;
 
 /** What the owner sets of a group's rules; a new group without them starts with its first bot as leader. */
-export type RoomRules = Partial<Pick<Room, "replyMode" | "maxHandoffDepth" | "maxHandoffsPerTurn">>;
+export type RoomRules = Partial<Pick<Room, "replyMode">>;
 
 /** One member at work, as its room is shown it live. */
 export interface RoomLiveMember {

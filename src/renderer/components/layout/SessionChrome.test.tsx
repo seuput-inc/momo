@@ -2,6 +2,7 @@ import { parseHTML } from "linkedom";
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { Room } from "../../../shared/bots";
 import type { RemoteState } from "../../../shared/ipc-types";
 import type { BotUsageDay, RpcResponse } from "../../../shared/rpc-types";
 import { type SessionSummary, unsavedSessionKey } from "../../../shared/session-summary";
@@ -14,6 +15,7 @@ import { useAccountsStore } from "../../stores/accounts";
 import { useBotsStore } from "../../stores/bots";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useMessagesStore } from "../../stores/messages";
+import { openPageTab, usePageTabs } from "../../stores/page-tabs";
 import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { sessionListFeed } from "../../stores/session-list";
@@ -884,6 +886,60 @@ describe("DesktopSessionTabs", () => {
 		});
 		await mount(undefined, <DesktopSessionTabs />);
 	};
+
+	it("stands a group's room and a bot's page among the sessions, with their own names, menu and ✕", async () => {
+		const state = useBotsStore.getState().state;
+		onTestFinished(() => {
+			useBotsStore.setState({ state });
+			usePageTabs.setState({ tabs: [], order: [] });
+			useUiStore.getState().closeDestination();
+		});
+		const bots = quietBots("/sessions/home.jsonl", true);
+		const bot = bots[0]!;
+		const room = {
+			id: "r1",
+			name: "Launch crew",
+			members: [bot.id],
+			replyMode: "bot",
+			createdAt: "2026-12-01T00:00:00Z",
+			messages: [],
+			lastSeq: 0,
+			seen: {},
+			threads: {},
+			maxHandoffDepth: 2,
+			maxHandoffsPerTurn: 3,
+		} as unknown as Room;
+		useBotsStore.setState({ state: { ...state, bots, rooms: [room] } });
+		await strip();
+		await act(async () => {
+			openPageTab("room", "r1");
+			openPageTab("bot", bot.id, "settings");
+		});
+		const page = `bot:${bot.id}`;
+		const selected = () =>
+			document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-session-tab");
+		expect(tabIds()).toEqual(["a", "b", "c", "d", "room:r1", page]);
+		expect(chip("room:r1").textContent).toContain("Launch crew");
+		expect(chip(page).textContent).toContain(bot.name);
+		expect(chip(page).textContent).toContain(translate("bots.pane.settings"));
+		expect(selected()).toBe(page);
+		// The session's own buttons and menu have nothing to act on here.
+		expect(document.querySelector(`button[aria-label="${translate("titlebar.actions")}"]`)).toBeNull();
+
+		await click(chip("room:r1"));
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: "room:r1" });
+		expect(selected()).toBe("room:r1");
+		await click(chip("b"));
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(selected()).toBe("b");
+
+		await send("room:r1", "contextmenu", { clientX: 4, clientY: 4 });
+		const close = translate("tabOverview.close", { title: "Launch crew" });
+		const row = [...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === close);
+		await click(row);
+		expect(tabIds()).toEqual(["a", "b", "c", "d", page]);
+		expect(tabsApi.close).not.toHaveBeenCalled();
+	});
 
 	it("does not render the strip again for a tab off the strip, only for one on it", async () => {
 		useTabsStore.setState({

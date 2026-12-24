@@ -47,6 +47,7 @@ import { openBotChat, openBotHome } from "../components/bots/bot-launch";
 import { attachTabSession, hydrateSession, hydrateTabSession, refreshSessionState } from "../hooks/use-rpc-events";
 import { translate } from "../lib/i18n";
 import { resetSnapshotsForTest } from "../lib/snapshot-cache";
+import { focusStripAt } from "../lib/strip-tabs";
 import { closeTabsInScope, dismissStripTab } from "../lib/tab-close";
 import { installTabHistory, useTabHistoryStore } from "../lib/tab-history";
 import { acceptsActiveTabEvents } from "../lib/tab-routing";
@@ -2406,11 +2407,11 @@ describe("desktop tab order", () => {
 describe("tabs store position jumps", () => {
 	it("focuses the tab at a strip position and the last tab, ignoring positions past the end", async () => {
 		seedTabs("t0");
-		await useTabsStore.getState().switchTabAt(2);
+		await focusStripAt(2);
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
-		await useTabsStore.getState().switchTabAt("last");
+		await focusStripAt("last");
 		expect(useTabsStore.getState().activeTabId).toBe("t2");
-		await useTabsStore.getState().switchTabAt(7);
+		await focusStripAt(7);
 		expect(useTabsStore.getState().activeTabId).toBe("t2");
 	});
 });
@@ -5484,8 +5485,8 @@ describe("background agent worker strip visibility", () => {
 		});
 		expect(stripIds()).toEqual(["bot-home", "user-1"]);
 
-		// ⌘2 / ⌘9 (switchTabAt) navigate only visible strip tabs, skipping hidden workers.
-		await useTabsStore.getState().switchTabAt("last");
+		// ⌘2 / ⌘9 (focusStripAt) navigate only visible strip tabs, skipping hidden workers.
+		await focusStripAt("last");
 		expect(useTabsStore.getState().activeTabId).toBe("user-1");
 		expect(stripIds()).toEqual(["bot-home", "user-1"]);
 

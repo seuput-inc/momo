@@ -58,6 +58,23 @@ export type KeymapPlatform = "mac" | "windows";
 export const PLATFORM: KeymapPlatform =
 	typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "mac" : "windows";
 
+/** What a page tab (a group's room, a bot's page) leaves working: the tabs, the places visited and the app's own pages. */
+const ON_PAGE_TAB = /^(?:tab|nav)\.|^(?:sessions\.search|agents\.hub|pr\.center)$/;
+
+/**
+ * Whether what is on screen holds the action back. An overlay and a destination page hold all but the overlay-safe
+ * ones. A page tab is a tab of the strip as a session's is, so moving among tabs works there; the actions on a
+ * session's run and view (retry, thinking level, find…) would reach the session hidden under it, so they wait.
+ */
+export function keymapActionHeld(
+	action: { readonly id: string; readonly overlaySafe: boolean },
+	{ destination, overlayOpen }: { destination: string; overlayOpen: boolean },
+): boolean {
+	if (action.overlaySafe) return false;
+	if (overlayOpen) return true;
+	return destination !== "session" && !(destination === "tab" && ON_PAGE_TAB.test(action.id));
+}
+
 export interface KeymapAction {
 	readonly id: string;
 	/** i18n key for the row label in Settings › Keyboard (KeyboardSection). */

@@ -3,11 +3,13 @@
  *
  *   Sidebar | main area | Side panel
  *
- * The main area shows either the open session (title bar, tabs, banners,
- * transcript + composer) or one of the three destination pages — Agents,
- * Insights, Settings — with the navigation rail still visible. Esc on a page or
- * selecting a session returns to the session view; the session view stays
- * mounted underneath so its scroll position and composer survive.
+ * The main area shows the open session (title bar, tabs, banners, transcript +
+ * composer), a page tab of the strip (a bot group's room, a bot's page:
+ * PageTabArea) beside the same session list, or one of the destination pages —
+ * Agents, Insights, Settings — with the navigation rail still visible. Esc on a
+ * page returns to the tab it stood over, selecting a session to that session;
+ * the session view stays mounted underneath so its scroll position and composer
+ * survive.
  *
  * The list and panel dock beside the session while it can keep 320 px. Narrower desktop windows use
  * the list drawer, then switch between panel and session in the same slot (side-widths.ts).
@@ -20,7 +22,7 @@ import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { usePanelFollowsWidth, usePanelRoom } from "../../hooks/use-panel-follows-width";
 import { useCompactShell, useDrawerMode, useShellMode } from "../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../lib/bots-source";
-import { lazyChunk } from "../../lib/chunk-load";
+import { lazyChunk, loadChunk } from "../../lib/chunk-load";
 import { activeComposerInput } from "../../lib/composer-focus";
 import { loadDeferredChunk } from "../../lib/deferred-chunk";
 import { useT } from "../../lib/i18n";
@@ -29,9 +31,10 @@ import { actionShortcut } from "../../lib/keymap";
 import { settingsDeviceSwitching } from "../../lib/settings-device";
 import { markChromePlatform, syncWindowControls } from "../../lib/window-chrome";
 import { ensureBots } from "../../stores/bots";
+import { usePageTabs } from "../../stores/page-tabs";
 import { useSessionStore } from "../../stores/session";
-import { useTabsStore } from "../../stores/tabs";
-import { type PageDestination, setSidebarDrawerMode, useUiStore } from "../../stores/ui";
+import { tabPicks, useTabsStore } from "../../stores/tabs";
+import { type PageDestination, setSidebarDrawerMode, showsPanel, showsStripTab, useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
 import { preloadPromptList } from "../chat/viewport/ConversationNavigator";
 import { preloadTranscriptFind } from "../chat/viewport/TranscriptFind";
@@ -59,6 +62,8 @@ import { WhatsNewCard } from "./WhatsNewCard";
 const LegacyPeerRequests = lazyChunk(() => import("../bots/LegacyPeerRequests"));
 // A tip row decides once per launch; its own chunk keeps it off a phone's first screen.
 const FeatureTipCard = lazyChunk(() => import("./FeatureTipCard").then(m => ({ default: m.FeatureTipCard })));
+/** What page tabs show, and the bar a page without the strip has over them: loaded with the window's first one. */
+const PageTabArea = lazyChunk(() => import("./PageTabArea").then(m => ({ default: m.PageTabArea })));
 /**
  * The pages once their chunk has loaded (the idle preload in AppShell, or the pointer reaching their button first):
  * rendered directly, never through lazy()'s suspend and the ~300 ms Suspense throttle behind it. Both preload and cold navigation use the same loader.
@@ -67,7 +72,6 @@ const loadedPages: Partial<Record<PageDestination, ComponentType>> = {};
 const PAGE_LOADERS: Record<PageDestination, () => Promise<ComponentType>> = {
 	agents: () => import("../agents/AgentsPage").then(m => m.AgentsPage),
 	board: () => import("../board/BoardPage").then(m => m.BoardPage),
-	bots: () => import("../bots/BotsPage").then(m => m.BotsPage),
 	questions: () => import("../bots/QuestionInbox").then(m => m.QuestionInbox),
 	insights: () => import("../insights/InsightsPage").then(m => m.InsightsPage),
 	settings: () => import("../settings/SettingsPage").then(m => m.SettingsPage),
@@ -117,7 +121,6 @@ function lazyPage(destination: PageDestination) {
 const COLD_PAGES: Record<PageDestination, ComponentType> = {
 	agents: lazyPage("agents"),
 	board: lazyPage("board"),
-	bots: lazyPage("bots"),
 	questions: QuestionInbox,
 	insights: lazyPage("insights"),
 	settings: lazyPage("settings"),
@@ -142,7 +145,6 @@ function preloadForIntent(target: EventTarget | null): void {
 	if (
 		destination === "agents" ||
 		destination === "board" ||
-		destination === "bots" ||
 		destination === "questions" ||
 		destination === "insights" ||
 		destination === "settings"
@@ -165,7 +167,6 @@ const IDLE_PRELOAD_TIMEOUT_MS = 3000;
 const PAGE_LABEL_KEY: Record<PageDestination, string> = {
 	agents: "destination.agents",
 	board: "destination.board",
-	bots: "destination.bots",
 	questions: "inbox.title",
 	insights: "destination.insights",
 	settings: "destination.settings",
@@ -221,7 +222,7 @@ function PageTopBar({ showSidebarToggle }: { showSidebarToggle: boolean }) {
 	const toggleSidebar = useUiStore(s => s.toggleSidebar);
 	const shellMode = useShellMode();
 	const drawer = useDrawerMode();
-	const closeDestination = useUiStore(s => s.closeDestination);
+	const leavePage = useUiStore(s => s.leavePage);
 	// A phone keeps the page's own back control (MasterDetailBack) in this one row: the menu, the page's back
 	// button and title in the slot, and the way out to the session as an icon at the right.
 	if (shellMode === "phone")
@@ -242,7 +243,7 @@ function PageTopBar({ showSidebarToggle }: { showSidebarToggle: boolean }) {
 					className="no-drag"
 					icon={<X />}
 					label={t("shell.backToSession")}
-					onClick={closeDestination}
+					onClick={leavePage}
 					shortcut="⎋"
 				/>
 			</div>
@@ -262,7 +263,7 @@ function PageTopBar({ showSidebarToggle }: { showSidebarToggle: boolean }) {
 				<Button
 					className="no-drag font-normal text-(--sc-text-secondary) hover:text-(--sc-text)"
 					icon={<ArrowLeft />}
-					onClick={closeDestination}
+					onClick={leavePage}
 					size="sm"
 					variant="ghost"
 				>
@@ -280,20 +281,32 @@ function PageTopBar({ showSidebarToggle }: { showSidebarToggle: boolean }) {
  * (sessionId "" → id once get_state lands, after the sidecar reports ready) is
  * startup, not a selection: a page the user opened meanwhile stays open. So does
  * the Settings page while its device pills move the focus to another device's tab.
+ * A page tab is a tab of its own, so it stays while the session under it changes by
+ * itself (last run's tab adopted, a closed tab's neighbour, a chat that rotates):
+ * only a session the person picked takes its place.
  * Returns the unsubscribe.
  */
 export function leavePageOnSessionSelect(): () => void {
+	let picks = tabPicks();
 	const leave = () => {
 		if (useUiStore.getState().destination !== "session" && !settingsDeviceSwitching())
 			useUiStore.getState().closeDestination();
 	};
+	const unsubscribeUi = useUiStore.subscribe((next, previous) => {
+		if (next.pageTab !== previous.pageTab || next.destination !== previous.destination) picks = tabPicks();
+	});
 	const unsubscribeTabs = useTabsStore.subscribe((next, previous) => {
-		if (next.activeTabId !== previous.activeTabId) leave();
+		if (next.activeTabId === previous.activeTabId) return;
+		const picked = tabPicks() !== picks;
+		picks = tabPicks();
+		if (picked || useUiStore.getState().destination !== "tab") leave();
 	});
 	const unsubscribeSession = useSessionStore.subscribe((next, previous) => {
+		if (useUiStore.getState().destination === "tab") return;
 		if (previous.sessionId !== "" && next.sessionId !== previous.sessionId) leave();
 	});
 	return () => {
+		unsubscribeUi();
 		unsubscribeTabs();
 		unsubscribeSession();
 	};
@@ -383,6 +396,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	const destination = useUiStore(s => s.destination);
 	const sidebarVisible = useUiStore(s => s.sidebarVisible);
 	const panelVisible = useUiStore(s => s.panelVisible);
+	const besideChat = useUiStore(showsPanel);
 	const panelSide = useUiStore(s => s.panelSide);
 	// Keeps `html[data-shell]` and the keyboard, long-press and back-gesture listeners alive for the whole page.
 	const shellMode = useShellMode();
@@ -419,10 +433,15 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 			start: "idle",
 		});
 	}, [drawer]);
-	const onPage = destination !== "session";
+	const onSession = destination === "session";
+	// Mounted from the first page tab on: a bot's page keeps its unsaved edits behind the other tabs.
+	const [pageTabSeen, setPageTabSeen] = useState(false);
+	if (destination === "tab" && !pageTabSeen) setPageTabSeen(true);
+	// A page tab keeps the session list beside it; a destination page takes the list's room.
+	const onPage = !showsStripTab({ destination });
 	// The shell's own tour: nav rows, search, sessions, status bar, side panel (on the session view).
-	useFirstVisitTour("shell", !onPage);
-	const panelOpen = !onPage && panelVisible;
+	useFirstVisitTour("shell", onSession);
+	const panelOpen = besideChat && panelVisible;
 	// A very narrow desktop alternates between the session and its panel. Keep the mounted
 	// panel (including any unsaved editor) in place across the threshold.
 	const panelSheet = shellMode === "phone";
@@ -442,8 +461,30 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	usePanelFollowsWidth(usePanelRoom(shellMode));
 
 	useEffect(leavePageOnSessionSelect, []);
+	const hasPageTabs = usePageTabs(s => s.tabs.length > 0);
+	useEffect(() => {
+		if (!hasPageTabs) return;
+		let stop: (() => void) | null = () => {};
+		void loadChunk(() => import("../../lib/page-tab-keeper")).then(
+			keeper => {
+				const off = keeper.installPageTabs();
+				// All closed before it loaded: it wrote that down, and is done.
+				if (stop) stop = off;
+				else off();
+			},
+			() => {},
+		);
+		return () => {
+			stop?.();
+			stop = null;
+		};
+	}, [hasPageTabs]);
 	const pageRef = useRef<HTMLElement>(null);
-	useEffect(() => followPageFocus(() => pageRef.current), []);
+	const tabRef = useRef<HTMLElement>(null);
+	useEffect(
+		() => followPageFocus(() => (useUiStore.getState().destination === "tab" ? tabRef.current : pageRef.current)),
+		[],
+	);
 	// Settings opened ~300 ms after ⌘, (see SettingsDestination). Load its chunk
 	// (~460 KB) in an idle moment after startup, so the first open renders it
 	// directly; the same specifier as the lazy() above, so both resolve to one
@@ -486,7 +527,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 		const onKey = (event: KeyboardEvent) => {
 			if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
 			if (document.querySelector('[role="dialog"], [role="menu"]')) return;
-			useUiStore.getState().closeDestination();
+			useUiStore.getState().leavePage();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
@@ -534,7 +575,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 					aria-label={t("shell.main")}
 					className="omp-workspace-main relative flex min-w-0 flex-1 flex-col"
 				>
-					<div className={onPage ? "hidden" : "flex min-h-0 flex-1 flex-col"} data-session-view>
+					<div className={onSession ? "flex min-h-0 flex-1 flex-col" : "hidden"} data-session-view>
 						{!desktopChrome && <WebSessionBar />}
 						<TabHousekeeping />
 						<UpdateBanner />
@@ -545,7 +586,20 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 						</Suspense>
 						<SplitWorkspace />
 					</div>
-					{onPage && (
+					{pageTabSeen && (
+						<section
+							aria-labelledby="page-tab-name"
+							className={destination === "tab" ? "flex min-h-0 min-w-0 flex-1 flex-col outline-none" : "hidden"}
+							data-destination={destination === "tab" ? "tab" : undefined}
+							ref={tabRef}
+							tabIndex={-1}
+						>
+							<Suspense fallback={<PageFrameSkeleton />}>
+								<PageTabArea desktopChrome={desktopChrome} />
+							</Suspense>
+						</section>
+					)}
+					{onPage && destination !== "tab" && destination !== "session" && (
 						<section
 							aria-label={t(PAGE_LABEL_KEY[destination])}
 							className="mr-2 mb-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-canvas) outline-none"

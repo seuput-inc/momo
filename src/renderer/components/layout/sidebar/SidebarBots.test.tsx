@@ -254,8 +254,6 @@ describe("bot groups", () => {
 		lastSeq: 0,
 		seen: {},
 		threads: {},
-		maxHandoffDepth: 2,
-		maxHandoffsPerTurn: 3,
 	});
 	const show = async (rooms: Room[]) => {
 		useBotsStore.setState({ state: { bots: [ada, rex, solo], items: [], rooms } });

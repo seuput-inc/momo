@@ -14,7 +14,7 @@ import { activateSessions, nextRailFocusIndex, railActiveItem } from "./sidebar-
 afterEach(() => useUiStore.setState({ destination: "session", sidebarVisible: true }));
 
 describe("railActiveItem", () => {
-	it("names the item of where the window is, and none for a page the rail has no item for", () => {
+	it("names the item of where the window is", () => {
 		expect(railActiveItem({ destination: "session", settingsTab: "general" })).toBe("sessions");
 		expect(railActiveItem({ destination: "board", settingsTab: "general" })).toBe("board");
 		expect(railActiveItem({ destination: "questions", settingsTab: "general" })).toBe("questions");
@@ -23,7 +23,8 @@ describe("railActiveItem", () => {
 		expect(railActiveItem({ destination: "settings", settingsTab: "schedules:runs" })).toBe("schedules");
 		expect(railActiveItem({ destination: "settings", settingsTab: "connections:mobile-web" })).toBe("phone");
 		expect(railActiveItem({ destination: "settings", settingsTab: "keyboard" })).toBe("settings");
-		expect(railActiveItem({ destination: "bots", settingsTab: "general" })).toBeNull();
+		// A page tab (a group's room, a bot's page) stands in the strip beside the sessions' list.
+		expect(railActiveItem({ destination: "tab", settingsTab: "general" })).toBe("sessions");
 	});
 });
 
