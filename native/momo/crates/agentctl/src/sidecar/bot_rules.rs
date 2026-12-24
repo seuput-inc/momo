@@ -66,6 +66,7 @@ struct WorkerContract {
     checkout: String,
     plain: String,
     cleanup: String,
+    finished: String,
 }
 
 fn contract_words() -> &'static WorkerContract {
@@ -91,9 +92,8 @@ pub(super) fn plain_worker_contract() -> &'static str {
     static PLAIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     PLAIN.get_or_init(|| {
         let words = contract_words();
-        words
-            .text
-            .replace("{scope}", &format!("{}\n- {}", words.plain, words.cleanup))
+        let scope = format!("{}\n- {}\n{}", words.plain, words.cleanup, words.finished);
+        words.text.replace("{scope}", &scope)
     })
 }
 
@@ -868,6 +868,8 @@ mod tests {
             "Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
             "Clean up finished work without asking the owner.",
             "Never ask the owner, set needs_you or hold a merge for it.",
+            "check with momo_item that the item is done or canceled",
+            "If a check fails or cannot be read, leave the folder.",
             "Uncommitted changes, unmerged commits, .env files, local data and sessions the owner typed into stay protected.",
             "put each recipient's draft in its own plain ```text code block with no Markdown formatting",
         ] {

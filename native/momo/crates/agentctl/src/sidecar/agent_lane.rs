@@ -10528,6 +10528,12 @@ mod tests {
                     );
                     assert_eq!(text.contains("msiexec"), cleanup);
                     assert_eq!(text.contains("Access Denied"), cleanup);
+                    let finished = text.contains("only when a bot delegated this session");
+                    assert_eq!(finished, cleanup);
+                    // An ordinary Full Access chat gets this text alone.
+                    let ordinary = super::super::bot_rules::cleanup_guidance();
+                    assert!(ordinary.contains("A worker brief alone grants no consent."));
+                    assert!(!ordinary.contains("canceled item"));
                     assert!(text.contains("another checkout"));
                     assert_eq!(
                         super::super::bot_rules::owner_words(&format!("{text}\n\nbrief")),

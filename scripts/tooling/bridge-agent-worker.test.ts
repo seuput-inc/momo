@@ -240,7 +240,15 @@ describe("worker system maintenance", () => {
 		const branch: JournalEntry[] = [];
 		const worker = chat(branch);
 		expect(worker.prompt()).toContain("Uninstall named apps");
+		// The exception for a finished item's build output is a delegated worker's, never an ordinary chat's.
+		const exception = "only when a bot delegated this session";
+		expect(worker.prompt()).toContain("A worker brief alone grants no consent.");
+		expect(worker.prompt()).not.toContain(exception);
+		expect(worker.prompt()).not.toContain("canceled item");
+		expect(WORKER_CONTRACT).not.toContain(exception);
 		await worker.mark({ worktree: false });
+		for (const text of [exception, "The brief alone proves none of it.", "momo_item result", "git check-ignore"])
+			expect(worker.prompt()).toContain(text);
 		expect(worker.prompt()).toContain("worktree: false");
 		expect(worker.prompt()).not.toContain("Work only in this session's folder");
 		expect(worker.prompt()).toContain("Never read or change another checkout");

@@ -110,7 +110,8 @@ Irreversible deletion requires the person’s explicit authorization. Check thei
  * which the core also sends a worker tab on another backend through its instruction channel (`sidecar/agent_lane.rs`).
  */
 export const WORKER_CONTRACT = WORKER.text.replace("{scope}", WORKER.checkout);
-const PLAIN_CONTRACT = WORKER.text.replace("{scope}", `${WORKER.plain}\n- ${WORKER.cleanup}`);
+/** `finished` stands here alone: any other Full Access chat gets `cleanup` without that exception. */
+const PLAIN_CONTRACT = WORKER.text.replace("{scope}", `${WORKER.plain}\n- ${WORKER.cleanup}\n${WORKER.finished}`);
 
 function text(value: unknown, field: string): string {
 	if (typeof value !== "string" || !value.trim()) throw new Error(`agent_control needs a ${field}`);
