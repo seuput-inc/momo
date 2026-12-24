@@ -519,7 +519,12 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // v0.18.40, each merge into dev built by itself: v0.18.39 2,328,613 → work card counts and preview (#1005) +1,505 →
 // quiet bot replies (#1007) +1,230 → stored previews and per-tab cleanup (#1006) +5,197 = 2,336,545, the same on CI run
 // 51518323064.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_338_000;
+// A picked session shows in the frame after the click and rows on screen are never replaced by nothing (#1009, 24 Dec
+// 2026): the opening tab in stores/tabs.ts, the guards in session-hydration.ts and ChatStream.tsx, all of it on the path
+// of a pick on the first screen, so none of it can load later: measured 2,343,824 locally (+7,279 bytes over 2,336,545).
+// The guards its review asked for (a newest pick over a late list, a called-off open's view) are on that path too; what
+// saves and copies a picture (lib/image-bytes.ts) loads with the first use instead: measured 2,342,287 locally.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_344_000;
 
 // out/preload/tauri.js is a classic script the Tauri host injects into every page before its own
 // scripts: no module syntax (no import, no require, no exports) and wrapped, so none of its names joins the page's

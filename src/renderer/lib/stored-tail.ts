@@ -28,12 +28,16 @@ function forget(key: string): void {
 	reads.delete(key);
 }
 
-/** The session's newest rows, or null when nothing can be read (no file yet, a bot's chat, a host without the method). */
-export function storedTail(sessionPath: string, device?: string): Promise<IpcStoredTail | null> {
+/**
+ * The session's newest rows, or null when nothing can be read (no file yet, a host without the method). `botId`: the
+ * bot whose chat it is. The host refuses a bot's chat asked for without it, so a refused read is asked again once a tab
+ * knows its bot.
+ */
+export function storedTail(sessionPath: string, device?: string, botId?: string): Promise<IpcStoredTail | null> {
 	const key = keyOf(sessionPath, device);
 	const running = reads.get(key);
 	if (running) return running.answer;
-	const read: Read = { answer: fetchTail(sessionPath, device) };
+	const read: Read = { answer: fetchTail(sessionPath, device, botId) };
 	reads.set(key, read);
 	for (const oldest of reads.keys()) {
 		if (reads.size <= TAIL_KEPT) break;
@@ -41,8 +45,9 @@ export function storedTail(sessionPath: string, device?: string): Promise<IpcSto
 	}
 	void read.answer.then(answer => {
 		if (reads.get(key) !== read) return;
-		if (answer) read.timer = setTimeout(() => forget(key), TAIL_KEEP_MS);
-		else forget(key);
+		if (answer) {
+			read.timer = setTimeout(() => forget(key), TAIL_KEEP_MS);
+		} else forget(key);
 	});
 	return read.answer;
 }
@@ -52,10 +57,10 @@ export function forgetStoredTail(sessionPath: string, device?: string): void {
 	forget(keyOf(sessionPath, device));
 }
 
-async function fetchTail(sessionPath: string, device?: string): Promise<IpcStoredTail | null> {
+async function fetchTail(sessionPath: string, device?: string, botId?: string): Promise<IpcStoredTail | null> {
 	try {
 		// A web page can be newer than the host that answers it.
-		const answer = await window.omp.sessions?.tail?.(sessionPath, device);
+		const answer = await window.omp.sessions?.tail?.(sessionPath, device, botId);
 		return Array.isArray(answer?.sessionPaths) && Array.isArray(answer.messages) && answer.messages.length > 0
 			? answer
 			: null;

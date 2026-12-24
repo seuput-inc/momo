@@ -908,17 +908,30 @@ describe("transcript row entrances", () => {
 });
 
 describe("transcript identity", () => {
+	const stores = {};
 	it("keeps the transcript while a tab learns its first session id, and replaces it on a switch", () => {
-		const pending = { sessionId: "", generation: 0 };
-		expect(nextTranscriptIdentity(pending, "")).toBe(pending);
+		const pending = { sessionId: "", stores, generation: 0 };
+		expect(nextTranscriptIdentity(pending, "", stores)).toBe(pending);
 		// get_state landing after the empty transcript (and its first-run setup) showed is not a switch.
-		const first = nextTranscriptIdentity(pending, "session-a");
-		expect(first).toEqual({ sessionId: "session-a", generation: 0 });
-		const switched = nextTranscriptIdentity(first, "session-b");
-		expect(switched).toEqual({ sessionId: "session-b", generation: 1 });
-		// A restart resets the id: that empty transcript is new, and its id arriving keeps it.
-		const restarted = nextTranscriptIdentity(switched, "");
-		expect(restarted.generation).toBe(2);
-		expect(nextTranscriptIdentity(restarted, "session-c").generation).toBe(2);
+		const first = nextTranscriptIdentity(pending, "session-a", stores);
+		expect(first).toEqual({ sessionId: "session-a", stores, generation: 0 });
+		const switched = nextTranscriptIdentity(first, "session-b", stores);
+		expect(switched).toEqual({ sessionId: "session-b", stores, generation: 1 });
+		// Another session's stores are another transcript, before its id is known too.
+		const other = {};
+		expect(nextTranscriptIdentity(switched, "", other)).toEqual({ sessionId: "", stores: other, generation: 2 });
+	});
+
+	it("keeps it through a restart of the agent and a new CLI conversation's real id (#1009)", () => {
+		const shown = { sessionId: "session-a", stores, generation: 3 };
+		// A restart leaves the id unknown until the new process answers with the same one.
+		const restarting = nextTranscriptIdentity(shown, "", stores);
+		expect(restarting).toBe(shown);
+		expect(nextTranscriptIdentity(restarting, "session-a", stores)).toBe(shown);
+		expect(nextTranscriptIdentity(restarting, "session-b", stores).generation).toBe(4);
+
+		const provisional = { sessionId: "momo-pending-1", stores, generation: 0 };
+		expect(nextTranscriptIdentity(provisional, "real-1", stores).generation).toBe(0);
+		expect(nextTranscriptIdentity(provisional, "momo-pending-2", stores).generation).toBe(1);
 	});
 });

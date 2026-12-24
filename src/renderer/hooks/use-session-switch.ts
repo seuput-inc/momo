@@ -26,7 +26,7 @@ import { isNativeSessionId } from "../../shared/native-session";
 import type { RpcResponse } from "../../shared/rpc-types";
 import { translate } from "../lib/i18n";
 import { sessionDisplayTitle } from "../lib/session-title";
-import { useComposerStore } from "../stores/composer";
+import { hasComposerDraft, useComposerStore } from "../stores/composer";
 import { useExtensionUiStore } from "../stores/extension-ui";
 import { useForkHandoffStore } from "../stores/fork-handoff";
 import { useMessagesStore } from "../stores/messages";
@@ -163,6 +163,37 @@ export function opensInOwnTab(session: SessionInfo): boolean {
 export const useSwitchingTabs = create<readonly string[]>(() => []);
 
 /**
+ * The focused tab is still the untouched landing surface: no transcript, no
+ * draft, nothing queued or running. A project picked there re-roots it, and a
+ * session opens beside it, so no empty tab stays behind.
+ */
+export function activeTabUntouched(): boolean {
+	const tabs = useTabsStore.getState();
+	// A pane of a split is never re-rooted by opening a session or project: that opens it alone.
+	if (tabs.split) return false;
+	const tab = tabs.tabs.find(entry => entry.id === tabs.activeTabId);
+	// A remote tab runs on its host: it can never be re-rooted to this device's sessions or folders.
+	if (!tab || tab.device !== undefined || tab.worktree || tab.status === "running" || tab.compacting) return false;
+	// A pick still loading has not reached the stores below: the tab is not empty, whatever they read yet.
+	if (useSwitchingTabs.getState().includes(tab.id)) return false;
+	// Main names a saved session there (a switch it answered, a restored tab): its transcript may still be loading, and
+	// a pick that ends the switch before the replacement's stores fill would otherwise re-root it.
+	if (tab.sessionPath && tab.unstarted !== true) return false;
+	const session = useSessionStore.getState();
+	const composer = useComposerStore.getState();
+	const queue = useQueueStore.getState();
+	return (
+		!session.isStreaming &&
+		!session.isCompacting &&
+		session.messageCount === 0 &&
+		useMessagesStore.getState().messages.length === 0 &&
+		queue.steering.length === 0 &&
+		queue.followUp.length === 0 &&
+		!hasComposerDraft(composer)
+	);
+}
+
+/**
  * Run the switch immediately. The server aborts any in-flight turn
  * (`switchSession` → `abort({goalReason:"internal"})`) — this is NOT a
  * parallel session, it replaces the current one. Returns true when the
@@ -180,6 +211,16 @@ export const useSwitchingTabs = create<readonly string[]>(() => []);
 export async function switchSessionNow(session: SessionInfo, model?: SessionModelOverride): Promise<boolean> {
 	const tabId = focusedSessionRuntime()?.tabId ?? useTabsStore.getState().activeTabId;
 	if (!tabId) return switchSession(session, model);
+	// Nothing here to replace, and its agent may still be starting: the session opens as a tab, shown at once.
+	const blank = useTabsStore.getState().tabs.some(tab => tab.id === tabId && tab.unstarted === true);
+	if (!model && blank && activeTabUntouched())
+		return (
+			(await useTabsStore.getState().openTab({
+				cwd: session.cwd,
+				sessionPath: session.path,
+				kind: session.kind === "chat" ? "chat" : "agent",
+			})) !== null
+		);
 	useSwitchingTabs.setState(tabs => [...tabs, tabId], true);
 	try {
 		return await switchSession(session, model);

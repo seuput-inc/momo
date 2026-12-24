@@ -118,7 +118,7 @@ describe("ZoomableImage", () => {
 		await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
 		expect(target.hasAttribute("data-pinch-zoomed")).toBe(false);
 		await click(viewer()?.querySelector('[aria-label="Save image as…"]') ?? null);
-		expect(saved).toEqual([["Second.png", "image/png", "Ag=="]]);
+		await vi.waitFor(() => expect(saved).toEqual([["Second.png", "image/png", "Ag=="]]));
 	});
 
 	it("saves the displayed picture from a paired tab even when fetch is blocked and the host is offline", async () => {

@@ -23,7 +23,14 @@ interface StockSessions {
 		listAllSessions(storage: unknown, root: string): Promise<StockSessionInfo[]>;
 		listSessionsReadOnly(directory: string, storage: unknown): Promise<StockSessionInfo[]>;
 	};
-	storage: { deleteSessionWithArtifacts(sessionPath: string): Promise<void> };
+	storage: StockStorage;
+	/** Stock's storage that names only `file` in a listing, so stock projects one row without reading its siblings. */
+	only(file: string): StockStorage;
+}
+
+interface StockStorage {
+	deleteSessionWithArtifacts(sessionPath: string): Promise<void>;
+	listFilesSync(directory: string, pattern: string): string[];
 }
 
 /** Stock modules for the first-prompt fill; loaded only once a row needs it. */
@@ -52,8 +59,20 @@ async function loadStockSessions(): Promise<StockSessions> {
 		loadOmpModule<Record<string, unknown>>("pi-coding-agent/session/session-listing"),
 		loadOmpModule<Record<string, unknown>>("pi-coding-agent/session/session-storage"),
 	]);
-	const FileSessionStorage = storageModule.FileSessionStorage as new () => StockSessions["storage"];
-	return { listing: listing as unknown as StockSessions["listing"], storage: new FileSessionStorage() };
+	const FileSessionStorage = storageModule.FileSessionStorage as new () => StockStorage;
+	return {
+		listing: listing as unknown as StockSessions["listing"],
+		storage: new FileSessionStorage(),
+		only(file) {
+			const storage = new FileSessionStorage();
+			// An omp without it lists the whole folder, and the core picks the row.
+			if (typeof storage.listFilesSync !== "function") return storage;
+			const list = storage.listFilesSync.bind(storage);
+			storage.listFilesSync = (directory, pattern) =>
+				list(directory, pattern).filter(entry => basename(entry) === basename(file));
+			return storage;
+		},
+	};
 }
 
 async function loadStockFirstPrompt(): Promise<StockFirstPrompt | null> {
@@ -288,8 +307,14 @@ function withoutPlaceholder(rows: StockSessionInfo[]): StockSessionInfo[] {
 
 /** Read-only probes the stock worker answers at once, beside its serial queue (`createDispatcher`): a restored tab's
  * omp spawns only after `sessions.owned` answers, and queued behind launch's session-list scan it waited ~0.3–0.5 s
- * for the scan, not the lease. The probe takes the lease for an instant and touches no journal. */
-export const UNQUEUED_METHODS: Readonly<Record<string, true>> = { "sessions.owned": true };
+ * for the scan, not the lease. The probe takes the lease for an instant and touches no journal. A pick of a saved
+ * session waits for the other two (its row says kind and folder, its tail is what the pane shows), and behind a
+ * scan it waited as long as the scan took, seconds on a slow disk (#1009). Both read one journal and write nothing. */
+export const UNQUEUED_METHODS: Readonly<Record<string, true>> = {
+	"sessions.owned": true,
+	"sessions.row": true,
+	"sessions.tail": true,
+};
 
 /** Stock's SHA-256 address without blob-store writes: stored transcript reads must stay read-only. */
 export function withImageRefs<T>(messages: T): T {
@@ -342,13 +367,12 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 		for (const path of firstPrompts.keys()) if (!listed.has(path)) firstPrompts.delete(path);
 		return withoutPlaceholder(rows);
 	},
-	"sessions.list_directory": async params => {
-		const { requestedSessionPath } = paths(params);
-		if (!requestedSessionPath) throw new Error("Invalid session path");
-		const { listing, storage } = await stockSessions();
-		return withoutPlaceholder(
-			await withFirstPrompts(await listing.listSessionsReadOnly(dirname(requestedSessionPath), storage)),
-		);
+	/** The one row stock lists for the file, as a list of at most one: an open needs no other row of its folder. */
+	"sessions.row": async params => {
+		const { requestedSessionPath: file } = paths(params);
+		if (!file) throw new Error("Invalid session path");
+		const { listing, only } = await stockSessions();
+		return withoutPlaceholder(await withFirstPrompts(await listing.listSessionsReadOnly(dirname(file), only(file))));
 	},
 	/** Stock `deleteSessionWithArtifacts`; like stock's own `dropSession`, a file already gone (a tab's session never written) counts as deleted. */
 	"sessions.delete": async params => {

@@ -278,7 +278,7 @@ describe("openQuestionInChat", () => {
 			(globalThis as Record<string, unknown>).window = { omp: { tabs: { spawn: open, openBotChat } } };
 			await openQuestionInChat(ask!);
 			if (!previous && view === "local") {
-				expect(openBotChat).toHaveBeenCalledExactlyOnceWith(bot.id, path);
+				expect(openBotChat).toHaveBeenCalledExactlyOnceWith(bot.id, path, undefined, expect.any(String));
 				expect(open).not.toHaveBeenCalled();
 				return;
 			}
@@ -319,7 +319,7 @@ describe("openQuestionInChat", () => {
 		const rows = questionRows(state, [{ summaries: [{ ...session, sessionPath: home }] }], empty, 5000, t);
 		await openQuestionInChat(rows.find(row => row.source === source)!);
 		expect.soft(setActive).not.toHaveBeenCalled();
-		expect(openBotChat).toHaveBeenCalledExactlyOnceWith(bot.id, home);
+		expect(openBotChat).toHaveBeenCalledExactlyOnceWith(bot.id, home, undefined, expect.any(String));
 	});
 
 	it.each(["peer", undefined])(
@@ -420,13 +420,13 @@ describe("openQuestionInChat", () => {
 
 		await openQuestionInChat(itemRow);
 		expect(openBotChatIpc).toHaveBeenCalledTimes(1);
-		expect(openBotChatIpc).toHaveBeenLastCalledWith(bot.id, "/s/home");
+		expect(openBotChatIpc).toHaveBeenLastCalledWith(bot.id, "/s/home", undefined, expect.any(String));
 		expect(useTabsStore.getState().activeTabId).toBe("t-other");
 		expect(useUiStore.getState().destination).toBe("questions");
 
 		await openQuestionInChat({ ...askRow, localTabId: "t-shared" });
 		expect(openBotChatIpc).toHaveBeenCalledTimes(2);
-		expect(openBotChatIpc).toHaveBeenLastCalledWith(bot.id, "/s/home");
+		expect(openBotChatIpc).toHaveBeenLastCalledWith(bot.id, "/s/home", undefined, expect.any(String));
 		expect(useTabsStore.getState().activeTabId).toBe("t-other");
 
 		// 2) Owned non-shared live local bot tab: exits Question Inbox and focuses directly without Main openBotChat.
@@ -529,8 +529,9 @@ describe("openQuestionInChat", () => {
 
 		await openQuestionInChat({ ...botUnsavedRow, localTabId: "t-shared-bot-unsaved" });
 		expect(openBotChatIpc).toHaveBeenCalledTimes(1);
-		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null, "home");
-		expect(setActiveIpc).not.toHaveBeenCalled();
+		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null, "home", expect.any(String));
+		// Nothing opened: the window is back on the tab it came from.
+		expect(setActiveIpc).not.toHaveBeenCalledWith("t-shared-bot-unsaved");
 		expect(useTabsStore.getState().activeTabId).toBe("t-other");
 		expect(useUiStore.getState().destination).toBe("questions");
 
@@ -580,8 +581,9 @@ describe("openQuestionInChat", () => {
 
 		await openQuestionInChat({ ...unloadedBotRow, localTabId: "t-shared-bot-unsaved" });
 		expect(openBotChatIpc).toHaveBeenCalledTimes(1);
-		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null, "home");
-		expect(setActiveIpc).not.toHaveBeenCalled();
+		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null, "home", undefined);
+		// Nothing opened: the window is back on the tab it came from.
+		expect(setActiveIpc).not.toHaveBeenCalledWith("t-shared-bot-unsaved");
 		expect(useTabsStore.getState().activeTabId).toBe("t-other");
 		expect(useUiStore.getState().destination).toBe("questions");
 	});

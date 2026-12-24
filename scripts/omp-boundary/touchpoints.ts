@@ -2000,7 +2000,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "helper",
 		contract: "internal",
 		summary:
-			"Lists and deletes stored sessions through stock's session-listing (`listAllSessions`, `listSessionsReadOnly`) and `FileSessionStorage.deleteSessionWithArtifacts`.",
+			"Lists and deletes stored sessions through stock's session-listing (`listAllSessions`, `listSessionsReadOnly`) and `FileSessionStorage.deleteSessionWithArtifacts`. An open asks for one file's row: `listSessionsReadOnly` over a storage whose `listFilesSync` names only that file.",
 		files: [
 			"resources/gui-bridge/stock-helper/sessions.ts",
 			"native/momo/crates/agentctl/src/sessions/activity.rs",
@@ -2012,6 +2012,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"listAllSessions",
 			"listSessionsReadOnly",
 			"FileSessionStorage.deleteSessionWithArtifacts",
+			"FileSessionStorage.listFilesSync",
 		],
 		tests: ["scripts/tooling/stock-helper-sessions.test.ts"],
 	},
@@ -2813,5 +2814,34 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		stock: ["@oh-my-pi/pi-catalog/models", "getBundledModels", "getModelPricingStatus", "calculateUsageCost"],
 		tests: ["scripts/tooling/api-prices-stock.test.ts", "native/momo/crates/core/src/stats/bot/tests.rs"],
+	},
+	{
+		id: "C24",
+		area: "copy",
+		contract: "internal",
+		disposition: {
+			kind: "registered",
+			reason:
+				"A pick of a saved session paints from it before any omp runs. Through the Bun helper the same rows took 620-850 ms at app start and 140-230 ms for a 40 MB session; read here, under 10 ms.",
+		},
+		summary:
+			"Copy of what stock `session-loader` reads of a saved session's header and newest rows: the title slot, the replayed leaf and the collapsed transcript of `loadSessionMessagesReadOnly`. A journal with anything it does not know is left to the helper (H02, H03).",
+		files: ["native/momo/crates/agentctl/src/sessions/stored.rs"],
+		stock: [
+			"@oh-my-pi/pi-coding-agent/session/session-loader",
+			"@oh-my-pi/pi-coding-agent/session/session-context",
+			"@oh-my-pi/pi-coding-agent/session/session-entries",
+			"@oh-my-pi/pi-coding-agent/session/session-title-slot",
+			"loadSessionMessagesReadOnly",
+			"buildSessionContext",
+			"resolveSessionLeafId",
+			"parseTitleSlotFromContent",
+			"CURRENT_SESSION_VERSION",
+		],
+		tests: [
+			"scripts/tooling/stored-tail-stock.test.ts",
+			"native/momo/crates/agentctl/src/sessions/stored/tests.rs",
+			"native/momo/crates/agentctl/src/sessions/stored/cases.json",
+		],
 	},
 ];

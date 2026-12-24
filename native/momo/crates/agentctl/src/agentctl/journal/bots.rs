@@ -500,6 +500,11 @@ impl BotFolders {
         Some((id, &home.name))
     }
 
+    /// The registry names `path` as a chat of bot `id`.
+    pub fn has_chat(&self, id: &str, path: &str) -> bool {
+        self.chats.get(path).is_some_and(|owner| owner == id)
+    }
+
     /// Some(Some(id)) is a registered chat, Some(None) a confirmed orphan, None an ordinary row.
     pub fn owner(
         &self,

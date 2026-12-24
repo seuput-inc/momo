@@ -109,13 +109,18 @@ it("says a failed first read, with neither the start screen nor the shape of row
 	expect(shown()).toEqual(FAILED);
 });
 
-it("reads the transcript again, not an older page, when Retry stands over rows no read brought", async () => {
+it.each([
+	["no read brought", {}],
+	// The empty page a restarted agent answered with, over rows that were read before and have older ones above.
+	["that wait for a restarted agent's page", { historyRead: true, restoredAt: 1, prevCursor: "older" }],
+])("reads the transcript again, not an older page, when Retry stands over rows %s", async (_name, held) => {
 	await show({ sessionPath: "/s/a.jsonl" });
 	hydrate.mockClear();
 	await act(async () =>
 		useMessagesStore.setState({
 			messages: [{ role: "user", content: "Last stored row", timestamp: 1 }],
 			pageError: "refused",
+			...held,
 		}),
 	);
 	const status = document.querySelector('[data-testid="transcript-history-status"][role="alert"]');

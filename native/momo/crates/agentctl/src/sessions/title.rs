@@ -3,7 +3,9 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::sync::LazyLock;
 
+use memchr::memmem::Finder;
 use serde_json::Value;
 
 use crate::fs::order::js_trim;
@@ -11,6 +13,9 @@ use crate::fs::order::js_trim;
 const SLOT_BYTES: usize = 2048;
 const CHUNK_BYTES: usize = 1024 * 1024;
 const AUTO_ENTRY: &str = "momo.auto-title";
+static BOT: LazyLock<Finder> = LazyLock::new(|| Finder::new("\"momo.bot\""));
+static TITLES: LazyLock<[Finder; 2]> =
+    LazyLock::new(|| ["\"title_change\"", AUTO_ENTRY].map(Finder::new));
 
 #[derive(Default)]
 pub(super) struct TitleScan {
@@ -34,14 +39,17 @@ impl TitleScan {
             .filter(|s| js_trim(s) != js_trim(typed))
     }
 
+    /// Whether `bytes` may hold an entry this reads. The names are ASCII, so the bytes say what the text would.
+    fn speaks(&self, bytes: &[u8]) -> bool {
+        BOT.find(bytes).is_some()
+            || self.typed_slot && TITLES.iter().any(|name| name.find(bytes).is_some())
+    }
+
     fn entry(&mut self, bytes: &[u8]) {
-        let line = String::from_utf8_lossy(bytes);
-        if !line.contains("\"momo.bot\"")
-            && (!self.typed_slot
-                || (!line.contains("\"title_change\"") && !line.contains(AUTO_ENTRY)))
-        {
+        if !self.speaks(bytes) {
             return;
         }
+        let line = String::from_utf8_lossy(bytes);
         let Ok(mut entry) = serde_json::from_str::<Value>(&line) else {
             return;
         };
@@ -105,21 +113,28 @@ pub(super) fn read_title(
         if chunk.is_empty() {
             break;
         }
-        for part in chunk.split_inclusive(|&b| b == b'\n') {
-            if part.last() != Some(&b'\n') {
-                carry.extend_from_slice(part);
-                continue;
-            }
-            scan.offset += (carry.len() + part.len()) as u64;
-            if carry.is_empty() {
-                scan.entry(part);
-            } else {
-                carry.extend_from_slice(part);
+        let consumed = chunk.len();
+        let mut lines = chunk;
+        if !carry.is_empty() {
+            let end = memchr::memchr(b'\n', chunk).map_or(chunk.len(), |at| at + 1);
+            carry.extend_from_slice(&chunk[..end]);
+            lines = &chunk[end..];
+            if carry.ends_with(b"\n") {
+                scan.offset += carry.len() as u64;
                 scan.entry(&carry);
                 carry.clear();
             }
         }
-        let consumed = chunk.len();
+        let (whole, rest) = lines.split_at(memchr::memrchr(b'\n', lines).map_or(0, |at| at + 1));
+        scan.offset += whole.len() as u64;
+        // Nearly every piece of a journal is conversation alone. Taking each of its lines apart was most of the 4 s
+        // the first list of a run took for 3,000 sessions (#1009).
+        if scan.speaks(whole) {
+            for line in whole.split_inclusive(|&b| b == b'\n') {
+                scan.entry(line);
+            }
+        }
+        carry.extend_from_slice(rest);
         reader.consume(consumed);
     }
     Ok(Some(scan))
@@ -164,6 +179,33 @@ mod tests {
             "{}\n",
             json!({"type":"custom", "customType":"momo.auto-title", "data":{"title":s}})
         )
+    }
+
+    /// Pieces of conversation are passed over whole, so an entry must be found wherever in its piece it lies.
+    #[test]
+    fn finds_an_entry_wherever_the_read_pieces_end() {
+        let dir = Journal::new();
+        let said =
+            |bytes: usize| format!("{}\n", json!({"type":"message","text":"x".repeat(bytes)}));
+        let bot = "{\"type\":\"custom\",\"customType\":\"momo.bot\",\"data\":{\"bot\":{\"id\":\"ada\"}}}\n";
+        let title = beside("found");
+        for before in [0, 1, title.len() - 1, title.len(), title.len() + 1, 5000] {
+            let lead = CHUNK_BYTES - before - SLOT.len() - TYPED.len() - said(0).len();
+            let text = [
+                SLOT,
+                TYPED,
+                &said(lead),
+                &title,
+                &said(CHUNK_BYTES * 2 + 17),
+                bot,
+                &said(9),
+            ]
+            .concat();
+            let scan = dir.scan(&text, None).unwrap();
+            assert_eq!(scan.shown(), Some("found"), "{before}");
+            assert_eq!(scan.bot_id.as_deref(), Some("ada"));
+            assert_eq!(scan.offset, text.len() as u64);
+        }
     }
 
     #[test]

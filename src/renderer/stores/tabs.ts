@@ -70,12 +70,16 @@ import type {
 import { concreteModelId, legacyModelAlias } from "../../shared/model-restore";
 import { isNativeSessionId, isNonFileSessionKey } from "../../shared/native-session";
 import { isAgentBranch, pathBaseName } from "../../shared/project-origin";
-import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
+import {
+	BLOCKING_UI_METHODS,
+	type ExtensionUIRequest,
+	type RpcResponse,
+	type RpcSessionState,
+} from "../../shared/rpc-types";
 import { normalizeSessionPathKey, sameSessionPath } from "../../shared/session-path-match";
 import { failureOf } from "../../shared/session-summary";
 import { attachTabSession, hydrateTabSession, resetRetryPending, supersedeTabHydration } from "../hooks/use-rpc-events";
 import { maxSplitPanes } from "../hooks/use-shell-mode";
-import { autoCloseHeld } from "../lib/agent-auto-close";
 import { basename } from "../lib/format";
 import { translate } from "../lib/i18n";
 import { sameValue } from "../lib/same-value";
@@ -233,6 +237,16 @@ export interface SessionTab {
 	 * the old one, nothing runs behind it. The list adopts it into the real tab of the same session or drops it.
 	 */
 	ghost?: true;
+	/**
+	 * A `ghost` this window made itself: the session the person just picked, shown from the click on while main opens it
+	 * (`showOpening`). Its first status or the answer makes it the real tab; no tab list drops it.
+	 */
+	opening?: true;
+	/**
+	 * The catalog reference (`momo-journal:…`, `momo-live:…`, a native id) the tab was opened by. Main names the session by
+	 * its own name from the first status on, while the row the person picked keeps the reference until the next list.
+	 */
+	openedAs?: string;
 }
 
 /**
@@ -309,7 +323,12 @@ export function tabSessionPath(tab: Pick<SessionTab, "sessionPath" | "sessionId"
 
 function openSessionTab(tabs: readonly SessionTab[], path: string, device?: string) {
 	const options = sessionPathOptionsForDevice(device);
-	return tabs.find(tab => !tab.ghost && tab.device === device && sameSessionPath(tabSessionPath(tab), path, options));
+	return tabs.find(
+		tab =>
+			(!tab.ghost || tab.opening) &&
+			tab.device === device &&
+			(sameSessionPath(tabSessionPath(tab), path, options) || tab.openedAs === path),
+	);
 }
 
 /**
@@ -428,6 +447,42 @@ function carryGhostComposer(ghostId: string, tabId: string): void {
 // Focus routing is window-global. Serialize changes so rapid tab clicks cannot
 // resolve out of order and leave main targeting the wrong sidecar.
 let switchVersion = 0;
+/** Changes to the panes that leave the focused tab as it is: they call no route of a switch off. */
+let layoutVersion = 0;
+/** Everything the window did to its own view so far. */
+const viewVersion = () => switchVersion + layoutVersion;
+/** The newest `viewVersion` main has answered a route for: until it is the window's, main's lists show an older view. */
+let routedVersion = 0;
+/** The person's own picks of a tab: what main brings forward for an older one gives way (`applyTabList`). */
+let picks = 0;
+let turningItself = false;
+function countPick(): void {
+	if (!turningItself) picks += 1;
+}
+/** What the window turns to by itself (a closed tab's neighbour, a finished open) is no pick of the person's. */
+function unpicked<T>(turn: () => T): T {
+	const before = turningItself;
+	turningItself = true;
+	try {
+		return turn();
+	} finally {
+		turningItself = before;
+	}
+}
+/** A session on its way in (`SessionTab.opening`), by the id its tab is shown under. */
+interface Opening {
+	/** The tab the person came from: a refused or cancelled open gives the window back to it. */
+	from: string | null;
+	/** The person's newest pick when the window opened it by itself (`unpicked`): a later one stays on screen. */
+	after?: number;
+	/** The person closed the tab before main answered: what main opened closes too. */
+	cancelled: boolean;
+	/** The session, as `tabSessionKeys` names it. */
+	key?: string;
+	/** The open itself; a second pick of the session joins it. */
+	done?: Promise<string | null>;
+}
+const openings = new Map<string, Opening>();
 /** Coalesce another pick of the same tab while its route is in flight. A failed route remains retryable. */
 let pendingPick: { id: string } | null = null;
 /** A web window's empty start tab is being opened (see `reconcileTabs`). */
@@ -440,15 +495,18 @@ let ratioFlushTimer: ReturnType<typeof setTimeout> | null = null;
  * FOCUSED runtime and pollute a live session, and ensureTabRuntime would
  * resurrect a ghost runtime with no store cleanup path. An explicit reattach
  * to a shared tab can bring back the owner's id after a fresh list confirms it.
+ * Each closed tab's id with who let go of it: `person`, or the newest pick (`picks`) when it went by itself on screen
+ * (a paired host refused it), -1 when it went off screen.
  */
-const closedTabIds = new Set<string>();
+const closedTabIds = new Map<string, "person" | number>();
 /** A frame of a tab closed this many tabs ago is long delivered. */
 export const CLOSED_TAB_IDS_KEPT = 1000;
 
-function noteTabClosed(id: string): void {
+function noteTabClosed(id: string, byPerson = false): void {
+	const known = closedTabIds.get(id);
 	closedTabIds.delete(id);
-	closedTabIds.add(id);
-	const [oldest] = closedTabIds;
+	closedTabIds.set(id, byPerson ? "person" : (known ?? (useTabsStore.getState().activeTabId === id ? picks : -1)));
+	const [oldest] = closedTabIds.keys();
 	if (closedTabIds.size > CLOSED_TAB_IDS_KEPT && oldest !== undefined) closedTabIds.delete(oldest);
 }
 
@@ -463,7 +521,11 @@ export function isTabClosed(tabId: string): boolean {
  */
 const liveTabCount = (tabs: readonly SessionTab[]) => tabs.filter(entry => !entry.ghost).length;
 
-function closeRefusal(
+/** A session still on its way in is on screen: no start tab takes its place. When it does not open, `abandonOpening` finds one. */
+const showsOpening = ({ tabs, activeTabId }: Pick<TabsStore, "tabs" | "activeTabId">) =>
+	tabs.some(tab => tab.id === activeTabId && tab.opening);
+
+export function closeRefusal(
 	state: { tabs: readonly SessionTab[] },
 	id: string,
 ): Exclude<AgentCloseOutcome, "closing" | "in-use"> | null {
@@ -489,16 +551,13 @@ function leaveTabView(get: () => TabsStore, id: string): Promise<void | boolean>
 			.map(tab => tab.id),
 	);
 	// Never promote a hidden runtime through the history fallback when the last visible session closes.
-	if (!open.size)
-		return get()
-			.openTab(START_TAB)
-			.then(opened => opened !== null);
+	if (!open.size) return unpicked(() => get().openTab(START_TAB)).then(opened => opened !== null);
 	const idx = current.tabs.findIndex(tab => tab.id === id);
 	const next =
 		useTabHistoryStore.getState().mru.find(tabId => open.has(tabId)) ??
 		current.tabs.slice(idx + 1).find(tab => open.has(tab.id))?.id ??
 		[...current.tabs.slice(0, idx)].reverse().find(tab => open.has(tab.id))?.id;
-	return next ? get().switchTab(next) : undefined;
+	return next ? unpicked(() => get().switchTab(next)) : undefined;
 }
 
 /**
@@ -539,12 +598,16 @@ export function statusPushTabsForTest(): string[] {
 interface TabListSnapshot {
 	listed: IpcTabInfo[];
 	pushesBefore: number;
+	/** The window's own view (`viewVersion`) main knew when it was asked; -1 while it had not heard of the newest one. */
+	selection?: number;
 }
 
 async function readTabList(): Promise<TabListSnapshot | null> {
 	const pushesBefore = statusPushes;
+	const version = viewVersion();
+	const selection = routedVersion === version ? version : -1;
 	const listed = await window.omp.tabs.list().catch(() => null);
-	return listed && { listed, pushesBefore };
+	return listed && { listed, pushesBefore, selection };
 }
 
 /** A viewer may have left before. Only a fresh list confirming shared membership can reopen that tab id. */
@@ -562,7 +625,7 @@ let orderSaves = Promise.resolve();
 function saveTabOrder(tabs: SessionTab[]): Promise<void> {
 	orderSaves = orderSaves
 		.then(async () => {
-			const ids = tabs.map(tab => tab.id);
+			const ids = tabs.filter(tab => !tab.ghost).map(tab => tab.id);
 			if (await window.omp.tabs.reorder(ids)) return;
 			// Main requires every owned id exactly once. A fresh list supplies membership only, never an older order.
 			const snapshot = await readTabList();
@@ -602,6 +665,7 @@ async function confirmTabGone(id: string, undo?: { tab: SessionTab; index: numbe
 let mainRemembersSplits = false;
 
 function routeTabView(focusedTabId: string, visibleTabIds: string[], split?: SplitLayout | null): Promise<boolean> {
+	const version = viewVersion();
 	const request = routingChain.then(async () => {
 		// Read when the call runs: a ratio flush or a queued switch carries the latest list.
 		const remembered = useTabsStore.getState().rememberedSplits;
@@ -612,11 +676,17 @@ function routeTabView(focusedTabId: string, visibleTabIds: string[], split?: Spl
 		if (routed) mainRemembersSplits = remembered.length > 0;
 		return routed;
 	});
-	routingChain = request.then(
-		() => undefined,
-		() => undefined,
-	);
+	const answered = () => {
+		routedVersion = Math.max(routedVersion, version);
+	};
+	routingChain = request.then(answered, answered);
 	return request;
+}
+
+/** Tell main of a change to the panes the window already shows. One main refuses or fails gives way to main's own view. */
+async function routePanes(focusedTabId: string, visible: string[], split: SplitLayout | null): Promise<void> {
+	if (!(await routeTabView(focusedTabId, visible, split).catch(() => false)))
+		await useTabsStore.getState().reconcileTabs();
 }
 
 /** The window's split holds a pane of `view` (on screen or remembered): the Files editor and Preview live there. */
@@ -690,14 +760,28 @@ export function visibleTabIds(state: Pick<TabsStore, "activeTabId" | "split">): 
 	return state.activeTabId ? [state.activeTabId] : [];
 }
 
-/** A session field only proves a session change once both sides know it. */
+/**
+ * A session field only proves a session change once both sides know it. Another name of the same conversation is no
+ * change: its runtime would be rebuilt, and the rows on screen would go and come back (#1009). The core says which
+ * provisional id a new CLI conversation had (`previousPendingId`), and names a tab opened by a catalog reference itself.
+ */
 function tabSessionChanged(previous: SessionTab | undefined, info: IpcTabStatusPayload): boolean {
-	return (
-		(previous?.sessionId !== undefined && info.sessionId !== undefined && previous.sessionId !== info.sessionId) ||
-		(previous?.sessionPath !== undefined &&
-			info.sessionPath !== undefined &&
-			previous.sessionPath !== info.sessionPath)
-	);
+	if (!previous) return false;
+	const { sessionId, sessionPath } = previous;
+	const provisional = info.previousPendingId;
+	if (sessionId !== undefined && info.sessionId !== undefined && sessionId !== info.sessionId)
+		return provisional !== sessionId;
+	if (sessionPath === undefined || info.sessionPath === undefined || sessionPath === info.sessionPath) return false;
+	if (provisional !== undefined && provisional === sessionPath) return false;
+	// The core lets a file go for a moment (a restart) and still names the session. Another account goes on in a new file.
+	if (info.sessionPath === null)
+		return sessionId === undefined || sessionId !== info.sessionId || previous.accountId !== info.accountId;
+	if (sameSessionPath(sessionPath, info.sessionPath, sessionPathOptionsForDevice(previous.device))) return false;
+	if (sessionId !== undefined || sessionPath !== previous.openedAs) return true;
+	// The reference led on to another conversation than the one whose rows were read for it (a model switch).
+	const read = sessionRuntime(previous.id)?.readAs;
+	const options = sessionPathOptionsForDevice(read?.device);
+	return read !== undefined && !read.sessionPaths.some(name => sameSessionPath(name, info.sessionPath, options));
 }
 
 /** What a tab list (GET_TABS, TAB_LIST_CHANGED) says about who else shows a tab; absent = nobody. */
@@ -827,6 +911,7 @@ function projectSessionTab(
 		...(previous?.viewerCount === undefined ? {} : { viewerCount: previous.viewerCount }),
 		...(previous?.stripVisible === undefined ? {} : { stripVisible: previous.stripVisible }),
 		...(previous?.stripHidden ? { stripHidden: true as const } : {}),
+		...(previous?.openedAs && !sessionChanged ? { openedAs: previous.openedAs } : {}),
 	};
 }
 
@@ -928,15 +1013,36 @@ async function focusTab(
 	tabs: SessionTab[],
 	refresh = false,
 ): Promise<void> {
-	const { split } = view;
+	const shown = showTab(previousTabId, id, view, tabs);
+	await routeShownTab(id, view.split, shown, refresh);
+}
+
+/** A focus the window made: the pick it belongs to, and the live voice it ended. */
+interface ShownTab {
+	version: number;
+	stopLive: Promise<RpcResponse> | null;
+}
+
+/** The part of a focus the person sees, in the frame of the pick: main hears of it from `routeShownTab`. */
+function showTab(previousTabId: string | null, id: string, view: SplitView, tabs: SessionTab[]): ShownTab {
 	const version = ++switchVersion;
 	beginTabRoute(previousTabId, id);
 	const ui = useUiStore.getState();
 	const stopLive = ui.liveOpen ? window.omp.rpc.liveStop() : null;
 	ui.closeSessionOverlays();
 	useForkHandoffStore.getState().closeHandoffDialog();
-	useTabsStore.setState({ activeTabId: id, split, rememberedSplits: view.remembered, tabs });
+	useTabsStore.setState({ activeTabId: id, split: view.split, rememberedSplits: view.remembered, tabs });
 	setFocusedSessionRuntime(id);
+	return { version, stopLive };
+}
+
+/** Point main at the tab the window shows, then read what it missed. A newer pick takes over at any point. */
+async function routeShownTab(
+	id: string,
+	split: SplitLayout | null,
+	{ version, stopLive }: ShownTab,
+	refresh = false,
+): Promise<void> {
 	try {
 		if (stopLive) {
 			const stopped = await stopLive;
@@ -988,6 +1094,312 @@ async function focusTab(
 		sessionRuntimeStore<SessionStore>(id, "session")?.getState().setStatus("ready", routedTab.cwd);
 		await attachVisibleTab(id, refresh);
 	}
+}
+
+/** Shaped like the core's own tab ids (`snowflake`), which takes it as the tab's (`Pool::page_tab_id`). */
+function newTabId(): string {
+	return Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Show `tab`, which main does not know yet, alone. Only this window's half of a focus: the answer routes it. */
+function showUnrouted(tab: SessionTab): void {
+	const before = useTabsStore.getState();
+	const tabs = before.tabs.some(entry => entry.id === tab.id) ? before.tabs : [...before.tabs, tab];
+	const outgoing = useSessionStore.getState().isStreaming ? before.activeTabId : null;
+	void showTab(
+		before.activeTabId,
+		tab.id,
+		viewAfterPick({ split: before.split, remembered: before.rememberedSplits }, tab.id),
+		tabsAfterFocus({ ...before, tabs }, tab.id, outgoing),
+	).stopLive?.catch(() => undefined);
+}
+
+/** What was typed into a session that then did not open waits for its next opening. */
+const unopenedDrafts = new Map<string, Pick<ComposerStore, "draft" | "files" | "pictureSlots">>();
+const UNOPENED_DRAFTS_KEPT = 8;
+
+function keepUnopenedDraft(tab: SessionTab): void {
+	const composer = sessionRuntimeStore<ComposerStore>(tab.id, "composer")?.getState();
+	const key = tabSessionKeys(tab)[0];
+	if (!key || !composer || !(composer.draft || composer.files.length || composer.pictureSlots.length)) return;
+	const { draft, files, pictureSlots } = composer;
+	unopenedDrafts.set(key, { draft, files, pictureSlots });
+	const [oldest] = unopenedDrafts.keys();
+	if (unopenedDrafts.size > UNOPENED_DRAFTS_KEPT && oldest !== undefined) unopenedDrafts.delete(oldest);
+}
+
+function giveUnopenedDraft(tab: SessionTab): void {
+	const key = tabSessionKeys(tab)[0] ?? "";
+	const kept = unopenedDrafts.get(key);
+	const composer = sessionRuntimeStore<ComposerStore>(tab.id, "composer")?.getState();
+	if (!kept || !composer) return;
+	unopenedDrafts.delete(key);
+	composer.setDraft(kept.draft);
+	composer.setFiles(kept.files);
+	composer.setPictureSlots(kept.pictureSlots);
+}
+
+/** Take a tab main never got (or gave another id) out of the window. */
+function dropOpening(id: string): void {
+	noteTabClosed(id);
+	useTabsStore.setState(state => ({
+		tabs: state.tabs.filter(tab => tab.id !== id),
+		...(state.activeTabId === id ? { activeTabId: null } : {}),
+	}));
+	forgetTabRuntime(id);
+}
+
+/** The session does not open after all: the window goes back to where the person came from, unless they moved on. */
+async function abandonOpening(id: string): Promise<void> {
+	const { activeTabId, tabs, switchTab } = useTabsStore.getState();
+	const tab = tabs.find(entry => entry.id === id);
+	if (!tab?.opening) return;
+	keepUnopenedDraft(tab);
+	const from = openings.get(id)?.from;
+	if (activeTabId !== id || !from) return dropOpening(id);
+	if (tabs.some(entry => entry.id === from && !entry.stripHidden)) {
+		const back = unpicked(() => switchTab(from));
+		dropOpening(id);
+		return back;
+	}
+	await leaveTabView(useTabsStore.getState, id);
+	dropOpening(id);
+}
+
+/** Main shows the session as `tabId`, a tab of its own: that one takes over from the picture, with what was typed. */
+async function handOpeningTo(id: string, tabId: string): Promise<void> {
+	const { activeTabId, tabs, switchTab } = useTabsStore.getState();
+	if (!tabs.some(tab => tab.id === id && tab.opening)) return;
+	ensureTabRuntime(tabId);
+	carryGhostComposer(id, tabId);
+	const shown = activeTabId === id ? unpicked(() => switchTab(tabId)) : undefined;
+	dropOpening(id);
+	await shown;
+}
+
+/**
+ * The person closed the tab before main had it: what this open made there goes too. A tab this window already held
+ * (`tabId` null, or a view it had) stays as it is, and so does one the person turned to meanwhile.
+ */
+async function letGo(result: IpcSpawnTabResult | null): Promise<null> {
+	if (!result?.tabId || (result.attached && !result.joined)) return null;
+	if (visibleTabIds(useTabsStore.getState()).includes(result.tabId)) return null;
+	dropOpening(result.tabId);
+	await window.omp.tabs.close(result.tabId).catch(() => undefined);
+	return null;
+}
+
+/**
+ * Ask main for the tab `openTab` was called for and bring it on screen. `shownAs`: the tab this window already shows the
+ * session under. Main takes that id; a host from before it did answers with one of its own, and an owner with its tab.
+ * Returns the tab's id, or null when nothing opened.
+ */
+async function openInMain(
+	args: OpenTabArgs | undefined,
+	cwd: string,
+	shownAs: string | undefined,
+	opening: Opening,
+): Promise<string | null> {
+	const { getState: get, setState: set } = useTabsStore;
+	const device = args?.device;
+	const kind = args?.kind ?? "agent";
+	let result: IpcSpawnTabResult | null;
+	try {
+		result =
+			args?.localBot !== undefined
+				? args.botHome
+					? await window.omp.tabs.openBotChat(args.localBot, null, args.botHome.rotate ? "new" : "home", shownAs)
+					: await window.omp.tabs.openBotChat(args.localBot, args.sessionPath ?? null, undefined, shownAs)
+				: await window.omp.tabs.spawn({
+						// Work and chat tabs run in the default workspace main picks.
+						cwd: args?.work || kind === "chat" ? undefined : cwd || undefined,
+						sessionPath: args?.sessionPath,
+						...(args?.botHome ? { botHome: args.botHome } : {}),
+						kind,
+						...(args?.work ? { defaultWorkspace: true } : {}),
+						...(args?.placeholder ? { placeholder: true } : {}),
+						...(args?.restoreSaved ? { restoreSaved: true } : {}),
+						// Main resumes on the handle only with its backend (`spawnTabForWindow`).
+						backend: args?.backend,
+						resumeHandle: args?.resumeHandle,
+						worktree: args?.worktree,
+						...(device === undefined ? {} : { device }),
+						...(shownAs ? { tabId: shownAs } : {}),
+					});
+	} catch (error) {
+		if (!opening.cancelled) toastError({ title: translate("tabs.newFailed"), error });
+		return null;
+	}
+	if (opening.cancelled) return letGo(result);
+	if (!result) {
+		toast({ variant: "error", message: translate("tabs.newFailed") });
+		return null;
+	}
+	if (result.refusal && result.refusal !== "owned") {
+		const { showTabOpenRefusal } = await import("./tab-open-refusal");
+		showTabOpenRefusal(result, args?.sessionPath, device, args?.restoreSaved);
+		return null;
+	}
+	// F-OWN belt guard: the session file is already attached to a tab, so
+	// main refused the double-attach. Owner lives in THIS window → switch
+	// to it (a tab main holds for this window that the list here does not
+	// show yet, e.g. one a relaunch restored while a web page loaded, is read
+	// in first); a foreign window's tab → focus that window (main focuses the
+	// owner window for an owned sessionPath instead of spawning).
+	if (result.tabId === null) {
+		const ownerTabId = result.ownerTabId ?? null;
+		const known = () => ownerTabId !== null && get().tabs.some(tab => tab.id === ownerTabId);
+		if (ownerTabId && !known()) await get().reconcileTabs();
+		if (ownerTabId && known()) {
+			if (shownAs) {
+				await handOpeningTo(shownAs, ownerTabId);
+				return ownerTabId;
+			}
+			if (ownerTabId === get().activeTabId) useUiStore.getState().closeDestination();
+			await unpicked(() => get().switchTab(ownerTabId));
+			return ownerTabId;
+		}
+		// A web page has no other window to bring forward: its "open in a new window" opens a tab here again,
+		// which main refuses again, without end.
+		if (args?.localBot !== undefined) return null;
+		if (args?.sessionPath && !webRuntime()) {
+			try {
+				await window.omp.sessions.openInNewWindow({
+					sessionPath: args.sessionPath,
+					...(device === undefined ? {} : { device }),
+				});
+			} catch {
+				// Best-effort focus — the owner window may be mid-teardown.
+			}
+		}
+		return ownerTabId;
+	}
+	const { tabId } = result;
+	if (result.attached) {
+		// Keep the owner's session identity, never switch it to the caller's catalog reference.
+		const snapshot = await readAttachment(tabId);
+		if (opening.cancelled) return letGo(result);
+		if (!snapshot) {
+			toast({ variant: "error", message: translate("tabs.newFailed") });
+			return null;
+		}
+		await get().reconcileTabs({ snapshot });
+		if (opening.cancelled) return letGo(result);
+		if (isTabClosed(tabId) || !get().tabs.some(tab => tab.id === tabId && !tab.ghost)) return null;
+		// The person went on to another tab meanwhile: the newest pick stays on screen.
+		if (shownAs && tabId !== shownAs) {
+			await handOpeningTo(shownAs, tabId);
+			return tabId;
+		}
+		if (shownAs && get().activeTabId !== tabId) return tabId;
+		await unpicked(() => get().switchTab(tabId));
+		return get().activeTabId === tabId ? tabId : null;
+	}
+	// This window already let the tab go while main answered (the start tab gave way to a real tab the list pushed
+	// ahead of this answer): it is gone, not a tab to re-add and switch to.
+	if (isTabClosed(tabId)) return null;
+	ensureTabRuntime(tabId);
+	const resolvedCwd = result.cwd ?? cwd;
+	const sessionPath = result.sessionPath ?? args?.sessionPath;
+	// A new session in a folder makes that folder a project of the sidebar (a worktree: its project), so it
+	// stays listed after the session goes. A reopened session's folder is listed already, or was removed.
+	if (
+		resolvedCwd &&
+		kind === "agent" &&
+		!args?.localBot &&
+		!args?.botHome &&
+		!args?.sessionPath &&
+		!args?.work &&
+		!args?.placeholder
+	)
+		void window.omp.sidebarProjects?.command({ action: "add", path: resolvedCwd }, device).catch(() => undefined);
+	const picture = get().tabs.find(tab => tab.id === shownAs && tab.opening);
+	// Main went on to another session than the one expected (a reset home chat): none of the shown rows are its.
+	if (
+		picture &&
+		!args?.sessionPath &&
+		!sameSessionPath(picture.sessionPath, result.sessionPath, sessionPathOptionsForDevice(device))
+	) {
+		replaceTabRuntime(picture.id);
+		if (get().activeTabId === picture.id) setFocusedSessionRuntime(picture.id);
+	}
+	const moved = shownAs !== undefined && shownAs !== tabId;
+	if (moved) carryGhostComposer(shownAs, tabId);
+	set(state => {
+		const existing = state.tabs.find(tab => tab.id === tabId && !tab.opening);
+		if (existing) {
+			// The starting push may have arrived before the host named Home in its reply.
+			// Fill only an empty identity, never replace a newer session or queue a switch.
+			if (
+				args?.botHome &&
+				result.sessionPath &&
+				existing.status === "starting" &&
+				!existing.sessionId &&
+				!tabSessionPath(existing)
+			) {
+				return {
+					tabs: state.tabs.map(tab =>
+						tab === existing ? { ...tab, sessionPath: result.sessionPath, unstarted: false } : tab,
+					),
+				};
+			}
+			if (
+				args?.localBot !== undefined ||
+				!args?.sessionPath ||
+				existing.status === "running" ||
+				(existing.sessionPath && isNonFileSessionKey(args.sessionPath)) ||
+				existing.pendingSessionPath === args.sessionPath
+			)
+				return state;
+			return {
+				tabs: state.tabs.map(tab =>
+					tab.id === tabId ? { ...tab, sessionPath: args.sessionPath, pendingSessionPath: args.sessionPath } : tab,
+				),
+			};
+		}
+		const tab: SessionTab = {
+			id: tabId,
+			cwd: resolvedCwd,
+			status: "starting",
+			kind,
+			placeholder: args?.placeholder === true,
+			unstarted: !sessionPath,
+			worktree: args?.worktree,
+			device,
+			unreadDone: false,
+			sessionPath,
+			pendingSessionPath: args?.localBot === undefined ? args?.sessionPath : undefined,
+		};
+		const shown = state.tabs.find(entry => entry.id === shownAs);
+		if (!shown) return { tabs: [...state.tabs, tab] };
+		// The tab on screen becomes the real one where it stands.
+		const { ghost: _ghost, opening: _opening, ...kept } = shown;
+		return {
+			tabs: state.tabs.map(entry => (entry === shown ? { ...kept, ...tab } : entry)),
+			...(state.activeTabId === shownAs ? { activeTabId: tabId } : {}),
+		};
+	});
+	if (moved) {
+		if (get().activeTabId === tabId) setFocusedSessionRuntime(tabId);
+		else if (get().activeTabId === shownAs) await handOpeningTo(shownAs, tabId);
+		dropOpening(shownAs);
+	}
+	if (shownAs) {
+		// The person went on to another tab meanwhile: the newest pick stays on screen, and this one is routed when picked.
+		const { activeTabId, split } = get();
+		if (activeTabId !== tabId) return args?.localBot === undefined ? tabId : null;
+		if (!acceptsActiveTabEvents()) {
+			beginTabRoute(activeTabId, tabId);
+			await routeShownTab(tabId, split, { version: ++switchVersion, stopLive: null });
+		}
+	} else {
+		// A start tab the window opened by itself gives way to what the person picked while main made it.
+		const { activeTabId } = get();
+		const overtaken = opening.after !== undefined && opening.after !== picks;
+		if (!overtaken || !activeTabId || activeTabId === opening.from) await unpicked(() => get().switchTab(tabId));
+	}
+	if (isTabClosed(tabId)) return null;
+	return args?.localBot === undefined || get().activeTabId === tabId ? tabId : null;
 }
 
 /** The listed row fields a tab's name reads: its stored title and first prompt, and the automatic title. */
@@ -1160,6 +1572,31 @@ function withoutClosedSession(history: ClosedTab[], tab: Pick<SessionTab, "devic
 /** The empty start tab a window's last closed tab gives way to (`openTab` only reads it). */
 export const START_TAB = { work: true, placeholder: true } as const;
 
+/** What `openTab` opens; nothing: another tab in the focused one's folder. */
+export interface OpenTabArgs {
+	cwd?: string;
+	sessionPath?: string;
+	/** Bots UI only. Calls a separate host IPC with just this registry key and the requested path. */
+	localBot?: string;
+	botHome?: { id: string; rotate: boolean };
+	/** The session the open is expected to lead to when only main can say (`botHome`): shown until it does. */
+	expects?: string;
+	kind?: SessionKind;
+	/** Full agent in the GUI-owned default Work workspace. */
+	work?: boolean;
+	worktree?: IpcTabWorktree;
+	/** Paired host deviceId to run on; absent = this device. Without `cwd`,
+	 * only a tab on the same device lends its folder. */
+	device?: string;
+	/** The empty start tab (`SessionTab.placeholder`): no session until its first message. */
+	placeholder?: boolean;
+	/** The session's folder is gone and disk care saved it: restore that worktree, then open the session there. */
+	restoreSaved?: boolean;
+	/** Reopen Closed Tab: the backend and resume handle the closed tab ran on (`ClosedTab`). */
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
+}
+
 export interface TabsStore {
 	tabs: SessionTab[];
 	activeTabId: string | null;
@@ -1198,27 +1635,7 @@ export interface TabsStore {
 	 * outside any project, run in the GUI's default workspace).
 	 * `worktree` binds the tab to a git worktree created by a prior
 	 * worktree_create RPC (cwd must be the worktree path). */
-	openTab: (args?: {
-		cwd?: string;
-		sessionPath?: string;
-		/** Bots UI only. Calls a separate host IPC with just this registry key and the requested path. */
-		localBot?: string;
-		botHome?: { id: string; rotate: boolean };
-		kind?: SessionKind;
-		/** Full agent in the GUI-owned default Work workspace. */
-		work?: boolean;
-		worktree?: IpcTabWorktree;
-		/** Paired host deviceId to run on; absent = this device. Without `cwd`,
-		 * only a tab on the same device lends its folder. */
-		device?: string;
-		/** The empty start tab (`SessionTab.placeholder`): no session until its first message. */
-		placeholder?: boolean;
-		/** The session's folder is gone and disk care saved it: restore that worktree, then open the session there. */
-		restoreSaved?: boolean;
-		/** Reopen Closed Tab: the backend and resume handle the closed tab ran on (`ClosedTab`). */
-		backend?: IpcAgentBackendId;
-		resumeHandle?: unknown;
-	}) => Promise<string | null>;
+	openTab: (args?: OpenTabArgs) => Promise<string | null>;
 	/**
 	 * Focus this tab (the pick rules live in `viewAfterPick`): a pane of the
 	 * visible split just takes focus; a member of a remembered split restores
@@ -1390,6 +1807,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const cannotReconcile =
 			before &&
 			get().tabs.some(tab => {
+				if (tab.opening) return false;
 				const prior = before.get(tab.id);
 				const runtime = sessionRuntime(tab.id);
 				const composer = sessionRuntimeStore<ComposerStore>(tab.id, "composer")?.getState();
@@ -1430,17 +1848,17 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const keep = new Set(list.map(info => info.tabId));
 			const gone = get().tabs.filter(tab => !keep.has(tab.id) && !tab.ghost);
 			if (gone.length > 0) {
-				set(state => ({ tabs: state.tabs.filter(tab => keep.has(tab.id)) }));
+				set(state => ({ tabs: state.tabs.filter(tab => keep.has(tab.id) || tab.opening) }));
 				for (const tab of gone) forgetTabRuntime(tab.id);
 			}
 		}
 		// A paired web window starts with no tab (the host makes none for it, unlike a desktop window): without one the
 		// page would show a header and a spinner forever. It gets the same empty start tab a desktop window opens
 		// (no session until its first message), in the host's default workspace.
-		if (webRuntime() && list.length === 0 && get().tabs.every(tab => tab.ghost) && !openingStartTab) {
+		if (webRuntime() && list.length === 0 && get().tabs.every(tab => tab.ghost && !tab.opening) && !openingStartTab) {
 			openingStartTab = true;
 			try {
-				await get().openTab(START_TAB);
+				await unpicked(() => get().openTab(START_TAB));
 			} finally {
 				openingStartTab = false;
 			}
@@ -1451,11 +1869,12 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const savedMarks = webRuntime() ? readUnreadMarks() : null;
 		/** Tabs whose done mark came back from the page's storage: another window or page may have seen them since. */
 		const restoredMarks = new Set<string>();
-		const ghosts = get().tabs.filter(tab => tab.ghost);
+		// A session on its way in is no picture of the last run: its own open settles it.
+		const ghosts = get().tabs.filter(tab => tab.ghost && !tab.opening);
 		const runReadings: IpcTabInfo[] = [];
 		const priorFailures = new Map<string, TabStatus>();
 		set(state => {
-			const leftovers = new Map(state.tabs.filter(tab => !tab.ghost).map(tab => [tab.id, tab]));
+			const leftovers = new Map(state.tabs.filter(tab => !tab.ghost || tab.opening).map(tab => [tab.id, tab]));
 			// A reload can reuse a tab id. Reserve those matches before assigning blanks in list order,
 			// including when a status push has already replaced a ghost with its live tab.
 			const savedTabs = state.listed ? [] : firstFrame;
@@ -1522,18 +1941,25 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			}
 			// Only matched slots contribute to the initial order. Uncached tabs follow in core order.
 			// Later lists refresh the tabs in place, including when a drag raced an older answer.
-			const current = resync ? merged : [...merged, ...leftovers.values()];
+			const unlisted = [...leftovers.values()];
+			const current = [...merged, ...(resync ? unlisted.filter(tab => tab.opening) : unlisted)];
 			const tabs = inTabOrder(state.listed ? state.tabs : savedTabs, current, tab => tab.id, adopted);
 			// A stale active id or split must not undo × or reveal a runtime found by a background refresh.
 			const eligible = new Set(
 				tabs.filter(tab => !tab.stripHidden && tab.stripVisible !== false).map(tab => tab.id),
 			);
+			// What the person picked since main wrote this list is not in it: the window's own selection and layout hold.
+			const picked = state.tabs.find(tab => tab.id === state.activeTabId);
+			const ahead =
+				picked !== undefined &&
+				eligible.has(picked.id) &&
+				(picked.opening === true ||
+					(!picked.ghost && snapshot.selection !== undefined && snapshot.selection !== viewVersion()));
 			const mainActiveTabId = list.find(info => info.active && eligible.has(info.tabId))?.tabId;
 			// A ghost's selection is the snapshot's, written after a quiet moment (a quit right after a pick leaves the
 			// one before it): main's restored layout wins; it holds only when main names no active tab.
-			const ghostSelected = state.tabs.find(tab => tab.id === state.activeTabId)?.ghost === true;
 			const wantedActive =
-				ghostSelected && mainActiveTabId
+				picked?.ghost && !ahead && mainActiveTabId
 					? mainActiveTabId
 					: (state.activeTabId && adopted.get(state.activeTabId)) || state.activeTabId;
 			let activeTabId =
@@ -1544,11 +1970,15 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 						null);
 			const mainVisible = list.filter(info => info.visible).map(info => info.tabId);
 			// Main's split can still name a tab it is closing; only one whose panes are all known holds.
-			const restoredSplit =
-				list.find(info => info.split && splitTabIds(info.split).every(id => eligible.has(id)))?.split ?? null;
+			const restoredSplit = ahead
+				? null
+				: (list.find(info => info.split && splitTabIds(info.split).every(id => eligible.has(id)))?.split ?? null);
 			const split =
 				restoredSplit ??
-				(state.split && splitTabIds(state.split).every(id => eligible.has(id) && mainVisible.includes(id))
+				(state.split &&
+				// Two panes of one tab are visible to main as the tab alone too: without a split of its own it has neither.
+				(ahead || list.some(info => info.split)) &&
+				splitTabIds(state.split).every(id => eligible.has(id) && (ahead || mainVisible.includes(id)))
 					? state.split
 					: null);
 			if (split) {
@@ -1572,7 +2002,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			});
 			const fromMain = list.flatMap(info => (info.rememberedSplit ? [info.rememberedSplit] : []));
 			const rememberedSplits = readRememberedSplits(
-				fromMain.length > 0 ? fromMain : state.rememberedSplits,
+				fromMain.length > 0 && !ahead ? fromMain : state.rememberedSplits,
 				id => (eligible.has(id) ? id : null),
 				claimed,
 			);
@@ -1607,7 +2037,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		for (const tab of get().tabs) watchTabAwaitingInput(tab.id);
 		const activeTabId = get().activeTabId;
 		setFocusedSessionRuntime(activeTabId);
-		if (activeTabId) {
+		if (activeTabId && !get().tabs.some(tab => tab.id === activeTabId && tab.opening)) {
 			// A switch that begins while this route is in flight (⌘T during the boot reconcile, or a tab list push that
 			// raced openTab) owns the route state from then on: reconciling it here with this older pick made the
 			// switch's settle see another selection and leave every shortcut refused for good.
@@ -1624,191 +2054,90 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		return true;
 	},
 
-	// Commands given until it settles belong to the tab it opens (lib/tab-routing.ts `waitForActiveTab`).
-	openTab: args =>
-		openingTab(
-			(async () => {
-				const device = args?.device;
-				const state = get();
-				// A session this window already shows gets its tab back, never a second one beside it (one chip per session).
-				const shownTab =
-					args?.sessionPath && args.localBot === undefined && !args.botHome && !args.restoreSaved
-						? (openSessionTab(stripTabsOf(state), args.sessionPath, device) ??
-							openSessionTab(state.tabs, args.sessionPath, device))
-						: undefined;
-				if (shownTab) {
-					if (shownTab.id === get().activeTabId) useUiStore.getState().closeDestination();
-					await get().switchTab(shownTab.id);
-					return shownTab.id;
+	openTab: args => {
+		countPick();
+		const device = args?.device;
+		const sessionPath = args?.sessionPath ?? args?.expects;
+		// A session this window already shows gets its tab back, never a second one beside it (one chip per session).
+		if (args && sessionPath && !args.restoreSaved) {
+			const state = get();
+			const shownTab =
+				openSessionTab(stripTabsOf(state), sessionPath, device) ?? openSessionTab(state.tabs, sessionPath, device);
+			// Main alone tells a bot's tab from another view of its chat, but the pick that is still opening is the same pick.
+			const joins = shownTab?.opening ? openings.get(shownTab.id)?.done : undefined;
+			if (shownTab && (joins || (args.sessionPath && args.localBot === undefined && !args.botHome)))
+				return openingTab(
+					(async () => {
+						if (shownTab.id === get().activeTabId) useUiStore.getState().closeDestination();
+						await get().switchTab(shownTab.id);
+						return joins ?? shownTab.id;
+					})(),
+				);
+		}
+		// The focused tab's folder only means something on its own device.
+		const activeTab = get().tabs.find(tab => tab.id === get().activeTabId);
+		const inheritCwd = activeTab?.device === device;
+		const runtimeCwd = sessionRuntimeStore<SessionStore>(get().activeTabId, "session")?.getState().cwd;
+		// A `worktree.onStart` worktree belongs to its tab's session: a new tab
+		// starts from the checkout it was forked from (and gets its own worktree).
+		const lifecycleSource = activeTab?.worktree?.lifecycle ? activeTab.worktree.baseCwd : undefined;
+		const cwd =
+			args?.cwd ??
+			(inheritCwd ? lifecycleSource || runtimeCwd || activeTab?.cwd || useSessionStore.getState().cwd : "");
+		// A stored session shows in the frame of the pick, with the rows its journal has. Main answers later: up to
+		// seconds on a busy computer or a slow link, with nothing on screen until then (#1009).
+		const id = sessionPath && !args?.restoreSaved ? newTabId() : undefined;
+		const key = sessionPath && tabSessionKeys({ sessionPath, device })[0];
+		const opening: Opening = {
+			from: get().activeTabId,
+			cancelled: false,
+			key,
+			...(turningItself ? { after: picks } : {}),
+		};
+		// Closed and picked again before main answered: the first answer closes what it made, so main is asked after it.
+		const calledOff = [...openings.values()].findLast(other => other.cancelled && key && other.key === key)?.done;
+		if (args && id && sessionPath) {
+			// Its last rows are read beside the open: the tab paints them while its agent starts (session-hydration.ts).
+			if (args.localBot === undefined && !args.botHome) void storedTail(sessionPath, device);
+			openings.set(id, opening);
+			ensureTabRuntime(id);
+			const tab: SessionTab = {
+				id,
+				cwd: args.cwd ?? "",
+				status: "starting",
+				kind: args.kind ?? "agent",
+				worktree: args.worktree,
+				device,
+				unreadDone: false,
+				sessionPath,
+				pendingSessionPath: args.localBot === undefined ? args.sessionPath : undefined,
+				stripVisible: true,
+				ghost: true,
+				opening: true,
+				...(args.sessionPath && isNonFileSessionKey(sessionPath) ? { openedAs: sessionPath } : {}),
+			};
+			giveUnopenedDraft(tab);
+			showUnrouted(tab);
+		}
+		const done = (async () => {
+			try {
+				if (calledOff) await calledOff.catch(() => null);
+				return opening.cancelled ? null : await openInMain(args, cwd, id, opening);
+			} finally {
+				// Whatever ended it, no picture stays behind.
+				if (id) {
+					await abandonOpening(id);
+					openings.delete(id);
 				}
-				const activeTab = get().tabs.find(tab => tab.id === get().activeTabId);
-				// The focused tab's folder only means something on its own device.
-				const inheritCwd = activeTab?.device === device;
-				const runtimeCwd = sessionRuntimeStore<SessionStore>(get().activeTabId, "session")?.getState().cwd;
-				// A `worktree.onStart` worktree belongs to its tab's session: a new tab
-				// starts from the checkout it was forked from (and gets its own worktree).
-				const lifecycleSource = activeTab?.worktree?.lifecycle ? activeTab.worktree.baseCwd : undefined;
-				const cwd =
-					args?.cwd ??
-					(inheritCwd ? lifecycleSource || runtimeCwd || activeTab?.cwd || useSessionStore.getState().cwd : "");
-				const kind = args?.kind ?? "agent";
-				// Its last rows are read beside the open: the tab paints them while its agent starts (session-hydration.ts).
-				if (args?.sessionPath && args.localBot === undefined && !args.botHome)
-					void storedTail(args.sessionPath, device);
-				let result: IpcSpawnTabResult | null;
-				try {
-					result =
-						args?.localBot !== undefined
-							? args.botHome
-								? await window.omp.tabs.openBotChat(args.localBot, null, args.botHome.rotate ? "new" : "home")
-								: await window.omp.tabs.openBotChat(args.localBot, args.sessionPath ?? null)
-							: await window.omp.tabs.spawn({
-									// Work and chat tabs run in the default workspace main picks.
-									cwd: args?.work || kind === "chat" ? undefined : cwd || undefined,
-									sessionPath: args?.sessionPath,
-									...(args?.botHome ? { botHome: args.botHome } : {}),
-									kind,
-									...(args?.work ? { defaultWorkspace: true } : {}),
-									...(args?.placeholder ? { placeholder: true } : {}),
-									...(args?.restoreSaved ? { restoreSaved: true } : {}),
-									// Main resumes on the handle only with its backend (`spawnTabForWindow`).
-									backend: args?.backend,
-									resumeHandle: args?.resumeHandle,
-									worktree: args?.worktree,
-									...(device === undefined ? {} : { device }),
-								});
-				} catch (error) {
-					toastError({ title: translate("tabs.newFailed"), error });
-					return null;
-				}
-				if (!result) {
-					toast({ variant: "error", message: translate("tabs.newFailed") });
-					return null;
-				}
-				if (result.refusal && result.refusal !== "owned") {
-					const { showTabOpenRefusal } = await import("./tab-open-refusal");
-					showTabOpenRefusal(result, args?.sessionPath, device, args?.restoreSaved);
-					return null;
-				}
-				// F-OWN belt guard: the session file is already attached to a tab, so
-				// main refused the double-attach. Owner lives in THIS window → switch
-				// to it (a tab main holds for this window that the list here does not
-				// show yet, e.g. one a relaunch restored while a web page loaded, is read
-				// in first); a foreign window's tab → focus that window (main focuses the
-				// owner window for an owned sessionPath instead of spawning).
-				if (result.tabId === null) {
-					const ownerTabId = result.ownerTabId ?? null;
-					const known = () => ownerTabId !== null && get().tabs.some(tab => tab.id === ownerTabId);
-					if (ownerTabId && !known()) await get().reconcileTabs();
-					if (ownerTabId && known()) {
-						if (ownerTabId === get().activeTabId) useUiStore.getState().closeDestination();
-						await get().switchTab(ownerTabId);
-						return ownerTabId;
-					}
-					// A web page has no other window to bring forward: its "open in a new window" opens a tab here again,
-					// which main refuses again, without end.
-					if (args?.localBot !== undefined) return null;
-					if (args?.sessionPath && !webRuntime()) {
-						try {
-							await window.omp.sessions.openInNewWindow({
-								sessionPath: args.sessionPath,
-								...(device === undefined ? {} : { device }),
-							});
-						} catch {
-							// Best-effort focus — the owner window may be mid-teardown.
-						}
-					}
-					return ownerTabId;
-				}
-				const { tabId } = result;
-				if (result.attached) {
-					// Keep the owner's session identity, never switch it to the caller's catalog reference.
-					const snapshot = await readAttachment(tabId);
-					if (!snapshot) {
-						toast({ variant: "error", message: translate("tabs.newFailed") });
-						return null;
-					}
-					await get().reconcileTabs({ snapshot });
-					if (isTabClosed(tabId) || !get().tabs.some(tab => tab.id === tabId && !tab.ghost)) return null;
-					await get().switchTab(tabId);
-					return get().activeTabId === tabId ? tabId : null;
-				}
-				// This window already let the tab go while main answered (the start tab gave way to a real tab the list pushed
-				// ahead of this answer): it is gone, not a tab to re-add and switch to.
-				if (isTabClosed(tabId)) return null;
-				ensureTabRuntime(tabId);
-				const resolvedCwd = result.cwd ?? cwd;
-				const sessionPath = result.sessionPath ?? args?.sessionPath;
-				// A new session in a folder makes that folder a project of the sidebar (a worktree: its project), so it
-				// stays listed after the session goes. A reopened session's folder is listed already, or was removed.
-				if (
-					resolvedCwd &&
-					kind === "agent" &&
-					!args?.localBot &&
-					!args?.botHome &&
-					!args?.sessionPath &&
-					!args?.work &&
-					!args?.placeholder
-				)
-					void window.omp.sidebarProjects
-						?.command({ action: "add", path: resolvedCwd }, device)
-						.catch(() => undefined);
-				set(state => {
-					const existing = state.tabs.find(tab => tab.id === tabId);
-					if (existing) {
-						// The starting push may have arrived before the host named Home in its reply.
-						// Fill only an empty identity, never replace a newer session or queue a switch.
-						if (
-							args?.botHome &&
-							result.sessionPath &&
-							existing.status === "starting" &&
-							!existing.sessionId &&
-							!tabSessionPath(existing)
-						) {
-							return {
-								tabs: state.tabs.map(tab =>
-									tab === existing ? { ...tab, sessionPath: result.sessionPath, unstarted: false } : tab,
-								),
-							};
-						}
-						if (
-							args?.localBot !== undefined ||
-							!args?.sessionPath ||
-							existing.status === "running" ||
-							(existing.sessionPath && isNonFileSessionKey(args.sessionPath)) ||
-							existing.pendingSessionPath === args.sessionPath
-						)
-							return state;
-						return {
-							tabs: state.tabs.map(tab =>
-								tab.id === tabId
-									? { ...tab, sessionPath: args.sessionPath, pendingSessionPath: args.sessionPath }
-									: tab,
-							),
-						};
-					}
-					const tab: SessionTab = {
-						id: tabId,
-						cwd: resolvedCwd,
-						status: "starting",
-						kind,
-						placeholder: args?.placeholder === true,
-						unstarted: !sessionPath,
-						worktree: args?.worktree,
-						device,
-						unreadDone: false,
-						sessionPath,
-						pendingSessionPath: args?.localBot === undefined ? args?.sessionPath : undefined,
-					};
-					return { tabs: [...state.tabs, tab] };
-				});
-				await get().switchTab(tabId);
-				if (isTabClosed(tabId)) return null;
-				return args?.localBot === undefined || get().activeTabId === tabId ? tabId : null;
-			})(),
-		),
+			}
+		})();
+		opening.done = done;
+		// Commands given until it settles belong to the tab it opens (lib/tab-routing.ts `waitForActiveTab`).
+		return openingTab(done);
+	},
 
 	switchTab: async id => {
+		countPick();
 		const before = get();
 		if (id === before.activeTabId && (acceptsActiveTabEvents() || pendingPick?.id === id)) {
 			const current = before.tabs.find(tab => tab.id === id);
@@ -1822,6 +2151,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			return;
 		}
 		const target = before.tabs.find(tab => tab.id === id);
+		// Main routes a session on its way in once it has it: until then only this window turns to it.
+		if (target?.opening && id !== before.activeTabId) return showUnrouted(target);
 		// A ghost is only a picture of last time's tab: main does not know it yet.
 		if (!target || target.ghost) return;
 		ensureTabRuntime(id);
@@ -1848,11 +2179,14 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	splitTab: async (id, placement, targetKey) => {
+		countPick();
 		const state = get();
 		const activeTabId = state.activeTabId;
 		// The row menu's Split right/below and an agent's split go beside the pane in focus.
 		const target = targetKey ?? focusedPaneKey(state);
 		if (!activeTabId || !target || id === target || !state.tabs.some(tab => tab.id === id)) return;
+		// Main cannot lay out a tab it is still opening.
+		if (state.tabs.some(tab => tab.opening && (tab.id === id || tab.id === activeTabId))) return;
 		if (state.split && splitTabIds(state.split).includes(id)) return;
 		if (state.split ? !findSplitLeaf(state.split, target) : target !== activeTabId) return;
 		ensureTabRuntime(id);
@@ -1928,8 +2262,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			await focusTab(state.activeTabId, owner, next, tabsAfterFocus(state, owner));
 			return;
 		}
+		layoutVersion += 1;
 		set({ split, rememberedSplits: next.remembered });
-		await routeTabView(owner, splitTabIds(split), split).catch(() => get().reconcileTabs());
+		await routePanes(owner, splitTabIds(split), split);
 	},
 
 	movePane: async (key, targetKey, placement) => {
@@ -1939,12 +2274,13 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		if (!leaf) return;
 		const split = asSplitLayout(placeSplitLeaf(state.split, targetKey, leaf, placement));
 		if (!split || split === state.split) return;
+		layoutVersion += 1;
 		set({ split, paneFocus: key });
 		if (leaf.tabId !== state.activeTabId) {
 			await get().switchTab(leaf.tabId);
 			return;
 		}
-		await routeTabView(leaf.tabId, splitTabIds(split), split).catch(() => get().reconcileTabs());
+		await routePanes(leaf.tabId, splitTabIds(split), split);
 	},
 
 	focusPane: async key => {
@@ -1978,8 +2314,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const state = get();
 		const files = paneViewLeaf({ split: null, rememberedSplits: state.rememberedSplits }, "files");
 		if (!files || !state.activeTabId) return;
+		layoutVersion += 1;
 		set({ rememberedSplits: withoutRememberedLeaves(state.rememberedSplits, new Set([leafKey(files)])) });
-		await routeTabView(state.activeTabId, visibleTabIds(state), state.split).catch(() => get().reconcileTabs());
+		await routePanes(state.activeTabId, visibleTabIds(state), state.split);
 	},
 
 	removePane: key => get().removePanes([key]),
@@ -2014,6 +2351,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// The Files editor goes back to the side panel, where it shows the focused tab's files.
 		if (files && files.tabId !== focused && !paneViewLeaf({ split, rememberedSplits }, "files"))
 			useUiStore.setState(CLOSED_FILE_VIEW);
+		// A list asked before this still holds the panes that go: it brings none of them back.
+		layoutVersion += 1;
 		set({
 			split,
 			rememberedSplits,
@@ -2083,6 +2422,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const state = get();
 		if (!state.split || !state.activeTabId) return;
 		const split = updateSplitRatio(state.split, path, ratio);
+		layoutVersion += 1;
 		set({ split });
 		// Debounce: keyboard stepping fires per keystroke and each routed view
 		// change lands in main's layout persistence. Main only needs the settled
@@ -2092,15 +2432,19 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			ratioFlushTimer = null;
 			const current = get();
 			if (!current.split || !current.activeTabId) return;
-			void routeTabView(current.activeTabId, splitTabIds(current.split), current.split).catch(() => {
-				// Stale ratio flush (window closing, tab gone) — the next
-				// reconcile re-converges the real view state.
-			});
+			// A failed read of main's view (the window closing) leaves it to the next reconcile.
+			void routePanes(current.activeTabId, splitTabIds(current.split), current.split).catch(() => undefined);
 		}, 250);
 	},
 
 	closeTab: async (id, expectedTurn, options) => {
 		const state = get();
+		const opening = state.tabs.some(tab => tab.id === id && tab.opening) ? openings.get(id) : undefined;
+		if (opening) {
+			opening.cancelled = true;
+			noteTabClosed(id, true);
+			return abandonOpening(id);
+		}
 		const refusal = closeRefusal(state, id);
 		// Unsaved Files edits belong to this tab: closing it would drop them, so the editor's discard confirm asks first
 		// and the side panel closes the tab once the user agrees. Ensure the Files editor is visible so the dialog shows.
@@ -2180,7 +2524,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					closedTabs,
 				};
 			});
-			noteTabClosed(id);
+			noteTabClosed(id, true);
 		};
 		if (!rejectIfBusy) {
 			const held = useUiStore.getState().pendingFileSwitch;
@@ -2239,6 +2583,10 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	hideTabFromStrip: async id => {
 		const state = get();
 		const tab = state.tabs.find(entry => entry.id === id);
+		if (tab?.opening) {
+			await get().closeTab(id);
+			return true;
+		}
 		if (!tab || tab.ghost) return false;
 		if (!stripTabsOf(state).some(entry => entry.id !== id && !entry.ghost)) return false;
 		// A split pane leaves the split first; the window then moves off it if it still has the focus.
@@ -2267,20 +2615,23 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		};
 		if (tab) {
 			if (rejectIfBusy && (tab.status === "running" || tab.compacting === true)) return false;
-			if (tab.ghost) {
+			if (tab.opening) {
+				await get().closeTab(tab.id);
+			} else if (tab.ghost) {
 				if (rejectIfBusy) return false;
 				noteTabClosed(tab.id);
 				dropTab(tab.id);
-				if (get().tabs.length === 0)
-					await get()
-						.openTab(START_TAB)
-						.catch(() => null);
+				if (get().tabs.length === 0) await unpicked(() => get().openTab(START_TAB)).catch(() => null);
 			} else if (tabOwnsUnsavedEdits(tab.id)) {
 				useUiStore.getState().holdTabClose(tab.id);
 				return false;
 			} else if (alreadyClosedOnHost) {
 				noteTabClosed(tab.id);
-				if (liveTabCount(get().tabs) <= 1 && (await get().openTab(START_TAB)) === null) {
+				if (
+					liveTabCount(get().tabs) <= 1 &&
+					!showsOpening(get()) &&
+					(await unpicked(() => get().openTab(START_TAB))) === null
+				) {
 					closedTabIds.delete(tab.id);
 					return false;
 				}
@@ -2299,17 +2650,15 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					if (failure !== null) toastError({ title: translate("tabs.closeFailed"), error: failure });
 					return false;
 				}
-				noteTabClosed(tab.id);
+				noteTabClosed(tab.id, true);
 				dropTab(tab.id);
 				let spawnError: unknown = null;
 				const openReplacement = () =>
-					get()
-						.openTab(START_TAB)
-						.catch((error: unknown) => {
-							spawnError ??= error;
-							return null;
-						});
-				if ((await openReplacement()) === null) {
+					unpicked(() => get().openTab(START_TAB)).catch((error: unknown) => {
+						spawnError ??= error;
+						return null;
+					});
+				if (!showsOpening(get()) && (await openReplacement()) === null) {
 					await get().reconcileTabs();
 					if (get().tabs.length === 0 && (await openReplacement()) === null && get().tabs.length === 0) {
 						toastError({
@@ -2431,6 +2780,13 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	applyTabList: async (list, closed, shown) => {
+		const before = get();
+		const asked = picks;
+		// Tabs this window let go of before main said why: the person closed one, or its route found it gone.
+		const letGoBefore = (closed ?? []).flatMap(id => closedTabIds.get(id) ?? []);
+		const calledOff = letGoBefore.includes("person");
+		const wentByItself = letGoBefore.length > 0 && !calledOff;
+		const movedOn = wentByItself && letGoBefore.some(pick => pick !== picks);
 		for (const id of closed ?? []) {
 			const tab = get().tabs.find(entry => entry.id === id);
 			if (tab && !tab.shared)
@@ -2476,27 +2832,35 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		}
 		if (!shown) return;
 		if ("tabId" in shown) {
-			if (!get().tabs.some(tab => tab.id === shown.tabId)) {
-				const snapshot = await readAttachment(shown.tabId);
+			const { tabId } = shown;
+			if (!get().tabs.some(tab => tab.id === tabId)) {
+				const snapshot = await readAttachment(tabId);
 				if (!snapshot) return;
 				await get().reconcileTabs({ snapshot });
 			}
-			useUiStore.getState().closeDestination();
-			await get().switchTab(shown.tabId);
+			const { activeTabId, tabs } = get();
+			const holder = tabs.find(tab => tab.id === tabId);
+			const active = tabs.find(tab => tab.id === activeTabId);
+			const inStrip = before.tabs.some(tab => closed?.includes(tab.id));
+			// An older host closed it under an id of its own: this window may show the session as a picture still opening.
+			const picture = tabs.find(
+				tab => tab.opening && holder && openSessionTab([holder], tabSessionPath(tab) ?? "", tab.device),
+			);
+			const waits =
+				!closed?.length ||
+				closed.includes(before.activeTabId ?? "") ||
+				(!inStrip && !calledOff && !movedOn && (picture ? picture === active : !active?.opening));
+			if (picks === asked && waits) {
+				useUiStore.getState().closeDestination();
+				await unpicked(() => get().switchTab(tabId));
+			} else if (inStrip || wentByItself)
+				// The person went on to another tab: this one takes the closed one's place in the strip only.
+				set(state => ({ tabs: state.tabs.map(tab => (tab.id === tabId ? revealedTab(tab) : tab)) }));
+			// Nobody waits for it: the person closed the tab it stands for before main knew who holds the session.
+			else if (calledOff && shown.joined) await letGo({ tabId });
 			return;
 		}
-		const { host: device, holder, sessionPath, kind } = shown;
-		toast({
-			variant: holder ? "info" : "warning",
-			message: holder ? translate("tabs.openElsewhere", { device: holder }) : translate("sidebar.openFailed"),
-			action: sessionPath
-				? {
-						key: tabSessionKeys({ device, sessionPath })[0],
-						label: translate("common.retry"),
-						run: () => void get().openTab({ device, sessionPath, kind }),
-					}
-				: undefined,
-		});
+		(await import("./tab-open-refusal")).showOpenElsewhere(shown);
 	},
 
 	applyAgentView: async ({ tabId, how, auto, closeId, expectedTurn }) => {
@@ -2504,29 +2868,10 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// have been applied yet, so an unknown tab is reconciled first. Still unknown afterwards: nothing to show.
 		if (!get().tabs.some(tab => tab.id === tabId)) await get().reconcileTabs();
 		const known = get().tabs.some(tab => tab.id === tabId);
-		if (how !== "close" && (!known || isTabClosed(tabId))) return;
-		if (how === "close") {
-			const outcome: AgentCloseOutcome =
-				!known || isTabClosed(tabId)
-					? "not-here"
-					: auto && autoCloseHeld(tabId, visibleTabIds(get()))
-						? "in-use"
-						: (closeRefusal(get(), tabId) ?? "closing");
-			const answer = (final: AgentCloseOutcome) => {
-				if (closeId !== undefined)
-					void window.omp.tabs.answerAgentClose({ tabId, closeId, outcome: final }).catch(() => undefined);
-			};
-			if (expectedTurn !== undefined && outcome === "closing") {
-				await get().closeTab(tabId, expectedTurn);
-				answer(get().tabs.some(tab => tab.id === tabId) ? "in-use" : "closing");
-			} else {
-				answer(outcome);
-				if (outcome === "closing" || (outcome === "unsaved-edits" && expectedTurn === undefined)) {
-					await get().closeTab(tabId);
-				}
-			}
-			return;
-		}
+		const here = known && !isTabClosed(tabId);
+		if (how === "close")
+			return (await import("../lib/agent-close")).closeForAgent({ tabId, auto, closeId, expectedTurn }, here);
+		if (!here) return;
 		useUiStore.getState().closeDestination();
 		if (how === "focus" || visibleTabIds(get()).includes(tabId)) {
 			await get().switchTab(tabId);
@@ -2537,7 +2882,10 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 
 	reset: () => {
 		switchVersion += 1;
+		routedVersion = viewVersion();
 		pendingPick = null;
+		openings.clear();
+		unopenedDrafts.clear();
 		if (ratioFlushTimer) {
 			clearTimeout(ratioFlushTimer);
 			ratioFlushTimer = null;

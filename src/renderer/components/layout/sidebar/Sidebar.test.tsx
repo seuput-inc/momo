@@ -942,32 +942,49 @@ describe("Sidebar menus and pinned ordering", () => {
 	});
 
 	it.each([
-		{ files: [], replace: true },
-		{ files: ["plan.xlsx"], replace: false },
-	])("replaces a blank tab only when it has no attachments (files: $files)", async ({ files, replace }) => {
-		const omp = installMockOmp(LIST);
-		useSessionStore.setState({ sessionId: "empty", cwd: "/work/alpha", isStreaming: false, messageCount: 0 });
-		useComposerStore.getState().setFiles(files);
-		useTabsStore.setState({
-			tabs: [{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false }],
-			activeTabId: "t0",
-			bundles: new Map(),
-		});
-		await mount(<Sidebar />);
+		{ files: [], kept: false },
+		{ files: ["plan.xlsx"], kept: true },
+	])(
+		"opens a pick at once and leaves the blank tab only when it has attachments (files: $files)",
+		async ({ files, kept }) => {
+			const omp = installMockOmp(LIST);
+			useTabsStore.setState({
+				tabs: [
+					{ id: "t0", cwd: "/work/alpha", status: "starting", kind: "agent", unreadDone: false, unstarted: true },
+				],
+				activeTabId: "t0",
+				bundles: new Map(),
+			});
+			ensureTabRuntime("t0");
+			setFocusedSessionRuntime("t0");
+			useComposerStore.getState().setFiles(files);
+			const answer = Promise.withResolvers<{ tabId: string }>();
+			omp.tabs.spawn.mockReturnValueOnce(answer.promise);
+			await mount(
+				<>
+					<Sidebar />
+					<TabHousekeeping />
+				</>,
+			);
 
-		await fire(rowButton("Session /work/alpha/one"), "onClick");
-		await flush();
-		if (replace) {
-			expect(omp.tabs.spawn).not.toHaveBeenCalled();
-			expect(omp.rpc.switchSession).toHaveBeenCalledWith("/work/alpha/one.jsonl");
-		} else {
-			expect(omp.tabs.spawn).toHaveBeenCalledOnce();
+			await fire(rowButton("Session /work/alpha/one"), "onClick");
+			// Main has not answered: the row is selected and the tab stands beside the blank one (#1009).
+			const picked = useTabsStore.getState().activeTabId as string;
+			expect(picked).not.toBe("t0");
+			expect(omp.tabs.spawn).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ sessionPath: "/work/alpha/one.jsonl", tabId: picked }),
+			);
+			expect(rowButton("Session /work/alpha/one").getAttribute("aria-current")).toBe("true");
+			await act(async () => answer.resolve({ tabId: picked }));
+			await flush();
 			expect(omp.rpc.switchSession).not.toHaveBeenCalled();
-		}
-	});
+			expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(kept ? ["t0", picked] : [picked]);
+		},
+	);
 
-	it("keeps a pick made while the landing tab is learning its session identity", async () => {
+	it("keeps both picks made in a row over a blank tab, the last one on screen", async () => {
 		const omp = installMockOmp(LIST);
+		omp.tabs.spawn.mockImplementation(async payload => ({ tabId: (payload as { tabId: string }).tabId }));
 		useTabsStore.setState({
 			tabs: [{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false, unstarted: true }],
 			activeTabId: "t0",
@@ -975,53 +992,18 @@ describe("Sidebar menus and pinned ordering", () => {
 		});
 		ensureTabRuntime("t0");
 		setFocusedSessionRuntime("t0");
-		useSessionStore.setState({ cwd: "/work/alpha", sessionId: "" });
-		omp.tabs.getSessionOwner.mockImplementationOnce(async () => {
-			useSessionStore.setState({ sessionId: "landing" });
-			return null;
-		});
-		await mount(<Sidebar />);
-		await fire(rowButton("Session /work/alpha/one"), "onClick");
-		await flush();
-		expect(omp.rpc.commandForTab).toHaveBeenCalledWith(
-			"t0",
-			expect.objectContaining({ type: "switch_session", sessionPath: "/work/alpha/one.jsonl" }),
-			undefined,
-		);
-	});
-
-	it("keeps the first pick's tab when the second pick opens before the ownership check answers", async () => {
-		const omp = installMockOmp(LIST);
-		useTabsStore.setState({
-			tabs: [{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false, unstarted: true }],
-			activeTabId: "t0",
-			bundles: new Map(),
-		});
-		ensureTabRuntime("t0");
-		setFocusedSessionRuntime("t0");
-		useSessionStore.setState({ cwd: "/work/alpha", sessionId: "empty" });
-		const owner = Promise.withResolvers<null>();
-		omp.tabs.getSessionOwner.mockReturnValueOnce(owner.promise);
 		await mount(
 			<>
 				<Sidebar />
 				<TabHousekeeping />
 			</>,
 		);
-		try {
-			await fire(rowButton("Session /work/alpha/one"), "onClick");
-			await fire(rowButton("Session /work/alpha/two"), "onClick");
-			await flush();
-			expect(useTabsStore.getState().activeTabId).toBe("t-new");
-			expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t-new"]);
-		} finally {
-			await act(async () => owner.resolve(null));
-		}
-		expect(omp.rpc.commandForTab).toHaveBeenCalledWith(
-			"t0",
-			expect.objectContaining({ type: "switch_session", sessionPath: "/work/alpha/one.jsonl" }),
-			undefined,
-		);
+		await fire(rowButton("Session /work/alpha/one"), "onClick");
+		await fire(rowButton("Session /work/alpha/two"), "onClick");
+		await flush();
+		const { tabs, activeTabId } = useTabsStore.getState();
+		expect(tabs.map(tab => tab.sessionPath)).toEqual(["/work/alpha/one.jsonl", "/work/alpha/two.jsonl"]);
+		expect(activeTabId).toBe(tabs[1]?.id);
 	});
 
 	it("opens a pick beside a saved session the tab switched to whose transcript has not landed yet", async () => {
@@ -2146,6 +2128,7 @@ describe("Sidebar menus and pinned ordering", () => {
 			kind: "agent",
 			sessionPath: "/work/alpha/one.jsonl",
 			worktree: undefined,
+			tabId: expect.any(String),
 		});
 		expect(omp.sessions.openInNewWindow).not.toHaveBeenCalled();
 	});
@@ -2196,6 +2179,7 @@ describe("Sidebar menus and pinned ordering", () => {
 			kind: "chat",
 			sessionPath: "/work/alpha/chat.jsonl",
 			worktree: undefined,
+			tabId: expect.any(String),
 		});
 	});
 
@@ -4391,7 +4375,7 @@ describe("Sidebar device sections", () => {
 				});
 				omp.tabs.openBotChat.mockClear();
 				await fire(sideChat, "onClick");
-				expect(omp.tabs.openBotChat).toHaveBeenCalledWith("ada", home.path);
+				expect(omp.tabs.openBotChat).toHaveBeenCalledWith("ada", home.path, undefined, expect.any(String));
 			}
 			await fire(nested()?.querySelector("button") ?? null, "onClick");
 			expect(omp.tabs.spawn).toHaveBeenCalledWith(
@@ -6386,6 +6370,7 @@ describe("Sidebar device sections", () => {
 			cwd: target.cwd,
 			sessionPath: target.path,
 			kind: "agent",
+			tabId: expect.any(String),
 		});
 	});
 
@@ -6437,7 +6422,7 @@ describe("Sidebar device sections", () => {
 		omp.tabs.openBotChat.mockClear();
 		await fire(sessionButton, "onClick");
 
-		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("ada", home.path);
+		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("ada", home.path, undefined, expect.any(String));
 		expect(useUiStore.getState().destination).toBe("settings");
 	});
 

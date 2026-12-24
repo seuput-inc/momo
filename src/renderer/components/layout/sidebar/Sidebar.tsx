@@ -71,7 +71,7 @@ import { splitTabIds } from "../../../../shared/split-layout";
 import { useHostSessionLists } from "../../../hooks/use-host-session-lists";
 import { useRenameDraft } from "../../../hooks/use-rename-draft";
 import { useSessionList } from "../../../hooks/use-session-list";
-import { requestSessionSwitch, useSwitchingTabs } from "../../../hooks/use-session-switch";
+import { activeTabUntouched } from "../../../hooks/use-session-switch";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { useTabListRows } from "../../../hooks/use-tab-list-rows";
 import { ATTENTION_LABEL_KEY, type AttentionKind, isAsk } from "../../../lib/attention";
@@ -122,10 +122,7 @@ import {
 import { useBotChatsView, useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { ensureClosedChildren, useClosedChildrenStore } from "../../../stores/closed-children";
-import { hasComposerDraft, useComposerStore } from "../../../stores/composer";
 import { LOCAL_SUMMARIES, summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
-import { useMessagesStore } from "../../../stores/messages";
-import { useQueueStore } from "../../../stores/queue";
 import { usePairedHosts, useRemoteStore } from "../../../stores/remote";
 import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
@@ -318,37 +315,6 @@ type PendingDelete =
 const NO_PICKS: ReadonlySet<string> = new Set();
 
 /** Floor for the docked column: the sidebar never folds on its own, so this is what a narrow window keeps. */
-
-/**
- * The focused tab is still the untouched landing surface: no transcript, no
- * draft, nothing queued or running. Opening a session or a project there
- * replaces it instead of leaving an empty tab behind.
- */
-function activeTabUntouched(): boolean {
-	const tabs = useTabsStore.getState();
-	// A pane of a split is never re-rooted by opening a session or project: that opens it alone.
-	if (tabs.split) return false;
-	const tab = tabs.tabs.find(entry => entry.id === tabs.activeTabId);
-	// A remote tab runs on its host: it can never be re-rooted to this device's sessions or folders.
-	if (!tab || tab.device !== undefined || tab.worktree || tab.status === "running" || tab.compacting) return false;
-	// A pick still loading has not reached the stores below: the tab is not empty, whatever they read yet.
-	if (useSwitchingTabs.getState().includes(tab.id)) return false;
-	// Main names a saved session there (a switch it answered, a restored tab): its transcript may still be loading, and
-	// a pick that ends the switch before the replacement's stores fill would otherwise re-root it.
-	if (tab.sessionPath && tab.unstarted !== true) return false;
-	const session = useSessionStore.getState();
-	const composer = useComposerStore.getState();
-	const queue = useQueueStore.getState();
-	return (
-		!session.isStreaming &&
-		!session.isCompacting &&
-		session.messageCount === 0 &&
-		useMessagesStore.getState().messages.length === 0 &&
-		queue.steering.length === 0 &&
-		queue.followUp.length === 0 &&
-		!hasComposerDraft(composer)
-	);
-}
 
 function focusComposer(): void {
 	requestAnimationFrame(() => activeComposerInput()?.focus());
@@ -831,6 +797,8 @@ export function Sidebar({
 				title: tab.title || tab.task || null,
 				status: tab.status,
 				ghost: tab.ghost,
+				opening: tab.opening,
+				openedAs: tab.openedAs,
 				unstarted: tab.unstarted === true,
 				placeholder: tab.placeholder,
 				openedBy: tab.openedBy,
@@ -1299,7 +1267,7 @@ export function Sidebar({
 		}
 		useUiStore.getState().closeDestination();
 		if (isCurrentSession(session)) return;
-		const how = owner ? "focus" : activeTabUntouched() ? "reroot" : "open";
+		const how = owner ? "focus" : "open";
 		logSelection(
 			{ list: "local", how, archived: archivedIds.has(session.id), held: rows.held.has(session.path) },
 			session,
@@ -1309,10 +1277,8 @@ export function Sidebar({
 			void useTabsStore.getState().switchTab(owner.id);
 			return;
 		}
-		if (how === "reroot" && !session.sessionRef?.startsWith("momo-")) {
-			requestSessionSwitch(reopened);
-			return;
-		}
+		// A tab of its own even over an untouched one, which then goes (`TabHousekeeping`): switching that one waited for
+		// its agent to start, a second or more with nothing on screen (#1009).
 		void openTab({
 			cwd: reopened.cwd,
 			sessionPath: reopened.sessionRef ?? reopened.path,
