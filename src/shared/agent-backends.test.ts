@@ -2,33 +2,25 @@ import { describe, expect, it } from "vitest";
 import {
 	type AgentCapabilities,
 	type AgentError,
+	AgentErrorSchema,
 	type BackendId,
-	type BackendSummary,
-	backendDisplayName,
-	backendIdsEqual,
+	BackendIdSchema,
 	backendKey,
-	capabilitiesSatisfy,
+	backendMeta,
 	DEFAULT_PREFERENCE_ORDER,
 	type DetectBackendsRequest,
 	DetectBackendsRequestSchema,
 	type DetectBackendsResponse,
-	discoverySourcePriority,
-	filterBackendsByCapabilities,
-	groupBackendsByTier,
+	DetectBackendsResponseSchema,
 	type HealthCheckResponse,
+	HealthCheckResponseSchema,
 	type ListBackendsResponse,
-	missingCapabilities,
-	parseAgentError,
-	parseBackendId,
-	parseDetectBackendsResponse,
-	parseHealthCheckResponse,
-	parseListBackendsResponse,
-	parseResolveBackendResponse,
+	ListBackendsResponseSchema,
 	type ResolveBackendRequest,
 	ResolveBackendRequestSchema,
 	type ResolveBackendResponse,
+	ResolveBackendResponseSchema,
 	ResumeHandleSchema,
-	redactBackendSecrets,
 } from "./agent-backends";
 
 const CLI_CAPS: AgentCapabilities = {
@@ -41,20 +33,6 @@ const CLI_CAPS: AgentCapabilities = {
 	resume: true,
 	idleHibernation: true,
 	mcpBridge: true,
-	builtInToolLoop: false,
-	requiresExternalCli: true,
-};
-
-const PTY_CAPS: AgentCapabilities = {
-	streamingText: true,
-	streamingThinking: false,
-	structuredToolCalls: false,
-	toolApprovals: false,
-	midTurnSteer: false,
-	interrupt: true,
-	resume: false,
-	idleHibernation: false,
-	mcpBridge: false,
 	builtInToolLoop: false,
 	requiresExternalCli: true,
 };
@@ -139,14 +117,11 @@ describe("agent-backends shared wire contract", () => {
 		];
 
 		for (const entry of cases) {
-			const parsed = parseBackendId(JSON.parse(JSON.stringify(entry.wire)));
+			const parsed = BackendIdSchema.parse(JSON.parse(JSON.stringify(entry.wire)));
 			expect(parsed).toEqual(entry.id);
 			expect(backendKey(parsed)).toBe(entry.canonical);
-			expect(backendDisplayName(parsed)).toBe(entry.label);
-			expect(backendIdsEqual(parsed, entry.id)).toBe(true);
+			expect(backendMeta(parsed).displayName).toBe(entry.label);
 		}
-		expect(backendIdsEqual({ kind: "omp" }, { kind: "provider_cli", provider: "claude_code" })).toBe(false);
-		expect(backendIdsEqual(null, { kind: "omp" })).toBe(false);
 	});
 
 	it("parses exact Rust AgentBackendService list_backends, detect_backends, resolve_backend, and health_check JSON snapshots", () => {
@@ -193,7 +168,7 @@ describe("agent-backends shared wire contract", () => {
 			defaultPreferenceOrder: [...DEFAULT_PREFERENCE_ORDER],
 		};
 
-		const parsedList = parseListBackendsResponse(JSON.parse(JSON.stringify(listWire)));
+		const parsedList = ListBackendsResponseSchema.parse(JSON.parse(JSON.stringify(listWire)));
 		expect(parsedList).toEqual(listWire);
 
 		const detectReq: DetectBackendsRequest = { probeVersions: true, timeoutMs: 2000 };
@@ -204,7 +179,7 @@ describe("agent-backends shared wire contract", () => {
 			availableCount: 1,
 			scannedAtMs: 1_795_000_000_000,
 		};
-		expect(parseDetectBackendsResponse(JSON.parse(JSON.stringify(detectWire)))).toEqual(detectWire);
+		expect(DetectBackendsResponseSchema.parse(JSON.parse(JSON.stringify(detectWire)))).toEqual(detectWire);
 
 		const resolveReq: ResolveBackendRequest = {
 			preferred: { kind: "provider_cli", provider: "claude_code" },
@@ -242,7 +217,7 @@ describe("agent-backends shared wire contract", () => {
 				},
 			],
 		};
-		expect(parseResolveBackendResponse(JSON.parse(JSON.stringify(resolveWire)))).toEqual(resolveWire);
+		expect(ResolveBackendResponseSchema.parse(JSON.parse(JSON.stringify(resolveWire)))).toEqual(resolveWire);
 
 		// Rust omits `skipped` and `fallbackReason` when empty/None (`skip_serializing_if`).
 		const minimalResolve = {
@@ -251,7 +226,7 @@ describe("agent-backends shared wire contract", () => {
 			fallbackUsed: false,
 			capabilities: CLI_CAPS,
 		};
-		expect(parseResolveBackendResponse(minimalResolve)).toEqual(minimalResolve);
+		expect(ResolveBackendResponseSchema.parse(minimalResolve)).toEqual(minimalResolve);
 
 		const healthWire: HealthCheckResponse = {
 			backend: { kind: "provider_cli", provider: "claude_code" },
@@ -265,7 +240,7 @@ describe("agent-backends shared wire contract", () => {
 			detail: "Bearer [REDACTED]",
 			checkedAtMs: 1_795_000_000_123,
 		};
-		expect(parseHealthCheckResponse(JSON.parse(JSON.stringify(healthWire)))).toEqual(healthWire);
+		expect(HealthCheckResponseSchema.parse(JSON.parse(JSON.stringify(healthWire)))).toEqual(healthWire);
 	});
 
 	it("parses ResumeHandle and every AgentError variant matching Rust types.rs", () => {
@@ -301,126 +276,19 @@ describe("agent-backends shared wire contract", () => {
 			{ code: "provider", status: 429, message: "rate limited", retryable: true },
 		];
 		for (const err of errors) {
-			expect(parseAgentError(JSON.parse(JSON.stringify(err)))).toEqual(err);
+			expect(AgentErrorSchema.parse(JSON.parse(JSON.stringify(err)))).toEqual(err);
 		}
 	});
 
 	it("rejects malformed backend wire payloads", () => {
-		expect(() => parseBackendId({ kind: "direct_api", provider: "openai" })).toThrow();
-		expect(() => parseBackendId({ kind: "unknown_family" })).toThrow();
+		expect(() => BackendIdSchema.parse({ kind: "direct_api", provider: "openai" })).toThrow();
+		expect(() => BackendIdSchema.parse({ kind: "unknown_family" })).toThrow();
 		expect(() =>
-			parseHealthCheckResponse({
+			HealthCheckResponseSchema.parse({
 				backend: { kind: "omp" },
 				kind: "omp",
 				healthy: "yes",
 			}),
 		).toThrow();
-	});
-
-	it("matches Rust capability negotiation and missing capability reporting", () => {
-		const strict = {
-			streamingText: true,
-			structuredToolCalls: true,
-			resume: true,
-			idleHibernation: true,
-		};
-		expect(capabilitiesSatisfy(PTY_CAPS, strict)).toBe(false);
-		expect(missingCapabilities(PTY_CAPS, strict)).toEqual(["structured_tool_calls", "resume", "idle_hibernation"]);
-
-		const zeroCli = { ...strict, noExternalCli: true, mcpBridge: true };
-		expect(capabilitiesSatisfy(DIRECT_CAPS, zeroCli)).toBe(true);
-		expect(missingCapabilities(DIRECT_CAPS, zeroCli)).toEqual([]);
-
-		expect(capabilitiesSatisfy(CLI_CAPS, zeroCli)).toBe(false);
-		expect(missingCapabilities(CLI_CAPS, zeroCli)).toEqual(["no_external_cli"]);
-	});
-
-	it("filters backends by capability and groups deterministically into the 3 tiers", () => {
-		const summaries: BackendSummary[] = [
-			{
-				backend: { kind: "direct_api", provider: "open_router" },
-				kind: "direct_api",
-				name: "openrouter",
-				displayName: "OpenRouter API",
-				status: "available",
-				available: true,
-				source: "environment_credentials",
-				authReadiness: "ready",
-				capabilities: DIRECT_CAPS,
-			},
-			{
-				backend: { kind: "provider_cli", provider: "codex" },
-				kind: "provider_cli",
-				name: "codex",
-				displayName: "Codex CLI",
-				status: "available",
-				available: true,
-				source: "user_install",
-				authReadiness: "managed_by_cli",
-				capabilities: CLI_CAPS,
-			},
-			{
-				backend: { kind: "omp" },
-				kind: "omp",
-				name: "omp",
-				displayName: "OMP",
-				status: "missing",
-				available: false,
-				authReadiness: "unknown",
-				capabilities: CLI_CAPS,
-			},
-			{
-				backend: { kind: "provider_cli", provider: "claude_code" },
-				kind: "provider_cli",
-				name: "claude_code",
-				displayName: "Claude Code",
-				status: "available",
-				available: true,
-				source: "user_install",
-				authReadiness: "managed_by_cli",
-				capabilities: CLI_CAPS,
-			},
-			{
-				backend: { kind: "direct_api", provider: "anthropic" },
-				kind: "direct_api",
-				name: "anthropic",
-				displayName: "Anthropic API",
-				status: "available",
-				available: true,
-				source: "environment_credentials",
-				authReadiness: "ready",
-				capabilities: DIRECT_CAPS,
-			},
-		];
-
-		const zeroCliOnly = filterBackendsByCapabilities(summaries, { noExternalCli: true });
-		expect(zeroCliOnly.map(b => b.name)).toEqual(["openrouter", "anthropic"]);
-
-		const grouped = groupBackendsByTier(summaries);
-		expect(grouped.map(g => g.kind)).toEqual(["provider_cli", "omp", "direct_api"]);
-		expect(grouped[0]?.backends.map(b => b.name)).toEqual(["claude_code", "codex"]);
-		expect(grouped[1]?.backends.map(b => b.name)).toEqual(["omp"]);
-		expect(grouped[2]?.backends.map(b => b.name)).toEqual(["anthropic", "openrouter"]);
-
-		expect(discoverySourcePriority("user_install")).toBeGreaterThan(discoverySourcePriority("managed_copy"));
-		expect(discoverySourcePriority("managed_copy")).toBeGreaterThan(
-			discoverySourcePriority("environment_credentials"),
-		);
-		expect(discoverySourcePriority("environment_credentials")).toBeGreaterThan(discoverySourcePriority("builtin"));
-	});
-
-	it("scrubs secrets identically to Rust redact_secrets while preserving safe diagnostic text", () => {
-		const dirty =
-			"auth failed: Authorization: Bearer sk-proj-abcd1234567890, x-api-key: sk-ant-xyz987654321, OPENAI_API_KEY=mysecretvalue123, token=ghp_1234567890abcdef, AIzaSyD1234567890abcd, ANTHROPIC_API_KEY not set";
-		const clean = redactBackendSecrets(dirty);
-		expect(clean).not.toContain("sk-proj-");
-		expect(clean).not.toContain("sk-ant-");
-		expect(clean).not.toContain("mysecretvalue123");
-		expect(clean).not.toContain("ghp_1234567890abcdef");
-		expect(clean).not.toContain("AIzaSyD1234567890abcd");
-		expect(clean).toContain("Authorization: Bearer [REDACTED]");
-		expect(clean).toContain("x-api-key: [REDACTED]");
-		expect(clean).toContain("OPENAI_API_KEY=[REDACTED]");
-		expect(clean).toContain("ANTHROPIC_API_KEY not set");
 	});
 });

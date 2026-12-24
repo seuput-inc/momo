@@ -117,13 +117,6 @@ export function pluginEditorFor(
 	return candidates[0];
 }
 
-/** The approved panels, in plugin and id order. */
-export function pluginPanels(contributions: readonly PluginUiContribution[]): PluginUiContribution[] {
-	return contributions
-		.filter(c => c.kind === "panel" && c.state === "approved")
-		.sort((a, b) => a.plugin.localeCompare(b.plugin, "en") || a.id.localeCompare(b.id, "en"));
-}
-
 // ------------------------------------------------------------------------------------------------------------------
 // The editor frame
 // ------------------------------------------------------------------------------------------------------------------

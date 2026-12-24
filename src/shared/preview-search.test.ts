@@ -5,7 +5,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	DEFAULT_PREVIEW_SEARCH,
-	isPreviewHomePage,
 	isPreviewSearch,
 	PREVIEW_SEARCH_ENGINES,
 	parsePreviewSearch,
@@ -90,11 +89,5 @@ describe("preview home page", () => {
 		expect(previewHomePage("http://localhost:3000/")).toBe("http://localhost:3000/");
 		for (const bad of ["", "   ", "javascript:alert(1)", "file:///etc/passwd", "https://u:p@example.com/", 7, null])
 			expect(previewHomePage(bad), String(bad)).toBeNull();
-		expect(isPreviewHomePage("")).toBe(true);
-		expect(isPreviewHomePage("https://example.com/")).toBe(true);
-		// Stored only as the address field normalizes it, so what is read back is what was saved.
-		expect(isPreviewHomePage("https://example.com")).toBe(false);
-		expect(isPreviewHomePage("data:text/html,x")).toBe(false);
-		expect(isPreviewHomePage(undefined)).toBe(false);
 	});
 });

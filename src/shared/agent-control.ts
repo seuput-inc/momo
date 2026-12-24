@@ -19,19 +19,6 @@ export const AGENT_POWERS_MIGRATION_PREF = "agentPowersMigrated";
 export const AGENT_POWERS_MIGRATION_VERSION = 1;
 
 /**
- * Session files (`.jsonl` paths) the user kept other agents away from (Sidebar session menu › Hide from other
- * agents), stored in the `sidebar` prefs blob as `agentHidden`. Such a session is listed as hidden and refuses
- * read, send, wait, answer, show and stop; the session's own agent still uses the tools. Sessions on this computer.
- */
-export const AGENT_HIDDEN_PREFS_KEY = "sidebar";
-
-export function agentHiddenPaths(sidebarBlob: unknown): Set<string> {
-	const list =
-		sidebarBlob && typeof sidebarBlob === "object" && "agentHidden" in sidebarBlob ? sidebarBlob.agentHidden : [];
-	return new Set(Array.isArray(list) ? list.filter((entry): entry is string => typeof entry === "string") : []);
-}
-
-/**
  * Prefs key, default ON (unset counts as on; only a stored `false` is off; the user's decision, 29 Oct 2026: agents
  * have every power by default): an orchestrating agent may approve another session's pending tool approval.
  */
@@ -55,25 +42,6 @@ export const AGENT_CONTROL_FULL_PREF = "agentControlFull";
 
 /** Title prefix of every confirmation card the control tools raise; `momo_session_answer` never answers one. */
 export const AGENT_CARD_PREFIX = "[Momo] ";
-
-export function agentControlEnabled(value: unknown): boolean {
-	return value !== false;
-}
-
-/** `agentControlFull` as stored: unset is on. */
-export function agentControlFullEnabled(value: unknown): boolean {
-	return value !== false;
-}
-
-/** `agentControlManage` as stored: unset is on. */
-export function agentControlManageEnabled(value: unknown): boolean {
-	return value !== false;
-}
-
-/** `agentControlApprove` as stored: unset is on. */
-export function agentControlApproveEnabled(value: unknown): boolean {
-	return value !== false;
-}
 
 /** Tool names (stock mounts each as `xd://<name>`). */
 export const AGENT_CONTROL_TOOLS = {
@@ -128,47 +96,6 @@ export type SidebarArrange =
 	| { op: "pin-session"; sessionPath: string; pinned: boolean }
 	| { op: "archive-sessions"; sessionPaths: string[]; archived: boolean };
 
-/** What an agent may read of the `sidebar` blob: never `agentHidden`, which only the person sets. */
-export interface SidebarView {
-	pinnedProjects: string[];
-	pinnedSessions: string[];
-	aliases: Record<string, string>;
-	/** Project order the person (or an agent) set, top first; empty = by recency. */
-	projectOrder: string[];
-}
-
-export function sidebarViewOf(blob: unknown): SidebarView {
-	const record = blob && typeof blob === "object" ? (blob as Record<string, unknown>) : {};
-	const strings = (value: unknown): string[] =>
-		Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
-	const aliases: Record<string, string> = {};
-	if (record.groupAliases && typeof record.groupAliases === "object")
-		for (const [path, name] of Object.entries(record.groupAliases))
-			if (typeof name === "string") aliases[path] = name;
-	return {
-		pinnedProjects: strings(record.pinnedGroups),
-		pinnedSessions: strings(record.pinnedSessions),
-		aliases,
-		projectOrder: strings(record.groupOrder).filter(entry => !entry.includes("\n")),
-	};
-}
-
-/** The macOS Privacy & Security panes an agent may open (it only opens the pane; the person toggles). */
-export const PRIVACY_PANES = {
-	accessibility: "Privacy_Accessibility",
-	screen_recording: "Privacy_ScreenCapture",
-	input_monitoring: "Privacy_ListenEvent",
-	automation: "Privacy_Automation",
-	full_disk_access: "Privacy_AllFiles",
-	files_and_folders: "Privacy_FilesAndFolders",
-	microphone: "Privacy_Microphone",
-	camera: "Privacy_Camera",
-} as const;
-export type PrivacyPane = keyof typeof PRIVACY_PANES;
-
-export const privacyPaneUrl = (pane: PrivacyPane): string =>
-	`x-apple.systempreferences:com.apple.preference.security?${PRIVACY_PANES[pane]}`;
-
 export type AgentAppEvent =
 	| { kind: "panel"; tab: (typeof AGENT_PANEL_TABS)[number] | (typeof AGENT_VIEW_SHEETS)[number] | null }
 	| { kind: "settings"; section: string; sub?: string }
@@ -176,12 +103,6 @@ export type AgentAppEvent =
 	| { kind: "pref"; key: string; value: unknown }
 	| { kind: "sidebar"; change: SidebarArrange }
 	| { kind: "toast"; message: string; undo?: AppUndo };
-
-export type AgentControlToolName = (typeof AGENT_CONTROL_TOOLS)[keyof typeof AGENT_CONTROL_TOOLS];
-
-export function isAgentControlTool(name: string): name is AgentControlToolName {
-	return (Object.values(AGENT_CONTROL_TOOLS) as string[]).includes(name);
-}
 
 /** Schedules an agent creates start with this, so the person sees whose they are in Settings › Schedules and only these may be cancelled by an agent. */
 export const AGENT_SCHEDULE_PREFIX = "[agent] ";
@@ -213,29 +134,11 @@ export interface AgentControlViewEvent {
  */
 export type AgentCloseOutcome = "closing" | "last-tab" | "unsaved-edits" | "in-use" | "not-here";
 
-export const AGENT_CLOSE_OUTCOMES: readonly AgentCloseOutcome[] = [
-	"closing",
-	"last-tab",
-	"unsaved-edits",
-	"in-use",
-	"not-here",
-];
-
 /** The window's answer to one agent close. */
 export interface AgentCloseAnswer {
 	tabId: string;
 	closeId: number;
 	outcome: AgentCloseOutcome;
-}
-
-/** An `AGENT_CLOSE_ANSWER` call's payload exactly as a window sends it, or null for anything else. */
-export function parseAgentCloseAnswer(value: unknown): AgentCloseAnswer | null {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-	if (!("tabId" in value) || !("closeId" in value) || !("outcome" in value)) return null;
-	const { tabId, closeId, outcome } = value;
-	if (typeof tabId !== "string" || typeof closeId !== "number" || !Number.isSafeInteger(closeId)) return null;
-	const known = AGENT_CLOSE_OUTCOMES.find(entry => entry === outcome);
-	return known ? { tabId, closeId, outcome: known } : null;
 }
 
 /** Prefs key (written by main): opened sessions whose tab was closed automatically, so the opener's family still lists them. */
@@ -364,25 +267,6 @@ export function reviewUnmerged(item: AgentReviewItem | undefined): boolean {
 }
 
 /**
- * A paired host's review list as this computer's windows read it. Each child keeps the machine it runs on: the host
- * for its own (`device` absent there), the device the host named for one opened elsewhere, and none for one that runs
- * on this computer (`self`, this computer's own id), which opens here.
- */
-export function reviewFromDevice<T extends { items: readonly AgentReviewItem[] }>(
-	review: T,
-	host: string,
-	self: string | undefined,
-): T {
-	return {
-		...review,
-		items: review.items.map(({ device, ...item }) => {
-			const runsOn = device ?? host;
-			return { ...item, foreign: true as const, ...(runsOn === self ? {} : { device: runsOn }) };
-		}),
-	};
-}
-
-/**
  * A session's spend as its two kinds, never one sum: what metered providers charged (API key, OpenRouter: judge
  * calls included) and what a subscription's calls cost at API prices, an estimate nobody is billed. Classed on the
  * host that runs the session (`get_session_spend`: its journal per provider, its own auth data), so a child's mixed
@@ -397,17 +281,6 @@ function isCostSplit(value: unknown): value is CostSplit {
 	if (!value || typeof value !== "object") return false;
 	const { charged, estimate } = value as Record<string, unknown>;
 	return typeof charged === "number" && typeof estimate === "number";
-}
-
-/** `get_session_spend`'s providers folded into the two kinds (a free provider costs nothing). */
-export function costSplitOf(providers: Readonly<Record<string, { billing: string; cost: number }>>): CostSplit {
-	const split: CostSplit = { charged: 0, estimate: 0 };
-	for (const row of Object.values(providers)) {
-		if (!Number.isFinite(row.cost) || row.cost <= 0) continue;
-		if (row.billing === "metered") split.charged += row.cost;
-		else if (row.billing === "subscription") split.estimate += row.cost;
-	}
-	return split;
 }
 
 /**

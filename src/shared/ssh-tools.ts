@@ -57,13 +57,7 @@ export interface SshToolsState {
 	graceMs: number;
 }
 
-export const SSH_GRACE_MIN_MS = 60_000;
-export const SSH_GRACE_MAX_MS = 7 * 24 * 60 * 60_000;
 export const SSH_GRACE_DEFAULT_MS = 60 * 60_000;
-/** Watched ports refresh this often. */
-export const SSH_PORT_POLL_SECONDS = 5;
-/** An unanswered prompt is cancelled after this long; answers are never stored. */
-export const SSH_PROMPT_TIMEOUT_MS = 2 * 60_000;
 
 export interface SshAgentStatus {
 	/** `available` = an agent answers; `none` = no agent socket; `error` = it did not answer. */

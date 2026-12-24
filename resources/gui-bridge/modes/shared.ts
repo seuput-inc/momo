@@ -33,12 +33,6 @@ export function emit(event: BridgeEvent): void {
 	attachedEnv?.emit(event);
 }
 
-/** omp's live package index (`pi.pi`) as seen by the latest modes call. */
-export function ompPackage(): BridgeEnv["pi"]["pi"] {
-	if (!attachedEnv) throw new Error("gui-bridge modes are not attached");
-	return attachedEnv.pi.pi;
-}
-
 export function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -87,12 +81,9 @@ export function ompPrompt(relative: string): string {
 }
 
 type SessionListener = (event: AgentSessionEvent, session: AgentSession) => void;
-type SwitchListener = (reason: string) => void;
 
 const sessionListeners = new Set<SessionListener>();
-const switchListeners = new Set<SwitchListener>();
 const subscribed = new WeakSet<AgentSession>();
-let extensionHooked = false;
 let attachedEnv: BridgeEnv | undefined;
 
 /** Live session events, for every session a modes call has attached to. */
@@ -100,20 +91,9 @@ export function onSessionEvent(listener: SessionListener): void {
 	sessionListeners.add(listener);
 }
 
-/** The session was replaced in place (`new`, `resume`, `fork`). */
-export function onSessionSwitch(listener: SwitchListener): void {
-	switchListeners.add(listener);
-}
-
 /** The live session, with the modes subscriptions attached. */
 export function attach(env: BridgeEnv): AgentSession {
 	attachedEnv = env;
-	if (!extensionHooked) {
-		extensionHooked = true;
-		env.pi.on("session_switch", event => {
-			for (const listener of switchListeners) listener(event.reason);
-		});
-	}
 	const session = env.session();
 	if (!subscribed.has(session)) {
 		subscribed.add(session);

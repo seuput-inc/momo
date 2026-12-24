@@ -38,13 +38,6 @@ export function parseReplyLanguagePref(value: unknown): ReplyLanguagePref {
 	return isReplyLanguagePref(value) ? value : "auto";
 }
 
-/** The language name omp gets for `pref`; undefined = no instruction. */
-export function resolveReplyLanguage(pref: unknown, device: string | undefined): string | undefined {
-	const parsed = parseReplyLanguagePref(pref);
-	if (parsed === "off") return undefined;
-	return parsed === "auto" ? device : parsed;
-}
-
 const LANGUAGE_NAMES = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
 
 /**
@@ -69,22 +62,4 @@ export function replyLanguageTag(tag: string | undefined): string | undefined {
 		// Engines differ on which malformed tags throw (CI Node rejects some local Bun accepts).
 		return undefined;
 	}
-}
-
-/**
- * English name of a BCP 47 tag's language (`replyLanguageTag` rules):
- * `ko-KR` → `Korean`, `zh-TW` → `Traditional Chinese`. Unknown → undefined.
- */
-export function replyLanguageName(tag: string | undefined): string | undefined {
-	const subtag = replyLanguageTag(tag);
-	return subtag && LANGUAGE_NAMES.of(subtag);
-}
-
-/** First device language with a name, as its subtag; `preferred` comes first, `fallback` (e.g. `app.getLocale()`) last. */
-export function deviceLanguageTag(preferred: readonly string[], fallback: string | undefined): string | undefined {
-	for (const tag of [...preferred, fallback]) {
-		const subtag = replyLanguageTag(tag);
-		if (subtag) return subtag;
-	}
-	return undefined;
 }

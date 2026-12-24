@@ -66,15 +66,6 @@ export type NextPromptUnavailable =
 	| "unsupported"
 	| "error";
 
-export const NEXT_PROMPT_UNAVAILABLE: readonly NextPromptUnavailable[] = [
-	"no_model",
-	"no_credentials",
-	"refused",
-	"offline",
-	"unsupported",
-	"error",
-];
-
 /**
  * What caused a (re)generation. Only `refresh` (the renderer asking past an unchanged moment) is forced; `draft` (the
  * person emptied the composer) asks only when the moment moved since the last suggestion, so typing and clearing a

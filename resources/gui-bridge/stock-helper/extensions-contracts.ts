@@ -73,15 +73,6 @@ export interface HelperInventory {
 	mcpServers: HelperMcpServer[];
 }
 
-/** `extensions.inventory`: everything installed, from local files only (no network). */
-export interface InventoryParams {
-	cwds: string[];
-}
-
-/** `extensions.marketplace.refresh`: stock's `MarketplaceManager.updateMarketplace(name)`. */
-export interface MarketplaceRefreshParams {
-	name: string;
-}
 export interface MarketplaceRefreshResult {
 	updatedAt: string;
 }
@@ -135,40 +126,3 @@ export interface PluginUpgradeResult {
 	changed: boolean;
 	activation: "live" | "restart-required";
 }
-
-export interface SkillSelector {
-	id: string;
-	scope: "user" | "project";
-	cwd: string | null;
-}
-
-/**
- * `extensions.skill.check`: the registry's packument. `latest` is `dist-tags.latest`; `within` is what the
- * recorded range resolves to now (stock `resolveSkillVersion`), the version an update would install.
- * `range` is the manifest's recorded range (null when none); the core reads an exact one as the user's pin.
- */
-export interface SkillCheckResult {
-	installed: string | null;
-	latest: string | null;
-	within: string | null;
-	range: string | null;
-}
-
-/**
- * `extensions.skill.update`: stock's `updateSkillPackages` for this one id with `yes: false` and a
- * `confirmScripts` hook that answers no. A version that ships scripts is not installed: `blocked`.
- */
-export type SkillUpdateResult =
-	| { blocked: null; from: string | null; to: string | null; changed: boolean }
-	| { blocked: "needs-approval"; version: string };
-
-/** Method names, so main and the worker agree. */
-export const EXTENSION_HELPER_METHODS = {
-	inventory: "extensions.inventory",
-	marketplaceRefresh: "extensions.marketplace.refresh",
-	pluginCheck: "extensions.plugin.check",
-	pluginPreview: "extensions.plugin.preview",
-	pluginUpgrade: "extensions.plugin.upgrade",
-	skillCheck: "extensions.skill.check",
-	skillUpdate: "extensions.skill.update",
-} as const;

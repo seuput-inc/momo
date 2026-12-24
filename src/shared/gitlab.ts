@@ -7,8 +7,6 @@
 
 /** `host/group/…/project`. */
 export const GITLAB_PROJECT_PATTERN = /^[A-Za-z0-9.-]+(?::\d+)?(?:\/[A-Za-z0-9_.-]+){2,}$/;
-/** A host with an optional port. */
-export const GITLAB_HOST_PATTERN = /^[A-Za-z0-9.-]+(?::\d+)?$/;
 
 export type GitlabMrState = "opened" | "merged" | "closed" | "all";
 

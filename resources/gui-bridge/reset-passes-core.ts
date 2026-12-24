@@ -13,17 +13,6 @@ export interface ResetCreditDetail {
 	status?: string;
 }
 
-/** Stock `UsageResetCredits`, the fields used here. */
-export interface ResetCreditsInfo {
-	availableCount: number;
-	redeemableCount?: number;
-	nextCreditId?: string;
-	eligible?: boolean;
-	reason?: string;
-	cooldownUntil?: string;
-	credits?: ResetCreditDetail[];
-}
-
 /** Wire shape: `ResetTicket` in src/shared/rpc-types.ts. */
 export interface ResetTicket {
 	clears: string[];
