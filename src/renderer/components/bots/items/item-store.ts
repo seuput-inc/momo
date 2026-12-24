@@ -7,19 +7,12 @@
  * - Comments on their way: shown at once under the Activity, sent with a request id so a resend posts once; the
  *   host confirms it. A failure keeps it with Retry and Discard. An answer whose
  *   question the bot replaced meanwhile is refused (`question_changed`): a toast says so and the words go back.
- * - The picks of a several-question ask, per question, kept in `localStorage` until they are sent.
  *
  * And the owner's moves: a status (Waiting with what it waits on) or a snooze for one item or several at once.
  */
 import { z } from "zod/mini";
 import { create } from "zustand";
-import {
-	ITEM_STATUSES,
-	type Item,
-	type ItemBatchChange,
-	type ItemDecision,
-	type ItemStatus,
-} from "../../../../shared/bots";
+import { ITEM_STATUSES, type Item, type ItemBatchChange, type ItemStatus } from "../../../../shared/bots";
 import { errorDetail } from "../../../lib/error-detail";
 import { uiLocale } from "../../../lib/format";
 import { translate } from "../../../lib/i18n";
@@ -27,7 +20,6 @@ import { useBotsStore } from "../../../stores/bots";
 import { queryItems } from "../../../stores/item-query";
 import { toast, toastError, useToastStore } from "../../../stores/toast";
 import type { AnswerReceipt, AnswerReview } from "../inbox-answers";
-import type { DecisionAnswer } from "./item-model";
 
 export interface PendingComment {
 	requestId: string;
@@ -393,36 +385,4 @@ export function moveItems(
 
 export function snoozeItems(items: readonly ItemTarget[], until: number | null, requestId: string): Promise<void> {
 	return submitBatch(items, { snoozeUntil: until === null ? null : new Date(until).toISOString() }, requestId);
-}
-
-// ---- Held answers of a several-question ask ----------------------------------------------------------------------
-
-const heldKey = (item: string, question: number) => `bot-item-answers:${item}:${question}`;
-
-/** The picks held on this device for `question` of `item`, one per question line (null: none). */
-export function heldAnswers(item: string, question: number, decisions: readonly ItemDecision[]): DecisionAnswer[] {
-	try {
-		const raw: unknown = JSON.parse(localStorage.getItem(heldKey(item, question)) ?? "[]");
-		const held = Array.isArray(raw) ? raw : [];
-		return decisions.map((decision, index) => {
-			const answer: unknown = held[index];
-			if (Array.isArray(answer)) return answer.filter((pick): pick is string => decision.options.includes(pick));
-			if (typeof answer !== "string" || !answer) return null;
-			if (decision.options.includes(answer)) return [answer];
-			// Older versions held multiple picks as one comma-separated string.
-			const picks = answer.split(", ");
-			return decision.multi && picks.every(pick => decision.options.includes(pick)) ? picks : answer;
-		});
-	} catch {
-		return decisions.map(() => null);
-	}
-}
-
-export function holdAnswers(item: string, question: number, answers: readonly DecisionAnswer[]): void {
-	try {
-		if (answers.every(answer => !answer)) localStorage.removeItem(heldKey(item, question));
-		else localStorage.setItem(heldKey(item, question), JSON.stringify(answers));
-	} catch {
-		// Storage full or off: the picks stay for this page only.
-	}
 }
