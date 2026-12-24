@@ -193,6 +193,15 @@ pub(super) struct RecentImage {
     pub image: TurnAttachment,
 }
 
+/// Whether the message at `at` never reached agy: Stop or a failed start came first, and the journal keeps the message
+/// followed by that notice. No conversation held it, so none is told of it.
+pub(super) fn unsent(messages: &[ConversationMessage], at: usize) -> bool {
+    messages[at].role == ConversationRole::User
+        && messages
+            .get(at + 1)
+            .is_some_and(crate::agent::journal::is_unsent_notice)
+}
+
 /// Reserve the current prompt first. Only copy a bounded suffix of the journal,
 /// which can hold compact image references instead of inline bytes.
 pub(super) fn recent_images(
@@ -202,12 +211,7 @@ pub(super) fn recent_images(
     let mut used = InlineMedia::images(&input.attachments);
     let mut recent = Vec::new();
     'history: for (message, row) in earlier.iter().enumerate().rev() {
-        if row.role != ConversationRole::User
-            || earlier
-                .get(message + 1)
-                .is_some_and(crate::agent::journal::is_unsent_notice)
-        {
-            // An unsent message can still be in the transcript, followed by its error notice.
+        if row.role != ConversationRole::User || unsent(earlier, message) {
             continue;
         }
         for (slot, image) in row.attachments.iter().enumerate().rev() {
@@ -401,8 +405,8 @@ pub(super) fn said(text: &str) -> String {
 }
 
 /// The newest earlier messages that fit as text, and how many with text were left out: the person's
-/// messages with a placeholder per image, the answers without an envelope agy appended, Momo's own notices and tool
-/// results left out.
+/// messages with a placeholder per image, the answers without an envelope agy appended, Momo's own notices, messages
+/// that were never sent and tool results left out.
 fn text_history(
     earlier: &[ConversationMessage],
     recent: &[RecentImage],
@@ -411,6 +415,9 @@ fn text_history(
     let window = |compact| {
         history_window(
             earlier.iter().enumerate().rev().filter_map(|(index, m)| {
+                if unsent(earlier, index) {
+                    return None;
+                }
                 as_text(m, compact, index, recent).map(|text| (index, text))
             }),
             budget,

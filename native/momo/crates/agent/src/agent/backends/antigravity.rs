@@ -11885,6 +11885,54 @@ done"#,
         }
     }
 
+    /// #1015: a message stopped while its new conversation opened never went out, so the next one's account of the chat
+    /// leaves it out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_message_stopped_in_the_move_is_not_told_to_the_next_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        long_journal(&store, dir.path(), "conv-long", 2, 1_000);
+        let hangs = AgyScript {
+            new_hangs: true,
+            ..stuck_agy(FULL)
+        };
+        let adapter = AntigravityCliAdapter::with_binary(media_agy(dir.path(), &hangs))
+            .with_idle_timeout(Duration::ZERO)
+            .with_open_timeout(Duration::from_secs(3))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-long")).await;
+        adapter
+            .send_turn(&session, media_turn("CANCELLED words", 1, Vec::new()))
+            .await
+            .unwrap();
+        while rpc_calls(dir.path(), "session/new") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        adapter.interrupt(&session).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert_eq!(error_codes(&seen), ["antigravity_not_sent_notice"]);
+        assert!(pool_reaches(|| adapter.shared_pool_stats(), (0, 0)).await);
+
+        // agy opens conversations again.
+        media_agy(dir.path(), &stuck_agy(FULL));
+        adapter
+            .send_turn(&session, media_turn("what now?", 2, Vec::new()))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(error_codes(&seen).is_empty(), "{seen:?}");
+        assert_eq!(rpc_calls(dir.path(), "session/resume"), 1);
+        let prompts = prompts_sent(dir.path());
+        assert_eq!(prompts.len(), 1);
+        let sent = prompts[0]["params"]["prompt"].to_string();
+        assert!(!sent.contains("CANCELLED"), "{sent}");
+        for part in ["request 1", "answer 2", "what now?"] {
+            assert!(sent.contains(part), "{part}: {sent}");
+        }
+        adapter.stop(&mut session).await.unwrap();
+    }
+
     /// #1015: past the compaction point agy measured, the next message moves before agy has to refuse it, once: what
     /// the new conversation reports decides from then on.
     #[cfg(unix)]

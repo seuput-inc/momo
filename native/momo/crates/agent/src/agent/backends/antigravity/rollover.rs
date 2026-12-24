@@ -197,14 +197,19 @@ pub(super) fn brief(
     if note
         && let Some(digest) = older
             .iter()
+            .enumerate()
             .rev()
-            .find_map(|message| bot_note(&message.content))
+            .filter(|(at, _)| !super::media::unsent(older, *at))
+            .find_map(|(_, message)| bot_note(&message.content))
         && digest.len() <= room / 4
     {
         let _ = writeln!(out, "{digest}");
     }
     let mut candidates = Vec::new();
     for (at, message) in older.iter().enumerate() {
+        if super::media::unsent(older, at) {
+            continue;
+        }
         let (label, text) = match message.role {
             ConversationRole::User => ("Person", super::media::said(&message.content)),
             // Only the answer a turn ended on: progress reports in between decided nothing.
@@ -406,6 +411,22 @@ mod tests {
         assert!(!text.contains("Open items: 1"), "{text}");
         assert!(text.contains("Person: hi 1\n") && text.contains("Person: hi 2\n"));
         assert!(!brief(&older, None, false, 8_000).contains("Open items"));
+    }
+
+    #[test]
+    fn a_message_that_was_never_sent_is_no_part_of_the_account() {
+        let mut notice = ConversationMessage::assistant("Stopped before Antigravity received it");
+        notice.is_error = true;
+        let older = [
+            ConversationMessage::user("CANCELLED\n\n<momo-bot-note>\nSTALE\n</momo-bot-note>"),
+            notice,
+            ConversationMessage::user("Build the importer"),
+            ConversationMessage::assistant("Built"),
+        ];
+        assert_eq!(
+            brief(&older, Some("cancelled"), true, 8_000),
+            "Person: Build the importer\nAnswered: Built\n"
+        );
     }
 
     #[test]
