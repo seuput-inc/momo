@@ -140,7 +140,11 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		await hostRow.getByText(label, { exact: true }).click();
 		await expect(peerRow.getByText("On", { exact: true })).toBeVisible(wait);
 		await expect(peerRow.getByText("Turn on at Studio", { exact: true })).toHaveCount(0);
-		await client.locator(".omp-page-header").getByRole("button", { name: "New bot", exact: true }).click();
+		// From the bot's own row menu: the dialog starts on that bot's computer.
+		await client
+			.locator(`[data-bot-row="${bot.id}"]:visible`)
+			.first()
+			.dispatchEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 200 });
 		await client.getByRole("menuitem", { name: "New bot", exact: true }).click();
 		await expect(computer).toHaveValue(device);
 		await input.fill(name);

@@ -32,9 +32,11 @@ resources/gui-bridge/extensions/discovery-core.ts	mixed	Builds the Skills, Hooks
 resources/gui-bridge/extensions/mcp-bot-scope.ts	mixed	The core supplies the bot's allowed host servers. The live extension enforces the same scope on tool calls.
 resources/gui-bridge/extensions/mcp-projection.ts	mixed	Read Momo definitions into the live session and the updater inventory. All management belongs to the native core.
 resources/gui-bridge/security-core.ts	mixed	Projects stock's stored security scans to the dashboard wire shape for the live session and for stock-helper/folder.ts; no omp imports, no host I/O (§1.3b,d).
-resources/gui-bridge/settings-core.ts	mixed	Settings words for one stock setting, shared by the live schema, the folder read in stock-helper/folder.ts and scripts/omp-bump/stock-facts.ts; no omp imports, no host I/O (§1.3b,d).
-resources/gui-bridge/stock-helper/folder.ts	mixed	§1.3d: a folder's omp settings, skills, hooks, instruction files, MCP servers and stored scans read with installed stock without a session, scoped to the asking tab's cwd, for local/agent-host.ts.
-resources/gui-bridge/thinking-default-core.ts	mixed	Pure half of Momo's runtime-override defaults; thinking-default.ts wires it to stock and the folder read applies the same defaults. No host I/O (§1.3b,d).
+resources/gui-bridge/stock-helper/folder.ts	mixed	§1.3d: a folder's skills, hooks, instruction files and stored scans read with installed stock without a session, scoped to the asking tab's cwd, for a tab on another backend (core/src/pool/desktop_gui.rs).
 resources/gui-bridge/session-pins-core.ts	mixed	§1.3d: writes omp's pins file through the stock lock and atomic replace handed in by its caller (the bridge inside omp, the stock worker for other backends). Stock owns the file format; do not add a second writer in Rust.
 resources/gui-bridge/stock-helper/setup-draft.ts	exception	The stock worker parses candidate setup files with the same bundled YAML library as before. The core resolves the checkout and saves a reviewed script exclusively.
 src/shared/launch-profile.ts	exception	The draft parser shares the renderer's shell argument character set. No runtime service runs here.
+resources/gui-bridge/stock-helper/pace.ts	mixed	Folds a session's pace page by page. The core reads the journal, cuts the lines down and words the answer (agentctl sessions/pace.rs, service/pace.rs).
+resources/gui-bridge/session-pace-core.ts	mixed	The pace fold shared by stock-helper/pace.ts and scripts/session-pace.ts. No omp imports, no host I/O.
+resources/gui-bridge/command-verdict-core.ts	mixed	Reads which checks a shell command runs and how it ended, for the work card, the work board and the pace fold. No host I/O.
+resources/gui-bridge/waste-guards-core.ts	mixed	The waste rules the live extension applies through waste-guards.ts; the pace fold counts polls with the same tracker. No host I/O.
