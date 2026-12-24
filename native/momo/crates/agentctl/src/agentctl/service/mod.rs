@@ -131,6 +131,9 @@ pub struct SettleOwed {
     pub refused: bool,
 }
 
+pub(super) const CLOSED_OPENERS_KEPT: usize = 1000;
+pub(super) const CLOSED_TURNS_KEPT: usize = 128;
+
 #[derive(Default)]
 pub struct Mem {
     ptc_running: HashSet<String>,
@@ -176,8 +179,9 @@ pub struct Mem {
     pub stored: OrderedMap<StoredSession>,
     /// Opened tabs to delete with their auto-close (`throwaway: true`); this launch only (`#throwaway`).
     pub throwaway: HashSet<String>,
-    /// The tab that opened each session closed this launch, by `device\npath` (`#closedOpeners`).
-    pub closed_openers: HashMap<String, String>,
+    /// The tab that opened each session closed this launch, by `device\npath` (`#closedOpeners`): the newest
+    /// `CLOSED_OPENERS_KEPT`. `fates` answers for an older one.
+    pub closed_openers: OrderedMap<String>,
     /// App actions each caller has running (`#appRuns`).
     pub app_runs: HashMap<String, usize>,
     /// The background sessions a caller's running app actions opened on other computers, by computer (`#utilityTabs`).
@@ -204,8 +208,9 @@ pub struct Mem {
     pub routes: HashMap<String, HashMap<String, route::Route>>,
     /// Each session's last read cost and split (`#lastSpend`).
     pub last_spend: HashMap<String, Spend>,
-    /// Closed children's last turns (`familyEdits`), by device, session file and close (`#closedTurns`).
-    pub closed_turns: HashMap<String, Shared<Value>>,
+    /// Closed children's last turns (`familyEdits`), by device, session file and close (`#closedTurns`): the newest
+    /// `CLOSED_TURNS_KEPT` and those being read, whose edits they hold whole. An older one is read from its file again.
+    pub closed_turns: OrderedMap<Shared<Value>>,
     /// What each opened child's opener was told beyond the child's own reports (`rules::child_watch`).
     pub watched: HashMap<String, crate::agentctl::rules::child_watch::ChildWatch>,
     /// Each running tab's last step (its turn's start, a tool call started or ended, a reply written), `Date.now()`
@@ -728,6 +733,8 @@ impl AgentControl {
             mem.watched.remove(tab_id);
             mem.arrivals.remove(tab_id);
             mem.finish_resweep.remove(tab_id);
+            mem.bot_unsupported.remove(tab_id);
+            mem.memory_runs.remove(tab_id);
             self.continuations().release(tab_id)
         };
         self.mailbox.forget(tab_id);
@@ -1336,7 +1343,10 @@ impl AgentControl {
             })
             .collect();
         {
+            let open: HashSet<String> = self.host.state().tabs.iter().map(&key).collect();
             let mut mem = self.mem();
+            // Only an open tab is asked about: a closed one's mark would stay for the launch.
+            mem.names_sought.retain(|sought| open.contains(sought));
             for (_, _, _, key) in &wanted {
                 mem.names_sought.insert(key.clone());
             }

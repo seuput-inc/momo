@@ -278,6 +278,19 @@ fn without_lane_wrappers(mut msg: Value) -> Value {
     msg
 }
 
+/// A stored conversation's rows as the lane that reopens it would show them ([`AgentTranscriptBridge::hydrate_history`]).
+/// Without ids: a lane counts them from the journal's first row, which a reader of its end has not seen.
+pub(crate) fn stored_rows(messages: Vec<Value>) -> Vec<Value> {
+    let mut lane = AgentTranscriptBridge::default();
+    lane.hydrate_history("", messages);
+    for row in &mut lane.history {
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("entryId");
+        }
+    }
+    lane.history
+}
+
 pub(super) fn normalize_continuation_entry(msg: Value) -> Value {
     if msg["role"] != "user" {
         return msg;

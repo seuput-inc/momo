@@ -27,7 +27,7 @@ import { type ComposerStore, hasComposerDraft, useComposerStore } from "../../st
 import { type MessagesStore, useMessagesStore } from "../../stores/messages";
 import { type QueueStore, useQueueStore } from "../../stores/queue";
 import { type SessionStore, useSessionStore } from "../../stores/session";
-import { sessionRuntimeStore } from "../../stores/session-runtime-context";
+import { onSessionRuntimeReleased, sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { startTabStripSync } from "../../stores/tab-strip-sync";
 import { isStripTab, isTabClosed, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
@@ -54,6 +54,7 @@ export function TabHousekeeping({ confirmCloseMs = CONFIRM_CLOSE_MS }: { confirm
 	/** Tabs the person has had in front of them this page's life. */
 	const shownRef = useRef(new Set<string>());
 	if (activeTabId) shownRef.current.add(activeTabId);
+	useEffect(() => onSessionRuntimeReleased(tabId => shownRef.current.delete(tabId)), []);
 	const sessionsById = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
 	const sessionsByPath = useMemo(() => new Map(sessions.map(session => [session.path, session])), [sessions]);
 

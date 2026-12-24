@@ -1629,8 +1629,8 @@ fn keeps_what_a_fresh_run_used_on_its_row() {
 }
 
 #[test]
-fn reads_a_runs_answer_and_tells_a_quiet_one() {
-    use super::engine::{quiet_result, run_answer};
+fn reads_a_runs_answer() {
+    use super::engine::run_answer;
     let log = "$ omp -p --model x\n# /work\n\nChecked the feed.\nTwo new releases.";
     assert_eq!(run_answer(log), "Checked the feed.\nTwo new releases.");
     assert_eq!(
@@ -1638,21 +1638,18 @@ fn reads_a_runs_answer_and_tells_a_quiet_one() {
         "Done."
     );
     assert_eq!(run_answer(&"x".repeat(2500)).len(), 2000);
-    for quiet in [
-        "NO_REPLY",
-        "Nothing new.\n\n**NO_REPLY**\n",
-        "- `NO_REPLY`.",
-        "## NO_REPLY",
-    ] {
-        assert!(quiet_result(quiet), "{quiet}");
+}
+
+/// The bridge and the renderer check the same cases (`src/shared/bots.test.ts`).
+#[test]
+fn a_quiet_result_ends_in_its_marker_and_says_nothing_after_it() {
+    let cases: std::collections::HashMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("quiet_result_cases.json")).unwrap();
+    for quiet in &cases["quiet"] {
+        assert!(super::engine::quiet_result(quiet), "{quiet:?}");
     }
-    for loud in [
-        "",
-        "NO_REPLY\nBut the build broke.",
-        "I would say NO_REPLY",
-        "NO_REPLY_X",
-    ] {
-        assert!(!quiet_result(loud), "{loud}");
+    for loud in &cases["loud"] {
+        assert!(!super::engine::quiet_result(loud), "{loud:?}");
     }
 }
 

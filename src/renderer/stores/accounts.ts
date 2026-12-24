@@ -21,6 +21,7 @@ import type {
 import { withServableModels } from "../../shared/accounts";
 import type { AccountModelRef } from "../../shared/orchestration";
 import { accountOpsLoader, createRegistrySync, initialRegistry, type RegistryState } from "./account-sync";
+import { onSessionRuntimeReleased } from "./session-runtime-context";
 import { useTabsStore } from "./tabs";
 
 export interface AccountsStoreState extends RegistryState {
@@ -52,6 +53,13 @@ function accountsApi() {
 export function hasAccountsApi(): boolean {
 	return Boolean(accountsApi());
 }
+
+onSessionRuntimeReleased(tabId => {
+	const { selectionByTab } = useAccountsStore.getState();
+	if (!(tabId in selectionByTab)) return;
+	const { [tabId]: _closed, ...open } = selectionByTab;
+	useAccountsStore.setState({ selectionByTab: open });
+});
 
 function pruneSelectionByTab(
 	selectionByTab: Record<string, AccountModelRef>,

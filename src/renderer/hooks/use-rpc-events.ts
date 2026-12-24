@@ -13,6 +13,7 @@ import {
 	refreshSessionModes,
 	refreshSessionState,
 	retryPendingTabs,
+	showsOwnSeed,
 	syncCheckoutPeers,
 	syncGoal,
 	withLatestUsage,
@@ -49,7 +50,7 @@ import { backgroundThrottle } from "../lib/tab-dehydration-state";
 import { useUsageSignal } from "../lib/usage-reports";
 import { useDesktopSlotStore } from "../stores/desktop-slot";
 import { useExtensionUiStore } from "../stores/extension-ui";
-import { type MessagesStore, useMessagesStore } from "../stores/messages";
+import { type MessagesStore, showsUnreadRows, useMessagesStore } from "../stores/messages";
 import { useModelStore } from "../stores/model";
 import { useNextPromptStore } from "../stores/next-prompt";
 import { useQueueStore } from "../stores/queue";
@@ -57,6 +58,7 @@ import { type SessionStore, useSessionStore } from "../stores/session";
 import {
 	activeTabCommand,
 	focusedSessionRuntime,
+	onSessionRuntimeReleased,
 	sessionRuntime,
 	sessionRuntimeStore,
 	type TabCommand,
@@ -262,9 +264,10 @@ export async function syncDesktopVisibility(resync = false): Promise<boolean> {
 	return promise;
 }
 
-/** The tab's rows are still the snapshot's guess: the live read that replaces them has not landed. */
+/** The tab's rows are still a guess: the live read that replaces them has not landed, or it failed. */
 function awaitsLiveRows(tabId: string): boolean {
-	return sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState().restoredAt != null;
+	const messages = sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState();
+	return !!messages && showsUnreadRows(messages);
 }
 
 /**
@@ -296,6 +299,10 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 		/** When each tab's omp last sent a frame, and how many liveness probes in a row it has missed since. */
 		const lastEventAt = new Map<string, number>();
 		const missedProbes = new Map<string, number>();
+		const stopForgetting = onSessionRuntimeReleased(tabId => {
+			lastEventAt.delete(tabId);
+			missedProbes.delete(tabId);
+		});
 		const isHiddenTab = (tabId: string): boolean => {
 			if (!tabId) return false;
 			const state = useTabsStore.getState();
@@ -863,9 +870,11 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				if (payload.reconnecting && statusTabId !== "") reattaching.add(statusTabId);
 				else if (!boot) {
 					reattaching.delete(statusTabId);
+					// A saved session just opened may show its stored rows before its first start is announced.
 					const wakingSeeded =
-						sessionRuntimeStore<SessionStore>(statusTabId, "session")?.getState().status === "asleep" &&
-						sessionRuntimeStore<MessagesStore>(statusTabId, "messages")?.getState().restoredAt !== null;
+						showsOwnSeed(statusTabId) ||
+						(sessionRuntimeStore<SessionStore>(statusTabId, "session")?.getState().status === "asleep" &&
+							awaitsLiveRows(statusTabId));
 					withSessionRuntime(statusTabId, () => {
 						if (!wakingSeeded) {
 							useMessagesStore.getState().reset();
@@ -1118,6 +1127,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 
 		return () => {
 			disposed = true;
+			stopForgetting();
 			if (observeVisibility === observe) observeVisibility = undefined;
 			stopHeartbeat();
 			document.removeEventListener("visibilitychange", checkWindow);

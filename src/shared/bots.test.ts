@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
+import cases from "../../native/momo/crates/agentctl/src/schedules/quiet_result_cases.json" with { type: "json" };
 import { type BotWorker, isQuietResult, linkedWorkerIndex, workerKey } from "./bots";
 
 describe("a quiet result", () => {
-	it("is an answer whose last line is NO_REPLY, Markdown dressing aside", () => {
-		for (const answer of ["NO_REPLY", "Checked the feed.\n\nNO_REPLY\n", "**NO_REPLY**", "`NO_REPLY`.", "- NO_REPLY"])
-			expect(isQuietResult(answer), answer).toBe(true);
+	// The core's `quiet_result` checks the same cases.
+	it("is an answer that ends in NO_REPLY, Markdown dressing and leftover tokens aside", () => {
+		for (const answer of cases.quiet) expect(isQuietResult(answer), JSON.stringify(answer)).toBe(true);
 	});
 
-	it("is never an answer that says something after it or only mentions it", () => {
-		for (const answer of ["", "NO_REPLY\nBut the build broke.", "I would answer NO_REPLY here", "NO_REPLY_X"])
-			expect(isQuietResult(answer), answer).toBe(false);
+	it("is never an answer that says something after it, quotes it or only mentions it", () => {
+		for (const answer of cases.loud) expect(isQuietResult(answer), JSON.stringify(answer)).toBe(false);
 	});
 });
 

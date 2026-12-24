@@ -14,6 +14,12 @@ import { useSessionStore } from "../../stores/session";
 import { type SessionRuntime, SessionRuntimeContext } from "../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 
+const hydrate = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../../hooks/session-hydration", async original => ({
+	...(await original<typeof import("../../hooks/session-hydration")>()),
+	hydrateTabSession: hydrate,
+}));
+
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const browser = {
 	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -101,6 +107,22 @@ it("says a failed first read, with neither the start screen nor the shape of row
 	await show({ sessionPath: "/s/a.jsonl" });
 	await act(async () => useMessagesStore.setState({ pageError: "refused" }));
 	expect(shown()).toEqual(FAILED);
+});
+
+it("reads the transcript again, not an older page, when Retry stands over rows no read brought", async () => {
+	await show({ sessionPath: "/s/a.jsonl" });
+	hydrate.mockClear();
+	await act(async () =>
+		useMessagesStore.setState({
+			messages: [{ role: "user", content: "Last stored row", timestamp: 1 }],
+			pageError: "refused",
+		}),
+	);
+	const status = document.querySelector('[data-testid="transcript-history-status"][role="alert"]');
+	const retry = status?.querySelector("button");
+	expect(retry).toBeTruthy();
+	await act(async () => retry?.dispatchEvent(new Event("click", { bubbles: true })));
+	expect(hydrate).toHaveBeenCalledWith("t");
 });
 
 it.each([

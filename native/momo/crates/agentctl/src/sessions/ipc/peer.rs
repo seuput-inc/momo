@@ -280,7 +280,10 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
                 json!({"folder":info["folder"],"missing":info["missing"],"saved":info["saved"]})
             });
         }
-        "sessions.messages" => return messages(ctx.clone(), path, hidden(&ctx)?).await,
+        "sessions.messages" | "sessions.tail" => {
+            let tail = method == "sessions.tail";
+            return messages(ctx.clone(), path, hidden(&ctx)?, tail).await;
+        }
         "sessions.delete" if params["botCleanup"] == true => {
             delete_bot_session(ctx, params).await?;
             return Ok(Value::Null);

@@ -217,9 +217,33 @@ async fn deleting_by_journal_ref_waits_for_whoever_holds_the_conversations_ids()
         assert_eq!(refused, Err("session_running".into()), "{held} is held");
         assert!(file.exists());
     }
-    delete().await.unwrap();
+    // The answer names what the journal proved before it went: the page that asked knows the ref alone.
+    let answer = delete().await.unwrap().unwrap();
+    assert_eq!(answer, json!({"sessionPaths":[native, journal, pending]}));
     assert!(!file.exists());
     assert!(!deleted::mutating(native, None) && !deleted::mutating(pending, None));
+}
+
+#[tokio::test]
+async fn a_deletion_answers_every_name_to_a_paired_computer_and_by_the_native_id_too() {
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let native = "0198a1b2-4444-7000-8000-00000000f102";
+    let (journal, file) = native_journal(&world.profile, native, "momo-pending-0f102");
+    let names = json!({"sessionPaths":[native, journal, "momo-pending-0f102"]});
+    let params = json!({"sessionPath":journal});
+    let answer = world.peer_asks("sessions.delete", params).await.unwrap();
+    assert_eq!(answer, names);
+    assert!(!file.exists());
+
+    let native = "0198a1b2-4444-7000-8000-00000000f103";
+    let (journal, file) = native_journal(&world.profile, native, "");
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let payload = json!({"sessionPath":native,"backend":backend,
+        "resumeHandle":crate::agent::ResumeHandle::new(backend, native)});
+    let answer = tests::worker_delete(&world.profile, payload).await.unwrap();
+    assert_eq!(answer, Some(json!({"sessionPaths":[native, journal]})));
+    assert!(!file.exists());
 }
 
 #[tokio::test]

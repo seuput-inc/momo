@@ -2219,6 +2219,20 @@ fn tap_backpressure_drops_excess_events_for_stalled_subscriber_without_blocking(
     super::untap(tab);
 }
 
+/// A quiet lane sends no event that would drop them.
+#[test]
+fn subscribers_that_left_a_quiet_lane_go_with_the_next_one() {
+    let tab = "tap-quiet-lane-test";
+    for _ in 0..100 {
+        drop(super::subscribe(tab));
+    }
+    let live = super::subscribe(tab);
+    assert_eq!(super::TAPS.lock().unwrap()[tab].len(), 1);
+    drop(live);
+    super::untap(tab);
+    assert!(!super::TAPS.lock().unwrap().contains_key(tab));
+}
+
 #[test]
 fn held_frame_backpressure_sheds_progress_noise_but_keeps_critical_frames() {
     let mut held = super::lane::Held::new(1, json!({ "type": "agent_end", "messages": [] }));

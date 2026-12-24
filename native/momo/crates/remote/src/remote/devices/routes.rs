@@ -101,6 +101,7 @@ pub const DESKTOP_METHODS: &[&str] = &[
     "sessions.delete",
     "sessions.deleteIfClosed",
     "sessions.messages",
+    "sessions.tail",
     "sessions.kindFor",
     "sessions.folder",
     "sessions.rename",

@@ -15,7 +15,7 @@ import type { AgentSessionEvent, RpcGitFingerprint, RpcGitStatus } from "../../s
 import { TURN_EDIT_TOOLS } from "../../shared/turn-edits";
 import { currentShellMode } from "../hooks/use-shell-mode";
 import type { SessionStore } from "../stores/session";
-import { sessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
+import { onSessionRuntimeReleased, sessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { type PanelView, panelEditorDirty, useUiStore } from "../stores/ui";
 import { resultText } from "./format";
@@ -93,6 +93,20 @@ interface TurnState {
 const turns = new Map<string, TurnState>();
 /** Per tab: the commands of running bash calls, which the end event does not repeat. */
 const commands = new Map<string, Map<string, string>>();
+// A tab closed in the middle of its turn sends no end.
+onSessionRuntimeReleased(tabId => {
+	turns.delete(tabId);
+	commands.delete(tabId);
+});
+/** What is kept by session outlives its tab: the newest sessions only. */
+const SESSIONS_KEPT = 200;
+
+function keepNewest(kept: Map<string, unknown> | Set<string>): void {
+	for (const oldest of kept.keys()) {
+		if (kept.size <= SESSIONS_KEPT) return;
+		kept.delete(oldest);
+	}
+}
 
 function sessionKey(tabId: string): string {
 	return sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId || tabId;
@@ -145,6 +159,7 @@ export function installPanelAutoOpen(): void {
 		if (autoOpenedChanges === null) return;
 		if (previous.panelVisible && !next.panelVisible) {
 			blockedChanges.add(autoOpenedChanges);
+			keepNewest(blockedChanges);
 			autoOpenedChanges = null;
 		} else if (next.panelTab !== "diff") {
 			autoOpenedChanges = null;
@@ -190,6 +205,7 @@ function offerPreview(tabId: string, url: string): void {
 	if (offered.has(url)) return;
 	offered.add(url);
 	offeredPreviews.set(key, offered);
+	keepNewest(offeredPreviews);
 	if (useUiStore.getState().previewUrl === url || !panelYields(gate())) return;
 	void prefOn(AUTO_PREVIEW_DEV_SERVER_PREF).then(on => {
 		if (!on || !focusedTab(tabId) || !panelYields(gate())) return;

@@ -108,6 +108,60 @@ const askedArtwork = new Map<string, Lookup>();
 /** The rows each computer's views hold, for the ask on focus. */
 const held = new Set<{ device: string | undefined; rows: readonly SessionTargetRow[] }>();
 const hydrated = new Set<string>();
+/**
+ * What no view holds any more is kept for a view that comes back, up to this many rows, and pictures (each a small PNG's
+ * data URL), in all. Rows on screen always stay.
+ */
+export const TARGETS_KEPT = 2000;
+export const ARTWORKS_KEPT = 200;
+
+/** The oldest of `keys` nobody holds, once there are more than `limit`: well under it, so one more does not do this again. */
+function unheld(keys: Iterable<string>, limit: number, holds: (key: string) => boolean): string[] {
+	const all = [...keys];
+	if (all.length <= limit) return [];
+	const over = all.length - limit * 0.8;
+	return all.filter(key => !holds(key)).slice(0, over);
+}
+
+/** Sessions and repositories come and go for as long as the app runs: each map here lets go of what no view holds. */
+function forgetUnheld(): void {
+	const known = useSessionTargets.getState();
+	const targetKeys = Object.keys(known.targets);
+	const artworkKeys = Object.keys(known.artworks);
+	if (
+		Math.max(targetKeys.length, asked.size) <= TARGETS_KEPT &&
+		Math.max(artworkKeys.length, askedArtwork.size) <= ARTWORKS_KEPT
+	)
+		return;
+	const rootOf = (key: string) => {
+		const root = known.targets[key]?.repository?.root;
+		return root && `${key.slice(0, key.indexOf("\n"))}\n${root}`;
+	};
+	const shown = new Set<string>();
+	const shownRoots = new Set<string>();
+	for (const { device, rows } of held)
+		for (const row of rows) {
+			const key = targetKey(device, row.sessionPath);
+			shown.add(key);
+			const root = rootOf(key);
+			if (root) shownRoots.add(root);
+		}
+	const rows = new Set(unheld(targetKeys, TARGETS_KEPT, key => shown.has(key)));
+	const pictures = new Set(unheld(artworkKeys, ARTWORKS_KEPT, key => shownRoots.has(key)));
+	for (const key of rows) asked.delete(key);
+	for (const key of pictures) askedArtwork.delete(key);
+	// Asks that never got an answer have no row or picture above.
+	const lost = new Set([...pictures, ...unheld(askedArtwork.keys(), ARTWORKS_KEPT, key => shownRoots.has(key))]);
+	for (const key of lost) askedArtwork.delete(key);
+	// A row's answer asks for its picture: one whose picture went is asked about again when a view comes back to it.
+	if (lost.size > 0)
+		for (const key of targetKeys) if (!shown.has(key) && lost.has(rootOf(key) ?? "")) asked.delete(key);
+	for (const key of unheld(asked.keys(), TARGETS_KEPT, key => shown.has(key))) asked.delete(key);
+	if (rows.size === 0 && pictures.size === 0) return;
+	const without = <T>(record: Readonly<Record<string, T>>, gone: ReadonlySet<string>) =>
+		gone.size === 0 ? record : Object.fromEntries(Object.entries(record).filter(([key]) => !gone.has(key)));
+	useSessionTargets.setState({ targets: without(known.targets, rows), artworks: without(known.artworks, pictures) });
+}
 
 interface Persisted {
 	targets: Record<string, SessionTarget | null>;
@@ -183,10 +237,13 @@ function loadArtwork(device: string | undefined, roots: readonly string[]): void
 				);
 				if (artworks === before) return;
 				useSessionTargets.setState({ artworks });
+				// Whoever asked may have left meanwhile: nobody else would trim what this answer brought.
+				forgetUnheld();
 				persist(device);
 			})
 			.catch(() => {
 				request.retryAt = Date.now() + TARGETS_RETRY_MS;
+				forgetUnheld();
 			});
 	}
 }
@@ -245,6 +302,7 @@ function loadTargets(device: string | undefined, rows: readonly SessionTargetRow
 				};
 				if (next.targets !== state.targets || next.artworks !== state.artworks) {
 					useSessionTargets.setState(next);
+					forgetUnheld();
 					persist(device);
 				}
 				const known = useSessionTargets.getState().artworks;
@@ -252,10 +310,13 @@ function loadTargets(device: string | undefined, rows: readonly SessionTargetRow
 					device,
 					[...missing].filter(root => known[targetKey(device, root)] === undefined),
 				);
+				// Those picture asks count too, and may never be answered.
+				forgetUnheld();
 			})
 			.catch(() => {
 				const retryAt = Date.now() + TARGETS_RETRY_MS;
 				for (const { request } of batch) request.retryAt = retryAt;
+				forgetUnheld();
 			});
 	}
 }
@@ -270,8 +331,12 @@ export function requestSessionTargets(device: string | undefined, rows: readonly
 	if (!held.size) window.addEventListener?.("focus", refreshSessionTargets);
 	held.add(view);
 	loadTargets(device, rows);
+	forgetUnheld();
 	return () => {
-		if (held.delete(view) && !held.size) window.removeEventListener?.("focus", refreshSessionTargets);
+		if (!held.delete(view)) return;
+		if (!held.size) window.removeEventListener?.("focus", refreshSessionTargets);
+		// A view whose rows changed releases, then asks again within the same commit: its rows still count as shown.
+		queueMicrotask(forgetUnheld);
 	};
 }
 
@@ -291,6 +356,13 @@ function refreshSessionTargets(): void {
 	}
 	for (const [device, rows] of byDevice) loadTargets(device, [...rows.values()], true);
 }
+
+export const targetSizesForTest = () => ({
+	targets: Object.keys(useSessionTargets.getState().targets).length,
+	artworks: Object.keys(useSessionTargets.getState().artworks).length,
+	asked: asked.size,
+	askedArtwork: askedArtwork.size,
+});
 
 /** Tests: forget everything. */
 export function resetSessionTargetsForTest(): void {

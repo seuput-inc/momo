@@ -260,20 +260,22 @@ async fn edit_journal(ctx: &IpcContext, path: &str, title: Option<&str>) -> Resu
 }
 
 /// Claims this computer's session `path` for one change. A journal's ref names no conversation, so the ids its tabs
-/// open it by are read from the journal and claimed with it, before anyone looks for its holder.
-async fn claim(ctx: &IpcContext, path: &str) -> Result<Mutation, Fault> {
+/// open it by are read from the journal and claimed with it, before anyone looks for its holder. Returns those ids too:
+/// a deletion names them to the page that asked, and the journal is gone by then.
+async fn claim(ctx: &IpcContext, path: &str) -> Result<(Mutation, Vec<String>), Fault> {
     let mut claim = Mutation::begin(path, None)?;
+    let mut names = Vec::new();
     if path.starts_with("momo-journal:")
         && let Some(profile) = ctx.user_data.clone()
     {
         let reference = path.to_owned();
-        for id in
-            sessions::blocking(move || Ok(catalog::journal_names(&profile, &reference))).await?
-        {
-            claim.extend(&id, None)?;
+        names =
+            sessions::blocking(move || Ok(catalog::journal_names(&profile, &reference))).await?;
+        for id in &names {
+            claim.extend(id, None)?;
         }
     }
-    Ok(claim)
+    Ok((claim, names))
 }
 
 /// Records every session a paired computer landed here as this computer's, before its file moves on or goes. The
@@ -286,7 +288,7 @@ pub(super) async fn settle_landed(ctx: &IpcContext) -> Result<(), Fault> {
 }
 
 pub(super) async fn rename(ctx: IpcContext, path: &str, name: &str) -> Result<(), Fault> {
-    let mut lock = claim(&ctx, path).await?;
+    let (mut lock, _) = claim(&ctx, path).await?;
     let row = if path.starts_with("momo-journal:") || path.starts_with("momo-live:") {
         listing::catalog_row(ctx.clone(), path).await?
     } else {
@@ -448,13 +450,31 @@ fn peer_delete(path: &str, payload: &Value, bot: bool) -> (&'static str, Value) 
     (method, params)
 }
 
-async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Result<(), Fault> {
+/// The names a paired computer said its deletion took. A host from before that answer sends null: none.
+fn answered_names(answer: &Value) -> impl Iterator<Item = String> + '_ {
+    answer["sessionPaths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+/// Returns every name the deleted conversation went by, as its owning computer verified them.
+async fn remove(
+    ctx: IpcContext,
+    path: &str,
+    payload: &Value,
+    bot: bool,
+) -> Result<Vec<String>, Fault> {
     require_file(path)?;
     let device = device(payload);
-    let mut lock = match device {
-        Some(_) => Mutation::begin(path, device)?,
+    let (mut lock, mut names) = match device {
+        Some(_) => (Mutation::begin(path, device)?, Vec::new()),
         None => claim(&ctx, path).await?,
     };
+    names.push(path.to_owned());
     if device.is_none() && deleted::pending(path, None) {
         return Err(Fault::new(
             "handoff_pending",
@@ -479,8 +499,9 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         if !bot {
             forget_deleted_bot_chats();
         }
+        names.push(journal.to_owned());
         notify_deleted(journal, None, None);
-        return Ok(());
+        return Ok(names);
     } else {
         path
     };
@@ -491,7 +512,7 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
     }
     let backend = if let Some(host) = device {
         let (method, params) = peer_delete(path, payload, bot);
-        request(host, method, params, None).await?;
+        names.extend(answered_names(&request(host, method, params, None).await?));
         DeleteOwner::verified(path, payload).map(|o| o.backend)
     } else if let Some(Native::Unwritten) = target {
         changed(vec![path.into()]);
@@ -531,9 +552,11 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         };
         let result = sessions::blocking(move || catalog::delete_native(input)).await?;
         result.record(backend, Some(path));
+        names.extend(result.native_id);
         let mut forget = vec![path.into(), result.journal_ref];
         forget.extend(result.pending_native_id);
         forget.extend(result.pending_journal_ref);
+        names.extend_from_slice(&forget);
         changed(forget);
         owner_changed();
         Some(backend)
@@ -562,18 +585,24 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
     }
     notify_deleted(path, device, backend);
     closed.0.clear();
-    Ok(())
+    names.push(path.to_owned());
+    Ok(names)
 }
 
+/// The names are sorted, each once.
 pub(super) async fn delete(
     ctx: IpcContext,
     path: &str,
     payload: &Value,
     bot: bool,
-) -> Result<(), Fault> {
-    let result = remove(ctx, path, payload, bot).await;
+) -> Result<Vec<String>, Fault> {
+    let result = remove(ctx, path, payload, bot).await.map(|mut names| {
+        names.sort_unstable();
+        names.dedup();
+        names
+    });
     let (outcome, reason) = match &result {
-        Ok(()) => ("deleted", None),
+        Ok(_) => ("deleted", None),
         Err(f) if matches!(f.code.as_ref(), "io" | "port_error" | "internal") => {
             ("failed", Some(f.message.as_str()))
         }
@@ -1267,6 +1296,16 @@ mod tests {
                 .iter()
                 .any(|n| n["event"] == "sessions.hostStale" && n["data"]["device"] == "peer")
         );
+    }
+
+    #[test]
+    fn a_paired_deletion_passes_on_the_names_its_host_verified_and_takes_an_older_hosts_null() {
+        let names = |answer: Value| answered_names(&answer).collect::<Vec<_>>();
+        let answer = json!({"sessionPaths":["thread", "momo-journal:codex:j", "", 7]});
+        assert_eq!(names(answer), ["thread", "momo-journal:codex:j"]);
+        for older in [Value::Null, json!(true), json!({"sessionPaths":"thread"})] {
+            assert!(names(older).is_empty());
+        }
     }
 
     #[test]

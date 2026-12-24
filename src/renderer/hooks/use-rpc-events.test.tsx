@@ -1206,6 +1206,38 @@ describe("useRpcEvents context usage sync", () => {
 			expect(messages.getState().restoredAt).toBeNull();
 		});
 
+		it("asks again for the page under a seed whose first read failed, until it lands", async () => {
+			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+			seedReadyTab("t-refused");
+			await mount(<RpcEventsProbe heartbeatMs={25} />);
+			emitTabStatus({ status: "ready", cwd: "/alpha" }, "t-refused");
+			await flush();
+			await flush();
+			const messages = seedSnapshotRows("t-refused");
+			messages.setState({ historyRead: false });
+			const original = commandForTab.getMockImplementation()!;
+			let refusals = 2;
+			commandForTab.mockImplementation((tabId, command) =>
+				command.type === "get_transcript_page" && refusals-- > 0
+					? Promise.reject(new Error("refused"))
+					: original(tabId, command),
+			);
+			await elapse(30);
+			await flush();
+			expect(messages.getState()).toMatchObject({ pageError: "refused", restoredAt: null, historyRead: false });
+			expect(messages.getState().messages).toHaveLength(1);
+			for (let i = 0; i < 4 && !messages.getState().historyRead; i++) {
+				await elapse(30);
+				await flush();
+			}
+			expect(messages.getState()).toMatchObject({ pageError: null, historyRead: true });
+			// Read, it is asked no more.
+			const pages = () => commandForTab.mock.calls.filter(([, c]) => c.type === "get_transcript_page").length;
+			const asked = pages();
+			await elapse(80);
+			expect(pages()).toBe(asked);
+		});
+
 		it("re-reads rows left on a guess in a window that never heard a full-channel ready (#252)", async () => {
 			const { commandForTab } = installTabRoutedMockOmp();
 			// The boot status read answers before the tab is ready: no `ready` push ever starts the probe here.
@@ -2951,7 +2983,7 @@ describe("hydrateSession streaming reconcile (F-HYDRATE)", () => {
 			entryId: "agy:e-7",
 		};
 		const messages = sessionRuntimeStore<MessagesStore>("t-replaced", "messages")!;
-		messages.setState({ messages: [earlier], prevCursor: "before-earlier" });
+		messages.setState({ messages: [earlier], prevCursor: "before-earlier", historyRead: true });
 		const apply = (...events: AgentSessionEvent[]) => {
 			messages.getState().applyEvents(events);
 			session.setState(state => ({ eventVersion: state.eventVersion + 1 }));

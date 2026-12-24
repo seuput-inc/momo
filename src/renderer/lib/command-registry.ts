@@ -48,6 +48,7 @@ import { runInTerminal } from "./run-in-terminal";
 import { closeActiveTab, closeOtherTabs } from "./tab-close";
 import { createTabRpc, type TabRpc } from "./tab-rpc";
 import { copyTodosToClipboard, dumpTranscriptToClipboard, exportTodos, importTodosFromFile } from "./transcript-copy";
+import { deletedNames, removeTranscriptSnapshots } from "./transcript-snapshot";
 import { focusWorkBoard } from "./work-board-focus";
 import {
 	addWorkspaceDirectory,
@@ -1312,12 +1313,14 @@ export async function deleteSessionFromGui(): Promise<void> {
 	const sessionPath = tab.sessionPath ?? session.sessionFile ?? undefined;
 	const nativeOwner = nativeDeleteTargetOf(sessionPath, tab);
 	if (!(await useTabsStore.getState().closeDeletedSession(sessionPath ?? "", tab.id))) return;
-	if (sessionPath)
-		await (nativeOwner
+	if (sessionPath) {
+		const answer = await (nativeOwner
 			? window.omp.sessions.delete(sessionPath, tab.device, nativeOwner)
 			: tab.device === undefined
 				? window.omp.sessions.delete(sessionPath)
 				: window.omp.sessions.delete(sessionPath, tab.device));
+		removeTranscriptSnapshots([sessionPath, ...deletedNames(answer)], tab.device);
+	}
 	toast({ variant: "success", message: translate("drop.success") });
 }
 

@@ -158,7 +158,7 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
             && let Some(file) = path.as_deref()
             && (file.starts_with("momo-live:") || file.starts_with("momo-journal:"))
         {
-            let row = sessions::catalog_row(ctx.clone(), file).await?;
+            let row = sessions::opening_row(ctx.clone(), file).await?;
             path = text(&row, "path");
             if let Some(live) = text(&row, "liveRef") {
                 if sessions::hosted_lanes()

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import cases from "../../../../../native/momo/crates/agentctl/src/schedules/quiet_result_cases.json" with {
+	type: "json",
+};
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import {
 	bareNoReply,
@@ -319,5 +322,107 @@ describe("live NO_REPLY text", () => {
 		]) {
 			expect(withoutNoReplyTail(text, true), text).toBe(text);
 		}
+	});
+});
+
+describe("tokens a model leaves after its marker (#1007)", () => {
+	const shot = "NO_REPLY 折\n\n折\n\n折";
+	const answer = (...texts: string[]): AgentMessage => ({
+		role: "assistant",
+		stopReason: "end_turn",
+		content: texts.map(text => ({ type: "text", text })),
+	});
+	const live = (text: string, cut: number) =>
+		streamingReplyText({
+			streamingText: text,
+			streamingTextBlocks: [
+				{ index: 0, start: 0 },
+				{ index: 1, start: cut },
+			],
+		});
+
+	it("draws what the shared rule says, live and reloaded", () => {
+		for (const text of cases.quiet) {
+			expect(withoutNoReplyTail(text), JSON.stringify(text)).not.toContain("NO_REPLY");
+			expect(withoutNoReplyTail(text, true), JSON.stringify(text)).not.toContain("NO_REPLY");
+		}
+		for (const text of cases.loud) {
+			expect(withoutNoReplyTail(text), JSON.stringify(text)).toBe(text);
+			expect(withoutNoReply(answer(text)), JSON.stringify(text)).toEqual(answer(text));
+		}
+	});
+	it("hides them at every step of the stream and at every block boundary", () => {
+		for (let cut = 1; cut < shot.length; cut++) {
+			expect(withoutNoReplyTail(shot.slice(0, cut), true), `streamed ${cut}`).toBe("");
+			expect(withoutNoReply(answer(shot.slice(0, cut), shot.slice(cut))), `cut at ${cut}`).toBeNull();
+			expect(live(shot, cut).trim(), `live cut at ${cut}`).toBe("");
+		}
+		expect(withoutNoReply(answer("NO_REPLY 折\n\n", "折\n\n", "折"))).toBeNull();
+		expect(compactBotHistory([call("read"), reply("read"), answer(shot)])).toEqual([]);
+	});
+	it("keeps the words before the marker, and every word once more than leftovers follow", () => {
+		expect(withoutNoReplyTail(`워커를 다시 시작했습니다.\n\n${shot}`)).toBe("워커를 다시 시작했습니다.");
+		const explained = `${shot} 문자가 채팅에 보였습니다.`;
+		expect(withoutNoReplyTail(explained, true)).toBe(explained);
+		expect(withoutNoReply(answer("折\n\n折"))).toEqual(answer("折\n\n折"));
+	});
+	it("judges blocks next to each other as one text: a cut never loses a word of a normal answer", () => {
+		for (const text of [...cases.loud, "I would say **NO_REPLY**", "Reply with `NO_REPLY`", "NO_REPLY 折叠"])
+			for (let cut = 1; cut < text.length; cut++) {
+				const said = answer(text.slice(0, cut), text.slice(cut));
+				expect(withoutNoReply(said), `${JSON.stringify(text)} cut at ${cut}`).toBe(said);
+			}
+		for (const said of [
+			answer("NO_REPLY 折", "叠"),
+			answer("NO_REPLY 谢", "谢"),
+			answer("NO_REPLY", "谢谢！"),
+			answer("NO_REPLY", "好"),
+			answer("NO_REPLY.", "好"),
+			answer("~~~\nNO_REPLY 折", "\n~~~"),
+			answer("~~~\nNO_REPLY", "~~~"),
+			answer("NO_REPLY", "Build is green."),
+			answer("NO_", "REPLY 折", "叠"),
+			answer(">", "NO_REPLY"),
+			answer(">", "**", "NO_REPLY**"),
+			answer("예시입니다.\n\n>", "NO_REPLY 折"),
+		]) {
+			expect(withoutNoReply(said), JSON.stringify(said.content)).toBe(said);
+			const texts = (said.content as { text: string }[]).map(block => block.text);
+			const starts = texts.map((_, index) => ({ index, start: texts.slice(0, index).join("").length }));
+			const shown = streamingReplyText({ streamingText: texts.join(""), streamingTextBlocks: starts });
+			// Live, a lone letter on a line of its own can still repeat, so it waits for the end of the answer.
+			expect(shown, JSON.stringify(texts)).toBe(texts.at(-1) === "好" ? "" : texts.join(""));
+		}
+	});
+	it("still hides a quiet answer cut into blocks, and cuts only the end of what blocks say together", () => {
+		// `NO_REPLY` and `折` in blocks of their own can be a marker and an answer, so that cut alone shows.
+		for (const text of cases.quiet.filter(text => text !== "NO_REPLY折"))
+			for (let cut = 1; cut < text.length; cut++) {
+				const left = withoutNoReply(answer(text.slice(0, cut), text.slice(cut)));
+				const body = ((left?.content ?? []) as { text: string }[]).map(block => block.text).join("");
+				expect(body, `${JSON.stringify(text)} cut at ${cut}`).toBe(withoutNoReplyTail(text));
+				expect(left === null, `${JSON.stringify(text)} cut at ${cut}`).toBe(body === "");
+			}
+		expect(withoutNoReply(answer("Build is green.", "NO_REPLY 折", "\n\n折"))).toEqual(answer("Build is green."));
+		expect(withoutNoReply(answer("NO_REPLY", "Build is green.\nNO_REPLY 折"))).toEqual(
+			answer("NO_REPLY", "Build is green."),
+		);
+	});
+	it("leaves exactly the words before the marker of every shared quiet case", () => {
+		for (const text of cases.quiet) {
+			const body = text.startsWith("Checked the feed.")
+				? "Checked the feed."
+				: text.startsWith("Nothing new.")
+					? "Nothing new."
+					: "";
+			expect(withoutNoReplyTail(text), JSON.stringify(text)).toBe(body);
+			expect(withoutNoReplyTail(text, true), JSON.stringify(text)).toBe(body);
+		}
+	});
+	it("holds a lone letter on a later line while it streams, and shows it once the answer ends", () => {
+		expect(withoutNoReplyTail("NO_REPLY\n\n折", true)).toBe("");
+		expect(withoutNoReplyTail("NO_REPLY\n\n折\n\n折", true)).toBe("");
+		expect(withoutNoReplyTail("NO_REPLY\n\n好")).toBe("NO_REPLY\n\n好");
+		expect(withoutNoReplyTail("NO_REPLY\n\n谢谢", true)).toBe("NO_REPLY\n\n谢谢");
 	});
 });

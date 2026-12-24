@@ -10,6 +10,7 @@ import {
 	SNAPSHOT_VERSION,
 	type SnapshotStorage,
 	type SnapshotWrite,
+	SPILL_ENTRIES,
 	scrub,
 	snapshotNs,
 	TOTAL_MAX_CHARS,
@@ -115,17 +116,47 @@ describe("snapshot cache", () => {
 		expect(cache.totalChars()).toBe(0);
 	});
 
-	it("keeps only the newest entries of a kind", () => {
-		const { cache, clock } = make();
+	it("stores only the newest entries of a kind", () => {
+		const { cache, clock, storage } = make();
 		const limit = KIND_LIMITS.transcript;
 		for (let i = 0; i < limit + 3; i++) {
 			clock.t += 10;
 			cache.write("transcript", "local", `s${i}`, i);
 		}
-		expect(cache.read("transcript", "local", "s0")).toBeNull();
-		expect(cache.read("transcript", "local", "s2")).toBeNull();
-		expect(cache.read<number>("transcript", "local", `s${limit + 2}`)?.value).toBe(limit + 2);
-		expect(cache.read<number>("transcript", "local", "s3")?.value).toBe(3);
+		const relaunched = createSnapshotCache({ storage, now: () => clock.t });
+		expect(relaunched.read("transcript", "local", "s0")).toBeNull();
+		expect(relaunched.read("transcript", "local", "s2")).toBeNull();
+		expect(relaunched.read<number>("transcript", "local", `s${limit + 2}`)?.value).toBe(limit + 2);
+		expect(relaunched.read<number>("transcript", "local", "s3")?.value).toBe(3);
+	});
+
+	it("keeps the transcripts the storage let go in memory, bounded, until they are written, forgotten or old", () => {
+		const { cache, clock } = make();
+		const count = KIND_LIMITS.transcript + SPILL_ENTRIES + 2;
+		const write = (i: number, value: unknown = i) => {
+			clock.t += 10;
+			cache.write("transcript", snapshotNs(i % 2 ? "dev-1" : null), `s${i}`, value);
+		};
+		const read = (i: number) => cache.read("transcript", snapshotNs(i % 2 ? "dev-1" : null), `s${i}`)?.value;
+		for (let i = 0; i < count; i++) write(i);
+		expect([read(0), read(1), read(2), read(count - 1)]).toEqual([undefined, undefined, 2, count - 1]);
+		// Other kinds have no such copy: only a transcript stands for a wait.
+		for (let i = 0; i < KIND_LIMITS.usage + 1; i++) {
+			clock.t += 10;
+			cache.write("usage", "local", `u${i}`, i);
+		}
+		expect(cache.read("usage", "local", "u0")).toBeNull();
+		write(2, "newer");
+		expect(read(2)).toBe("newer");
+		cache.remove("transcript", "local", "s4");
+		expect(read(4)).toBeUndefined();
+		cache.clearNamespace("device:dev-1");
+		expect([read(5), read(6)]).toEqual([undefined, 6]);
+		clock.t += SNAPSHOT_MAX_AGE_MS + 1;
+		expect(read(8)).toBeUndefined();
+		clock.t = 1_000_000;
+		cache.clearAll();
+		expect(read(6)).toBeUndefined();
 	});
 
 	it("refuses an oversized entry and keeps the whole cache under its budget", () => {

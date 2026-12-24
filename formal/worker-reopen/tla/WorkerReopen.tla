@@ -231,12 +231,12 @@ Candidate ==
     /\ auto = "rest" /\ session = "kept" /\ Registered = {} /\ ~Asked
     /\ Auto("judge") /\ Others /\ UNCHANGED <<world, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:708-716 retire_stored: asked again once the transcript was read
+\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:711-719 retire_stored: asked again once the transcript was read
 Judge ==
     /\ auto = "judge" /\ Auto(IF Asked THEN "rest" ELSE "checkout")
     /\ Others /\ UNCHANGED <<world, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:775-859 retire_stored_checkout: only a worktree Momo made, that no tab works in and nobody asks for
+\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:778-862 retire_stored_checkout: only a worktree Momo made, that no tab works in and nobody asks for
 Checkout ==
     /\ auto = "checkout"
     /\ Auto(IF ~own \/ folder = "gone" THEN "rejudge" ELSE IF Tabs # {} \/ Asked THEN "rest" ELSE "claim")
@@ -311,7 +311,7 @@ DropClaim ==
     /\ fence' = "none"
     /\ Others /\ UNCHANGED <<folder, session, removed, mutating, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:717-730 retire_stored: asked again after the worktree, then whether a tab holds it
+\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:720-733 retire_stored: asked again after the worktree, then whether a tab holds it
 Rejudge ==
     /\ auto = "rejudge" /\ Auto(IF Asked \/ Registered # {} THEN "rest" ELSE "begin")
     /\ Others /\ UNCHANGED <<world, ghosts>>

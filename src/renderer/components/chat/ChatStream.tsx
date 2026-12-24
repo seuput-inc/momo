@@ -705,6 +705,11 @@ function SessionTranscript() {
 		if (!prevCursor || isLoadingPage) return;
 		await loadOlderTranscript(tabId ?? undefined, capturePrependAnchor, prewarmPageTail);
 	}, [prevCursor, isLoadingPage, tabId, capturePrependAnchor]);
+	/** Without a read under the rows, the failed page was the transcript's first: it is read again, not an older one. */
+	const retryPage = useCallback(
+		() => (tabId && (!historyRead || rows.length === 0) ? hydrateTabSession(tabId) : requestOlder()),
+		[tabId, historyRead, rows.length, requestOlder],
+	);
 	// A page that failed while the session's process was away (a paired host restarting for an update closed the link
 	// mid-request, 4 Nov 2026) is read again by itself once the session is ready again, instead of leaving the failure
 	// over the transcript until the person presses Retry.
@@ -713,8 +718,8 @@ function SessionTranscript() {
 		const wasReady = readyRetryRef.current === "ready";
 		readyRetryRef.current = status;
 		if (status !== "ready" || wasReady || !pageError) return;
-		void (rows.length === 0 && tabId ? hydrateTabSession(tabId) : requestOlder());
-	}, [status, pageError, rows.length, tabId, requestOlder]);
+		void retryPage();
+	}, [status, pageError, retryPage]);
 	useLayoutEffect(() => {
 		const anchor = prependAnchorRef.current;
 		if (!anchor || isLoadingPage || totalSize === 0) return;
@@ -1296,8 +1301,7 @@ function SessionTranscript() {
 					<TranscriptHistoryStatus
 						error={pageError}
 						loading={isLoadingPage}
-						// With nothing loaded the failed read was the transcript's first: read it again, not an older page.
-						onRetry={() => void (rows.length === 0 && tabId ? hydrateTabSession(tabId) : requestOlder())}
+						onRetry={() => void retryPage()}
 						updating={restoredAt !== null || switchPending !== null}
 					/>
 					{(status === "starting"
