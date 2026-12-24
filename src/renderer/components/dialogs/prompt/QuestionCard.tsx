@@ -3,9 +3,10 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ExtensionAskDialogResult, ExtensionUIRequest } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
-import { Button, LinkButton, Tabs } from "../../common";
+import { Button, LinkButton } from "../../common";
 import { PromptCard, splitTitle, TimeoutFooter } from "./PromptCard";
 import PromptSurface, { navigatePrompt } from "./PromptSurface";
+import { StepTabs } from "./StepTabs";
 
 interface AskAnswerState {
 	selected: Set<string>;
@@ -192,32 +193,18 @@ export function QuestionCard(p: {
 				ref={stepTopRef}
 			>
 				{total > 1 && (
-					<Tabs
-						activeId={String(step)}
-						ariaLabel={t("extDialog.ask.steps")}
+					<StepTabs
 						className="mb-3"
-						data-ask-steps=""
-						onChange={(id, via) => {
-							const next = Number(id);
+						onStep={(next, via) => {
 							stepFromStrip.current = via === "key" && next !== step && Boolean(questions[next]?.options.length);
 							setStep(next);
 						}}
-						tabs={questions.map((item, index) => {
-							const done = isAnswered(index);
-							return {
-								id: String(index),
-								label: item.header || String(index + 1),
-								tooltip: item.header ? `${item.header} · ${item.question}` : item.question,
-								attrs: { "data-ask-step": index },
-								leading: done ? (
-									<Check aria-hidden className="size-(--sc-icon-sm) text-(--sc-success)" />
-								) : undefined,
-								trailing: done ? (
-									<span className="sr-only">{`, ${t("extDialog.ask.stepAnswered")}`}</span>
-								) : undefined,
-							};
-						})}
-						variant="segmented"
+						step={step}
+						steps={questions.map((item, index) => ({
+							label: item.header,
+							tooltip: item.header ? `${item.header} · ${item.question}` : item.question,
+							answered: isAnswered(index),
+						}))}
 					/>
 				)}
 				<div
