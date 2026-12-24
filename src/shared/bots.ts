@@ -402,6 +402,18 @@ export interface RoomTurn {
 	delivered?: boolean;
 }
 
+/** A file of a post, kept on the group's computer as long as the post. */
+export interface RoomFile {
+	name: string;
+	/** Its place among the groups' files: `window.omp.fs` reads it with the tab `ROOM_FILES_TAB`. */
+	path: string;
+	mimeType: string;
+	size: number;
+}
+
+/** Files one post carries, at most (core `journal/rooms.rs` `FILES_MAX`). */
+export const ROOM_FILES_MAX = 20;
+
 export interface RoomMessage {
 	id: string;
 	seq: number;
@@ -411,6 +423,8 @@ export interface RoomMessage {
 	/** The bot's name when it posted; empty for the owner. */
 	name: string;
 	text: string;
+	/** The files the owner attached. */
+	attachments?: RoomFile[];
 	/** The members it asked to reply. */
 	turns: RoomTurn[];
 	/** Hand-offs from the owner's post to this one. */
@@ -571,8 +585,8 @@ export type BotsRequest =
 	| { action: "importPackage"; selectionId: string }
 	| ({ action: "roomUpdate"; id: string; name?: string; bots?: string[] } & RoomRules)
 	| { action: "roomDelete"; id: string }
-	/** The owner's post; `messageId` makes a resend post once. */
-	| { action: "roomPost"; id: string; text: string; messageId: string }
+	/** The owner's post; `messageId` makes a resend post once. `attachments`: finished uploads of this page's device. */
+	| { action: "roomPost"; id: string; text: string; messageId: string; attachments?: { path: string }[] }
 	/** Ends every ask still open, or `bot`'s; its chat at work is stopped. */
 	| { action: "roomStop"; id: string; bot?: string }
 	/** Hand a session to a bot: the bot's home chat becomes its opener and gets `text` as mail. */

@@ -174,6 +174,18 @@ pub fn viewer(bytes: &[u8], path: &str) -> &'static str {
     }
 }
 
+/// The type of the file at `path`, by its first bytes, else by its name.
+pub fn of_file(path: &str) -> &'static str {
+    let mut head = Vec::new();
+    if let Ok(file) = std::fs::File::open(path) {
+        let _ = std::io::Read::read_to_end(
+            &mut std::io::Read::take(file, HEAD_BYTES as u64),
+            &mut head,
+        );
+    }
+    viewer(&head, path)
+}
+
 pub fn image(bytes: &[u8]) -> Option<&'static str> {
     let head = &bytes[..bytes.len().min(HEAD_BYTES)];
     if let Some(mime) = magic(head) {

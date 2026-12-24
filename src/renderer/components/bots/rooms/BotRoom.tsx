@@ -10,24 +10,27 @@
  *   turn that ended without a post says why under the post that asked it.
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
  * - The box (`RoomBox`) carries Stop for all of them while anyone answers.
+ * - A post's files are the cards a prompt's are (`FileCard`): pictures, playing videos, turning 3D models, the rest.
  */
 import { Square, UsersRound } from "lucide-react";
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Bot, Room, RoomMessage, RoomTurn } from "../../../../shared/bots";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Bot, Room, RoomFile, RoomMessage, RoomTurn } from "../../../../shared/bots";
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import type { SessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
-import { toastError } from "../../../stores/toast";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
 import { Button, EmptyState, IconButton, JumpToLatest, LiveText, StatusDot, WorkingArc } from "../../common";
+import { FileCard } from "../../tools/media/FileCard";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
 import { openBotChat } from "../bot-launch";
 import { memberDoing, useMemberRuns } from "./member-state";
 import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
+import { RoomDraftFiles, RoomFilesScope } from "./RoomDraftFiles";
+import { postRoomDraft, type RoomDraftFile, removeRoomFile, useRoomDraft } from "./room-drafts";
 import { roomAnswering, roomBots } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 
@@ -66,9 +69,8 @@ const END_PX = 48;
 
 function RoomChat({ room, members, answering }: { room: Room; members: readonly Bot[]; answering: boolean }) {
 	const t = useT();
-	const command = useBotsStore(s => s.command);
 	const live = useLiveRoom(room.id);
-	const [sending, setSending] = useState<{ id: string; text: string } | null>(null);
+	const { posting } = useRoomDraft(room.id);
 	const scroller = useRef<HTMLDivElement>(null);
 	const [atEnd, setAtEnd] = useState(true);
 	const runs = useMemberRuns(room, members);
@@ -87,22 +89,18 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each of these grows the room
 	useLayoutEffect(() => {
 		if (atEnd) toEnd();
-	}, [room.lastSeq, open.size, written, sending, asking.length, atEnd, toEnd]);
-	const post = async (words: string) => {
-		const messageId = crypto.randomUUID();
-		setAtEnd(true);
-		setSending({ id: messageId, text: words });
-		try {
-			await command({ action: "roomPost", id: room.id, text: words, messageId });
-			return true;
-		} catch (error) {
-			toastError({ title: t("bots.groups.postFailed"), error });
-			return false;
-		} finally {
-			setSending(null);
-		}
-	};
-	const pending = sending && !room.messages.some(message => message.id === sending.id) ? sending : null;
+	}, [room.lastSeq, open.size, written, posting, asking.length, atEnd, toEnd]);
+	// A file's card grows once its picture is there.
+	const posts = useRef<HTMLDivElement>(null);
+	const empty = room.messages.length === 0 && !posting;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the posts are drawn once there is one
+	useEffect(() => {
+		if (!atEnd || !posts.current || typeof ResizeObserver === "undefined") return;
+		const grown = new ResizeObserver(toEnd);
+		grown.observe(posts.current);
+		return () => grown.disconnect();
+	}, [atEnd, empty, toEnd]);
+	const pending = posting && !room.messages.some(message => message.id === posting.messageId) ? posting : null;
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">
 			<div className="relative flex min-h-0 flex-1 flex-col">
@@ -115,14 +113,14 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 					}}
 					ref={scroller}
 				>
-					{room.messages.length === 0 && !pending ? (
+					{empty ? (
 						<EmptyState icon={<UsersRound />} size="sm" title={t("bots.groups.emptyTitle")} />
 					) : (
-						<div className="omp-transcript-row flex flex-col gap-5 px-(--sc-column-pad)" role="log">
+						<div className="omp-transcript-row flex flex-col gap-5 px-(--sc-column-pad)" ref={posts} role="log">
 							{room.messages.map(message => (
 								<RoomPost key={message.id} members={members} message={message} />
 							))}
-							{pending && <OwnerPost pending text={pending.text} />}
+							{pending && <OwnerPost pending={{ room: room.id, files: pending.files }} text={pending.text} />}
 							{[...open.values()].map(turn => (
 								<RoomWorking
 									bot={members.find(member => member.id === turn.bot)}
@@ -169,7 +167,10 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 					))}
 					<RoomBox
 						members={members}
-						onPost={post}
+						onPost={() => {
+							setAtEnd(true);
+							void postRoomDraft(room.id, t);
+						}}
 						onStop={answering ? () => stopRoom(room, t) : undefined}
 						room={room}
 					/>
@@ -179,16 +180,44 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	);
 }
 
-function OwnerPost({ text, pending = false, at }: { text: string; pending?: boolean; at?: string }) {
+/** The owner's words and files; `pending`: a post still on its way, with the files it waits for. */
+function OwnerPost({
+	text,
+	files = [],
+	pending,
+	at,
+}: {
+	text: string;
+	files?: readonly RoomFile[];
+	pending?: { room: string; files: readonly RoomDraftFile[] };
+	at?: string;
+}) {
 	const t = useT();
 	return (
 		<div
 			className={`omp-user-bubble omp-user-text relative ml-auto min-w-0 rounded-(--sc-radius-xl) px-3.5 py-2.5 text-sc-lg text-(--sc-text) ${pending ? "opacity-60" : ""}`}
-			data-bot-room-sending={pending || undefined}
+			data-bot-room-sending={pending ? true : undefined}
 			title={at ? formatClock(at) : undefined}
 		>
 			<span className="sr-only">{t("bots.items.activity.you")}</span>
-			<MarkdownRenderer content={text} userText />
+			{text && <MarkdownRenderer content={text} userText />}
+			{pending && (
+				<RoomDraftFiles
+					files={pending.files}
+					focusField={() => {}}
+					onRemove={id => removeRoomFile(pending.room, id)}
+					posting
+				/>
+			)}
+			{files.length > 0 && (
+				<RoomFilesScope>
+					<div aria-label={t("chat.promptFiles")} className="omp-prompt-files" data-bot-room-files role="group">
+						{files.map(file => (
+							<FileCard key={file.path} label={file.name} path={file.path} />
+						))}
+					</div>
+				</RoomFilesScope>
+			)}
 		</div>
 	);
 }
@@ -210,7 +239,7 @@ const RoomPost = memo(
 				data-bot-room-post={message.seq}
 			>
 				{owner ? (
-					<OwnerPost at={message.at} text={message.text} />
+					<OwnerPost at={message.at} files={message.attachments} text={message.text} />
 				) : (
 					<div className="flex gap-2.5">
 						{bot ? (

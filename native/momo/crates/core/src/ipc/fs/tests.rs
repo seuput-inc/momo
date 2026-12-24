@@ -260,6 +260,201 @@ async fn local_fs_channels_need_no_main_port_and_use_the_resolved_workspace() {
 }
 
 #[tokio::test]
+async fn a_groups_files_are_read_and_never_changed_whatever_tab_shows() {
+    let profile = tempdir().unwrap();
+    let ctx = ctx(profile.path());
+    let folder = profile.path().join("room-files/room/one");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "kept").unwrap();
+    std::fs::write(profile.path().join("rooms.json"), "[]").unwrap();
+    let request = |path: &str| vec![json!({"tabId":"~rooms","path":path})];
+    let shown = read(ctx.clone(), request("room/one/a.txt")).await;
+    assert_eq!(shown.unwrap().unwrap()["content"], "kept");
+    let whole = read(ctx.clone(), request("room")).await.unwrap().unwrap();
+    assert_eq!(whole["ok"], false, "{whole}");
+    let listed = list(ctx.clone(), request("room")).await.unwrap().unwrap();
+    assert_eq!(
+        (&listed["ok"], &listed["entries"]),
+        (&json!(false), &json!([]))
+    );
+    for mutation in [
+        json!({"op":"write","path":"room/one/a.txt","content":"x","overwrite":true}),
+        json!({"op":"trash","path":"room/one/a.txt"}),
+    ] {
+        let args = vec![json!({"tabId":"~rooms","mutation":mutation})];
+        let answer = mutate(ctx.clone(), args).await.unwrap().unwrap();
+        assert_eq!(answer["code"], "no_workspace", "{answer}");
+    }
+    assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"kept");
+}
+
+#[tokio::test]
+async fn nothing_outside_the_groups_files_is_reached_through_them() {
+    use base64::Engine;
+    let profile = tempdir().unwrap();
+    let ctx = ctx(profile.path());
+    let folder = profile.path().join("room-files/room/one");
+    std::fs::create_dir_all(&folder).unwrap();
+    let pixel = base64::engine::general_purpose::STANDARD.decode(PIXEL_PNG);
+    let private = profile.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    for at in [&folder, &private] {
+        std::fs::write(at.join("a.png"), pixel.as_ref().unwrap()).unwrap();
+    }
+    let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+    let answers = async |path: &str| {
+        let whole = json!({"tabId":"~rooms","path":path});
+        let mut part = whole.clone();
+        part["modelRange"] = json!({"offset":0,"length":8});
+        let one = |request: &Value| vec![request.clone()];
+        let read_bytes = async |request: &Value| {
+            let (answer, bytes) = read_binary(ctx.clone(), one(request), None).await.unwrap();
+            assert_eq!(
+                answer.as_ref().unwrap()["ok"] == true,
+                !bytes.unwrap().is_empty()
+            );
+            answer
+        };
+        [
+            read(ctx.clone(), one(&whole)).await.unwrap(),
+            stat(ctx.clone(), one(&whole)).await.unwrap(),
+            read_image(ctx.clone(), one(&whole)).await.unwrap(),
+            file_preview(ctx.clone(), one(&whole)).await.unwrap(),
+            read_bytes(&whole).await,
+            read_bytes(&part).await,
+        ]
+        .map(Option::unwrap)
+    };
+    for shown in answers("room/one/a.png").await {
+        assert_eq!(shown["ok"], true, "{shown}");
+    }
+    let mut outside = vec![
+        text(private.join("a.png")),
+        // Also a file of the groups: a page names each as its post does.
+        text(folder.join("a.png")),
+        "../private/a.png".to_owned(),
+        "room/../../private/a.png".to_owned(),
+    ];
+    for (link, target, inside) in [
+        (
+            "room/one/link.png",
+            private.join("a.png"),
+            "room/one/link.png",
+        ),
+        ("room/folder", private.clone(), "room/folder/a.png"),
+    ] {
+        let link = profile.path().join("room-files").join(link);
+        if crate::fs::disk::test_symlink(&target, &link) {
+            outside.push(inside.to_owned());
+        }
+    }
+    for path in &outside {
+        let mut refused = answers(path).await.to_vec();
+        let named = json!({"tabId":"~rooms","path":path});
+        refused.extend(
+            media_stream(ctx.clone(), vec![named.clone()])
+                .await
+                .unwrap(),
+        );
+        refused.extend(save_copy(ctx.clone(), vec![named], None).await.unwrap().0);
+        for act in [open_path, reveal_path] {
+            let args = vec![json!(path), json!("~rooms")];
+            refused.extend(act(ctx.clone(), args).await.unwrap());
+        }
+        assert_eq!(refused.len(), 10);
+        for answer in refused {
+            assert_eq!(answer["ok"], false, "{path}: {answer}");
+            assert_eq!(answer["code"], "path_escapes_workspace", "{path}: {answer}");
+        }
+    }
+    // The groups' folder itself may lead elsewhere.
+    let root = profile.path().join("room-files");
+    std::fs::rename(&root, profile.path().join("moved")).unwrap();
+    if crate::fs::disk::test_symlink(&private, &root) {
+        for answer in answers("a.png").await {
+            assert_eq!(answer["code"], "path_escapes_workspace", "{answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_not_posted_yet_is_read_only_by_the_device_that_attached_it() {
+    use crate::web::uploads::{self, LOCAL_DEVICE, Limits};
+    let profile = tempdir().unwrap();
+    let desktop = ctx(profile.path());
+    let mut phone = desktop.clone();
+    phone.caller.window = Some(-406);
+    phone.caller.conn_id = Some("conn".into());
+    phone.caller.device_id = Some("phone".into());
+    phone.caller.native_window = Some(false);
+    let mut nameless = phone.clone();
+    nameless.caller.device_id = None;
+    let store = uploads::open(profile.path());
+    let now = crate::clock::now_ms() as i64;
+    let mut kept = Vec::new();
+    for device in [LOCAL_DEVICE, "phone"] {
+        let put = store.store(now, Limits::default(), device, "a.txt", b"kept".to_vec());
+        kept.push(put.await.map_err(|refused| refused.message).unwrap().path);
+    }
+    let ask = |path: &str| vec![json!({"tabId":"~rooms","path":path})];
+    let answers = async |ctx: &IpcContext, path: &str| {
+        [
+            read(ctx.clone(), ask(path)).await.unwrap(),
+            stat(ctx.clone(), ask(path)).await.unwrap(),
+            file_preview(ctx.clone(), ask(path)).await.unwrap(),
+            read_binary(ctx.clone(), ask(path), None).await.unwrap().0,
+        ]
+        .map(Option::unwrap)
+    };
+    for (own, other, ctx) in [(0, 1, &desktop), (1, 0, &phone)] {
+        for shown in answers(ctx, &kept[own]).await {
+            assert_eq!(shown["ok"], true, "{shown}");
+        }
+        for refused in answers(ctx, &kept[other]).await {
+            assert_eq!(refused["code"], "path_escapes_workspace", "{refused}");
+        }
+    }
+    let listed = list(desktop.clone(), ask(&kept[0])).await.unwrap().unwrap();
+    assert_eq!(listed["ok"], false, "{listed}");
+    // Nothing else, wherever it lies and however it is spelled.
+    let mine = std::path::Path::new(&kept[0]);
+    let (folder, name) = (mine.parent().unwrap(), "a.txt");
+    let private = profile.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::write(private.join(name), "private").unwrap();
+    let id = folder.file_name().unwrap();
+    let mut others = vec![
+        private.join(name),
+        folder.to_owned(),
+        folder.join("..").join(id).join(name),
+    ];
+    let link = folder.join("link.txt");
+    if crate::fs::disk::test_symlink(&private.join(name), &link) {
+        others.push(link);
+    }
+    for other in others {
+        for refused in answers(&desktop, &other.to_string_lossy()).await {
+            assert_eq!(refused["code"], "path_escapes_workspace", "{refused}");
+        }
+    }
+    // A connection that names no device has no uploads.
+    for path in &kept {
+        for refused in answers(&nameless, path).await {
+            assert_eq!(refused["code"], "path_escapes_workspace", "{refused}");
+        }
+    }
+    // The device's folder itself may lead elsewhere.
+    let device = folder.parent().unwrap();
+    let moved = profile.path().join("moved");
+    std::fs::rename(device, &moved).unwrap();
+    if crate::fs::disk::test_symlink(&moved, device) {
+        for refused in answers(&desktop, &kept[0]).await {
+            assert_eq!(refused["code"], "path_escapes_workspace", "{refused}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn open_uses_the_shell_and_reveals_launchers_and_unassociated_files() {
     use crate::ipc::windows;
     use crate::server::Events;

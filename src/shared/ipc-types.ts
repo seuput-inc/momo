@@ -1755,6 +1755,12 @@ export type IpcFsFormatResult =
  */
 export const THIS_COMPUTER_PATH_TAB = "~this-computer";
 
+/**
+ * The tab that names the files of this computer's bot groups (`RoomFile.path`) to `window.omp.fs`, whatever tab is
+ * active: read only. An upload sent to it lands in this computer's upload store, where a post takes it from.
+ */
+export const ROOM_FILES_TAB = "~rooms";
+
 export interface IpcOpenPathResult {
 	ok: boolean;
 	error?: string;

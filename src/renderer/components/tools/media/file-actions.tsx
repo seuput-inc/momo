@@ -9,9 +9,11 @@
  *   computer (the card's own button), copy the path; nothing native here can open it.
  * - The phone's page: preview, save it to the phone (its own button), open or show it on the
  *   computer (the host actions of shim.ts), copy the path.
+ * - A file of a bot group's post (`ROOM_FILES_TAB`) is Momo's own copy: no Files panel, no path to copy.
  */
 import { Copy, Download, ExternalLink, Eye, FolderOpen, type LucideIcon, MoreHorizontal } from "lucide-react";
 import { createContext, useContext } from "react";
+import { ROOM_FILES_TAB } from "../../../../shared/ipc-types";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { PLATFORM } from "../../../lib/keymap";
@@ -124,14 +126,15 @@ export function defaultAppAction({
 export function fileActionItems(context: FileActionContext): ContextMenuItem[] {
 	const { path, line, dir, tabId, surface, t } = context;
 	const tab = tabId ?? undefined;
-	const items: ContextMenuItem[] = [
-		{
+	const ofRoom = tabId === ROOM_FILES_TAB;
+	const items: ContextMenuItem[] = [];
+	if (!ofRoom)
+		items.push({
 			id: "open",
 			label: t(dir ? "markdown.path.showInFiles" : "fileCard.preview"),
 			icon: dir ? FolderOpen : Eye,
 			onSelect: () => previewFile(path, dir, line),
-		},
-	];
+		});
 	const external = !dir && defaultAppAction(context);
 	if (external) items.push(external);
 	if (surface !== "remote") {
@@ -151,13 +154,14 @@ export function fileActionItems(context: FileActionContext): ContextMenuItem[] {
 			icon: Download,
 			onSelect: () => void saveFileCopy({ path, tabId, surface, t }),
 		});
-	items.push({
-		id: "copy",
-		label: t("markdown.path.copy"),
-		icon: Copy,
-		separatorBefore: true,
-		onSelect: () => void copyFilePath(path, t),
-	});
+	if (!ofRoom)
+		items.push({
+			id: "copy",
+			label: t("markdown.path.copy"),
+			icon: Copy,
+			separatorBefore: true,
+			onSelect: () => void copyFilePath(path, t),
+		});
 	return items;
 }
 

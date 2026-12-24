@@ -55,7 +55,6 @@ import { EMPTY_GITHUB_AUTH_STATE } from "../../shared/github-auth";
 import {
 	IPC_COMMANDS,
 	IPC_EVENTS,
-	type IpcFsFilePreviewPayload,
 	type IpcFsFilePreviewResult,
 	type IpcFsMutation,
 	type IpcFsReadImageResult,
@@ -147,7 +146,7 @@ import {
 	DOCK_WORKERS,
 	familyEdits,
 } from "./fixture-board";
-import { groupLive, groupState } from "./fixture-bot-group";
+import { groupLive, groupPost, groupState } from "./fixture-bot-group";
 import { WAVE_C_WEB_PEEKS } from "./fixture-chat-wave";
 import { createCliToolsFixture } from "./fixture-cli-tools";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
@@ -161,7 +160,6 @@ import {
 	resourceUsageFixture,
 	spaceStateFixture,
 } from "./fixture-resources";
-
 import {
 	ACTIVE_TOOLS,
 	DIRECTORIES,
@@ -188,6 +186,7 @@ import { artworkFixture, targetsFixture } from "./fixture-targets";
 import { blockedAccountUsage, creditAccountUsage, manyWindowUsage, usageFigureReports } from "./fixture-usage";
 import { fixtureUsageHistory, fixtureUsageOverview } from "./fixture-usage-overview";
 import { diskCareState, orphanWorktrees, savedWorktreeRestore, savedWorktrees } from "./fixture-work-tree";
+import { harnessUpload, readHarnessFile } from "./harness-files";
 import { createHarnessSummaries, type HarnessSummaries } from "./summaries";
 
 type Listener = (data: unknown) => void;
@@ -1246,6 +1245,11 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		if (memory) return memory.value;
 		const cli = cliTools.answer(channel, args);
 		if (cli) return cli.value;
+		const path = typeof payload === "object" && payload !== null && "path" in payload ? String(payload.path) : "";
+		if (channel === IPC_COMMANDS.FS_FILE_PREVIEW && harness.filePreviews[path]) return harness.filePreviews[path];
+		const { modelRange } = (payload ?? {}) as { modelRange?: { offset: number; length: number } };
+		const attached = await readHarnessFile(channel, path, modelRange);
+		if (attached) return attached;
 		switch (channel) {
 			case IPC_COMMANDS.GET_TABS:
 				return tabsFixture();
@@ -1459,20 +1463,19 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					})),
 				};
 			}
-			// The harness has no files: a reply's picture reads as main answers a missing one, so it settles on its chip.
+			case IPC_COMMANDS.FS_UPLOAD_TO_HOST:
+				return harnessUpload(payload as { name: string; data: Uint8Array });
+			// The harness has no files but the attached ones: a reply's picture reads as main answers a missing one, so it settles on its chip.
 			case IPC_COMMANDS.FS_READ_IMAGE:
 				return { ok: false, dataUrl: null, mime: null, size: 0, error: "ENOENT" } satisfies IpcFsReadImageResult;
 			case IPC_COMMANDS.FS_FILE_PREVIEW:
-				return (
-					harness.filePreviews[(payload as IpcFsFilePreviewPayload).path] ??
-					({
-						ok: false,
-						size: 0,
-						mtimeMs: 0,
-						error: "ENOENT",
-						code: "file_not_found",
-					} satisfies IpcFsFilePreviewResult)
-				);
+				return {
+					ok: false,
+					size: 0,
+					mtimeMs: 0,
+					error: "ENOENT",
+					code: "file_not_found",
+				} satisfies IpcFsFilePreviewResult;
 			case IPC_COMMANDS.RPC_COMMAND:
 				return rpc({ command: (payload as RpcPayload).command });
 			case IPC_COMMANDS.RPC_COMMAND_FOR_TAB:
@@ -1656,6 +1659,8 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					return {};
 				}
 				if (channel === BOTS_COMMAND && harness.bots) return harness.bots(payload as BotsRequest);
+				if (action === "roomPost" && quietScenario === "bot-group")
+					groupPost(payload as Extract<BotsRequest, { action: "roomPost" }>);
 				if (action === "learning") {
 					const { op } = (payload as { request: { op: string } }).request;
 					if (op === "skills") return { skills: [] };

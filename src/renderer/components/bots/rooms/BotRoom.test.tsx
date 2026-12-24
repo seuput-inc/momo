@@ -125,6 +125,12 @@ Reflect.set(window, "omp", {
 	},
 	ui: { respondExtensionUi, submitWorkQuestion: respondExtensionUi },
 	system: { openExternal: async () => {} },
+	fs: {
+		pathForFile: () => "",
+		uploadToHost: async (tabId: string, file: File) => ({ ok: tabId === "~rooms", path: `/up/${file.name}` }),
+		stat: async (path: string, tabId?: string) =>
+			tabId === "~rooms" ? { ok: true, size: path.length, mtimeMs: 1 } : { ok: false, code: "file_not_found" },
+	},
 });
 
 let container: HTMLElement;
@@ -325,6 +331,96 @@ describe("a room's box", () => {
 		await key("Enter");
 		expect(Reflect.get(box() as object, "value")).toBe("@a");
 		await type("");
+	});
+});
+
+describe("a room's files", () => {
+	const named = (name: string) => new File([new Uint8Array(4)], name, { lastModified: 1 });
+	const drafted = () => $$("[data-bot-room-draft-files] [data-strip-item]").map(entry => entry.textContent);
+	const paste = (files: File[], text = "") =>
+		act(async () => {
+			handlers(box()).onPaste({
+				clipboardData: { files, getData: () => text },
+				currentTarget: { selectionStart: 0, selectionEnd: 0 },
+				preventDefault: vi.fn(),
+			});
+			await flush();
+		});
+
+	it("go with a post however they were attached, and alone make one", async () => {
+		await draw(<BotRoom room={room()} />);
+		expect(button("Send")?.hasAttribute("disabled")).toBe(true);
+		// The names a file manager copies along are the files themselves.
+		await paste([named("notes.pdf")], "/home/me/notes.pdf");
+		const input = $('[data-bot-room-box] input[type="file"]');
+		await act(async () => {
+			handlers(input).onChange({ target: { files: [named("part.glb"), named("gone.zip")], value: "x" } });
+			await flush();
+		});
+		expect(drafted()).toEqual(["notes.pdf", "part.glb", "gone.zip"]);
+		await click(button("Remove gone.zip"));
+		expect(drafted()).toEqual(["notes.pdf", "part.glb"]);
+		await click(button("Send"));
+		await flush();
+		expect(command.mock.calls).toEqual([
+			[
+				{
+					action: "roomPost",
+					id: "r1",
+					text: "",
+					messageId: expect.any(String),
+					attachments: [{ path: "/up/notes.pdf" }, { path: "/up/part.glb" }],
+				},
+			],
+		]);
+		expect(drafted()).toEqual([]);
+	});
+
+	it("come with the caption a paste holds beside them", async () => {
+		await draw(<BotRoom room={room()} />);
+		await paste([named("chart.csv")], "Sales by week");
+		expect(Reflect.get(box() as object, "value")).toBe("Sales by week");
+		expect(drafted()).toEqual(["chart.csv"]);
+		await click(button("Remove chart.csv"));
+		await type("");
+	});
+
+	it("take a drop anywhere on the room, and never a folder", async () => {
+		await draw(<BotRoom room={room()} />);
+		const drag = (kind: string, files: File[], folder?: File) =>
+			act(async () => {
+				const event = new Event(kind, { bubbles: true, cancelable: true });
+				Reflect.set(event, "dataTransfer", {
+					types: ["Files"],
+					files,
+					items: files.map(file => ({ webkitGetAsEntry: () => ({ isDirectory: file === folder }) })),
+				});
+				$("[data-bot-room-messages]")?.dispatchEvent(event as never);
+				await flush();
+			});
+		await drag("dragenter", []);
+		expect($(".omp-composer-drop")).not.toBeNull();
+		const folder = named("src");
+		await drag("drop", [folder, named("a.csv")], folder);
+		expect($("[data-bot-room-box] [data-drag-active]")).toBeNull();
+		expect(drafted()).toEqual(["a.csv"]);
+		await click(button("Remove a.csv"));
+	});
+
+	it("show as a prompt's do, read from the groups' files whatever tab is open", async () => {
+		const attachments = [
+			{ name: "notes.txt", path: "r1/u1/notes.txt", mimeType: "text/plain", size: 9 },
+			{ name: "run.log", path: "r1/u2/run.log", mimeType: "text/plain", size: 9 },
+		];
+		await draw(<BotRoom room={room({ messages: [{ ...post(1, "owner", ""), attachments }] })} />);
+		await flush();
+		const cards = $$("[data-bot-room-files] [data-file-card]");
+		expect(cards.map(card => [card.getAttribute("aria-label"), card.getAttribute("data-state")])).toEqual([
+			["notes.txt", "ready"],
+			["run.log", "ready"],
+		]);
+		// Words there are none of leave no empty line.
+		expect($('[data-bot-room-author="owner"] .markdown-body')).toBeNull();
 	});
 });
 

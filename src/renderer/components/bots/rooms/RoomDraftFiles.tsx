@@ -1,0 +1,134 @@
+/**
+ * The files of a group's box before they are posted, and of a post on its way: pictures as thumbnails that open full
+ * size, the rest as chips that open the file's preview, and those still arriving with how far they are. One tab stop,
+ * arrow keys and Delete as the composer's strips (`strip-roving.ts`).
+ */
+import { X } from "lucide-react";
+import { type ReactNode, useCallback, useState } from "react";
+import { ROOM_FILES_TAB } from "../../../../shared/ipc-types";
+import { uiLocale } from "../../../lib/format";
+import { useT } from "../../../lib/i18n";
+import { activeTabCommand, type SessionRuntime, SessionRuntimeProvider } from "../../../stores/session-runtime-context";
+import { ChatFilePreview } from "../../chat/ChatFilePreview";
+import { Chip, IconButton, Spinner, ZoomableImage } from "../../common";
+import { useRovingStrip } from "../../layout/composer/strip-roving";
+import { FileCard } from "../../tools/media/FileCard";
+import type { RoomDraftFile } from "./room-drafts";
+
+/** What reads a group's files (`FileCard`, its preview and menu), whatever tab the window shows. */
+const ROOM_FILES: SessionRuntime = { tabId: ROOM_FILES_TAB, command: activeTabCommand, stores: new Map() };
+
+/** The groups' files for the cards inside, with a preview of their own. */
+export function RoomFilesScope({ children }: { children: ReactNode }) {
+	return (
+		<SessionRuntimeProvider runtime={ROOM_FILES}>
+			<ChatFilePreview>{children}</ChatFilePreview>
+		</SessionRuntimeProvider>
+	);
+}
+
+export function RoomDraftFiles({
+	files,
+	onRemove,
+	focusField,
+	posting = false,
+}: {
+	files: readonly RoomDraftFile[];
+	onRemove: (id: string) => void;
+	focusField: () => void;
+	/** They go with a post already sent: only one still arriving can be stopped. */
+	posting?: boolean;
+}) {
+	const t = useT();
+	const roving = useRovingStrip<HTMLDivElement>(focusField);
+	if (files.length === 0) return null;
+	return (
+		<RoomFilesScope>
+			<div
+				aria-label={t("bots.groups.files.list")}
+				className="omp-attach-strip flex flex-wrap items-center gap-2.5 px-3 pt-3"
+				data-bot-room-draft-files
+				onFocus={roving.onFocus}
+				onKeyDown={roving.onKeyDown}
+				ref={roving.ref}
+				role="group"
+			>
+				{files.map(file => (
+					<DraftFile
+						file={file}
+						key={file.id}
+						onRemove={
+							posting && (file.path || file.whole)
+								? undefined
+								: () => {
+										onRemove(file.id);
+										// The control leaves with its file: typing goes on in the field.
+										focusField();
+									}
+						}
+					/>
+				))}
+			</div>
+		</RoomFilesScope>
+	);
+}
+
+function DraftFile({ file, onRemove }: { file: RoomDraftFile; onRemove?: () => void }) {
+	const t = useT();
+	const { name, path, preview, share } = file;
+	/** A picture this page cannot draw (HEIC in Chromium) is a chip like any file. */
+	const [undrawn, setUndrawn] = useState(false);
+	const failed = useCallback(() => setUndrawn(true), []);
+	if (preview && !undrawn)
+		return (
+			<span className="relative shrink-0" data-room-draft-file={path ? "ready" : "sending"} data-strip-item="">
+				<ZoomableImage
+					alt={name}
+					className={`size-14 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-sidebar) object-cover shadow-(--sc-shadow-sm) ${path ? "" : "opacity-60"}`}
+					onError={failed}
+					src={preview}
+					title={name}
+				/>
+				{!path && (
+					<span className="pointer-events-none absolute inset-0 flex items-center justify-center" role="status">
+						<Spinner size="sm" />
+						<span className="sr-only">{t("input.files.sending", { name })}</span>
+					</span>
+				)}
+				{onRemove && (
+					<IconButton
+						className="omp-composer-attachment-remove absolute -top-2 -right-2"
+						data-strip-remove=""
+						icon={<X />}
+						label={t("fileCard.remove", { name })}
+						onClick={onRemove}
+						size="sm"
+						tabIndex={-1}
+						variant="secondary"
+					/>
+				)}
+			</span>
+		);
+	if (path && onRemove) return <FileCard compact label={name} onRemove={onRemove} path={path} />;
+	const label = path
+		? name
+		: share === undefined
+			? t("input.files.sending", { name })
+			: t("input.files.sendingShare", { name, share: share.toLocaleString(uiLocale(), { style: "percent" }) });
+	const chip = {
+		"data-room-draft-file": path ? "ready" : "sending",
+		"data-strip-item": "",
+		icon: path ? undefined : <Spinner size="sm" />,
+		children: <span className="tabular-nums">{label}</span>,
+	};
+	return onRemove ? (
+		<Chip
+			{...chip}
+			onRemove={onRemove}
+			removeAttrs={{ "data-strip-remove": "", "data-strip-stop": "" }}
+			removeLabel={t("input.files.stopSending", { name })}
+		/>
+	) : (
+		<Chip {...chip} />
+	);
+}

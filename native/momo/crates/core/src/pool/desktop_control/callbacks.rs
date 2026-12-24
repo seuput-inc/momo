@@ -175,6 +175,18 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             )
             .await;
         }
+        "roomMedia" => {
+            let profile = stored::profile(ctx)?.user_data.ok_or_else(no_desktop)?;
+            let files = args["files"].as_array().into_iter().flatten();
+            let files = files
+                .filter_map(|f| f.as_str().map(str::to_owned))
+                .collect();
+            // A chat that is not open yet: its model may read text only, so a video's moments go as a file.
+            let backend = backend(ctx, tab).unwrap_or(crate::agent::BackendId::DirectApi(
+                crate::agent::DirectApiProvider::OpenAiCompatible,
+            ));
+            return Ok(pool::turn_media::of_files(files, &profile, backend).await);
+        }
         "memory.journal" => {
             // This reader enforces the agent-hidden list, including aliases before CLI promotion.
             return crate::sessions::ipc::peer::request(

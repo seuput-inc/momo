@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::{accounts, item_feeds, room_feeds};
 use crate::ipc::{Handled, IpcContext};
 use crate::server::Fault;
+use momo_remote::web::uploads;
 
 pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
@@ -201,6 +202,14 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
                 if let Some(viewer) = item_feeds::viewer_of(&ctx) {
                     item_feeds::legacy_read(viewer)?;
                 }
+            }
+            // Whose uploads a post may name is the caller's connection to say, never the page.
+            Some("roomPost") => {
+                request["uploader"] = match (&ctx.caller.device_id, &ctx.caller.conn_id) {
+                    (Some(device), _) => json!(device),
+                    (None, None) => json!(uploads::LOCAL_DEVICE),
+                    (None, Some(_)) => Value::Null,
+                };
             }
             // Which group's room the caller shows (none: it left): what its members do is pushed there.
             Some("roomWatch") => {

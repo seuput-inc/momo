@@ -293,6 +293,10 @@ export const botItemsEn: Record<string, string> = {
 	"bots.groups.postPlaceholder": "Message {name}",
 	"bots.groups.post": "Send",
 	"bots.groups.postFailed": "Couldn't send",
+	"bots.groups.files.list": "Attached files",
+	"bots.groups.files.drop": "Drop files to attach",
+	"bots.groups.files.folder": "{name} is a folder. Attach the files in it instead.",
+	"bots.groups.files.max": "A message carries at most {max} files, so the rest weren't added.",
 	"bots.groups.turn.stopped": "Stopped",
 	"bots.groups.turn.failed": "Failed",
 
@@ -628,6 +632,10 @@ export const botItemsKo: Record<string, string> = {
 	"bots.groups.postPlaceholder": "{name}에 메시지 보내기",
 	"bots.groups.post": "보내기",
 	"bots.groups.postFailed": "보내지 못했어요",
+	"bots.groups.files.list": "첨부한 파일",
+	"bots.groups.files.drop": "파일을 놓아 첨부하기",
+	"bots.groups.files.folder": "{name}: 폴더예요. 안에 있는 파일을 첨부해 주세요.",
+	"bots.groups.files.max": "메시지 하나에 파일은 {max}개까지예요. 나머지는 넣지 않았어요.",
 	"bots.groups.turn.stopped": "멈춤",
 	"bots.groups.turn.failed": "실패",
 

@@ -268,6 +268,23 @@ pub fn file_under(folder: &Path, path: &str) -> Result<String, Fault> {
     real_file(folder.to_str(), path, true)
 }
 
+/// The file `target` names in `root`, a folder nothing outside of is read from: the folder and the file, both as they
+/// really are. Unlike [`read_path`], a path that is not relative to it is refused, and so are a link that leads out of
+/// it and a `root` that is a link itself.
+pub fn confined(root: &str, target: &Value) -> Result<(String, String), Fault> {
+    let raw = checked_path(target)?;
+    if raw.is_empty() {
+        return Err(invalid_path());
+    }
+    let linked = |root| std::fs::symlink_metadata(root).is_ok_and(|info| disk::linked(&info));
+    if path::is_absolute(cfg!(windows), raw) || linked(root) {
+        return Err(escapes_workspace());
+    }
+    let file = real_file(Some(root), &within(root, raw)?, true)?;
+    let root = disk::realpath(root).map_err(|_| no_workspace())?;
+    Ok((disk::spelled(&root), file))
+}
+
 /// The file a 3D model `model` names next to it (a texture, a buffer): its real path has to be in the folder the
 /// model's own path is in, whatever links lie on the way.
 fn beside(root: Option<&str>, model: &Value, side: &str) -> Result<String, Fault> {

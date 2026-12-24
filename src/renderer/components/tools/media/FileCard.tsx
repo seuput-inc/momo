@@ -34,7 +34,11 @@ import {
 	Video,
 } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
-import type { IpcFsFilePreviewCountKind, IpcFsFilePreviewResult } from "../../../../shared/ipc-types";
+import {
+	type IpcFsFilePreviewCountKind,
+	type IpcFsFilePreviewResult,
+	ROOM_FILES_TAB,
+} from "../../../../shared/ipc-types";
 import { useNearViewport } from "../../../hooks/use-near-viewport";
 import { idleChunk } from "../../../lib/chunk-load";
 import { basename, formatBytes, formatPlayTime, uiLocale } from "../../../lib/format";
@@ -349,6 +353,8 @@ function FileCardBody({
 	const name = label || basename(path.replace(/[\\/]+$/, "")) || path;
 	const kind = state.status === "ready" ? state.kind : pathKind;
 	const dir = kind === "folder";
+	// Where Momo keeps a group's file says nothing to the person.
+	const place = runtimeTabId === ROOM_FILES_TAB ? name : path;
 	const missing = state.status === "missing";
 	const meta = missing
 		? t("fileCard.deleted")
@@ -393,7 +399,7 @@ function FileCardBody({
 				removeAttrs={{ "data-strip-remove": "", tabIndex: -1 }}
 				removeLabel={t("fileCard.remove", { name })}
 				tone={missing ? "warning" : "default"}
-				tooltip={`${path} · ${meta}`}
+				tooltip={`${place} · ${meta}`}
 			>
 				<span className="font-mono">{name}</span>
 			</Chip>
@@ -413,7 +419,7 @@ function FileCardBody({
 	const live = liveSource(previewSource);
 	const ChipIcon = chipIconFor(kind, path);
 	const actions = <FileActions compact={shape === "row"} dir={dir} disabled={missing} name={name} path={path} />;
-	const tooltipContent = shape === "row" && meta ? `${path} · ${meta}` : path;
+	const tooltipContent = shape === "row" && meta ? `${place} · ${meta}` : place;
 	const caption = (
 		<span className="omp-file-card-caption">
 			<Tooltip content={tooltipContent}>

@@ -4,6 +4,8 @@
  * instead of a host. `?theme=` and `?lang=` are applied by the page before this runs.
  */
 
+import type { ModelRangeReader } from "../../preload/tauri";
+import { IPC_COMMANDS } from "../../shared/ipc-types";
 import { createOmpApi } from "../../shared/omp-api";
 import { migrateThemeName, schemeOfTheme } from "../../shared/theme-names";
 import { DEFAULT_WEB_GRANTS } from "../../shared/web-protocol";
@@ -38,9 +40,14 @@ if (theme !== null) {
 	prefs.theme = theme === "system" ? "system" : schemeOfTheme(theme);
 }
 const { transport, harness } = createHarnessTransport(prefs);
-const api = createOmpApi(withSwitchLoad(transport, harness.emit));
-// `fs.pathForFile` is the one member only Electron's preload can answer; a browser has no local path to give.
-window.omp = { ...api, fs: { ...api.fs, pathForFile: () => "" } };
+const answered = withSwitchLoad(transport, harness.emit);
+const api = createOmpApi(answered);
+// What the preload adds to the shared API: a browser has no local path to give, and a 3D model is read in ranges.
+const ranges: ModelRangeReader = {
+	readModelRange: (path, offset, length, tabId, model) =>
+		answered.invoke(IPC_COMMANDS.FS_READ_BINARY, { path, tabId, modelRange: { offset, length, model } }),
+};
+window.omp = { ...api, fs: Object.assign({}, api.fs, ranges, { pathForFile: () => "" }) };
 window.__harness = harness;
 
 // Emulate Safari in a tab or an installed app in Settings › Mobile web.
