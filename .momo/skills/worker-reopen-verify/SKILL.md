@@ -24,12 +24,11 @@ One worker, one folder, one pool thread; two opens of five kinds (three for safe
 
 ## Run it
 
-`<tools-dir>` is the folder of the SKILL.md you see when you read `skill://momo-formal-verify`.
-
 ```bash
-bun <tools-dir>/scripts/verify-all.ts formal --only worker-reopen     # matrix, mutations, @code tags, drift
-gh workflow run formal.yml --ref <branch> -f only=worker-reopen       # the same on the runners
+bun scripts/ci-run.ts formal --ref <branch> -f only=worker-reopen -f tier=deep
 ```
+
+This runs on GitHub, on a pushed branch. Watch the returned run once with `bun scripts/watch-run.ts <run-id>`. Locally only parse the spec (AGENTS.md › Build and the agent loop).
 
 - `PASS`, exit 0: no counterexample within the bounds. Not a proof the code is correct.
 - `FAIL`, exit 1: a property was violated, a mutation was MISSED, or an `@code` tag no longer resolves.
@@ -48,4 +47,4 @@ Replay the trace against the code by its `@code` tags. A step the code cannot ta
 
 1. Change the model from the code first: one step per stretch between two awaits, each with an `@code` tag.
 2. Every new guard gets a mutation in `mutations.json` that breaks a property.
-3. Stamp only after the checks passed on the committed code: `verify-all.ts formal --only worker-reopen --stamp`.
+3. Stamp only after the checks passed on the committed code: `bun scripts/ci-run.ts formal --ref <branch> -f only=worker-reopen -f tier=deep -f stamp=true`.

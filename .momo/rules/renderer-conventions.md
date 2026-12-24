@@ -1,5 +1,5 @@
 ---
-description: "Shared UI components, drag regions, translations, tool text and component tests. Read before editing these areas."
+description: "Shared UI components, on-demand loading, drag regions, translations, tool text and component tests. Read before editing these areas."
 globs:
   - "native/momo/crates/tauri-shell/src/labels.rs"
   - "native/momo/crates/tauri-shell/src/tray.rs"
@@ -15,6 +15,13 @@ globs:
 - i18n: English and Korean only (`UI_LANGUAGES` in `src/shared/ui-language.ts`). Every user-visible string goes through `useT()` with the same key in `src/renderer/locales/en.ts` and `ko.ts` (`locales.test.ts` enforces identical key sets). Settings-schema text: `src/renderer/components/settings/schema-ko.ts` and `schema-option-ko.ts`; native shell strings use `native/momo/crates/tauri-shell/src/labels.rs` and `tray.rs`.
 - Tool-rendered text uses `src/renderer/lib/format.ts`; preview ceilings come from `src/renderer/lib/preview.ts`; subprocess output renders through `AnsiText` (`src/renderer/lib/ansi.tsx`).
 - Component tests use the linkedom harness (see `src/renderer/components/chat/reasoning/ReasoningRow.test.tsx`): mount through `I18nProvider`, reset zustand stores in `afterEach` via `reset()`/setters; never `mock.module()`.
+
+### First-screen JavaScript
+
+- **New UI, dialogs and non-core paths load on demand by default**, so the phone's first screen keeps room under `WEB_FIRST_SCREEN_JS_BYTES` in `scripts/check-main-bundle.ts`. With a few dozen or hundred bytes left, changes that each pass alone fail the build once merged together, one merge after another. Only what the first screen paints is imported statically.
+  - A dialog the person opens joins `dialogs/OnDemandDialogs.tsx`. Another view goes through `lazyChunk` or `idleChunk` (`lib/chunk-load.ts`), code without a view through `import()` or `loadDeferredChunk` (`lib/deferred-chunk.ts`). Mount it from its first open, never on the first render. Pages, panels and anything a person reaches at once follow no-loading-screens › Preload and transitions: preloaded when idle or on intent and rendered from the loaded module, so on-demand loading never shows a loading screen.
+  - Keep the static side of a new feature to its button or trigger. A store, icon set or helper only the view uses goes into the view's chunk.
+  - When the build reports the budget, move code out first. Raise the number only for code the first screen needs, with the size measured on merged `dev` and the reason beside the constant, and leave room for the changes landing beside it.
 
 ### Release notes card
 

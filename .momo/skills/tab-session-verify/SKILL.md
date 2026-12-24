@@ -28,11 +28,11 @@ Sync commit: see `syncCommit` of `tab-session` in `formal/manifest.json` (the ma
 
 ## Run it
 
-`<tools-dir>` is the folder of the SKILL.md you see when you read `skill://momo-formal-verify`.
-
 ```bash
-bun <tools-dir>/scripts/verify-all.ts formal --only tab-session
+bun scripts/ci-run.ts formal --ref <branch> -f only=tab-session -f tier=deep
 ```
+
+This runs on GitHub, on a pushed branch. Watch the returned run once with `bun scripts/watch-run.ts <run-id>`. Locally only parse the spec (AGENTS.md › Build and the agent loop).
 
 Matrix of 7 runs (two that must pass, three code variants that must fail, two sanity runs) and 9 mutations, about 40 s.
 - `PASS`, exit 0: no counterexample within the bounds. Not a proof the code is correct.
@@ -56,4 +56,4 @@ Replay the trace on the real code with `src/main/session-launch-parity.test.ts` 
 
 ## Moving the sync commit
 
-Commit the code and the model first, then `bun <tools-dir>/scripts/verify-all.ts formal --only tab-session --stamp`. Never move it for a failed, blocked or UNAVAILABLE check.
+Commit the code and the model first, then `bun scripts/ci-run.ts formal --ref <branch> -f only=tab-session -f tier=deep -f stamp=true`. Never move it for a failed, blocked or UNAVAILABLE check.

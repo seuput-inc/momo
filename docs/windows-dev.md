@@ -32,7 +32,7 @@ If both are plain Git placeholders and have no local edits, enable Developer Mod
 
 ## Tests
 
-Use `bun run check` for TypeScript, Biome and surface checks. Run a focused test with `bunx vitest run e2e/fixture/shell-launch.test.ts`. `bun run test:platform` selects Vitest's tooling project. [CI](../.github/workflows/ci.yml) runs that project and the renderer shards on Ubuntu. Windows runs native checks and the desktop app tests in the corresponding batch and release jobs.
+Use `bun run check` for TypeScript, Biome and surface checks. Run changed and related test files, for example `bunx vitest run e2e/fixture/shell-launch.test.ts`. Leave the full suites to GitHub. [CI](../.github/workflows/ci.yml) runs Vitest's tooling project (`bun run test:platform`) and the renderer shards on Ubuntu. Windows runs native checks and the desktop app tests in the corresponding batch and release jobs.
 
 ### Run one desktop flow
 

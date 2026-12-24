@@ -31,14 +31,15 @@ The setup hook installs dependencies from the frozen lockfile and configures Git
 
 ## Checks
 
-During development, run `bun run check:changed --no-e2e` for a quick check and `bunx vitest run scripts/changed-scope.test.ts` for a specific suite. Use `bun run check` for TypeScript, Biome and surface checks. The [PR checklist](.github/pull_request_template.md) includes the full Vitest suite (`bunx vitest run`). Run heavy suites and builds on GitHub as described in [Build, test, CI](AGENTS.md#build-test-ci). Documentation-only PRs can skip CI through its path filters, so check links, examples and translations directly.
+During development, run `bun run check:changed --no-e2e` for a quick check and `bunx vitest run scripts/changed-scope.test.ts` for a specific suite. Use `bun run check` for TypeScript, Biome and surface checks. Run the changed and related Vitest files and `bun run build` locally. The full Vitest suite, the whole Rust workspace and the other platforms run on GitHub as described in [Build, test, CI](AGENTS.md#build-test-ci). Documentation-only PRs can skip CI through its path filters, so check links, examples and translations directly.
 
-For Rust changes, run focused tests from `native/momo` with the [pinned toolchain](native/momo/rust-toolchain.toml), for example `cargo test --locked -p momo-cli`. Workspace CI covers formatting, Clippy with warnings denied, and unit and integration tests. [Windows E2E](docs/windows-dev.md#tests) uses the automation build of the Tauri host. macOS uses the [native smoke driver](scripts/tauri-native-smoke.ts).
+For Rust changes, run focused tests from `native/momo` with the [pinned toolchain](native/momo/rust-toolchain.toml), for example `cargo test --locked -p momo-cli`, plus `cargo fmt --all --check` and, on macOS, `cargo clippy --locked -p momo-cli --all-targets -- -D warnings`. Keep `target/` while a review is open so rebuilds stay incremental. Workspace CI covers formatting, Clippy with warnings denied, and unit and integration tests. [Windows E2E](docs/windows-dev.md#tests) uses the automation build of the Tauri host. macOS uses the [native smoke driver](scripts/tauri-native-smoke.ts).
 
 ## Pull requests
 
 1. Open an issue first for a substantial change. Keep each PR focused, link the issue and describe what you tested. The integration branch is `dev`. Maintainers reserve `main` for releases and may rebase or squash commits.
 2. Include a regression test with a fix. The [commit check](scripts/lint-fix-tests.mjs) recognizes `fix:`, `fix(scope):` and breaking fixes such as `fix!:`. If a test is impossible, put `no-test: <reason>` on its own line in the commit body. Run `bun scripts/lint-fix-tests.mjs` to check unpublished commits. Omit AI attribution trailers.
 3. Keep the [pre-push hook](.githooks/pre-push) enabled. It checks the commits being pushed. For production dependency, vendored code or Cargo lockfile changes, follow the [packaging rules](.momo/rules/brand-packaging.md) to regenerate notices and licenses.
+4. Expect one review round, two at most. Only data loss, a security or permission problem, a crash or a broken core feature blocks a merge. Other remarks are notes or follow-up issues.
 
 Contributions use the project's [Apache License 2.0](LICENSE), including section 5. There is no CLA. New source files may start with `// SPDX-License-Identifier: Apache-2.0`. Please leave unrelated headers alone.

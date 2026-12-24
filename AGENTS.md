@@ -120,7 +120,7 @@ Run `bun run check:types`, `bunx biome check src e2e resources scripts` and `nod
 
 ### Tests
 
-- Keep `bunx vitest run` green (unit/component, en-US, MacIntel, renderer standards mode). Pass "windows" to keymap functions for Windows tests.
+- Keep the full Vitest suite green on the runner and run only changed and related files locally (unit/component, en-US, MacIntel, renderer standards mode). Pass "windows" to keymap functions for Windows tests.
 - `scripts/vitest-real-home-guard.ts` throws on writes under the real home (`os.userInfo().homedir`) and fails the test even if caught. Only this checkout and OS temp are exempt, never another `~/.omp/wt` worktree, `~/.momo` or `~/momo/chats` even in `~/momo`. Fake HOME can't override this. Use temp HOME (always set both HOME and USERPROFILE on Windows for `os.homedir()`), or `MOMO_ALLOW_REAL_HOME=1` for intentional real omp suites. Set BUN_INSTALL to the temp home and unset CI's BUN_INSTALL_CACHE_DIR when measuring Bun cache. Reads and child processes bypass guard.
 - Use runner temp (baseTemp() only for real or longer-lived temp files). Never pipe tests to head. Stop their own process. Keep both projects' orphan guards.
 - Keep renderer tests in isolated threads and tooling tests in isolated forks. Never key worker counts on CI (GitHub uses GITHUB_ACTIONS). Wait on events, promises or fake timers, never wall-clock time. Keep real-omp `*-stock` tests ungated.
@@ -132,13 +132,14 @@ Run `bun run check:types`, `bunx biome check src e2e resources scripts` and `nod
 - After a plain `git worktree add`, run `.momo/worktree-setup` (.cmd on Windows, automatic in Momo). It runs `scripts/worktree-install.ts` for the frozen install and build-tool setup. Never copy node_modules or dist across checkouts.
 - `bun run check:changed [--base <ref>] [--no-e2e] [--list]` is smoke only (types, biome, surfaces, related vitest, optional build and selected Playwright). `momo check -- <suite>` reuses results only for unchanged inputs.
 - **Every push runs the pre-push gate** on copies of pushed commits (`.githooks/pre-push` → `scripts/pre-push-gate.ts`, `core.hooksPath = .githooks` via `.momo/worktree-setup` and `scripts/agent-commit.sh --push`). Run changed-file biome, `lint-surfaces`, incremental types, fix-commit rule and phone first-screen budget (budget only for `out/` built from exact pushed inputs). Check captured app tables when their inputs change. Docs-only pushes run just the fix rule. `probe/*` skips only that rule and never reaches `main`. `refs/archive/*` is exempt. Only a person may use `--no-verify` (bridge refuses agents, waste-guards).
-- **Heavy checks run on GitHub** (owner's rule). Commit verified hunks locally as you go. Limit local agent checks to seconds/minutes for the edit (typecheck, biome on edited files, touched unit tests, `check:changed --no-e2e`) and what runners can't do (real paired devices, title-bar drags, visual inspection). Immediately remove each worktree's Rust `target/`, `node_modules` and `out/` once its work lands (e2e-ci-windows › Local checks).
+- **Heavy checks run on GitHub** (owner's rule). Commit verified hunks locally as you go. Local checks for a change are its Rust crates' tests, changed and related Vitest files, `cargo fmt --check`, Clippy for those crates (macOS), `bun run check` and `bun run build`, plus what runners can't do (real paired devices, title-bar drags, visual inspection). Skip those the change can't affect. Never run the full Vitest suite, whole-workspace `cargo test` or Windows cross-target checks locally. Commands are in e2e-ci-windows › Local checks.
+- **Keep `target/`, `node_modules` and `out/` through review and fixes** so rebuilds stay incremental. Remove them once, after the final merge (Momo reclaims finished worktrees itself) or right before it.
 - Get full verdicts on pushed branches via `scripts/ci-run.ts` (gh workflow run arguments). For full suites, build, Linux and Windows use `bun scripts/ci-run.ts ci --ref <branch> -f batch=true`. For E2E use `bun scripts/ci-run.ts e2e-nightly --ref <branch> -f specs="<specs>"`.
 - **macOS runners.** Use `bun scripts/ci-run.ts ci --ref <branch> -f batch=true -f mac=true` for landing checks (`mac-smoke`, `memory`, `native` on macOS). Distinct gates may overlap even on one branch. Never cancel another session's run for space.
 - Watch each returned run ID once, asynchronously from one session (`gh run watch <id> --interval 120` or `bun scripts/watch-run.ts <id>`). Never duplicate polls (shared quota, e2e-ci-windows › CI › The check queue).
 - Formal verification, mutations and stamps use `gh workflow run formal.yml --ref <branch> -f only=<id> [-f stamp=true]`. Locally only parse specs.
 - Never drive the app via synthetic OS input. Use Playwright on Windows Tauri test host (can't attach to WKWebView) or test WebDriver (`scripts/tauri-native-smoke.ts`).
-- On Windows the optional full local `bun run gate` (`scripts/gate.ts`) runs static checks and full vitest, then full Playwright on that build. release.yml gates releases.
+- `bun run gate` (`scripts/gate.ts`, Windows, full Vitest and Playwright) is only for when a person asks or runners are unavailable. release.yml gates releases.
 
 ### Dev rules
 
@@ -151,6 +152,8 @@ Run `bun run check:types`, `bunx biome check src e2e resources scripts` and `nod
 ## Change workflow
 
 Keep `origin/dev` for integration and `main` for releases only. Neither is disposable.
+
+**Review by risk, once, twice at most** (owner's rule, e2e-ci-windows › Review and landing). Authors read their own diff before handing over. Docs, tests and small contained changes need only the orchestrator's read. Only data loss, a security or permission breach, a crash or a broken core feature (P0, real P1) is `REQUEST_CHANGES`. Everything else is a non-blocking note or follow-up item. The orchestrator reads a final fix of about 10–30 lines itself and merges without another round. A conflict-free merge of `dev` needs targeted checks, no new review.
 
 1. Direct workers to hand the dev integration owner the accepted SHA and check receipts without publishing branches. Only the integration owner pushes ordinary reviewed, verified changes to `dev`. Normal fast-forwards to `dev` are preauthorized. Check old remote tip, keep pre-push hook, report new remote tip. No approval card or wait for unpublished release plans. Diagnose conflicts and failed checks, never bypass a required interactive safety control. For bot-delegated work route product decisions to the delegating bot. This grants no deletion, access change or release authority. Only the release owner promotes a verified batch to `main`.
    - Exception for pre-dev checks only (owner's rule). When the integration owner (possibly the coordinating bot) names exact SHA and branch (`omp/agent/dev-candidate-<sha>` or `probe/<name>`), any session may push that commit there and run checks without further confirmation. Verify SHA, keep pre-push hook and report run ID. No deletion or authority over `dev`, `main` or releases.
@@ -184,6 +187,7 @@ Sign Mac builds with Momo's self-signed certificate (`scripts/mac-sign.cjs`, SHA
 ## Code conventions
 
 - **Never hold agent work back, never cap it by hand** (owner's rule). Register each independent task as a `momo_item`, assign disjoint files and delegate aggressively in parallel. Momo's resource guard and bot harness manage concurrency, builds and queues. Excess `momo_session_open` calls return `queued` and start when slots free. Leave worker and build parallelism to automatic resource management in code, rules, skills and briefs. Agent messages, scheduled runs and relaunch continuations start immediately. Low memory releases idle hidden sessions' runtimes (control-tools › Memory and idle release).
+- Load new UI, dialogs and non-core paths on demand by default, off the phone's first screen (renderer-conventions › First-screen JavaScript).
 - Before UI work read renderer-conventions and `src/renderer/components/common/README.md`. Use shared components and identical English/Korean keys.
 - Use `#private` fields in TypeScript. Prefer Bun APIs where cleaner. No `any` or inline `import("…")` types.
 - Route user folder operations through the native filesystem and workspace checks. Keep user files and app resources separate on both platforms.
