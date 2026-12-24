@@ -226,17 +226,17 @@ Again(o) ==
 Auto(step) == auto' = step
 Others == UNCHANGED <<kind, own, hook, marks, pc, person>>
 
-\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:592-606 retire_stored_pass: finished, held by no tab, asked for by nobody
+\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:590-604 retire_stored_pass: finished, held by no tab, asked for by nobody
 Candidate ==
     /\ auto = "rest" /\ session = "kept" /\ Registered = {} /\ ~Asked
     /\ Auto("judge") /\ Others /\ UNCHANGED <<world, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:708-713 retire_stored: asked again once the transcript was read
+\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:708-716 retire_stored: asked again once the transcript was read
 Judge ==
     /\ auto = "judge" /\ Auto(IF Asked THEN "rest" ELSE "checkout")
     /\ Others /\ UNCHANGED <<world, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:770-851 retire_stored_checkout: only a worktree Momo made, that no tab works in and nobody asks for
+\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:775-859 retire_stored_checkout: only a worktree Momo made, that no tab works in and nobody asks for
 Checkout ==
     /\ auto = "checkout"
     /\ Auto(IF ~own \/ folder = "gone" THEN "rejudge" ELSE IF Tabs # {} \/ Asked THEN "rest" ELSE "claim")
@@ -311,7 +311,7 @@ DropClaim ==
     /\ fence' = "none"
     /\ Others /\ UNCHANGED <<folder, session, removed, mutating, ghosts>>
 
-\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:714-727 retire_stored: asked again after the worktree, then whether a tab holds it
+\* @code native/momo/crates/agentctl/src/agentctl/service/work/retire.rs:717-730 retire_stored: asked again after the worktree, then whether a tab holds it
 Rejudge ==
     /\ auto = "rejudge" /\ Auto(IF Asked \/ Registered # {} THEN "rest" ELSE "begin")
     /\ Others /\ UNCHANGED <<world, ghosts>>

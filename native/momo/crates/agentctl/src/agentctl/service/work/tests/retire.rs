@@ -701,7 +701,9 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
             row("/s/over.jsonl", &at),
             row("/s/words.jsonl", &at),
             row("/s/lost.jsonl", &at),
-            row("/s/nobodys.jsonl", &at)
+            row("/s/nobodys.jsonl", &at),
+            row(&codex_ref("codex-over"), &at),
+            row(&codex_ref("codex-nobodys"), &at)
         ])),
         "storedMessages" => Some(match args["session"]["path"].as_str().unwrap() {
             "/s/words.jsonl" => typed_run(),
@@ -731,6 +733,7 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
         worked.released = status == "canceled";
         finished_item(&control, name, status, worked);
     }
+    finished_item(&control, "native", "done", work("codex-over", "native"));
     let list = async |args: Value| {
         let outcome = control.run("bot1", "momo_sessions", args, None).await;
         assert!(!outcome.is_error, "{}", outcome.text);
@@ -744,7 +747,14 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
             .to_owned()
     };
     let saved = list(json!({ "scope": "stored", "folder": here })).await;
+    // The board has the conversation's own id, the list its journal's ref.
+    let native = codex_ref("codex-over");
     for (name, status, typed) in [
+        (
+            native.as_str(),
+            "is done;",
+            "the user typed nothing into it",
+        ),
         ("over", "is done;", "the user typed nothing into it"),
         ("words", "is done;", "the user typed into it"),
         (
@@ -756,10 +766,9 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
         let row = row_of(&saved, name);
         assert!(row.contains(status) && row.contains(typed), "{name}: {row}");
     }
-    assert!(
-        !row_of(&saved, "nobodys").contains("the user typed"),
-        "{saved}"
-    );
+    for name in ["/s/nobodys", &codex_ref("codex-nobodys")] {
+        assert!(!row_of(&saved, name).contains("the user typed"), "{saved}");
+    }
     let shown = list(json!({ "scope": "app", "folder": here })).await;
     let typing = row_of(&shown, "typing");
     assert!(
@@ -772,26 +781,49 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
     assert!(!all.contains("the user typed"), "{all}");
 }
 
-/// The same for a worker no tab holds any more: its item, an open of it and a message on its way to it.
+/// The same for a worker no tab holds any more: its item, an open of it, a message on its way to it and what the person
+/// typed there in a tab that is closed again. Its transcript is a session file or a native conversation's journal.
 #[tokio::test]
 async fn a_saved_worker_somebody_needs_again_answers_no_to_the_reclaim_under_way() {
-    type Change = fn(&AgentControl, &World);
-    let changes: [(&str, Change); 4] = [
-        ("nothing", |_, _| {}),
-        ("item open again", |control, _| {
+    type Change = fn(&AgentControl, &World, &str, &Path);
+    let changes: [(&str, Change); 6] = [
+        ("nothing", |_, _, _, _| {}),
+        ("typed into and closed", |_, _, _, file| {
+            let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+            std::io::Write::write_all(&mut file, b"typed\n").unwrap();
+        }),
+        ("no transcript any more", |_, _, _, file| {
+            std::fs::remove_file(file).unwrap();
+        }),
+        ("item open again", |control, _, _, _| {
             let reopen = |row: &mut ItemRecord| row.status = "working".into();
             control.items().change("saved", reopen).unwrap();
         }),
-        ("a message owed", |control, _| {
-            owe(control, "/s/saved.jsonl");
+        ("a message owed", |control, _, session, _| {
+            owe(control, session);
         }),
-        ("opened", |_, world| {
-            let opened = tab("again", json!({ "sessionPath": "/s/saved.jsonl" }));
+        ("opened", |_, world, session, _| {
+            let opened = tab("again", json!({ "sessionPath": session }));
             world.change(|world| world["tabs"].as_array_mut().unwrap().push(opened));
         }),
     ];
-    for (what, change) in changes {
+    for ((what, change), native) in changes
+        .into_iter()
+        .flat_map(|change| [(change, false), (change, true)])
+    {
         let root = Scratch::new();
+        let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let (session, listed, file) = if native {
+            let id = cli_journal_id(codex, "codex-saved");
+            let file = root.0.join("agent-journals").join(format!("{id}.jsonl"));
+            ("codex-saved".to_owned(), codex_ref("codex-saved"), file)
+        } else {
+            let file = root.0.join("s/saved.jsonl");
+            let path = file.to_string_lossy().into_owned();
+            (path.clone(), path, file)
+        };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "saved\n").unwrap();
         let repo = root.0.join("repo");
         crate::git::repo_at(&repo);
         let checkout = momo_worktree(&root, &repo, "saved");
@@ -800,15 +832,16 @@ async fn a_saved_worker_somebody_needs_again_answers_no_to_the_reclaim_under_way
         let during: Arc<Mutex<Option<(AgentControl, World)>>> = Arc::default();
         let answers: Arc<Mutex<Vec<(bool, bool)>>> = Arc::default();
         let (rig, heard) = (during.clone(), answers.clone());
+        let named = session.clone();
         let reply = main_of(move |method, args| match method {
-            "stored" => Some(json!([row("/s/saved.jsonl", &checkout)])),
+            "stored" => Some(json!([row(&listed, &checkout)])),
             "storedMessages" => Some(agent_run("Done.\nResult: ok")),
             "removeSafeWorktree" => Some(Value::Null),
             "reclaimWorktree" => {
                 let ask = args["ask"].as_u64().unwrap();
                 let before = crate::reclaim::still(ask);
                 if let Some((control, world)) = &*rig.lock().unwrap() {
-                    change(control, world);
+                    change(control, world, &named, &file);
                 }
                 let after = crate::reclaim::still(ask);
                 heard.lock().unwrap().push((before, after));
@@ -822,17 +855,55 @@ async fn a_saved_worker_somebody_needs_again_answers_no_to_the_reclaim_under_way
             services: super::super::super::host::Services::Desktop,
             ..Caps::default()
         };
-        let (control, _) = rig_files(world.clone(), caps, &retire_files(&root), reply);
+        let files = Files {
+            bots: Some(root.0.join("bots.json")),
+            ..retire_files(&root)
+        };
+        let (control, _) = rig_files(world.clone(), caps, &files, reply);
         let shown = World::new(&control, world);
-        finished_item(&control, "saved", "done", work("/s/saved.jsonl", "gone"));
+        finished_item(&control, "saved", "done", work(&session, "gone"));
         *during.lock().unwrap() = Some((control.clone(), shown));
         control.retire_stored_workers().await;
         settle().await;
         assert_eq!(
             *answers.lock().unwrap(),
             [(true, what == "nothing")],
-            "{what}"
+            "{what}, native {native}"
         );
+    }
+}
+
+/// A saved session somebody opened, wrote to and closed again while it was judged is not deleted either.
+#[tokio::test]
+async fn a_saved_worker_written_to_while_it_is_judged_is_not_deleted() {
+    for written in [false, true] {
+        let root = Scratch::new();
+        let file = root.0.join("saved.jsonl");
+        std::fs::write(&file, "saved\n").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let (listed, home) = (path.clone(), root.0.clone());
+        let deleted: Log = Arc::default();
+        let log = deleted.clone();
+        let reply = main_of(move |method, args| match method {
+            "stored" => Some(json!([row(&listed, &home)])),
+            "storedMessages" => {
+                if written {
+                    std::fs::write(&file, "saved\ntyped\n").unwrap();
+                }
+                Some(agent_run("Done.\nResult: ok"))
+            }
+            "deleteStored" => {
+                log.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            _ => None,
+        });
+        let world = json!({ "enabled": true, "windowOf": { "main0001": "w" },
+                            "tabs": [tab("main0001", json!({ "sessionPath": "/s/boss.jsonl" }))] });
+        let (control, _) = rig_files(world, Caps::default(), &retire_files(&root), reply);
+        finished_item(&control, "saved", "done", work(&path, "gone"));
+        control.retire_stored_workers().await;
+        assert_eq!(deletes(&deleted).is_empty(), written);
     }
 }
 

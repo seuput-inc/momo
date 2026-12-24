@@ -601,9 +601,7 @@ fn reclaimable(
     };
     let installed = (reason == "lockfile-dependencies")
         .then(|| super::saved::install_receipt(&target))
-        .flatten()
-        .and_then(|receipt| receipt.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|since| since.as_secs().cast_signed());
+        .flatten();
     let place = Place {
         worktree: Path::new(root),
         entry: &entry,
@@ -659,8 +657,8 @@ fn drop_confirmed(worktree: &Path, scope: &Scope) {
         if own != checkout && !gone() || processes_in(&[&entry.path()]) {
             continue;
         }
-        // A package's own keys were let go when it was decided.
-        let kept = at::keeps(at, None, Some(i64::MAX), scope);
+        // Nothing dates its install any more, so any key in it keeps it, a package's own too.
+        let kept = at::keeps(at, None, None, scope);
         let kept = kept.or_else(|| Some(at::remove(at, found, scope).err()?.to_string()));
         if let Some(why) = kept {
             eprintln!("[disk-care] kept {}: {why}", entry.path().display());
@@ -1077,6 +1075,8 @@ pub(super) mod tests {
             "notes.DB",
             "notes.db-journal",
             "server.key",
+            ".key",
+            ".PEM",
             ".git",
         ] {
             let work = Tagged::new();
@@ -1104,6 +1104,20 @@ pub(super) mod tests {
         symlink("round", work.tree.join("c/target/round")).unwrap();
         assert_eq!(work.left().await, ["a", "[b]", "c"]);
         assert_eq!(fs::read(shared.join("file")).unwrap(), b"mine");
+
+        // A file on the way holds nothing, not even its own folder.
+        for to in [
+            "debug/app/../app",
+            "debug/app/.",
+            "debug/app/",
+            "debug/app/./",
+        ] {
+            let work = Tagged::new();
+            symlink(to, work.tree.join("[b]/target/link")).unwrap();
+            symlink("debug/./../debug//app", work.tree.join("c/target/link")).unwrap();
+            symlink("debug/", work.tree.join("a/target/link")).unwrap();
+            assert_eq!(work.left().await, ["[b]"], "{to}");
+        }
 
         // Links from one output to another, through a link that stays, go with both.
         let work = Tagged::new();
@@ -1150,6 +1164,7 @@ pub(super) mod tests {
             ("@scope/tls/test/server.PEM", true),
             (".pnpm/tls@1/node_modules/tls/server.pem", true),
             ("private.key", false),
+            (".key", false),
             (".cache/server.pem", false),
             (".pnpm/private.key", false),
             ("@scope/private.key", false),
@@ -1188,6 +1203,25 @@ pub(super) mod tests {
                 assert_eq!(key_file.exists(), !goes || late, "{key}, late {late}");
             }
         }
+    }
+
+    /// A key written later in the very second the install ended is not the install's.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_is_no_part_of_an_install_that_ended_a_moment_before_it() {
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let key = root.join("node_modules/tls/.key");
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, "mine").unwrap();
+        let written = key.metadata().unwrap().modified().unwrap();
+        let keeps = |installed| {
+            let at = (root.as_path(), "node_modules");
+            at::keeps(at, None, Some(installed), &Scope::detached()).is_some()
+        };
+        assert!(!keeps(written + Duration::from_secs(1)));
+        assert!(keeps(written - Duration::from_nanos(1000)));
     }
 
     /// Only the folder a deletion was decided for is one an earlier pass left.
@@ -1240,10 +1274,14 @@ pub(super) mod tests {
         let link = doomed(&work.root, "worker");
         fs::remove_dir_all(&link).unwrap();
         std::os::unix::fs::symlink(&theirs, &link).unwrap();
-        // One with a person's file in it by now.
+        // Ones with a person's file in them by now, a key in a package too.
         let held = doomed(&work.root, "gone");
         fs::write(held.join("app.db"), "mine").unwrap();
+        let keyed = doomed(&work.root, "gone");
+        fs::create_dir(keyed.join("tls")).unwrap();
+        fs::write(keyed.join("tls/server.key"), "mine").unwrap();
         assert!(work.left().await.is_empty());
+        assert!(keyed.join("tls/server.key").exists());
         assert!(!ours.exists());
         assert!(other.exists() && old.exists() && link.is_symlink() && held.exists());
         assert!(theirs.join("target/debug/app").exists());

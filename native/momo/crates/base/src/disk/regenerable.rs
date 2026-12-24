@@ -23,6 +23,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
+use std::io;
 use std::path::Path;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -42,7 +43,8 @@ pub struct Regenerable {
 
 /// What the rules read beyond the tracked files and `check-ignore`: file text, the tag, a bytecode folder.
 pub trait Source {
-    fn read_text(&self, relative: &str) -> Option<String>;
+    /// `NotFound` only when nothing has the name: a file that is there and gives no text is another error.
+    fn read_text(&self, relative: &str) -> io::Result<String>;
     fn cache_dir_tagged(&self, relative: &str) -> bool;
     /// Every file under the directory ends with `.pyc` (false past `BYTECODE_SCAN_LIMIT` entries).
     fn only_bytecode(&self, relative: &str) -> bool;
@@ -137,6 +139,18 @@ const ELSEWHERE: [&str; 12] = [
     "projectdir",
     "root",
     "rootdir",
+];
+/// Options, without their dashes, with which a tool shows something and builds nothing.
+const NO_BUILD: [&str; 9] = [
+    "noemit",
+    "showconfig",
+    "listfilesonly",
+    "init",
+    "all",
+    "help",
+    "h",
+    "version",
+    "v",
 ];
 /// Options known to take the next word. After any other a word can be the folder to build.
 const TAKES_A_WORD: [&str; 8] = [
@@ -505,7 +519,7 @@ impl Tool {
             };
             let option = name.trim_start_matches('-').to_ascii_lowercase();
             let kind = option.split('.').next().unwrap_or_default();
-            if ELSEWHERE.contains(&kind) || self.tsc && option == "noemit" {
+            if ELSEWHERE.contains(&kind) || NO_BUILD.contains(&kind) {
                 return None;
             }
             let next = words.next_if(|next| {
@@ -1048,6 +1062,7 @@ impl<S: Source> Evidence<S> {
     fn depends_on(&self, manifest_path: &str, pkg: &str) -> bool {
         self.source
             .read_text(manifest_path)
+            .ok()
             .and_then(|text| serde_json::from_str::<Manifest>(&text).ok())
             .is_some_and(
                 |manifest| matches!(manifest, Manifest::Object { deps, .. } if deps.contains(pkg)),
@@ -1064,6 +1079,7 @@ impl<S: Source> Evidence<S> {
         let Some(text) = self
             .source
             .read_text(&manifest_path)
+            .ok()
             .filter(|text| !text.is_empty())
         else {
             return Ok(outputs);
@@ -1144,7 +1160,7 @@ impl<S: Source> Evidence<S> {
         let text = self
             .tracked
             .contains(&manifest_path)
-            .then(|| self.source.read_text(&manifest_path))
+            .then(|| self.source.read_text(&manifest_path).ok())
             .flatten()
             .unwrap_or_default();
         let Ok(Manifest::Object { scripts, deps }) = serde_json::from_str(&text) else {
@@ -1204,8 +1220,8 @@ impl<S: Source> Evidence<S> {
     }
 
     /// Where the config of a tool `commanded_outputs` reads says it writes, with the evidence; the inner none: it does
-    /// not say, so the tool's default. None when that is not certain: a config git does not track or beside another one,
-    /// a project `root` of its own, values taken from elsewhere, or an output that is no plain text.
+    /// not say, so the tool's default. None when that is not certain: a config that cannot be read, one git does not
+    /// track or beside another one, a project `root` of its own, values taken from elsewhere, or an output that is no plain text.
     fn settled(&self, tool: &Tool, dir: &str, manifest: &str) -> Option<Option<(String, String)>> {
         let (config, files) = tool.config?;
         let present: Vec<String> = match config {
@@ -1223,13 +1239,14 @@ impl<S: Source> Evidence<S> {
             // `tsc` by itself reads this one.
             Config::JsonOutDir => vec![files[0].to_owned()],
         };
-        let mut found = present
-            .iter()
-            .map(|file| join(dir, file))
-            .filter_map(|path| Some((self.source.read_text(&path)?, path)));
-        let first = found.next();
-        if found.next().is_some() {
-            return None;
+        let mut first = None;
+        for path in present.iter().map(|file| join(dir, file)) {
+            match self.source.read_text(&path) {
+                Ok(_) if first.is_some() => return None,
+                Ok(text) => first = Some((text, path)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
         }
         if matches!(config, Config::Output) {
             let inline = serde_json::from_str::<serde_json::Value>(manifest).ok()?;
@@ -1440,10 +1457,16 @@ pub struct Disk {
 }
 
 impl Source for Disk {
-    fn read_text(&self, relative: &str) -> Option<String> {
-        std::fs::read(under(&self.root, relative))
-            .ok()
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    fn read_text(&self, relative: &str) -> io::Result<String> {
+        let path = under(&self.root, relative);
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            // A link to nothing.
+            Err(error) if error.kind() == io::ErrorKind::NotFound && path.is_symlink() => {
+                Err(io::Error::other(error))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn cache_dir_tagged(&self, relative: &str) -> bool {
@@ -1545,8 +1568,9 @@ mod tests {
     struct Table<'a>(&'a Row);
 
     impl Source for Table<'_> {
-        fn read_text(&self, relative: &str) -> Option<String> {
-            self.0.texts.get(relative).cloned()
+        fn read_text(&self, relative: &str) -> io::Result<String> {
+            let text = self.0.texts.get(relative).cloned();
+            text.ok_or_else(|| io::ErrorKind::NotFound.into())
         }
         fn cache_dir_tagged(&self, relative: &str) -> bool {
             self.0.tagged.iter().any(|tagged| tagged == relative)
@@ -1666,6 +1690,18 @@ mod tests {
             "vite build --outDir --watch notes",
             "vite build -- --outDir notes",
             "tsc --outDir notes --noEmit",
+            // They build nothing.
+            "tsc --outDir notes --showConfig",
+            "tsc --listFilesOnly --outDir notes",
+            "tsc --outDir notes --help",
+            "tsc -h --outDir notes",
+            "tsc --outDir notes --version",
+            "tsc -v --outDir notes",
+            "tsc --init --outDir notes",
+            "tsc --all --outDir notes",
+            "vite build --outDir notes --help",
+            "vite build -h --outDir notes",
+            "vite build -v --outDir notes",
         ] {
             assert!(!script(command, "notes/"), "{command}");
         }
@@ -1749,6 +1785,42 @@ mod tests {
         ));
         // A heading in `.gitignore` is the person's word for a folder, not a tool's.
         assert!(!script("vite build", "notes/"));
+    }
+
+    /// A config that is there and cannot be read is no missing one, which would leave the tool's default.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_nobody_can_read_leaves_the_output_unknown() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let manifest = r#"{"scripts":{"build":"vite build"},"dependencies":{"vite":"1"}}"#;
+        std::fs::write(root.path().join("package.json"), manifest).unwrap();
+        let config = root.path().join("vite.config.ts");
+        let proven = || {
+            let tracked = ["package.json", "vite.config.ts", ".gitignore"];
+            let evidence = Evidence {
+                tracked: tracked.map(str::to_owned).into(),
+                ignored_by: HashMap::from([("dist/".to_owned(), (".gitignore".to_owned(), 1))]),
+                source: Disk {
+                    root: root.path().to_str().unwrap().to_owned(),
+                },
+                strict: true,
+            };
+            evidence.classify(&["dist/".to_owned()]).unwrap()[0].is_some()
+        };
+        assert!(proven());
+        std::fs::write(&config, "export default {}").unwrap();
+        assert!(proven());
+        let mode = |mode| std::fs::set_permissions(&config, PermissionsExt::from_mode(mode));
+        mode(0o000).unwrap();
+        // Root reads everything.
+        assert!(!proven() || std::fs::read(&config).is_ok());
+        std::fs::remove_file(&config).unwrap();
+        symlink("gone.ts", &config).unwrap();
+        assert!(!proven());
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        assert!(!proven());
     }
 
     /// `.next-notes` beside `.next`: the name proves nothing, and neither does a manifest next to somebody's files.

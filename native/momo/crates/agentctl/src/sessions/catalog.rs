@@ -23,6 +23,16 @@ pub fn journal_ref(backend: BackendId, id: &str) -> String {
     format!("{JOURNAL}{backend}:{id}")
 }
 
+/// The file of this computer that holds the saved session `listed` (a session file, or a journal's ref).
+pub(crate) fn transcript_file(profile: Option<&Path>, listed: &str) -> Option<PathBuf> {
+    let Some(reference) = listed.strip_prefix(JOURNAL) else {
+        return Path::new(listed).is_absolute().then(|| listed.into());
+    };
+    let (_, id) = reference.split_once(':')?;
+    let store = JournalStore::new(profile?.join("agent-journals"));
+    store.path_for(id).ok()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Scope {

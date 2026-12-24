@@ -13,6 +13,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::tree::{live, under};
 use crate::git::read::blocking;
@@ -23,8 +24,8 @@ pub(super) struct Candidate {
     /// Relative, `/`-separated, without a slash at its end.
     pub entry: String,
     pub id: at::Id,
-    /// When its install ended, in seconds (`node_modules` alone): a package's own key file is no newer.
-    pub installed: Option<i64>,
+    /// When its install ended (`node_modules` alone): a package's own key file is no newer.
+    pub installed: Option<SystemTime>,
 }
 
 /// The folders of one checkout that may go.
@@ -259,9 +260,10 @@ fn personal(name: &str) -> bool {
         || end.starts_with("db3-")
 }
 
+/// Whether a name is a key's, one that is only the ending (`.key`) too.
 #[cfg(unix)]
 fn key(name: &str) -> bool {
-    let end = Path::new(name).extension().unwrap_or_default();
+    let end = name.rsplit_once('.').map_or("", |(_, end)| end);
     ["pem", "key", "p12", "pfx"]
         .iter()
         .any(|kind| end.eq_ignore_ascii_case(kind))
@@ -312,37 +314,42 @@ impl Place<'_> {
     /// Whether the link at `path` of the checkout ends at something in the checkout. Every name on the way is read:
     /// one that is a link itself can lead out. A link that ends nowhere, or in a circle, proves nothing.
     fn leads_inside(&self, path: &Path, to: &Path) -> bool {
-        use std::path::Component;
+        use std::ffi::{OsStr, OsString};
+        use std::os::unix::ffi::OsStrExt;
         let mut at = path.parent().unwrap_or(Path::new("")).to_owned();
-        let mut ahead: Vec<PathBuf> = Vec::new();
+        let mut ahead: Vec<OsString> = Vec::new();
         let mut links = 0;
-        let mut follow = |to: &Path, at: &mut PathBuf, ahead: &mut Vec<PathBuf>| {
+        // The names as they are written: `Path::components` leaves out a `.` and a slash at the end, which only a folder
+        // may have after it.
+        let mut follow = |to: &Path, at: &mut PathBuf, ahead: &mut Vec<OsString>| {
             links += 1;
-            let to = if to.is_absolute() {
-                let Ok(rest) = to.strip_prefix(self.worktree) else {
+            let mut to = to.as_os_str().as_bytes();
+            if to.starts_with(b"/") {
+                let rest = to.strip_prefix(self.worktree.as_os_str().as_bytes());
+                let Some(rest) = rest.filter(|rest| rest.is_empty() || rest[0] == b'/') else {
                     return false;
                 };
                 *at = PathBuf::new();
-                rest
-            } else {
-                to
-            };
-            ahead.extend(
-                to.components()
-                    .rev()
-                    .map(|part| PathBuf::from(part.as_os_str())),
-            );
+                to = rest;
+            }
+            let names = to.split(|byte| *byte == b'/').rev();
+            ahead.extend(names.map(|name| OsStr::from_bytes(name).to_owned()));
             links <= 40
         };
         if !follow(to, &mut at, &mut ahead) {
             return false;
         }
-        while let Some(part) = ahead.pop() {
-            match part.components().next() {
-                Some(Component::Normal(name)) => at.push(name),
-                Some(Component::ParentDir) if at.pop() => continue,
-                Some(Component::CurDir) => continue,
-                _ => return false,
+        while let Some(name) = ahead.pop() {
+            // Every name is looked for in a folder, `..` too: `app/..` leads nowhere when `app` is a file.
+            let holder = self.now(&at).symlink_metadata();
+            if !holder.is_ok_and(|meta| meta.is_dir()) {
+                return false;
+            }
+            match name.as_bytes() {
+                b"" | b"." => continue,
+                b".." if at.pop() => continue,
+                b".." => return false,
+                _ => at.push(&name),
             }
             let now = self.now(&at);
             let Ok(meta) = now.symlink_metadata() else {
@@ -370,6 +377,7 @@ pub(super) mod at {
     use std::os::fd::OwnedFd;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path, PathBuf};
+    use std::time::{Duration, SystemTime};
 
     use rustix::fs::{
         Access, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat, accessat, fstat, open,
@@ -504,7 +512,7 @@ pub(super) mod at {
     pub fn keeps(
         at: (&Path, &str),
         place: Option<&super::Place>,
-        installed: Option<i64>,
+        installed: Option<SystemTime>,
         scope: &Scope,
     ) -> Option<String> {
         let look = || {
@@ -522,7 +530,7 @@ pub(super) mod at {
 
     struct Look<'a> {
         place: Option<&'a super::Place<'a>>,
-        installed: Option<i64>,
+        installed: Option<SystemTime>,
         scope: &'a Scope,
     }
 
@@ -567,16 +575,27 @@ pub(super) mod at {
 
         /// Whether the key came with a package's install: in the package's own folder, and neither written nor put
         /// there since. A copy can carry an old time of writing, never an old time of change.
+        #[allow(
+            clippy::unnecessary_cast,
+            clippy::cast_possible_wrap,
+            reason = "the nanoseconds are signed on macOS and unsigned on Linux"
+        )]
         fn shipped(&self, dir: &OwnedFd, entry: &Entry, path: &Path) -> io::Result<bool> {
             let Some(installed) = self.installed.filter(|_| super::in_a_package(path)) else {
                 return Ok(false);
             };
             let stat = statat(dir, entry.os(), AtFlags::SYMLINK_NOFOLLOW)?;
-            Ok(
-                entry.kind == FileType::RegularFile
-                    && stat.st_mtime.max(stat.st_ctime) <= installed,
-            )
+            let written = time(stat.st_mtime as i64, stat.st_mtime_nsec as i64);
+            let put = time(stat.st_ctime as i64, stat.st_ctime_nsec as i64);
+            let known = |at: Option<SystemTime>| at.is_some_and(|at| at <= installed);
+            Ok(entry.kind == FileType::RegularFile && known(written) && known(put))
         }
+    }
+
+    /// A file's time as `Metadata::modified` gives it, to the nanosecond; none before 1970, which no install is.
+    fn time(seconds: i64, nanos: i64) -> Option<SystemTime> {
+        let since = Duration::new(seconds.try_into().ok()?, nanos.try_into().ok()?);
+        SystemTime::UNIX_EPOCH.checked_add(since)
     }
 
     /// Deletes the folder `id` and what is in it, following no link.
@@ -648,7 +667,7 @@ pub(super) mod at {
     pub fn keeps(
         _at: (&Path, &str),
         _place: Option<&super::Place>,
-        _installed: Option<i64>,
+        _installed: Option<std::time::SystemTime>,
         _scope: &Scope,
     ) -> Option<String> {
         Some("not read on Windows".to_owned())

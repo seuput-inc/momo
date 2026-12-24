@@ -11,14 +11,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::agentctl::journal::items::{same_local_worker, worker_session_key};
+use crate::agentctl::journal::items::{lists_conversation, same_local_worker, worker_session_key};
 use crate::relock::Relock;
 
 use super::super::AgentControl;
 use super::super::host::canonical_local_path_key;
 use super::super::text::waits;
 use super::super::types::{AgentMessage, ControlTab, StoredSession, TabStatus, WorktreeRef};
-use super::auto::{SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp};
+use super::auto::{
+    FileStamp, SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp,
+};
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
 use crate::sessions::deleted;
@@ -45,20 +47,7 @@ fn lists(listed: &str, session: &str, session_file: Option<&str>) -> bool {
     if let Some(key) = session_file {
         return file_key(listed).as_deref() == Some(key);
     }
-    let Some((name, _)) = listed
-        .strip_prefix("momo-journal:")
-        .and_then(|rest| rest.split_once(':'))
-    else {
-        return false;
-    };
-    deleted::JOURNAL_BACKENDS
-        .iter()
-        .filter(|backend| backend.canonical_name() == name)
-        .filter_map(|backend| {
-            crate::agent::registry::AdapterRegistry::journal_id(*backend, session)
-                .map(|id| crate::sessions::journal_ref(*backend, &id))
-        })
-        .any(|reference| reference == listed)
+    lists_conversation(listed, session)
 }
 
 /// Whether someone is opening the local saved session `session`, or was refused while its worktree was being removed.
@@ -502,6 +491,15 @@ impl AgentControl {
         Some(format!("{}; {typed}", items.join("; ")))
     }
 
+    /// What the saved session's transcript is now: any change of it is a turn somebody had there since, the person's
+    /// too, though its tab is closed again by now. None: no file of this computer that can be read. Quick, never waits:
+    /// the last word before a deletion asks it.
+    fn saved_now(&self, path: &str) -> Option<FileStamp> {
+        let file = crate::sessions::transcript_file(self.bots().profile(), path)?;
+        let meta = std::fs::metadata(file).ok().filter(|meta| meta.is_file())?;
+        Some((meta.len(), meta.modified().ok()?))
+    }
+
     /// Whether a message is still owed to the saved session, by either of its names.
     fn owed_saved(&self, session: &str, path: &str) -> bool {
         self.send_outbox.as_ref().is_some_and(|outbox| {
@@ -650,18 +648,20 @@ impl AgentControl {
     ) -> Judged {
         let session_file = file_key(session);
         let isolated;
-        let (row, history) = match rows
+        // `read`: the transcript as it was before it is read below.
+        let (row, history, read) = match rows
             .iter()
             .find(|row| lists(&row.path, session, session_file.as_deref()))
         {
-            Some(row) => (row, None),
+            Some(row) => (row, None, self.saved_now(&row.path)),
             None => {
+                let read = self.saved_now(session);
                 let Some((row, messages)) = crate::sessions::ipc::isolated_worker(session).await
                 else {
                     return Judged::Later;
                 };
                 isolated = row;
-                (&isolated, Some(messages))
+                (&isolated, Some(messages), read)
             }
         };
         if self.host.state().deleted_at_path(&row.path, None).is_some()
@@ -706,12 +706,16 @@ impl AgentControl {
             return Judged::Later;
         }
         // Its owner may have reopened the item, or someone the session, while the transcript was read, and again while
-        // git was asked. An open that the removal refused leaves no tab for `held` to find.
-        let kept = || !finished() || wanted(session) || wanted(&row.path);
+        // git was asked. An open that the removal refused leaves no tab for `held` to find, and neither does one that was
+        // closed again: its transcript tells.
+        let kept = || {
+            !finished() || wanted(session) || wanted(&row.path) || self.saved_now(&row.path) != read
+        };
         if kept() {
             return Judged::Held;
         }
-        if !self.retire_stored_checkout(session, row, || !kept()).await {
+        let checkout = self.retire_stored_checkout(session, row, read, || !kept());
+        if !checkout.await {
             return Judged::Later;
         }
         if kept() {
@@ -767,10 +771,12 @@ impl AgentControl {
     /// open tab works in it, or git cannot read it now, it stays and so does the session. Any other folder (none, a
     /// plain one, a main checkout, the person's own linked worktree) is never touched: the session goes alone.
     /// `free`: whether the item is still over and nobody opens the session, asked again just before git removes anything.
+    /// `read`: the transcript as it was judged.
     async fn retire_stored_checkout(
         &self,
         session: &str,
         row: &StoredSession,
+        read: Option<FileStamp>,
         free: impl Fn() -> bool,
     ) -> bool {
         if row.cwd.is_empty() {
@@ -845,6 +851,8 @@ impl AgentControl {
                     && !wanted(&path)
                     && !held(&control.host.state().tabs, None, &session, None)
                     && !control.owed_saved(&session, &path)
+                    && read.is_some()
+                    && control.saved_now(&path) == read
             });
         }
         removed
