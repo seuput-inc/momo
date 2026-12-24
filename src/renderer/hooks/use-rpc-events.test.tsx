@@ -1161,6 +1161,16 @@ describe("useRpcEvents context usage sync", () => {
 			expect(session.getState().sidecarError).toBeNull();
 		});
 
+		/** The session's page holds the row the guess showed. */
+		function answerPage(commandForTab: ReturnType<typeof installTabRoutedMockOmp>["commandForTab"]) {
+			const original = commandForTab.getMockImplementation()!;
+			const rows = [{ role: "user", content: "Last known row", timestamp: 1, entryId: "e1" }];
+			commandForTab.mockImplementation((tabId, command) =>
+				command.type === "get_transcript_page"
+					? Promise.resolve(success({ messages: rows, totalMessages: 1 }))
+					: original(tabId, command),
+			);
+		}
 		/** A tab whose rows are a snapshot's guess ("Updating…"), as a relaunch or a re-opened session paints them. */
 		function seedSnapshotRows(tabId: string) {
 			const messages = sessionRuntimeStore<MessagesStore>(tabId, "messages")!;
@@ -1179,6 +1189,7 @@ describe("useRpcEvents context usage sync", () => {
 			await flush();
 			// The host's omp came back (a restart, a re-attach): its rows are the guess until its `ready` reads them.
 			const messages = seedSnapshotRows("t-lost-check");
+			answerPage(commandForTab);
 			let failures = 1;
 			failGetState(commandForTab, () => failures-- > 0);
 			emitTabStatus({ status: "ready", cwd: "/alpha" }, "t-lost-check");
@@ -1198,6 +1209,7 @@ describe("useRpcEvents context usage sync", () => {
 			// The hydration landed, then the rows went back to a guess with no read left to replace them (a read the
 			// lost link took, superseded by a restart that was never asked again).
 			const messages = seedSnapshotRows("t-stuck-rows");
+			answerPage(commandForTab);
 			const pagesBefore = commandForTab.mock.calls.filter(([, c]) => c.type === "get_transcript_page").length;
 			await elapse(30);
 			await flush();
@@ -1250,6 +1262,7 @@ describe("useRpcEvents context usage sync", () => {
 			// no `ready` reaches the full status channel, so nothing but the probe can ask for the lost read again.
 			session.getState().setStatus("ready", "/alpha");
 			const messages = seedSnapshotRows("t-no-ready-push");
+			answerPage(commandForTab);
 			await elapse(30);
 			await flush();
 			await flush();
@@ -1347,6 +1360,36 @@ describe("useRpcEvents context usage sync", () => {
 			// The new run counts from zero, so a second miss of its own still shows the banner.
 			await ready();
 			expect(session.getState().sidecarError).toBe(translate("events.sidecarNoResponse"));
+		});
+
+		it("keeps a saved session's rows on screen while its agent starts anew, until the new one's page is here (#1009)", async () => {
+			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+			seedReadyTab("t-crashed");
+			useTabsStore.setState(state => ({
+				tabs: state.tabs.map(tab => (tab.id === "t-crashed" ? { ...tab, sessionPath: "/s/a.jsonl" } : tab)),
+			}));
+			await mount(<RpcEventsProbe heartbeatMs={60_000} />);
+			await flush();
+			const messages = sessionRuntimeStore<MessagesStore>("t-crashed", "messages")!;
+			answerPage(commandForTab);
+			emitTabStatus({ status: "ready", cwd: "/alpha" }, "t-crashed");
+			await flush();
+			await flush();
+			expect(messages.getState()).toMatchObject({ historyRead: true, restoredAt: null });
+			let blank = false;
+			const off = messages.subscribe(state => {
+				blank ||= state.messages.length === 0;
+			});
+			emitTabStatus({ status: "starting", cwd: "/alpha" }, "t-crashed");
+			await flush();
+			expect(messages.getState().restoredAt).not.toBeNull();
+			emitTabStatus({ status: "ready", cwd: "/alpha" }, "t-crashed");
+			await flush();
+			await flush();
+			off();
+			expect(blank).toBe(false);
+			expect(messages.getState().restoredAt).toBeNull();
+			expect(messages.getState().messages.map(message => message.entryId)).toEqual(["e1"]);
 		});
 
 		it("does not count a boot check the earlier run never answered against the new one (#877)", async () => {

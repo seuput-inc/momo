@@ -1342,7 +1342,7 @@ mod tests {
                     return Err(invalid());
                 }
                 match method {
-                    "sessions.list_directory" => return Ok(json!([{"path":file, "cwd":root.join("project"),"id":"01a27200-0000-7000-8000-000000000001"}])),
+                    "sessions.row" => return Ok(json!([{"path":file, "cwd":root.join("project"),"id":"01a27200-0000-7000-8000-000000000001"}])),
                     "sessions.messages" => return Ok(json!([{"role":"assistant","content":"Result: ok"}])),
                     "sessions.delete" => {},
                     _ => panic!("unexpected {method}"),

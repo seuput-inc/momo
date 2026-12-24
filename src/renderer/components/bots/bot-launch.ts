@@ -15,6 +15,7 @@ import { type BotIdentity, botChatTarget, findBotChatTab, replacementChat } from
 import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
+import { storedTail } from "../../lib/stored-tail";
 import { syncBotFeed, useBotsStore } from "../../stores/bots";
 import { sessionPathOptionsForDevice, useRemoteStore } from "../../stores/remote";
 import { focusSessionTab, type SessionTab, useTabsStore } from "../../stores/tabs";
@@ -277,6 +278,10 @@ export async function openBotChat(
 		await focusSessionTab(tabId);
 	} else {
 		const previous = requested && replacementChat(listed, requested, pathOptions);
+		// Its last rows are read beside the open, as any saved session's are (stores/tabs.ts `openTab`). A worker listed
+		// under the bot is not its chat: `openTab` reads that one itself.
+		const shown = target ? target.registered : home;
+		if (shown) void storedTail(shown, bot.device, bot.id);
 		const where = bot.device ? { device: bot.device } : localBot && !previous ? { localBot: bot.id } : {};
 		tabId = await tabs.openTab(
 			requested
@@ -289,7 +294,7 @@ export async function openBotChat(
 							? { botHome: { id: bot.id, rotate: false } }
 							: {}),
 					}
-				: { cwd, botHome: { id: bot.id, rotate }, ...where },
+				: { cwd, botHome: { id: bot.id, rotate }, ...where, ...(home && !held ? { expects: home } : {}) },
 		);
 	}
 	if (tabId) {

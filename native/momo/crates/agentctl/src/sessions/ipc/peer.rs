@@ -281,8 +281,12 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
             });
         }
         "sessions.messages" | "sessions.tail" => {
-            let tail = method == "sessions.tail";
-            return messages(ctx.clone(), path, hidden(&ctx)?, tail).await;
+            let read = if method == "sessions.tail" {
+                Read::Tail(params["botId"].as_str())
+            } else {
+                Read::Whole
+            };
+            return messages(ctx.clone(), path, hidden(&ctx)?, read).await;
         }
         "sessions.delete" if params["botCleanup"] == true => {
             delete_bot_session(ctx, params).await?;

@@ -515,7 +515,10 @@ fn stored_transcript(ctx: IpcContext, args: Vec<Value>, tail: bool) -> Handled {
             .as_str()
             .ok_or_else(|| Fault::new("port_error", "A session path is required."))?;
         if let Some(device) = device(payload) {
-            let params = serde_json::json!({"sessionPath": path});
+            let mut params = serde_json::json!({"sessionPath": path});
+            if let Some(bot) = payload["botId"].as_str().filter(|_| tail) {
+                params["botId"] = json!(bot);
+            }
             let method = if tail {
                 "sessions.tail"
             } else {
@@ -525,16 +528,31 @@ fn stored_transcript(ctx: IpcContext, args: Vec<Value>, tail: bool) -> Handled {
                 crate::remote::devices::host_call::request(device, method, params, None).await?,
             ));
         }
-        messages(ctx, path, vec![], tail).await.map(Some)
+        let read = if tail {
+            Read::Tail(payload["botId"].as_str())
+        } else {
+            Read::Whole
+        };
+        messages(ctx, path, vec![], read).await.map(Some)
     })
+}
+
+enum Read<'a> {
+    Whole,
+    /// The newest rows for a pick, of the named bot's chat when a bot's is picked.
+    Tail(Option<&'a str>),
 }
 
 async fn messages(
     ctx: IpcContext,
     path: &str,
     hidden: Vec<String>,
-    tail: bool,
+    read: Read<'_>,
 ) -> Result<Value, Fault> {
+    let (tail, bot) = match read {
+        Read::Whole => (false, None),
+        Read::Tail(bot) => (true, bot),
+    };
     // Only the hosted-tab registry owns transient live aliases. It supplies
     // a path, never transcript contents and never the trusted storage root.
     let owned;
@@ -574,7 +592,7 @@ async fn messages(
             ));
         };
         let input = serde_json::from_value(
-            json!({"profile":profile,"bots":bots,"sessionRef":path, "hidden":hidden}),
+            json!({"profile":profile,"bots":bots,"sessionRef":path, "hidden":hidden, "bot":bot}),
         )
         .map_err(Fault::invalid_params)?;
         return super::blocking(move || {
@@ -602,6 +620,14 @@ async fn messages(
     let Some(index) = lifecycle::stock_index(index, ctx.user_data.as_deref(), &path)? else {
         return Ok(answer(vec![]));
     };
+    if tail && let Some(root) = index.sessions_root.clone() {
+        let journal = PathBuf::from(&path);
+        if let Some(rows) =
+            super::blocking(move || Ok(super::stored::tail(&root, &journal))).await?
+        {
+            return Ok(json!({"sessionPaths":[file],"messages":rows}));
+        }
+    }
     let method = if tail {
         "sessions.tail"
     } else {
@@ -1193,10 +1219,10 @@ pub(super) mod tests {
         let mut owner = ctx();
         owner.user_data = Some(profile.clone());
         let previous = INDEX.relock().replace(config);
-        let hidden = messages(owner.clone(), &a, vec![a.clone()], false).await;
-        let hidden_tail = messages(owner.clone(), &a, vec![a.clone()], true).await;
-        let tail = messages(owner.clone(), &b, vec![], true).await;
-        let visible = messages(owner, &b, vec![], false).await;
+        let hidden = messages(owner.clone(), &a, vec![a.clone()], Read::Whole).await;
+        let hidden_tail = messages(owner.clone(), &a, vec![a.clone()], Read::Tail(None)).await;
+        let tail = messages(owner.clone(), &b, vec![], Read::Tail(None)).await;
+        let visible = messages(owner, &b, vec![], Read::Whole).await;
         let removed = worker_delete(&profile, json!({"sessionPath":b})).await;
         *INDEX.relock() = previous;
         assert_eq!(shown["listed"].as_array().unwrap().len(), 2);
@@ -1213,6 +1239,43 @@ pub(super) mod tests {
         removed.unwrap();
         assert!(PathBuf::from(a).exists());
         assert!(!PathBuf::from(b).exists());
+    }
+
+    /// The stock helper takes most of a second to start and shares one event loop with a scan of every session.
+    #[tokio::test]
+    async fn a_saved_omp_session_opens_without_the_stock_helper() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap();
+        let root = profile.join("sessions");
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        let file = root.join("project/chat.jsonl");
+        let header = json!({"type":"session","version":3,"id":"chat","cwd":profile});
+        let row = json!({"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T03:04:05.678Z",
+            "message":{"role":"user","content":"saved"}});
+        std::fs::write(&file, format!("{header}\n{row}\n")).unwrap();
+        let file = file.display().to_string();
+        let previous = INDEX.relock().replace(Binding {
+            profile: Some(profile.clone()),
+            sessions_root: Some(root),
+            stock_request: Some(|method, _| panic!("asked stock for {method}")),
+            ..Default::default()
+        });
+        let mut owner = ctx();
+        owner.user_data = Some(profile.clone());
+        let rows = messages(owner.clone(), &file, vec![], Read::Tail(None)).await;
+        let folder = stored_folder(&owner, &file).await;
+        *INDEX.relock() = previous;
+        assert_eq!(
+            rows.unwrap(),
+            json!({"sessionPaths":[file],"messages":[{"role":"user","content":"saved"}]})
+        );
+        let folder = folder.unwrap();
+        assert_eq!(folder["folder"], json!(profile));
+        assert_eq!(
+            (&folder["id"], &folder["missing"]),
+            (&json!("chat"), &json!(false))
+        );
     }
 
     /// A model switch goes on in a new journal while the sidebar keeps the first one's reference: the stored rows are
@@ -1253,8 +1316,8 @@ pub(super) mod tests {
         let mut owner = ctx();
         owner.user_data = Some(profile.clone());
         let reached = opening_row(owner.clone(), &before).await;
-        let read = messages(owner.clone(), &before, vec![], true).await;
-        let hidden = messages(owner, &before, vec![after.clone()], true).await;
+        let read = messages(owner.clone(), &before, vec![], Read::Tail(None)).await;
+        let hidden = messages(owner, &before, vec![after.clone()], Read::Tail(None)).await;
         *INDEX.relock() = previous;
         assert_eq!(reached.unwrap()["path"], after);
         let read = read.unwrap();
@@ -1292,7 +1355,7 @@ pub(super) mod tests {
             profile: Some(profile.into()),
             sessions_root: Some(default),
             stock_request: Some(|method, params| {
-                assert_eq!(method, "sessions.list_directory");
+                assert_eq!(method, "sessions.row");
                 let file = Path::new(params["sessionPath"].as_str().unwrap());
                 let root = Path::new(params["sessionsRoot"].as_str().unwrap());
                 if !file.starts_with(root) {

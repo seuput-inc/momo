@@ -57,6 +57,11 @@ export interface SessionRuntime {
 	stores: Map<RuntimeStoreKey, StoreApi<unknown>>;
 	/** A process restart may allocate a new ID for an unpersisted session. */
 	recovering?: boolean;
+	/**
+	 * The conversation the reference this tab was opened by led to when its stored rows were read, by every name its
+	 * host gave it: what a session main names later is told from (`tabSessionChanged`), however long that takes.
+	 */
+	readAs?: { sessionPaths: string[]; device?: string };
 }
 
 export const SessionRuntimeContext = createContext<SessionRuntime | null>(null);
