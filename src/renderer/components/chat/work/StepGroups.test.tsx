@@ -261,6 +261,78 @@ describe("StepGroups", () => {
 		expect(peek()).toEqual(["c"]);
 	});
 
+	it.each<[string, Record<string, string>, string, string?]>([
+		["the only started call of its tool", { a: "bash" }, "Allow tool: bash\nCommand: a"],
+		["the one of two started calls whose command it shows", { a: "bash", b: "bash" }, "Allow tool: bash\nCommand: a"],
+		["the queued call of its tool before a started one", { a: "Bash", c: "bash" }, "Allow tool: bash", "a"],
+		["the call whose command it shows under another tool name", { a: "bash" }, "Allow tool: command\na\nin /repo"],
+	])("keeps %s whole beside a queued call of another tool", async (_case, tools, title, queued = "f") => {
+		const ids = ["a", "b", "c", "d", "e", "f"];
+		const name = (id: string) => tools[id] ?? "read_file";
+		const input = (id: string) => (name(id) === "read_file" ? { path: id } : { command: id });
+		const history = ids.map(id => assistant([call(id, name(id), input(id))]));
+		await mount(
+			history,
+			ids.map(id => [id, entry(name(id), input(id), id === queued ? "pending" : id === "f" ? "done" : "running")]),
+		);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		await ask(title);
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
+	});
+
+	it("falls back to the first queued call when no call fits the request", async () => {
+		const ids = ["a", "b", "c", "d", "e"];
+		const history = ids.map(id => assistant([call(id, "read_file", { path: id })]));
+		await mount(
+			history,
+			ids.map(id => [id, entry("read_file", { path: id }, id === "a" ? "pending" : "running")]),
+		);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups messages={history} preview />
+				</I18nProvider>,
+			),
+		);
+		await ask("Allow tool: deploy");
+		expect(cards()).toEqual(["c", "a", "d", "e"]);
+		expect(peek()).toEqual(["c"]);
+	});
+
+	it.each([4, 5])("keeps a started call that asks for approval whole among %i arriving ones", async count => {
+		const history = [assistant([call("a", "read_file", { path: "a" })])];
+		const arriving = ["s", "t", "u", "v", "w"].slice(0, count);
+		const name = (id: string) => (id === "s" ? "bash" : "read_file");
+		// A saved call of another tool waits its turn: it is not the one asked about.
+		await mount(history, [
+			["a", entry("read_file", { path: "a" }, "pending")],
+			...arriving.map((id): [string, ToolEntry] => [id, entry(name(id), { command: id }, "running")]),
+		]);
+		await ask("Allow tool: bash\nCommand: s");
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<StepGroups
+						messages={history}
+						preview
+						appendOnly
+						liveCards={arriving.map(id => ({ id, name: name(id), args: { command: id } }))}
+					/>
+				</I18nProvider>,
+			),
+		);
+		const rest = arriving.slice(-3);
+		expect(cards()).toEqual([rest[0], "s", ...rest.slice(1)]);
+		expect(peek()).toEqual([rest[0]]);
+	});
+
 	it("never gives the approval's place or its whole row to calls still arriving", async () => {
 		const history = [assistant([call("a", "bash", { command: "a" })])];
 		const arriving = ["s", "t", "u", "v", "w"];

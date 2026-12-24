@@ -311,48 +311,80 @@ export type LiveCard = { id: string; name: string; args: Record<string, unknown>
 // sees that the run has more steps than the preview.
 const PREVIEW_ROWS = 3;
 
+const rowCallKeys = (row: StepRow) => (row.kind === "intent" ? row.callKeys : itemCallKeys(row));
+
+/**
+ * The call an approval asks about, among a preview's saved and arriving calls. The request carries no call id, only
+ * the title "Allow tool: <name>" with what it allows on the lines below. A call of that tool whose own argument stands
+ * there is surest, then the first queued call of that tool, then the first running one (omp asks once a call has
+ * started). Some backends name the tool otherwise than its call, so an argument counts by itself too. A queued call of
+ * another tool is the last guess.
+ */
+function askedCall(title: string, keys: readonly string[], live: ReadonlyMap<string, ToolEntry>): string | undefined {
+	const [head = "", ...details] = title.split("\n");
+	const tool = head.slice(APPROVAL_TITLE_PREFIX.length).trim().toLowerCase();
+	const said = `\n${details.join("\n")}\n`;
+	let asked: string | undefined;
+	let best = 0;
+	for (const key of keys) {
+		const entry = live.get(key);
+		if (entry?.status !== "pending" && entry?.status !== "running") continue;
+		const queued = entry.status === "pending";
+		const named = entry.toolName.toLowerCase() === tool;
+		// A whole line, or what follows a "Command: " label.
+		const stated = Object.values(entry.args).some(
+			value =>
+				typeof value === "string" &&
+				value.trim() !== "" &&
+				(said.includes(`\n${value.trim()}\n`) || said.includes(`: ${value.trim()}\n`)),
+		);
+		const rank = named ? (stated ? 5 : queued ? 4 : 3) : stated ? 2 : queued ? 1 : 0;
+		if (rank > best) {
+			best = rank;
+			asked = key;
+		}
+	}
+	return asked;
+}
+
 /** Keep running rows (including grouped calls) first, then fill with recent results.
  * Select by priority but render in the original order. Streaming cards already have their slots.
  * `limit` includes the cut row. When the rows fill it, the one that matters least leads, whatever its place in the
- * run. `waiting` is the row an approval holds, which always gets a slot and never the cut one.
- * `approval` is the tool the person is asked about, or null. */
+ * run. `asked` is the call an approval holds (`askedCall`): its row, `waiting`, always gets a slot, never the cut one. */
 function previewRows(
 	grouped: StepRow[],
 	live: ReadonlyMap<string, ToolEntry>,
-	approval: string | null,
+	asked: string | undefined,
 	limit: number,
 	streaming: number,
 	showIdle: boolean,
 ) {
-	let active: number[] = [];
+	const active: number[] = [];
 	const finished: number[] = [];
 	let pending: number | undefined;
-	let asking: number | undefined;
+	let waiting: number | undefined;
 	for (const [index, row] of grouped.entries()) {
 		if (row.kind === "message" && row.thinkingOnly) continue;
 		if (!live.size) {
 			finished.push(index);
 			continue;
 		}
-		const keys = row.kind === "intent" ? row.callKeys : itemCallKeys(row);
+		const keys = rowCallKeys(row);
 		let running = false;
 		let queued = 0;
 		for (const key of keys) {
-			const entry = live.get(key);
-			if (entry?.status === "running") {
-				running = true;
-				if (entry.toolName === approval) asking ??= index;
-			}
-			if (entry?.status === "pending") queued++;
+			const status = live.get(key)?.status;
+			if (status === "running") running = true;
+			if (status === "pending") queued++;
 		}
 		if (queued) pending ??= index;
-		if (running) active.push(index);
-		else if (!(approval !== null && index === pending) && (!queued || queued < keys.length)) finished.push(index);
+		if (asked !== undefined && keys.includes(asked)) waiting = index;
+		else if (running) active.push(index);
+		else if (!queued || queued < keys.length) finished.push(index);
 	}
 	// An approval can block the next call even while other tools run, in the same row too, so its row is the last to give
-	// up its slot. omp asks once the call has started: with no call queued, the running one of that tool is meant.
-	const waiting = approval === null ? undefined : (pending ?? asking);
-	if (waiting !== undefined) active = [...active.filter(index => index !== waiting), waiting];
+	// up its slot.
+	if (waiting !== undefined) active.push(waiting);
 	// Before tool_execution_start, keep the first queued call even after a message or error.
 	else if (pending !== undefined && !active.length && !streaming) active.push(pending);
 	// An idle gap takes one slot even before the model sends reasoning text.
@@ -412,24 +444,26 @@ export const StepGroups = memo(function StepGroups({
 	const grouped = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
 	const live = useToolsStore(state => (preview ? state.liveTools : null));
 	const approval = useExtensionUiStore(state =>
-		preview && awaitedInput(state) === "approval"
-			? (state.pendingRequests
-					.find(isApprovalRequest)
-					?.title.slice(APPROVAL_TITLE_PREFIX.length)
-					.split("\n", 1)[0] ?? null)
-			: null,
+		preview && awaitedInput(state) === "approval" ? state.pendingRequests.find(isApprovalRequest)?.title : undefined,
 	);
 	// A reply takes over the progress cue, but without tools the reasoning row is still
 	// the whole preview. Keep its disclosure mounted through the first reply token.
 	const previewTools =
 		(mode !== null && mode !== "progress") ||
 		(preview && (liveCards.length > 0 || grouped.some(row => row.kind !== "message")));
+	const asked = useMemo(
+		() =>
+			approval !== undefined && live
+				? askedCall(approval, [...grouped.flatMap(rowCallKeys), ...liveCards.map(card => card.id)], live)
+				: undefined,
+		[approval, grouped, live, liveCards],
+	);
 	const { rows, between, waiting } = useMemo(
 		() =>
 			previewTools && live
-				? previewRows(grouped, live, approval, limit, liveCards.length, mode === "tools")
+				? previewRows(grouped, live, asked, limit, liveCards.length, mode === "tools")
 				: { rows: grouped, between: false, waiting: undefined },
-		[grouped, live, previewTools, approval, liveCards.length, limit, mode],
+		[grouped, live, previewTools, asked, liveCards.length, limit, mode],
 	);
 	const stageCall = useStageCall();
 	const last = rows.at(-1);
@@ -466,10 +500,7 @@ export const StepGroups = memo(function StepGroups({
 		add("live:thinking", <ReasoningRow live liveLabel={t("chat.thinking.live")} />);
 	}
 	// A call still arriving can be the one waiting too. The oldest card then gives up its place, not the waiting one.
-	const waitingCard =
-		approval !== null && waiting === undefined
-			? streaming.find(card => live?.get(card.id)?.status === "pending")
-			: undefined;
+	const waitingCard = waiting === undefined ? streaming.find(card => card.id === asked) : undefined;
 	let cards = preview ? streaming.slice(rows.length - limit) : streaming;
 	if (waitingCard && !cards.includes(waitingCard)) cards = [waitingCard, ...cards.slice(1)];
 	for (const card of cards) {
