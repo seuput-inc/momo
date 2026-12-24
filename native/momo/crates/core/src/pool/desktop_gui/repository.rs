@@ -2278,6 +2278,55 @@ mod tests {
         .unwrap();
         assert_eq!(worker["branch"], "momo/agent/worker-tree");
         assert_eq!(worker["setupPending"], true);
+        // Another checkout's dependencies come along, whichever way the worktree is made.
+        #[cfg(target_os = "macos")]
+        {
+            let write = |file: &str, text: &str| {
+                let path = dir.path().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            write("Cargo.toml", "[package]\nname = \"app\"\n");
+            write(".gitignore", "target/\n");
+            crate::git::sh(dir.path(), &["add", "Cargo.toml", ".gitignore"]);
+            crate::git::sh(
+                dir.path(),
+                &[
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "commit",
+                    "-qm",
+                    "crate",
+                ],
+            );
+            write("target/CACHEDIR.TAG", "tag");
+            write("target/debug/.cargo-lock", "");
+            write("target/debug/build/serde/0a/out/lib", "built");
+            std::fs::remove_file(dir.path().join(".momo").join(script)).unwrap();
+            let built = "target/debug/build/serde/0a/out/lib";
+            let input = |name: &str| {
+                json!({"type":"worker", "name":name, "branchPrefix":"momo/agent/",
+                "baseCwd":cwd, "baseRef":"HEAD"})
+            };
+            let made = checkout::create(&events, &input("cached"), vec![])
+                .await
+                .unwrap();
+            assert_eq!(made["buildCache"][0]["profile"], "target/debug");
+            assert!(
+                Path::new(made["path"].as_str().unwrap())
+                    .join(built)
+                    .is_file()
+            );
+            let cmd = json!({"type":"worktree_create","name":"sheet","prepare":false});
+            let made = create(&events, cwd, &cmd, vec![]).await.unwrap();
+            let tree = Path::new(made["path"].as_str().unwrap());
+            assert!(!tree.join("target").exists());
+            let prepared = prepare(&events, cwd, &json!({"path":tree})).await.unwrap();
+            assert_eq!(prepared["buildCache"][0]["profile"], "target/debug");
+            assert!(tree.join(built).is_file());
+        }
         assert!(worker.get("setup").is_none());
         assert_eq!(
             checkout_primary(cwd, &worker).await.unwrap(),

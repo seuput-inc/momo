@@ -8,6 +8,7 @@
 //! - `momo heavy hold [--all]`: prints `held <slots> pid <pid>` or `held reused` and waits for stdin to close.
 //!   Without a slot or an inherited hold, it prints `unlimited` and exits.
 //! - `momo check [--full] [--light] [--release] [--] CMD [ARG…]`, `check status|attach|cancel`: see `check.rs`.
+//! - `momo check affected [BASE] [--run] [--dependents] [--json]`: the tests a change reaches, see `affected.rs`.
 //! - `momo checks wait [ID]`, `checks status`: see `board.rs`.
 
 use std::io::{self, BufRead, Write};
@@ -135,13 +136,14 @@ pub const LOCAL_SPECS: &[LocalSpec] = &[
     },
     LocalSpec {
         name: "check",
-        usage: "check [--full] [--light] [--release] [--] CMD [ARG...] | check status [ID] [--all] [--json] | check attach [ID] | check cancel ID",
+        usage: "check [--full] [--light] [--release] [--] CMD [ARG...] | check status [ID] [--all] [--json] | check attach [ID] | check cancel ID | check affected [BASE] [--run] [--dependents] [--json]",
         summary: "Run a test suite or check, reusing only results whose inputs are unchanged.",
         forms: &[
             command_form("", &["CMD", "[ARG...]"], &["full", "light", "release"]),
             form("status", &["[ID]"], &["all", "json"]),
             form("attach", &["[ID]"], &[]),
             form("cancel", &["ID"], &[]),
+            form("affected", &["[BASE]"], &["run", "dependents", "json"]),
         ],
         exit_codes: &[
             ("0", "passed"),
@@ -154,6 +156,8 @@ pub const LOCAL_SPECS: &[LocalSpec] = &[
             "`check [--full] [--light] [--release] [--] CMD [ARG...]`: run a test suite or check, reusing only results\n",
             "            whose inputs are unchanged; survives Momo restarts. `check status [ID] [--all] [--json]`,\n",
             "            `check attach [ID]`, `check cancel ID`.\n",
+            "            `check affected [BASE] [--run] [--dependents] [--json]` picks the tests this checkout's changes since\n",
+            "            BASE reach (cargo -p, vitest related, jest, pytest, go test); --run runs each as a check.\n",
         ),
     },
     LocalSpec {
@@ -392,6 +396,12 @@ fn check_command(parsed: &Parsed) -> i32 {
         }
         "attach" => crate::check::attach(parsed.positional(0)),
         "cancel" => crate::check::cancel(parsed.positional(0).unwrap_or_default()),
+        "affected" => crate::affected::command(
+            parsed.positional(0),
+            parsed.has("run"),
+            parsed.has("dependents"),
+            parsed.has("json"),
+        ),
         _ => crate::check::start(crate::check::Start {
             argv: parsed.positionals.clone(),
             full: parsed.has("full"),

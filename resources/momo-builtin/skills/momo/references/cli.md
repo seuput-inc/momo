@@ -12,6 +12,7 @@ Commands: `device list` (paired computers and connection status), `repo list` (r
 - `--caller NAME` (or `MOMO_CALLER`) labels the outside caller; it does not authenticate a session.
 - Unsure of a command or flag? `momo agent-context --json` lists every command, flag, positional and scope from the parser itself (plus the running app's actions and devices when it answers); `momo skills get momo --reference cli` prints this guide. Neither needs Momo running.
 - With `--json`, a refusal reads `{"ok":false,"error":{"code","message","reason","nextSteps":[{"argv","why"}]}}`: every failure has this one shape, `reason` tells `app_not_running`, `control_off`, `socket_denied`, `unknown_command`, `bad_arguments`, `agent_blocked`, `ambiguous_selector` and the input refusals (`input_too_large` over 1 MiB, `unreadable_input`, `not_text`, `empty_input`, `bad_stdin_json`) apart, and `argv` is the next command to run as is. An input is refused before anything reaches Momo.
+- `momo check affected [BASE] [--run] [--dependents] [--json]` works without Momo running: the test commands this checkout's changes since BASE (default: the closest integration branch) reach. What it leaves out is named in its answer.
 
 ## Native MCP and skills
 

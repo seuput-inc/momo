@@ -1,6 +1,8 @@
 //! What keeps long checks from eating hours: the computer's heavy slots (`heavy`), checks that rerun only what their
-//! changed inputs require and survive a restart (`check`), and the local commands of the `momo` CLI (`cli`).
+//! changed inputs require and survive a restart (`check`), the tests a change reaches (`affected`), and the local
+//! commands of the `momo` CLI (`cli`).
 
+mod affected;
 mod board;
 pub mod check;
 pub mod cli;

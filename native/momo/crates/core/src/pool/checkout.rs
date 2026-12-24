@@ -265,6 +265,11 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
     if preparation == Preparation::Separate {
         return Ok(made);
     }
+    // After the lease: it only reads the other checkouts and never waits for one, so it holds no other create.
+    let cache = git::build_cache::clone_into(&git, input(&made["path"])?).await;
+    if !cache.is_empty() {
+        made["buildCache"] = json!(cache);
+    }
     let tree = input(&made["path"])?;
     if preparation == Preparation::Worker {
         if git::seed::find_hook(primary, tree, SCRIPT).is_some() {
@@ -291,8 +296,14 @@ pub async fn prepare(events: &Events, args: &Value) -> Result<Value, Fault> {
     let runner = runner().await?;
     let params = json!({"git":git_input(&runner),"primary":primary,"target":tree,"budgetMs":runner.timeout_ms,"admit":true,"waitId":args["requestId"]});
     let seed = call(events, "git.worktreeSeed", params).await?;
-    let setup = setup(&Git::new(runner, Scope::detached()), primary, tree, false).await?;
-    Ok(json!({"seed":seed,"setup":setup}))
+    let git = Git::new(runner, Scope::detached());
+    let cache = git::build_cache::clone_into(&git, tree).await;
+    let setup = setup(&git, primary, tree, false).await?;
+    let mut prepared = json!({"seed":seed,"setup":setup});
+    if !cache.is_empty() {
+        prepared["buildCache"] = json!(cache);
+    }
+    Ok(prepared)
 }
 
 const SCRIPT: &str = if cfg!(windows) {

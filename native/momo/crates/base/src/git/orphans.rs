@@ -175,14 +175,14 @@ pub(super) async fn repositories(git: &Git, roots: Roots) -> Result<Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
-struct Listed {
-    path: String,
+pub(super) struct Listed {
+    pub(super) path: String,
     branch: Option<String>,
     locked: bool,
 }
 
 /// `git worktree list --porcelain -z`: NUL-separated fields, a record per worktree starting at its `worktree` field.
-fn worktree_list(output: &str) -> Vec<Listed> {
+pub(super) fn worktree_list(output: &str) -> Vec<Listed> {
     let mut records: Vec<Listed> = Vec::new();
     for field in output.split('\0') {
         if let Some(path) = field.strip_prefix("worktree ") {

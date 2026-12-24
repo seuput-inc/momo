@@ -33,6 +33,7 @@ The [CLI entry point](../../native/momo/crates/cli/src/main.rs) dispatches local
 | `momo check status [ID] [--all] [--json]` | Inspect a run or list checks. |
 | `momo check attach [ID]` | Reconnect to the command output. |
 | `momo check cancel ID` | Cancel an owned run. A session cannot cancel another session's check. |
+| `momo check affected [BASE] [--run] [--dependents] [--json]` | List the test commands the changes since BASE reach, or run each as a check. |
 | `momo checks status` | Read JSON for this computer's pool, runs and owners. |
 | `momo checks wait [ID]` | Block for the JSON verdict. Without an ID, use the running or latest check for this folder. |
 | `momo heavy status --json` | Inspect the current admission policy, holders and queue. |
