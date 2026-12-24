@@ -1,9 +1,8 @@
 /**
  * Plumbing shared by the session-mode bridge methods: param narrowing, omp's
- * prompt templates, and one subscription to the live session's events, the
- * extension `session_switch` event and RPC `input` (host prompts).
+ * prompt templates, and one subscription to the live session's events.
  *
- * Subscriptions attach on the first modes call, not at bridge load: nothing a
+ * The subscription attaches on the first modes call, not at bridge load: nothing a
  * mode reacts to can happen before the GUI has armed that mode through a call.
  */
 import * as fs from "node:fs";
