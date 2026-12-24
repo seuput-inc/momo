@@ -1,12 +1,14 @@
 //! The files of a group's posts: kept with their post, and what each member gets of them.
 
 use std::path::{Path, PathBuf};
+use std::task::Poll;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use super::*;
 use crate::agentctl::journal::rooms::{FILES_FOLDER, FILES_MAX};
+use crate::agentctl::service::work::room_runs::RoomAsk;
 use momo_remote::web::uploads::{self, LOCAL_DEVICE, Limits};
 
 fn name_of(path: &str) -> &str {
@@ -240,6 +242,11 @@ async fn a_paired_groups_files_reach_the_bot_only_as_that_devices_uploads() {
     team.far(ask("far-1", &path)).await;
     let told = team.mailed(&tab_id(&home));
     assert!(told[0].contains("1 pictures."), "{told:?}");
+    // More than a post carries.
+    let mut many = ask("far-many", &path);
+    many["files"] = json!(vec![&path; FILES_MAX + 1]);
+    let answer = team.control.bots_from(many, "dev-b", "MacBook", None).await;
+    assert!(answer.is_err());
     // Another device's upload, and a file that is none.
     let other = upload(&root.0, LOCAL_DEVICE, "own.png", b"own").await;
     let private = root.0.join("accounts.json");
@@ -275,4 +282,102 @@ async fn files_no_post_names_go_at_the_next_start_and_never_with_an_unreadable_l
     std::fs::write(&list, text).unwrap();
     Rooms::new(Some(list));
     assert!(!lost.exists() && named.join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn a_link_among_the_files_never_leads_to_deleting_what_it_points_to() {
+    use crate::agentctl::journal::rooms::Rooms;
+    use crate::fs::disk::test_symlink;
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let file = upload(&root.0, LOCAL_DEVICE, "a.txt", b"a").await;
+    team.post_files("look", json!(LOCAL_DEVICE), &[&file])
+        .await
+        .unwrap();
+    let named = kept(&root, &team).remove(0);
+    let (files, room) = (root.0.join(FILES_FOLDER), named.parent().unwrap());
+    // Somebody's own folder, with a folder of the very name the post's file lies in.
+    let own = root.0.join("own");
+    let precious = own.join(named.file_name().unwrap());
+    std::fs::create_dir_all(&precious).unwrap();
+    std::fs::write(precious.join("a.txt"), "own").unwrap();
+    std::fs::create_dir(own.join("more")).unwrap();
+    std::fs::write(own.join("more/b.txt"), "own").unwrap();
+    let whole = || precious.join("a.txt").exists() && own.join("more/b.txt").exists();
+    // In place of a room, and of a file's folder.
+    if !test_symlink(&own, &files.join("room-gone")) || !test_symlink(&own, &room.join("linked")) {
+        return;
+    }
+    let list = root.0.join("rooms.json");
+    Rooms::new(Some(list.clone()));
+    assert!(whole() && named.join("a.txt").exists());
+    // In place of the folder of a room that goes, and then of all of them.
+    let aside = root.0.join("aside");
+    std::fs::rename(room, &aside).unwrap();
+    assert!(test_symlink(&own, room));
+    Rooms::new(Some(list.clone()));
+    assert!(whole());
+    team.command(json!({ "action": "roomDelete", "id": team.room }))
+        .await;
+    assert!(whole());
+    std::fs::rename(&files, root.0.join("files-aside")).unwrap();
+    assert!(test_symlink(&own, &files));
+    Rooms::new(Some(list));
+    assert!(whole());
+}
+
+/// With one thread for blocking work, which the test takes: the read of a question's pictures waits for it.
+#[test]
+fn a_chat_made_the_home_while_its_pictures_are_read_is_not_asked() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let root = Scratch::new();
+        let team = Team::new(&root, &["Ada"]).await;
+        team.post("one").await;
+        team.working(&["Ada"], 1).await;
+        team.says("Ada", "Done.").await;
+        let chat = team.thread("Ada");
+        // Its next question waits in the outbox for the chat to wake.
+        let asleep = |asleep: bool| {
+            team.change_chat(&chat, |chat| chat.asleep = asleep);
+            team.show();
+        };
+        asleep(true);
+        let picture = upload(&root.0, LOCAL_DEVICE, "plan.png", b"png").await;
+        team.post_files("two", json!(LOCAL_DEVICE), &[&picture])
+            .await
+            .unwrap();
+        let outbox = team.control.host.outbox().unwrap();
+        let waiting = || outbox.kept_for(&chat).into_iter().next();
+        team.until("kept", |_| waiting().is_some()).await;
+        let mail = waiting().unwrap();
+        assert!(mail.attachments.is_some());
+        team.settles().await;
+        asleep(false);
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let taken = tokio::task::spawn_blocking(move || wait.recv());
+        let tab = tab_id(&chat);
+        let ask = RoomAsk::of(&mail).unwrap();
+        let mut handed = Box::pin(team.control.room_redeliver(ask, &tab, &mail));
+        let early = std::future::poll_fn(|cx| Poll::Ready(handed.as_mut().poll(cx))).await;
+        assert!(early.is_pending(), "the picture is still being read");
+        team.control.bots().change(&team.ids["Ada"], |bot| {
+            bot.home = Some(chat.clone());
+        });
+        go_on.send(()).unwrap();
+        assert!(handed.await.is_none());
+        taken.await.unwrap().unwrap();
+        assert_eq!(team.mailed(&tab).len(), 1, "the home chat hears nothing");
+        // The room asks it anew in another chat, with its picture.
+        team.until("another chat", |team| team.thread("Ada") != chat)
+            .await;
+        team.working(&["Ada"], 1).await;
+        assert!(team.questions("Ada")[0].contains("Owner: two"));
+        assert_eq!(team.pictures("Ada")[0], ["plan.png"]);
+        assert_eq!(team.mailed(&tab).len(), 1);
+    });
 }

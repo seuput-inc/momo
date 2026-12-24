@@ -68,8 +68,8 @@ fn tell_changed(
     crate::pages::broadcast("fs:changed", event);
 }
 
-/// The folder of the files of the bot groups' posts, whatever tab the window shows (`ROOM_FILES_TAB` in
-/// `src/shared/ipc-types.ts`): read only.
+/// The files of the bot groups' posts, whatever tab the window shows (`ROOM_FILES_TAB` in `src/shared/ipc-types.ts`).
+/// Only [`locate`] knows it, so nothing but a read of one file finds them; to everything else it is no workspace.
 const ROOMS_TAB: &str = "~rooms";
 
 pub(crate) enum Workspace {
@@ -77,13 +77,42 @@ pub(crate) enum Workspace {
     Remote { device: String, tab_id: String },
 }
 
-pub(super) async fn workspace(ctx: &IpcContext, tab: Option<&str>) -> Result<Workspace, Fault> {
+/// The window whose tabs the caller may name.
+fn window_of(ctx: &IpcContext) -> Option<i64> {
     // A paired connection cannot select a native window.
     // A main-delegated caller explicitly routed to a window can still use its workspace.
-    let Some(win) = ctx.caller.window.filter(|win| {
+    ctx.caller.window.filter(|win| {
         *win != 0
             && (*win < 0 || ctx.caller.conn_id.is_none() || ctx.caller.native_window == Some(false))
-    }) else {
+    })
+}
+
+/// The workspace the file `request.path` of the tab `request.tabId` is read in. A group's file is only ever one that
+/// really lies in the groups' folder, named relative to it (`workspace::confined`): `request.path` is its real path
+/// from here on. The inner error is the answer to a path that is none.
+async fn locate(ctx: &IpcContext, request: &mut Value) -> Result<Result<Workspace, Fault>, Fault> {
+    let tab = request["tabId"].as_str();
+    if tab != Some(ROOMS_TAB) {
+        return workspace(ctx, tab).await.map(Ok);
+    }
+    let (Some(_), Some(profile)) = (window_of(ctx), &ctx.user_data) else {
+        return Ok(Err(workspace::no_workspace()));
+    };
+    let root = profile.join(crate::agentctl::journal::rooms::FILES_FOLDER);
+    let path = request["path"].take();
+    let found = crate::server::on_pool(
+        move || workspace::confined(&root.to_string_lossy(), &path),
+        "Finding a group's file panicked",
+    )
+    .await?;
+    Ok(found.map(|(root, file)| {
+        request["path"] = file.into();
+        Workspace::Local(Some(root))
+    }))
+}
+
+pub(super) async fn workspace(ctx: &IpcContext, tab: Option<&str>) -> Result<Workspace, Fault> {
+    let Some(win) = window_of(ctx).filter(|_| tab != Some(ROOMS_TAB)) else {
         return Ok(Workspace::Local(None));
     };
     if tab == Some("~scratch") {
@@ -101,11 +130,6 @@ pub(super) async fn workspace(ctx: &IpcContext, tab: Option<&str>) -> Result<Wor
         )
         .await?;
     }
-    if tab == Some(ROOMS_TAB) {
-        let profile = ctx.user_data.as_ref().ok_or_else(workspace::no_workspace)?;
-        let files = profile.join(crate::agentctl::journal::rooms::FILES_FOLDER);
-        return Ok(Workspace::Local(Some(files.to_string_lossy().into_owned())));
-    }
     crate::pool::ipc_workspace(win, tab.map(str::to_owned)).await
 }
 
@@ -114,7 +138,9 @@ async fn path_action(
     args: Vec<Value>,
     open: bool,
 ) -> Result<Option<Value>, Fault> {
-    let tab = args.get(1).and_then(Value::as_str);
+    let mut args = args.into_iter();
+    let mut request = json!({"path":args.next(),"tabId":args.next()});
+    let tab = request["tabId"].as_str();
     let marked = tab == Some("~this-computer");
     let this_computer = marked
         && ctx.caller.window.is_some_and(|win| win > 0)
@@ -124,16 +150,20 @@ async fn path_action(
     let root = if this_computer {
         None
     } else {
-        match workspace(&ctx, tab.filter(|_| !marked)).await? {
-            Workspace::Remote { .. } => {
+        if marked {
+            request["tabId"].take();
+        }
+        match locate(&ctx, &mut request).await? {
+            Err(fault) => return Ok(Some(workspace::failure(fault))),
+            Ok(Workspace::Remote { .. }) => {
                 return Ok(Some(
                     json!({"ok":false,"code":"remote_path_native","error":"The file is on another device"}),
                 ));
             }
-            Workspace::Local(root) => root,
+            Ok(Workspace::Local(root)) => root,
         }
     };
-    let target = args.into_iter().next().unwrap_or_default();
+    let target = request["path"].take();
     let checked = crate::server::on_pool(
         move || {
             let file = workspace::existing_path(root.as_deref(), &target, this_computer)?;
@@ -228,7 +258,19 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
     } else {
         op
     };
-    let (value, bytes) = match workspace(&ctx, p["tabId"].as_str()).await? {
+    let refused = |fault| {
+        let bytes = matches!(op, Read::Binary | Read::Range { .. }).then(Vec::new);
+        Ok((Some(op.failure(fault)), bytes))
+    };
+    let located = match locate(&ctx, &mut p).await? {
+        // The groups' files are shown one by one with their posts, never listed.
+        Ok(_) if matches!(op, Read::List) && p["tabId"] == ROOMS_TAB => {
+            return refused(workspace::no_workspace());
+        }
+        Ok(located) => located,
+        Err(fault) => return refused(fault),
+    };
+    let (value, bytes) = match located {
         Workspace::Remote { device, tab_id } => {
             let mut failure = op.failure(Fault::new("unknown_tab", "Tab not found"));
             if matches!(op, Read::Binary | Read::Range { .. }) {
@@ -299,8 +341,12 @@ pub(super) fn read_image(ctx: IpcContext, args: Vec<Value>) -> Handled {
 /// paired host the tab runs on), never the file's bytes.
 pub(super) fn file_preview(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let p = payload(args);
-        let answer = match workspace(&ctx, p["tabId"].as_str()).await? {
+        let mut p = payload(args);
+        let located = match locate(&ctx, &mut p).await? {
+            Ok(located) => located,
+            Err(fault) => return Ok(Some(workspace::preview_failure(fault))),
+        };
+        let answer = match located {
             Workspace::Remote { device, tab_id } => {
                 peer::preview(&ctx, &device, &tab_id, &p["path"]).await?
             }
@@ -394,9 +440,6 @@ pub(super) fn format(ctx: IpcContext, args: Vec<Value>) -> Handled {
 pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let mut p = payload(args);
-        if p["tabId"] == ROOMS_TAB {
-            return Ok(Some(workspace::failure(workspace::no_workspace())));
-        }
         let ws = workspace(&ctx, p["tabId"].as_str()).await?;
         let mutation = p.get_mut("mutation").map(Value::take).unwrap_or_default();
         let origin = p.get("origin").and_then(Value::as_str).map(str::to_owned);
@@ -560,8 +603,12 @@ pub(crate) async fn to_model(data: &str, mime: &str) -> Result<Value, Fault> {
 /// A URL belongs to the asking window. Its close and the registration run on the pool thread.
 pub(super) fn media_stream(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let p = payload(args);
-        let root = match workspace(&ctx, p["tabId"].as_str()).await? {
+        let mut p = payload(args);
+        let located = match locate(&ctx, &mut p).await? {
+            Ok(located) => located,
+            Err(fault) => return Ok(Some(workspace::failure(fault))),
+        };
+        let root = match located {
             // As in `read_file`: a detached tab may have been a paired computer's, whose absolute path is not ours.
             Workspace::Local(None) if p["tabId"].is_string() => {
                 return Ok(Some(workspace::failure(Fault::new(
@@ -667,7 +714,11 @@ async fn save_local(wc: i64, root: Option<String>, path: Value) -> Result<Value,
 /// A paired page downloads a local file as bytes. A paired host can stream parts from an older version.
 pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -> HandledBin {
     Box::pin(async move {
-        let p = payload(args);
+        let mut p = payload(args);
+        let located = match locate(&ctx, &mut p).await? {
+            Ok(located) => located,
+            Err(fault) => return Ok((Some(workspace::failure(fault)), None)),
+        };
         let Some(path) = p["path"].as_str().filter(|s| !s.is_empty()) else {
             return Ok((
                 Some(json!({"ok":false,"code":"invalid_path","error":"Invalid path"})),
@@ -675,7 +726,7 @@ pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -
             ));
         };
         let window = super::local_read_window(&ctx);
-        let (value, bin) = match workspace(&ctx, p["tabId"].as_str()).await? {
+        let (value, bin) = match located {
             Workspace::Local(root) if window.is_some_and(|win| win < 0) => {
                 let (value, bin) = Read::Binary
                     .local(root, None, json!({"path":path}), String::new())

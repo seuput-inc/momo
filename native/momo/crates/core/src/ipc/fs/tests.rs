@@ -270,8 +270,13 @@ async fn a_groups_files_are_read_and_never_changed_whatever_tab_shows() {
     let request = |path: &str| vec![json!({"tabId":"~rooms","path":path})];
     let shown = read(ctx.clone(), request("room/one/a.txt")).await;
     assert_eq!(shown.unwrap().unwrap()["content"], "kept");
-    let outside = read(ctx.clone(), request("../rooms.json")).await;
-    assert_eq!(outside.unwrap().unwrap()["code"], "path_escapes_workspace");
+    let whole = read(ctx.clone(), request("room")).await.unwrap().unwrap();
+    assert_eq!(whole["ok"], false, "{whole}");
+    let listed = list(ctx.clone(), request("room")).await.unwrap().unwrap();
+    assert_eq!(
+        (&listed["ok"], &listed["entries"]),
+        (&json!(false), &json!([]))
+    );
     for mutation in [
         json!({"op":"write","path":"room/one/a.txt","content":"x","overwrite":true}),
         json!({"op":"trash","path":"room/one/a.txt"}),
@@ -281,6 +286,95 @@ async fn a_groups_files_are_read_and_never_changed_whatever_tab_shows() {
         assert_eq!(answer["code"], "no_workspace", "{answer}");
     }
     assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"kept");
+}
+
+#[tokio::test]
+async fn nothing_outside_the_groups_files_is_reached_through_them() {
+    use base64::Engine;
+    let profile = tempdir().unwrap();
+    let ctx = ctx(profile.path());
+    let folder = profile.path().join("room-files/room/one");
+    std::fs::create_dir_all(&folder).unwrap();
+    let pixel = base64::engine::general_purpose::STANDARD.decode(PIXEL_PNG);
+    let private = profile.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    for at in [&folder, &private] {
+        std::fs::write(at.join("a.png"), pixel.as_ref().unwrap()).unwrap();
+    }
+    let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+    let answers = async |path: &str| {
+        let whole = json!({"tabId":"~rooms","path":path});
+        let mut part = whole.clone();
+        part["modelRange"] = json!({"offset":0,"length":8});
+        let one = |request: &Value| vec![request.clone()];
+        let read_bytes = async |request: &Value| {
+            let (answer, bytes) = read_binary(ctx.clone(), one(request), None).await.unwrap();
+            assert_eq!(
+                answer.as_ref().unwrap()["ok"] == true,
+                !bytes.unwrap().is_empty()
+            );
+            answer
+        };
+        [
+            read(ctx.clone(), one(&whole)).await.unwrap(),
+            stat(ctx.clone(), one(&whole)).await.unwrap(),
+            read_image(ctx.clone(), one(&whole)).await.unwrap(),
+            file_preview(ctx.clone(), one(&whole)).await.unwrap(),
+            read_bytes(&whole).await,
+            read_bytes(&part).await,
+        ]
+        .map(Option::unwrap)
+    };
+    for shown in answers("room/one/a.png").await {
+        assert_eq!(shown["ok"], true, "{shown}");
+    }
+    let mut outside = vec![
+        text(private.join("a.png")),
+        // Also a file of the groups: a page names each as its post does.
+        text(folder.join("a.png")),
+        "../private/a.png".to_owned(),
+        "room/../../private/a.png".to_owned(),
+    ];
+    for (link, target, inside) in [
+        (
+            "room/one/link.png",
+            private.join("a.png"),
+            "room/one/link.png",
+        ),
+        ("room/folder", private.clone(), "room/folder/a.png"),
+    ] {
+        let link = profile.path().join("room-files").join(link);
+        if crate::fs::disk::test_symlink(&target, &link) {
+            outside.push(inside.to_owned());
+        }
+    }
+    for path in &outside {
+        let mut refused = answers(path).await.to_vec();
+        let named = json!({"tabId":"~rooms","path":path});
+        refused.extend(
+            media_stream(ctx.clone(), vec![named.clone()])
+                .await
+                .unwrap(),
+        );
+        refused.extend(save_copy(ctx.clone(), vec![named], None).await.unwrap().0);
+        for act in [open_path, reveal_path] {
+            let args = vec![json!(path), json!("~rooms")];
+            refused.extend(act(ctx.clone(), args).await.unwrap());
+        }
+        assert_eq!(refused.len(), 10);
+        for answer in refused {
+            assert_eq!(answer["ok"], false, "{path}: {answer}");
+            assert_eq!(answer["code"], "path_escapes_workspace", "{path}: {answer}");
+        }
+    }
+    // The groups' folder itself may lead elsewhere.
+    let root = profile.path().join("room-files");
+    std::fs::rename(&root, profile.path().join("moved")).unwrap();
+    if crate::fs::disk::test_symlink(&private, &root) {
+        for answer in answers("a.png").await {
+            assert_eq!(answer["code"], "path_escapes_workspace", "{answer}");
+        }
+    }
 }
 
 #[tokio::test]

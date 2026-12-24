@@ -294,6 +294,9 @@ impl AgentControl {
         let Some(list) = request["files"].as_array().filter(|list| !list.is_empty()) else {
             return Ok(Vec::new());
         };
+        if list.len() > FILES_MAX {
+            return fail(format!("A question carries at most {FILES_MAX} files."));
+        }
         let root = self.room_files()?;
         let store = uploads::open(root.parent().unwrap_or(&root));
         let mut paths = Vec::new();

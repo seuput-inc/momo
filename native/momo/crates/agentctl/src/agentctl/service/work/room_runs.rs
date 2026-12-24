@@ -662,38 +662,7 @@ impl AgentControl {
         mail: &OutboxMail,
     ) -> Option<MailAnswer> {
         let chat = &mail.session_path;
-        let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
-            self.room_forget(ask);
-            return None;
-        };
-        let thread = {
-            let rooms = self.rooms();
-            let room = rooms.find(&ask.room)?.clone();
-            drop(rooms);
-            self.room_chat(&room, &ask.bot)
-        };
-        if thread.as_ref() != Some(chat) {
-            // The chat is no longer the room's (the owner made it the home chat): asked anew, in another one.
-            if turn.delivered {
-                self.room_end(ask, "failed", Some("Its chat was closed.".to_owned()));
-            } else {
-                self.room_forget(ask);
-            }
-            return None;
-        }
-        if self.host.holds(chat, None) || self.host.start_for_mail(tab_id, mail.delivery) {
-            return None;
-        }
-        let tab = self.chat_tab(chat);
-        let sent = self
-            .mem()
-            .room_runs
-            .runs
-            .get(ask)
-            .is_some_and(|run| run.sent);
-        if !turn.delivered && !sent && tab.as_ref().is_some_and(|tab| tab.busy) {
-            return None;
-        }
+        let (turn, _) = self.room_ready(ask, tab_id, mail)?;
         let images = match self.host.stored_images_p(mail.attachments.as_ref()).await {
             Ok(images) => images,
             Err(problem) => {
@@ -705,6 +674,8 @@ impl AgentControl {
                 return None;
             }
         };
+        // While they were read the owner may have made the chat the home chat, stopped the room or begun a turn.
+        let (_, tab) = self.room_ready(ask, tab_id, mail)?;
         let again = self.room_sending(ask, tab.as_ref());
         let before = tab.and_then(|tab| tab.last_run);
         room_feeds::bind(tab_id, &ask.room, &ask.bot);
@@ -746,6 +717,48 @@ impl AgentControl {
         // Its turn can have ended before this answer was back.
         self.schedule_rooms_settle();
         Some(answer)
+    }
+
+    /// The turn a kept question is for and its chat's tab, when it may go in there now: the turn is open, the chat is
+    /// still the room's (never the home chat) and runs nothing of its own. One that can never go in is forgotten.
+    fn room_ready(
+        &self,
+        ask: &RoomAsk,
+        tab_id: &str,
+        mail: &OutboxMail,
+    ) -> Option<(RoomTurn, Option<ControlTab>)> {
+        let chat = &mail.session_path;
+        let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
+            self.room_forget(ask);
+            return None;
+        };
+        let thread = {
+            let rooms = self.rooms();
+            let room = rooms.find(&ask.room)?.clone();
+            drop(rooms);
+            self.room_chat(&room, &ask.bot)
+        };
+        if thread.as_ref() != Some(chat) {
+            // The chat is no longer the room's (the owner made it the home chat): asked anew, in another one.
+            if turn.delivered {
+                self.room_end(ask, "failed", Some("Its chat was closed.".to_owned()));
+            } else {
+                self.room_forget(ask);
+            }
+            return None;
+        }
+        if self.host.holds(chat, None) || self.host.start_for_mail(tab_id, mail.delivery) {
+            return None;
+        }
+        let tab = self.chat_tab(chat);
+        let sent = self
+            .mem()
+            .room_runs
+            .runs
+            .get(ask)
+            .is_some_and(|run| run.sent);
+        let busy = tab.as_ref().is_some_and(|tab| tab.busy);
+        (turn.delivered || sent || !busy).then_some((turn, tab))
     }
 
     /// The member's chat for the room and, for one made now, the handle that opens it. A chat that is gone (deleted, or

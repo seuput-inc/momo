@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{read_array, write_text};
+use crate::fs::disk;
 
 /// Posts a room keeps.
 pub const MESSAGES_KEPT: usize = 200;
@@ -256,8 +257,11 @@ impl Rooms {
             return;
         };
         let entries = |dir: &Path| -> Vec<PathBuf> {
-            let read = std::fs::read_dir(dir).into_iter().flatten();
-            read.flatten().map(|entry| entry.path()).collect()
+            let read = real_folder(dir).then(|| std::fs::read_dir(dir));
+            let read = read.into_iter().flatten().flatten().flatten();
+            read.map(|entry| entry.path())
+                .filter(|path| real_folder(path))
+                .collect()
         };
         let folders = entries(&root);
         let whole = || {
@@ -280,7 +284,8 @@ impl Rooms {
                 let _ = std::fs::remove_dir_all(dir);
             }
             if gone.len() == uploads.len() {
-                let _ = std::fs::remove_dir_all(room);
+                // Empty by now, unless something lies in it that is not Momo's.
+                let _ = std::fs::remove_dir(room);
             }
         }
     }
@@ -300,7 +305,15 @@ impl Rooms {
             .iter()
             .filter(|file| !kept.contains(file.path.as_str()))
         {
-            if let Some(folder) = file.at(&root).as_deref().and_then(Path::parent) {
+            let at = file.at(&root);
+            let Some((folder, room)) = at
+                .as_deref()
+                .and_then(Path::parent)
+                .and_then(|folder| Some((folder, folder.parent()?)))
+            else {
+                continue;
+            };
+            if [&root, room, folder].into_iter().all(real_folder) {
                 let _ = std::fs::remove_dir_all(folder);
             }
         }
@@ -406,6 +419,12 @@ impl Rooms {
         }
         true
     }
+}
+
+/// Whether `path` is a folder itself. A link (or a Windows junction) in the files' folder is none of Momo's: it is
+/// neither followed nor removed, so nothing it leads to is ever deleted.
+fn real_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|info| info.is_dir() && !disk::linked(&info))
 }
 
 fn files_of(room: &RoomRecord) -> Vec<RoomFile> {
