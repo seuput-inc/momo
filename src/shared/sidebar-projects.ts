@@ -10,7 +10,7 @@
  * names the project it was cut from (main resolves it before a path is stored).
  */
 
-import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
+import type { WorktreeKind } from "./project-origin";
 import { isPathWithin, normalizeSessionPathKey } from "./session-path-match";
 import { readSidebarPrefs, type SidebarChange, type SidebarEntryField, type SidebarPrefs } from "./sidebar-prefs";
 
@@ -235,13 +235,4 @@ export function profileScopedSessions<T extends { cwd: string }>(
 ): T[] {
 	if (!state.foreign || state.foreign.length === 0) return sessions;
 	return sessions.filter(session => !inForeignProject(state, session.cwd));
-}
-
-/**
- * The folders of a computer's list that were Momo worktrees and are gone (disk care removed them once their work
- * landed, or they were discarded): their sessions are finished. Main closes a restored tab on one that nobody has
- * shown since (`SidecarPool.closeAsleepTabsIn`), on that computer and on every device with a tab on it.
- */
-export function finishedWorktreeFolders(state: Pick<SidebarProjectsState, "gone">): Set<string> {
-	return new Set((state.gone ?? []).filter(isMomoWorktreeFolder));
 }

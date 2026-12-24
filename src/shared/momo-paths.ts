@@ -11,12 +11,6 @@ import { sameSessionPath, WIN_DRIVE } from "./session-path-match";
 
 /** Where a new bot's folder goes, under the home folder, unless the owner picks one. */
 export const BOTS_FOLDER = ".momo/bots";
-/** Where Momo's worktrees go, under the home folder: `<repo>/<name>` below it (`<repo>-<hash7>` on a name clash). */
-export const WORKSPACES_FOLDER = "momo/workspaces";
-/** The file in `~/momo/workspaces/<repo>` naming the repository's main checkout (the core's `paths::REPO_MARK`). */
-export const WORKSPACE_REPO_MARK = ".momo-repo";
-/** Where an older Momo's worktrees are, under the home folder: `gui-<name>-<hash7>` below it. */
-export const LEGACY_WORKTREES_FOLDER = ".omp/wt";
 
 /** A folder Momo made a worktree in: `…/momo/workspaces/<repo>/<name>` (either slash, any case on Windows). */
 const WORKSPACE_WORKTREE = /[\\/]momo[\\/]workspaces[\\/]([^\\/]+)[\\/][^\\/]+[\\/]?$/;

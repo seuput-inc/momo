@@ -50,9 +50,6 @@ export const AGENT_TIERS: Readonly<Record<string, readonly string[]>> = {
 /** Env var naming the picks file (absolute path) for every omp Momo spawns. */
 export const MOMO_ROLES_ENV = "MOMO_MOMO_ROLES";
 
-/** File name of the picks file in Momo's userData. */
-export const MOMO_ROLES_FILE = "momo-roles.json";
-
 /** The runtime value held for `role`: the pick (if any), then the chain after the role itself. */
 export function heldRoleValue(role: MomoRole, pick: string | undefined): string {
 	return [...(pick ? [pick] : []), ...role.chain.slice(1)].join(",");

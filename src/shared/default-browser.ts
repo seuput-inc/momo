@@ -62,14 +62,3 @@ export function parseDefaultBrowser(value: unknown): DefaultBrowserPref {
 export function chromiumBrowserOf(pref: DefaultBrowserPref): ChromiumBrowserId | undefined {
 	return CHROMIUM_BROWSER_IDS.find(id => pref === `chromium:${id}`);
 }
-
-/**
- * Automatic may fall back. An explicit Chromium choice may not: its profile cannot be verified, so disable the
- * browser rather than inheriting stock's configuration, which could itself discover another signed-in browser.
- */
-export function resolveAgentBrowser(pref: DefaultBrowserPref, status: AgentBrowserStatus | undefined): AgentBrowser {
-	const id = chromiumBrowserOf(pref);
-	if (id) return { kind: "unavailable", name: CHROMIUM_BROWSER_NAMES[id] };
-	if (pref === "auto" && status) return status.auto;
-	return pref === "ego" && status?.egoInstalled ? { kind: "ego" } : { kind: "builtin" };
-}

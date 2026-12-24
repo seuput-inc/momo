@@ -11,7 +11,6 @@ import {
 	parsePluginFrameMessage,
 	pluginEditorFor,
 	pluginFrameDocument,
-	pluginPanels,
 } from "./plugin-ui";
 
 function contribution(overrides: Partial<PluginUiContribution>): PluginUiContribution {
@@ -51,7 +50,6 @@ describe("plugin editor patterns", () => {
 		expect(pluginEditorFor("src/data.csvx", [pending, held, panel])).toBeUndefined();
 		expect(pluginEditorFor("C:\\work\\data.csvx", [csvx])?.id).toBe("csvx");
 		expect(pluginEditorFor("dir/", [everything])).toBeUndefined();
-		expect(pluginPanels([panel, csvx, { ...panel, id: "x", state: "declined" }]).map(c => c.id)).toEqual(["board"]);
 	});
 });
 

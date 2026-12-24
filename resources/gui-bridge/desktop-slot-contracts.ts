@@ -40,8 +40,6 @@ export interface DesktopSlotState {
 
 /** An idle holder (no computer run for this long) lets the slot go; the bridge's timer. */
 export const DESKTOP_SLOT_IDLE_MS = 20_000;
-/** A holder that shows no progress (no `desktop_slot_touch`) for this long is revoked by main; a hung run. */
-export const DESKTOP_SLOT_LEASE_MS = 120_000;
 
 /** The notice an acting run gets instead of running when it had to wait for the slot. */
 export const DESKTOP_SLOT_STALE_NOTICE =

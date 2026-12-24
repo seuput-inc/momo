@@ -13,9 +13,6 @@
 export const AUTO_TITLE_PREF = "autoTitle";
 export const AUTO_TITLE_EVOLVE_PREF = "autoTitleEvolve";
 
-/** Spawn env: JSON of {@link AutoTitleSettings}. */
-export const AUTO_TITLE_ENV = "MOMO_AUTO_TITLE";
-
 export interface AutoTitleSettings {
 	/** Name an unnamed session from its first message and keep the name current while it stays automatic. */
 	enabled: boolean;
@@ -65,15 +62,6 @@ export function parseAutoTitleEnv(raw: string | undefined): AutoTitleSettings {
 	} catch {
 		return { ...DEFAULT_AUTO_TITLE };
 	}
-}
-
-/**
- * Whether the environment omp is started with asks stock for no automatic titles (`PI_NO_TITLE`). The launch
- * profile cannot: `--no-title` is a code-controlled flag (`DENYLISTED_FLAGS` in src/shared/launch-profile.ts).
- */
-export function titleSuppressedByEnv(env: Readonly<Record<string, string | undefined>>): boolean {
-	const flag = env.PI_NO_TITLE;
-	return flag !== undefined && flag !== "" && flag !== "0";
 }
 
 /**

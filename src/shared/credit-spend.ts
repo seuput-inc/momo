@@ -8,16 +8,9 @@
  * own pref. Dependency-free: main and the renderer import it.
  */
 
-/** Boolean pref; never stored = off. */
-export const CREDIT_SPEND_PREF = "creditSpend";
-
 /** The switch of one computer, as `CREDIT_SPEND_GET|SET` and `host.creditSpend.*` answer. */
 export interface CreditSpendState {
 	enabled: boolean;
-}
-
-export function creditSpendEnabled(value: unknown): boolean {
-	return value === true;
 }
 
 /**
