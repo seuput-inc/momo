@@ -39,14 +39,33 @@ function snapshotKey(tab: TabIdentity, key: string): string {
 	return !tab.sessionPath || isNativeSessionId(tab.sessionPath) ? `v2:${key}` : key;
 }
 
-/** The newest rows of `messages` that fit one entry; committed rows only, never an unsent echo. */
+/** What a text keeps, its end, in a newest row that does not fit whole (the host's `sessions/tail.rs` keeps as much). */
+const CUT_TEXT_CHARS = 16_000;
+
+/** `value` with every long text cut to its end and without pictures. */
+function cutTexts(value: unknown): unknown {
+	if (typeof value === "string") return value.length > CUT_TEXT_CHARS ? `…${value.slice(-CUT_TEXT_CHARS)}` : value;
+	if (Array.isArray(value)) return value.filter(block => block?.type !== "image").map(cutTexts);
+	if (typeof value !== "object" || value === null) return value;
+	return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, cutTexts(entry)]));
+}
+
+/**
+ * The newest rows of `messages` that fit one entry; committed rows only, never an unsent echo. A newest row over the
+ * budget keeps the end of its texts: with no rows at all, a tab that let its own go came back blank (#1009).
+ */
 export function trimForSnapshot(messages: readonly AgentMessage[]): AgentMessage[] {
 	const kept: AgentMessage[] = [];
 	let chars = 0;
 	for (let index = messages.length - 1; index >= 0 && kept.length < TRANSCRIPT_SNAPSHOT_MESSAGES; index--) {
-		const message = messages[index] as AgentMessage;
+		let message = messages[index] as AgentMessage;
 		if (message.optimistic) continue;
-		chars += JSON.stringify(message).length + 1;
+		let size = JSON.stringify(message).length + 1;
+		if (kept.length === 0 && size > TRANSCRIPT_SNAPSHOT_CHARS) {
+			message = cutTexts(message) as AgentMessage;
+			size = JSON.stringify(message).length + 1;
+		}
+		chars += size;
 		if (chars > TRANSCRIPT_SNAPSHOT_CHARS) break;
 		kept.push(message);
 	}

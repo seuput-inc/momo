@@ -73,6 +73,26 @@ describe("transcript snapshot", () => {
 		expect(trimForSnapshot([user(1), { ...user(2), optimistic: true } as AgentMessage])).toHaveLength(1);
 	});
 
+	it("keeps the end of a newest row that does not fit whole, so its tab never comes back blank (#1009)", () => {
+		const reply = {
+			role: "assistant",
+			content: [
+				{ type: "image", data: "i".repeat(300_000) },
+				{ type: "text", text: `${"long ".repeat(80_000)}the end` },
+			],
+			timestamp: 2,
+			entryId: "e2",
+		} as unknown as AgentMessage;
+		const [kept, ...more] = trimForSnapshot([user(1), reply]).slice(-1);
+		expect(more).toEqual([]);
+		const [text, ...rest] = (kept?.content ?? []) as { type: string; text: string }[];
+		expect(rest).toEqual([]);
+		expect(text?.text.endsWith("the end")).toBe(true);
+		expect(JSON.stringify(kept).length).toBeLessThan(20_000);
+		// The live row itself is not touched.
+		expect((reply.content as unknown[]).length).toBe(2);
+	});
+
 	it("seeds an empty store once, marks it restored and has no cursor", () => {
 		const tab = { sessionPath: "/s.jsonl" };
 		writeTranscriptSnapshot(tab, [user(1), user(2)]);

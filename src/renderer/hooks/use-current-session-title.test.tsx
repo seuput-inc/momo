@@ -12,6 +12,7 @@ import type { SessionInfo } from "../../shared/ipc-types";
 import { I18nProvider, translate } from "../lib/i18n";
 import { combinedTitle } from "../lib/session-title";
 import { useSessionStore } from "../stores/session";
+import { useTabsStore } from "../stores/tabs";
 import * as botHome from "./use-bot-home-name";
 import { useCurrentSessionTitle } from "./use-current-session-title";
 
@@ -63,9 +64,10 @@ async function titleFor(
 	sessionName: string | null,
 	rowOverrides: Partial<SessionInfo> | null,
 	autoTitle: string | null = null,
+	sessionId = "s1",
 ): Promise<string> {
 	listed = rowOverrides ? [row(rowOverrides)] : [];
-	useSessionStore.setState({ status: "ready", sessionId: "s1", sessionName, autoTitle });
+	useSessionStore.setState({ status: "ready", sessionId, sessionName, autoTitle });
 	container = document.createElement("div") as never;
 	document.body.appendChild(container as never);
 	root = createRoot(container as unknown as Element);
@@ -89,6 +91,7 @@ afterEach(async () => {
 	container.remove();
 	vi.restoreAllMocks();
 	useSessionStore.getState().reset();
+	useTabsStore.getState().reset();
 });
 
 describe("useCurrentSessionTitle", () => {
@@ -120,6 +123,19 @@ describe("useCurrentSessionTitle", () => {
 		});
 		container.remove();
 		expect(await titleFor("  ", {})).toBe(translate("sidebar.untitled"));
+	});
+
+	it("keeps the name of the row it was opened from until the session says its id", async () => {
+		const tab = { id: "t1", cwd: "/work", status: "starting", kind: "agent", unreadDone: false } as const;
+		useTabsStore.setState({ tabs: [{ ...tab, sessionPath: "/work/s1.jsonl" }], activeTabId: "t1" });
+		expect(await titleFor(null, { firstMessage: "Build the Tally app" }, null, "")).toBe("Build the Tally app");
+		await act(async () => root.unmount());
+		container.remove();
+		// Another tab's session never lends its name.
+		useTabsStore.setState({ tabs: [{ ...tab, sessionPath: "/work/s2.jsonl" }], activeTabId: "t1" });
+		expect(await titleFor(null, { firstMessage: "Build the Tally app" }, null, "")).toBe(
+			translate("sidebar.newSession"),
+		);
 	});
 
 	it("puts the automatic title beside the name the session holds, from the store", async () => {

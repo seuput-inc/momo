@@ -248,6 +248,32 @@ describe("following the latest message", () => {
 		expect(scroller.scrollTop).toBe(height - viewport);
 	});
 
+	/** The elements of the three newest messages: a user's row is keyed by its time. */
+	const lastRows = (scroller: HTMLElement) =>
+		historyRows
+			.slice(-3)
+			.map(row => scroller.querySelector<HTMLElement>(`[data-row-key="message-user-${row.timestamp}"]`));
+
+	it("shows the end of a session's first rows in the commit that brings them, before any frame", async () => {
+		const scroller = await mountTranscript([]);
+		await act(async () => useMessagesStore.setState({ messages: historyRows }));
+		expect(scroller.scrollTop).toBe(height - viewport);
+		for (const row of lastRows(scroller)) expect(row).not.toBeNull();
+	});
+
+	it("keeps the rows on screen mounted while the whole page replaces the stored rows it ends with", async () => {
+		const scroller = await mountTranscript(historyRows.slice(40));
+		const shown = lastRows(scroller);
+		expect(shown.every(row => row?.isConnected)).toBe(true);
+		height += 4000;
+		await act(async () => useMessagesStore.setState({ messages: historyRows }));
+		// Before any frame: the view already stands at the end again, over the same elements.
+		expect(scroller.scrollTop).toBe(height - viewport);
+		expect(lastRows(scroller).every((row, i) => row === shown[i])).toBe(true);
+		await paint();
+		expect(lastRows(scroller).every((row, i) => row === shown[i])).toBe(true);
+	});
+
 	it.each([true, false])("restores the tab after many new rows with pinned=%s", async pinned => {
 		const scroller = await mountTranscript(historyRows.slice(0, 40));
 		if (!pinned) {
