@@ -25,15 +25,13 @@ Sync commit: the `syncCommit` of `checkout-claims` in `formal/manifest.json`.
 
 ## Run it
 
-`<tools-dir>` is the folder of the SKILL.md you see when you read `skill://momo-formal-verify`.
-
 ```bash
-bun <tools-dir>/scripts/verify-all.ts formal --tier fast                         # all fast-tier models, including checkout-claims
-bun <tools-dir>/scripts/verify-all.ts formal --only checkout-claims              # this model's fast and deep matrix runs
-bunx vitest run src/main/checkout-claims.test.ts                                # the generated sequences
+bun scripts/ci-run.ts formal --ref <branch> -f only=checkout-claims -f tier=deep
 ```
 
-`--only` alone includes the deep matrix runs; `--only checkout-claims --tier fast` runs its quick runs only (`matrixTier` in the bundled `verify-all.ts`).
+This runs on GitHub, on a pushed branch. Watch the returned run once with `bun scripts/watch-run.ts <run-id>`. Locally only parse the spec (AGENTS.md › Build and the agent loop).
+
+`tier=deep` includes the deep matrix runs. `tier=fast` runs the quick ones only.
 
 - `PASS`, exit 0: no counterexample within the bounds. Not a proof the code is correct.
 - `FAIL`, exit 1: a property was violated, a mutation was MISSED, or an `@code` tag no longer resolves. The trace lists each step with its `@code` location.
@@ -57,4 +55,4 @@ Replay the trace against the code, step by step, by its `@code` tags. A step the
 
 ## Moving the sync commit
 
-Only after the checks passed on the committed code: `bun <tools-dir>/scripts/verify-all.ts formal --only checkout-claims --stamp` (includes deep runs; add `--tier fast` to stamp on its quick runs). If only checkout-claims was reviewed, retain only its change in `formal/manifest.json`; preserve every other model's previous `syncCommit` and `syncDiff`.
+Only after the checks passed on the committed code: `bun scripts/ci-run.ts formal --ref <branch> -f only=checkout-claims -f tier=deep -f stamp=true` (`tier=fast` stamps on its quick runs). If only checkout-claims was reviewed, retain only its change in `formal/manifest.json`; preserve every other model's previous `syncCommit` and `syncDiff`.

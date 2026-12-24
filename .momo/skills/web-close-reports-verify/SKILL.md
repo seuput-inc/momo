@@ -28,11 +28,11 @@ Sync commit: see `syncCommit` of `web-close-reports` in `formal/manifest.json` (
 
 ## Run it
 
-`<tools-dir>` is the folder of the SKILL.md you see when you read `skill://momo-formal-verify`.
-
 ```bash
-bun <tools-dir>/scripts/verify-all.ts formal --only web-close-reports
+bun scripts/ci-run.ts formal --ref <branch> -f only=web-close-reports -f tier=deep
 ```
+
+This runs on GitHub, on a pushed branch. Watch the returned run once with `bun scripts/watch-run.ts <run-id>`. Locally only parse the spec (AGENTS.md › Build and the agent loop).
 
 About a minute and a half (3 runs, 10 mutations). `PASS` (exit 0): no counterexample within the bounds, not "the code is correct". `FAIL` (exit 1): a property broke, a mutation was MISSED or an `@code` tag no longer resolves. `DRIFT:`: covered code changed since the sync commit. `NOT CHECKED` (exit 3): report "not checked", never a pass.
 
@@ -42,4 +42,4 @@ Replay the trace against the code with each row's `@code` location. A step the c
 
 ## Updating it for an intended change
 
-Change the model from the code first (keep one step per synchronous run; a new `await` splits a step), change a property only when the promise changed on purpose (old wording, new wording, evidence in `Properties.md`), add a mutation for each new guard, rerun, then move the sync commit with `verify-all.ts formal --only web-close-reports --stamp` after committing.
+Change the model from the code first (keep one step per synchronous run; a new `await` splits a step), change a property only when the promise changed on purpose (old wording, new wording, evidence in `Properties.md`), add a mutation for each new guard, rerun, then move the sync commit with `bun scripts/ci-run.ts formal --ref <branch> -f only=web-close-reports -f tier=deep -f stamp=true` after committing.

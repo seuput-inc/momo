@@ -27,13 +27,13 @@ Sync commit: see `syncCommit` of `session-listing` in `formal/manifest.json` (th
 
 ## Run it
 
-`<tools-dir>` is the folder of the SKILL.md that you see when you read `skill://momo-formal-verify`. In CI and on machines without Momo, use a copy of that folder's `scripts/` and `assets/toolchain.json` (see `references/ci-and-drift.md` there).
-
 ```bash
-bun <tools-dir>/scripts/verify-all.ts formal --only session-listing
+bun scripts/ci-run.ts formal --ref <branch> -f only=session-listing -f tier=deep
 ```
 
-A full run takes over an hour on this Mac since F7 (the three heavy matrix runs, then the mutations' baseline on `MC.cfg`); `--tier fast` skips `MC.cfg`, `MC_two.cfg` and the deep run. Read the result like this:
+This runs on GitHub, on a pushed branch. Watch the returned run once with `bun scripts/watch-run.ts <run-id>`. Locally only parse the spec (AGENTS.md › Build and the agent loop).
+
+Run serially on one Mac it took over an hour since F7 (the three heavy matrix runs, then the mutations' baseline on `MC.cfg`); `tier=fast` skips `MC.cfg`, `MC_two.cfg` and the deep run. Read the result like this:
 - `PASS`, exit 0: no counterexample within the bounds above. It does not mean the code is correct.
 - `FAIL`, exit 1: a property was violated, a mutation was MISSED, or an `@code` tag no longer resolves. A violation prints a trace with one row per step: the action, its `@code` location and the variables that changed.
 - `DRIFT:` note under the drift line: covered files differ from the sync commit, so the model needs another look (CI adds `--strict-drift` and fails on it). A sync commit that is not in this repository fails.
@@ -58,7 +58,7 @@ One kind of failure is not a code bug by itself: a counterexample whose first st
 
 ## Moving the sync commit
 
-Move the sync commit forward only after you confirmed that the verification describes the code at the new commit. Commit the code and the verification change first, then run `bun <tools-dir>/scripts/verify-all.ts formal --only session-listing --stamp`, and copy the new sha into the Coverage section above in the same change. Do not move it for a check that failed, was blocked or was UNAVAILABLE.
+Move the sync commit forward only after you confirmed that the verification describes the code at the new commit. Commit the code and the verification change first, then run `bun scripts/ci-run.ts formal --ref <branch> -f only=session-listing -f tier=deep -f stamp=true`, and copy the new sha into the Coverage section above in the same change. Do not move it for a check that failed, was blocked or was UNAVAILABLE.
 
 ## Known findings
 
