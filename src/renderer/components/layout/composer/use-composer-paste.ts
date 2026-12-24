@@ -16,6 +16,7 @@ import {
 	storePaste,
 	wrapPasteInAttachmentBlock,
 } from "../../../lib/paste-blobs";
+import { textBesideFiles } from "../../../lib/pasted-files";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import type { SessionStore } from "../../../stores/session";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
@@ -242,16 +243,8 @@ export function useComposerPaste({
 		const pasted = e.clipboardData.getData("text/plain");
 		if (files.length > 0) {
 			e.preventDefault();
-			// A clipboard may hold files and text together (a picture copied with its caption): the text
-			// goes in too. A file manager's copy also carries the files' names as text: that text is the
-			// files themselves, already attached.
-			const names = new Set(files.map(file => file.name));
-			const lines = pasted
-				.split(/\r?\n/)
-				.map(line => line.trim())
-				.filter(line => line !== "");
-			if (lines.some(line => !names.has(line) && !names.has(line.split(/[\\/]/).at(-1) ?? "")))
-				pasteText(pasted, true);
+			// A clipboard may hold files and text together (a picture copied with its caption): the text goes in too.
+			if (textBesideFiles(pasted, files)) pasteText(pasted, true);
 			void attachFiles(files);
 			return;
 		}

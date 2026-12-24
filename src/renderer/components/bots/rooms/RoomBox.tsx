@@ -1,22 +1,28 @@
 /**
- * A room's box, drawn as a session's composer is (the same classes, so both keep one look): Enter posts (Shift+Enter breaks the line), `@` lists the members and everyone (↑/↓ move, Enter or Tab
- * takes, Escape closes), and Stop for every member still answering beside Send. The words stay in the room's draft while its view is away.
+ * A room's box, drawn as a session's composer is (the same classes, so both keep one look): Enter posts (Shift+Enter
+ * breaks the line), `@` lists the members and everyone (↑/↓ move, Enter or Tab takes, Escape closes), and Stop for every
+ * member still answering beside Send. Files come by the clip's chooser, a drop anywhere on the room or a paste, and show
+ * above the field until they are posted. Words and files stay in the room's draft (`room-drafts.ts`) while its view is
+ * away.
  */
-import { ArrowUp, AtSign, Square, UsersRound } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, AtSign, Paperclip, Square, UsersRound } from "lucide-react";
+import { type ClipboardEvent, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
+import { useFileDrop } from "../../../hooks/use-file-drop";
+import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
 import { useShellInput } from "../../../hooks/use-shell-mode";
+import { trackFilePick } from "../../../lib/file-pick";
 import { cx } from "../../../lib/format";
 import { useCurrentLang, useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
+import { textBesideFiles } from "../../../lib/pasted-files";
 import { focusIsAdrift } from "../../../lib/tab-focus";
 import { IconButton, OptionRow, PopoverSurface } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { BotAvatar } from "../BotAvatar";
+import { RoomDraftFiles } from "./RoomDraftFiles";
+import { attachRoomFiles, removeRoomFile, setRoomText, useRoomDraft } from "./room-drafts";
 import { type MentionOption, mentionAt, mentionOptions, withMention } from "./room-mentions";
-
-/** What was typed and not posted, by room, for this window's life. */
-const drafts = new Map<string, string>();
 
 export function RoomBox({
 	room,
@@ -26,22 +32,35 @@ export function RoomBox({
 }: {
 	room: Room;
 	members: readonly Bot[];
-	/** Posts the words; false gives them back to the box. */
-	onPost: (words: string) => Promise<boolean>;
+	/** Posts the room's draft. */
+	onPost: () => void;
 	/** Stops every answer still open; absent while nobody answers. */
 	onStop?: () => void;
 }) {
 	const t = useT();
 	const korean = useCurrentLang() === "ko";
 	const touch = useShellInput() === "touch";
-	const [text, setText] = useState(() => drafts.get(room.id) ?? "");
+	const { text, files, posting } = useRoomDraft(room.id);
 	const [caret, setCaret] = useState(text.length);
 	const [index, setIndex] = useState(0);
 	const [closed, setClosed] = useState<number | null>(null);
-	const [sending, setSending] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
 	const place = useRef<number | null>(null);
 	const listId = useId();
+	const boxRef = useRef<HTMLDivElement>(null);
+	const picker = useRef<HTMLInputElement>(null);
+	const endPick = useRef<(() => void) | null>(null);
+	const focusField = useCallback(() => field.current?.focus(), []);
+	const attach = async (picked: readonly File[], directories?: ReadonlySet<File>) => {
+		focusField();
+		await attachRoomFiles(room.id, picked, t, directories);
+	};
+	const dropping = useFileDrop({
+		regionRef: boxRef,
+		pane: "[data-bot-room]",
+		onFiles: (dropped, directories) => void attach(dropped, directories),
+	});
+	const drop = useOverlayPresence(dropping, "fast");
 	const query = mentionAt(text, caret);
 	const options = query && query.start !== closed ? mentionOptions(query.query, members, korean) : [];
 	const at = Math.min(index, options.length - 1);
@@ -49,10 +68,6 @@ export function RoomBox({
 	useLayoutEffect(() => {
 		if (field.current) fitFieldHeight(field.current, false);
 	}, [text]);
-	useEffect(() => {
-		if (text) drafts.set(room.id, text);
-		else drafts.delete(room.id);
-	}, [room.id, text]);
 	useEffect(() => {
 		if (place.current === null) return;
 		field.current?.focus();
@@ -69,7 +84,7 @@ export function RoomBox({
 		if (focusIsAdrift(active) || active?.contains(field.current)) field.current?.focus({ preventScroll: true });
 	}, [touch]);
 	const write = (next: string, to: number) => {
-		setText(next);
+		setRoomText(room.id, next);
 		setCaret(to);
 		setIndex(0);
 	};
@@ -79,18 +94,27 @@ export function RoomBox({
 		place.current = next.caret;
 		write(next.text, next.caret);
 	};
-	const post = async () => {
-		const words = text.trim();
-		if (!words || sending) return;
-		write("", 0);
-		setSending(true);
-		const posted = await onPost(words);
-		setSending(false);
-		// The words come back for another try, unless new ones were written meanwhile.
-		if (!posted) setText(current => current || words);
+	const ready = !posting && (text.trim() !== "" || files.length > 0);
+	const post = () => {
+		if (!ready) return;
+		setCaret(0);
+		setIndex(0);
+		onPost();
+	};
+	const paste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+		const pasted = Array.from(event.clipboardData.files);
+		if (pasted.length === 0) return;
+		event.preventDefault();
+		const words = textBesideFiles(event.clipboardData.getData("text/plain"), pasted);
+		if (words) {
+			const { selectionStart: from, selectionEnd: to } = event.currentTarget;
+			place.current = from + words.length;
+			write(text.slice(0, from) + words + text.slice(to), place.current);
+		}
+		void attach(pasted);
 	};
 	return (
-		<div className="omp-composer-anchor relative" data-bot-room-box>
+		<div className="omp-composer-anchor relative" data-bot-room-box ref={boxRef}>
 			{options.length > 0 && (
 				<PopoverSurface className="absolute inset-x-0 bottom-full z-(--sc-z-popover) mb-1 max-h-64 overflow-y-auto p-1">
 					<div aria-label={t("bots.groups.mention")} data-bot-room-mentions id={listId} role="listbox">
@@ -123,7 +147,15 @@ export function RoomBox({
 			)}
 			<div
 				className="omp-composer-box relative flex flex-col rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-elevated) shadow-(--sc-shadow-sm) transition-[border-color,box-shadow] duration-(--sc-duration-fast)" // surface-ok: the session composer's own box
+				data-drag-active={dropping || undefined}
 			>
+				{drop.mounted && (
+					<div aria-hidden className={cx("omp-composer-drop", drop.closing ? "omp-fade-out" : "omp-fade-in")}>
+						<Paperclip aria-hidden className="size-(--sc-icon-md)" />
+						{t("bots.groups.files.drop")}
+					</div>
+				)}
+				<RoomDraftFiles files={files} focusField={focusField} onRemove={id => removeRoomFile(room.id, id)} />
 				<div className="px-3 pt-2.5 pb-1" data-composer-field-row>
 					<textarea
 						aria-activedescendant={at >= 0 ? `${listId}-${at}` : undefined}
@@ -156,9 +188,10 @@ export function RoomBox({
 								setClosed(query?.start ?? null);
 							} else if (event.key === "Enter" && !event.shiftKey) {
 								event.preventDefault();
-								void post();
+								post();
 							}
 						}}
+						onPaste={paste}
 						onSelect={event => setCaret(event.currentTarget.selectionStart)}
 						placeholder={t("bots.groups.postPlaceholder", { name: room.name })}
 						ref={field}
@@ -168,6 +201,31 @@ export function RoomBox({
 					/>
 				</div>
 				<div className="omp-composer-toolbar flex min-h-10 flex-nowrap items-center gap-0.5 px-1.5 pb-2">
+					<IconButton
+						className="omp-composer-add"
+						icon={<Paperclip />}
+						label={t("input.attach")}
+						onClick={() => {
+							const input = picker.current;
+							if (!input) return;
+							endPick.current?.();
+							endPick.current = trackFilePick(input);
+							input.click();
+						}}
+					/>
+					<input
+						className="hidden"
+						multiple
+						onChange={event => {
+							const picked = Array.from(event.target.files ?? []);
+							const done = endPick.current;
+							endPick.current = null;
+							event.target.value = "";
+							void attach(picked).finally(() => done?.());
+						}}
+						ref={picker}
+						type="file"
+					/>
 					<IconButton
 						className="omp-composer-add"
 						icon={<AtSign />}
@@ -194,10 +252,10 @@ export function RoomBox({
 						)}
 						<IconButton
 							className="omp-composer-action"
-							disabled={!text.trim() || sending}
+							disabled={!ready}
 							icon={<ArrowUp />}
 							label={t("bots.groups.post")}
-							onClick={() => void post()}
+							onClick={post}
 							variant="primary"
 						/>
 					</div>

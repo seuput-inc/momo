@@ -3,7 +3,8 @@
  * post, two answers side by side, a hand-off, and two members answering now; `groupLive` is what `bots:roomLive` pushes
  * of them.
  */
-import type { Bot, BotsState, Item, Room, RoomLive } from "../../shared/bots";
+import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage } from "../../shared/bots";
+import { moveHarnessFile } from "./harness-files";
 
 const ko = () => new URLSearchParams(location.search).get("lang") === "ko";
 const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -166,7 +167,37 @@ function groupItems(): Item[] {
 	];
 }
 
-export const groupState = (): BotsState => ({ bots: groupBots(), items: groupItems(), rooms: [groupRoom()] });
+/** What was posted in this page, after the fixture's own posts. */
+const posted: RoomMessage[] = [];
+
+export function groupPost({ messageId, text, attachments }: Extract<BotsRequest, { action: "roomPost" }>): void {
+	const seq = 7 + posted.length;
+	posted.push({
+		id: messageId,
+		seq,
+		at: at(0),
+		author: "owner",
+		name: "",
+		text,
+		attachments: attachments?.map(({ path }, n) => {
+			const name = path.slice(path.lastIndexOf("/") + 1);
+			const kept = `room-release/${seq}-${n}/${name}`;
+			return { name, path: kept, ...moveHarnessFile(path, kept) };
+		}),
+		turns: [],
+		hops: 0,
+	});
+}
+
+export function groupState(): BotsState {
+	const room = groupRoom();
+	const messages = [...room.messages, ...posted];
+	return {
+		bots: groupBots(),
+		items: groupItems(),
+		rooms: [{ ...room, messages, lastSeq: messages.length }],
+	};
+}
 
 export function groupLive(): RoomLive {
 	const text = ko()
