@@ -177,8 +177,19 @@ fn dispatch(
     Result<DispatchOutcome, crate::server::Fault>,
     mpsc::UnboundedReceiver<Msg>,
 ) {
+    dispatch_for(backend, command, None)
+}
+
+/// [`dispatch`] for a caller waiting on `reply`.
+fn dispatch_for(
+    backend: &mut AgentBackend,
+    command: Value,
+    mut reply: Option<tokio::sync::oneshot::Sender<Result<(), crate::server::Fault>>>,
+) -> (
+    Result<DispatchOutcome, crate::server::Fault>,
+    mpsc::UnboundedReceiver<Msg>,
+) {
     let (inbox, rx) = mpsc::unbounded_channel();
-    let mut no_reply = None;
     let result = backend.dispatch_command(
         &command.to_string(),
         "tab",
@@ -187,7 +198,7 @@ fn dispatch(
         1,
         1_000,
         inbox,
-        &mut no_reply,
+        &mut reply,
     );
     (result, rx)
 }
@@ -834,6 +845,73 @@ async fn stop_ends_the_compaction_the_person_asked_for_and_nothing_else() {
         assert_eq!(ends.count(), 1, "{frames:?}");
         assert!(!frames.iter().any(|f| f["type"] == "auto_compaction_end"));
         assert!(!backend.compacts_on_request());
+    }
+}
+
+#[tokio::test]
+async fn a_new_conversation_waits_for_the_compaction_of_the_old_one() {
+    for backend_id in [
+        CLAUDE,
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+    ] {
+        let (mut backend, log) = started_backend(backend_id);
+        let first = prompt(&mut backend, &log, "hello").await;
+        finish(&mut backend, first);
+        let turn = compact(&mut backend, &log, "").await;
+        let refused = backend.begin_new_session().unwrap_err();
+        assert_eq!(refused.code, "busy");
+        // The refusal touched nothing: the compaction still ends as itself, and then the new one may begin.
+        let (answer, end) = compacted(
+            &mut backend,
+            turn,
+            &[
+                AgentEvent::SessionStateChanged {
+                    state: crate::agent::SessionLifecycleState::Running,
+                    detail: Some("compacted".to_owned()),
+                },
+                turn_finished(turn, TurnFinishReason::Completed),
+            ],
+        );
+        assert_eq!(answer["success"], true);
+        assert_eq!(end["result"]["source"], "backend");
+        assert!(!backend.compacts_on_request());
+        backend.begin_new_session().unwrap();
+        assert!(backend.transcript.extract_history_messages().is_empty());
+    }
+}
+
+/// The window that asked stopped waiting (its command timed out): the compaction still ends for every open chat, and
+/// the conversation goes on.
+#[tokio::test]
+async fn a_compaction_whose_caller_stopped_waiting_still_closes_its_row() {
+    for (reason, compacts) in [
+        (TurnFinishReason::Completed, true),
+        (TurnFinishReason::Error, false),
+    ] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        let first = prompt(&mut backend, &log, "hello").await;
+        finish(&mut backend, first);
+        let (reply, waiting) = tokio::sync::oneshot::channel();
+        let asked = json!({"type": "compact", "id": "c1"});
+        let (sent, _rx) = dispatch_for(&mut backend, asked, Some(reply));
+        assert!(matches!(sent, Ok(DispatchOutcome::Deferred)));
+        drop(waiting);
+        let turn = state(&mut backend)["turnState"]["turnGeneration"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(state(&mut backend)["isCompacting"], true);
+
+        let mut events = Vec::new();
+        if compacts {
+            events.push(compaction("compacted"));
+        }
+        events.push(turn_finished(turn, reason));
+        let (_, end) = compacted(&mut backend, turn, &events);
+        assert_eq!(end["result"].is_object(), compacts, "{end}");
+        assert_eq!(state(&mut backend)["isCompacting"], false);
+        assert!(!backend.compacts_on_request());
+        prompt(&mut backend, &log, "next").await;
     }
 }
 

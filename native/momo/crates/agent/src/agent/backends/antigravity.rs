@@ -50,7 +50,7 @@ use crate::agent::parsers::{
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
     BackendId, InstalledBackend, ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec,
-    TokenUsage, TurnFinishReason, TurnInput,
+    TokenUsage, TurnFinishReason, TurnInput, UsageScope,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -1577,6 +1577,7 @@ impl AntigravityStreamParser {
             return;
         };
         let mut usage = parse_antigravity_usage(usage);
+        usage.scope = Some(UsageScope::Request);
         if !usage.is_empty() && self.usage_steps.insert(index) {
             let prompt = usage
                 .input_tokens
@@ -2164,6 +2165,7 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
             .or_else(|| obj.get("cachedWriteTokens")),
     );
     TokenUsage {
+        scope: Some(UsageScope::Turn),
         model: None,
         input_tokens,
         output_tokens,
@@ -6722,6 +6724,7 @@ mod tests {
         assert_eq!(
             usages(&summed),
             [&TokenUsage {
+                scope: Some(UsageScope::Turn),
                 input_tokens: 1_050_000,
                 output_tokens: 9_000,
                 cache_read_tokens: 700_000,
@@ -6739,6 +6742,7 @@ mod tests {
         assert_eq!(
             usages(&resumed),
             [&TokenUsage {
+                scope: Some(UsageScope::Request),
                 model: None,
                 input_tokens: 2307,
                 output_tokens: 52,

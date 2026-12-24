@@ -6,13 +6,14 @@
 //! there frees enough to last:
 //!
 //! 1. **Light**: old tool output outside the recent tail is cut to its edges, all of it at once.
-//! 2. **Full**: the model writes a structured summary of everything but the recent tail. The person's own messages and
-//!    the files changed are carried over word for word, so neither depends on what the model kept.
+//! 2. **Full**: the model writes a structured summary of everything but the recent tail. The person's own messages (the
+//!    newest first, up to a limit, a long one cut to its edges) and the files changed are carried over beside it, so
+//!    neither depends on what the model kept.
 //! 3. **Recovery**: a request the provider refuses as too large is shortened and sent again, at most twice.
 //!
 //! Stock's compaction (`pi-agent-core/src/compaction`) needs an omp session, which a Direct API tab has none of.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -21,11 +22,15 @@ use tokio::sync::mpsc;
 
 use super::{
     ConversationMessage, ConversationRole, DirectApiHttpRequest, EVENT_CHANNEL_CAPACITY,
-    SseTransport, paired_tool_history, retry_delay,
+    RoundOutcome, SseTransport, paired_tool_history, retry_delay,
 };
 use crate::agent::attachments::is_image;
-use crate::agent::context_window::{compaction_point, estimate_tokens, overflow};
-use crate::agent::types::{AgentError, AgentEvent, DirectApiProvider, TokenUsage};
+use crate::agent::context_window::{
+    UNKNOWN_WINDOW, compaction_point, estimate_tokens, output_cap, overflow,
+};
+use crate::agent::types::{
+    AgentError, AgentEvent, DirectApiProvider, TokenUsage, TurnFinishReason,
+};
 
 /// The journal metadata of the latest compaction: a [`ContextProjection`], or the `[end, pruned]` an older Momo wrote.
 /// It stays in the private journal and never reaches a resume handle.
@@ -38,7 +43,7 @@ const PRUNE_PROTECT: u64 = 40_000;
 const PRUNE_SAVINGS: u64 = 20_000;
 /// The longest summary carried on (stock `MAX_SUMMARY_TOKENS`).
 const MAX_SUMMARY: u64 = 16_384;
-/// The person's own messages a summary carries word for word.
+/// The person's own messages a summary carries beside it.
 const MAX_MESSAGES: u64 = 10_000;
 /// What stays of an old tool result or tool argument, and of an old error, in bytes.
 const EDGES: usize = 2_048;
@@ -46,6 +51,10 @@ const ERROR_EDGES: usize = 8_192;
 /// What an image costs in a prompt, about. Its base64 is transport and no measure of that.
 const IMAGE_TOKENS: u64 = 1_600;
 const MAX_FILES: usize = 100;
+/// Room for the answer where the request names none and the provider decides.
+const UNSTATED_OUTPUT: u64 = 4_096;
+/// Less than this is no answer worth asking for.
+const LEAST_OUTPUT: u64 = 1_024;
 
 const SUMMARY_HEAD: &str = "[Earlier conversation summary, historical context only]";
 
@@ -82,14 +91,28 @@ pub(super) struct Limits {
     pub point: u64,
     /// The instructions and tools every request carries beside the conversation, estimated.
     pub overhead: u64,
+    pub window: u64,
+    /// The output a request asks for, where it names one: what `point` leaves room for.
+    pub output: Option<u64>,
 }
 
 impl Limits {
-    pub fn new(window: u64, max_output: u64, overhead: u64) -> Self {
+    pub fn new(window: u64, output: Option<u64>, overhead: u64) -> Self {
+        let output = output.map(|asked| output_cap(window, asked));
         Self {
-            point: compaction_point(window, max_output),
+            point: compaction_point(window, output.unwrap_or(UNSTATED_OUTPUT)),
             overhead,
+            window,
+            output,
         }
+    }
+
+    /// The output a request that already fills `used` tokens may ask for. A provider that counts it against the
+    /// window refuses more than what is left, and an estimate that says nothing is left may be wrong.
+    pub fn output_beside(&self, used: u64) -> Option<u64> {
+        let least = LEAST_OUTPUT.min(self.window / 2).max(1);
+        self.output
+            .map(|output| output.min(self.window.saturating_sub(used).max(least)))
     }
 }
 
@@ -123,7 +146,7 @@ pub(super) struct ContextProjection {
     #[serde(skip)]
     floor: u64,
     /// The window of a model whose provider refused less than the catalog promises.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     learned: Option<(String, u64)>,
 }
 
@@ -219,6 +242,8 @@ impl ContextProjection {
     /// The provider counted `prompt` tokens for a request estimated at `estimate`. Small requests say little, and a
     /// gateway that leaves cached tokens out of its count must not talk the estimate down.
     pub fn measured(&mut self, prompt: u64, estimate: u64) {
+        // It just took more than it was thought to hold.
+        self.learned.take_if(|(_, window)| *window < prompt);
         if prompt >= 2_000 && estimate >= 2_000 {
             self.ratio = Some((prompt as f64 / estimate as f64).clamp(0.75, 4.0));
         }
@@ -237,6 +262,16 @@ impl ContextProjection {
         let window = window.unwrap_or(self.scaled(estimate)).max(1_000);
         if window < listed {
             self.learned = Some((model.to_owned(), window));
+        }
+    }
+
+    /// The window to show for `model`: `None` where neither a catalog nor its provider named one.
+    pub fn stated_window(&self, model: &str, published: Option<u64>) -> Option<u64> {
+        match (&self.learned, published) {
+            (Some((name, _)), _) if name == model => {
+                Some(self.window(model, published.unwrap_or(UNKNOWN_WINDOW)))
+            }
+            _ => published,
         }
     }
 
@@ -321,7 +356,8 @@ impl ContextProjection {
             ..self.clone()
         };
         if matches!(need, Need::Refused { strict: true }) {
-            next.images = history.len();
+            // The pictures of the message being answered stay: without them the answer would be to something else.
+            next.images = self.images.max(latest);
         }
         let left = cut.unwrap_or(self.end).min(history.len());
         let tail = self.scaled(history[left..].iter().map(message_tokens).sum());
@@ -409,7 +445,7 @@ impl ContextProjection {
         if !said.is_empty() {
             let _ = write!(
                 summary,
-                "\n\nThe person's messages in it, word for word, oldest first:\n{said}"
+                "\n\nThe person's messages in it, oldest first:\n{said}"
             );
             if request.is_some() {
                 summary.push_str("\nThe last one is still being worked on. Go on with it.");
@@ -429,30 +465,32 @@ pub(super) struct Summarizer<'a> {
         &'a (dyn Fn(&[ConversationMessage]) -> Result<DirectApiHttpRequest, AgentError> + Sync),
     /// What the person asked the summary to keep, on a compaction they started.
     pub focus: Option<&'a str>,
+    pub limits: &'a Limits,
 }
 
 impl Summarizer<'_> {
-    /// The next projection with its summary, and what the calls for it used. Where no model can write one (a refusal, an
-    /// empty answer, an account at its limit, more words than it was to replace) the conversation's own words stand in,
-    /// so the work never stops for it.
+    /// The next projection with its summary. Where no model can write a whole one (a refusal, an answer cut short, a call
+    /// instead of words, an account at its limit, more words than it was to replace) the conversation's own words stand
+    /// in, so the work never stops for it. `usage` takes what every call for it used, whatever came of the call.
     pub async fn summarize(
         &self,
         current: &ContextProjection,
         messages: &[ConversationMessage],
         cut: usize,
         mut next: ContextProjection,
-        limits: &Limits,
         need: Need,
-    ) -> (ContextProjection, Vec<TokenUsage>) {
+        usage: &mut Vec<TokenUsage>,
+    ) -> ContextProjection {
+        let limits = self.limits;
         let paired = paired_tool_history(messages);
         let history = paired.as_deref().unwrap_or(messages);
-        let mut usage = Vec::new();
         let mut text = None;
         if !matches!(need, Need::Refused { strict: true }) {
             // A window smaller than promised refuses the summary's own request too. Half as much is the last try.
-            for limit in [limits.point, limits.point / 2] {
+            let point = limits.point.saturating_sub(estimate_tokens(SUMMARY_PROMPT));
+            for limit in [point, point / 2] {
                 let source = current.source(messages, cut, limits, limit);
-                match self.ask(source, &mut usage).await {
+                match self.ask(source, usage).await {
                     Ok(answer) => {
                         text = Some(answer).filter(|answer| !answer.trim().is_empty());
                         break;
@@ -477,7 +515,7 @@ impl Summarizer<'_> {
                 digest(&history[..cut], spare)
             });
         next.fold(history, cut, &text, said);
-        (next, usage)
+        next
     }
 
     async fn ask(
@@ -485,7 +523,12 @@ impl Summarizer<'_> {
         mut source: Vec<ConversationMessage>,
         usage: &mut Vec<TokenUsage>,
     ) -> Result<String, AgentError> {
-        let mut prompt = SUMMARY_PROMPT.to_owned();
+        // An answer cut off at the request's own limit is no summary, so it is told how much fits.
+        let tokens = self.limits.output.unwrap_or(MAX_SUMMARY).min(MAX_SUMMARY);
+        let mut prompt = format!(
+            "{SUMMARY_PROMPT}\n\nWrite at most {} words.",
+            (tokens / 2).max(50)
+        );
         if let Some(focus) = self.focus.map(str::trim).filter(|focus| !focus.is_empty()) {
             let _ = write!(
                 prompt,
@@ -508,21 +551,27 @@ impl Summarizer<'_> {
                     .stream_round(self.provider, &request, 1, &tx)
                     .await
             };
-            // Nothing of it is the turn's answer. Only a refusal inside the stream matters.
+            // Nothing of it is the turn's answer. Only a refusal inside the stream matters, and what was billed: that
+            // stands even if the answer cannot be used or never ends.
             let events = async {
                 let mut refused = None;
                 while let Some(event) = rx.recv().await {
-                    if let AgentEvent::Error {
-                        code,
-                        message,
-                        retryable,
-                    } = event
-                    {
-                        refused = Some(AgentError::Provider {
-                            status: None,
-                            message: format!("{code}: {message}"),
+                    match event {
+                        AgentEvent::Error {
+                            code,
+                            message,
                             retryable,
-                        });
+                        } => {
+                            refused = Some(AgentError::Provider {
+                                status: None,
+                                message: format!("{code}: {message}"),
+                                retryable,
+                            });
+                        }
+                        AgentEvent::Usage { usage: reading } if !reading.is_empty() => {
+                            usage.push(reading);
+                        }
+                        _ => {}
                     }
                 }
                 refused
@@ -539,10 +588,23 @@ impl Summarizer<'_> {
                     continue;
                 }
             };
-            usage.extend(outcome.usage);
-            return Ok(outcome.assistant_text);
+            return if whole(&outcome) {
+                Ok(outcome.assistant_text)
+            } else {
+                Err(AgentError::Protocol {
+                    message: "the summary's answer did not end as one".into(),
+                })
+            };
         }
     }
+}
+
+/// Whether a round ended as an answer does: the provider said so, and it asked for no tool. An answer cut off at the
+/// output limit, refused, or lost with its connection reads like one, but leaves out what the work needs.
+fn whole(outcome: &RoundOutcome) -> bool {
+    outcome.terminal_event.is_some()
+        && outcome.finish_reason == TurnFinishReason::Completed
+        && outcome.tool_calls.is_empty()
 }
 
 /// Tokens of `wire` and of what every request carries beside it, before the provider's own count corrects them.
@@ -655,19 +717,29 @@ fn cuts(wire: &[ConversationMessage], journal: &[ConversationMessage]) -> Vec<us
     cuts
 }
 
-/// The files the calls in `history` changed, by the path each named.
+/// The files the calls in `history` changed, by the path each named. A call that failed, was refused or never answered
+/// changed nothing.
 fn changed_files(history: &[ConversationMessage]) -> BTreeSet<&str> {
-    history
-        .iter()
-        .flat_map(|message| &message.tool_calls)
-        .filter(|call| {
-            matches!(
+    let mut asked = HashMap::new();
+    let mut changed = BTreeSet::new();
+    for message in history {
+        for call in &message.tool_calls {
+            let writes = matches!(
                 call.name.as_str(),
                 "write_file" | "edit_file" | "apply_patch"
-            )
-        })
-        .filter_map(|call| call.arguments.get("path")?.as_str())
-        .collect()
+            );
+            let path = call.arguments.get("path").and_then(Value::as_str);
+            asked.insert(call.call_id.as_str(), path.filter(|_| writes));
+        }
+        if message.role == ConversationRole::Tool
+            && let Some(id) = message.tool_call_id.as_deref()
+            && let Some(Some(path)) = asked.remove(id)
+            && !message.is_error
+        {
+            changed.insert(path);
+        }
+    }
+    changed
 }
 
 /// The person's messages in `part`, the newest `limit` tokens of them. The latest one gets what it needs first.

@@ -15,6 +15,8 @@ use crate::agent::types::DirectApiConfig;
 const LIMITS: Limits = Limits {
     point: 23_616,
     overhead: 0,
+    window: 40_000,
+    output: Some(4_096),
 };
 
 fn call(id: usize, name: &str, arguments: Value) -> ConversationMessage {
@@ -149,6 +151,17 @@ fn a_request_in_progress_and_the_changed_files_survive_any_summary() {
         "ok",
         false,
     ));
+    // One that failed, one the person refused and one that never came to an end changed nothing.
+    for (id, path) in [(901, "src/failed.rs"), (902, "src/refused.rs")] {
+        history.push(call(id, "write_file", json!({ "path": path })));
+        history.push(ConversationMessage::tool_result(
+            id.to_string(),
+            "write_file",
+            "Error: denied",
+            true,
+        ));
+    }
+    history.push(call(903, "apply_patch", json!({"path":"src/lost.rs"})));
     history.extend(work(60, 1_900).drain(1..));
     let Plan::Summarize { cut, mut next } =
         plan(&ContextProjection::default(), &history, Need::Pressure)
@@ -159,8 +172,18 @@ fn a_request_in_progress_and_the_changed_files_survive_any_summary() {
     let head = &next.view(&history)[0];
     assert!(head.content.contains("match this picture"));
     assert!(head.content.contains("still being worked on"));
-    assert!(head.content.contains("- src/view.rs"));
+    assert!(
+        head.content
+            .contains("Files changed so far:\n- src/view.rs\n\n")
+    );
     assert_eq!(head.attachments, photo);
+    // Also when the provider refused twice, wherever the message in progress ends up.
+    let strict = Need::Refused { strict: true };
+    let Plan::Summarize { cut, mut next } = plan(&next, &history, strict) else {
+        panic!("a shorter tail is left to try");
+    };
+    next.fold(&history, cut, "", MAX_MESSAGES);
+    assert_eq!(next.view(&history)[0].attachments, photo);
 }
 
 #[test]
@@ -222,6 +245,35 @@ fn the_providers_count_corrects_the_estimate_and_its_refusal_the_window() {
     assert_eq!(projection.window("other", 1_000_000), 1_000_000);
     projection.refused("m", None, 160_000, 1_000_000);
     assert_eq!(projection.window("m", 1_000_000), 120_000);
+    // A reopened conversation knows it too, and an answer to more than that takes it back.
+    let mut restored = ContextProjection::restore(&projection.cursor(), &[]);
+    assert_eq!(restored.window("m", 1_000_000), 120_000);
+    assert_eq!(restored.stated_window("m", None), Some(120_000));
+    assert_eq!(restored.stated_window("other", None), None);
+    restored.measured(130_000, 130_000);
+    assert_eq!(restored.window("m", 1_000_000), 1_000_000);
+}
+
+#[test]
+fn a_request_asks_for_no_more_output_than_the_point_left_room_for() {
+    for (window, asked) in [
+        (8_192, 6_000),
+        (16_384, 32_000),
+        (200_000, 64_000),
+        (200_000, 4_096),
+        (1_000, 4_096),
+    ] {
+        let limits = Limits::new(window, Some(asked), 0);
+        let output = limits.output_beside(limits.point).unwrap();
+        assert!(limits.point + output <= window, "{window} {asked}");
+        assert!(
+            output <= asked && output >= asked.min(window / 2),
+            "{window} {asked}"
+        );
+        // Past the point there is less, but never an answer too short to be one because an estimate was wrong.
+        assert!(limits.output_beside(window).unwrap() >= LEAST_OUTPUT.min(window / 2));
+    }
+    assert_eq!(Limits::new(8_192, None, 0).output_beside(0), None);
 }
 
 #[test]
@@ -500,6 +552,88 @@ async fn a_provider_that_keeps_refusing_ends_the_turn_with_its_own_words() {
 }
 
 #[tokio::test]
+async fn the_pictures_of_the_message_being_answered_survive_every_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("note.txt"), "line\n".repeat(2_000)).unwrap();
+    let read = scripted_round(&[("r1", "read_file", r#"{"path":"note.txt"}"#)]);
+    let provider = Provider::new(vec![
+        long("first answer"),
+        Ok(read),
+        too_long(),
+        says("## Goal\\nGo on"),
+        too_long(),
+        says("done"),
+    ]);
+    let adapter = adapter(dir.path(), &provider);
+    let mut session = adapter.start(spec(dir.path())).await.unwrap();
+    let mut input = TurnInput::text("an earlier picture");
+    input.attachments = pictures();
+    adapter.send_turn(&session, input).await.unwrap();
+    finished_turn(session.events_mut().unwrap()).await;
+    let mut input = TurnInput::text("match this picture");
+    input.attachments = pictures();
+    let shown = input.attachments.len();
+    adapter.send_turn(&session, input).await.unwrap();
+    let events = finished_turn(session.events_mut().unwrap()).await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::TurnFinished {
+            reason: TurnFinishReason::Completed,
+            ..
+        })
+    ));
+    // Refused, summarized, refused again, and sent with the tool output cut too.
+    let asked = provider.asked();
+    assert_eq!(asked.len(), 6);
+    assert!(asked[5].to_string().contains("[... pruned ...]"));
+    let last = asked[5]["messages"].as_array().unwrap();
+    let latest = last
+        .iter()
+        .find(|message| message.to_string().contains("match this picture"))
+        .unwrap();
+    let images = |message: &Value| {
+        let content = message["content"].as_array().into_iter().flatten();
+        content.filter(|part| part["type"] == "image").count()
+    };
+    assert_eq!(images(latest), shown);
+    assert_eq!(last.iter().map(images).sum::<usize>(), shown);
+}
+
+#[tokio::test]
+async fn a_message_too_large_by_itself_ends_with_what_to_do_about_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = std::iter::once(long("first answer")).chain((0..9).map(|_| too_long()));
+    let provider = Provider::new(answers.collect());
+    let adapter = adapter(dir.path(), &provider);
+    let mut session = adapter.start(spec(dir.path())).await.unwrap();
+    send_text(&adapter, &session, "earlier").await;
+    finished_turn(session.events_mut().unwrap()).await;
+    let mut input = TurnInput::text("look");
+    input.attachments = pictures();
+    let shown = input.attachments.len();
+    adapter.send_turn(&session, input).await.unwrap();
+    let events = finished_turn(session.events_mut().unwrap()).await;
+    let errors: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Error {
+                code,
+                message,
+                retryable,
+            } => Some((code.as_str(), message.as_str(), *retryable)),
+            _ => None,
+        })
+        .collect();
+    let [("input_too_large", message, false)] = errors[..] else {
+        panic!("{errors:?}");
+    };
+    assert!(message.contains("Shorten the message, attach less"));
+    assert!(message.contains("prompt is too long: 215000"));
+    let last = provider.messages().pop().unwrap();
+    assert_eq!(last.matches("\"type\":\"image\"").count(), shown);
+}
+
+#[tokio::test]
 async fn a_single_message_that_does_not_fit_is_refused_once() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Provider::new((0..9).map(|_| too_long()).collect());
@@ -561,6 +695,209 @@ async fn a_summary_the_model_does_not_write_falls_back_to_the_conversations_own_
         finished_turn(session.events_mut().unwrap()).await;
         let sent = provider.messages().pop().unwrap();
         assert!(sent.contains("keep this goal") && !sent.contains("padding"));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_did_not_end_as_a_summary_is_billed_and_never_used() {
+    let whole = says("## Goal\\nHalf of it").unwrap();
+    let ended = |reason: &str| whole.replace("end_turn", reason);
+    let cut = whole.split("event: message_delta").next().unwrap();
+    let unended = whole.split("event: message_stop").next().unwrap();
+    let call = scripted_round(&[("c1", "read_file", r#"{"path":"a"}"#)]);
+    for (case, answer) in [
+        ("cut off at the output limit", ended("max_tokens")),
+        ("refused", ended("refusal")),
+        ("paused", ended("pause_turn")),
+        ("lost before its count", cut.to_owned()),
+        ("lost before its end", unended.to_owned()),
+        (
+            "a call beside the words",
+            call.replace("tool_use\"}", "end_turn\"}"),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Provider::new(vec![long("first answer"), says("second"), Ok(answer)]);
+        let adapter = adapter(dir.path(), &provider);
+        let mut session = adapter.start(spec(dir.path())).await.unwrap();
+        for text in ["keep this goal ".repeat(60), "next".into()] {
+            send_text(&adapter, &session, text).await;
+            finished_turn(session.events_mut().unwrap()).await;
+        }
+        adapter
+            .send_turn(&session, ask_to_compact(""))
+            .await
+            .unwrap();
+        let events = finished_turn(session.events_mut().unwrap()).await;
+        assert_eq!(reported(&events), ["compacting", "compacted"], "{case}");
+        let billed = events.iter().any(|event| {
+            matches!(event, AgentEvent::Usage { usage } if usage.input_tokens == 10 && usage.context_tokens.is_none())
+        });
+        assert!(billed, "{case}: {events:?}");
+        let id = session.resume_handle().unwrap().native_id.clone();
+        let journal = adapter.journal_store().unwrap().load(&id).unwrap();
+        assert_eq!(journal.total_usage.input_tokens, 30, "{case}");
+        provider.answers.lock().unwrap().push_back(says("third"));
+        send_text(&adapter, &session, "continue").await;
+        finished_turn(session.events_mut().unwrap()).await;
+        let sent = provider.messages().pop().unwrap();
+        assert!(
+            sent.contains("keep this goal") && !sent.contains("Half of it"),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stop_while_the_journal_is_slow_never_leaves_half_a_compaction() {
+    for fails in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Provider::new(vec![
+            long("first answer"),
+            says("second answer"),
+            says("## Goal\\nShip it"),
+        ]);
+        let adapter = adapter(dir.path(), &provider);
+        let mut session = adapter.start(spec(dir.path())).await.unwrap();
+        for text in ["one", "two"] {
+            send_text(&adapter, &session, text).await;
+            finished_turn(session.events_mut().unwrap()).await;
+        }
+        let runtime = lookup_session(&adapter.sessions, &session).unwrap();
+        let id = session.resume_handle().unwrap().native_id.clone();
+        let path = adapter.journal_store().unwrap().path_for(&id).unwrap();
+        let before = runtime.projection.relock().clone();
+
+        // The write waits for this thread, as it would for a slow disk.
+        let (blocked, held) = std::sync::mpsc::channel::<()>();
+        let (holding, begun) = oneshot::channel();
+        let slow = std::thread::spawn({
+            let runtime = Arc::clone(&runtime);
+            move || {
+                let _writer = runtime.writer.relock();
+                holding.send(()).unwrap();
+                let _ = held.recv();
+            }
+        });
+        begun.await.unwrap();
+        adapter
+            .send_turn(&session, ask_to_compact(""))
+            .await
+            .unwrap();
+        // The bill is reported right before the write begins.
+        let events = session.events_mut().unwrap();
+        while !matches!(events.recv().await.unwrap(), AgentEvent::Usage { .. }) {}
+        assert_eq!(*runtime.projection.relock(), before);
+        if fails {
+            std::fs::rename(&path, path.with_extension("backup")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+        assert!(runtime.cancel_active_turn().await);
+        drop(blocked);
+        slow.join().unwrap();
+        let seen = finished_turn(session.events_mut().unwrap()).await;
+        let left = seen.iter().find_map(|event| match event {
+            AgentEvent::Usage { usage } => usage.context_tokens,
+            _ => None,
+        });
+        if fails {
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(path.with_extension("backup"), &path).unwrap();
+            assert!(!reported(&seen).contains(&"compacted") && left.is_none());
+            assert_eq!(*runtime.projection.relock(), before);
+        } else {
+            assert_eq!(reported(&seen), ["compacted"]);
+            assert_ne!(*runtime.projection.relock(), before);
+        }
+        // What the next request sends, what the journal keeps and what was reported are one story, also after more.
+        provider.answers.lock().unwrap().push_back(says("third"));
+        send_text(&adapter, &session, "three").await;
+        finished_turn(session.events_mut().unwrap()).await;
+        let sent = provider.messages().pop().unwrap();
+        assert_eq!(sent.contains("Ship it"), !fails);
+        assert_eq!(sent.contains("first answer"), fails);
+        let kept = adapter.journal_store().unwrap().load(&id).unwrap();
+        assert_eq!(kept.metadata.contains_key(CURSOR), !fails);
+        // The summary was billed either way.
+        assert_eq!(kept.total_usage.input_tokens, 40);
+        let compacted = kept.context_reading().unwrap().compacted_at_ms;
+        assert_eq!(compacted.is_some(), !fails);
+    }
+}
+
+#[tokio::test]
+async fn a_reopened_conversation_reads_the_point_and_the_window_the_live_one_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let refusal = "prompt is too long: 65000 tokens > 60000 maximum";
+    let provider = Provider::new(vec![
+        long("first answer"),
+        Err(provider_http_error(400, refusal, None)),
+        says("## Goal\\nGo on"),
+        says("done"),
+    ]);
+    let first = adapter(dir.path(), &provider);
+    let mut session = first.start(spec(dir.path())).await.unwrap();
+    let live = |events: &[AgentEvent]| {
+        events.iter().rev().find_map(|event| match event {
+            AgentEvent::Usage { usage } => Some((usage.compact_at, usage.context_window)),
+            _ => None,
+        })
+    };
+    let kept = |id: &str| {
+        let store = JournalStore::new(dir.path().join("journals"));
+        store.load(id).unwrap()
+    };
+    send_text(&first, &session, "earlier").await;
+    // Before any compaction, the catalog's window.
+    let told = live(&finished_turn(session.events_mut().unwrap()).await).unwrap();
+    let id = session.resume_handle().unwrap().native_id.clone();
+    let reading = kept(&id).context_reading().unwrap();
+    assert!(told.0.is_some());
+    assert_eq!((reading.compact_at, reading.window), told);
+    assert_eq!(reading.compacted_at_ms, None);
+
+    send_text(&first, &session, "latest").await;
+    let told = live(&finished_turn(session.events_mut().unwrap()).await).unwrap();
+    let point = compaction_point(60_000, 4_096);
+    assert_eq!(told, (Some(point), Some(60_000)));
+    let journal = kept(&id);
+    let reading = journal.context_reading().unwrap();
+    assert_eq!((reading.compact_at, reading.window), told);
+    let record = journal.usage_records.last().unwrap();
+    assert_eq!((record.compact_at, record.context_window), told);
+
+    let handle = first.hibernate(&mut session).await.unwrap();
+    let second = adapter(dir.path(), &provider);
+    let session = second.resume(handle, spec(dir.path())).await.unwrap();
+    let runtime = lookup_session(&second.sessions, &session).unwrap();
+    let projection = runtime.projection.relock();
+    let model = default_model(DirectApiProvider::Anthropic).unwrap_or_default();
+    assert_eq!(projection.window(model, 1_000_000), 60_000);
+}
+
+#[tokio::test]
+async fn the_output_a_request_names_is_the_one_its_window_has_room_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let refusal = "prompt is too long: 9000 tokens > 8192 maximum";
+    let provider = Provider::new(vec![
+        long("first answer"),
+        Err(provider_http_error(400, refusal, None)),
+        says("## Goal\\nGo on"),
+        says("done"),
+    ]);
+    let adapter = adapter(dir.path(), &provider);
+    let mut small = spec(dir.path());
+    small.api_config.as_mut().unwrap().max_output_tokens = Some(6_000);
+    let mut session = adapter.start(small).await.unwrap();
+    for text in ["earlier", "latest"] {
+        send_text(&adapter, &session, text).await;
+        finished_turn(session.events_mut().unwrap()).await;
+    }
+    let asked = provider.asked();
+    assert_eq!(asked[0]["max_tokens"], 6_000);
+    for body in &asked[2..] {
+        let output = body["max_tokens"].as_u64().unwrap();
+        assert!((1_024..=4_096).contains(&output), "{output}");
     }
 }
 

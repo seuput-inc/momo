@@ -626,10 +626,7 @@ fn build_request(
         })
     };
     let effective_sub_provider = sub_provider.map(str::trim).filter(|s| !s.is_empty());
-    let max_tokens = spec
-        .api_config
-        .as_ref()
-        .and_then(|cfg| cfg.max_output_tokens);
+    let max_tokens = max_output(provider, spec);
 
     let mut headers = vec![
         ("content-type".to_owned(), "application/json".to_owned()),
@@ -1891,6 +1888,15 @@ async fn report_state(tx: &DirectEvents, turn_gen: Option<u64>, detail: Option<&
         .await;
 }
 
+/// A compaction that is worked out and not yet done.
+struct Shortened<'a> {
+    next: ContextProjection,
+    /// What it leaves, where that is less than before.
+    left: Option<u64>,
+    /// Where its news goes. `None` once nobody listens.
+    slots: Option<mpsc::PermitIterator<'a, TaggedEvent>>,
+}
+
 struct RoundEffort {
     level: Option<String>,
     auto: Option<(Adaptive, Vec<String>)>,
@@ -1928,6 +1934,16 @@ struct DirectWriter {
 impl DirectWriter {
     fn seq(&self) -> u64 {
         self.next_seq + self.pending.len() as u64
+    }
+
+    fn usage(&mut self, usage: &[TokenUsage]) {
+        for reading in usage {
+            self.pending.push(JournalEntry::Usage {
+                seq: self.seq(),
+                timestamp_ms: now_unix_ms(),
+                usage: reading.clone(),
+            });
+        }
     }
 
     fn message(&mut self, message: &ConversationMessage) {
@@ -2089,6 +2105,7 @@ impl DirectSessionRuntime {
                 }
                 initial_history = snapshot.messages;
                 // The summary stays in the private journal and never reaches a resume handle.
+                snapshot.metadata.remove(ContextReading::JOURNAL_KEY);
                 if let Some(cursor) = snapshot.metadata.remove(compaction::CURSOR) {
                     projection = ContextProjection::restore(&cursor, &initial_history);
                 }
@@ -2290,14 +2307,7 @@ impl DirectSessionRuntime {
             if input {
                 writer.retry(store, &self.journal_id)?;
             }
-            for reading in usage {
-                let seq = writer.seq();
-                writer.pending.push(JournalEntry::Usage {
-                    seq,
-                    timestamp_ms: now_unix_ms(),
-                    usage: reading.clone(),
-                });
-            }
+            writer.usage(usage);
             if let Some(message) = &message {
                 writer.message(message);
             }
@@ -2448,44 +2458,52 @@ impl DirectSessionRuntime {
         }
     }
 
-    /// Takes `next` as what the provider is sent from now on, with what writing its summary used. A failed write stays
-    /// queued like a reply's.
+    /// Takes `next` as what the provider is sent from now on, with what writing its summary used and the `reading` the
+    /// compaction left. All of it is one write, and only its success changes what is sent: a failed one leaves the
+    /// conversation as it was, and of it only the bill stays queued.
     fn record_compaction(
         &self,
         next: ContextProjection,
         usage: &[TokenUsage],
-        left: Option<u64>,
+        reading: Option<ContextReading>,
     ) -> Result<(), AgentError> {
-        let cursor = next.cursor();
-        *self.projection.relock() = next;
-        let spent = self.record_step(None, usage, false, None);
+        let entries = [
+            Some((compaction::CURSOR, next.cursor())),
+            reading
+                .map(|reading| serde_json::to_string(&reading))
+                .transpose()?
+                .map(|reading| (ContextReading::JOURNAL_KEY, reading)),
+        ];
+        let mut written = Ok(());
         if let Some(store) = &self.journal_store {
             let mut writer = self.writer.relock();
-            let seq = writer.seq();
-            writer.pending.push(JournalEntry::Metadata {
-                seq,
-                timestamp_ms: now_unix_ms(),
-                key: compaction::CURSOR.into(),
-                value: cursor,
-            });
-            if let Some(tokens) = left {
-                let now = now_unix_ms();
+            writer.usage(usage);
+            let billed = writer.pending.len();
+            for (key, value) in entries.into_iter().flatten() {
                 let seq = writer.seq();
                 writer.pending.push(JournalEntry::Metadata {
                     seq,
-                    timestamp_ms: now,
-                    key: ContextReading::JOURNAL_KEY.into(),
-                    value: serde_json::to_string(&ContextReading::left_by_compaction(tokens, now))?,
+                    timestamp_ms: now_unix_ms(),
+                    key: key.into(),
+                    value,
                 });
             }
-            writer.write(store, &self.journal_id, true)?;
+            written = writer.write(store, &self.journal_id, true);
+            if written.is_err() {
+                writer.pending.truncate(billed);
+            }
         }
-        spent.map(drop)
+        let mut total = self.total_usage.relock();
+        for reading in usage {
+            accumulate_usage(&mut total, reading);
+        }
+        drop(total);
+        written.map(|()| *self.projection.relock() = next)
     }
 
     /// How to go on after the provider refused a request as too large, if there is a way: pictures from before the
     /// message in progress go first where they are the cause or part of it, then the conversation is compacted. A
-    /// picture of that message itself is never dropped without a word.
+    /// picture of that message itself is never dropped.
     async fn recovery(
         self: &Arc<Self>,
         why: Overflow,
@@ -2502,32 +2520,59 @@ impl DirectSessionRuntime {
         (why != Overflow::Images).then_some(Need::Refused { strict })
     }
 
-    /// Shortens what the next request carries, if `need` calls for it. `false` when nothing was changed, which is also
-    /// the answer when a summary came out no smaller than what it was to replace.
-    async fn compact(
-        self: &Arc<Self>,
+    /// The first half of a compaction: how the conversation is to go out from now on, if `need` calls for a change.
+    /// Nothing of it holds yet, so a Stop may drop it at any point. `spent` takes what it used even then.
+    async fn shorten<'a>(
+        &'a self,
         messages: &[ConversationMessage],
-        limits: &Limits,
         need: Need,
         summarizer: &Summarizer<'_>,
         turn_gen: Option<u64>,
-    ) -> Result<bool, AgentError> {
+        spent: &mut Vec<TokenUsage>,
+    ) -> Option<Shortened<'a>> {
+        let limits = summarizer.limits;
         let current = self.projection.relock().clone();
         let plan = current.plan(messages, &self.history.relock(), limits, need);
         if matches!(plan, Plan::Fits) {
-            return Ok(false);
+            return None;
         }
         report_state(&self.event_tx, turn_gen, Some(DETAIL_COMPACTING)).await;
-        let (next, mut usage) = match plan {
+        let next = match plan {
             Plan::Summarize { cut, next } => {
                 summarizer
-                    .summarize(&current, messages, cut, next, limits, need)
+                    .summarize(&current, messages, cut, next, need, spent)
                     .await
             }
-            Plan::Shorten(next) => (next, Vec::new()),
+            Plan::Shorten(next) => next,
             Plan::Fits => unreachable!("returned above"),
         };
-        for reading in &mut usage {
+        let size = |view: &ContextProjection| view.tokens(&view.view(messages), limits);
+        let left = size(&next);
+        let smaller = left < size(&current);
+        let mut next = if smaller { next } else { current };
+        next.settle(left);
+        // Its place in the queue comes first, so a listener that stopped reading holds off the change, not the news.
+        let slots = self.event_tx.tx.reserve_many(2).await.ok();
+        Some(Shortened {
+            next,
+            left: smaller.then_some(left),
+            slots,
+        })
+    }
+
+    /// The second half: records what [`Self::shorten`] found, then takes it, then says so. Once begun it runs to its
+    /// end whatever is pressed meanwhile, so the journal, the next request and what the person sees agree. `false`
+    /// when nothing got smaller, which is also the answer when a summary came out no smaller than what it was to
+    /// replace. What was `spent` is recorded and reported in every case.
+    async fn settle_compaction(
+        self: &Arc<Self>,
+        found: Option<Shortened<'_>>,
+        mut spent: Vec<TokenUsage>,
+        limits: &Limits,
+        window: Option<u64>,
+        turn_gen: Option<u64>,
+    ) -> Result<bool, AgentError> {
+        for reading in &mut spent {
             // It is billed like any call, but the prompt it measured is the one being replaced.
             reading.context_tokens = None;
             let usage = reading.clone();
@@ -2536,30 +2581,32 @@ impl DirectSessionRuntime {
                 .send((turn_gen, AgentEvent::Usage { usage }))
                 .await;
         }
-        let size = |view: &ContextProjection| view.tokens(&view.view(messages), limits);
-        let left = size(&next);
-        let smaller = left < size(&current);
-        let mut next = if smaller { next } else { current };
-        next.settle(left);
-        self.journal(move |rt| rt.record_compaction(next, &usage, smaller.then_some(left)))
+        let Some(Shortened { next, left, slots }) = found else {
+            if !spent.is_empty() {
+                self.journal(move |rt| rt.record_step(None, &spent, false, None))
+                    .await?;
+            }
+            return Ok(false);
+        };
+        let left = left.map(|tokens| TokenUsage {
+            compact_at: Some(limits.point),
+            context_window: window,
+            ..TokenUsage::left_by_compaction(tokens)
+        });
+        let reading = left.as_ref().map(ContextReading::left_by_compaction);
+        self.journal(move |rt| rt.record_compaction(next, &spent, reading))
             .await?;
-        report_state(
-            &self.event_tx,
-            turn_gen,
-            smaller.then_some(DETAIL_COMPACTED),
-        )
-        .await;
-        if smaller {
-            let usage = TokenUsage {
-                compact_at: Some(limits.point),
-                ..TokenUsage::left_by_compaction(left)
-            };
-            let _ = self
-                .event_tx
-                .send((turn_gen, AgentEvent::Usage { usage }))
-                .await;
+        let news = [
+            Some(AgentEvent::SessionStateChanged {
+                state: SessionLifecycleState::Running,
+                detail: left.is_some().then(|| DETAIL_COMPACTED.to_owned()),
+            }),
+            left.clone().map(|usage| AgentEvent::Usage { usage }),
+        ];
+        for (slot, event) in slots.into_iter().flatten().zip(news.into_iter().flatten()) {
+            slot.send((turn_gen, event));
         }
-        Ok(smaller)
+        Ok(left.is_some())
     }
 
     fn record_provider_response_id(&self, response_id: &str) {
@@ -2977,25 +3024,27 @@ impl AgentAdapter for DirectApiAdapter {
                     .or_else(|| default_model(provider))
                     .unwrap_or_default()
                     .to_owned();
-                let listed = context_window(
+                let published = context_window(
                     &crate::accounts::shared_registry(),
                     turn_spec.account_id.as_deref(),
                     BackendId::DirectApi(provider),
                     &[&model],
-                )
-                .unwrap_or(UNKNOWN_WINDOW);
+                );
+                let listed = published.unwrap_or(UNKNOWN_WINDOW);
                 let mut limits = request_limits(
+                    provider,
                     &turn_spec,
                     &toolset.schemas,
                     runtime.projection.relock().window(&model, listed),
                 );
-                let (wire, pressed) = {
+                let (wire, used) = {
                     let projection = runtime.projection.relock();
                     let wire = projection.view(&messages);
-                    let pressed = projection.tokens(&wire, &limits) > limits.point;
-                    (wire, pressed)
+                    let used = projection.tokens(&wire, &limits);
+                    (wire, used)
                 };
-                let initial_req = match build_request(
+                let pressed = used > limits.point;
+                let mut initial_req = match build_request(
                     provider,
                     &turn_spec,
                     &wire,
@@ -3020,6 +3069,7 @@ impl AgentAdapter for DirectApiAdapter {
                         return;
                     }
                 };
+                cap_output(&mut initial_req, limits.output_beside(used));
                 // What the request being sent was estimated at, for the provider's own count to correct.
                 let mut sent_estimate = compaction::estimate(&wire, &limits);
                 drop(wire);
@@ -3107,12 +3157,13 @@ impl AgentAdapter for DirectApiAdapter {
                             messages[sent..]
                                 .sort_by_key(|message| message.role == ConversationRole::User);
                             limits = request_limits(
+                                provider,
                                 &turn_spec,
                                 &toolset.schemas,
                                 runtime_bg.projection.relock().window(&model, listed),
                             );
                             let build = |wire: &[ConversationMessage]| {
-                                build_request(
+                                let mut request = build_request(
                                     provider,
                                     &turn_spec,
                                     wire,
@@ -3120,34 +3171,47 @@ impl AgentAdapter for DirectApiAdapter {
                                     api_key.as_deref(),
                                     input.model_override.as_deref(),
                                     effective_sub_provider.as_deref(),
-                                )
+                                )?;
+                                let used = runtime_bg.projection.relock().tokens(wire, &limits);
+                                cap_output(&mut request, limits.output_beside(used));
+                                Ok(request)
                             };
                             let summarizer = Summarizer {
                                 provider,
                                 transport: transport.as_ref(),
                                 build: &build,
                                 focus: input.compact.as_deref(),
+                                limits: &limits,
                             };
                             let (need, refusal) = match refused.take() {
                                 Some((need, event)) => (need, Some(event)),
                                 None if compacting => (Need::Asked, None),
                                 None => (Need::Pressure, None),
                             };
-                            let shortened = tokio::select! {
+                            let mut spent = Vec::new();
+                            // A Stop ends the search for a shorter form. What is found is then settled whole.
+                            let found = tokio::select! {
                                 biased;
                                 _ = &mut cancel_rx => None,
-                                done = runtime_bg.compact(&messages, &limits, need, &summarizer, my_gen) => Some(done),
+                                found = runtime_bg.shorten(&messages, need, &summarizer, my_gen, &mut spent) => Some(found),
                             };
-                            let failure = match shortened {
-                                None => {
-                                    runtime_bg.finish_interrupted(&input).await;
-                                    break;
-                                }
-                                Some(Err(error)) => Some(turn_error(&error)),
+                            let stopped = found.is_none();
+                            let window = runtime_bg
+                                .projection
+                                .relock()
+                                .stated_window(&model, published);
+                            let settled = runtime_bg
+                                .settle_compaction(found.flatten(), spent, &limits, window, my_gen)
+                                .await;
+                            if stopped {
+                                runtime_bg.finish_interrupted(&input).await;
+                                break;
+                            }
+                            let failure = match settled {
+                                Err(error) => Some(turn_error(&error)),
                                 // Refused, and nothing is left to take out of it.
-                                Some(Ok(false)) if need != Need::Pressure => refusal,
-                                Some(Ok(false)) => None,
-                                Some(Ok(true)) => None,
+                                Ok(false) if need != Need::Pressure => refusal,
+                                Ok(_) => None,
                             };
                             if let Some(event) = failure {
                                 let _ = tx.send((my_gen, event)).await;
@@ -3198,6 +3262,10 @@ impl AgentAdapter for DirectApiAdapter {
                     let forward_rt = Arc::clone(&runtime_bg);
                     let requested_model = reply_model.clone();
                     let point = limits.point;
+                    let window = runtime_bg
+                        .projection
+                        .relock()
+                        .stated_window(&model, published);
                     let forward_task = tokio::spawn(async move {
                         // Dropping an in-flight SSE request loses its RoundOutcome. Keep the visible
                         // text and close any partial tool cards without ever executing their arguments.
@@ -3248,6 +3316,7 @@ impl AgentAdapter for DirectApiAdapter {
                                     value.model =
                                         reported_model.clone().or_else(|| requested_model.clone());
                                     value.compact_at = Some(point);
+                                    value.context_window = window;
                                     usage.push(value.clone())
                                 }
                                 AgentEvent::ToolCallStarted { call_id, name, .. } => {
@@ -3277,38 +3346,42 @@ impl AgentAdapter for DirectApiAdapter {
                     let (started, text, usage, calls, emitted, reported_model, held) =
                         forward_task.await.unwrap_or_default();
                     let refusal = match &round_result {
-                        Some(Err(
-                            error @ AgentError::Provider {
-                                status, message, ..
-                            },
-                        )) => overflow(*status, message).map(|why| (why, turn_error(error))),
-                        Some(Ok(_)) => held.clone(),
+                        Some(Err(AgentError::Provider {
+                            status, message, ..
+                        })) => overflow(*status, message).map(|why| (why, too_large(why, message))),
+                        Some(Ok(_)) => held.as_ref().map(|(why, event)| match event {
+                            AgentEvent::Error { message, .. } => (*why, too_large(*why, message)),
+                            _ => (*why, event.clone()),
+                        }),
                         _ => None,
-                    };
+                    }
                     // Nothing was answered yet, so the same request can go again once it is shorter.
-                    if !redirected
-                        && text.is_empty()
-                        && calls.is_empty()
-                        && recoveries < MAX_RECOVERIES
-                        && let Some((why, event)) = refusal
+                    .filter(|_| !redirected && text.is_empty() && calls.is_empty());
+                    if recoveries < MAX_RECOVERIES
+                        && let Some((why, event)) = &refusal
                         && let Some(need) =
-                            runtime_bg.recovery(why, &messages, recoveries > 0).await
+                            runtime_bg.recovery(*why, &messages, recoveries > 0).await
                     {
                         if let Overflow::Tokens(window) = why {
-                            runtime_bg.projection.relock().refused(
-                                &model,
-                                window,
-                                sent_estimate,
-                                listed,
-                            );
+                            let learned = {
+                                let mut projection = runtime_bg.projection.relock();
+                                projection.refused(&model, *window, sent_estimate, listed);
+                                projection.clone()
+                            };
+                            // A reopened conversation need not be refused to learn it again. Not worth a failed turn.
+                            let _ = runtime_bg
+                                .journal(move |rt| rt.record_compaction(learned, &[], None))
+                                .await;
                         }
                         recoveries += 1;
-                        refused = Some((need, event));
+                        refused = Some((need, event.clone()));
                         // The provider may have announced the turn before it refused.
                         round += u32::from(started);
                         continue;
                     }
+                    let refusal = refusal.map(|(_, event)| event);
                     if let Some((_, event)) = held {
+                        let event = refusal.clone().unwrap_or(event);
                         let _ = tx.send((my_gen, event)).await;
                     }
                     if !emitted
@@ -3428,6 +3501,9 @@ impl AgentAdapter for DirectApiAdapter {
                         if reading.model.is_none() {
                             reading.model.clone_from(&reply_model);
                         }
+                        // As the live event said it, so a reopened conversation reads the same.
+                        reading.compact_at = Some(limits.point);
+                        reading.context_window = window;
                     }
                     let written = if reply.is_some() || !usage.is_empty() {
                         runtime_bg
@@ -3442,7 +3518,10 @@ impl AgentAdapter for DirectApiAdapter {
                         break;
                     }
                     if let Some(error) = stream_error.or_else(|| written.err()) {
-                        emit_turn_error(&tx, my_gen, &error, input.turn_id.clone(), &runtime_bg)
+                        let event = refusal.unwrap_or_else(|| turn_error(&error));
+                        let _ = tx.send((my_gen, event)).await;
+                        runtime_bg
+                            .finish_turn(my_gen, input.turn_id.clone(), TurnFinishReason::Error)
                             .await;
                         break;
                     }
@@ -4255,18 +4334,58 @@ async fn emit_turn_error(
         .await;
 }
 
-/// What a request of `spec` may carry in a `window` of tokens.
-fn request_limits(spec: &SessionSpec, tools: &[ToolSchema], window: u64) -> Limits {
-    let max_output = spec
-        .api_config
-        .as_ref()
-        .and_then(|config| config.max_output_tokens)
-        .unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS);
+/// What a request of `spec` to `provider` may carry in a `window` of tokens.
+fn request_limits(
+    provider: DirectApiProvider,
+    spec: &SessionSpec,
+    tools: &[ToolSchema],
+    window: u64,
+) -> Limits {
+    let output = max_output(provider, spec);
     let tools = tools.iter().map(|tool| {
         16 + estimate_tokens(&tool.description) + estimate_tokens(&tool.input_schema.to_string())
     });
     let system = spec.system_prompt.as_deref().map_or(0, estimate_tokens);
-    Limits::new(window, u64::from(max_output), system + tools.sum::<u64>())
+    Limits::new(window, output.map(u64::from), system + tools.sum::<u64>())
+}
+
+/// The output a request of `spec` names. Anthropic takes none without one.
+fn max_output(provider: DirectApiProvider, spec: &SessionSpec) -> Option<u32> {
+    spec.api_config
+        .as_ref()
+        .and_then(|config| config.max_output_tokens)
+        .or((provider == DirectApiProvider::Anthropic).then_some(DEFAULT_ANTHROPIC_MAX_TOKENS))
+}
+
+/// Lowers the output `request` asks for to `limit`, so that what the limits left room for is what is sent.
+fn cap_output(request: &mut DirectApiHttpRequest, limit: Option<u64>) {
+    let Some(limit) = limit else { return };
+    for key in ["max_tokens", "max_output_tokens"] {
+        if let Some(asked) = request.body.get_mut(key)
+            && asked.as_u64().is_some_and(|asked| asked > limit)
+        {
+            *asked = Value::from(limit);
+        }
+    }
+}
+
+/// The end of a turn whose own message is refused as too large, once everything else a request can leave out is gone.
+fn too_large(why: Overflow, provider: &str) -> AgentEvent {
+    let advice = match why {
+        Overflow::Images => {
+            "The pictures in your latest message are too many or too large for this model. Attach fewer or smaller \
+             ones and send it again."
+        }
+        Overflow::Tokens(_) | Overflow::Payload => {
+            "Your latest message and its attachments do not fit this model, even with the earlier conversation \
+             summarized. Shorten the message, attach less or choose a model with a larger context window."
+        }
+    };
+    AgentEvent::Error {
+        code: "input_too_large".to_owned(),
+        message: format!("{advice} The provider said: {provider}"),
+        retryable: false,
+    }
 }
 
 /// A scripted provider stream and its turns, for this module's tests and `momo-core`'s (`test-support`).

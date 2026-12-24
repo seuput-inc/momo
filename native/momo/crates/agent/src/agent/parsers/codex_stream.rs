@@ -12,7 +12,7 @@ use super::{extract_text_content, non_empty_str, value_as_u64};
 use crate::agent::turn_state::{DETAIL_COMPACTED, DETAIL_COMPACTING};
 use crate::agent::types::{
     AgentError, AgentEvent, ApprovalKind, BackendId, ProviderCliKind, ResumeHandle,
-    SessionLifecycleState, TokenUsage, TurnFinishReason,
+    SessionLifecycleState, TokenUsage, TurnFinishReason, UsageScope,
 };
 
 /// Extract the provider's error from app-server notifications, RPC error data and exec JSONL.
@@ -376,6 +376,7 @@ impl CodexStreamParser {
                 // A window refresh or a last-only update cannot erase the last known total.
                 // The model's context window is not part of this counter.
                 let total = counts("total").map(|counts| TokenUsage {
+                    scope: None,
                     context_window: None,
                     context_tokens: None,
                     ..counts
@@ -387,6 +388,7 @@ impl CodexStreamParser {
                         // The first total may include an entire resumed thread. It establishes
                         // a baseline only. A difference is billable but supplies no context.
                         (Some(now), Some(old)) => TokenUsage {
+                            scope: Some(UsageScope::Turn),
                             input_tokens: now.input_tokens.saturating_sub(old.input_tokens),
                             cache_read_tokens: now
                                 .cache_read_tokens
@@ -401,6 +403,7 @@ impl CodexStreamParser {
                             .and_then(|map| map.get("usage"))
                             .and_then(Value::as_object)
                             .map(|raw| TokenUsage {
+                                scope: Some(UsageScope::Turn),
                                 context_tokens: None,
                                 ..parse_codex_usage(raw)
                             })
@@ -487,6 +490,7 @@ impl CodexStreamParser {
                     // `codex exec`'s `turn.completed.usage` adds up the thread's model calls (its
                     // `total_token_usage`): billing, never the context the window holds now.
                     let usage = TokenUsage {
+                        scope: Some(UsageScope::Turn),
                         context_tokens: None,
                         ..parse_codex_usage(usage_obj)
                     };
@@ -960,6 +964,7 @@ fn parse_codex_usage(usage: &Map<String, Value>) -> TokenUsage {
         .max(cache_read_tokens)
         .saturating_add(output_tokens);
     TokenUsage {
+        scope: Some(UsageScope::Request),
         model: None,
         input_tokens,
         output_tokens,

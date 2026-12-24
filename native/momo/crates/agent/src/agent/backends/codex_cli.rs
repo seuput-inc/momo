@@ -1265,6 +1265,9 @@ struct PendingAppServerTurn {
     rpc_id: u64,
     turn_gen: Option<u64>,
     turn_id: Option<String>,
+    /// Stop was pressed before the server named the turn: it is interrupted as soon as it is. The wish lives and dies
+    /// with this turn, so it can never reach the next one.
+    stopped: bool,
 }
 
 /// Per-turn generation tracker for persistent `codex app-server` streams.
@@ -1305,6 +1308,7 @@ impl AppServerTurnTracker {
             rpc_id,
             turn_gen,
             turn_id,
+            stopped: false,
         };
         self.pending_rpcs.insert(rpc_id, entry.clone());
         self.pending_turns.push_back(entry);
@@ -1433,6 +1437,11 @@ impl AppServerTurnTracker {
                 let captured = if let Some(ref tid) = effective_id
                     && let Some(&known) = self.by_turn_id.get(tid)
                 {
+                    // Named by an earlier line of its own, so it still waits here.
+                    let front = self.pending_turns.front();
+                    if known.is_some() && front.is_some_and(|turn| turn.turn_gen == known) {
+                        self.pending_turns.pop_front();
+                    }
                     known
                 } else if let Some(pending) = self.pending_turns.pop_front() {
                     if let Some(tid) = effective_id {
@@ -1487,9 +1496,42 @@ impl AppServerTurnTracker {
         }
     }
 
-    /// Whether a `turn/start` is sent and not yet answered, or a turn is running.
-    fn has_pending(&self) -> bool {
-        !self.pending_rpcs.is_empty() || self.in_flight.is_some()
+    /// Stops every turn that was sent and has no id yet. An answer without one (`thread/compact/start`'s is empty)
+    /// leaves the turn waiting for its `turn/started`.
+    fn stop_unnamed(&mut self) {
+        let waiting = self.pending_rpcs.values_mut();
+        for turn in waiting.chain(&mut self.pending_turns) {
+            turn.stopped = true;
+        }
+    }
+
+    fn forget_stops(&mut self) {
+        let waiting = self.pending_rpcs.values_mut();
+        for turn in waiting.chain(&mut self.pending_turns) {
+            turn.stopped = false;
+        }
+    }
+
+    /// Whether the turn that request `rpc_id` started was stopped before it had an id.
+    fn take_stop_of_request(&mut self, rpc_id: u64) -> bool {
+        let waiting = self.pending_turns.iter_mut();
+        let waiting = waiting.chain(self.pending_rpcs.get_mut(&rpc_id));
+        let mut stopped = false;
+        for turn in waiting.filter(|turn| turn.rpc_id == rpc_id) {
+            stopped |= std::mem::take(&mut turn.stopped);
+        }
+        stopped
+    }
+
+    /// The same for the turn the server just started as `turn_id`: the one it is known by, else the oldest waiting.
+    fn take_stop_of_turn(&mut self, turn_id: &str) -> bool {
+        let known = self.by_turn_id.get(turn_id);
+        let turn = self
+            .pending_turns
+            .iter()
+            .find(|turn| known.is_none_or(|known| known.is_some() && turn.turn_gen == *known));
+        turn.map(|turn| turn.rpc_id)
+            .is_some_and(|rpc_id| self.take_stop_of_request(rpc_id))
     }
 
     fn exit_turn_gen(&self) -> Option<u64> {
@@ -1690,8 +1732,6 @@ struct CodexSessionRuntime {
     active_turn: StdMutex<Option<String>>,
     /// A steer sent before `turn/start` has answered waits for its id or failure.
     turn_changed: tokio::sync::Notify,
-    /// A Stop that came before the turn's id did: sent as soon as the id arrives.
-    interrupt_pending: std::sync::atomic::AtomicBool,
     /// R8 P1-6: Prior conversation history handed off when starting a fresh Codex thread on a new
     /// account profile after discarding a profile-private `threadId`. Consumed on the first turn.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
@@ -1742,7 +1782,6 @@ impl CodexSessionRuntime {
             server_requests: StdMutex::new(HashMap::new()),
             active_turn: StdMutex::new(None),
             turn_changed: tokio::sync::Notify::new(),
-            interrupt_pending: std::sync::atomic::AtomicBool::new(false),
             pending_handoff_history: StdMutex::new(handoff_history),
         }
     }
@@ -1785,10 +1824,14 @@ impl CodexSessionRuntime {
     }
 
     /// A turn of this thread started (its `turn/start` answer or `turn/started`): it is the one
-    /// a Stop interrupts, and a Stop that came before its id is sent now.
-    fn note_turn(&self, turn_id: &str) {
-        *self.active_turn.relock() = Some(turn_id.to_owned());
-        if self.interrupt_pending.swap(false, Ordering::SeqCst) {
+    /// a Stop interrupts, and one that came before its id is sent now.
+    fn note_turn(&self, turn_id: &str, take_stop: impl FnOnce(&mut AppServerTurnTracker) -> bool) {
+        // Under one lock with [`Self::interrupt_app_server_turn`], so a Stop finds the id or leaves its wish.
+        let mut active = self.active_turn.relock();
+        *active = Some(turn_id.to_owned());
+        let stopped = take_stop(&mut self.app_server_turns.relock());
+        drop(active);
+        if stopped {
             self.send_interrupt(turn_id);
         }
     }
@@ -1812,6 +1855,7 @@ impl CodexSessionRuntime {
                 if !turns
                     .pending_rpcs
                     .values()
+                    .chain(&turns.pending_turns)
                     .any(|turn| generation.is_none() || turn.turn_gen == generation)
                 {
                     return None;
@@ -1833,13 +1877,12 @@ impl CodexSessionRuntime {
     /// has not arrived yet is interrupted when it does.
     fn interrupt_app_server_turn(&self) {
         self.decline_server_requests();
-        let turn = self.active_turn.relock().clone();
-        match turn {
-            Some(turn) => self.send_interrupt(&turn),
-            None if self.app_server_turns.relock().has_pending() => {
-                self.interrupt_pending.store(true, Ordering::SeqCst);
-            }
-            None => {}
+        let active = self.active_turn.relock();
+        self.app_server_turns.relock().stop_unnamed();
+        let turn = active.clone();
+        drop(active);
+        if let Some(turn) = turn {
+            self.send_interrupt(&turn);
         }
     }
 
@@ -1911,7 +1954,7 @@ impl CodexSessionRuntime {
                         .and_then(Value::as_object)
                         .and_then(extract_turn_id_from_map)
                     {
-                        self.note_turn(&turn);
+                        self.note_turn(&turn, |turns| turns.take_stop_of_turn(&turn));
                     }
                 }
                 None if method == "turn/completed" => {
@@ -1933,13 +1976,13 @@ impl CodexSessionRuntime {
             }
             return Vec::new();
         }
-        if obj.get("id").and_then(Value::as_u64).is_some()
+        if let Some(rpc_id) = obj.get("id").and_then(Value::as_u64)
             && let Some(turn) = obj
                 .get("result")
                 .and_then(Value::as_object)
                 .and_then(extract_turn_id_from_map)
         {
-            self.note_turn(&turn);
+            self.note_turn(&turn, |turns| turns.take_stop_of_request(rpc_id));
         }
         let events = self.app_server_turns.relock().observe_raw_line(raw_line);
         self.turn_changed.notify_waiters();
@@ -2027,7 +2070,6 @@ impl CodexSessionRuntime {
         *self.thread_user_mcp.relock() = None;
         self.server_requests.relock().clear();
         let active_turn_id = self.active_turn.relock().take();
-        self.interrupt_pending.store(false, Ordering::SeqCst);
         let unfinished = self
             .app_server_turns
             .relock()
@@ -2065,7 +2107,7 @@ impl CodexSessionRuntime {
         } else {
             self.server_requests.relock().clear();
             let _ = self.active_turn.relock().take();
-            self.interrupt_pending.store(false, Ordering::SeqCst);
+            self.app_server_turns.relock().forget_stops();
             Vec::new()
         };
         // Advance generation so the exiting delivery task never races with a subsequent attach.
@@ -5048,6 +5090,8 @@ url = "http://127.0.0.1:9/mcp"
                         out.push(json!({ "method": "turn/completed", "params": { "threadId": "thr-ask", "turn": { "id": turn, "status": "interrupted" } } }));
                     }
                 }
+                // As 0.180.0: an empty answer, and the turn's id only with its `turn/started`.
+                Some("thread/compact/start") => out.push(json!({ "id": id, "result": {} })),
                 Some("windowsSandbox/readiness") => {
                     let status = state.lock().unwrap().windows_readiness.unwrap_or("notConfigured");
                     out.push(json!({ "id": id, "result": { "status": status } }));
@@ -6683,6 +6727,88 @@ after restart"
             "the next message runs: {next:?}"
         );
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_between_an_empty_answer_and_the_turns_start_interrupts_that_turn_alone() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen_tx);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-compact-stop", "/repo"))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        send_text(&adapter, &session, "one").await;
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await;
+        adapter.interrupt(&session).await.unwrap();
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        next_seen(&mut seen, |f| f["method"] == "turn/interrupt").await;
+
+        let runtime = lookup_session(&adapter.sessions, &session).unwrap();
+        let mut answered = std::pin::pin!(runtime.turn_changed.notified());
+        answered.as_mut().enable();
+        let mut compact = TurnInput::text("");
+        compact.compact = Some(String::new());
+        compact.turn_gen = Some(7);
+        adapter.send_turn(&session, compact).await.unwrap();
+        answered.await;
+        {
+            let turns = runtime.app_server_turns.relock();
+            assert!(turns.pending_rpcs.is_empty() && turns.pending_turns.len() == 1);
+        }
+        adapter.interrupt(&session).await.unwrap();
+        assert!(
+            seen.try_recv()
+                .is_ok_and(|f| f["method"] == "thread/compact/start")
+        );
+        assert!(seen.try_recv().is_err(), "nothing names the turn yet");
+        let started = |turn: &str| {
+            let line =
+                json!({"method":"turn/started","params":{"threadId":"thr-ask","turn":{"id":turn}}});
+            let line = line.to_string();
+            runtime.observe_app_server_line(&line);
+            let event = AgentEvent::TurnStarted {
+                turn_id: Some(turn.into()),
+                model: None,
+                resume_handle: None,
+            };
+            runtime.resolve_app_server_turn_gen(&line, &event)
+        };
+        assert_eq!(started("compact-1"), Some(7));
+        let interrupt = next_seen(&mut seen, |f| f["method"] == "turn/interrupt").await;
+        assert_eq!(interrupt["params"]["turnId"], "compact-1");
+        runtime.observe_app_server_line(
+            r#"{"method":"turn/completed","params":{"threadId":"thr-ask","turn":{"id":"compact-1","status":"interrupted"}}}"#,
+        );
+        // The next turn never pays for that Stop.
+        runtime.enqueue_app_server_turn(900, Some(8), None);
+        assert_eq!(started("t-next"), Some(8));
+        assert!(seen.try_recv().is_err());
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[test]
+    fn a_stop_before_a_turns_id_ends_with_that_turn() {
+        let mut turns = AppServerTurnTracker::default();
+        // The turn it was meant for is refused.
+        turns.enqueue(1, Some(1), None);
+        turns.stop_unnamed();
+        turns.observe_raw_line(r#"{"id":1,"error":{"code":-32603,"message":"no"}}"#);
+        turns.enqueue(2, Some(2), None);
+        assert!(!turns.take_stop_of_turn("t2") && !turns.take_stop_of_request(2));
+        // One sent after the Stop is not stopped with the one before it, whichever line names each.
+        turns.stop_unnamed();
+        turns.enqueue(3, Some(3), None);
+        assert!(!turns.take_stop_of_request(3));
+        assert!(turns.take_stop_of_turn("t2"));
+        assert!(!turns.take_stop_of_request(2), "sent once");
     }
 
     /// Restart before the first message: the new thread is no resume target (it has no rollout),

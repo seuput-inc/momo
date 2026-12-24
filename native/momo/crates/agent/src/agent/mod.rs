@@ -97,5 +97,5 @@ pub use types::{
     BackendId, BackendKind, CapabilityGap, CapabilityRequirements, DirectApiConfig,
     DirectApiProvider, DiscoverySource, HarnessCapability, InstallStatus, InstalledBackend,
     ProviderCliKind, RequiredCapabilities, ResumeHandle, SessionLifecycleState, SessionSpec,
-    TokenUsage, TurnAttachment, TurnFinishReason, TurnInput, TurnPermissionScope,
+    TokenUsage, TurnAttachment, TurnFinishReason, TurnInput, TurnPermissionScope, UsageScope,
 };

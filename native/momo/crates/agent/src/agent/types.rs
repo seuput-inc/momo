@@ -1132,10 +1132,26 @@ pub enum ApprovalDecision {
     Cancelled,
 }
 
+/// What the counts of a [`TokenUsage`] cover. The parser that read them knows, and says so: neither the size of the
+/// counts nor the occupancy beside them tells one call from several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageScope {
+    /// One model call of the conversation itself.
+    Request,
+    /// Several calls added up: a whole turn, or all of a thread's.
+    Turn,
+    /// A subagent's call: billed with the turn, no request of this conversation.
+    Subagent,
+}
+
 /// Token accounting and optional cost reported for a turn or step.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
+    /// `None` on a reading without counts, and on one an older Momo recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<UsageScope>,
     /// The model that produced this call (never part of a cumulative provider baseline).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1848,6 +1864,7 @@ mod tests {
             },
             AgentEvent::Usage {
                 usage: TokenUsage {
+                    scope: Some(UsageScope::Request),
                     model: None,
                     input_tokens: 100,
                     output_tokens: 42,

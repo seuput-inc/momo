@@ -47,7 +47,7 @@ pub fn context_window(
 /// The occupancy past which a conversation is compacted before its next request: the window less room for the answer
 /// and the summary, at most 690k tokens. Stock's `resolveThresholdTokens` with nothing configured
 /// (`pi-agent-core/src/compaction/compaction.ts`), written again because no omp runs under a Direct API tab;
-/// `max_output` is what the request itself reserves, which Anthropic counts against the window.
+/// `max_output` is what the request itself reserves ([`output_cap`]), which Anthropic counts against the window.
 pub fn compaction_point(window: u64, max_output: u64) -> u64 {
     const RESERVE: u64 = 16_384;
     const CEILING: u64 = 690_000;
@@ -59,8 +59,13 @@ pub fn compaction_point(window: u64, max_output: u64) -> u64 {
         reserve
     };
     window
-        .saturating_sub(reserve.max(max_output.min(window / 2)))
+        .saturating_sub(reserve.max(output_cap(window, max_output)))
         .clamp(1, CEILING)
+}
+
+/// The output a request in `window` may ask for: `asked`, at most half the window, so the prompt always has the rest.
+pub fn output_cap(window: u64, asked: u64) -> u64 {
+    asked.min((window / 2).max(1))
 }
 
 /// Fallback context window sizes for well-known model families when neither the backend
@@ -157,7 +162,7 @@ pub enum Overflow {
 pub fn overflow(status: Option<u16>, message: &str) -> Option<Overflow> {
     static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?i)prompt is too long|input is too long for requested model|exceeds? the context window",
+            r"(?i)prompt (?:is )?too long|prompt_too_long|input is too long for requested model|exceeds? the context window",
             r"|input token count.*exceeds the maximum|maximum prompt length is \d+",
             r"|reduce the length of the messages|maximum context length is \d+ tokens",
             r"|exceeds the available context size|requested tokens?.*(?:exceed|greater than).*(?:context|n_ctx)",
@@ -203,7 +208,7 @@ pub fn image_limit(message: &str) -> bool {
             r"|(?:number of (?:input )?images|image count|inline[ _]?media|inline[ _]?data|total image size)",
             r"[^\n.]{0,100}(?:exceed|too large|at most|must be (?:less than|below)|over the limit)",
             r"|(?:exceed\w*|above) (?:the )?(?:maximum )?(?:image count|image|inline media) limit",
-            r"|image (?:dimensions )?exceeds? (?:max|\d)",
+            r"|image (?:dimensions )?exceeds? (?:max|\d)|\bimage_limit_exceeded\b",
         ))
         .expect("valid image limit pattern")
     });
@@ -211,6 +216,7 @@ pub fn image_limit(message: &str) -> bool {
     let quota = [
         "quota",
         "rate limit",
+        "rate_limit",
         "per minute",
         "per day",
         "image generation",
@@ -234,6 +240,8 @@ mod tests {
         assert_eq!(compaction_point(200_000, 64_000), 136_000);
         assert_eq!(compaction_point(8_192, 32_000), 4_096);
         assert_eq!(compaction_point(0, 0), 1);
+        assert_eq!(output_cap(8_192, 6_000), 4_096);
+        assert_eq!(output_cap(200_000, 6_000), 6_000);
     }
 
     #[test]
@@ -261,6 +269,8 @@ mod tests {
                 None,
             ),
             ("context_length_exceeded", None),
+            ("prompt_too_long", None),
+            (r#"{"error":{"type":"prompt_too_long"}}"#, None),
         ] {
             assert_eq!(tokens(text), Some(Overflow::Tokens(window)), "{text}");
         }
@@ -269,6 +279,8 @@ mod tests {
             "messages.0.content.1.image.source.base64: image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes",
             "At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels",
             "Too many images in request",
+            "image_limit_exceeded",
+            r#"{"error":{"code":"image_limit_exceeded"}}"#,
         ] {
             assert_eq!(tokens(text), Some(Overflow::Images), "{text}");
         }
@@ -286,6 +298,15 @@ mod tests {
                 "max_tokens: 128000 > 64000, which is the maximum allowed number of output tokens",
             ),
             (None, "SSE stream read failed: connection reset"),
+            (None, "rate_limit_exceeded"),
+            (None, "insufficient_quota"),
+            (Some(403), "quota_exceeded: monthly image quota reached"),
+            (
+                Some(400),
+                "rate_limit_exceeded: image_limit_exceeded for this minute",
+            ),
+            (Some(400), "image generation: image_limit_exceeded"),
+            (Some(400), "prompt_too_short"),
         ] {
             assert_eq!(overflow(status, text), None, "{text}");
         }

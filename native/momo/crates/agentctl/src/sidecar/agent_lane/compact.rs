@@ -361,3 +361,33 @@ impl AgentBackend {
         ran
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::types::{BackendId, ProviderCliKind};
+
+    #[test]
+    fn a_session_that_ends_answers_its_compaction_whatever_the_observer_remembers() {
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let mut backend = AgentBackend::new(claude, None, None, None);
+        let (reply, mut answered) = tokio::sync::oneshot::channel();
+        backend.compact_turn = Some(CompactTurn {
+            turn_gen: 1,
+            seq: 1,
+            req_id: "c".into(),
+            reply: Some(reply),
+            confirmed: false,
+            error: None,
+        });
+        // Started over with the conversation, it has no compaction to end.
+        assert!(!backend.turn_observer.is_compacting());
+        let frames = backend.stop();
+        let ends = frames
+            .iter()
+            .filter(|frame| frame["type"] == "manual_compaction_end");
+        assert_eq!(ends.count(), 1, "{frames:?}");
+        assert!(!backend.compacts_on_request());
+        assert!(answered.try_recv().unwrap().is_err());
+    }
+}

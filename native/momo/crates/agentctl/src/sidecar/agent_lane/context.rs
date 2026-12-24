@@ -12,7 +12,7 @@ use crate::agent::context_window::estimate_tokens;
 use crate::agent::journal::ContextReading;
 use crate::agent::message_usage::uncached_input_tokens;
 pub(super) use crate::agent::message_usage::{message_usage_json, prompt_tokens_of, total_tokens};
-use crate::agent::types::{BackendId, TokenUsage};
+use crate::agent::types::{BackendId, TokenUsage, UsageScope};
 #[cfg(test)]
 use crate::agent::types::{DirectApiProvider, ProviderCliKind};
 
@@ -116,7 +116,9 @@ impl ContextUsageTracker {
         // Monetary totals are settled by the lane, including late provider deltas.
         self.reading.observe(usage);
 
-        if total_tokens(backend, usage) > 0 {
+        if usage.scope == Some(UsageScope::Subagent) {
+            // Billed above, but the conversation's latest request is still its own.
+        } else if total_tokens(backend, usage) > 0 {
             self.last_request_usage = Some(usage.clone());
         } else if let Some(cost) = usage.cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
             self.last_request_usage
@@ -687,6 +689,26 @@ mod tests {
             tracker.last_message_usage_json(AGY),
             Some(json!({"input": 0, "output": 12, "cacheRead": 0, "cacheWrite": 0}))
         );
+    }
+
+    #[test]
+    fn a_subagents_call_is_billed_and_never_the_conversations_latest_request() {
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let mut tracker = ContextUsageTracker::default();
+        let scoped = |scope, reading| TokenUsage {
+            scope: Some(scope),
+            ..reading
+        };
+        let own = scoped(UsageScope::Request, usage(100, 40_000, 50, 0, Some(40_150)));
+        tracker.observe(claude, &own);
+        let subagent = scoped(UsageScope::Subagent, usage(3_000, 0, 10, 0, None));
+        tracker.observe(claude, &subagent);
+        assert_eq!(
+            tracker.last_message_usage_json(claude),
+            Some(json!({"input": 100, "output": 50, "cacheRead": 40_000, "cacheWrite": 0}))
+        );
+        assert_eq!(tracker.cumulative().input_tokens, 3_100);
+        assert_eq!(tracker.measured(), Some(40_150));
     }
 
     #[test]

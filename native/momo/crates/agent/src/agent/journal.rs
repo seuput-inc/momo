@@ -436,14 +436,12 @@ pub struct ContextReading {
 impl ContextReading {
     pub(in crate::agent) const JOURNAL_KEY: &'static str = "momo-context-reading";
 
-    /// What a compaction left, `tokens` as the backend estimates it, before the next request measures it.
-    pub(in crate::agent) fn left_by_compaction(tokens: u64, now_ms: u64) -> Self {
-        Self {
-            tokens: Some(tokens),
-            compacted_at_ms: Some(now_ms),
-            estimated: true,
-            ..Self::default()
-        }
+    /// What a compaction left, as the event about it said it ([`TokenUsage::left_by_compaction`]).
+    pub(in crate::agent) fn left_by_compaction(usage: &TokenUsage) -> Self {
+        let mut reading = Self::default();
+        reading.on_compacted(now_unix_ms());
+        reading.observe(usage);
+        reading
     }
 
     pub fn observe(&mut self, usage: &TokenUsage) {
@@ -2418,10 +2416,9 @@ fn apply_entry(
             snapshot.usage_timestamps.push(timestamp_ms);
             snapshot.last_seq = snapshot.last_seq.max(seq);
             accumulate_usage(&mut snapshot.total_usage, &usage);
-            // Direct API records a reading only for what a compaction left: the calls after it move it on.
-            if matches!(snapshot.backend, Some(BackendId::DirectApi(_)))
-                && let Some(prior) = snapshot.context_reading()
-            {
+            // Direct API records a reading only for what a compaction left: every other one is its latest call's.
+            if matches!(snapshot.backend, Some(BackendId::DirectApi(_))) {
+                let prior = snapshot.context_reading().unwrap_or_default();
                 let mut reading = prior;
                 reading.observe(&usage);
                 if reading != prior
@@ -3375,7 +3372,11 @@ impl CliTranscriptJournal {
             }
             AgentEvent::Usage { usage } => {
                 let fields = super::message_usage::message_usage_json(self.backend, usage);
-                if self.store.is_some() && (fields.is_some() || usage.cost_usd == Some(0.0)) {
+                let billed = super::message_usage::total_tokens(self.backend, usage) > 0
+                    || usage
+                        .cost_usd
+                        .is_some_and(|cost| cost.is_finite() && cost >= 0.0);
+                if self.store.is_some() && billed {
                     // The projection below describes the latest call for the context panel.
                     // Accounting must survive even when the call produces no assistant text.
                     let mut reading = usage.clone();

@@ -66,7 +66,7 @@ const CLAUDE_ENV_REMOVE: &[&str] = &["CLAUDECODE"];
 /// total silence indicates a stalled network/OAuth/CLI connection rather than live generation.
 const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Default idle bound while a Claude Code tool call (e.g. Bash build/tests) or its compaction is actively running.
-const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+pub const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 /// Claude Code's own bound on one MCP tool call (milliseconds). Its default ends an interactive `momo_a2ui` card's call
 /// while the person is still reading it; Momo sets an hour unless the person set their own.
 const MCP_TOOL_TIMEOUT_ENV: &str = "MCP_TOOL_TIMEOUT";

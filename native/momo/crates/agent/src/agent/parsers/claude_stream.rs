@@ -17,7 +17,7 @@ use crate::agent::turn_state::{
 };
 use crate::agent::types::{
     AgentError, AgentEvent, ApprovalKind, BackendId, ProviderCliKind, ResumeHandle,
-    SessionLifecycleState, TokenUsage, TurnFinishReason,
+    SessionLifecycleState, TokenUsage, TurnFinishReason, UsageScope,
 };
 
 /// Claude Code's tool that sets its own wake-up (`/loop` pacing), and the delay bounds it clamps to.
@@ -625,7 +625,10 @@ impl ClaudeStreamParser {
                             *slot = value;
                         }
                     }
-                    if !is_subagent(obj) {
+                    usage.scope = Some(UsageScope::Request);
+                    if is_subagent(obj) {
+                        usage.scope = Some(UsageScope::Subagent);
+                    } else {
                         let prompt = usage
                             .input_tokens
                             .saturating_add(usage.cache_read_tokens)
@@ -891,8 +894,17 @@ impl ClaudeStreamParser {
                 })
             });
         // The summed usage is one call's only when the turn made one call.
+        let one_call = obj.get("num_turns").and_then(Value::as_u64) == Some(1)
+            && usage_obj
+                .and_then(|usage| usage.get("iterations")?.as_array())
+                .is_none_or(|iterations| iterations.len() <= 1);
+        usage.scope = Some(if one_call {
+            UsageScope::Request
+        } else {
+            UsageScope::Turn
+        });
         let single_call_ctx = usage_obj
-            .filter(|_| obj.get("num_turns").and_then(Value::as_u64) == Some(1))
+            .filter(|_| one_call)
             .map(parse_anthropic_usage)
             .map(|sum| {
                 sum.input_tokens
@@ -1251,6 +1263,7 @@ mod tests {
         );
         assert_eq!(summed(&single), (100, 20, 900, 0));
         assert_eq!(single[0].context_tokens, Some(1_020));
+        assert_eq!(single[0].scope, Some(UsageScope::Request));
 
         parser.reset_turn();
         let looped = usages_of(
@@ -1262,6 +1275,18 @@ mod tests {
         assert_eq!(summed(&looped), (400, 80, 3_600, 0));
         // Four calls' sum is not what the window holds.
         assert_eq!(looped[0].context_tokens, None);
+        assert_eq!(looped[0].scope, Some(UsageScope::Turn));
+
+        // Two calls whose prompts add up to less than the last one holds with its long answer.
+        parser.reset_turn();
+        let two = usages_of(
+            &mut parser,
+            &[
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"usage":{"input_tokens":19000,"output_tokens":12050,"iterations":[{"input_tokens":10000,"output_tokens":12000}]}}"#,
+            ],
+        );
+        assert_eq!(two[0].context_tokens, Some(22_000));
+        assert_eq!(two[0].scope, Some(UsageScope::Turn));
     }
 
     #[test]
@@ -1474,6 +1499,15 @@ mod tests {
                 .all(|ctx| ctx >= 50_000)
         );
         assert_eq!(usages.last().unwrap().context_tokens, Some(50_040));
+        // A single call without an occupancy is still said to be one, and whose.
+        assert_eq!(
+            usages
+                .iter()
+                .filter(|u| u.input_tokens > 0)
+                .map(|u| u.scope)
+                .collect::<Vec<_>>(),
+            [Some(UsageScope::Request), Some(UsageScope::Subagent)]
+        );
     }
 
     #[test]

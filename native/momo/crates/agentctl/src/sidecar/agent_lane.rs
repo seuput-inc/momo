@@ -7273,9 +7273,11 @@ impl AgentBackend {
 
     /// `new_session` (⌘N) on a tab of another backend: the conversation starts over in the same folder, on the same
     /// backend, account and model, as stock's `new_session` does for omp. The old conversation's journal stays (its
-    /// sidebar row), the new one gets its own handle at its start. Refused while a turn runs.
+    /// sidebar row), the new one gets its own handle at its start. Refused while a turn runs, a compaction the person
+    /// asked for among them: it streams nothing, but its end belongs to the conversation it shortens.
     pub(super) fn begin_new_session(&mut self) -> Result<(), Fault> {
         if self.is_streaming()
+            || self.compacts_on_request()
             || self.start_in_flight
             || !self.promoting.is_empty()
             || !self.judge.queue.is_empty()
@@ -7404,7 +7406,9 @@ impl AgentBackend {
             frames.push(json!({"type":"queue_update","steering":[], "followUp":[]}));
         }
         // The stop ends any running turn; nothing its backend says afterwards changes the state.
-        if self.turn_observer.reset() && !self.drop_compaction(&mut frames) {
+        // A compaction's command is owed its answer whatever the observer still remembers of it.
+        let compacting = self.drop_compaction(&mut frames);
+        if self.turn_observer.reset() && !compacting {
             frames.extend(compaction_frames(Some(CompactionChange::Ended {
                 confirmed: false,
             })));
@@ -16832,6 +16836,7 @@ the task"
         agy.translate_current(
             &AgentEvent::Usage {
                 usage: TokenUsage {
+                    scope: Some(crate::agent::UsageScope::Request),
                     model: None,
                     input_tokens: 23_524,
                     output_tokens: 445,
@@ -16969,6 +16974,7 @@ the task"
             None,
         );
         claude.record_usage(&TokenUsage {
+            scope: Some(crate::agent::UsageScope::Request),
             model: None,
             input_tokens: 4,
             output_tokens: 207,
@@ -17003,6 +17009,7 @@ the task"
             None,
         );
         codex.record_usage(&TokenUsage {
+            scope: Some(crate::agent::UsageScope::Request),
             model: None,
             input_tokens: 12_000,
             output_tokens: 300,
@@ -17039,6 +17046,7 @@ the task"
             None,
         );
         direct_anth.record_usage(&TokenUsage {
+            scope: Some(crate::agent::UsageScope::Request),
             model: None,
             input_tokens: 800,
             output_tokens: 200,
@@ -17062,6 +17070,7 @@ the task"
             None,
         );
         direct_custom.record_usage(&TokenUsage {
+            scope: Some(crate::agent::UsageScope::Request),
             model: None,
             input_tokens: 1_500,
             output_tokens: 100,
