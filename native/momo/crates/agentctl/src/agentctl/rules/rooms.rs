@@ -1,19 +1,9 @@
-//! Who answers in a bot group's room: the `@name` parser, the reply modes and the hand-off budget
+//! Who answers in a bot group's room: the `@name` parser, the reply modes and the loop guard
 //! (control-tools.md › Bots, items and rooms › Groups and rooms). Pure and deterministic: no model decides who is
 //! asked, and every chain of bots calling bots ends.
 
 /// The address every member answers to, in the app's two languages.
 pub const EVERYONE: [&str; 2] = ["all", "전체"];
-/// How many times in a row one bot may call the next after an owner post (0: never): a new group's, and the owner's
-/// highest choice. A group from before the setting stopped at the same depth.
-pub const DEPTH_DEFAULT: u32 = 2;
-pub const DEPTH_MAX: u32 = 5;
-/// Members one turn may hand to: a new group's, and the owner's highest choice.
-pub const HANDOFFS_DEFAULT: u32 = 3;
-pub const HANDOFFS_MAX: u32 = 8;
-/// Members the bots ask after one owner post, whatever the two settings multiply to.
-pub const CHAIN_ASKS_MAX: usize = 32;
-
 /// Particles a Korean writer puts right after a name (`@에이다가`, `@Ada에게`), whole only.
 const PARTICLES: &[&str] = &[
     "에게서",
@@ -164,36 +154,36 @@ pub fn repliers(mode: &str, ids: &[&str], called: &Mentions) -> Vec<usize> {
     }
 }
 
-/// What a bot's post may still hand off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Budget {
+/// How far the bots have called each other since the post a chain began with. Its limits follow the group's size.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chain {
     /// Replies from the owner's post to this one (its first answer is 1; a bot's own unasked post 0).
     pub hops: u32,
-    pub max_depth: u32,
-    /// Members this turn handed to already, in any of its posts.
-    pub handed: u32,
-    pub max_handoffs: u32,
-    /// Asks the bots made since the owner's post.
-    pub chain: usize,
+    /// Members (by place) the author called in this chain already, in any of its turns.
+    pub called: Vec<usize>,
+    /// Asks the bots made in it, together.
+    pub asks: usize,
 }
 
-impl Budget {
-    /// Members it may still call.
-    pub fn left(&self) -> usize {
-        if self.max_depth == 0 || self.hops > self.max_depth {
+impl Chain {
+    /// Asks the members of a group of `count` may still make: none once the chain is as long as a leader handing to
+    /// every other member in turn and hearing back from each, and four a member in all.
+    fn left(&self, count: usize) -> usize {
+        if self.hops as usize > 2 * count.saturating_sub(1) {
             return 0;
         }
-        (self.max_handoffs.saturating_sub(self.handed) as usize)
-            .min(CHAIN_ASKS_MAX.saturating_sub(self.chain))
+        (4 * count).saturating_sub(self.asks)
     }
 }
 
-/// The members (by place) the bot at `author` hands to, never itself, in member order while its budget lasts.
+/// The members (by place) the bot at `author` hands to: everyone it names but itself. **One bot calls another once in a
+/// chain**, so work goes on (leader → A → B → leader) and an answer comes back (A → B → A), but the same call never
+/// comes around again.
 pub fn handoffs(
     count: usize,
     author: Option<usize>,
     called: &Mentions,
-    budget: Budget,
+    chain: &Chain,
 ) -> Vec<usize> {
     let named: Vec<usize> = if called.everyone {
         (0..count).collect()
@@ -202,8 +192,8 @@ pub fn handoffs(
     };
     named
         .into_iter()
-        .filter(|&index| Some(index) != author)
-        .take(budget.left())
+        .filter(|index| Some(*index) != author && !chain.called.contains(index))
+        .take(chain.left(count))
         .collect()
 }
 
@@ -301,97 +291,94 @@ mod tests {
         assert!(asked("bot:gone", "hi").is_empty());
     }
 
-    #[test]
-    fn a_hand_off_never_calls_its_author_and_stops_at_every_limit() {
-        let names = ["Ada", "Bo", "Cy", "Di"];
-        let budget = Budget {
-            hops: 1,
-            max_depth: 2,
-            handed: 0,
-            max_handoffs: 3,
-            chain: 0,
-        };
-        let to = |text: &str, budget: Budget| handoffs(4, Some(0), &mentions(text, &names), budget);
-        assert_eq!(to("@Ada @Bo", budget), [1]);
-        assert_eq!(to("@all", budget), [1, 2, 3]);
-        assert_eq!(
-            to(
-                "@all",
-                Budget {
-                    max_handoffs: 2,
-                    ..budget
-                }
-            ),
-            [1, 2]
-        );
-        assert_eq!(
-            to(
-                "@all",
-                Budget {
-                    handed: 2,
-                    ..budget
-                }
-            ),
-            [1]
-        );
-        assert!(to("@all", Budget { hops: 3, ..budget }).is_empty());
-        assert_eq!(to("@Bo", Budget { hops: 2, ..budget }), [1]);
-        assert!(
-            to(
-                "@all",
-                Budget {
-                    max_depth: 0,
-                    hops: 0,
-                    ..budget
-                }
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            to(
-                "@all",
-                Budget {
-                    chain: CHAIN_ASKS_MAX - 1,
-                    ..budget
-                }
-            ),
-            [1]
-        );
-        assert!(
-            to(
-                "@all",
-                Budget {
-                    chain: CHAIN_ASKS_MAX,
-                    ..budget
-                }
-            )
-            .is_empty()
-        );
+    /// Runs a group of `count` from member 0's first answer: `says` names whom a bot calls on its nth turn. The calls.
+    fn run(count: usize, says: impl Fn(usize, usize) -> Vec<usize>) -> Vec<(usize, usize)> {
+        let mut calls: Vec<(usize, usize)> = Vec::new();
+        let mut turns = vec![0; count];
+        let mut open = std::collections::VecDeque::from([(0, 1)]);
+        while let Some((bot, hops)) = open.pop_front() {
+            turns[bot] += 1;
+            let mine = calls.iter().filter(|(from, _)| *from == bot);
+            let chain = Chain {
+                hops,
+                called: mine.map(|(_, to)| *to).collect(),
+                asks: calls.len(),
+            };
+            let named = Mentions {
+                everyone: false,
+                members: says(bot, turns[bot]),
+            };
+            for next in handoffs(count, Some(bot), &named, &chain) {
+                calls.push((bot, next));
+                open.push_back((next, hops + 1));
+            }
+        }
+        calls
     }
 
     #[test]
-    fn bots_that_always_call_each_other_stop() {
-        // Every member answers every ask with `@all`, at the owner's highest settings.
-        let names: Vec<String> = (0..8).map(|n| format!("Bot{n}x")).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let called = mentions("@all", &names);
-        let (mut open, mut chain) = (vec![(0usize, 1u32)], 0);
-        let mut turns = 0;
-        while let Some((bot, hops)) = open.pop() {
-            turns += 1;
-            assert!(turns <= CHAIN_ASKS_MAX + 1, "the chain does not end");
-            let budget = Budget {
-                hops,
-                max_depth: DEPTH_MAX,
-                handed: 0,
-                max_handoffs: HANDOFFS_MAX,
-                chain,
+    fn one_answer_calls_every_member_it_names_but_its_author() {
+        let names = ["Ada", "Bo", "Cy", "Di", "Ed", "Flo"];
+        let to = |text: &str| {
+            let first = Chain {
+                hops: 1,
+                ..Chain::default()
             };
-            for next in handoffs(names.len(), Some(bot), &called, budget) {
-                chain += 1;
-                open.push((next, hops + 1));
-            }
+            handoffs(6, Some(0), &mentions(text, &names), &first)
+        };
+        assert_eq!(to("@Ada @Bo"), [1]);
+        assert_eq!(to("@Bo @Cy @Di @Ed"), [1, 2, 3, 4]);
+        assert_eq!(to("@all"), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn work_goes_through_the_group_and_back_to_its_leader() {
+        // Leader → A → B → leader.
+        assert_eq!(
+            run(3, |bot, turn| match (bot, turn) {
+                (0, 1) => vec![1],
+                (1, _) => vec![2],
+                (2, _) => vec![0],
+                _ => vec![],
+            }),
+            [(0, 1), (1, 2), (2, 0)]
+        );
+        // The leader hands to each in turn and hears back from every one.
+        for count in 2..=32 {
+            let calls = run(count, |bot, turn| match bot {
+                0 if turn < count => vec![turn],
+                0 => vec![],
+                _ => vec![0],
+            });
+            assert_eq!(calls.len(), 2 * (count - 1), "{count} members");
         }
-        assert_eq!(chain, CHAIN_ASKS_MAX);
+    }
+
+    #[test]
+    fn two_bots_that_keep_calling_each_other_stop_after_one_answer() {
+        for count in [2, 5, 32] {
+            let calls = run(count, |bot, _| vec![1 - bot]);
+            assert_eq!(calls, [(0, 1), (1, 0)], "{count} members");
+        }
+    }
+
+    #[test]
+    fn every_chain_ends_by_the_groups_size() {
+        for count in 1..=32 {
+            // Every member answers every ask by calling everyone, or the next one round the ring.
+            let all = run(count, |_, _| (0..count).collect());
+            assert!(all.len() <= 4 * count, "{count}: {}", all.len());
+            assert!(all.len() >= count - 1);
+            let ring = run(count, |bot, _| vec![(bot + 1) % count]);
+            assert_eq!(ring.len(), if count == 1 { 0 } else { count }, "{count}");
+        }
+        // The length holds by itself, also when the room no longer keeps the chain's first posts.
+        let everyone = mentions("@all", &[]);
+        let at = |hops| Chain {
+            hops,
+            ..Chain::default()
+        };
+        assert_eq!(handoffs(3, Some(0), &everyone, &at(4)), [1, 2]);
+        assert!(handoffs(3, Some(0), &everyone, &at(5)).is_empty());
     }
 }

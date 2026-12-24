@@ -1,14 +1,15 @@
 //! Bot groups and their rooms (Orca's bot groups, `BotGroupChat.tsx`, `BotGroupReplyPicker.tsx`,
 //! `BotGroupMembersDialog.tsx`, `shared/bots/bot-group.ts`, re-implemented; control-tools.md › Bots, items and rooms).
 //!
-//! - The owner makes a group of bots (`roomCreate {name, bots, replyMode?, maxHandoffDepth?, maxHandoffsPerTurn?}`),
-//!   changes any of these (`roomUpdate {id, …}`) and deletes it (`roomDelete`): the bots and their chats stay.
+//! - The owner makes a group of bots (`roomCreate {name, bots, replyMode?}`), changes any of these
+//!   (`roomUpdate {id, …}`) and deletes it (`roomDelete`): the bots and their chats stay. A bot is in one group at most.
 //! - The owner's post (`roomPost {id, text, messageId}`; a repeat of one message id posts once) asks exactly the members
 //!   it @mentions, everyone on `@all` / `@전체`, and with no mention who the reply mode names (`rules::rooms`). They are
 //!   asked together, each in its own chat for the room (`room_runs.rs`), with the room's posts since that chat last
 //!   read it (`CONTEXT_MAX` characters, the oldest dropped first).
 //! - A member's answer is its turn's last words; `momo_room {"action":"post"}` posts at any other time. A member it
-//!   @mentions is asked next, while `rules::rooms::Budget` lasts, so bots never call each other forever.
+//!   @mentions is asked next, once per caller after one owner post (`rules::rooms::Chain`), so bots never call each
+//!   other forever.
 //! - Stop (`roomStop {id, bot?}`) ends every ask still open, or that bot's.
 
 use std::path::Path;
@@ -25,9 +26,7 @@ use super::room_runs::{Said, asked_by, goes_on};
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{MEMBERS_MAX, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
-use crate::agentctl::rules::rooms::{
-    DEPTH_DEFAULT, DEPTH_MAX, HANDOFFS_DEFAULT, HANDOFFS_MAX, mentions, repliers,
-};
+use crate::agentctl::rules::rooms::{mentions, repliers};
 use crate::aimemory::value::iso;
 
 /// A group's name, at most.
@@ -122,7 +121,7 @@ fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
             role.unwrap_or_default()
         ));
     }
-    if leads(bot) && members.len() > 1 && room.max_handoff_depth > 0 {
+    if leads(bot) && members.len() > 1 {
         lines.push(format!(
             "You lead: do your own part yourself, and give a part that fits another member's role to it by writing \
              @its name and the task in your answer. When you need its result to sum up for the owner, ask it to end \
@@ -174,17 +173,6 @@ pub(super) fn ask_text(
 /// A group's question to a member: a mail that starts a turn.
 pub(super) fn room_mail(id: &str, from: &str, text: &str, now: f64) -> Mail {
     Mail::new(id, "momo", from, "", MailKind::Question, text, now)
-}
-
-/// A whole number of the owner's between 0 (`least`) and `most`; None when the request leaves it out.
-fn limit_of(request: &Value, key: &str, least: u32, most: u32) -> R<Option<u32>> {
-    let Some(value) = request.get(key).filter(|value| !value.is_null()) else {
-        return Ok(None);
-    };
-    match value.as_u64().and_then(|value| u32::try_from(value).ok()) {
-        Some(value) if (least..=most).contains(&value) => Ok(Some(value)),
-        _ => fail(format!("{key} is a whole number from {least} to {most}.")),
-    }
 }
 
 /// The reply mode the owner picked, checked against the group's members.
@@ -241,6 +229,22 @@ impl AgentControl {
         Ok(members)
     }
 
+    /// Refuses `members` for the group `id` (empty: a new one) when another group holds one that is new to it.
+    fn free_for(&self, id: &str, members: &[String]) -> R<()> {
+        let held = self.rooms().held_elsewhere(id, members);
+        let Some((bot, other)) = held else {
+            return Ok(());
+        };
+        let mut named = self.room_members_of(&other).into_iter();
+        let name = named
+            .find(|member| member.id == bot)
+            .map_or(bot, |member| member.name);
+        fail(format!(
+            "{name} is already in the group \"{}\". A bot is in one group at a time.",
+            other.name
+        ))
+    }
+
     /// The owner's group change (`BotsRequest` `roomCreate`, `roomUpdate`, `roomDelete`, `roomPost`, `roomStop`).
     pub async fn owner_room(&self, request: &Value) -> R<()> {
         let text = |key: &str| {
@@ -264,8 +268,6 @@ impl AgentControl {
                 .iter()
                 .any(|room| room.id != except && room.name.to_lowercase() == name.to_lowercase())
         };
-        let depth = limit_of(request, "maxHandoffDepth", 0, DEPTH_MAX)?;
-        let handoffs = limit_of(request, "maxHandoffsPerTurn", 1, HANDOFFS_MAX)?;
         match request.get("action").and_then(Value::as_str).unwrap_or("") {
             "roomCreate" => {
                 let Some(name) = name else {
@@ -280,6 +282,7 @@ impl AgentControl {
                     .cloned()
                     .unwrap_or_default();
                 let members = self.room_members(&keys)?;
+                self.free_for("", &members)?;
                 // The first bot picked leads: it answers what the owner asks nobody by name.
                 let reply_mode = mode_of(text("replyMode"), &members)?
                     .unwrap_or_else(|| format!("bot:{}", members[0]));
@@ -288,8 +291,6 @@ impl AgentControl {
                     name,
                     members,
                     reply_mode,
-                    max_handoff_depth: depth.unwrap_or(DEPTH_DEFAULT),
-                    max_handoffs_per_turn: handoffs.unwrap_or(HANDOFFS_DEFAULT),
                     created_at: iso(self.now().max(0.0) as u64),
                     ..RoomRecord::default()
                 });
@@ -307,6 +308,9 @@ impl AgentControl {
                     Some(keys) => Some(self.room_members(keys)?),
                     None => None,
                 };
+                if let Some(members) = &members {
+                    self.free_for(&room.id, members)?;
+                }
                 let mode = mode_of(text("replyMode"), members.as_ref().unwrap_or(&room.members))?;
                 let leaving: Vec<String> = members.as_ref().map_or_else(Vec::new, |members| {
                     let gone = room.members.iter().filter(|bot| !members.contains(bot));
@@ -314,6 +318,10 @@ impl AgentControl {
                 });
                 for bot in &leaving {
                     self.stop_turns(&room, Some(bot)).await;
+                }
+                // Another change may have taken one of them during the stop.
+                if let Some(members) = &members {
+                    self.free_for(&room.id, members)?;
                 }
                 self.rooms().change(&room.id, |record| {
                     if let Some(name) = name {
@@ -327,12 +335,6 @@ impl AgentControl {
                     }
                     if let Some(mode) = mode {
                         record.reply_mode = mode;
-                    }
-                    if let Some(depth) = depth {
-                        record.max_handoff_depth = depth;
-                    }
-                    if let Some(handoffs) = handoffs {
-                        record.max_handoffs_per_turn = handoffs;
                     }
                 });
             }
@@ -668,7 +670,7 @@ impl AgentControl {
         let said = match (text("mailId"), text("said")) {
             ("", "") => Said::Remote,
             ("", "unasked") => Said::Unasked,
-            // A question the room no longer keeps has no budget to hand on with.
+            // A question the room no longer keeps has no chain to hand on in.
             (mail, _) => asked_by(&room, &member.id, mail).map_or(Said::Elsewhere, Said::Answer),
         };
         self.member_post(&room.id, &member, body, id, said)?;
