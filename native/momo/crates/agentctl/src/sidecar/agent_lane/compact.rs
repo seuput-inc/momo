@@ -53,6 +53,14 @@ fn answer(req_id: &str, failure: Option<(&str, &str)>) -> Value {
     answer
 }
 
+/// The focus of a typed `/compact [focus]`: a native backend has no compaction modes, so every word after it is focus.
+/// The composer sends its own as `compact` for the long answer (`compactRequest`, `src/renderer/lib/composer-submit.ts`).
+/// Any other sender's message is read here, or the model would get the command as words.
+fn typed_focus(message: &str) -> Option<&str> {
+    let rest = message.trim().strip_prefix("/compact")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 /// The end every open chat hears. The backend compacted its own context, never the tab's transcript.
 fn ended(confirmed: bool, failure: Option<(&str, &str)>) -> Value {
     let mut frame = json!({
@@ -82,6 +90,45 @@ impl AgentBackend {
         self.compact_turn
             .as_ref()
             .is_some_and(|turn| turn.turn_gen == turn_gen)
+    }
+
+    /// Runs a message that is a typed `/compact [focus]`; `None` for any other message. It is accepted once the
+    /// compaction runs, since a message's sender waits seconds, not minutes: the row and its frames say how it ends.
+    pub(super) fn start_typed_compaction(
+        &mut self,
+        message: &Value,
+        req_id: &str,
+        seq: u64,
+        generation: u64,
+        now_ms: u64,
+        inbox: &mpsc::UnboundedSender<Msg>,
+    ) -> Option<Result<DispatchOutcome, Fault>> {
+        let focus = typed_focus(message["message"].as_str()?)?;
+        if !super::parse_turn_attachments(message, self.backend).is_ok_and(|files| files.is_empty())
+        {
+            return None;
+        }
+        let mut request = message.clone();
+        request["customInstructions"] = json!(focus);
+        let started = self.start_compaction(
+            &request,
+            req_id.to_owned(),
+            seq,
+            generation,
+            now_ms,
+            inbox.clone(),
+            &mut None,
+        );
+        Some(started.map(|outcome| {
+            let mut answer = match outcome {
+                DispatchOutcome::Immediate(answer) => answer,
+                DispatchOutcome::Deferred => json!({
+                    "id":req_id, "type":"response", "success":true, "data":{"agentInvoked":false},
+                }),
+            };
+            answer["command"] = message["type"].clone();
+            DispatchOutcome::Immediate(answer)
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]

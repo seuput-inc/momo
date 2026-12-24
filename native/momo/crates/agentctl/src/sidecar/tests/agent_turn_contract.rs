@@ -621,6 +621,49 @@ fn compacted(backend: &mut AgentBackend, turn: u64, events: &[AgentEvent]) -> (V
     )
 }
 
+/// The composer is not the only sender: a phone, the CLI or another window may send the command as a message.
+#[tokio::test]
+async fn a_typed_compact_command_compacts_whoever_sends_it_and_never_reaches_the_model() {
+    for kind in ["prompt", "steer", "follow_up"] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        let first = prompt(&mut backend, &log, "hello").await;
+        // A running turn is neither steered with the command nor followed by it.
+        let typed = json!({"type": kind, "id": "p", "message": "/compact  soft wording only "});
+        let (busy, _rx) = dispatch(&mut backend, typed.clone());
+        assert_eq!(busy.expect_err("a turn runs").code, "session_busy");
+        finish(&mut backend, first);
+        let said = state(&mut backend)["messageCount"].clone();
+
+        let (sent, _rx) = dispatch(&mut backend, typed);
+        let Ok(DispatchOutcome::Immediate(answer)) = sent else {
+            panic!("accepted at once")
+        };
+        assert_eq!(answer["success"], true);
+        assert_eq!(answer["command"], kind);
+        assert_eq!(answer["id"], "p");
+        while log.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(log.lock().unwrap()[1], "compact:soft wording only");
+        let state = state(&mut backend);
+        assert_eq!(state["isCompacting"], true);
+        assert_eq!(state["messageCount"], said);
+    }
+
+    // Another word is a message as it is.
+    let (mut backend, log) = started_backend(CLAUDE);
+    let first = prompt(&mut backend, &log, "hello").await;
+    finish(&mut backend, first);
+    prompt(&mut backend, &log, "/compactor x").await;
+    assert!(!backend.compacts_on_request());
+
+    // An agent that takes no such request says so instead of reading the command as words.
+    let (mut agy, log) = started_backend(BackendId::ProviderCli(ProviderCliKind::Antigravity));
+    let (sent, _rx) = dispatch(&mut agy, json!({"type": "prompt", "message": "/compact"}));
+    assert_eq!(sent.expect_err("refused").code, "unsupported_capability");
+    assert!(log.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_compaction_the_person_asks_for_is_no_turn_of_the_conversation() {
     use crate::agent::turn_state::NOTHING_TO_COMPACT;

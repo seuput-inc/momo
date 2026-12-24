@@ -30,7 +30,8 @@ const GUI_CONFIRMATION_COMMANDS = new Set(["share", "live", "btw", "delete", "dr
  * `/compact` or `/compact <focus>` as the `compact` RPC's request; undefined for any other command and for
  * `/compact <mode> …` (a token among stock's own `/compact` subcommands), which stays stock's slash command. Without
  * stock's command list (not read yet) only the bare `/compact` takes the RPC, since a mode cannot be told from focus.
- * No other backend has modes: there every word after it is focus.
+ * No other backend has modes: there every word after it is focus, as its lane reads the command from any other sender
+ * (`agent_lane/compact.rs` `typed_focus`).
  */
 export function compactRequest(
 	message: string,

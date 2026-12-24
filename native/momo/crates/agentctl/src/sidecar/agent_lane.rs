@@ -4934,6 +4934,12 @@ impl AgentBackend {
                 "This worker assignment has been revoked.",
             ));
         }
+        if matches!(wire_command, "prompt" | "steer" | "follow_up")
+            && let Some(outcome) =
+                self.start_typed_compaction(parsed, &req_id, seq, generation, now_ms, &inbox)
+        {
+            return outcome;
+        }
         match command {
             "get_queue" | "queue_remove" | "queue_clear" | "queue_edit" | "dequeue" => {
                 self.queue_command(parsed, &req_id)
