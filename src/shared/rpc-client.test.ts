@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createSessionRpcClient } from "./rpc-client";
+import captured from "../../native/momo/crates/agentctl/src/agentctl/service/work/captured.json";
+import { createSessionRpcClient, timeoutForCommand } from "./rpc-client";
 import type { RpcResponse } from "./rpc-types";
 
 describe("model RPC timeouts", () => {
@@ -49,6 +50,14 @@ describe("model RPC timeouts", () => {
 		});
 		await rpc.regenerateSessionTitle();
 		expect(calls).toEqual([55_000]);
+	});
+
+	// Claude Code may stay silent for 900 s while it compacts (`a_compaction_outlives_the_longest_silence…` in the core).
+	it("waits for a compaction as long as the core's own table does", () => {
+		const table: Array<{ in: string[]; out?: number | null }> = captured.timeoutForCommand;
+		const core = table.find(row => row.in[0] === "compact")?.out;
+		expect(core).toBeGreaterThan(900_000);
+		expect(timeoutForCommand({ type: "compact" })).toBe(core);
 	});
 
 	it("reassembles paged transcripts without requesting the oversized snapshot", async () => {

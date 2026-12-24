@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { RpcPromptCacheStatus } from "../../shared/rpc-types";
-import { promptCacheText } from "./context-usage";
+import { formatWindow, promptCacheText } from "./context-usage";
 import { setLanguageOverride, translate } from "./i18n";
 
 afterEach(() => setLanguageOverride(null));
@@ -33,5 +33,11 @@ describe("promptCacheText", () => {
 		expect(promptCacheText(expired, NOW, translate)).toMatch(/^프롬프트 캐시가 .+에 만료됨/);
 		const changed: RpcPromptCacheStatus = { ...warm(0, 300_000), state: "cold", reason: { kind: "model" } };
 		expect(promptCacheText(changed, NOW, translate)).toBe("프롬프트 캐시 없음: 마지막 응답 뒤로 요청이 바뀌었어요");
+	});
+});
+
+describe("formatWindow", () => {
+	it("writes a window as the size it is, so used and left add up to it", () => {
+		expect([128_000, 1_000_000, 1_048_576, 2_097_152].map(formatWindow)).toEqual(["128.0k", "1.0M", "1.05M", "2.1M"]);
 	});
 });

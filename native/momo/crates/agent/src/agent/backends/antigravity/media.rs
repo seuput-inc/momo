@@ -173,35 +173,9 @@ pub(super) fn refused(message: &str, data: Option<&serde_json::Value>) -> bool {
 
 fn exceeded(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    if text.contains("inline media budget exceeded") || text.contains("request media exceeds limit")
-    {
-        return true;
-    }
-    // A bare 400, quota failure or generic context/payload overflow says nothing about images.
-    if [
-        "quota",
-        "rate limit",
-        "per minute",
-        "per day",
-        "image generation",
-    ]
-    .iter()
-    .any(|s| text.contains(s))
-    {
-        return false;
-    }
-    static IMAGE_LIMIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"too many (?:input |inline )?(?:images|media (?:parts|items|files))\b",
-            r"|more images than (?:are )?(?:allowed|supported)",
-            r"|(?:at most|more than|maximum of|up to|limit of|only) \d+ (?:input )?images\b",
-            r"|(?:maximum|max) number of (?:input )?images",
-            r"|(?:number of (?:input )?images|image count|inline[ _]?media|inline[ _]?data|total image size)",
-            r"[^\n.]{0,100}(?:exceed|too large|at most|must be (?:less than|below)|over the limit)",
-            r"|(?:exceed\w*|above) (?:the )?(?:maximum )?(?:image count|image|inline media) limit",
-        )).expect("valid media limit pattern")
-    });
-    IMAGE_LIMIT.is_match(&text)
+    text.contains("inline media budget exceeded")
+        || text.contains("request media exceeds limit")
+        || crate::agent::context_window::image_limit(&text)
 }
 
 /// Only earlier turns can make opening another conversation useful.

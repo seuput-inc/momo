@@ -3,26 +3,24 @@
  * Picking switches this session only (stock `set_model`).
  */
 
-import { KeyRound, Settings2, TriangleAlert } from "lucide-react";
+import { KeyRound, Settings2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { concreteModels } from "../../../shared/model-restore";
 import type { ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
-import { hydrateTabSession, refreshModelState } from "../../hooks/session-hydration";
-import { applyModelInfo, hydrateSession } from "../../hooks/use-rpc-events";
+import { refreshModelState } from "../../hooks/session-hydration";
+import { applyModelInfo } from "../../hooks/use-rpc-events";
 import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
 import { compactionPointValue, useCompactionPoints } from "../../lib/compaction-limits";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
-import { formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { runManualMaintenance } from "../../lib/messages";
 import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-group";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { hasAccountsApi } from "../../stores/accounts";
 import { chosenModelOf, useModelStore } from "../../stores/model";
-import { type SessionStore, useSessionStore } from "../../stores/session";
-import { sessionRuntimeStore, useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useSessionStore } from "../../stores/session";
+import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
-import { toast, toastError } from "../../stores/toast";
+import { toastError } from "../../stores/toast";
 import { applyModelSelection, pickerLevels, queueTurnSelection } from "../../stores/turn-selection";
 import { useUiStore } from "../../stores/ui";
 import {
@@ -58,6 +56,7 @@ import {
 	ModelRefreshButton,
 	ModelSearchBar,
 	RetryNotice,
+	useCompactsFirst,
 	usePickerNav,
 } from "./picker-shell";
 
@@ -143,7 +142,7 @@ function LegacyOmpModelPicker() {
 		: Boolean(autoRoute && autoRoute.provider === current?.provider);
 	const supportsThinking = useModelStore(s => pickerLevels(s).length > 0);
 	const refreshProviders = useModelStore(s => s.refreshProviders);
-	const contextUsage = useSessionStore(s => s.contextUsage);
+	const compactsFirst = useCompactsFirst();
 	const sidecarReady = useSessionStore(s => s.status) === "ready";
 	const compactionPoints = useCompactionPoints(open);
 
@@ -383,9 +382,6 @@ function LegacyOmpModelPicker() {
 	);
 	const indexByKey = useMemo(() => new Map(flatOptions.map((o, i) => [o.key, i])), [flatOptions]);
 
-	const isOverContext = (m: ModelInfo, usage = contextUsage) =>
-		(m.contextWindow ?? 0) > 0 && (usage?.tokens ?? 0) > (m.contextWindow ?? 0);
-
 	const describeModel = (m: ModelInfo): string => {
 		const isCurrent = current?.provider === m.provider && current.id === m.id;
 		const compaction =
@@ -407,12 +403,7 @@ function LegacyOmpModelPicker() {
 					: t("compactionLimits.compactsAt", { value: compactVal })
 				: null,
 			m.contextWindow != null && m.contextWindow < MIN_SERVING_CONTEXT ? t("modelPicker.smallContextHint") : null,
-			!isCurrent && isOverContext(m)
-				? t("modelPicker.overContextHint", {
-						current: formatTokens(contextUsage?.tokens),
-						limit: formatTokens(m.contextWindow),
-					})
-				: null,
+			isCurrent ? null : compactsFirst(m),
 		]
 			.filter(Boolean)
 			.join(" · ");
@@ -428,21 +419,6 @@ function LegacyOmpModelPicker() {
 				(accountId === undefined || (m as RemoteAwareModel).accountId === accountId),
 		);
 		const apply = async (signal: AbortSignal) => {
-			// The last answer may have filled the destination's context since the pick.
-			const session = sessionRuntimeStore<SessionStore>(tabId, "session") ?? useSessionStore;
-			const overContext = target !== undefined && isOverContext(target, session.getState().contextUsage);
-			if (overContext) {
-				const {
-					response: compactRes,
-					cancelled,
-					skipped,
-				} = await runManualMaintenance("compact", () => tabRpc.compact(), tabId);
-				if (signal.aborted) return;
-				if (cancelled) return void toast({ variant: "info", message: t("command.compactCancelled") });
-				if (!skipped && !compactRes.success)
-					return void toastError({ title: t("modelPicker.compactFailed"), error: compactRes });
-				if (!skipped) toast({ variant: "info", message: t("modelPicker.compactedSwitching") });
-			}
 			const meta = target as RemoteAwareModel | undefined;
 			const effectiveAccountId = accountId ?? meta?.accountId;
 			const response = auto
@@ -459,8 +435,7 @@ function LegacyOmpModelPicker() {
 			if (signal.aborted) return;
 			if (!response.success) return void toastError({ title: t("modelPicker.failed"), error: response });
 			if (tabId) applyModelInfo(response.data, tabId, { picked: true });
-			if (overContext) await (tabId ? hydrateTabSession(tabId) : hydrateSession());
-			else if (tabId) await refreshModelState(tabId, () => !signal.aborted);
+			if (tabId) await refreshModelState(tabId, () => !signal.aborted);
 			return true;
 		};
 		const pick = async (signal: AbortSignal) => (await apply(signal)) === true;
@@ -668,7 +643,7 @@ function LegacyOmpModelPicker() {
 													(auto
 														? stockModelCompany(current.provider) === activeGroup
 														: current.provider === model.provider && !autoSelected);
-												const over = !isCurrent && isOverContext(model);
+												const over = isCurrent ? undefined : compactsFirst(model);
 												const label = labels.get(`${model.provider}/${model.id}`) ?? {
 													name: modelDisplayName(model),
 												};
@@ -714,7 +689,7 @@ function LegacyOmpModelPicker() {
 																}}
 															/>
 														}
-														muted={over}
+														muted={over !== undefined}
 														name={label.name}
 														nav={nav}
 														onClick={() => void select(model.provider, model.id, auto, meta.accountId)}
@@ -726,17 +701,7 @@ function LegacyOmpModelPicker() {
 															[meta.accountLabel, baseSuffix].filter(Boolean).join(" · ") || undefined
 														}
 														switching={switching === rowKey}
-														trailing={
-															over && (
-																<span
-																	aria-label={t("modelPicker.overContext")}
-																	className="flex shrink-0 text-(--sc-warning)"
-																	role="img"
-																>
-																	<TriangleAlert aria-hidden className="size-(--sc-icon-sm)" />
-																</span>
-															)
-														}
+														compactsFirst={over}
 													/>
 												);
 											})}

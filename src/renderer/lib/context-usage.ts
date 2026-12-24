@@ -1,5 +1,5 @@
 import type { ContextUsage, RpcContextUsageBreakdown, RpcPromptCacheStatus } from "../../shared/rpc-types";
-import { formatClock, formatSpan } from "./format";
+import { formatClock, formatSpan, formatTokens } from "./format";
 
 /**
  * Context numbers as a display surface should read them.
@@ -30,6 +30,12 @@ export function contextUsageView(
 		remainingTokens: capacityKnown ? Math.max(0, contextWindow - usedTokens) : 0,
 		usedTokens,
 	};
+}
+
+/** A window as the size it is: 1,048,576 is "1.05M", since "971.0k left" of a "1.0M" would not add up. */
+export function formatWindow(tokens: number): string {
+	const millions = (tokens / 1_000_000).toFixed(2);
+	return tokens >= 1_000_000 && !millions.endsWith("0") ? `${millions}M` : formatTokens(tokens);
 }
 
 /** The ring turns warning from this share of the compaction point on: one more long turn may compact. */

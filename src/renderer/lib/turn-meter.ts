@@ -94,6 +94,8 @@ interface MessageUsage {
 	cacheWrite: number;
 	costTotal: number | undefined;
 	costPartial: boolean;
+	/** Several model calls added up, each of which resent the conversation (core `message_usage.rs` `sums_requests`). */
+	aggregate: boolean;
 }
 
 /**
@@ -122,7 +124,16 @@ export function readMessageUsage(usage: unknown): MessageUsage | null {
 			costTotal = total;
 	}
 	if (totalTokens === 0 && !costTotal) return null;
-	return { totalTokens, input, output, cacheRead, cacheWrite, costTotal, costPartial: record.costPartial === true };
+	return {
+		totalTokens,
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		costTotal,
+		costPartial: record.costPartial === true,
+		aggregate: record.aggregate === true,
+	};
 }
 
 /** Group-local totals. A price is partial only when some recorded usage lacks a price. */

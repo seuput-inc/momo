@@ -96,6 +96,7 @@ export function TurnErrorNotice({
 	// A plan limit the Credit use switch refused to pass is a provider's limit as well: same reset line, same wait.
 	const quota = !refusal && (description.kind === "rateLimit" || description.kind === "creditsOff") && latest;
 	const provider = useModelStore(state => state.model?.provider);
+	const canCompact = useSessionStore(state => state.canCompact);
 	// main's retry of this failed turn (turn-resume.ts): shown on the card of the latest failure only.
 	const scheduled = useScheduledRetry();
 	const retryArmed = scheduled !== null && latest;
@@ -175,9 +176,9 @@ export function TurnErrorNotice({
 		? []
 		: refusal
 			? ["changeModel"]
-			: retryArmed
-				? description.actions.filter(action => action !== "retry")
-				: description.actions;
+			: description.actions.filter(action =>
+					action === "retry" ? !retryArmed : action !== "compact" || canCompact,
+				);
 	// A card that stacks a countdown or the raw text under its sentence gives its actions a row of their own
 	// (components.css); a title and one sentence keep them beside the text.
 	const stacked = retryArmed || showReset || Boolean(description.detail);

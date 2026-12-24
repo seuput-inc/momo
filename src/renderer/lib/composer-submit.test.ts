@@ -236,6 +236,8 @@ describe("planComposerSubmit", () => {
 		expect(compactRequest("/compact keep the tests", [])).toBeUndefined();
 		expect(compactRequest("/compact", [])).toEqual({});
 		expect(compactRequest("/compactor x", [compactCommand])).toBeUndefined();
+		// The other backends have no modes, and list no commands.
+		expect(compactRequest("/compact soft wording only", [], true)).toEqual({ instructions: "soft wording only" });
 	});
 
 	it("says nothing was compacted instead of failing, and keeps no draft", async () => {

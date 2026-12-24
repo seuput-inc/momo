@@ -1,6 +1,7 @@
 import { codedError } from "../../shared/ipc-error-codes";
 import type { AccountModelRef } from "../../shared/orchestration";
 import type { ModelInfo, RpcThinkingLevelState, ThinkingLevel } from "../../shared/rpc-types";
+import { hydrateSession, hydrateTabSession, refreshSessionState } from "../hooks/session-hydration";
 import { liveModelRoute } from "../lib/coordinator-selection";
 import { translate } from "../lib/i18n";
 import { createTabRpc, type TabRpc } from "../lib/tab-rpc";
@@ -29,6 +30,12 @@ export interface TurnSelection {
 	target?: TurnModel;
 	effort?: Effort;
 }
+
+/** The conversation is longer than `model` holds and its backend compacts on request. One that does not makes its own room. */
+export const outgrows = (
+	model: { contextWindow?: number | null } | undefined,
+	{ canCompact, contextUsage }: Pick<SessionStore, "canCompact" | "contextUsage">,
+) => canCompact && !!model?.contextWindow && (contextUsage?.tokens ?? 0) > model.contextWindow;
 
 export const pickerLevels = (s: ModelStore) => s.nextTurn?.target?.levels ?? s.availableThinkingLevels;
 export const pickerNative = (s: ModelStore) => s.nextTurn?.target?.nativeBackend ?? s.nativeBackend;
@@ -145,6 +152,7 @@ export function applyModelSelection(tabId: string | null, apply: TurnModel["appl
 /**
  * The overlay lives on the originating runtime, outside the authoritative get_state snapshot.
  * A hidden tab gets its idle reading from applyTabRun even when no agent_end is forwarded.
+ * Every picker's switch passes here first, so a pick the conversation outgrew waits here, idle or not, for a compaction.
  */
 export function queueTurnSelection(
 	tabId: string | null,
@@ -163,7 +171,8 @@ export function queueTurnSelection(
 		);
 	};
 	const before = model.getState();
-	if (!hostBusy && !busy() && !before.nextTurn) return false;
+	const tooLong = "target" in change && !change.original && outgrows(change.target.model, session.getState());
+	if (!hostBusy && !tooLong && !busy() && !before.nextTurn) return false;
 	const next = { ...before.nextTurn };
 	if ("target" in change) {
 		// Returning to the live choice cancels a queued pick only before dispatch.
@@ -186,11 +195,13 @@ export function queueTurnSelection(
 		(runtime || useTabsStore.getState().activeTabId === tabId || !tabId) &&
 		!session.getState().switchPending;
 	let applying = false;
+	let compactedFor: TurnModel | undefined;
 	let waitForStatus: PromiseWithResolvers<void> | undefined;
 	const flush = async () => {
 		applying = true;
 		let refused = false;
-		const deadline = selectionDeadline(tabId);
+		let compacted = false;
+		let deadline = selectionDeadline(tabId);
 		try {
 			// Reduce the whole batch first. An immediate retry can follow agent_end.
 			await Promise.resolve();
@@ -200,6 +211,24 @@ export function queueTurnSelection(
 				if (busy()) return;
 				const pick = model.getState().nextTurn;
 				if (!pick) return;
+				if (
+					pick.target &&
+					pick.target !== applied &&
+					pick.target !== compactedFor &&
+					outgrows(pick.target.model, session.getState())
+				) {
+					compactedFor = pick.target;
+					// A compaction takes minutes, and the deadline is the switch's own.
+					deadline.dispose();
+					const fits = await (await import("./make-room")).makeRoom(tabId, session);
+					deadline = selectionDeadline(tabId);
+					compacted ||= fits;
+					// Whatever is picked now is measured against what the compaction left.
+					if (fits && runtime) await deadline.wait(refreshSessionState(tabId));
+					if (fits || model.getState().nextTurn?.target !== pick.target) continue;
+					refused = true;
+					break;
+				}
 				const version = session.getState().runStatusVersion;
 				let result: boolean | "busy" = true;
 				if (pick.target && pick.target !== applied) {
@@ -264,6 +293,8 @@ export function queueTurnSelection(
 			deadline.dispose();
 			waitForStatus = undefined;
 			applying = false;
+			// After the switch, so no reading of the model it left lands late. A send does not wait for the transcript.
+			if (compacted) void (tabId && runtime ? hydrateTabSession(tabId) : hydrateSession()).catch(() => {});
 		}
 		if (tabId && refused) refuseUnsentTurn();
 	};
@@ -291,6 +322,6 @@ export function queueTurnSelection(
 	});
 	// A pick made while the tab looked idle can receive "busy" after the host's
 	// final ready push. Recheck once now, then wait for a new status on refusal.
-	if (hostBusy) whenIdle();
+	if (hostBusy || tooLong) whenIdle();
 	return true;
 }

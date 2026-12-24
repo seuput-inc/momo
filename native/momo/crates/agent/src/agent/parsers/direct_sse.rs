@@ -14,6 +14,7 @@ use super::{
 };
 use crate::agent::types::{
     AgentError, AgentEvent, DirectApiProvider, ResumeHandle, TokenUsage, TurnFinishReason,
+    UsageScope,
 };
 
 /// One decoded Server-Sent Event frame (dispatched on a blank line).
@@ -139,6 +140,10 @@ pub struct DirectSseParser {
     chat_block_indices: HashMap<(u32, bool), u32>,
     next_chat_block_index: u32,
     saw_tool_call: bool,
+    /// The model declined and said so in words of its own field.
+    refused: bool,
+    /// A chat or Gemini reply named why it ended. That is its end where no `[DONE]` follows.
+    named_end: bool,
 }
 
 impl DirectSseParser {
@@ -158,6 +163,8 @@ impl DirectSseParser {
             chat_block_indices: HashMap::new(),
             next_chat_block_index: 0,
             saw_tool_call: false,
+            refused: false,
+            named_end: false,
         }
     }
 
@@ -203,12 +210,45 @@ impl DirectSseParser {
         let frames = self.decoder.finish()?;
         let mut events = self.parse_frames(&frames)?;
         self.flush_held_usage(&mut events);
+        if self.named_end && !self.turn_finished {
+            self.end_turn(TurnFinishReason::Completed, &mut events);
+        }
         Ok(events)
+    }
+
+    /// Ends the turn with the reason the stream gave, or `fallback`. A refusal is no completed answer, as Anthropic's
+    /// `refusal` is none.
+    fn end_turn(&mut self, fallback: TurnFinishReason, events: &mut Vec<AgentEvent>) {
+        self.turn_finished = true;
+        let reason = if self.refused {
+            TurnFinishReason::Error
+        } else {
+            self.stop_reason.unwrap_or(fallback)
+        };
+        events.push(AgentEvent::TurnFinished {
+            turn_id: self.turn_id.clone(),
+            reason,
+            resume_handle: self.resume_handle().map(Box::new),
+        });
+    }
+
+    /// A refusal's words, which are all the answer there is.
+    fn refuse(&mut self, words: &str, block_index: Option<u32>, events: &mut Vec<AgentEvent>) {
+        self.refused = true;
+        events.push(AgentEvent::TextDelta {
+            text: words.to_owned(),
+            block_index,
+        });
+    }
+
+    /// The count the response has given so far and no event has passed on yet.
+    pub fn take_held_usage(&mut self) -> Option<TokenUsage> {
+        self.held_usage.take().filter(|usage| !usage.is_empty())
     }
 
     /// Passes on the response's held usage once (see [`Self::held_usage`]).
     fn flush_held_usage(&mut self, events: &mut Vec<AgentEvent>) {
-        if let Some(usage) = self.held_usage.take().filter(|usage| !usage.is_empty()) {
+        if let Some(usage) = self.take_held_usage() {
             events.push(AgentEvent::Usage { usage });
         }
     }
@@ -222,12 +262,7 @@ impl DirectSseParser {
             let mut events = Vec::new();
             self.flush_held_usage(&mut events);
             if !self.turn_finished && self.turn_started {
-                self.turn_finished = true;
-                events.push(AgentEvent::TurnFinished {
-                    turn_id: self.turn_id.clone(),
-                    reason: self.stop_reason.unwrap_or(TurnFinishReason::Completed),
-                    resume_handle: self.resume_handle().map(Box::new),
-                });
+                self.end_turn(TurnFinishReason::Completed, &mut events);
             }
             return Ok(events);
         }
@@ -370,6 +405,7 @@ impl DirectSseParser {
                         "STOP" => TurnFinishReason::Completed,
                         _ => TurnFinishReason::Unknown,
                     });
+                    self.named_end = true;
                 }
             }
         }
@@ -381,6 +417,7 @@ impl DirectSseParser {
                 .max(cache_read_tokens)
                 .saturating_add(output_tokens);
             let usage = TokenUsage {
+                scope: Some(UsageScope::Request),
                 model: None,
                 input_tokens,
                 output_tokens,
@@ -389,6 +426,8 @@ impl DirectSseParser {
                 reasoning_tokens: value_as_u64(usage_obj.get("thoughtsTokenCount")),
                 cost_usd: None,
                 context_tokens: (ctx > 0).then_some(ctx),
+                context_estimated: false,
+                compact_at: None,
                 context_window: None,
             };
             if !usage.is_empty() {
@@ -421,6 +460,8 @@ impl DirectSseParser {
                     .and_then(Value::as_object)
                 {
                     self.pending_usage = parse_anthropic_usage(usage_obj);
+                    // The prompt is billed even if the reply is cut off before `message_delta` settles its count.
+                    self.held_usage = Some(self.pending_usage.clone());
                 }
                 events.push(AgentEvent::TurnStarted {
                     turn_id: msg_id,
@@ -521,6 +562,7 @@ impl DirectSseParser {
                         self.pending_usage.context_tokens = Some(ctx);
                     }
                     if !self.pending_usage.is_empty() {
+                        self.held_usage = None;
                         events.push(AgentEvent::Usage {
                             usage: self.pending_usage.clone(),
                         });
@@ -604,6 +646,11 @@ impl DirectSseParser {
                     });
                 }
             }
+            Some("response.refusal.delta") => {
+                if let Some(delta) = non_empty_str(obj, "delta") {
+                    self.refuse(delta, value_as_u32(obj.get("output_index")), events);
+                }
+            }
             Some("response.reasoning_text.delta" | "response.reasoning_summary_text.delta") => {
                 if let Some(delta) = non_empty_str(obj, "delta") {
                     events.push(AgentEvent::ThinkingDelta {
@@ -639,17 +686,12 @@ impl DirectSseParser {
                     }
                 }
                 if !self.turn_finished {
-                    self.turn_finished = true;
                     let reason = if self.saw_tool_call {
                         TurnFinishReason::ToolUse
                     } else {
                         TurnFinishReason::Completed
                     };
-                    events.push(AgentEvent::TurnFinished {
-                        turn_id: self.turn_id.clone(),
-                        reason,
-                        resume_handle: self.resume_handle().map(Box::new),
-                    });
+                    self.end_turn(reason, events);
                 }
             }
             Some("response.incomplete") => {
@@ -719,6 +761,10 @@ impl DirectSseParser {
                             block_index: Some(block_idx),
                         });
                     }
+                    if let Some(words) = non_empty_str(delta, "refusal") {
+                        let block_idx = self.alloc_chat_block_index(choice_idx, false);
+                        self.refuse(words, Some(block_idx), events);
+                    }
                     if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
                         for tc in tool_calls {
                             let Some(tc_obj) = tc.as_object() else {
@@ -773,6 +819,7 @@ impl DirectSseParser {
                         _ => TurnFinishReason::Unknown,
                     };
                     self.stop_reason = Some(reason);
+                    self.named_end = true;
                 }
             }
         }
@@ -816,6 +863,7 @@ fn parse_openai_usage(usage: &Map<String, Value>) -> TokenUsage {
         .max(cache_read_tokens)
         .saturating_add(output_tokens);
     TokenUsage {
+        scope: Some(UsageScope::Request),
         model: None,
         input_tokens,
         output_tokens,
@@ -824,6 +872,8 @@ fn parse_openai_usage(usage: &Map<String, Value>) -> TokenUsage {
         reasoning_tokens,
         cost_usd,
         context_tokens: (ctx > 0).then_some(ctx),
+        context_estimated: false,
+        compact_at: None,
         context_window: None,
     }
 }
@@ -1008,6 +1058,7 @@ mod tests {
             events[5],
             AgentEvent::Usage {
                 usage: TokenUsage {
+                    scope: Some(UsageScope::Request),
                     model: None,
                     input_tokens: 80,
                     output_tokens: 33,
@@ -1016,6 +1067,8 @@ mod tests {
                     reasoning_tokens: 0,
                     cost_usd: None,
                     context_tokens: Some(133),
+                    context_estimated: false,
+                    compact_at: None,
                     context_window: None,
                 },
             }
@@ -1090,6 +1143,7 @@ mod tests {
             events[5],
             AgentEvent::Usage {
                 usage: TokenUsage {
+                    scope: Some(UsageScope::Request),
                     model: None,
                     input_tokens: 210,
                     output_tokens: 60,
@@ -1098,6 +1152,8 @@ mod tests {
                     reasoning_tokens: 15,
                     cost_usd: None,
                     context_tokens: Some(270),
+                    context_estimated: false,
+                    compact_at: None,
                     context_window: None,
                 },
             }
@@ -1218,5 +1274,101 @@ mod tests {
             thinking[0].1, text[0].1,
             "reasoning and text deltas on choice.index == 0 must never share a block index"
         );
+    }
+
+    /// The words shown and the reasons the reply ended for, one per `TurnFinished`.
+    fn end_of(provider: DirectApiProvider, stream: &str) -> (String, Vec<TurnFinishReason>) {
+        let mut parser = DirectSseParser::new(provider);
+        let mut events = parser.feed_str(stream).unwrap();
+        events.extend(parser.finish().unwrap());
+        let mut words = String::new();
+        let mut ends = Vec::new();
+        for event in events {
+            match event {
+                AgentEvent::TextDelta { text, .. } => words.push_str(&text),
+                AgentEvent::TurnFinished { reason, .. } => ends.push(reason),
+                _ => {}
+            }
+        }
+        (words, ends)
+    }
+
+    #[test]
+    fn a_reply_ends_once_as_its_provider_said_and_never_when_it_was_cut_off() {
+        let chat = |finish: &str, done: &str| {
+            format!(
+                "data: {{\"id\":\"c\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"Hi\"}}}}]}}\n\n\
+                 data: {{\"id\":\"c\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":{finish}}}]}}\n\n{done}"
+            )
+        };
+        let gemini = |finish: &str| {
+            format!(
+                "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"Hi\"}}]}}{finish}}}]}}\n\n"
+            )
+        };
+        let done = "data: [DONE]\n\n";
+        let compatible = DirectApiProvider::OpenAiCompatible;
+        for (provider, stream, ends) in [
+            // Some gateways close the stream after the reason, without `[DONE]`.
+            (
+                compatible,
+                chat("\"stop\"", ""),
+                vec![TurnFinishReason::Completed],
+            ),
+            (
+                compatible,
+                chat("\"stop\"", done),
+                vec![TurnFinishReason::Completed],
+            ),
+            (
+                compatible,
+                chat("\"length\"", ""),
+                vec![TurnFinishReason::MaxTokens],
+            ),
+            (compatible, chat("null", ""), vec![]),
+            (
+                DirectApiProvider::Google,
+                gemini(",\"finishReason\":\"STOP\""),
+                vec![TurnFinishReason::Completed],
+            ),
+            (
+                DirectApiProvider::Google,
+                gemini(",\"finishReason\":\"MAX_TOKENS\""),
+                vec![TurnFinishReason::MaxTokens],
+            ),
+            (DirectApiProvider::Google, gemini(""), vec![]),
+        ] {
+            assert_eq!(
+                end_of(provider, &stream),
+                ("Hi".to_owned(), ends),
+                "{stream}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_shown_and_is_no_completed_answer() {
+        let refused = ("I can't.".to_owned(), vec![TurnFinishReason::Error]);
+        let responses = concat!(
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+            "data: {\"type\":\"response.refusal.delta\",\"output_index\":0,\"delta\":\"I can't.\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\"}}\n\n",
+        );
+        assert_eq!(end_of(DirectApiProvider::OpenAi, responses), refused);
+        let chat = concat!(
+            "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"I can't.\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        assert_eq!(end_of(DirectApiProvider::OpenAiCompatible, chat), refused);
+    }
+
+    #[test]
+    fn a_prompt_is_billed_once_even_when_its_reply_is_cut_off() {
+        let start = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":20,\"cache_read_input_tokens\":900,\"output_tokens\":1}}}\n\n";
+        let cut = usages_of(DirectApiProvider::Anthropic, start);
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        assert_eq!((cut[0].input_tokens, cut[0].cache_read_tokens), (20, 900));
+        assert_eq!(cut[0].scope, Some(UsageScope::Request));
     }
 }
