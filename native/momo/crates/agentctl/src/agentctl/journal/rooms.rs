@@ -137,6 +137,17 @@ pub struct ItemReviews {
     pub sent: Vec<u64>,
 }
 
+/// What a room did with the questions of one member.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemberReviews {
+    /// The leader (bot id) the member's questions go to since its baseline. Empty: what it asks when it is heard next
+    /// stays with the owner.
+    pub lead: String,
+    /// Per item id.
+    pub items: BTreeMap<String, ItemReviews>,
+}
+
 fn is_none_seq(value: &u64) -> bool {
     *value == 0
 }
@@ -163,10 +174,9 @@ pub struct RoomRecord {
     pub owner_seen: Option<u64>,
     /// Per member (bot id): its chat for this room, made on its first question on the computer the bot is on.
     pub threads: BTreeMap<String, String>,
-    /// Per member (bot id), then per item id: the questions dealt with. A member without an entry is new: what it asks
-    /// at that moment stays with the owner.
+    /// Per member (bot id): its questions dealt with.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub reviews: BTreeMap<String, BTreeMap<String, ItemReviews>>,
+    pub reviews: BTreeMap<String, MemberReviews>,
 }
 
 impl RoomRecord {
@@ -248,6 +258,28 @@ impl RoomRecord {
                 let turns = message.turns.iter();
                 turns.map(|turn| (message.author.as_str(), turn.bot.as_str()))
             })
+    }
+
+    /// Takes back the post `seq` that brings a member's question to the leader, which it never reached: the question is
+    /// as good as new, unless another bot leads by now.
+    pub fn take_back_review(&mut self, seq: u64) {
+        let at = self.messages.iter().position(|post| {
+            let mut turns = post.turns.iter();
+            post.seq == seq && post.review.is_some() && turns.all(|t| t.open() && !t.delivered)
+        });
+        let Some(at) = at else {
+            return;
+        };
+        let post = self.messages.remove(at);
+        let asked = post.review.unwrap_or_default();
+        if let Some(had) = self.reviews.get_mut(&post.author)
+            && let Some(item) = had.items.get_mut(&asked.item)
+        {
+            item.sent.retain(|sent| *sent != asked.question);
+            if item.last == asked.question && post.turns.iter().any(|turn| turn.bot == had.lead) {
+                item.last -= 1;
+            }
+        }
     }
 
     /// Forgets what the room kept for a member that left; the group's leader falls to the first member left.

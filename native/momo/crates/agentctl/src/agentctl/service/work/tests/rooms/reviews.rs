@@ -78,7 +78,36 @@ impl Team {
 
     async fn brings(&self, titles: &[&str]) {
         self.passes().await;
-        assert_eq!(self.reviews(), titles);
+        if self.reviews() != titles {
+            // A pass that already ran took these over and may still be at it. What it brings must be all.
+            self.until(&format!("brings {titles:?}"), |team| {
+                team.reviews() == titles
+            })
+            .await;
+            self.passes().await;
+        }
+        assert_eq!(self.reviews(), titles, "{:?}", self.turns());
+    }
+
+    /// The questions the paired computer `device` was charged for, by their items.
+    fn charged(&self, device: &str) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        let charges = asked
+            .iter()
+            .filter(|(method, args)| method == "botsReviewCharge" && args["device"] == device);
+        charges
+            .map(|(_, args)| args["item"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The paired computer `device` has no request left on this one today, or has some again.
+    fn used_up(&self, device: &str, used_up: bool) {
+        let (mut chats, key) = (self.chats.lock().unwrap(), format!("used up {device}"));
+        if used_up {
+            chats.insert(key, Chat::default());
+        } else {
+            chats.remove(&key);
+        }
     }
 
     async fn pause(&self, name: &str, paused: bool) {
@@ -397,4 +426,186 @@ async fn local_and_paired_bots_lead_each_other() {
     mini.working(&["Rex"], 1).await;
     assert!(mini.questions("Rex")[0].contains("Uma: needs_you #1 “There”"));
     mini.brings(&["Here", "There"]).await;
+}
+
+/// Mini, whose Rex leads its group with Desk's Uma, and Desk.
+struct Led {
+    mini: Team,
+    desk: Team,
+    /// Uma's home chat.
+    uma: String,
+    _roots: [Scratch; 2],
+}
+
+impl Led {
+    async fn new() -> Led {
+        let roots = [Scratch::new(), Scratch::new()];
+        let link = paired::Link::default();
+        let mut mini = paired::computer(&roots[0], &link, "Mini", &["Rex"]).await;
+        let desk = paired::computer(&roots[1], &link, "Desk", &["Uma"]).await;
+        let uma = desk.home("Uma").await;
+        mini.follows("Mini", "Desk", &desk).await;
+        mini.group(&["Rex", "Uma"]).await;
+        Led {
+            mini,
+            desk,
+            uma,
+            _roots: roots,
+        }
+    }
+
+    /// Uma asks the owner on a new item `title`, and Mini hears of it.
+    async fn asks(&self, title: &str) -> String {
+        let item = self.desk.wonders(&self.uma, title).await;
+        self.hears().await;
+        item
+    }
+
+    async fn hears(&self) {
+        self.mini.follows("Mini", "Desk", &self.desk).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_here_gets_no_question_from_a_computer_it_takes_no_messages_from() {
+    let led = Led::new().await;
+    let (mini, rex) = (&led.mini, led.mini.ids["Rex"].clone());
+    let reach = |devices: &[&str]| {
+        mini.control.bots().change(&rex, |bot| {
+            bot.all_paired = Some(false);
+            bot.reach = devices.iter().map(|device| (*device).into()).collect();
+        });
+    };
+    reach(&["Other"]);
+    led.asks("Refused").await;
+    mini.brings(&[]).await;
+    // It stays with the owner, also once Rex takes messages from there: only what is asked from then on goes.
+    reach(&["Desk"]);
+    mini.brings(&[]).await;
+    let item = led.asks("Taken").await;
+    mini.working(&["Rex"], 1).await;
+    mini.brings(&["Taken"]).await;
+    assert_eq!(mini.questions("Rex").len(), 1);
+    // One request of that computer's, as for a post from there.
+    assert_eq!(mini.charged("Desk"), [item]);
+    // Refused while it waited for Rex.
+    led.asks("Late").await;
+    reach(&[]);
+    mini.says("Rex", "The owner's.").await;
+    mini.brings(&["Taken"]).await;
+    assert_eq!(mini.questions("Rex").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_without_a_request_left_does_not_run_a_leader_here() {
+    let led = Led::new().await;
+    let mini = &led.mini;
+    mini.used_up("Desk", true);
+    let item = led.asks("Over").await;
+    mini.until("refused", |mini| mini.turns() == [["Rex:failed"]])
+        .await;
+    let why = mini.last().turns[0].error.clone().unwrap();
+    assert_eq!(why, "Desk: No request left today.");
+    assert!(mini.questions("Rex").is_empty());
+    assert_eq!(led.desk.item(&item).status, "needs_you");
+    // It is the owner's now, and the next one goes when there are requests again.
+    mini.used_up("Desk", false);
+    mini.brings(&["Over"]).await;
+    led.asks("Next").await;
+    mini.working(&["Rex"], 1).await;
+    mini.brings(&["Over", "Next"]).await;
+    assert_eq!(mini.questions("Rex").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_an_away_member_asked_before_its_group_got_a_leader_stays_with_the_owner() {
+    let led = Led::new().await;
+    let (mini, desk) = (&led.mini, &led.desk);
+    let lead = format!("bot:{}", mini.ids["Rex"]);
+    let leads = async |mode: &str| mini.update(json!({ "replyMode": mode })).await;
+    leads("all").await;
+    led.asks("Leaderless").await;
+    // Desk asks more while it is away, and only then the group gets a leader.
+    mini.goes_offline("Desk");
+    desk.wonders(&led.uma, "Away 1").await;
+    desk.wonders(&led.uma, "Away 2").await;
+    leads(&lead).await;
+    mini.brings(&[]).await;
+    led.hears().await;
+    mini.brings(&[]).await;
+    // Also when the same bot stops leading and leads again meanwhile.
+    mini.goes_offline("Desk");
+    desk.wonders(&led.uma, "Away 3").await;
+    leads("all").await;
+    leads(&lead).await;
+    led.hears().await;
+    mini.brings(&[]).await;
+    // An ordinary time away uses nothing up.
+    mini.goes_offline("Desk");
+    desk.wonders(&led.uma, "New").await;
+    mini.brings(&[]).await;
+    led.hears().await;
+    mini.brings(&["New"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_that_waits_for_its_turn_does_not_go_while_its_computer_is_away() {
+    let led = Led::new().await;
+    let (mini, desk) = (&led.mini, &led.desk);
+    // Each waits behind a post of the owner's when Desk goes away.
+    let waits = async |title: &str, asked: usize| {
+        mini.post("Something long").await;
+        mini.working(&["Rex"], asked).await;
+        let item = led.asks(title).await;
+        mini.until("waits", |mini| {
+            mini.reviews().last().is_some_and(|last| last == title)
+        })
+        .await;
+        mini.goes_offline("Desk");
+        // Rex is free again: the question neither goes nor holds back what the owner asks next.
+        mini.says("Rex", "Done.").await;
+        mini.until("over", |mini| {
+            mini.record().open_turns(None).next().is_none()
+        })
+        .await;
+        mini.passes().await;
+        assert_eq!(mini.questions("Rex").len(), asked);
+        item
+    };
+    let answered = waits("Answered", 1).await;
+    // The owner answers it there: it never goes.
+    desk.owner_answers(&answered).await;
+    led.hears().await;
+    mini.brings(&[]).await;
+    assert_eq!(mini.questions("Rex").len(), 1);
+    // One that is still open goes once, after Desk was read again.
+    waits("Open", 2).await;
+    let up = json!({ "device": "Desk", "name": "Desk", "online": true });
+    mini.control.bots_remote(&up);
+    mini.brings(&[]).await;
+    led.hears().await;
+    mini.working(&["Rex"], 3).await;
+    mini.brings(&["Open"]).await;
+    assert!(mini.questions("Rex")[2].contains("“Open”"));
+    assert_eq!(mini.charged("Desk").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_leader_is_not_asked_for_a_computer_it_takes_no_messages_from() {
+    let mut three = Three::new().await;
+    let uma = three.desk.home("Uma").await;
+    three
+        .mini
+        .control
+        .bots()
+        .change(&three.mini.ids["Rex"], |bot| {
+            bot.all_paired = Some(false);
+            bot.reach = vec!["Mac".into()];
+        });
+    three.follow().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    // Rex would take it from Mac, which only passes on what Desk's bot asks.
+    three.desk.wonders(&uma, "Refused").await;
+    three.follow().await;
+    three.mac.brings(&[]).await;
 }

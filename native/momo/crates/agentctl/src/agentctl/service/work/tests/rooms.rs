@@ -174,6 +174,16 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             None
         }
         "botsRoomPostTo" => Some(json!({ "sent": true })),
+        // A paired device whose requests for today are used up (`Team::used_up`).
+        "botsReviewCharge" => {
+            let spent = format!("used up {}", args["device"].as_str().unwrap());
+            let spent = chats.lock().unwrap().contains_key(&spent);
+            Some(if spent {
+                json!({ "refused": "No request left today." })
+            } else {
+                json!({})
+            })
+        }
         "roomMedia" => Some(files::media(args)),
         "selectModel" => Some(Value::Null),
         "botsCommand" if args["request"]["action"] == "roomFile" => {

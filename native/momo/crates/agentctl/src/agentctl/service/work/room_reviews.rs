@@ -8,17 +8,22 @@
 //! and the question stays on the board meanwhile.
 //!
 //! **A question goes to a leader once, ever.** `RoomRecord.reviews` is written with the post. What a bot already asked
-//! when it joins, when the group gets a leader, or when this first runs stays with the owner. So does what the leader
+//! when it joins, when the group gets a leader or another one, or when this first runs stays with the owner; of a
+//! computer that is away then, what it says first once it is back. So does what a paired computer's bot asks while the
+//! leader takes no messages from that computer (`takes_all`), as a post from there would be refused; each question that
+//! goes to a leader here is one of that computer's requests for today, like such a post. So does what the leader
 //! itself asks, a question that only rewords one the leader had, the next one on an item whose question the leader left
 //! to the owner, and one after `IN_A_ROW` on the same item, until the owner answers something there. A question waits,
 //! and is not used up, while the leader or the member is away or paused or the item is snoozed. The leader gets one at a
-//! time, each looked at again right before it goes.
+//! time, each looked at again right before it goes: one that is over ends, and one whose computer went away meanwhile is
+//! taken back and brought again if it is still open when that computer is back.
 
 use std::slice;
 
 use serde_json::Value;
 
 use super::super::AgentControl;
+use super::super::fail::{R, fail};
 use super::items::ask_words;
 use super::room_runs::turn_of;
 use super::rooms::{Member, POST_MAX};
@@ -122,12 +127,23 @@ fn post_id(item: &str, question: u64) -> String {
     format!("review-{item}-{question}")
 }
 
-/// A member, whether it works now (its computer is there, it is not paused), and its open questions; None: its computer
-/// cannot say.
+/// A member, whether it works now (its computer is there, it is not paused), whether the leader takes messages from its
+/// computer, and its open questions; None: its computer cannot say.
 struct Asking {
     member: Member,
     ready: bool,
+    taken: bool,
     asks: Option<Vec<Ask>>,
+}
+
+/// What a post that brings a member's question says now.
+pub(super) enum ReviewState {
+    /// It still waits, or the post brings none.
+    Open,
+    /// It was answered, closed or replaced since, or its bot is gone.
+    Over,
+    /// Its bot's computer is away, or was not read since it came back.
+    Unheard,
 }
 
 /// Whether the leader had the question `question` of `item` and asked the member nothing: it left it to the owner.
@@ -166,27 +182,33 @@ fn next_review<'a>(
             .open_turns(None)
             .any(|(message, _)| message.review.is_some());
     let mut next = None;
+    let lead = lead.map_or("", |(lead, _)| lead);
+    // Also for a member whose computer is away: it is new to whoever leads once it is heard, even the same bot again.
+    for had in room.reviews.values_mut().filter(|had| had.lead != lead) {
+        had.lead.clear();
+    }
     for Asking {
         member,
         ready,
+        taken,
         asks,
     } in asking
     {
         let Some(asks) = asks else { continue };
         let bot = member.id.as_str();
-        let fresh = !room.reviews.contains_key(bot);
-        let owners = fresh || lead.is_none_or(|(lead, _)| lead == bot);
         let mut known = room.reviews.get(bot).cloned().unwrap_or_default();
+        let owners = known.lead.is_empty() || lead == bot || !taken;
+        lead.clone_into(&mut known.lead);
         let mut asks: Vec<&Ask> = asks.iter().collect();
         asks.sort_by_key(|ask| ask.question.id);
         for ask in asks {
-            let had = known.get(&ask.item).cloned().unwrap_or_default();
+            let had = known.items.get(&ask.item).cloned().unwrap_or_default();
             let question = ask.question.id;
             if question <= had.last || !(owners || (free && *ready && !ask.snoozed)) {
                 continue;
             }
             let goes = !owners && !elsewhere(bot, ask) && goes_to_leader(room, bot, &had, ask);
-            let now = known.entry(ask.item.clone()).or_default();
+            let now = known.items.entry(ask.item.clone()).or_default();
             now.last = question;
             if goes {
                 now.sent.push(question);
@@ -248,13 +270,22 @@ impl AgentControl {
                 .collect()
         };
         for room in &rooms {
-            let asking: Vec<Asking> = self
+            let mut asking: Vec<Asking> = self
                 .room_members_of(room)
                 .into_iter()
                 .map(|member| self.asking(member, &own, now))
                 .collect();
             let ids: Vec<&str> = asking.iter().map(|one| one.member.id.as_str()).collect();
-            let lead = leader(&room.reply_mode, &ids).map(|at| &asking[at]);
+            let lead = leader(&room.reply_mode, &ids);
+            if let Some(lead) = lead.map(|at| asking[at].member.clone()) {
+                for one in &mut asking {
+                    one.taken = one.member.device.as_ref().is_none_or(|device| {
+                        self.takes_all(slice::from_ref(&lead), device, device)
+                            .is_ok()
+                    });
+                }
+            }
+            let lead = lead.map(|at| &asking[at]);
             let posted = {
                 let mut rooms = self.rooms();
                 // Changed meanwhile: that change looks again.
@@ -270,7 +301,10 @@ impl AgentControl {
                     |bot, ask| {
                         let mut others = rooms.all().iter().filter(|other| other.id != room.id);
                         others.any(|other| {
-                            let had = other.reviews.get(bot).and_then(|had| had.get(&ask.item));
+                            let had = other
+                                .reviews
+                                .get(bot)
+                                .and_then(|had| had.items.get(&ask.item));
                             had.is_some_and(|had| had.sent.contains(&ask.question.id))
                         })
                     },
@@ -316,6 +350,7 @@ impl AgentControl {
             return Asking {
                 asks: Some(mine.map(|(_, ask)| ask.clone()).collect()),
                 ready,
+                taken: true,
                 member,
             };
         };
@@ -335,42 +370,82 @@ impl AgentControl {
         Asking {
             member,
             ready: online && !paused,
+            taken: true,
             asks,
         }
     }
 
-    /// Whether the post `seq` brings a question that no longer waits: answered, closed or replaced since, or its bot is
-    /// gone. One whose computer is away may still wait.
-    pub(super) fn review_is_over(&self, room_id: &str, seq: u64) -> bool {
-        let review = self.rooms().find(room_id).and_then(|room| {
-            let post = room.messages.iter().find(|message| message.seq == seq)?;
-            Some((post.author.clone(), post.review.clone()?))
-        });
-        let Some((bot, review)) = review else {
-            return false;
+    /// The member's question the post `seq` brings, and that member's id.
+    fn review_of(&self, room_id: &str, seq: u64) -> Option<(String, RoomReview)> {
+        let rooms = self.rooms();
+        let mut posts = rooms.find(room_id)?.messages.iter();
+        let post = posts.find(|message| message.seq == seq)?;
+        Some((post.author.clone(), post.review.clone()?))
+    }
+
+    pub(super) fn review_state(&self, room_id: &str, seq: u64) -> ReviewState {
+        let Some((bot, review)) = self.review_of(room_id, seq) else {
+            return ReviewState::Open;
+        };
+        let state = |open| {
+            if open {
+                ReviewState::Open
+            } else {
+                ReviewState::Over
+            }
         };
         if self.bots().find(&bot).is_some() {
             let items = self.items();
             let asked = items
                 .get(&review.item)
                 .and_then(|item| item.question.as_ref());
-            return asked.is_none_or(|asked| asked.id != review.question);
+            return state(asked.is_some_and(|asked| asked.id == review.question));
         }
         let across = self.across();
         let Some((device, _)) = across.copies.bot(&bot) else {
-            return true;
+            return ReviewState::Over;
         };
-        let waits = |row: &Value| {
+        let Some(rows) = across.copies.open_items(&device, &bot) else {
+            return ReviewState::Unheard;
+        };
+        state(rows.iter().any(|row| {
             row["id"] == review.item.as_str() && row["question"]["id"] == review.question
+        }))
+    }
+
+    /// Refuses to ask the leader `lead` when the post `seq` brings it a question of a paired computer's bot and a post
+    /// from that computer would be refused: the leader takes no messages from it, or it has no request left today. A
+    /// leader on another computer is charged there.
+    pub(super) async fn review_admitted(&self, room_id: &str, seq: u64, lead: &Member) -> R<()> {
+        let Some((bot, review)) = self.review_of(room_id, seq) else {
+            return Ok(());
         };
-        let rows = across.copies.open_items(&device, &bot);
-        rows.is_some_and(|rows| !rows.iter().any(waits))
+        let from = {
+            let across = self.across();
+            across.copies.bot(&bot).map(|(device, _)| {
+                let host = across.copies.host(&device);
+                let name = host.map_or_else(|| device.clone(), |host| host.name.clone());
+                (device, name)
+            })
+        };
+        let Some((device, name)) = from.filter(|_| self.bots().find(&bot).is_none()) else {
+            return Ok(());
+        };
+        self.takes_all(slice::from_ref(lead), &device, &name)?;
+        if lead.device.is_some() {
+            return Ok(());
+        }
+        match self.host.review_charge(&device, room_id, &review).await? {
+            Some(why) => fail(format!("{name}: {why}")),
+            None => Ok(()),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agentctl::journal::rooms::MemberReviews;
 
     fn asking(question: u64, answered: u64, decided: u64) -> [Asking; 1] {
         let ask = Ask {
@@ -391,14 +466,22 @@ mod tests {
                 role: None,
             },
             ready: true,
+            taken: true,
             asks: Some(vec![ask]),
         }]
+    }
+
+    fn led_by(lead: &str) -> MemberReviews {
+        MemberReviews {
+            lead: lead.into(),
+            ..MemberReviews::default()
+        }
     }
 
     #[test]
     fn two_bots_that_keep_deciding_and_asking_anew_come_to_the_owner() {
         let mut room = RoomRecord::default();
-        room.reviews.insert("bo".into(), Default::default());
+        room.reviews.insert("bo".into(), led_by("ada"));
         let mut goes = |question, answered, decided| {
             let asking = asking(question, answered, decided);
             let next = next_review(&mut room, Some(("ada", true)), &asking, |_, _| false);
@@ -415,10 +498,10 @@ mod tests {
     #[test]
     fn a_question_another_groups_leader_had_does_not_go_to_a_second() {
         let mut room = RoomRecord::default();
-        room.reviews.insert("bo".into(), Default::default());
+        room.reviews.insert("bo".into(), led_by("ada"));
         let asking = asking(10, 0, 0);
         assert!(next_review(&mut room, Some(("ada", true)), &asking, |_, _| true).is_none());
-        assert_eq!(room.reviews["bo"]["i"].last, 10);
+        assert_eq!(room.reviews["bo"].items["i"].last, 10);
     }
 
     #[test]

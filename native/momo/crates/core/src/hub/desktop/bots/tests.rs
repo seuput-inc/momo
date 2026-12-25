@@ -561,3 +561,27 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     assert_eq!(gone["ok"], true, "{gone}");
     assert!(host.rooms().all().is_empty());
 }
+
+#[tokio::test]
+async fn a_leader_here_asked_about_a_paired_bots_question_is_charged_once_and_within_the_limit() {
+    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let _registry = crate::server::registry();
+    let dir = tempfile::tempdir().unwrap();
+    let (events, tx, rx) = Events::capture();
+    let wire = Loopback::open(dir.path(), events.clone(), web::peer_request).await;
+    let _fixture = sessions::Fixture::new(dir.path(), events, tx, rx, wire.id);
+    let peer = wire.peer.clone();
+    devices::instance(wire.id)
+        .unwrap()
+        .set_peer_limits(&json!({"deviceId":peer, "limits":{"requestsPerDay":1}}))
+        .unwrap();
+    let charge = |device: &str, question: u64| {
+        charge_review(&json!({"device":device,"room":"r","item":"i","question":question}))
+    };
+    assert_eq!(charge(&peer, 1).unwrap(), json!({}));
+    // Asked again after a relaunch: the same charge.
+    assert_eq!(charge(&peer, 1).unwrap(), json!({}));
+    let over = charge(&peer, 2).unwrap();
+    assert!(over["refused"].as_str().unwrap().contains("request limit"));
+    assert_eq!(charge("gone", 3).unwrap_err().code, "unknown_device");
+}
