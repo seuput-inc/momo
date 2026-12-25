@@ -9,7 +9,8 @@
  *   (thinking, a tool by name, writing) and the text as it writes it (`room-live.ts`), each with a Stop of its own. A
  *   turn that ended without a post says why under the post that asked it.
  * - A bot's post that asks other bots says whom (`Ada → Rex`), under a rule and folded when it is long (`RoomFold`): work
- *   among bots stays apart from what the owner is told. The `@names` in any post are chips (`room-marks.tsx`); a click on
+ *   among bots stays apart from what the owner is told. A member's answer to the owner that also goes to the leader by
+ *   itself (it names nobody) says so and stays whole. The `@names` in any post are chips (`room-marks.tsx`); a click on
  *   one, or on a name behind the arrow, puts it in the box.
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
  * - The box (`RoomBox`) carries Stop for all of them while anyone answers.
@@ -324,6 +325,13 @@ function askedBy(message: RoomMessage, members: readonly Member[]): string[] {
 	return message.turns.map(turn => members.find(member => member.id === turn.bot)?.name ?? turn.name);
 }
 
+/** Whether a bot's post is work among bots. An answer to the owner that names nobody is not, though its leader gets it. */
+function amongBots(message: RoomMessage, members: readonly Member[]): boolean {
+	if (message.author === "owner" || message.turns.length === 0) return false;
+	const names = members.map(member => member.name);
+	return message.hops !== 1 || mentionsIn(spokenText(message.text), names).length > 0;
+}
+
 function AskedNames({ names }: { names: readonly string[] }) {
 	const t = useT();
 	const put = useContext(RoomMention);
@@ -406,7 +414,7 @@ const RoomPost = memo(
 									{formatTimeAgo(message.at)}
 								</span>
 							</p>
-							{asked.length > 0 ? <RoomFold text={message.text}>{words}</RoomFold> : words}
+							{amongBots(message, members) ? <RoomFold text={message.text}>{words}</RoomFold> : words}
 						</div>
 					</div>
 				)}

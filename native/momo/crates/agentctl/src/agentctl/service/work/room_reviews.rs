@@ -418,7 +418,7 @@ impl AgentControl {
     /// leader on another computer is charged there.
     pub(super) async fn review_admitted(&self, room_id: &str, seq: u64, lead: &Member) -> R<()> {
         let Some((bot, review)) = self.review_of(room_id, seq) else {
-            return Ok(());
+            return self.report_admitted(room_id, seq, lead);
         };
         let from = {
             let across = self.across();

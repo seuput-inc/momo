@@ -807,6 +807,26 @@ describe("whom a post is for", () => {
 		await click(button("Show less"));
 		expect(fold()).not.toBeNull();
 	});
+
+	it("shows whole what a member answers the owner, also when its leader gets it", async () => {
+		const long = ["one", "two", "three", "four", "five", "six"].join("\n");
+		const said = (seq: number, text: string, hops: number) => ({
+			...post(seq, "rex", text, [turn("ada", "replied")]),
+			hops,
+		});
+		await say([
+			post(1, "owner", "@Rex report", [turn("rex", "replied")]),
+			said(2, long, 1),
+			said(3, `@Ada ${long}`, 1),
+			said(4, long, 2),
+		]);
+		const aside = $$("[data-bot-room-aside]").map(entry =>
+			entry.closest("[data-bot-room-post]")?.getAttribute("data-bot-room-post"),
+		);
+		expect(aside).toEqual(["3", "4"]);
+		// It still says who gets it.
+		expect($('[data-bot-room-post="2"] [data-bot-room-to]')?.textContent).toContain("Ada");
+	});
 });
 
 describe("the model of a group", () => {

@@ -1467,7 +1467,7 @@
     {
       "name": "momo_room",
       "label": "Bot room",
-      "description": "In a bot chat, list groups or read a room by id or name (20 latest posts by default). Reply to the owner or @mentions with post {room,text} only when useful. @Name requests a reply. See skill://momo/references/bots.md.",
+      "description": "In a bot chat, list groups or read a room by id or name (20 latest posts by default). Reply to the owner or @mentions with post {room,text} only when useful. @Name requests a reply; without one, a member's post goes to the group's leader. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {

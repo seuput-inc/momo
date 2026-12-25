@@ -9,7 +9,7 @@
 //!   with the room's posts since that chat last read it (`CONTEXT_MAX` characters, the oldest dropped first).
 //! - A member's answer is its turn's last words; `momo_room {"action":"post"}` posts at any other time. A member it
 //!   @mentions is asked next, once per caller after one owner post (`rules::rooms::Chain`), so bots never call each
-//!   other forever.
+//!   other forever. One that asks nobody goes to the group's leader, whose own goes to the owner alone.
 //! - A member's question to the owner on one of its items goes to the group's leader first (`room_reviews.rs`).
 //! - Stop (`roomStop {id, bot?}`) ends every ask still open, or that bot's.
 
@@ -142,9 +142,16 @@ fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
     if leads(bot) && members.len() > 1 {
         lines.push(format!(
             "You lead: do your own part yourself, and give a part that fits another member's role to it by writing \
-             @its name and the task in your answer. When you need its result to sum up for the owner, ask it to end \
-             with @{}.",
-            bot.name
+             @its name and the task in your answer. What a member posts without an @name comes to you by itself, its \
+             answer to you too. What you post without an @name is for the owner and asks nobody."
+        ));
+    } else if let Some(lead) = members
+        .iter()
+        .find(|member| leads(member) && member.id != bot.id)
+    {
+        lines.push(format!(
+            "What you post without an @name goes to {}, who leads, by itself.",
+            lead.name
         ));
     }
     lines.join("\n")
@@ -619,15 +626,23 @@ impl AgentControl {
                 let text = post_text(args.text.as_deref())?;
                 let said = match (&bot.device, own) {
                     (_, true) => Said::During,
-                    (Some(device), false) => self.said_by_remote(device, caller),
+                    (Some(device), false) => self.said_by_remote(&room, device, caller),
                     (None, false) if self.speaks_for_a_group(&bot.id, caller) => Said::Elsewhere,
                     (None, false) => Said::Unasked,
                 };
                 let handed = self.member_post(&room.id, &bot, text, None, said)?;
+                let leads = (said == Said::During)
+                    .then(|| self.report_waits(&room.id, &bot.id))
+                    .flatten();
                 Ok(match handed.len() {
                     0 if said == Said::Elsewhere => format!(
                         "Posted in {}. A post from another group's question asks nobody.",
                         room.name
+                    ),
+                    0 if leads.is_some() => format!(
+                        "Posted in {}. {} leads and gets your last post once this turn ends.",
+                        room.name,
+                        leads.unwrap_or_default()
                     ),
                     0 => format!("Posted in {}.", room.name),
                     _ => format!(
@@ -645,20 +660,33 @@ impl AgentControl {
         }
     }
 
+    /// The name of the leader that gets what `bot` posted in the turn it still runs for the room.
+    fn report_waits(&self, room_id: &str, bot: &str) -> Option<String> {
+        let room = self.rooms().find(room_id).cloned()?;
+        let posted = room.open_turns(Some(bot)).any(|(_, turn)| turn.posted);
+        let members = self.room_members_of(&room);
+        let ids: Vec<&str> = members.iter().map(|member| member.id.as_str()).collect();
+        let lead = &members[leader(&room.reply_mode, &ids)?];
+        (posted && lead.id != bot).then(|| lead.name.clone())
+    }
+
     /// Where a post of the chat `caller` comes from, a chat of paired host `device`'s bot that this computer holds and
-    /// that is not its chat for the room: its home chat answers for a host from before those. A chat for another group
-    /// asks nobody here.
-    fn said_by_remote(&self, device: &str, caller: &ControlTab) -> Said {
+    /// that is not its chat for the room: its home chat answers for a host from before those, once the room asked it
+    /// anything. A chat for another group asks nobody here.
+    fn said_by_remote(&self, room: &RoomRecord, device: &str, caller: &ControlTab) -> Said {
         let bot = self.across().copies.bot_in_folder(device, &caller.cwd);
         let (Some(bot), Some(path)) = (bot, caller.session_path.as_deref()) else {
             return Said::Elsewhere;
         };
+        let id = bot["id"].as_str().unwrap_or("");
+        let mut turns = room.messages.iter().flat_map(|post| &post.turns);
+        let asked = turns.any(|turn| turn.bot == id);
         let room_chat = bot["roomChats"]
             .as_array()
             .is_some_and(|chats| chats.iter().any(|chat| chat == path));
         if room_chat {
             Said::Elsewhere
-        } else if bot["home"] == path {
+        } else if bot["home"] == path && !room.threads.contains_key(id) && asked {
             Said::Remote
         } else {
             Said::Unasked
@@ -701,10 +729,11 @@ impl AgentControl {
                     "id": new_id("post"),
                 });
                 let last = caller.last_run.as_ref();
-                let answers = caller
-                    .session_path
-                    .as_deref()
-                    .and_then(|chat| self.across().answers(&bot.id, &asked.room, chat, last));
+                let answers = caller.session_path.as_deref().and_then(|chat| {
+                    let mut across = self.across();
+                    let now = across.answers(&bot.id, &asked.room, chat, last);
+                    now.or_else(|| across.answered(&bot.id, &asked.room, chat))
+                });
                 let elsewhere = answers.is_none() && self.speaks_for_a_group(&bot.id, caller);
                 match answers {
                     Some(mail) => post["mailId"] = json!(mail),
@@ -835,11 +864,12 @@ mod tests {
         room.reply_mode = "bot:b1".into();
         let leader = ask(&room);
         assert!(leader.contains("- Ada (you, leads)\n- Bo: Reviews changes.\nYou lead:"));
-        assert!(leader.ends_with("ask it to end with @Ada."), "{leader}");
+        assert!(leader.contains("comes to you by itself"), "{leader}");
         let other = ask_text(&room, 4, &members[1], &members, &|_| None).unwrap();
         assert!(
             other.contains("- Ada (leads)\n- Bo (you): Reviews") && !other.contains("You lead")
         );
+        assert!(other.contains("without an @name goes to Ada, who leads, by itself."));
         assert!(ask_text(&room, 9, &members[0], &members, &|_| None).is_none());
         // A leader no computer lists any more: the first member that is left leads.
         room.reply_mode = "bot:gone".into();

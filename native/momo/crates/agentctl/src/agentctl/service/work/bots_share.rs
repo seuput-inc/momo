@@ -962,6 +962,16 @@ impl Across {
         Some(turn.mail.clone())
     }
 
+    /// The newest question of the device's group `room` that `chat`, the bot's own for that group, was handed. What the
+    /// chat posts there after its turn (a worker it started reported) goes on in that question's chain.
+    pub fn answered(&self, bot: &str, room: &str, chat: &str) -> Option<String> {
+        let mut asked = self.asked.iter();
+        let asked = asked.find(|asked| asked.bot == bot && asked.room == room)?;
+        let mut turns = asked.turns.iter().rev();
+        let turn = turns.find(|turn| turn.room_chat && turn.sent && turn.chat == chat)?;
+        Some(turn.mail.clone())
+    }
+
     /// Remembers that `asked.device`'s group asked `asked.bot` (its name and the device's as they are now) the question
     /// `mail`, which goes to `chat`, its home chat or one for that group (`room_chat`). The same question asked again is
     /// the one known.
