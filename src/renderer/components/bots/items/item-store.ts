@@ -39,6 +39,8 @@ interface ItemsUi extends AnswerReview {
 	pending: Record<string, PendingComment[]>;
 	/** Per bot or group id: its Items list's order as last shown, which the item page steps through. */
 	order: Record<string, readonly string[]>;
+	/** Per group: the members (`botPageKey`) its items are narrowed to; absent for all of them. */
+	only: Record<string, readonly string[]>;
 	inboxSending: boolean;
 }
 
@@ -47,6 +49,7 @@ export const useItemsUi = create<ItemsUi>()(() => ({
 	drafts: {},
 	pending: {},
 	order: {},
+	only: {},
 	inboxDrafts: [],
 	inboxReceipts: [],
 	inboxSending: false,
@@ -54,6 +57,13 @@ export const useItemsUi = create<ItemsUi>()(() => ({
 
 export function setOrder(owner: string, order: readonly string[]): void {
 	useItemsUi.setState(state => ({ order: { ...state.order, [owner]: order } }));
+}
+
+/** Narrows a group's items to `bots` (`botPageKey`); none shows every member's. */
+export function showOnly(owner: string, bots: readonly string[]): void {
+	useItemsUi.setState(({ only: { [owner]: _was, ...only } }) => ({
+		only: bots.length > 0 ? { ...only, [owner]: bots } : only,
+	}));
 }
 
 export function openItem(owner: string, item: string | null): void {

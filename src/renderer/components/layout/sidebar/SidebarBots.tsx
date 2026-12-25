@@ -22,7 +22,7 @@
  * - The sidebar's search finds bots by name and purpose, and a bot whose chats match (FK-B09).
  * - With no bots, the header still opens the creation menu.
  */
-import { closestCenter, DndContext, type DragEndEvent, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
+import { DndContext } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import {
 	ArrowDown,
@@ -45,15 +45,14 @@ import {
 	Trash2,
 	UsersRound,
 } from "lucide-react";
-import { Fragment, type ReactNode, useId, useMemo, useRef, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { Fragment, type ReactNode, useId, useMemo, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { holdsBot, roomKey, toRoom } from "../../../lib/rooms";
-import { listedBotItems, useBotsStore } from "../../../stores/bots";
+import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
 import { toast, toastError } from "../../../stores/toast";
@@ -61,19 +60,11 @@ import { BotAvatar, type BotMark } from "../../bots/BotAvatar";
 import { BotHoverCard } from "../../bots/BotHoverCard";
 import { BotLineText, botLineText } from "../../bots/BotLineText";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
+import { BotWorkCounts, useBotWork } from "../../bots/BotWorkCounts";
 import { openBotDialog, openBotHome, toastFailure } from "../../bots/bot-launch";
 import { botPageKey, openBotPage } from "../../bots/bot-page";
 import { botChatsPlace, memberChatsKey } from "../../bots/bot-projection";
-import {
-	type BotFacts,
-	botOrderKey,
-	botWorkCounts,
-	foldedFaces,
-	keepUnshownOrder,
-	reorderBots,
-	sortBots,
-} from "../../bots/bot-view";
-import { ItemStatusIcon, reviewName, statusName } from "../../bots/items/ItemStatusIcon";
+import { type BotFacts, botOrderKey, foldedFaces, keepUnshownOrder, sortBots } from "../../bots/bot-view";
 import { roomAway } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
@@ -92,10 +83,9 @@ import {
 import { SidebarBotGroups } from "./SidebarBotGroups";
 import { SidebarFoldButton } from "./SidebarFoldButton";
 import { SortableProject } from "./SortableProject";
-import { useSidebarListMotion } from "./use-sidebar-list-motion";
+import { useLaneSort } from "./use-lane-sort";
 
 const NO_ROOMS: Room[] = [];
-const WORK_ORDER = ["needs_you", "review", "working", "waiting", "planned"] as const;
 
 export interface SidebarBotEntry {
 	bot: Bot;
@@ -125,34 +115,14 @@ function BotRow({
 	const stateId = useId();
 	const state =
 		fact.line.kind === "paused" || fact.line.kind === "failed" ? botLineText(fact.line, bot, t) : undefined;
-	// ItemFeed replaces individual slots in place. Keep this bot's snapshot between unrelated sidebar updates.
-	const items = useBotsStore(useShallow(s => listedBotItems(s.state, bot.device, bot.id).slice()));
-	const { counts, reviewOnly } = useMemo(() => botWorkCounts(items, bot.workers), [items, bot.workers]);
-	const active = WORK_ORDER.filter(status => counts[status] > 0);
-	// One review glyph, with the two kinds of work distinguished in the description.
-	const label = active
-		.flatMap(status => {
-			if (status !== "review") return `${statusName(status, t)} ${counts[status]}`;
-			const merge = counts.review - reviewOnly;
-			const labels = [];
-			if (merge) labels.push(`${reviewName(true, t)} ${merge}`);
-			if (reviewOnly) labels.push(`${reviewName(false, t)} ${reviewOnly}`);
-			return labels;
-		})
-		.join(" · ");
+	const work = useBotWork(useMemo(() => [bot], [bot]));
 	// A chat can be working or asking for approval without a corresponding item.
 	const chat = fact.line.kind === "waiting" || fact.line.kind === "working";
-	const arc = fact.working && !counts.working;
-	const secondary = active.length ? (
-		<span className="omp-sidebar-bot-counts" role="img" aria-label={label} title={label}>
-			{active.map(status => (
-				<span key={status} className="inline-flex items-center">
-					<ItemStatusIcon status={status} live={status === "working" && fact.working} />
-					{counts[status]}
-				</span>
-			))}
+	const arc = fact.working && !work.counts.working;
+	const secondary = work.active.length ? (
+		<BotWorkCounts live={fact.working} work={work}>
 			{arc && <WorkingArc state="turn" />}
-		</span>
+		</BotWorkCounts>
 	) : chat || arc ? (
 		<span className="flex min-w-0 items-center gap-1 leading-[1.333333]">
 			{arc && <WorkingArc state="turn" />}
@@ -179,7 +149,7 @@ function BotRow({
 			}
 			rowProps={{ "data-active": shown, "data-current": shown || undefined }}
 			secondary={secondary}
-			titleText={label || undefined}
+			titleText={work.label || undefined}
 			selected={shown}
 			size="sm"
 			title={
@@ -242,31 +212,12 @@ export function SidebarBots({
 	const allOpen = sorted.length > 0 && sorted.every(bot => view.open.includes(bot.id));
 	const needsYou = solo.reduce((sum, entry) => sum + entry.facts.needsYou, 0);
 
-	const laneRef = useRef<HTMLDivElement>(null);
-	const dropped = useSidebarListMotion(laneRef, sorted.map(botOrderKey), filtering);
-	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
-	// A bot hidden now (paused, or its host not listed) keeps its place in the person's order.
-	const keep = (next: string[] | null) => {
-		if (!next) return false;
+	const lane = useLaneSort(sorted.map(botOrderKey), filtering, next => {
 		view.setSort("manual");
+		// A bot hidden now (paused, or its host not listed) keeps its place in the person's order.
 		view.setOrder(keepUnshownOrder(useBotsView.getState().order, sorted, next));
-		return true;
-	};
-	// The click a drop ends with lands on the row it moved: it must not open that bot's chat.
-	const dragging = useRef(false);
-	const settle = () => setTimeout(() => (dragging.current = false), 0);
-	const moveBot = (bot: Bot, delta: -1 | 1) => {
-		const over = sorted[sorted.indexOf(bot) + delta];
-		return over !== undefined && keep(reorderBots(sorted, botOrderKey(bot), botOrderKey(over)));
-	};
-	const onDragEnd = ({ active, over }: DragEndEvent) => {
-		settle();
-		if (!over) return;
-		const next = reorderBots(sorted, String(active.id), String(over.id));
-		// dnd-kit's own transform already eased the dragged row into place: that commit plays no glide.
-		if (next) dropped();
-		keep(next);
-	};
+	});
+	const moveBot = (bot: Bot, delta: -1 | 1) => lane.move(botOrderKey(bot), delta);
 	const rename = (bot: Bot) => {
 		const name = draft.trim();
 		setRenaming(null);
@@ -593,7 +544,7 @@ export function SidebarBots({
 								},
 							}}
 							onClick={() => {
-								if (!dragging.current) void openBotHome(bot);
+								if (!lane.dragging.current) void openBotHome(bot);
 							}}
 						/>
 					</div>
@@ -616,11 +567,13 @@ export function SidebarBots({
 
 	return (
 		<>
-			{shownRooms.length > 0 && <SidebarBotGroups entries={entries} member={row} rooms={shownRooms} />}
+			{shownRooms.length > 0 && (
+				<SidebarBotGroups entries={entries} filtering={filtering} member={row} rooms={shownRooms} />
+			)}
 			<section aria-label={t("bots.section.region")} data-sidebar-bots>
 				{header}
 				<Collapse open={!folded}>
-					<div className="space-y-px" data-bot-lane ref={laneRef}>
+					<div className="space-y-px" data-bot-lane ref={lane.laneRef}>
 						{total === 0 && live && !filtering ? (
 							<div className="omp-sidebar-empty-line" data-bots-empty>
 								<span>{t("bots.empty.title")}</span>
@@ -639,13 +592,7 @@ export function SidebarBots({
 								</Button>
 							</div>
 						) : (
-							<DndContext
-								collisionDetection={closestCenter}
-								onDragCancel={settle}
-								onDragEnd={onDragEnd}
-								onDragStart={() => (dragging.current = true)}
-								sensors={sensors}
-							>
+							<DndContext {...lane.context}>
 								<SortableContext items={sorted.map(botOrderKey)} strategy={verticalListSortingStrategy}>
 									{sorted.map(bot => row(bot))}
 								</SortableContext>

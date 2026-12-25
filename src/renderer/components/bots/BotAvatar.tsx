@@ -19,6 +19,20 @@ const MARK_TONE: Record<Exclude<BotMark, null>, StatusTone> = {
 	paused: "neutral",
 };
 
+/** The corner mark of a face. */
+export function BotMarkDot({ mark }: { mark: Exclude<BotMark, null> }) {
+	return (
+		<StatusDot
+			className="absolute -right-0.5 -bottom-0.5 ring-2 ring-(--sc-surface-sidebar)"
+			data-bot-mark={mark}
+			decorative
+			ring={mark === "paused"}
+			size="md"
+			tone={MARK_TONE[mark]}
+		/>
+	);
+}
+
 function presenceOf(mark: BotMark, working: boolean): FacePresence {
 	if (mark === "paused") return "idle";
 	if (mark === "needsYou") return "waiting";
@@ -54,16 +68,7 @@ export function BotAvatar({
 				seed={bot.id ?? bot.name}
 				size={size}
 			/>
-			{mark && (
-				<StatusDot
-					className="absolute -right-0.5 -bottom-0.5 ring-2 ring-(--sc-surface-sidebar)"
-					data-bot-mark={mark}
-					decorative
-					ring={mark === "paused"}
-					size="md"
-					tone={MARK_TONE[mark]}
-				/>
-			)}
+			{mark && <BotMarkDot mark={mark} />}
 		</span>
 	);
 }

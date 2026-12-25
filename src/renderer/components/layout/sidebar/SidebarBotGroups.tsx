@@ -1,16 +1,21 @@
 /**
  * The sidebar's Bot groups section, above Bots, there while a group exists: its header folds it, "+" makes a group.
- * A row: the members' faces, the group's name and its newest post, or who answers now, or which member waits on the
- * person (in the room or in its own chats). A click opens the room in a tab of the strip; the arrow unfolds the members, each the row it has
- * under Bots (its chats, its menu). A bot in a group is listed here and not under Bots. A paired computer's group stands
+ * A row: the members' faces in one square, the group's name, and under it what all members have at hand as counts (a bot
+ * row's own) with who answers now; with nothing at hand, which member waits on the person (in the room or in its own
+ * chats) or the newest post. A click opens the room in a tab of the strip; the arrow unfolds the members, each the row it has
+ * under Bots (its chats, its menu). A row drags to a new place and moves by its menu and Alt+↑/↓, as a bot's does; the
+ * person's order is this device's own (`groupOrder`), a new group below it. A bot in a group is listed here and not under Bots. A paired computer's group stands
  * here as its bots do, with whose it is beside its name.
  */
-import { ChevronDown, PanelRight, Pencil, Plus, Square, Trash2, UsersRound } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { DndContext } from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { ArrowDown, ArrowUp, ChevronDown, PanelRight, Pencil, Plus, Square, Trash2, UsersRound } from "lucide-react";
+import { type ReactNode, type RefObject, useMemo, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
+import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { roomBots, roomKey, roomUnread, toRoom } from "../../../lib/rooms";
+import { roomKey, roomUnread, toRoom } from "../../../lib/rooms";
 import { sessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
@@ -20,20 +25,22 @@ import { useTabsStore } from "../../../stores/tabs";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { openBotDialog, toastFailure } from "../../bots/bot-launch";
 import { openRoomPage } from "../../bots/bot-page";
+import { keepUnshownOrder } from "../../bots/bot-view";
 import { DeleteGroup } from "../../bots/rooms/DeleteGroup";
-import { GroupFaces, memberChat, roomAnswering, roomAway, roomPreview } from "../../bots/rooms/room-faces";
 import {
-	anchorFromEvent,
-	Collapse,
-	ContextMenu,
-	type ContextMenuItem,
-	IconButton,
-	ListRow,
-	StatusDot,
-	WorkingArc,
-} from "../../common";
+	GroupFaces,
+	GroupWork,
+	memberChat,
+	roomAnswering,
+	roomAway,
+	roomPreview,
+	useGroupWork,
+} from "../../bots/rooms/room-faces";
+import { anchorFromEvent, Collapse, ContextMenu, type ContextMenuItem, IconButton, ListRow } from "../../common";
 import type { SidebarBotEntry } from "./SidebarBots";
 import { SidebarFoldButton } from "./SidebarFoldButton";
+import { SortableProject } from "./SortableProject";
+import { useLaneSort } from "./use-lane-sort";
 
 /** The first member whose chat for the room waits on the person. */
 function useAskingMember(room: Room, members: readonly Bot[]): Bot | undefined {
@@ -50,17 +57,24 @@ function GroupRow({
 	entries,
 	member,
 	onMenu,
+	onMove,
+	dragHandle,
+	dragging,
 }: {
 	room: Room;
 	entries: readonly SidebarBotEntry[];
 	member: (bot: Bot, room: Room) => ReactNode;
 	onMenu: (at: { x: number; y: number }) => void;
+	/** Moves it one place; false at an end. */
+	onMove: (delta: -1 | 1) => boolean;
+	dragHandle: Record<string, unknown>;
+	/** A drag is on, or its drop's click still to come. */
+	dragging: RefObject<boolean>;
 }) {
 	const t = useT();
 	const bots = useBotsStore(s => s.state.bots);
-	const members = roomBots(room, bots);
+	const { members, answering, work } = useGroupWork(room);
 	const own = members.flatMap(bot => entries.find(entry => entry.bot === bot) ?? []);
-	const answering = roomAnswering(room);
 	const asking = useAskingMember(room, members) ?? own.find(entry => entry.facts.needsYou > 0)?.bot;
 	const key = roomKey(room);
 	const open = useBotsView(s => s.open.includes(key));
@@ -68,15 +82,21 @@ function GroupRow({
 	const shown = useShownPageTab() === pageTabId("room", key);
 	const unread = roomUnread(room);
 	const lost = useOfflineBotHosts();
-	const names = members.filter(bot => answering.has(bot.id)).map(bot => bot.name);
+	const touch = useShellInput() === "touch";
 	return (
-		<div data-bot-group={room.id} data-room-device={room.device}>
+		<div data-bot-group={room.id} data-flip-key={`group:${key}`} data-room-device={room.device}>
 			<div
-				className={cx(room.device !== undefined && lost.has(room.device) && "opacity-60")}
+				className={cx(
+					"omp-sidebar-bot select-none",
+					// A finger keeps scrolling the list over a row; a mouse or pen drags it.
+					!touch && "touch-none",
+					room.device !== undefined && lost.has(room.device) && "opacity-60",
+				)}
 				onContextMenu={event => {
 					event.preventDefault();
 					onMenu(anchorFromEvent(event));
 				}}
+				{...dragHandle}
 			>
 				<ListRow
 					className="omp-sidebar-bot-row"
@@ -89,29 +109,33 @@ function GroupRow({
 								event.preventDefault();
 								const box = event.currentTarget.getBoundingClientRect();
 								onMenu({ x: box.left, y: box.bottom });
+							} else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+								if (onMove(event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
 							} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
 								event.preventDefault();
 								setOpen(key, event.key === "ArrowRight");
 							}
 						},
 					}}
-					leading={<GroupFaces bots={members} working={answering} />}
-					onClick={() => openRoomPage(room)}
+					leading={
+						<GroupFaces
+							bots={members}
+							mark={asking ? "needsYou" : null}
+							size="var(--sc-bot-face, 28px)"
+							working={answering}
+						/>
+					}
+					onClick={() => {
+						if (!dragging.current) openRoomPage(room);
+					}}
 					secondary={
-						<span className="flex min-w-0 items-center gap-1">
-							{asking ? (
-								<StatusDot decorative tone="attention" />
-							) : answering.size > 0 ? (
-								<WorkingArc state="turn" />
-							) : null}
-							<span className="truncate">
-								{asking
-									? t("bots.groups.needsYou", { name: asking.name })
-									: answering.size > 0
-										? t("bots.groups.answering", { names: names.join(", ") })
-										: roomPreview(room, bots, t)}
+						work.active.length > 0 || (answering.size > 0 && !asking) ? (
+							<GroupWork answering={answering} members={members} work={work} />
+						) : (
+							<span className="block truncate">
+								{asking ? t("bots.groups.needsYou", { name: asking.name }) : roomPreview(room, bots, t)}
 							</span>
-						</span>
+						)
 					}
 					// A member's chat on screen lights its group while the members are folded away.
 					selected={shown || (!open && own.some(entry => entry.current))}
@@ -152,11 +176,14 @@ function GroupRow({
 }
 
 export function SidebarBotGroups({
-	rooms,
+	rooms: listed,
+	filtering = false,
 	entries,
 	member,
 }: {
 	rooms: readonly Room[];
+	/** A search is typed: the rows hold still. */
+	filtering?: boolean;
 	entries: readonly SidebarBotEntry[];
 	/** A member's row, as Bots draws it. */
 	member: (bot: Bot, room: Room) => ReactNode;
@@ -167,6 +194,20 @@ export function SidebarBotGroups({
 	const [menu, setMenu] = useState<{ x: number; y: number; room: Room } | null>(null);
 	const [deleting, setDeleting] = useState<Room | null>(null);
 	const hosts = useBotsStore(s => s.state.remote);
+	const order = useBotsView(s => s.groupOrder);
+	const setOrder = useBotsView(s => s.setGroupOrder);
+	const rooms = useMemo(() => {
+		const place = (room: Room) => {
+			const at = order.indexOf(roomKey(room));
+			return at < 0 ? order.length : at;
+		};
+		return [...listed].sort((a, b) => place(a) - place(b));
+	}, [listed, order]);
+	const keys = rooms.map(roomKey);
+	// A group not listed now (its computer is away) keeps its place.
+	const lane = useLaneSort(keys, filtering, next =>
+		setOrder(keepUnshownOrder(useBotsView.getState().groupOrder, [], next)),
+	);
 	const items = (room: Room): ContextMenuItem[] => {
 		const away = roomAway(room, hosts);
 		const reason = away && t("bots.groups.away", { device: away });
@@ -191,6 +232,21 @@ export function SidebarBotGroups({
 						.getState()
 						.command({ action: "roomStop", ...toRoom(room) })
 						.catch(toastFailure(t("bots.groups.stopFailed"))),
+			},
+			{
+				id: "up",
+				label: t("bots.menu.moveUp"),
+				icon: ArrowUp,
+				separatorBefore: true,
+				disabled: filtering || keys[0] === roomKey(room),
+				onSelect: () => lane.move(roomKey(room), -1),
+			},
+			{
+				id: "down",
+				label: t("bots.menu.moveDown"),
+				icon: ArrowDown,
+				disabled: filtering || keys.at(-1) === roomKey(room),
+				onSelect: () => lane.move(roomKey(room), 1),
 			},
 			{
 				id: "delete",
@@ -228,16 +284,26 @@ export function SidebarBotGroups({
 				/>
 			</div>
 			<Collapse open={!folded}>
-				<div className="space-y-px">
-					{rooms.map(room => (
-						<GroupRow
-							entries={entries}
-							key={roomKey(room)}
-							member={member}
-							onMenu={at => setMenu({ ...at, room })}
-							room={room}
-						/>
-					))}
+				<div className="space-y-px" ref={lane.laneRef}>
+					<DndContext {...lane.context}>
+						<SortableContext items={keys} strategy={verticalListSortingStrategy}>
+							{rooms.map(room => (
+								<SortableProject className="" disabled={filtering} id={roomKey(room)} key={roomKey(room)}>
+									{dragHandle => (
+										<GroupRow
+											dragging={lane.dragging}
+											dragHandle={dragHandle}
+											entries={entries}
+											member={member}
+											onMenu={at => setMenu({ ...at, room })}
+											onMove={delta => !filtering && lane.move(roomKey(room), delta)}
+											room={room}
+										/>
+									)}
+								</SortableProject>
+							))}
+						</SortableContext>
+					</DndContext>
 				</div>
 			</Collapse>
 			{menu && (

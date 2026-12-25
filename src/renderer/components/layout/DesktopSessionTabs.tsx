@@ -1,12 +1,12 @@
 import { Columns2, FolderOpen, Info, MoreHorizontal } from "lucide-react";
-import { type RefObject, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { roomBots, roomByKey } from "../../lib/rooms";
+import { roomByKey } from "../../lib/rooms";
 import { combinedTitle } from "../../lib/session-title";
 import { closePageTab, focusStripItem } from "../../lib/strip-tabs";
 import { closeTabsInScope, dismissSelectedTabs, dismissStripTab } from "../../lib/tab-close";
@@ -18,7 +18,7 @@ import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botPageKey } from "../bots/bot-page";
-import { GroupFaces, roomAnswering } from "../bots/rooms/room-faces";
+import { GroupFaces, GroupWork, useGroupWork } from "../bots/rooms/room-faces";
 import {
 	ContextMenu,
 	type ContextMenuAnchor,
@@ -160,11 +160,26 @@ function ActiveSessionActions({
 	);
 }
 
-/** A page tab's face: its bot's, or its group's members', at work or still. */
+/** A group's tab: its face, its name and, as its sidebar row, what its members have at hand and who answers now. */
+function RoomTabLabel({ tab, children }: { tab: PageTab; children: ReactNode }) {
+	const room = useBotsStore(s => roomByKey(s.state.rooms, tab.key));
+	const { members, answering, work } = useGroupWork(room);
+	return (
+		<>
+			{room && <GroupFaces bots={members} size={16} working={answering} />}
+			{children}
+			{(work.active.length > 0 || answering.size > 0) && (
+				<span className="shrink-0 font-normal text-sc-xs text-(--sc-text-muted)">
+					<GroupWork answering={answering} members={members} work={work} />
+				</span>
+			)}
+		</>
+	);
+}
+
+/** A bot's page tab wears its face. */
 function PageTabFace({ tab }: { tab: PageTab }) {
-	const room = useBotsStore(s => (tab.kind === "room" ? roomByKey(s.state.rooms, tab.key) : undefined));
 	const bots = useBotsStore(s => s.state.bots);
-	if (room) return <GroupFaces bots={roomBots(room, bots)} size={16} working={roomAnswering(room)} />;
 	const bot = bots.find(known => botPageKey(known.id, known.device) === tab.key);
 	return bot ? <BotAvatar bot={bot} size={16} /> : null;
 }
@@ -222,12 +237,20 @@ export function DesktopSessionTabs() {
 			id: tab.id,
 			onClick: onTabClick,
 			attrs: { ...chipAttrs(tab.id, grouped), "data-page-tab-chip": tab.kind },
-			className: chipClass(tab.id, grouped),
+			className: cx(chipClass(tab.id, grouped), tab.kind === "room" && "max-w-80!"),
 			label: name,
 			labelContent: (
 				<span className="flex min-w-0 items-center gap-1" data-titlebar-session-name={selected ? "" : undefined}>
-					<PageTabFace tab={tab} />
-					<SessionTitle parts={parts} noTooltip />
+					{tab.kind === "room" ? (
+						<RoomTabLabel tab={tab}>
+							<SessionTitle parts={parts} noTooltip />
+						</RoomTabLabel>
+					) : (
+						<>
+							<PageTabFace tab={tab} />
+							<SessionTitle parts={parts} noTooltip />
+						</>
+					)}
 				</span>
 			),
 			tooltip: name,

@@ -202,6 +202,83 @@ describe("bot groups", () => {
 		expect(command).toHaveBeenCalledWith({ action: "roomDelete", id: "crew" });
 	});
 
+	it("draws a group's members in one square of a bot's own size, whatever their number", async () => {
+		const names = ["ada", "rex", "mina", "doc", "sora", "haru"];
+		const bots = names.map(name => bot(name, name));
+		const rooms = names.map((name, at) => ({ ...crew(names.slice(0, at + 1)), id: name, name }));
+		useBotsStore.setState({ state: { bots, items: [], rooms } });
+		await render(bots.map(value => entry(value, botFacts(value, [], 0))));
+		const faces = [...container.querySelectorAll<HTMLElement>("[data-bot-group-faces]")];
+		expect(new Set(faces.map(face => face.style.width))).toEqual(new Set(["var(--sc-bot-face, 28px)"]));
+		expect(faces.map(face => face.querySelectorAll("[data-bot-avatar]").length)).toEqual([1, 2, 3, 4, 3, 3]);
+		expect(faces.map(face => face.querySelector("[data-bot-group-rest]")?.textContent)).toEqual([
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			"+2",
+			"+3",
+		]);
+	});
+
+	it("adds its members' work up on its row, and says who answers beside it", async () => {
+		const ada = bot("ada", "Ada", { workers: [worker("/s/w1")] });
+		const rex = bot("rex", "Rex");
+		const asked = { bot: "rex", name: "Rex", state: "asked" as const, at: "" };
+		const post = { id: "m1", seq: 1, at: "", author: "owner", name: "", text: "go", turns: [asked], hops: 0 };
+		const room = { ...crew(["ada", "rex"]), messages: [post] };
+		const row = () => container.querySelector('[data-bot-group="crew"] [data-list-row-secondary]');
+		const items = [item(1, "waiting", { bot: "ada" }), item(2, "waiting", { bot: "rex" })];
+		useBotsStore.setState({ state: { bots: [ada, rex], items: [...items, item(3, "planned")], rooms: [room] } });
+		const entries = [ada, rex].map(value => entry(value, botFacts(value, [], 0)));
+		await render(entries);
+		expect(
+			[...(row()?.querySelectorAll("[data-bot-count]") ?? [])].map(count => [
+				count.getAttribute("data-bot-count"),
+				count.textContent,
+			]),
+		).toEqual([
+			["working", "1"],
+			["waiting", "2"],
+		]);
+		expect(row()?.querySelector("[data-bot-group-answering]")?.textContent).toBe("Answering");
+		await act(async () => useBotsStore.setState({ state: { bots: [rex], items: [], rooms: [room] } }));
+		expect(row()?.textContent).toBe("Rex answering");
+	});
+
+	it("keeps the person's order of the groups, a paired computer's too, over a restart", async () => {
+		const names = ["one", "two", "three"];
+		const rooms: Room[] = names.map(id => ({ ...crew(["ada"]), id, name: id }));
+		// The same id on another computer is another group.
+		rooms.push({ ...rooms[0], device: "mini", name: "far" });
+		const order = () =>
+			[...container.querySelectorAll("[data-bot-group-row]")].map(
+				row => row.querySelector("[data-bot-group-unread], .truncate")?.textContent,
+			);
+		const press = (id: string, key: string) =>
+			act(async () => {
+				const row = container.querySelector(`[data-bot-group-row="${id}"]`);
+				row?.dispatchEvent(
+					Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key, altKey: true }),
+				);
+			});
+		await show(rooms);
+		expect(order()).toEqual(["one", "two", "three", "far"]);
+		await click(container.querySelector('[data-room-device="mini"] [data-bot-group-row]'), "contextmenu");
+		await act(() => vi.dynamicImportSettled());
+		await click(inMenu("Move up"));
+		await press("one", "ArrowDown");
+		expect(order()).toEqual(["two", "one", "far", "three"]);
+		const saved = JSON.parse(localStorage.getItem("omp.botsView") ?? "{}").groupOrder;
+		expect(saved).toEqual(["two", "one", "mini\0one", "three"]);
+		// One not listed now keeps its place, and a new one lands below.
+		await show([rooms[2], rooms[0], { ...rooms[0], id: "new", name: "new" }]);
+		await press("three", "ArrowUp");
+		expect(order()).toEqual(["three", "one", "new"]);
+		await show([...rooms, { ...rooms[0], id: "new", name: "new" }]);
+		expect(order()).toEqual(["two", "three", "far", "one", "new"]);
+	});
+
 	it("a bot in two groups shows its chats under one of them, wherever they were unfolded last", async () => {
 		const ops = { ...crew(["ada"]), id: "ops", name: "Ops" };
 		await show([crew(["ada", "rex"]), ops]);

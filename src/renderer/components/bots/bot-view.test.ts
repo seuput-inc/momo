@@ -25,7 +25,7 @@ import {
 	itemWorkerIndex,
 	keepUnshownOrder,
 	NO_ITEM_WORKERS,
-	reorderBots,
+	reorderKeys,
 	sortBots,
 } from "./bot-view";
 
@@ -159,11 +159,11 @@ describe("the Bots section's order", () => {
 
 	it("reorders by a drop: the dragged bot takes the place of the one it is over", () => {
 		const bots = [bot("a"), bot("a", { device: "studio" }), bot("c")];
-		expect(reorderBots(bots, "a", "c")).toEqual(["studio\0a", "c", "a"]);
-		expect(reorderBots(bots, "c", "a")).toEqual(["c", "a", "studio\0a"]);
-		expect(reorderBots(bots, "studio\0a", "a")).toEqual(["studio\0a", "a", "c"]);
-		expect(reorderBots(bots, "a", "a")).toBeNull();
-		expect(reorderBots(bots, "gone", "a")).toBeNull();
+		expect(reorderKeys(bots.map(botOrderKey), "a", "c")).toEqual(["studio\0a", "c", "a"]);
+		expect(reorderKeys(bots.map(botOrderKey), "c", "a")).toEqual(["c", "a", "studio\0a"]);
+		expect(reorderKeys(bots.map(botOrderKey), "studio\0a", "a")).toEqual(["studio\0a", "a", "c"]);
+		expect(reorderKeys(bots.map(botOrderKey), "a", "a")).toBeNull();
+		expect(reorderKeys(bots.map(botOrderKey), "gone", "a")).toBeNull();
 	});
 
 	it("keeps a hidden bot's place when the shown ones are reordered", () => {

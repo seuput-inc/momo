@@ -7,6 +7,7 @@ import type { Bot } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { itemEpoch, useBotsStore } from "../../../stores/bots";
 import { botPageKey } from "../bot-page";
+import { RoomItems } from "../rooms/RoomItems";
 import { BotItems } from "./BotItems";
 import { ItemInspector } from "./ItemInspector";
 import { itemPlace, parseItemPlace } from "./item-place";
@@ -34,25 +35,23 @@ export function ItemsPane({
 	const bot = bots.find(entry => botPageKey(entry.id, entry.device) === ownerKey);
 	const inspecting = !!bot && id != null;
 	const epoch = useBotsStore(() => itemEpoch(bot?.device ?? null));
+	const list = {
+		bots,
+		active: !inspecting,
+		onOpen: (picked: ListedItem) => openItem(owner, itemPlace(picked.bot, picked.device, picked.id)),
+		onOrder: inspecting
+			? undefined
+			: (next: readonly string[], rows: readonly ListedItem[]) => {
+					walked.current = rows;
+					setOrder(owner, next);
+				},
+	};
 	return (
 		<>
 			{(visitedList || !inspecting) && (
 				<div hidden={inspecting} className="min-h-0 overflow-y-auto">
 					{beforeList}
-					<BotItems
-						bots={bots}
-						group={group}
-						active={!inspecting}
-						onOpen={picked => openItem(owner, itemPlace(picked.bot, picked.device, picked.id))}
-						onOrder={
-							inspecting
-								? undefined
-								: (next, rows) => {
-										walked.current = rows;
-										setOrder(owner, next);
-									}
-						}
-					/>
+					{group ? <RoomItems owner={owner} {...list} /> : <BotItems {...list} />}
 					{afterList}
 				</div>
 			)}

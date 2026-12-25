@@ -325,11 +325,10 @@ export function botOrderKey(bot: Pick<Bot, "id" | "device">): string {
 }
 
 /**
- * The person's order after dragging the bot keyed `active` onto `over`'s place among the bots as shown (`shown`, top
+ * The person's order after dragging the row keyed `active` onto `over`'s place among the rows as shown (`keys`, top
  * first); null when either is not shown or nothing moves.
  */
-export function reorderBots(shown: readonly Bot[], active: string, over: string): string[] | null {
-	const keys = shown.map(botOrderKey);
+export function reorderKeys(keys: readonly string[], active: string, over: string): string[] | null {
 	if (active === over || !keys.includes(active) || !keys.includes(over)) return null;
 	return reorderProjects(keys, active, over);
 }

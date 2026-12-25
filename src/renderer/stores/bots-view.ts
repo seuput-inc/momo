@@ -1,7 +1,7 @@
 /**
  * How this device shows the sidebar's Bots section (Orca's bot sidebar view, `shared/bots/bot-sidebar-view.ts:26-30`):
  * the order (`BotSort`, manual by default), whether paused bots hide, the section folded, which bots are unfolded to
- * their chats and the person's own order. Device-local: kept in this page's `localStorage`, as a phone's folds are
+ * their chats and the person's own order of the bots and of the groups. Device-local: kept in this page's `localStorage`, as a phone's folds are
  * its own.
  */
 import { useMemo } from "react";
@@ -26,6 +26,8 @@ interface BotsView {
 	open: string[];
 	/** Bot ids in the person's order. */
 	order: string[];
+	/** Groups (`roomKey`) in the person's order. */
+	groupOrder: string[];
 }
 
 interface BotsViewStore extends BotsView {
@@ -39,6 +41,7 @@ interface BotsViewStore extends BotsView {
 	/** All of `ids` unfolded, or folded. */
 	setAllOpen: (ids: readonly string[], open: boolean) => void;
 	setOrder: (ids: readonly string[]) => void;
+	setGroupOrder: (keys: readonly string[]) => void;
 	reset: () => void;
 }
 
@@ -49,6 +52,7 @@ const DEFAULTS: BotsView = {
 	groupsFolded: false,
 	open: [],
 	order: [],
+	groupOrder: [],
 };
 
 const strings = (value: unknown) =>
@@ -65,6 +69,7 @@ function read(): BotsView {
 			groupsFolded: saved.groupsFolded === true,
 			open: strings(saved.open),
 			order: strings(saved.order),
+			groupOrder: strings(saved.groupOrder),
 		};
 	} catch {
 		return DEFAULTS;
@@ -74,9 +79,10 @@ function read(): BotsView {
 export const useBotsView = create<BotsViewStore>()((set, get) => {
 	const edit = (patch: Partial<BotsView>) => {
 		set(patch);
-		const { sort, hidePaused, folded, groupsFolded, open, order } = get();
+		const { sort, hidePaused, folded, groupsFolded, open, order, groupOrder } = get();
+		const view: BotsView = { sort, hidePaused, folded, groupsFolded, open, order, groupOrder };
 		try {
-			localStorage.setItem(STORAGE_KEY, JSON.stringify({ sort, hidePaused, folded, groupsFolded, open, order }));
+			localStorage.setItem(STORAGE_KEY, JSON.stringify(view));
 		} catch {
 			// A full or refused storage keeps the view for this page only.
 		}
@@ -98,6 +104,7 @@ export const useBotsView = create<BotsViewStore>()((set, get) => {
 			edit({ open: open ? [...ids, ...rest].slice(0, LIST_LIMIT) : rest });
 		},
 		setOrder: ids => edit({ order: ids.slice(0, LIST_LIMIT) }),
+		setGroupOrder: keys => edit({ groupOrder: keys.slice(0, LIST_LIMIT) }),
 		reset: () => set(DEFAULTS),
 	};
 });

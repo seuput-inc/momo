@@ -48,7 +48,7 @@ const { BotDialogs } = await import("../BotDialogs");
 const { useBotDialogs } = await import("../bot-launch");
 const { openPageTab, pageTabId, usePageTabs } = await import("../../../stores/page-tabs");
 const { useUiStore } = await import("../../../stores/ui");
-const { BotItems } = await import("../items/BotItems");
+const { useItemsUi } = await import("../items/item-store");
 const { BotRoom } = await import("./BotRoom");
 const { RoomPanel } = await import("./RoomPanel");
 const { flush } = await import("../../../test-support/clock");
@@ -187,6 +187,7 @@ afterEach(async () => {
 	useBotsStore.getState().reset();
 	useBotDialogs.getState().close();
 	usePageTabs.setState({ tabs: [], order: [] });
+	useItemsUi.setState({ open: {}, only: {} });
 	useUiStore.getState().closeDestination();
 	useTabsStore.setState({ tabs: [], activeTabId: null });
 	useHostedSessionsStore.setState({ summaries: {} });
@@ -621,29 +622,90 @@ describe("a room's members", () => {
 		expect($("[data-bot-room] .omp-composer-shell [data-bot-room-box]")).not.toBeNull();
 	});
 
-	it("have their project named on the group's items, and only where there is one", async () => {
-		const item = (number: number, project?: string) => ({
-			id: `i${number}`,
-			bot: "ada",
-			number,
-			status: "working",
-			title: `Task ${number}`,
-			session: "/s/ada-home.jsonl",
-			sessionLinks: [],
-			version: 1,
-			createdAt: AT,
-			updatedAt: AT,
-			touched: 0,
-			askedAt: null,
-			lastEvent: 0,
-			othersLast: 0,
-			...(project && { project }),
+	const item = (number: number, owner: string, status: string, over: object = {}) => ({
+		id: `i${number}`,
+		bot: owner,
+		number,
+		status,
+		title: `Task ${number}`,
+		session: `/s/${owner}-home.jsonl`,
+		sessionLinks: [],
+		version: 1,
+		createdAt: AT,
+		updatedAt: AT,
+		touched: 0,
+		askedAt: null,
+		lastEvent: 0,
+		othersLast: 0,
+		...over,
+	});
+	const closed = (number: number, owner: string, minute: number, over: object = {}) =>
+		item(number, owner, "done", { closedAt: `2026-12-01T00:0${minute}:00Z`, ...over });
+	const showItems = async (items: object[]) => {
+		useBotsStore.setState({ state: { ...answer, items } as never });
+		await act(async () => openPageTab("room", "r1"));
+		await draw(<RoomPanel view="room-items" />);
+	};
+	const numbers = (list: string) =>
+		$$(`[${list}] [data-inspector-item-name] > :first-child`).map(name => name.textContent);
+	const row = (id: string) => $(`[data-inspector-open-item="${id}"], [data-inspector-done-item="${id}"]`);
+
+	it("have their items in one flat list: at work, then waiting, planned and the newest closed", async () => {
+		await showItems([
+			item(7, "ada", "planned", { project: "shop" }),
+			item(4, "rex", "waiting"),
+			item(9, "mina", "working", { project: "site" }),
+			closed(1, "ada", 1),
+			closed(2, "rex", 5, { project: "shop", usageTotal: 1200 }),
+			closed(3, "mina", 3),
+			closed(5, "ada", 4),
+		]);
+		expect(numbers("data-inspector-items")).toEqual(["#9", "#4", "#7"]);
+		expect($("[data-room-items]")?.textContent).not.toMatch(/items|In progress/);
+		expect($$("[data-room-item-list] [aria-expanded]:not([aria-haspopup])").map(entry => entry.textContent)).toEqual(["+1 more"]);
+		// Each with its bot's face and its project; a plain row says its state, a closed one its tokens.
+		expect(row("i9")?.querySelector("[data-bot-face]")?.getAttribute("data-bot-face")).toBe("mina");
+		expect(row("i9")?.querySelector("[data-inspector-item-project]")?.textContent).toBe("site");
+		expect(row("i7")?.textContent).toMatch(/#7 Task 7.*shop.*Planned/);
+		expect(row("i4")?.querySelector("[data-inspector-item-project]")).toBeNull();
+		expect(numbers("data-inspector-done-items")).toEqual(["#2", "#5", "#3"]);
+		expect(row("i2")?.textContent).toMatch(/shop.*1\.2K/i);
+		await click($("[data-inspector-done-more]"));
+		expect(numbers("data-inspector-done-earlier")).toEqual(["#1"]);
+		// An item opens in the list's place and comes back to it.
+		await click(row("i4")?.querySelector("button"));
+		expect(useItemsUi.getState().open.r1).toContain("i4");
+	});
+
+	it("are called into the box and have their items picked out from their row", async () => {
+		await showItems([item(1, "ada", "planned"), item(2, "rex", "planned")]);
+		await showMembers();
+		await click(button("Mention Rex"));
+		await draw(<BotRoom room={room()} />);
+		expect(Reflect.get(box() as object, "value")).toBe("@Rex ");
+		await type("");
+		await showItems([item(1, "ada", "planned"), item(2, "rex", "planned")]);
+		await draw(<RoomPanel view="room-members" />);
+		await click(button("Only Rex's items"));
+		expect(useUiStore.getState().panelTab).toBe("room-items");
+		await draw(<RoomPanel view="room-items" />);
+		expect(numbers("data-inspector-items")).toEqual(["#2"]);
+		await click(button("Remove filter Rex"));
+		expect(numbers("data-inspector-items")).toEqual(["#1", "#2"]);
+	});
+
+	it("say what they have at hand and what they run on", async () => {
+		const [ada, ...others] = BOTS;
+		const runs = { backend: { kind: "provider_cli", provider: "codex" }, modelId: "gpt-6-codex", effort: "high" };
+		answer = { ...answer, bots: [{ ...ada, runs } as Bot, ...others] };
+		useBotsStore.setState({
+			state: { ...answer, items: [item(1, "ada", "waiting"), item(2, "ada", "waiting")] } as never,
 		});
-		useBotsStore.setState({ state: { ...answer, items: [item(1, "shop"), item(2)] } as never });
-		await draw(<BotItems bots={BOTS} group onOpen={() => {}} />);
-		expect($('[data-bot-item="1"] [data-bot-item-project]')?.textContent).toBe("shop");
-		expect($('[data-bot-item="2"]')?.textContent).toContain("Task 2");
-		expect($('[data-bot-item="2"] [data-bot-item-project]')).toBeNull();
+		await act(async () => openPageTab("room", "r1"));
+		await draw(<RoomPanel view="room-members" />);
+		expect($('[data-room-member="ada"] [data-bot-count="waiting"]')?.textContent).toBe("2");
+		expect($('[data-room-member="ada"] [data-room-member-model]')?.textContent).toMatch(/6.*High/);
+		expect($('[data-room-member="rex"] [data-list-row-secondary]')).toBeNull();
 	});
 
 	it("have their items in one list also when each is on another paired computer", async () => {
