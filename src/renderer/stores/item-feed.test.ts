@@ -113,6 +113,24 @@ it("restores a bot and its valid aliases even when one cached entry is malformed
 	]);
 });
 
+it("knows at launch that the last run had no bot, and nothing when there is no kept list (#1040)", async () => {
+	const f = fixture();
+	f.itemsV2.mockResolvedValueOnce({ ...seed([]), bots: [], counts: {} });
+	const { ensureBots, useBotsStore } = await import("./bots");
+	expect(useBotsStore.getState().known).toBe(false);
+	const { snapshots } = await import("../lib/snapshot-cache");
+	ensureBots();
+	await settleFeed();
+	snapshots().flush();
+	vi.resetModules();
+	const restored = (await import("./bots")).useBotsStore.getState();
+	expect({ bots: restored.state.bots, known: restored.known, live: restored.live }).toEqual({
+		bots: [],
+		known: true,
+		live: false,
+	});
+});
+
 it("changes one scoped summary, without reading history, copying the list, or writing unrelated rows", async () => {
 	const f = fixture();
 	const all = Array.from({ length: 70 }, (_, i) => row(i + 1));

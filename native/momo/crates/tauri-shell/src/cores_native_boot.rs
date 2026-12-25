@@ -158,6 +158,9 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
     )
     .expect("prefs.json");
 
+    // As the app starts a profile that is not the person's own: the core reads none of their sign-ins or usage.
+    let private = PrivateProfile::of(&user_data, Path::new("own"), None);
+
     // Launch order without Node: the shell's own policy and `<userData>` first, then the core.
     ipc_router::route_core(&user_data);
     let (answer, answered_start) = mpsc::channel();
@@ -165,6 +168,7 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
         &binary,
         profile.path(),
         &user_data,
+        private.as_ref(),
         Box::new(move |result| {
             let _ = answer.send(result);
         }),
@@ -207,6 +211,7 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
         binary,
         cwd: profile.path().to_owned(),
         user_data: user_data.clone(),
+        private,
         bridge: profile.path().join("gui-bridge"),
         argv: vec![profile.path().to_string_lossy().into_owned()],
         locale: "en".into(),
@@ -298,6 +303,7 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
         &inputs.binary,
         &inputs.cwd,
         &inputs.user_data,
+        inputs.private.as_ref(),
         Box::new(move |result| {
             let _ = answer.send(result);
         }),

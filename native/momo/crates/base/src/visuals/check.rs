@@ -1,4 +1,4 @@
-//! The Preview check after a `gui_visualize` open reveals a version (the core's `preview.visualize`): whether the tab's
+//! The Preview check after a `gui_visualize` open reveals a version (the core's `ipc::preview::Visualize`): whether the tab's
 //! judge is there, a picture of the page showing that version, and the judge's word on it, each within its share of one
 //! deadline. The PNG stays with the asker between capture and judge.
 use serde_json::Value;

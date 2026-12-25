@@ -747,8 +747,10 @@ fn worktree_slug(name: &str, now: u64) -> String {
 
 impl Services {
     async fn schedule_worktree(&self, run: &str, base: &str, schedule: &Value) -> R<String> {
-        let home =
-            std::env::home_dir().ok_or_else(|| Fault::new("no_home", "Missing home folder"))?;
+        // As every other worktree Momo makes: never the person's folder from a test or a private profile.
+        let home = Some(momo_base::paths::momo_home())
+            .filter(|home| !home.as_os_str().is_empty())
+            .ok_or_else(|| Fault::new("no_home", "Missing home folder"))?;
         let git = git().await?;
         let slug = worktree_slug(
             schedule["name"].as_str().unwrap_or_default(),

@@ -132,15 +132,27 @@ export function useSettingsDataLoader(): SettingsData {
 				for (const entry of schema.entries) values[entry.path] = entry.value;
 				Object.assign(values, data.values);
 				if (typeof data.advisorEnabled === "boolean") values["advisor.enabled"] = data.advisorEnabled;
-				setRead(previous => ({
-					owner,
-					schema,
-					loadError: null,
-					loadState: "ready",
-					values:
-						version === owner.version || previous.owner !== owner ? values : { ...values, ...previous.values },
-					advisorActive: data.advisorActive,
-				}));
+				setRead(previous => {
+					// A save or a push landed while this was read: what it brought is newer, each value and where it is set
+					// from alike. An old provenance put back made a row just added read as another layer's, never editable.
+					const newer = version !== owner.version && previous.owner === owner ? previous : null;
+					const known = new Map(newer?.schema?.entries.map(entry => [entry.path, entry.provenance]));
+					return {
+						owner,
+						schema: newer
+							? {
+									...schema,
+									entries: schema.entries.map(entry =>
+										known.has(entry.path) ? { ...entry, provenance: known.get(entry.path) } : entry,
+									),
+								}
+							: schema,
+						loadError: null,
+						loadState: "ready",
+						values: newer ? { ...values, ...newer.values } : values,
+						advisorActive: data.advisorActive,
+					};
+				});
 			} catch (err) {
 				if (!cancelled) fail(String(err));
 			}

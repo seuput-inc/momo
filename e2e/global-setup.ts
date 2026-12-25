@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { chromium } from "@playwright/test";
 import { assertAppBuilt } from "../scripts/e2e-app-entry";
 import { assertShellBuilt, exitShellApp, launchShell } from "./fixture/shell-launch";
 import { appLaunchOptions } from "./harness";
@@ -50,6 +51,32 @@ async function warmWebView2(): Promise<void> {
 	}
 }
 
+/**
+ * The Preview runs the runner's installed Chrome, whose first start on a fresh runner reads it all from a cold disk: in
+ * run 51797437685 the first page of each shard waited 7-30 s for it (preview-tools 11.9 s, preview-agent-remote 20.8 s,
+ * preview 29.6 s) and every later start, each on a new profile too, 0.3-1 s. That cost landed in the shard's first
+ * Preview spec and spent its 10 s expectation. One start here pays it, as `warmWebView2` does for the app's own engine.
+ */
+async function warmPreviewBrowser(): Promise<void> {
+	const chosen = process.env.MOMO_PREVIEW_BROWSER;
+	const started = Date.now();
+	try {
+		const browser = await chromium.launch({
+			...(chosen ? { executablePath: chosen } : { channel: "chrome" }),
+			timeout: WARMUP_TIMEOUT_MS,
+		});
+		try {
+			await (await browser.newPage()).goto("about:blank", { timeout: WARMUP_TIMEOUT_MS });
+			console.log(`[e2e] Preview warm-up: Chrome ${browser.version()} took ${Date.now() - started} ms to start`);
+		} finally {
+			await browser.close();
+		}
+	} catch (error) {
+		// The Preview specs still run: one that then waits too long fails with its own evidence.
+		console.warn(`[e2e] Preview warm-up failed after ${Date.now() - started} ms: ${String(error)}`);
+	}
+}
+
 // Runs once, before any worker: a missing build (the app's `out/`, or the Tauri host that runs it) fails the whole run
 // here instead of every test's launch failing on its own (scripts/e2e-app-entry.ts, e2e/fixture/shell-launch.ts).
 // macOS has no host to check: Playwright cannot drive WKWebView, so each launch there refuses with its reason
@@ -63,6 +90,7 @@ export default async function globalSetup(): Promise<void> {
 			`Node ${process.versions.node} (libuv 1.51) can kill a Playwright worker with 0xC0000409 on a loopback connect (nodejs/node#63620, fixed in 24.16.0): a test then fails with "worker process exited unexpectedly". Install Node 24.16 or later (docs/windows-dev.md).`,
 		);
 	}
-	// A developer's machine has started WebView2 before; a hosted runner is fresh every job.
-	if (process.platform === "win32" && process.env.GITHUB_ACTIONS) await warmWebView2();
+	// A developer's machine has started both engines before; a hosted runner is fresh every job.
+	if (process.platform === "win32" && process.env.GITHUB_ACTIONS)
+		await Promise.all([warmWebView2(), warmPreviewBrowser()]);
 }

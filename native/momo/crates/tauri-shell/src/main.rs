@@ -56,9 +56,16 @@ mod test_driver;
 #[allow(dead_code)]
 #[path = "../../base/src/fs/path.rs"]
 mod node_path;
+// And its rule for a profile other than the person's own.
+#[allow(dead_code)]
+#[path = "../../base/src/ambient_auth.rs"]
+mod ambient_auth;
 mod page_push;
 mod page_watch;
 mod preview_protocol;
+#[allow(dead_code)]
+#[path = "../../base/src/private_profile.rs"]
+mod private_profile;
 pub use native_chrome::menu;
 mod ipc_router;
 mod page_dialogs;
@@ -1983,9 +1990,11 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     } else {
         home.join("Library/Application Support")
     };
-    let user_data =
-        startup::user_data_override(&args, std::env::var_os(startup::USER_DATA_ENV).as_deref())
-            .unwrap_or_else(|| startup::default_user_data(&app_data));
+    let user_data = startup::user_data_override(
+        &args,
+        startup::user_data_env(|name| std::env::var_os(name)).as_deref(),
+    )
+    .unwrap_or_else(|| startup::default_user_data(&app_data));
     let feedback_profile = feedback_profile(&user_data, &args)?;
     log::start_clock();
     let open_start_log = || -> std::io::Result<()> {
@@ -2049,6 +2058,11 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         binary: cores::core_binary(&resources, packaged),
         cwd: std::env::current_dir()?,
         user_data: user_data.clone(),
+        private: private_profile::PrivateProfile::of(
+            &user_data,
+            &startup::default_user_data(&app_data),
+            std::env::var_os(private_profile::TEST_HOME_ENV),
+        ),
         bridge: resources.join("gui-bridge"),
         argv: args.clone(),
         locale: args

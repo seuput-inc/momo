@@ -58,6 +58,8 @@ pub(super) struct PageStream {
     // the next start supersedes them or the continuation is refused.
     quota_generation: u64,
     quota_end: Vec<Value>,
+    /// The lane whose run `quota_end` ends.
+    quota_lane: Option<String>,
     /// Main asked for the whole stream (`mainStream`).
     pub main_full: bool,
     /// Subagent frames waiting for their batch.
@@ -821,6 +823,9 @@ fn emit_batch(lane: &str, batch: Vec<Value>) {
     let pooled = owner.is_some();
     if let Some((ctx, tab)) = owner {
         let mut batch = batch;
+        if batch.iter().any(|event| event["type"] == "agent_start") {
+            ctx.commit_moved_run(&tab, lane);
+        }
         if ctx.out.id() == super::DESKTOP
             && let Some((backend, reported)) = ctx.with(|p| {
                 let entry = p.entry(&tab)?;
@@ -893,8 +898,29 @@ impl Ctx {
         self.with(|pool| {
             let e = pool.entry_mut(tab)?;
             e.page.quota_end.extend(held);
+            e.page.quota_lane = e.page.lane.clone();
             Some((e.seq, e.page.quota_generation))
         })
+    }
+
+    /// The next run starts while the last one's refusal is still held: the turn moved to another key of the same
+    /// session. Its pages still get what that run committed (the person's prompt and the refusal, as a reload reads
+    /// them) before the new one: a page drops a run's live rows it never saw committed, and the prompt with them. A
+    /// turn that moved to another lane has a session of its own, which never held that run.
+    fn commit_moved_run(&self, tab: &str, lane: &str) {
+        let end = self.with(|pool| {
+            let page = &mut pool.entry_mut(tab)?.page;
+            if page.quota_lane.as_deref() != Some(lane) {
+                return None;
+            }
+            let held = std::mem::take(&mut page.quota_end);
+            held.into_iter().rfind(|event| event["type"] == "agent_end")
+        });
+        if let Some(mut end) = end {
+            // The turn goes on, so no page says it failed.
+            end["isTerminal"] = json!(false);
+            let _ = self.page_batch(tab, super::peer::batch(self, tab, vec![end]), None);
+        }
     }
 
     fn release_quota(&self, tab: &str, turn: (u64, u64)) {
@@ -973,7 +999,7 @@ impl Ctx {
                 // A paired viewer receives its roster from this same publication.
                 if ty != "subagent_event"
                     && self.with(|pool| {
-                        let now = pool.now;
+                        let now = pool.clock();
                         pool.entry_mut(tab)
                             .filter(|entry| entry.device.is_none() && !entry.hosted_view)
                             .is_some_and(|entry| {
@@ -2073,4 +2099,67 @@ fn a_routed_update_reaches_the_batch_as_a_value_without_wire_bytes() {
         snapshot,
         received[0]["message"]["role"].as_str().unwrap().as_ptr()
     );
+}
+
+/// A key's refusal moves the turn to the account's other key in the same session: the pages keep the prompt the refused
+/// run holds. Its end was dropped with the refusal, and the prompt left the chat until a reload (#1040).
+#[tokio::test]
+async fn a_turn_that_moves_to_another_key_keeps_the_refused_prompt_on_its_pages() {
+    thread_local! {
+        static SENT: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    }
+    let local = crate::hub::Local {
+        ask: |_, _, _| Box::pin(async { Ok(Value::Null) }),
+        push: |_, item| SENT.with_borrow_mut(|out| out.push(item)),
+    };
+    crate::hub::open_local(&super::KIND, super::DESKTOP, &json!({}), local).unwrap();
+    let ctx = super::ctx_of(super::DESKTOP).unwrap();
+    let tab = "moved-key";
+    let mut entry = super::state::Entry::new(1, tab.into(), 6, "agent".into(), "ready".into());
+    entry.full = Some(vec![6]);
+    entry.cwd = Some("/work".into());
+    entry.account_id = Some("one-profile".into());
+    ctx.with(|p| p.entries.push(entry));
+    let error = r#"400 {"type":"error","error":{"message":"Your credit balance is too low"}}"#;
+    let end = json!({"type":"agent_end","isTerminal":true,"messages":[
+        {"role":"user","entryId":"u1","content":"fix the build"},
+        {"role":"assistant","entryId":"a1","stopReason":"error","errorMessage":error,"content":[]},
+    ]});
+    let shown = || -> Vec<Value> {
+        SENT.take()
+            .iter()
+            .filter(|frame| frame["channel"] == "EVENTS_BATCH")
+            .flat_map(|frame| frame["data"]["payload"].as_array().unwrap().clone())
+            .collect()
+    };
+    for same_lane in [true, false] {
+        ctx.name_lane(tab, Some("first-key".into()));
+        emit_batch("first-key", vec![end.clone()]);
+        assert_eq!(
+            shown(),
+            Vec::<Value>::new(),
+            "the refusal waits for the rotation"
+        );
+        let lane = if same_lane {
+            "first-key"
+        } else {
+            "second-account"
+        };
+        ctx.name_lane(tab, Some(lane.into()));
+        emit_batch(lane, vec![json!({"type":"agent_start"})]);
+        let mut events = shown();
+        assert_eq!(events.pop().unwrap()["type"], "agent_start");
+        if same_lane {
+            let mut committed = end.clone();
+            committed["isTerminal"] = json!(false);
+            assert_eq!(events, [committed]);
+        } else {
+            assert!(
+                events.is_empty(),
+                "another session never held that run: {events:?}"
+            );
+        }
+    }
+    ctx.name_lane(tab, None);
+    (super::KIND.close)(super::DESKTOP);
 }

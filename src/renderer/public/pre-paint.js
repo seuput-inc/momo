@@ -56,6 +56,20 @@
 	} catch (e) {
 		/* the sidebar shows */
 	}
+	// The side panel a wide window opens with (mirrored by lib/panel-memory.ts), at its width and on its side. A window
+	// that comes back on a bot's own page (lib/page-tab-memory.ts) shows none.
+	try {
+		var panelWidth = parseFloat(localStorage.getItem("omp.panelWidth"));
+		if (isFinite(panelWidth))
+			document.documentElement.style.setProperty("--boot-panel-w", Math.round(panelWidth) + "px");
+		var slot = new URLSearchParams(window.location.search).get("slot") || "0";
+		var pageTabs = JSON.parse(localStorage.getItem("omp.pageTabs:" + slot) || "{}");
+		if (pageTabs && typeof pageTabs.active === "string" && pageTabs.active.indexOf("bot:") === 0)
+			document.documentElement.dataset.bootPanel = "none";
+		else if (localStorage.getItem("omp.panelSide") === "left") document.documentElement.dataset.bootPanel = "left";
+	} catch (e) {
+		/* the default panel stands */
+	}
 	try {
 		if (navigator.userAgent.indexOf("Electron/") >= 0 || window.__TAURI_INTERNALS__) {
 			var platform = navigator.platform.toLowerCase();

@@ -39,6 +39,8 @@ pub(crate) fn register() {
         },
     });
 
+    prefs::ipc::on_key_changed(crate::tools::ipc::pref_changed);
+
     // Only these methods run on the authenticated host link. The projection supplies no
     // destination argument, so the page handler always takes its local branch.
     host_machine::install(&[

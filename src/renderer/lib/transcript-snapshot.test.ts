@@ -142,6 +142,20 @@ describe("transcript snapshot", () => {
 		expect(merged[2]).toBe(live[2]);
 	});
 
+	it("takes the page's row for a prompt whose sender only the page names, and keeps the others", () => {
+		const tab = { sessionId: "s" };
+		const { entryId: _, ...unnamed } = user(1);
+		writeTranscriptSnapshot(tab, [unnamed as AgentMessage, { ...user(2), fromOtherViewer: true }, user(3)]);
+		const store = createMessagesStore();
+		seedTranscript(store, tab);
+		const seeded = store.getState().messages;
+		const live = [{ ...user(1), promptFrom: "Host B" }, { ...user(2), promptFrom: "Phone" }, user(3)];
+		const merged = reuseSeededRows(live, seeded);
+		expect(merged.map(row => row.promptFrom)).toEqual(["Host B", "Phone", undefined]);
+		expect(merged[1]?.fromOtherViewer).toBeUndefined();
+		expect(merged[2]).toBe(seeded[2]);
+	});
+
 	it("gives a row whose text outside its content was cut the page's whole one, and keeps the others", () => {
 		const tab = { sessionId: "s" };
 		const row = (n: number, fields: object): AgentMessage => ({ timestamp: n, ...fields }) as AgentMessage;

@@ -28,7 +28,8 @@ test("dragging a session previews and splits on the hovered side", async () => {
 	});
 	try {
 		const page = await app.firstWindow();
-		await page.setViewportSize({ width: 1440, height: 900 });
+		// Tall enough for a quarter of the height to keep a pane's 220 px (`splitFits`): the fifth pane below is one.
+		await page.setViewportSize({ width: 1440, height: 980 });
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
 		await page.waitForFunction(() => window.omp?.rpc != null);
@@ -258,7 +259,8 @@ test("dragging a session previews and splits on the hovered side", async () => {
 
 		// Welcome panes own their scroll: shrinking a five-pane workspace must
 		// keep the heading at the top instead of tail-pinning to its last card.
-		await page.setViewportSize({ width: 1000, height: 720 });
+		await page.setViewportSize({ width: 1000, height: 980 });
+		await expect(page.locator("[data-split]")).toHaveCount(5);
 		await expect
 			.poll(() =>
 				page.locator(".omp-empty-canvas").evaluateAll(elements =>
@@ -274,7 +276,12 @@ test("dragging a session previews and splits on the hovered side", async () => {
 			await welcome.locator(".omp-starter-card").last().focus();
 			await expect(welcome.locator(".omp-starter-card").last()).toBeInViewport();
 		}
-		await page.setViewportSize({ width: 1440, height: 900 });
+		// Too low for them all, the window shows the pane in focus alone, and every pane again once it is tall enough.
+		await page.setViewportSize({ width: 1440, height: 720 });
+		await expect(page.locator("[data-split]")).toHaveCount(0);
+		await expect(page.locator(".omp-session-pane")).toHaveCount(1);
+		await page.setViewportSize({ width: 1440, height: 980 });
+		await expect(page.locator("[data-split]")).toHaveCount(5);
 
 		// A tall question in a quarter pane while its composer is at its tallest (a
 		// multiline draft plus an attached image): the card shrinks to the room left,
@@ -292,7 +299,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 				"base64",
 			),
 		});
-		await expect(composer.getByRole("img")).toHaveCount(1);
+		await expect(composer.getByRole("img", { name: "Attached image 1", exact: true })).toHaveCount(1);
 		await page.evaluate(
 			tabId => window.omp.rpc.commandForTab(tabId, { type: "prompt", message: "fixture long ask" }),
 			quarterTab,

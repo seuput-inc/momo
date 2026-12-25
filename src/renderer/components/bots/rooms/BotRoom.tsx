@@ -330,7 +330,8 @@ function OwnerPost({
 	);
 }
 
-const TURN_KEY = { stopped: "stopped", failed: "failed", passed: "passed" } as const;
+/** The ends of a turn a post names. One that had nothing to add (`passed`) is not told (owner, #1041). */
+const TURN_KEY = { stopped: "stopped", failed: "failed" } as const;
 
 function AskedNames({ names }: { names: readonly string[] }) {
 	const t = useT();
@@ -381,7 +382,7 @@ const RoomPost = memo(
 		const t = useT();
 		const bot = faceOf(members.find(member => member.id === message.author));
 		const name = (turn: RoomTurn) => members.find(member => member.id === turn.bot)?.name ?? turn.name;
-		const quiet = message.turns.filter(turn => turn.state in TURN_KEY);
+		const ended = message.turns.filter(turn => turn.state in TURN_KEY);
 		const owner = message.author === "owner";
 		const asked = askedBy(message, members);
 		const words = (
@@ -433,12 +434,12 @@ const RoomPost = memo(
 						</div>
 					</div>
 				)}
-				{quiet.length > 0 && (
+				{ended.length > 0 && (
 					<ul
 						className={`flex flex-wrap gap-x-3 gap-y-0.5 text-sc-xs text-(--sc-text-muted) ${owner ? "justify-end" : "pl-8.5"}`}
 						data-bot-room-turns
 					>
-						{quiet.map(turn => (
+						{ended.map(turn => (
 							<li data-bot-room-turn={turn.state} key={turn.bot}>
 								<span className="font-medium">{name(turn)}</span>{" "}
 								<span className={turn.state === "failed" ? "text-(--sc-danger)" : undefined}>

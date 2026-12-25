@@ -3,9 +3,11 @@
  * post, two answers side by side, a hand-off, and two members answering now; `groupLive` is what `bots:roomLive` pushes
  * of them. `&groups=many`: five more groups, one per number of members, and the work of all of them at hand.
  * `&work=<needs_you,working,waiting,planned>`: Mina has that many more items of each, for a row of long counts.
- * `&groups=talk`: the bots at work among themselves; Ada, writing to Rex, has posted it once the owner posts.
+ * `&groups=talk`: the bots at work among themselves; Ada, writing to Rex, has posted it once the owner posts. Mina had
+ * nothing to add to the first post, and one that has left the group could not be asked. `&words=<text>` is what Ada's
+ * long post says instead.
  */
-import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage } from "../../shared/bots";
+import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage, RoomTurn } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
 import { PROJECT } from "./fixture";
 import { moveHarnessFile } from "./harness-files";
@@ -176,14 +178,21 @@ function talkWords(): Record<"ada" | "rex", string> {
 }
 
 function talkMessages(): RoomMessage[] {
-	const [ada, rex, mina] = groupBots();
+	const [ada, rex, mina, doc] = groupBots();
 	const say = ko();
 	const [asks, , handsOn] = groupRoom().messages;
-	const turn = (of: Bot, state: "asked" | "replied") => ({ bot: of.id, name: of.name, state, at: at(2) });
+	const turn = (of: Bot, state: RoomTurn["state"], error?: string): RoomTurn => ({
+		bot: of.id,
+		name: of.name,
+		state,
+		at: at(2),
+		error,
+	});
+	const failed = turn(doc, "failed", say ? "일시정지된 봇이에요." : "This bot is paused.");
 	const done = posted.length > 0;
 	return [
-		{ ...asks, root: 1, turns: [turn(ada, "replied"), turn(rex, "asked")] },
-		{ ...handsOn, seq: 2, root: 1 },
+		{ ...asks, root: 1, turns: [turn(ada, "replied"), turn(rex, "asked"), turn(mina, "passed"), failed] },
+		{ ...handsOn, seq: 2, root: 1, text: new URLSearchParams(location.search).get("words") ?? handsOn.text },
 		{
 			...handsOn,
 			id: "m3-short",

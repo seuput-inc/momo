@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
-import { loadMomoMcp } from "../../resources/gui-bridge/extensions/mcp-projection";
+import { loadMomoMcp, momoRoot } from "../../resources/gui-bridge/extensions/mcp-projection";
 import { toolSource } from "../../resources/gui-bridge/tool-presentation";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { INSTALLED_OMP, OMP_COMMAND, stockFixtureEnv, stopOmpDaemon } from "./test-bridge-probe";
@@ -19,6 +19,18 @@ it("distinguishes a grouped MCP command from an extension registered with the sa
 	expect(toolSource(session, "mcp-docs")).toBe("mcp");
 	expect(toolSource(session, "mcp__docs_search")).toBe("mcp");
 	expect(toolSource(session, "bash")).toBe("builtin");
+});
+
+it("reads a private profile's own Momo folder, not the person's", () => {
+	vi.stubEnv("MOMO_TEST_MOMO_HOME", "");
+	vi.stubEnv("MOMO_PRIVATE_HOME", join("/", "profile"));
+	try {
+		expect(momoRoot()).toBe(join("/", "profile", ".momo"));
+		vi.stubEnv("MOMO_TEST_MOMO_HOME", join("/", "test"));
+		expect(momoRoot()).toBe(join("/", "test", ".momo"));
+	} finally {
+		vi.unstubAllEnvs();
+	}
 });
 
 it("uses Momo's user and project precedence, overrides and URL-scoped credentials", async () => {

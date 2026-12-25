@@ -52,7 +52,7 @@
   ${orIf} $R7 == ""
     FileWrite $R8 "@echo off$\r$\nexit /b 1$\r$\n"
   ${else}
-    FileWrite $R8 "@echo off$\r$\nset $\"MOMO_HEADLESS=1$\"$\r$\nset $\"MOMO_TEST_USER_DATA_DIR=$R9$\"$\r$\nset $\"USERPROFILE=$R7$\"$\r$\nset $\"HOME=$R7$\"$\r$\nset $\"APPDATA=$R7\AppData\Roaming$\"$\r$\nset $\"LOCALAPPDATA=$R7\AppData\Local$\"$\r$\n"
+    FileWrite $R8 "@echo off$\r$\nset $\"MOMO_HEADLESS=1$\"$\r$\nset $\"MOMO_TEST_USER_DATA_DIR=$R9$\"$\r$\nset $\"MOMO_TEST_MOMO_HOME=$R7$\"$\r$\nset $\"USERPROFILE=$R7$\"$\r$\nset $\"HOME=$R7$\"$\r$\nset $\"APPDATA=$R7\AppData\Roaming$\"$\r$\nset $\"LOCALAPPDATA=$R7\AppData\Local$\"$\r$\n"
     ; A rolled-back binary uses its shipped environment names after Explorer dropped the inherited ones.
     FileWrite $R8 "set $\"${RELEASED_GUI_NAMESPACE}_HEADLESS=1$\"$\r$\nset $\"${RELEASED_GUI_NAMESPACE}_TEST_USER_DATA_DIR=$R9$\"$\r$\n"
     ${if} $R5 == "start"

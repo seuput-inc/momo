@@ -1,8 +1,8 @@
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { useUiStore } from "../stores/ui";
+import { showsPanel, useUiStore } from "../stores/ui";
 
 const { document, window } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, { document, window, IS_REACT_ACT_ENVIRONMENT: true });
@@ -26,9 +26,23 @@ Object.defineProperty(window, "matchMedia", {
 const { createRoot } = await import("react-dom/client");
 const { PANEL_OPEN_MIN_PX, usePanelFollowsWidth, usePanelRoom } = await import("./use-panel-follows-width");
 
+/** The hook's answer at the last render: whether the panel on screen has stood since the first frame. */
+let sinceLaunch = false;
+
 function Probe({ shell }: { shell: "phone" | "tablet-portrait" | "tablet-landscape" | null }) {
-	usePanelFollowsWidth(usePanelRoom(shell));
+	sinceLaunch = usePanelFollowsWidth(
+		usePanelRoom(shell),
+		useUiStore(s => s.panelVisible && showsPanel(s)),
+	);
 	return null;
+}
+
+/** Notes whether the panel is open when the first frame is about to be painted (a parent's layout effect runs last). */
+function FirstFrame({ painted }: { painted: boolean[] }) {
+	useLayoutEffect(() => {
+		painted.push(useUiStore.getState().panelVisible);
+	}, [painted]);
+	return <Probe shell={null} />;
 }
 
 let root: Root | null = null;
@@ -64,6 +78,40 @@ describe("the side panel follows the window's width", () => {
 		width = PANEL_OPEN_MIN_PX - 1;
 		await mount();
 		expect(useUiStore.getState().panelVisible).toBe(false);
+	});
+
+	it("is open before the first frame is painted, as the boot shell drew it", async () => {
+		useUiStore.setState({ panelVisible: false });
+		const painted: boolean[] = [];
+		root = createRoot(document.createElement("div") as unknown as Element);
+		await act(async () => root?.render(<FirstFrame painted={painted} />));
+		expect(painted).toEqual([true]);
+	});
+
+	it("has no entrance to play while it stands since the first frame, and has one again once it has left", async () => {
+		useUiStore.setState({ panelVisible: false });
+		await mount();
+		expect(sinceLaunch).toBe(true);
+		await act(async () => useUiStore.getState().togglePanel());
+		expect(sinceLaunch).toBe(false);
+		await act(async () => useUiStore.getState().togglePanel());
+		expect(useUiStore.getState().panelVisible).toBe(true);
+		expect(sinceLaunch).toBe(false);
+	});
+
+	it("plays its entrance when the first frame had no panel: a narrow window, or a page that shows none", async () => {
+		useUiStore.setState({ panelVisible: false });
+		width = PANEL_OPEN_MIN_PX - 1;
+		await mount();
+		await resize(1440);
+		await act(async () => useUiStore.setState({ panelVisible: true }));
+		expect(sinceLaunch).toBe(false);
+		await act(async () => root?.unmount());
+		useUiStore.setState({ panelVisible: false, destination: "agents" });
+		await mount();
+		expect(useUiStore.getState().panelVisible).toBe(true);
+		await act(async () => useUiStore.setState({ destination: "session" }));
+		expect(sinceLaunch).toBe(false);
 	});
 
 	it("steps aside when the window narrows and comes back when it widens", async () => {

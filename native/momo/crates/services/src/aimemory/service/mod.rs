@@ -147,6 +147,9 @@ struct Deps {
     platform: String,
     arch: String,
     automatic: bool,
+    /// A private profile: the computer's one server at the default address is the person's, not this profile's.
+    #[serde(default)]
+    private: bool,
     tools_dir: String,
     bundled_dir: Option<String>,
     binary_override: Option<String>,
@@ -244,20 +247,18 @@ static CURRENT_SERVICE: LazyLock<Mutex<Option<ActiveService>>> = LazyLock::new(D
 #[cfg(test)]
 pub static SERVICE_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
 
-fn server_from_state(state: &State) -> Server {
+/// The server `state` names, else the default address, which a private profile that runs no memory never asks.
+fn server_from_state(state: &State, deps: &Deps) -> Server {
+    let fallback =
+        (deps.automatic || !deps.private).then(|| crate::aimemory::DEFAULT_SERVER_URL.to_owned());
     Server {
-        url: Some(
-            state
-                .server_url
-                .clone()
-                .unwrap_or_else(|| crate::aimemory::DEFAULT_SERVER_URL.to_owned()),
-        ),
+        url: state.server_url.clone().or(fallback),
         data_dir: state.data_dir.clone(),
     }
 }
 
-fn set_current_server(name: &str, state: &State) {
-    *CURRENT_SERVER.relock() = Some((name.to_owned(), server_from_state(state)));
+fn set_current_server(name: &str, server: Server) {
+    *CURRENT_SERVER.relock() = Some((name.to_owned(), server));
 }
 
 fn set_current_service(name: &str, service: &Arc<Service>) {
@@ -285,7 +286,9 @@ pub fn current_server() -> Server {
         .as_ref()
         .map(|(_, server)| server.clone())
         .unwrap_or_else(|| Server {
-            url: Some(crate::aimemory::DEFAULT_SERVER_URL.to_owned()),
+            url: momo_base::private_profile::home()
+                .is_none()
+                .then(|| crate::aimemory::DEFAULT_SERVER_URL.to_owned()),
             data_dir: None,
         })
 }
@@ -306,7 +309,8 @@ pub fn ready_server(events: &Events) -> Option<Server> {
         return None;
     }
     let inner = service.inner();
-    (!inner.disposed && inner.state.phase == "ready").then(|| server_from_state(&inner.state))
+    (!inner.disposed && inner.state.phase == "ready")
+        .then(|| server_from_state(&inner.state, &service.deps))
 }
 
 /// Default initial `AiMemoryState` before the service opens, matching `AiMemoryService.#state`.
@@ -561,7 +565,7 @@ impl Service {
             }
             (inner.state.clone(), before)
         };
-        set_current_server(&self.name, &state);
+        set_current_server(&self.name, server_from_state(&state, &self.deps));
         if (state.phase, state.step, &state.detail) != (before.0, before.1, &before.2) {
             self.log(
                 "phase",
@@ -819,8 +823,15 @@ fn open(call: &Call) -> Result<Reply, Fault> {
         service.inner().quality = quality.map(|clients| quality::Schedule::new(clients, &service));
         services.insert(name.clone(), Arc::clone(&service));
     }
+    // A launch before profiles were kept apart may have left the address of the person's memory here.
+    if service.deps.private
+        && !service.managed()
+        && let Some(file) = &service.deps.recall_file
+    {
+        let _ = std::fs::remove_file(file);
+    }
     let state = service.state();
-    set_current_server(&name, &state);
+    set_current_server(&name, server_from_state(&state, &service.deps));
     set_current_service(&name, &service);
     *service.worker.relock() = Some(tokio::spawn(work(Arc::clone(&service), queued)));
     Reply::json(&state)

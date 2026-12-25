@@ -403,12 +403,14 @@ impl CodexSharedServer {
 
         let server = Arc::clone(self);
         tokio::spawn(async move {
-            let mut line = String::new();
+            // Bytes, not a `String`: a line that is no UTF-8 (a Windows tool printing in the computer's own code page)
+            // would read as the end of the stream.
+            let mut line = Vec::new();
             let mut stream_cancelled = false;
             loop {
                 line.clear();
                 let read = tokio::select! {
-                    res = reader.read_line(&mut line) => res.unwrap_or_default(),
+                    res = reader.read_until(b'\n', &mut line) => res.unwrap_or_default(),
                     _ = &mut shutdown_rx => {
                         stream_cancelled = true;
                         0
@@ -417,7 +419,9 @@ impl CodexSharedServer {
                 if read == 0 {
                     break;
                 }
-                server.dispatch_raw_line(&line).await;
+                server
+                    .dispatch_raw_line(&String::from_utf8_lossy(&line))
+                    .await;
             }
             stream_cancelled = stream_cancelled || shutdown_rx.try_recv().is_ok();
             writer_task.abort();
@@ -743,37 +747,22 @@ impl CodexSharedServer {
     }
 
     async fn run_initialize(&self) -> Result<(), AgentError> {
-        let init_res = self
-            .request(app_server_initialize_frame(self.next_id()))
-            .await;
-        let res = match init_res {
-            Ok(_) => self.send_frame(&app_server_initialized_frame()),
-            Err(err) => Err(err),
-        };
-        match res {
-            Ok(()) => {
-                if self.key().env.contains_key("CODEX_HOME")
-                    && let Some(id) = &self.key().account_id
-                    && crate::accounts::shared_registry()
-                        .get_account(id)
-                        .is_some_and(|a| {
-                            a.identity.email.is_none() || a.identity.plan_tier.is_none()
-                        })
-                {
-                    let _ = self.send_frame(&json!({
-                        "id": ACCOUNT_READ_ID,
-                        "method": "account/read",
-                        "params": { "refreshToken": false }
-                    }));
-                }
-                self.state.handshake.finish(Ok(()));
-                Ok(())
-            }
-            Err(err) => {
-                self.state.handshake.finish(Err(err.clone()));
-                Err(err)
-            }
+        self.request(app_server_initialize_frame(self.next_id()))
+            .await?;
+        self.send_frame(&app_server_initialized_frame())?;
+        if self.key().env.contains_key("CODEX_HOME")
+            && let Some(id) = &self.key().account_id
+            && crate::accounts::shared_registry()
+                .get_account(id)
+                .is_some_and(|a| a.identity.email.is_none() || a.identity.plan_tier.is_none())
+        {
+            let _ = self.send_frame(&json!({
+                "id": ACCOUNT_READ_ID,
+                "method": "account/read",
+                "params": { "refreshToken": false }
+            }));
         }
+        Ok(())
     }
 }
 
@@ -912,5 +901,42 @@ mod tests {
         assert_eq!(routes.root("a-kid"), None);
         assert!(routes.root_by_child.is_empty());
         assert_eq!(routes.root("b"), Some(("b", 2)));
+    }
+
+    /// As for `agy acp` (#1045): what comes before the answer to `initialize` neither ends the stream nor fills the
+    /// queue nobody reads yet.
+    #[tokio::test]
+    async fn noise_before_the_answer_does_not_hide_it() {
+        for noise in [
+            b"\xc7\xd1\xb1\xdb\n".to_vec(),
+            br#"{"method":"some/notice","params":{}}
+"#
+            .repeat(600),
+        ] {
+            let io = CodexAppServerIo::Loopback(Arc::new(move || {
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                let noise = noise.clone();
+                tokio::spawn(async move {
+                    let mut server = BufReader::new(server);
+                    let mut line = String::new();
+                    server.read_line(&mut line).await.unwrap();
+                    let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
+                    server.write_all(&noise).await.unwrap();
+                    let answer = format!("{}\n", json!({"id": id, "result": {}}));
+                    server.write_all(answer.as_bytes()).await.unwrap();
+                    // Up until the pool lets go of its end.
+                    while server.read_line(&mut line).await.is_ok_and(|n| n > 0) {}
+                });
+                client
+            }));
+            let pool = CodexSharedServerPool::new(io, Duration::ZERO);
+            let spec = SessionSpec::new("noisy", ".");
+            let key = CodexServerKey::from_spec("codex".into(), false, &spec, 0);
+            let lease = tokio::time::timeout(Duration::from_secs(10), pool.acquire(key, None))
+                .await
+                .expect("the answer behind the noise was read")
+                .unwrap();
+            assert!(lease.is_alive());
+        }
     }
 }

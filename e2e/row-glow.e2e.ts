@@ -108,7 +108,9 @@ async function expectTitlesReadable(page: Page, titles: Locator): Promise<void> 
 	}
 }
 
-const WORKING_TITLES = '.omp-live-text:is([data-working="turn"], [data-working="background"])';
+/** The sessions' own titles, in the list and over a pane: a pane's transcript wears the same sweep on "Thinking" (#995). */
+const WORKING_TITLES =
+	':is(.omp-session-sidebar, .omp-session-pane > header) .omp-live-text:is([data-working="turn"], [data-working="background"])';
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page; profile: string }> {
 	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-row-glow-"));

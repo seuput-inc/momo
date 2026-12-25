@@ -17,6 +17,10 @@ pub fn control_dir(env: &HashMap<String, String>, platform: &str, home: &Path) -
     if let Some(explicit) = set(CONTROL_DIR_ENV) {
         return PathBuf::from(explicit);
     }
+    // The profile whose core started this command (a terminal), which need not be the person's own.
+    if let Some(profile) = set("MOMO_USER_DATA") {
+        return Path::new(profile).join("control");
+    }
     // Older provider sessions may predate the explicit locator. Their home has this exact layout.
     if home.is_absolute()
         && let Some(accounts) = home.parent().and_then(Path::parent)
@@ -228,6 +232,22 @@ mod tests {
         let h = Path::new("/h");
         assert_eq!(
             control_dir(&env(&[("MOMO_CONTROL_DIR", "/c")]), "darwin", h),
+            PathBuf::from("/c")
+        );
+        assert_eq!(
+            control_dir(
+                &env(&[("MOMO_USER_DATA", "/p"), ("APPDATA", "/a")]),
+                "win32",
+                h
+            ),
+            Path::new("/p").join("control")
+        );
+        assert_eq!(
+            control_dir(
+                &env(&[("MOMO_CONTROL_DIR", "/c"), ("MOMO_USER_DATA", "/p")]),
+                "darwin",
+                h
+            ),
             PathBuf::from("/c")
         );
         assert_eq!(

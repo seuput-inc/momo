@@ -185,6 +185,8 @@ for (const theme of variants(["light", "dark"] as const)) {
 			await openSidePanel(page);
 			await checkViews(["Work", "Terminal", "Changes", "Preview", "Files"]);
 			await expect(page.getByRole("dialog", { name: "Side panel", exact: true })).toHaveCount(0);
+			// A panel opened later slides in from off its column: measured once it stands there.
+			await aside.evaluate(panel => Promise.all(panel.getAnimations().map(animation => animation.finished)));
 			const room = await page.evaluate(() => {
 				const box = document.querySelector("aside.omp-inspector")?.getBoundingClientRect();
 				const main = document.querySelector("main.omp-workspace-main")?.getBoundingClientRect();

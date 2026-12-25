@@ -10,7 +10,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { captureTo, cssString, exitApp, launchApp, sessionRowKey } from "./harness";
+import { captureTo, cssString, exitApp, launchApp, pressShortcutUntilVisible, sessionRowKey } from "./harness";
 
 const CAPTURES = process.env.MOMO_SURFACES;
 
@@ -93,8 +93,17 @@ test("the title bar, the window title, the pane header and the Work tree say wha
 		await page.setViewportSize({ width: 1280, height: 860 });
 		await page.waitForFunction(() => window.omp?.rpc != null);
 		const tabs = () => page.evaluate(() => window.omp.tabs.list());
-		const run = (tabId: string, body: { type: "prompt"; message: string } | { type: "bash"; command: string }) =>
-			page.evaluate(([id, command]) => window.omp.rpc.commandForTab(id, command), [tabId, body] as const);
+		const run = async (
+			tabId: string,
+			body: { type: "prompt"; message: string } | { type: "bash"; command: string },
+		) => {
+			const answer = await page.evaluate(([id, command]) => window.omp.rpc.commandForTab(id, command), [
+				tabId,
+				body,
+			] as const);
+			// A refused prompt starts no turn, and every surface would rightly say idle.
+			if (body.type === "prompt") expect(answer, body.message).toMatchObject({ success: true });
+		};
 		const statusOf = async (tabId: string) => (await tabs()).find(tab => tab.tabId === tabId)?.status;
 		/** A titled session with one answered turn; its row's key. */
 		const seed = async (tabId: string, title: string) => {
@@ -131,13 +140,18 @@ test("the title bar, the window title, the pane header and the Work tree say wha
 		const hidden = (await page.locator(`.omp-session-pane[data-tab-id="${tabB}"]`).count()) === 0 ? tabB : tabC;
 		const hiddenPath = await sessionRowKey(page, hidden);
 
-		await page.keyboard.press("ControlOrMeta+k");
-		await page.keyboard.type("Work tree");
-		await page
-			.getByRole("option", { name: /Work tree/ })
-			.first()
-			.click();
-		await expect(page.locator("[data-work-tree]")).toBeVisible();
+		/** The Work tree from the palette, typed into once its field is there: a card just answered hands the focus back. */
+		const openWorkTree = async () => {
+			const palette = page.locator('[role="dialog"]:has([data-palette-index])');
+			await pressShortcutUntilVisible(page, "ControlOrMeta+k", palette);
+			await palette.getByRole("combobox").fill("Work tree");
+			await palette
+				.getByRole("option", { name: /Work tree/ })
+				.first()
+				.click();
+			await expect(page.locator("[data-work-tree]")).toBeVisible();
+		};
+		await openWorkTree();
 
 		const failures: string[] = [];
 		const agree = async (state: string, want: Run, workTree: Run | "absent" | "any" = "any") => {
@@ -183,22 +197,8 @@ test("the title bar, the window title, the pane header and the Work tree say wha
 		await page.keyboard.press("Escape");
 		await expect(page.locator("[data-work-tree]")).toHaveCount(0);
 		await page.getByRole("button", { name: "Deny" }).first().click();
-		await page.keyboard.press("ControlOrMeta+k");
-		await page.keyboard.type("Work tree");
-		await page
-			.getByRole("option", { name: /Work tree/ })
-			.first()
-			.click();
-		await expect(page.locator("[data-work-tree]")).toBeVisible();
+		await openWorkTree();
 		await agree("6-answered", "idle", "idle");
-
-		// A turn that ends in an error: the session's omp is up and idle (its transcript says what failed), so no surface
-		// calls the session failed; before, the Work tree read the turn's ending on its own and marked the root failed.
-		await run(tabA, { type: "prompt", message: "fixture usage limit" });
-		await expect
-			.poll(async () => (await tabs()).find(tab => tab.tabId === tabA)?.lastRun?.stopReason, { timeout: 30_000 })
-			.toBe("error");
-		await agree("7-turn-error", "idle", "idle");
 
 		// A tab no pane shows: its row, and its subagents at work in the row's chip and the Work tree. The tree lists a
 		// family only while it has something under the root; where it does, the root says what the row says.
@@ -228,14 +228,23 @@ test("the title bar, the window title, the pane header and the Work tree say wha
 		};
 		await run(hidden, { type: "prompt", message: "fixture running" });
 		await run(hidden, { type: "bash", command: "fixture:subagents" });
-		await agreeHidden("8-hidden-subagents", "running", 2);
+		await agreeHidden("7-hidden-subagents", "running", 2);
 		await run(hidden, { type: "bash", command: "fixture:subagents:finish:sa-explore" });
-		await agreeHidden("9-hidden-one-finished", "running", 1);
+		await agreeHidden("8-hidden-one-finished", "running", 1);
 		await run(hidden, { type: "bash", command: "fixture:subagents:finish:sa-nested" });
 		await run(hidden, { type: "bash", command: "fixture:finish" });
-		await agreeHidden("10-hidden-finished", "idle", 0);
+		await agreeHidden("9-hidden-finished", "idle", 0);
 		await run(hidden, { type: "prompt", message: "fixture approval" });
-		await agreeHidden("11-hidden-waiting", "waiting", 0);
+		await agreeHidden("10-hidden-waiting", "waiting", 0);
+
+		// A turn that ends in an error: the session's omp is up and idle (its transcript says what failed), so no surface
+		// calls the session failed; before, the Work tree read the turn's ending on its own and marked the root failed.
+		// Last: the limit holds back every later prompt on the account, in any tab, until it resets.
+		await run(tabA, { type: "prompt", message: "fixture usage limit" });
+		await expect
+			.poll(async () => (await tabs()).find(tab => tab.tabId === tabA)?.lastRun?.stopReason, { timeout: 30_000 })
+			.toBe("error");
+		await agree("11-turn-error", "idle", "idle");
 
 		expect(failures, "surfaces that disagree with the sidebar row").toEqual([]);
 	} finally {

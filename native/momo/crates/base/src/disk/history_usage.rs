@@ -65,7 +65,7 @@ pub struct HistoryUsage {
 
 static DEFAULT_JOURNALS: OnceLock<fn() -> PathBuf> = OnceLock::new();
 
-/// Installs the core's default journals folder (`agent::registry::default_profile_journal_dir`; `momo-core` does at
+/// Installs the core's default journals folder (the running profile's `agent-journals`; `momo-core` does at
 /// start). Unset (this crate's own tests), a folder of this process under the temp folder, as the core's tests use.
 pub fn set_default_journals(folder: fn() -> PathBuf) {
     let _ = DEFAULT_JOURNALS.set(folder);
@@ -78,16 +78,13 @@ fn default_journals() -> PathBuf {
     )
 }
 
-fn home_dir() -> Option<PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-}
-
 /// The folders measured for each source, in the order the panel lists them.
 pub fn folders(params: &Params) -> Vec<(Source, Vec<PathBuf>)> {
-    let home = params.home.as_deref().map(PathBuf::from).or_else(home_dir);
+    let home = params
+        .home
+        .as_deref()
+        .map(PathBuf::from)
+        .or_else(crate::private_profile::host_home);
     let mut sources = Vec::new();
     if let Some(sessions) = params.omp_sessions.as_deref().filter(|s| !s.is_empty()) {
         sources.push((Source::Omp, vec![PathBuf::from(sessions)]));

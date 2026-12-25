@@ -703,6 +703,11 @@ pub fn paired_windows() -> Vec<i64> {
     WINDOWS.relock().keys().copied().collect()
 }
 
+/// The router and the device of a paired device's window: whose page's Files edits an agent's close must not lose.
+pub fn window_of(win: i64) -> Option<(u64, String)> {
+    WINDOWS.relock().get(&win).cloned()
+}
+
 /// A push the core made to a paired device's window (`pages.rs`), under the rules of main's (`deliver_push`). A
 /// window main has not named, or whose router is gone, has no recipient.
 /// Whether a paired device's window id names a device of a live router (its pushes reach the device).

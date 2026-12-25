@@ -225,7 +225,7 @@ impl Ctx {
     /// outcome is the end of a run for the seen-since-run clock.
     pub(super) async fn announce_run(&self, tab: &str) -> R<()> {
         let activity = self.with(|pool| {
-            let now = pool.now;
+            let now = pool.clock();
             let entry = pool.entry_any_mut(tab)?;
             Some(if entry.busy() {
                 json!({"type": "busy", "tabId": tab})
@@ -282,7 +282,7 @@ impl Ctx {
     /// The person looked at the tab.
     pub(super) fn tab_seen(&self, tab: &str) {
         self.with(|pool| {
-            let now = pool.now;
+            let now = pool.clock();
             if let Some(entry) = pool.entry_any_mut(tab) {
                 entry.seen_at = Some(now);
             }
@@ -510,7 +510,7 @@ impl Ctx {
             .request_bodies
             .get(&id)
             .filter(|_| pool.request_owners.get(&id) == Some(&seq))
-            .map_or(pool.now, |held| held.asked_at);
+            .map_or_else(|| pool.clock(), |held| held.asked_at);
         pool.request_owners.insert(id.clone(), seq);
         let stale: Vec<String> = pool
             .request_bodies

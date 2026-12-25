@@ -237,6 +237,33 @@ fn update_call(method: &str, params: Value) -> Result<Value, WireError> {
     Ok(rx.recv().map_err(crate::failed)??.0)
 }
 
+/// The token key of a private profile, in the profile: the login keychain's item is the person's own, and one item per
+/// temporary profile would stay in it after the profile is gone. Windows' key already is the profile's (`Local State`).
+#[cfg(any(target_os = "macos", test))]
+fn profile_key(profile: &std::path::Path) -> Value {
+    use base64::Engine;
+    const FILE: &str = "safe-storage.key";
+    let key = match std::fs::read_to_string(profile.join(FILE)) {
+        Ok(key) => Ok(key),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut bytes = [0u8; 16];
+            getrandom::fill(&mut bytes)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    let key = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    crate::profile_file::replace(profile, FILE, key.as_bytes())
+                        .map_err(|error| error.to_string())
+                        .map(|()| key)
+                })
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    match key {
+        Ok(key) => json!({ "kind": "mac-v10", "password": key }),
+        Err(why) => json!({ "unavailable": why }),
+    }
+}
+
 // The shell already implements the Chromium v10 cipher as a private stdio
 // subcommand. Neither the platform key nor a token goes in argv or logs.
 fn cipher(op: &str, data: &[u8]) -> Result<Vec<u8>, WireError> {
@@ -246,7 +273,12 @@ fn cipher(op: &str, data: &[u8]) -> Result<Vec<u8>, WireError> {
     let key = KEY.get_or_init(|| {
         #[cfg(target_os = "macos")]
         {
-            shell_core::sys_mac::keychain::key_json(&crate::runtime().user_data)
+            let profile = &crate::runtime().user_data;
+            if crate::cores::private_profile().is_some_and(|private| !private.launcher_isolates()) {
+                profile_key(profile)
+            } else {
+                shell_core::sys_mac::keychain::key_json(profile)
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -609,6 +641,29 @@ mod tests {
         assert_eq!(dialog["cancelId"], 1);
         assert!(update_asks("update.confirm"));
         assert!(!update_asks("app.startUpdateSwap"));
+    }
+
+    #[test]
+    fn a_private_profile_keeps_its_token_key_in_the_profile() {
+        let profile = tempfile::tempdir().unwrap();
+        let key = profile_key(profile.path());
+        assert_eq!(key["kind"], "mac-v10");
+        assert_eq!(key["password"].as_str().unwrap().len(), 24);
+        assert_eq!(profile_key(profile.path()), key, "the next launch's key");
+        let file = profile.path().join("safe-storage.key");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), key["password"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let other = tempfile::tempdir().unwrap();
+        assert_ne!(profile_key(other.path()), key);
+        // A key that cannot be read is never replaced: the stored token needs it.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(profile_key(profile.path())["unavailable"].is_string());
     }
 
     static SEEN: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());

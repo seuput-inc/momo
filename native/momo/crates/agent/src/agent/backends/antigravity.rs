@@ -556,9 +556,8 @@ async fn read_version_pipe(
     Ok(parse_agy_version(&String::from_utf8_lossy(&bytes)))
 }
 
-/// How long an ACP handshake (`initialize`, `session/new`, `session/resume`, `session/set_mode`) may take.
-pub(super) const AGY_ACP_HANDSHAKE_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_secs(60);
+/// How long an ACP call that opens or sets up a conversation (`session/new`, `session/resume`, `session/set_mode`) may take.
+const AGY_ACP_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// How long `interrupt` waits for `agy acp` to reply `cancelled` after `session/cancel`.
 const AGY_ACP_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How many times one bot turn is resumed after agy ended it on a host guard refusal.
@@ -4550,6 +4549,14 @@ impl AntigravityCliAdapter {
         self
     }
 
+    /// Shortens the waits for `initialize`, for a test whose `agy acp` does not answer it.
+    #[cfg(all(test, unix))]
+    fn with_initialize_waits(mut self, waits: super::acp_shared::InitializeWaits) -> Self {
+        self.shared_pool =
+            AcpSharedServerPool::initializing_within(waits, self.shared_pool.idle_timeout);
+        self
+    }
+
     /// Shortens the cancel grace for a test whose `agy acp` never confirms `session/cancel`.
     #[cfg(all(test, unix))]
     fn with_cancel_grace(mut self, grace: Duration) -> Self {
@@ -5555,6 +5562,9 @@ mod tests {
     use crate::agent::backends::test_steps::pool_reaches;
     use crate::agent::backends::test_steps::{send_text, start_session};
     use crate::agent::types::InstallStatus;
+
+    #[cfg(unix)]
+    mod startup;
 
     #[test]
     fn antigravity_output_requires_full_access_and_the_sessions_mcp_lease() {

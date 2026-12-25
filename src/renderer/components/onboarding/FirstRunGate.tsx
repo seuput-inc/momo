@@ -6,7 +6,7 @@
  * serve (`ensureServingDefault`). Renders nothing.
  */
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CustomProviderView } from "../../../shared/ipc-types";
 import type { ProviderInfo } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
@@ -23,6 +23,9 @@ import { servingVerdict, toProviderInfo } from "../settings/providers/provider-c
 import { modelTextAmong } from "../settings/providers/provider-marks";
 import { ensureServingDefault } from "./default-model";
 
+/** Waits before the check runs again after a read it needs failed while the session stayed ready. */
+const RETRY_MS = [1_000, 3_000, 10_000] as const;
+
 export function FirstRunGate() {
 	const tabRpc = useTabRpc();
 	const t = useT();
@@ -30,7 +33,15 @@ export function FirstRunGate() {
 	const device = useFocusedTabDevice();
 	const nativeBackend = useModelStore(state => state.nativeBackend);
 	const refreshProviders = useModelStore(state => state.refreshProviders);
-	const checkedThisLaunch = useRef(false);
+	/**
+	 * How far this launch's check got: `judged` once omp's answer said whether anything serves (opening the step early
+	 * is too late then), `done` once that answer was applied. A pass cancelled between the two (the language loads, the
+	 * focused tab or the session's status changes while the stock helper is still asked) leaves the rest to the next
+	 * pass: counting it as done kept the provider step from ever opening (#1040).
+	 */
+	const progress = useRef<"open" | "judged" | "done">("open");
+	/** Failed passes so far; a failed read has no other event to be asked again by while the session stays ready. */
+	const [failures, setFailures] = useState(0);
 	/**
 	 * The connect step was opened ahead of the check below (a fresh install, a true first run). The user may act
 	 * on it before the check settles — "Set up later", a sign-in that moves on — and the check must not undo that.
@@ -40,7 +51,7 @@ export function FirstRunGate() {
 	const takeover = useMachineSetupStore(state => state.takeover);
 	const openEarly = useCallback(() => {
 		const store = useFirstRunStore.getState();
-		if (store.phase !== "idle") return;
+		if (progress.current !== "open" || store.phase !== "idle") return;
 		store.openProvisional();
 		openedEarly.current = true;
 	}, []);
@@ -54,7 +65,7 @@ export function FirstRunGate() {
 	// ready. The check below settles it: no serving provider keeps it, one that serves after all (an omp
 	// reinstalled over an agent dir with credentials) closes it again.
 	useEffect(() => {
-		if (!ompInstalled || takeover || checkedThisLaunch.current) return;
+		if (!ompInstalled || takeover) return;
 		openEarly();
 	}, [ompInstalled, openEarly, takeover]);
 
@@ -72,7 +83,7 @@ export function FirstRunGate() {
 			window.omp.models.listProviders().catch(() => null),
 			window.omp.prefs.get(FIRST_RUN_STEP_PREF).catch(() => undefined),
 		]).then(([signedIn, config, savedStep]) => {
-			if (cancelled || signedIn !== false || config === null || checkedThisLaunch.current) return;
+			if (cancelled || signedIn !== false || config === null) return;
 			if (isResumableFirstRunStep(savedStep) || useMachineSetupStore.getState().takeover) return;
 			if (config.providers.some(entry => entry.auth === "none" && entry.models.length > 0)) return;
 			if (useSessionStore.getState().status === "ready") return;
@@ -84,8 +95,14 @@ export function FirstRunGate() {
 	}, [openEarly]);
 
 	useEffect(() => {
-		if (status !== "ready" || nativeBackend || checkedThisLaunch.current) return;
+		if (status !== "ready" || nativeBackend || progress.current === "done") return;
 		let cancelled = false;
+		let retry: ReturnType<typeof setTimeout> | undefined;
+		const readFailed = () => {
+			const wait = RETRY_MS[failures];
+			if (cancelled || wait === undefined) return;
+			retry = setTimeout(() => setFailures(failures + 1), wait);
+		};
 		window.omp.runtime.startupMark("first-run-check");
 		void (async () => {
 			// Account-First clean-slate gating: when the multi-account registry API is active,
@@ -99,17 +116,21 @@ export function FirstRunGate() {
 								.catch(() => undefined)
 						)?.accounts
 					: await useAccountsStore.getState().load(false);
-				if (!registered) return;
 				if (cancelled) return;
+				// The store answers a failed first read with its empty list: unread, never "no account".
+				if (!registered || (!device && !useAccountsStore.getState().loaded)) {
+					readFailed();
+					return;
+				}
 				const enabled = registered.filter(account => account.enabled);
 				if (enabled.length === 0) {
-					checkedThisLaunch.current = true;
+					progress.current = "done";
 					const early = useFirstRunStore.getState();
 					if (early.provisional) early.setPhase("idle", null);
 					return;
 				}
 				if (!enabled.some(account => account.kind === "omp")) {
-					checkedThisLaunch.current = true;
+					progress.current = "done";
 					const early = useFirstRunStore.getState();
 					if (early.provisional) early.setPhase("idle", null);
 					return;
@@ -126,10 +147,12 @@ export function FirstRunGate() {
 				refreshProviders(false),
 				window.omp.prefs.get(FIRST_RUN_STEP_PREF),
 			]);
-			// A failed catalog read is transient (sidecar/transport): stay
-			// unlatched so the next ready transition checks again.
-			if (cancelled || catalogResult.status === "rejected") return;
-			checkedThisLaunch.current = true;
+			if (cancelled) return;
+			// A failed catalog read is transient (sidecar/transport): the check runs again.
+			if (catalogResult.status === "rejected") {
+				readFailed();
+				return;
+			}
 			const resume = savedStep.status === "fulfilled" ? savedStep.value : undefined;
 			// A step an older version saved (GitHub) is gone: forget it instead of resuming at it.
 			if (resume !== undefined && !isResumableFirstRunStep(resume))
@@ -142,20 +165,24 @@ export function FirstRunGate() {
 				verdict = servingVerdict(providers, await configsRead);
 				if (cancelled) return;
 			}
+			progress.current = "judged";
 			const early = useFirstRunStore.getState();
 			// Opened early and since left (dismissed, or moved on by the user): their choice stands.
 			const userMoved = openedEarly.current && !early.provisional;
 			if (verdict === "none") {
+				progress.current = "done";
 				if (!userMoved) useFirstRunStore.getState().setPhase("connect", null);
 				return;
 			}
 			if (early.provisional) useFirstRunStore.getState().setPhase("idle", null);
 			if (isResumableFirstRunStep(resume)) {
+				progress.current = "done";
 				useFirstRunStore.getState().setPhase(resume, null);
 				return;
 			}
 			const configs = await configsRead;
 			if (cancelled) return;
+			progress.current = "done";
 			try {
 				const outcome = await ensureServingDefault(tabRpc, useTabsStore.getState().activeTabId, {
 					providers,
@@ -180,8 +207,9 @@ export function FirstRunGate() {
 		})();
 		return () => {
 			cancelled = true;
+			clearTimeout(retry);
 		};
-	}, [device, nativeBackend, refreshProviders, status, t, tabRpc]);
+	}, [device, failures, nativeBackend, refreshProviders, status, t, tabRpc]);
 
 	return null;
 }

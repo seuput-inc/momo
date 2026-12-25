@@ -58,7 +58,7 @@ function returnFocus(aside: HTMLElement | null): void {
  * inside gives it to the toggle (else the composer), at the start of the exit and, where reduced motion skips the
  * exit, as the column leaves.
  */
-function DockSlot({ closing, children }: { closing: boolean; children: ReactNode }) {
+function DockSlot({ closing, sinceLaunch, children }: { closing: boolean; sinceLaunch: boolean; children: ReactNode }) {
 	const t = useT();
 	const Dock = useDockedPanel();
 	const panelSide = useUiStore(s => s.panelSide);
@@ -95,6 +95,7 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 			data-docked="docked"
 			data-expanded={shown?.expanded || undefined}
 			data-side={panelSide}
+			data-since-launch={sinceLaunch || undefined}
 			style={{ width: Dock && shown ? shown.width : panelWidthBesideSession(min, leftFixed) }}
 		>
 			{children}
@@ -226,13 +227,14 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 				className="omp-panel-topbar drag-region relative flex min-h-(--sc-topbar-h) shrink-0 flex-wrap items-center gap-x-1 px-2"
 				data-view-header={iconNamed || undefined}
 			>
-				<span
+				{/* A heading: a view's sections (`PanelSection`, h3) sit under it, not straight under the session's h1. */}
+				<h2
 					className="min-w-0 truncate text-sc-sm font-medium text-(--sc-text)"
 					data-panel-title=""
 					title={iconNamed ? undefined : t(current.labelKey)}
 				>
 					<span className={iconNamed ? "sr-only" : undefined}>{t(current.labelKey)}</span>
-				</span>
+				</h2>
 				{(bot || room) && !bare && (
 					// The bot page's own strip, on the head's line: a column as wide as the head leaves, which the tabs fit into.
 					<div
@@ -382,7 +384,14 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
  * `closing`: the panel was closed and only plays its exit (AppShell keeps it mounted for the exit token); a docked
  * panel slides out inert, the phone's sheet closes on its own exit.
  */
-export function PanelContainer({ closing = false }: { closing?: boolean }) {
+export function PanelContainer({
+	closing = false,
+	sinceLaunch = false,
+}: {
+	closing?: boolean;
+	/** It has stood since the window's first frame, in the boot shell's column: no entrance (`usePanelFollowsWidth`). */
+	sinceLaunch?: boolean;
+}) {
 	const t = useT();
 	const togglePanel = useUiStore(s => s.togglePanel);
 	const routeReady = usePanelReady();
@@ -418,7 +427,7 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 	}
 
 	return (
-		<DockSlot closing={closing}>
+		<DockSlot closing={closing} sinceLaunch={sinceLaunch}>
 			<PanelHeader />
 			{views}
 		</DockSlot>

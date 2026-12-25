@@ -6,6 +6,7 @@ import * as path from "node:path";
 import vm from "node:vm";
 import { parseHTML } from "linkedom";
 import { describe, expect, it, vi } from "vitest";
+import type { OmpApi } from "../shared/ipc-types";
 
 const SOURCE = path.resolve(import.meta.dirname, "tauri.ts");
 
@@ -177,6 +178,29 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 		},
 	};
 }
+
+describe("tauri preload refusals", () => {
+	it("names a refusal's code in its message once, and only a code the page words", async () => {
+		const refusals: Record<string, { code: string; message: string }> = {
+			"a:known": { code: "already_answered", message: "Another window already answered this request" },
+			"a:named": { code: "port_error", message: "[remote_offline] Studio is offline" },
+			"a:unknown": { code: "tool_error", message: "No such tool" },
+		};
+		let channel = "";
+		const h = await createPreloadHarness({ onInvoke: () => Promise.reject(refusals[channel]) });
+		const api = (h.context as { omp: OmpApi }).omp;
+		const refused = async (name: string) => {
+			channel = name;
+			return api.tabs.list().then(
+				() => "",
+				(error: Error) => error.message,
+			);
+		};
+		expect(await refused("a:known")).toBe("[already_answered] Another window already answered this request");
+		expect(await refused("a:named")).toBe("[remote_offline] Studio is offline");
+		expect(await refused("a:unknown")).toBe("No such tool");
+	});
+});
 
 describe("tauri preload watchCaptionRegions resize coalescing & deduplication", () => {
 	it("coalesces 50 rapid resize events into one bounded regions IPC call and flushes immediately on resize-settled", async () => {

@@ -27,9 +27,9 @@ use super::root::{self, Ran};
 use super::terminal::{self, Wiring as TerminalWiring};
 use super::text;
 use super::unit::ServiceUnit;
-use super::{Boxed, Failure, Op, Resolved, Service, Stats, Wiring};
-use crate::aimemory::client::{Client, Server};
-use crate::aimemory::{DEFAULT_SERVER_URL, server_url_from_config};
+use super::{Boxed, Failure, Op, Resolved, Service, Stats, Wiring, server_from_state};
+use crate::aimemory::client::Client;
+use crate::aimemory::server_url_from_config;
 use crate::disk::tree::fault as node_fault;
 use crate::server::Fault;
 
@@ -81,15 +81,7 @@ const TERMINAL_PREF: &str = "aiMemoryTerminal";
 
 impl Service {
     fn client(&self) -> std::sync::Arc<Client> {
-        let state = self.state();
-        Client::new(Server {
-            url: Some(
-                state
-                    .server_url
-                    .unwrap_or_else(|| DEFAULT_SERVER_URL.to_owned()),
-            ),
-            data_dir: state.data_dir,
-        })
+        Client::new(server_from_state(&self.state(), &self.deps))
     }
 
     async fn healthy(&self) -> bool {

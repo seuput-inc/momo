@@ -22,7 +22,7 @@ use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Reply};
 
 /// Every desktop window's push after a profile change (`IPC_EVENTS.PROFILES_CHANGED`).
-const PROFILES_CHANGED: &str = "profiles:changed";
+pub const PROFILES_CHANGED: &str = "profiles:changed";
 
 pub fn register(registry: &mut Registry) {
     handle!(registry, "profiles.view", |call| async move {

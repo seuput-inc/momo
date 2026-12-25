@@ -70,7 +70,7 @@ shot_old() { (cd "$REPO" && limit 90 bun scripts/shell-move/cdp-seed-mac.ts "$PO
 LAST_ELECTRON_TAG="v0.1.0"
 SOURCE_TAG=${OMP_MOVE_RELEASED_TAG:-$LAST_ELECTRON_TAG}
 case "$SOURCE_TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "unsupported released tag: $SOURCE_TAG"; exit 1 ;; esac
-cleanup() { for v in MOMO_OMP MOMO_TEST_USER_DATA_DIR MOMO_TEST_AUTOMATION MOMO_TEST_WEBDRIVER_PORT MOMO_TEST_SHELL_FAIL_START MOMO_LAUNCHER_RELEASE_URL MOMO_LAUNCHER_START_WAIT_S; do app_launch_env unsetenv "$v"; done; chmod -R u+w "$W" 2>/dev/null; kill "${WATCH:-}" "${FEED:-}" "${FAKE_OMP_HOLDER:-}" 2>/dev/null; }
+cleanup() { for v in MOMO_OMP MOMO_TEST_USER_DATA_DIR MOMO_TEST_MOMO_HOME MOMO_TEST_AUTOMATION MOMO_TEST_WEBDRIVER_PORT MOMO_TEST_SHELL_FAIL_START MOMO_LAUNCHER_RELEASE_URL MOMO_LAUNCHER_START_WAIT_S; do app_launch_env unsetenv "$v"; done; chmod -R u+w "$W" 2>/dev/null; kill "${WATCH:-}" "${FEED:-}" "${FAKE_OMP_HOLDER:-}" 2>/dev/null; }
 trap cleanup EXIT
 stop_or_exit() { stop_app "$@" || { check 1 "app processes did not exit"; restore; exit 1; }; }
 
@@ -330,6 +330,8 @@ scenario() {
   local APPS=$W/$name/Applications UD=$W/$name/ud
   mkdir -p "$APPS" "$UD"; ditto rel.app "$APPS/Momo.app"
   app_launch_env setenv MOMO_TEST_USER_DATA_DIR "$UD"
+  # The move keeps this home's conversations and the keychain's token key: a profile without a named home reads neither.
+  app_launch_env setenv MOMO_TEST_MOMO_HOME "$HOME"
   app_launch_env setenv MOMO_OMP "$FAKE_OMP"
   native_environment
   local OLDENV=(); [ "$fail" = 3 ] && OLDENV=(MOMO_SWAP_START_WAIT_S=20)
@@ -341,7 +343,7 @@ scenario() {
   fi
   step "$name: the released app seeds a token and Local Storage (its own IPC)"
   # This feed validates the token but offers no release: seeding must not start a concurrent download.
-  env MOMO_TEST_USER_DATA_DIR="$UD" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:$SEEDPORT" --ignore-certificate-errors >"$W/$name-seed.out" 2>&1 &
+  env MOMO_TEST_USER_DATA_DIR="$UD" MOMO_TEST_MOMO_HOME="$HOME" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:$SEEDPORT" --ignore-certificate-errors >"$W/$name-seed.out" 2>&1 &
   local seed_pid=$! seed_rc
   (cd "$REPO" && limit 120 bun scripts/shell-move/cdp-seed-mac.ts $PORT) | tee "$W/$name-seed.json"; seed_rc=${PIPESTATUS[0]}
   if [ "$seed_rc" != 0 ] || [ ! -f "$UD/update-token.bin" ]; then
@@ -372,7 +374,7 @@ scenario() {
   rm -rf "$UD/logs" "$UD/updates"
   [ -z "$REAL_TAG" ] || stop_seed_feed
   step "$name: the released app, left alone with its updater"
-  env -u GH_TOKEN -u GITHUB_TOKEN ${OLDENV[@]+"${OLDENV[@]}"} MOMO_TEST_USER_DATA_DIR="$UD" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT ${SWITCHES[@]+"${SWITCHES[@]}"} >"$W/$name-old.out" 2>&1 &
+  env -u GH_TOKEN -u GITHUB_TOKEN ${OLDENV[@]+"${OLDENV[@]}"} MOMO_TEST_USER_DATA_DIR="$UD" MOMO_TEST_MOMO_HOME="$HOME" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT ${SWITCHES[@]+"${SWITCHES[@]}"} >"$W/$name-old.out" 2>&1 &
   local old_pid=$! old_state=running
   (cd "$REPO" && limit 120 bun scripts/shell-move/cdp-seed-mac.ts $PORT read) | tee "$W/$name-persisted.json"
   local persisted_rc=${PIPESTATUS[0]}
@@ -515,7 +517,7 @@ scenario() {
     stop_or_exit "$APPS/Momo.app"
     chmod -R u+w "$APPS"
     # The next launch, as a person's: the released app reports the failed move.
-    env MOMO_TEST_USER_DATA_DIR="$UD" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:1" --ignore-certificate-errors >"$W/$name-again.out" 2>&1 &
+    env MOMO_TEST_USER_DATA_DIR="$UD" MOMO_TEST_MOMO_HOME="$HOME" "${released_namespace}_TEST_USER_DATA_DIR=$UD" "$APPS/Momo.app/Contents/MacOS/Momo" --user-data-dir="$UD" --remote-debugging-port=$PORT --host-resolver-rules="MAP api.github.com 127.0.0.1:1" --ignore-certificate-errors >"$W/$name-again.out" 2>&1 &
     wait_for "has_line $UD 'swap result'" 120; update_lines "$UD" | grep -q '^swap result rolled back'; check $? "S2: swap result outcome rolled back"
   fi
   evidence "$name feed log: $(tail -n 6 "$W/feed.log" | cut -c1-120 | tr '\n' '|')"

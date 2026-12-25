@@ -16,13 +16,16 @@
 //! - Account/revision draining & re-auth safety: credential/config updates mark matching servers
 //!   as draining; `with_inactive_profile` immediately evicts idle 0-lease servers holding an
 //!   ephemeral token file for that profile while still refusing re-auth if active leases exist.
+//! - Startup recovery: a process that does not answer `initialize` in time is ended with its tree and started once
+//!   more ([`INITIALIZE_WAITS`]). Every caller of that process shares the restart. A failure is told only once the
+//!   process is gone and out of the pool, so the next message starts a new one.
 //! - Crash recovery: unexpected process exit evicts the dead server, fails pending RPC waiters,
 //!   notifies every attached lease, and lets the next turn acquire a fresh shared server and resume.
 
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
@@ -31,10 +34,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::antigravity::{
-    AGY_ACP_HANDSHAKE_TIMEOUT, AcpRpcFailure, AcpRpcWaiter, EphemeralAntigravityAuth,
-    acp_initialize_frame, acp_method_not_found_frame, acp_permission_response_frame,
-    acp_request_key, build_antigravity_acp_command, materialize_antigravity_auth,
-    parse_acp_jsonrpc_error, pin_acp_profile, send_acp_frame,
+    AcpRpcFailure, AcpRpcWaiter, EphemeralAntigravityAuth, acp_initialize_frame,
+    acp_method_not_found_frame, acp_permission_response_frame, acp_request_key,
+    build_antigravity_acp_command, materialize_antigravity_auth, parse_acp_jsonrpc_error,
+    pin_acp_profile, send_acp_frame,
 };
 use super::detect::{
     STDERR_TAIL_LIMIT_BYTES, build_tokio_command, finish_cli_child, format_nonzero_exit,
@@ -48,6 +51,14 @@ use crate::agent::parsers::non_empty_str;
 use crate::agent::types::{
     AgentError, ApprovalDecision, ApprovalMode, ProviderCliKind, SessionSpec,
 };
+
+/// How long `initialize` may take on the first start, then on the one restart.
+pub type InitializeWaits = [Duration; 2];
+
+/// agy answers `initialize` before it looks at its sign-in, an MCP server or the network (1.6.4 on a Mac: 0.1 s, also
+/// with six starting on one profile or no way out to Google). One silent for a minute is stuck or still being loaded.
+/// A restart ends the first kind. The second (315 MB, past 20 s to load on a busy Windows desktop) gets twice as long.
+pub const INITIALIZE_WAITS: InitializeWaits = [Duration::from_secs(60), Duration::from_secs(120)];
 
 static NEXT_ACP_SERVER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_ACP_LEASE_ID: AtomicU64 = AtomicU64::new(1);
@@ -150,11 +161,22 @@ pub struct AcpSharedServer {
     state: ServerState<Self>,
     rpc_waiters: StdMutex<HashMap<u64, AcpRpcWaiter>>,
     routes: StdMutex<AcpRoutes>,
+    output: OutputSeen,
+}
+
+/// How much the process has printed, never what: tells one that did not load from one that runs and does not answer.
+#[derive(Default)]
+struct OutputSeen {
+    lines: AtomicU64,
+    /// Those of `lines` that are no JSON.
+    unreadable: AtomicU64,
+    stderr_bytes: AtomicU64,
 }
 
 impl PooledServer for AcpSharedServer {
     type Key = AcpServerKey;
-    type Io = ();
+    /// How long `initialize` may take ([`INITIALIZE_WAITS`]).
+    type Io = InitializeWaits;
     type Caps = AcpServerCaps;
     type Event = AcpLeaseEvent;
     const NAME: &'static str = "agy acp";
@@ -207,6 +229,7 @@ impl AcpSharedServer {
             state: ServerState::new(key, &NEXT_ACP_SERVER_ID),
             rpc_waiters: StdMutex::new(HashMap::new()),
             routes: StdMutex::new(AcpRoutes::default()),
+            output: OutputSeen::default(),
         })
     }
 
@@ -355,12 +378,14 @@ impl AcpSharedServer {
         tokio::spawn(async move {
             let _ephemeral_auth_guard = ephemeral_auth;
             let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
+            // Bytes, not a `String`: a line that is no UTF-8 (a Windows tool printing in the computer's own code page)
+            // would read as the end of the stream.
+            let mut line = Vec::new();
             let mut shutdown_requested = false;
             loop {
                 line.clear();
                 let read = tokio::select! {
-                    res = reader.read_line(&mut line) => res.unwrap_or_default(),
+                    res = reader.read_until(b'\n', &mut line) => res.unwrap_or_default(),
                     _ = &mut shutdown_rx => {
                         shutdown_requested = true;
                         0
@@ -369,7 +394,9 @@ impl AcpSharedServer {
                 if read == 0 {
                     break;
                 }
-                server.dispatch_raw_line(&line).await;
+                server
+                    .dispatch_raw_line(&String::from_utf8_lossy(&line))
+                    .await;
             }
             shutdown_requested = shutdown_requested || shutdown_rx.try_recv().is_ok();
             writer_task.abort();
@@ -432,35 +459,30 @@ impl AcpSharedServer {
         Ok(())
     }
 
-    async fn run_initialize(&self) -> Result<AcpServerCaps, AgentError> {
-        let init = self
-            .rpc_call_timed(
-                acp_initialize_frame(self.next_id()),
-                AGY_ACP_HANDSHAKE_TIMEOUT,
-            )
+    async fn run_initialize(&self, within: Duration) -> Result<AcpServerCaps, AgentError> {
+        let result = self
+            .rpc_call_timed(acp_initialize_frame(self.next_id()), within)
             .await
-            .map_err(AcpRpcFailure::into_agent_error);
-        match init {
-            Ok(result) => {
-                let caps = AcpServerCaps {
-                    image_prompts: result.pointer("/agentCapabilities/promptCapabilities/image")
-                        == Some(&Value::Bool(true)),
-                    system_prompt_append: result
-                        .pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
-                        == Some(&Value::Bool(true)),
-                    mcp_http: result.pointer("/agentCapabilities/mcpCapabilities/http")
-                        == Some(&Value::Bool(true)),
-                    mcp_sse: result.pointer("/agentCapabilities/mcpCapabilities/sse")
-                        == Some(&Value::Bool(true)),
-                };
-                self.state.handshake.finish(Ok(caps));
-                Ok(caps)
-            }
-            Err(err) => {
-                self.state.handshake.finish(Err(err.clone()));
-                Err(err)
-            }
-        }
+            .map_err(AcpRpcFailure::into_agent_error)
+            .inspect_err(|err| {
+                if matches!(err, AgentError::Timeout { .. }) {
+                    let seen = |count: &AtomicU64| count.load(Ordering::Relaxed);
+                    eprintln!(
+                        "[antigravity] agy acp (pid {}) did not answer initialize in {within:?}: {} stdout lines ({} not JSON), {} stderr bytes",
+                        self.pid().unwrap_or_default(),
+                        seen(&self.output.lines),
+                        seen(&self.output.unreadable),
+                        seen(&self.output.stderr_bytes),
+                    );
+                }
+            })?;
+        let has = |path| result.pointer(path) == Some(&Value::Bool(true));
+        Ok(AcpServerCaps {
+            image_prompts: has("/agentCapabilities/promptCapabilities/image"),
+            system_prompt_append: has("/agentCapabilities/_meta/antigravity/systemPrompt/append"),
+            mcp_http: has("/agentCapabilities/mcpCapabilities/http"),
+            mcp_sse: has("/agentCapabilities/mcpCapabilities/sse"),
+        })
     }
 
     async fn dispatch_raw_line(&self, raw_line: &str) {
@@ -468,7 +490,9 @@ impl AcpSharedServer {
         if trimmed.is_empty() {
             return;
         }
+        self.output.lines.fetch_add(1, Ordering::Relaxed);
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            self.output.unreadable.fetch_add(1, Ordering::Relaxed);
             return;
         };
         let Some(obj) = value.as_object() else {
@@ -613,6 +637,10 @@ fn spawn_shared_agy_stderr(
                 Ok(n) => n,
             };
             let at_eof = n == 0;
+            if let Some(server) = server.upgrade() {
+                let seen = &server.output.stderr_bytes;
+                seen.fetch_add(n as u64, Ordering::Relaxed);
+            }
             for &byte in &buf[..n] {
                 if byte == b'\n' {
                     forward_warning_line(&server, &current);
@@ -707,7 +735,11 @@ pub type AcpSharedServerPool = SharedPool<AcpSharedServer>;
 
 impl SharedPool<AcpSharedServer> {
     pub fn new(idle_timeout: Duration) -> Arc<Self> {
-        let pool = Self::create((), idle_timeout);
+        Self::initializing_within(INITIALIZE_WAITS, idle_timeout)
+    }
+
+    pub(super) fn initializing_within(waits: InitializeWaits, idle_timeout: Duration) -> Arc<Self> {
+        let pool = Self::create(waits, idle_timeout);
         let weak_evict = Arc::downgrade(&pool);
         register_profile_evict_hook(move |profile_dir| {
             let pool = weak_evict.upgrade()?;
@@ -717,15 +749,37 @@ impl SharedPool<AcpSharedServer> {
     }
 
     /// Acquires a lease on a live shared `agy acp` server matching `key`, spawning and
-    /// initializing one if none is active (single-flight across concurrent callers).
+    /// initializing one if none is active (single-flight across concurrent callers). One that does not answer
+    /// `initialize` is replaced once. No prompt has gone out by then, so nothing runs twice.
     pub async fn acquire(
         self: &Arc<Self>,
         key: AcpServerKey,
     ) -> Result<Arc<AcpServerLease>, AgentError> {
+        let [first, second] = self.io;
+        let started = self.start(key.clone(), first).await;
+        // An account or setting changed meanwhile retired this key: a new server under it would never be drained.
+        let retired = key.pool_revision != self.pool_revision()
+            || key.account_revision != account_revision(key.account_id.as_deref());
+        if retired || !matches!(started, Err(AgentError::Timeout { .. })) {
+            return started;
+        }
+        self.start(key, second).await.map_err(|err| match err {
+            AgentError::Timeout { operation } => AgentError::Timeout {
+                operation: format!("{operation} (started twice)"),
+            },
+            err => err,
+        })
+    }
+
+    async fn start(
+        self: &Arc<Self>,
+        key: AcpServerKey,
+        within: Duration,
+    ) -> Result<Arc<AcpServerLease>, AgentError> {
         self.acquire_lease(key, AcpSharedServer::new, &NEXT_ACP_LEASE_ID, |server| {
             let opened = server.spawn_process(Arc::downgrade(self));
-            self.launch(server, opened, |server| async move {
-                server.run_initialize().await.map(drop)
+            self.launch(server, opened, move |server| async move {
+                server.run_initialize(within).await
             })
         })
         .await

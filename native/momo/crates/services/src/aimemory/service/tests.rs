@@ -1358,3 +1358,49 @@ fn main_s_run_answer_becomes_a_ran_a_cancel_or_a_start_failure() {
     // A supervisor that ended with no status (a signal) failed, not started.
     assert!(!ran(json!({"code": null, "output": ""})).unwrap().ok);
 }
+
+/// The computer runs one memory server, at one address, for the person's own profile. A private profile's service is
+/// paused, so nothing may ask that address or keep what an earlier launch learned of it.
+#[tokio::test]
+async fn a_private_profile_without_its_own_memory_never_asks_the_persons_server() {
+    let _guard = super::SERVICE_TEST_LOCK.lock().await;
+    let root = temp();
+    let recall = root.join("recall.json");
+    let open = |private: bool, automatic: bool| {
+        fs::write(
+            &recall,
+            r#"{"url":"http://127.0.0.1:49374","dataDir":"/real"}"#,
+        )
+        .unwrap();
+        let mut params = super::ipc_test_params("private-memory", automatic, None);
+        params["deps"]["private"] = json!(private);
+        params["deps"]["recallFile"] = json!(recall);
+        let (events, _sender, _frames) = crate::server::Events::capture();
+        super::open(&crate::server::Call {
+            params: serde_json::value::to_raw_value(&params).unwrap(),
+            scope: crate::server::Scope::detached(),
+            bin: None,
+            events,
+        })
+        .unwrap();
+        let answer = (super::current_server().url, recall.exists());
+        super::close_for_ipc_test("private-memory");
+        answer
+    };
+    let default = Some("http://127.0.0.1:49374".to_owned());
+    assert_eq!(open(true, false), (None, false));
+    // The person's own profile still reports the running server from a build that does not set it up, and a private
+    // profile that runs its own memory starts from the default address.
+    assert_eq!(open(false, false), (default.clone(), true));
+    assert_eq!(open(true, true), (default, true));
+
+    let none = crate::aimemory::client::Client::new(crate::aimemory::client::Server {
+        url: None,
+        data_dir: None,
+    });
+    assert_eq!(
+        &*none.get("/api/v1/projects").await.unwrap_err().code,
+        "memory_down"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

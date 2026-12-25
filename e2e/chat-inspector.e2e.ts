@@ -4,12 +4,14 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { exitApp, untilAnswered } from "./harness";
 import { launchRemote, makeRemoteProfile } from "./remote-harness";
+import { closeSidePanel } from "./work-rail";
 
 test("project and bot conversations keep their own inspector on reopen and on return", async () => {
 	test.setTimeout(150_000);
 	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "chat-inspector-")));
 	const home = path.join(parent, "home");
-	const folder = path.join(home, ".omp", "bots", "courier");
+	// Where Momo keeps its bots: one left in an older Momo's `~/.omp/bots` is moved here at launch, and its chats with it.
+	const folder = path.join(home, ".momo", "bots", "courier");
 	await fs.mkdir(folder, { recursive: true });
 	const profile = await makeRemoteProfile(parent, "ordinary", {
 		language: "en",
@@ -91,7 +93,8 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		await expect.poll(async () => path.normalize((await active())?.cwd ?? "")).toBe(path.normalize(profile.project));
 		await say("Show the project status.");
 		const project = await active();
-		await expect(panel).toHaveCount(0);
+		// A window this wide opens with the panel (#47).
+		await closeSidePanel(page);
 		await toggle.click();
 		await selected("Work");
 		await views.getByRole("button", { name: "Explorer", exact: true }).click();

@@ -25,7 +25,7 @@ import {
 } from "../../../stores/session-runtime-context";
 import { tabReady } from "../../../stores/tab-ready-gate";
 import { ensureTabRuntime } from "../../../stores/tab-runtime";
-import { useTabsStore } from "../../../stores/tabs";
+import { offStripTabId, useTabsStore } from "../../../stores/tabs";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { Banner, LinkButton } from "../../common";
 import { useProviderConnection } from "../providers/ClaudeConnection";
@@ -91,6 +91,7 @@ export async function openOmpSignInTab(account: RegisteredAccount, device?: stri
 	const failed = () => new Error(translate("accounts.wizard.addFailed"));
 	if (!model) throw failed();
 	const spawned = await window.omp.tabs.spawn({
+		tabId: offStripTabId(),
 		kind: "chat",
 		background: true,
 		...(device === undefined ? {} : { device }),
@@ -353,9 +354,17 @@ function OmpSignIn({
 	const start = useRef(login.start);
 	start.current = login.start;
 	const startedTurn = useRef(0);
+	const list = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		if (!pick || startedTurn.current === pick.turn) return;
 		startedTurn.current = pick.turn;
+		// The pick was off (disabled) while the account's session answered, and a control that goes off loses focus. The
+		// dialog the pick opens gives focus back to what held it, so the pick holds it again first.
+		const active = document.activeElement;
+		if (active === null || active === document.body || active === list.current?.closest('[role="dialog"]'))
+			[...(list.current?.querySelectorAll<HTMLElement>("[data-provider-connect]") ?? [])]
+				.find(row => row.getAttribute("data-provider-connect") === pick.providerId)
+				?.focus();
 		void start.current(pick.providerId);
 	}, [pick]);
 
@@ -374,11 +383,13 @@ function OmpSignIn({
 					/>
 				</div>
 			) : (
-				<ProviderPicker
-					busyProvider={preparing}
-					catalog={rosterCatalog(roster)}
-					login={{ ...login, busy: login.busy || preparing !== null, start: onPick }}
-				/>
+				<div ref={list}>
+					<ProviderPicker
+						busyProvider={preparing}
+						catalog={rosterCatalog(roster)}
+						login={{ ...login, busy: login.busy || preparing !== null, start: onPick }}
+					/>
+				</div>
 			)}
 		</>
 	);

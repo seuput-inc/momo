@@ -950,6 +950,11 @@ html[data-gpu="software"] .omp-updating-hint {
 	animation: omp-slide-in-right var(--sc-duration-med) var(--sc-ease-enter) both;
 }
 
+/* There since the window's first frame, in the column the boot shell held: it stands, the slide is for one opened later. */
+.omp-inspector[data-since-launch] {
+	animation: none;
+}
+
 /* ============================================================================
    Settings page — sub-nav + one centered column; rows align their controls
    in one right column and stack in narrow containers. The nav title and the

@@ -359,7 +359,7 @@ impl Ctx {
     /// The host's reading of the turn on a re-attach (sent before its status): what the lost link hid of its start or end.
     async fn feed_host_run(&self, tab: &str, reading: &Value) -> R<()> {
         let changed = self.with(|pool| {
-            let now = pool.now;
+            let now = pool.clock();
             let mut serial = pool.retry_serial;
             let entry = pool.entry_mut(tab)?;
             let was_busy = entry.busy();
@@ -730,7 +730,7 @@ impl Ctx {
     /// `prompt_result.sessionSettled` / `session_settled`.
     async fn settle(&self, tab: &str, settled: bool, frame: &str) -> R<()> {
         let changed = self.with(|pool| {
-            let now = pool.now;
+            let now = pool.clock();
             let entry = pool.entry_mut(tab)?;
             let was_busy = entry.busy();
             let was_settling = entry.tracking.run.settling();
@@ -778,7 +778,7 @@ impl Ctx {
         let list = events.as_array().map(Vec::as_slice).unwrap_or_default();
         let mut rejection = None;
         let (seen, run_ended, retry_changed, stepped, win) = self.with(|pool| {
-            let now = pool.now;
+            let now = pool.clock();
             let mut serial = pool.retry_serial;
             let Some(entry) = pool.entry_mut(tab) else {
                 return (None, false, false, false, 0);

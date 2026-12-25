@@ -4,31 +4,40 @@
 
 use serde_json::{Map, Value, json};
 
+use super::question_log;
 use super::routes::{ESCALATED_PREFIX, stop_settled};
-use super::state::{Ctx, Entry, R, owner_key};
+use super::state::{Ctx, Entry, Held, R, owner_key};
 use crate::server::Fault;
 
-/// The choice kept in answer logs, with the same field precedence as the page response.
-fn describe_answer(frame: &Value) -> String {
+/// The choice another session's agent is told of (`askClosed`), with the same field precedence as the page response. It
+/// says what the question history keeps (`question_log`): nothing typed at a question for a secret, credentials masked.
+/// `held` is the question, `None` where it is not known or is a provider sign-in's own.
+fn describe_answer(frame: &Value, held: Option<&Held>) -> String {
     if frame["cancelled"] == true {
         return "dismissed".into();
     }
-    if let Some(value) = frame["value"].as_str() {
-        return value.into();
-    }
-    if let Some(confirmed) = frame["confirmed"].as_bool() {
+    let withheld = || "submitted".to_owned();
+    let said = if let Some(value) = frame["value"].as_str() {
+        held.map_or_else(withheld, |held| question_log::value_words(value, held))
+    } else if let Some(confirmed) = frame["confirmed"].as_bool() {
         return if confirmed { "yes" } else { "no" }.into();
+    } else if frame["data"].is_object() {
+        held.and_then(|held| question_log::form_choice(&frame["data"], held))
+            .unwrap_or_else(withheld)
+    } else {
+        held.map_or_else(withheld, |held| {
+            let answers = frame["answers"].as_array().into_iter().flatten();
+            answers
+                .flat_map(|given| question_log::given_words(given, held))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+    };
+    if said.is_empty() && held.is_some_and(question_log::asks_secret) {
+        return withheld();
     }
-    let mut choices = Vec::new();
-    for answer in frame["answers"].as_array().into_iter().flatten() {
-        if let Some(picked) = answer["selectedOptions"].as_array() {
-            choices.extend(picked.iter().map(momo_base::control::js::string_of_value));
-        }
-        if let Some(custom) = answer["customInput"].as_str() {
-            choices.push(custom.to_owned());
-        }
-    }
-    choices.join(", ")
+    let lines: Vec<String> = said.split('\n').map(str::to_owned).collect();
+    crate::redact::secret_lines(&lines).join("\n")
 }
 
 /// An attached peer tab owns its in-memory title. Only a sleeping or absent
@@ -379,7 +388,11 @@ impl Ctx {
         if proxy.is_some() {
             frame["id"] = json!(id);
         }
-        let (id, choice) = (id.to_string(), describe_answer(&frame));
+        let id = id.to_string();
+        let choice = ctx.with(|p| {
+            let held = p.request_bodies.get(&id);
+            describe_answer(&frame, held.filter(|_| !p.sign_in_requests.contains(&id)))
+        });
         // Capture the sender before yielding. A replacement can reuse the same tab and request id.
         let native = ctx.out.id() == super::DESKTOP;
         let peer = native
@@ -405,7 +418,7 @@ impl Ctx {
             };
             let delivered = match (peer, local) {
                 (Some(peer), _) => {
-                    let frame = super::question_log::for_host(frame.clone(), &actor);
+                    let frame = question_log::for_host(frame.clone(), &actor);
                     super::desktop_paired::answer(peer, frame).await
                 }
                 (_, Some(Ok((lane, spawn)))) => lane.side_channel(frame.clone(), spawn).await,
@@ -448,7 +461,7 @@ impl Ctx {
             }
             self.log_question(pool, id, Some(frame), actor);
             // The receipt's reader knows a person, a bot or neither.
-            let actor = if actor == super::question_log::AGENT { "unknown" } else { actor };
+            let actor = if actor == question_log::AGENT { "unknown" } else { actor };
             pool.request_owners.remove(&key);
             let record = pool.by_seq(seq).filter(|entry| entry.device.is_none() && !entry.hosted_view)
                 .filter(|_| frame["id"] == id && !pool.sign_in_requests.contains(&key)
@@ -822,4 +835,10 @@ async fn late_desktop_answer_requires_the_same_live_tab_and_a_viewer() {
             assert!(!answer.unwrap());
         }
     }
+}
+
+#[test]
+fn a_dismissed_form_says_so_whatever_it_held() {
+    let frame = json!({"cancelled":true,"data":{"color":"blue"}});
+    assert_eq!(describe_answer(&frame, None), "dismissed");
 }

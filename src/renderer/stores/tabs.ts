@@ -1103,6 +1103,20 @@ function newTabId(): string {
 	return Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** Tabs this page opens for itself, not for the person: the session an account's sign-in runs in. */
+const offStripIds = new Set<string>();
+
+/**
+ * An id for a tab this page opens behind what the person looks at (`IpcSpawnTabPayload.background`). It is known before
+ * the spawn, whose first status push can beat its answer: on a paired page a pushed tab is one the person opened, and
+ * an empty start tab gives way to it (`TabHousekeeping`), which took Settings off the screen mid sign-in.
+ */
+export function offStripTabId(): string {
+	const id = newTabId();
+	offStripIds.add(id);
+	return id;
+}
+
 /** Show `tab`, which main does not know yet, alone. Only this window's half of a focus: the answer routes it. */
 function showUnrouted(tab: SessionTab): void {
 	const before = useTabsStore.getState();
@@ -1922,7 +1936,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					...projectSessionTab(info, existing, sessionChanged, false),
 					...viewerFields(info),
 					// Runtime discovery is not a request to show a tab. An explicit open or show follows separately.
-					...(!existing && desktop && state.listed ? { stripVisible: false } : {}),
+					...(!existing && ((desktop && state.listed) || offStripIds.has(info.tabId))
+						? { stripVisible: false }
+						: {}),
 				};
 				const unread =
 					savedMarks !== null &&
@@ -2752,7 +2768,10 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const openerNews =
 				(payload.openedBy ?? previous?.openedBy) !== undefined && payload.lastRun?.stopReason !== "error";
 			const next = projectSessionTab(payload, previous, sessionChanged, completedInBackground && !openerNews);
-			if (index === -1) return { tabs: [...current.tabs, webRuntime() ? next : { ...next, stripVisible: false }] };
+			if (index === -1) {
+				const shown = webRuntime() && !offStripIds.has(payload.tabId);
+				return { tabs: [...current.tabs, shown ? next : { ...next, stripVisible: false }] };
+			}
 			// Main pushes every tab's status on any change of its own, most of which this window does not show: a push
 			// that leaves the tab as it was publishes nothing, so the strip, the sidebar and every other reader of the tab
 			// list do not render again for it.

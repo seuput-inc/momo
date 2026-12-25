@@ -14,6 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { exitApp, launchApp, openDestination, variants } from "./harness";
+import { closeSidePanel, openSidePanel } from "./work-rail";
 
 const REPORT = process.env.MOMO_A11Y_REPORT ?? "";
 const AXE_SOURCE = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
@@ -221,19 +222,23 @@ for (const [language, theme] of variants([
 			if ((await page.getByRole("dialog").count()) > 0)
 				findings.push({ surface: "palette", kind: "escape:not-closed", detail: "dialog stays after Escape" });
 
+			// A window this wide opens with the panel (#47): its shortcut closes it and brings it back.
+			const aside = await openSidePanel(page);
 			await page.keyboard.press("ControlOrMeta+j");
-			const aside = page.locator("aside[data-docked]");
+			await expect(aside).toHaveCount(0);
+			await page.keyboard.press("ControlOrMeta+j");
 			await expect(aside).toBeVisible();
 			await scan("panel");
-			for (const view of await aside
-				.locator("header button[aria-label]")
-				.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label") ?? ""))) {
-				if (/close|닫기|options|옵션/i.test(view)) continue;
-				await aside.locator(`header button[aria-label="${view}"]`).click();
+			const views = await aside
+				.locator("[data-panel-views] [data-inspector-tab]")
+				.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-inspector-tab") ?? ""));
+			expect(views, "the panel's views").not.toEqual([]);
+			for (const view of views) {
+				await aside.locator(`[data-panel-views] [data-inspector-tab="${view}"]`).click();
 				await expect(page.locator("aside[data-docked] .animate-spin")).toHaveCount(0, { timeout: 15_000 });
 				await scan(`panel › ${view}`);
 			}
-			await page.keyboard.press("ControlOrMeta+j");
+			await closeSidePanel(page);
 
 			for (const dest of ["agents", "insights"] as const) {
 				await openDestination(page, dest);
@@ -253,6 +258,7 @@ for (const [language, theme] of variants([
 				settings
 					.locator("[data-settings-section]")
 					.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-section") ?? ""));
+			let glyphChecked = false;
 			for (let index = 0; ; index++) {
 				const section = (await sectionsNow())[index];
 				if (section === undefined) break;
@@ -269,9 +275,11 @@ for (const [language, theme] of variants([
 					).length,
 				}));
 				expect(compact, `compact rows in settings-${section}`).toEqual({ unnamedInfo: 0, loudIcons: 0 });
-				// A long description is reachable from the keyboard: focusing its glyph shows it.
-				if (section === "general") {
-					const glyph = settings.locator("[data-setting-info]").first();
+				// A long description is reachable from the keyboard: focusing its glyph shows it. Once, in the first section
+				// that has one.
+				const glyph = settings.locator("[data-setting-info]:visible").first();
+				if (!glyphChecked && (await glyph.count()) > 0) {
+					glyphChecked = true;
 					await glyph.focus();
 					await page.keyboard.press("Shift+Tab");
 					await page.keyboard.press("Tab");
@@ -279,6 +287,7 @@ for (const [language, theme] of variants([
 				}
 				await scanTabs(`settings-${section}`, settings.locator(".settings-content"));
 			}
+			expect(glyphChecked, "a settings row with a long description").toBe(true);
 			await page.keyboard.press("Escape");
 		} finally {
 			await exitApp(app);

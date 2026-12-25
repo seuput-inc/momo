@@ -202,4 +202,50 @@ describe("useSettingsDataLoader", () => {
 			expect(data?.schema).toEqual({ entries: [], tabs: [] });
 		},
 	);
+
+	it("keeps where a setting is set from when a slow first read answers after the user's own save (#1040)", async () => {
+		const slow: Array<() => void> = [];
+		let hold = false;
+		const rpc = createSessionRpcClient(async (command: RpcCommand): Promise<RpcResponse> => {
+			const answer =
+				command.type === "get_settings_schema"
+					? response(command.type, {
+							tabs: [],
+							entries: [{ path: PATH, value: 1, provenance: { layers: ["global"], globalValue: 1 } }],
+						})
+					: response(command.type, { values: { [PATH]: 1 } });
+			if (!hold) return answer;
+			const { promise, resolve } = Promise.withResolvers<RpcResponse>();
+			slow.push(() => resolve(answer));
+			return promise;
+		});
+		Object.assign(window, { omp: { rpc, events: { onConfigUpdate: () => () => {} } } });
+		useSessionStore.setState({ status: "ready" });
+		let data!: SettingsData;
+		function Probe() {
+			data = useSettingsDataLoader();
+			return null;
+		}
+		root = createRoot(document.createElement("div"));
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<Probe />
+				</I18nProvider>,
+			),
+		);
+		await settle();
+		const provenance = data.schema?.entries[0]?.provenance;
+		expect(provenance).toMatchObject({ globalValue: 1 });
+
+		hold = true;
+		await act(async () => data.retry());
+		await act(async () => data.onCommitted(PATH, 2));
+		await act(async () => {
+			for (const answer of slow.splice(0)) answer();
+		});
+		expect(data.values[PATH]).toBe(2);
+		// The same object: a new one tells the writer to forget the provenance its own save brought.
+		expect(data.schema?.entries[0]?.provenance).toBe(provenance);
+	});
 });

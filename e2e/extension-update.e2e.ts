@@ -246,6 +246,8 @@ export const expandTilde = filePath => filePath;
 		PATH,
 		...(WIN ? {} : { SHELL: shell }),
 		HOME: home,
+		// The stock helper gets no `MOMO_TEST_*`: on Windows it finds the seeded `~/.momo/mcp.json` through this.
+		USERPROFILE: home,
 		MOMO_TEST_MOMO_HOME: home,
 		PI_CODING_AGENT_DIR: agent,
 		PI_CONFIG_DIR: "omp-config",

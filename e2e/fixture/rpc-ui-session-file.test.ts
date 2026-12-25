@@ -156,6 +156,34 @@ describe("fake omp session file", () => {
 		expect(JSON.parse(stdout)).toEqual([false, "title", null]);
 	});
 
+	// #1040: a bot's home chat never opened (the strict probe read "in use"), and a bot's folder never moved with its name
+	// (no plan for its closed chats), because the fake install lacked the stock exports both read.
+	it("lets the stock helper open a free journal strictly and plan its move to where stock puts it", async () => {
+		const { agent, cwd, stored } = await profile();
+		const bin = await fixtureOmp(agent);
+		await answer(await start(agent, cwd, ["--session", stored]));
+		const root = path.join(path.dirname(bin), "node_modules", "@oh-my-pi", "pi-coding-agent");
+		const moved = path.join(path.dirname(cwd), "renamed");
+		await fs.mkdir(moved);
+		const { stdout } = await promisify(execFile)(
+			"bun",
+			[
+				"-e",
+				`import { methods } from "./resources/gui-bridge/stock-helper/sessions.ts";
+				const params = ${JSON.stringify({ sessionsRoot: path.join(agent, "sessions"), sessionPath: stored, cwd: moved })};
+				const owned = await methods["sessions.owned"]({ ...params, requireFreeLease: true });
+				const plan = await methods["sessions.planMove"](params);
+				console.log(JSON.stringify([owned, plan, (await methods["sessions.move"](params)).sessionPath]));`,
+			],
+			{ env: { ...process.env, OMP_PACKAGE_ROOT: root, PI_CODING_AGENT_DIR: agent } },
+		);
+		const [owned, plan, file] = JSON.parse(stdout);
+		expect(owned).toBe(false);
+		expect(plan).not.toBe(stored);
+		expect(file).toBe(plan);
+		expect(await fs.readFile(file, "utf8")).toContain("Move the checkout page");
+	});
+
 	it("returns the active conversation for an account switch, including a fresh sign-in tab", async () => {
 		const { agent, cwd, stored } = await profile();
 		const fake = await start(agent, cwd, []);

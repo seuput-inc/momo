@@ -5,7 +5,7 @@
 //!
 //! A block that read the host's synchronous state in one go reads ONE `HostState` (`let state = self.host.state()`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use serde_json::json;
@@ -578,15 +578,24 @@ impl AgentControl {
             }
             let id = computer.as_ref().map(|c| c.id.as_str());
             if let Ok(list) = self.host.stored_rows(id, None, true).await {
-                let visible: HashSet<_> = list
+                let visible: HashMap<_, _> = list
                     .into_iter()
                     .filter(|row| !row.hidden)
-                    .map(|row| row.path)
+                    .map(|row| (row.path.clone(), row))
                     .collect();
-                shown.extend(
-                    rows.into_iter()
-                        .filter(|(s, _)| visible.contains(&s.session_path)),
-                );
+                let mut mem = self.mem();
+                for (summary, computer) in rows {
+                    let Some(row) = visible.get(&summary.session_path) else {
+                        continue;
+                    };
+                    // The owner answers this read itself, while `stored_session` reads this app's copy of its list,
+                    // which hears of a new session a moment later: the id printed from here must resolve meanwhile.
+                    // A bot's chat resolves through the bot registry only (`stored_rows`).
+                    if row.bot_chat_id.is_none() && row.path.ends_with(".jsonl") {
+                        mem.stored.set(&row.id, row.clone());
+                    }
+                    shown.push((summary, computer));
+                }
             }
         }
         shown

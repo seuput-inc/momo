@@ -1498,9 +1498,10 @@
 }
 
 /* A group's room (bots/rooms/): what a bot writes to other bots stands beside a thin rule, one line while it is being
-   written (`RoomWriting`), then folded to its first three (`RoomFold`). Its headings are as large as its words, folded
-   or not, so opening it wraps nothing anew and the count of its lines holds. */
+   written (`RoomWriting`), then folded to its first two with Show more on the second (`RoomFold`). Its headings are
+   as large as its words, folded or not, so opening it wraps nothing anew and the count of its lines holds. */
 .omp-room-aside {
+	position: relative;
 	margin-top: var(--sc-space-0-5);
 	padding-inline-start: 0.625rem;
 	border-inline-start: 2px solid var(--sc-line);
@@ -1513,15 +1514,51 @@
 .omp-room-fold[data-folded] {
 	display: -webkit-box;
 	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 3;
-	max-height: calc(3 * var(--sc-chat-font-size, var(--sc-font-lg)) * var(--sc-leading-relaxed));
+	-webkit-line-clamp: 2;
+	max-height: calc(2 * var(--sc-chat-font-size, var(--sc-font-lg)) * var(--sc-leading-relaxed));
 	overflow: hidden;
 }
 .omp-transcript-editorial
 	.omp-room-fold[data-folded]
 	.markdown-body
-	:is(p, .omp-md-p, ul, ol, li, blockquote, h1, h2, h3, h4, h5, h6) {
+	:is(p, .omp-md-p, ul, ol, li, blockquote, h1, h2, h3, h4, h5, h6, .omp-code-block, table, div:has(> table)) {
 	margin-block: 0;
+}
+/* A code block or a table on the second line shows its first row there, not its bar, its frame or the space around it.
+   Nothing here changes how its words wrap, so their count holds. */
+.omp-room-fold[data-folded] .omp-code-header {
+	display: none;
+}
+.omp-room-fold[data-folded] .omp-code-block {
+	border-block-width: 0;
+	border-inline-color: transparent;
+	background: none;
+}
+.omp-room-fold[data-folded] .omp-code-block pre {
+	padding-block: 0;
+	line-height: calc(var(--sc-chat-font-size, var(--sc-font-lg)) * var(--sc-leading-relaxed));
+}
+.omp-transcript-editorial .omp-room-fold[data-folded] .markdown-body :is(th, td) {
+	padding-block: 0;
+	border-block-width: 0;
+}
+/* Show more, at the end of the second line and on its baseline: the words fade into the page before it, and what is under
+   the fade can still be pressed. Its line is as high as the words' own (the chat body's leading, below). */
+.omp-room-more {
+	position: absolute;
+	inset-inline-end: 0;
+	bottom: 0;
+	padding-inline-start: 3em;
+	background: linear-gradient(to right, transparent, var(--sc-surface-canvas) 2.25em);
+	font-size: var(--sc-chat-font-size, var(--sc-font-lg));
+	line-height: var(--sc-leading-normal);
+	pointer-events: none;
+}
+:root:lang(ko) .omp-room-more {
+	line-height: var(--sc-leading-relaxed);
+}
+.omp-room-more > button {
+	pointer-events: auto;
 }
 .omp-room-line {
 	position: relative;

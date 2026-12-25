@@ -248,6 +248,14 @@ async fn snapshot_with(
             // of a hosted bot chat stayed open for good (#635). Use core release and check for viewers there.
             if win == super::peer::HOST {
                 entry["webEdits"] = json!("unreported");
+            } else if win < 0 {
+                // A paired page may have no socket to be asked over: the core releases its tab too, unless one of its
+                // live connections named unsaved Files edits there.
+                let edits = crate::web::router::window_of(win)
+                    .map_or("unreported", |(host, device)| {
+                        crate::web::router::file_edits(host, &device, id).as_str()
+                    });
+                entry["webEdits"] = json!(edits);
             }
             if row["shared"] == true && row["device"].is_string() {
                 entry["viewing"] = json!(true);
@@ -389,7 +397,12 @@ pub(super) fn push(id: u64, item: &Value) {
     let mut activity = item["activity"].clone();
     super::spawn(async move {
         let Some(ctx) = ctx_of(DESKTOP) else { return };
-        if refresh(&ctx).await.is_err() {
+        let fresh = refresh(&ctx).await.is_ok();
+        if activity["type"] == "askHeld" {
+            route_held(&ctx, &activity).await;
+            return;
+        }
+        if !fresh {
             return;
         }
         if let Some(tab) = activity["tabId"].as_str().map(str::to_owned)
@@ -405,6 +418,26 @@ pub(super) fn push(id: u64, item: &Value) {
             }
         }
     });
+}
+
+/// A question of a run another session started (`askHeld`) waits off every window until agentctl says whose it is: the
+/// bot whose chat sent that message holds it, or the owner gets it as any other ask. No decision (agentctl down, a
+/// failure) is the owner's too: a held question nobody was told of would keep its session waiting without end.
+async fn route_held(ctx: &Ctx, activity: &Value) {
+    let (Some(tab), Some(request)) = (activity["tabId"].as_str(), activity["requestId"].as_str())
+    else {
+        return;
+    };
+    let origin = serde_json::from_value(activity["origin"].clone()).unwrap_or_default();
+    let chat = runtime::held_ask_chat(PORT, tab, request, &origin)
+        .await
+        .unwrap_or_default();
+    if let Err(error) = ctx.route_ask(tab, request, chat, false).await {
+        eprintln!(
+            "[agent-control] could not route a question: {}",
+            error.message
+        );
+    }
 }
 
 // Desktop callbacks run as separate hub jobs. Keep the calling lane's
@@ -572,6 +605,30 @@ async fn desktop_snapshot_preserves_retry_timestamps_in_the_control_host() {
     }
 }
 
+/// A question held for agentctl always gets a decision: with no bot to take it, the owner's windows show it.
+#[tokio::test]
+async fn a_held_question_no_bot_takes_goes_to_the_owner() {
+    use super::state::{Kinds, Routed};
+    let (_dir, ctx) = super::desktop_resume::test_desktop();
+    let request = json!({"type":"extension_ui_request","id":"q","method":"ask","questions":[]});
+    ctx.with(|p| {
+        let seq = p.entry("held").unwrap().seq;
+        let kinds = Kinds::of(&json!({"blocking":true}));
+        Ctx::hold_request(p, seq, &request, kinds, &Value::Null, None);
+        p.routed.insert("q".into(), Routed::Deciding);
+    });
+    push(
+        DESKTOP,
+        &json!({"k":"announce","activity":{"type":"askHeld","tabId":"held","requestId":"q",
+        "origin":{"session":"gone","mark":null}}}),
+    );
+    for _ in 0..50 {
+        crate::hub::run_here();
+        tokio::task::yield_now().await;
+    }
+    assert!(ctx.with(|p| !p.routed.contains_key("q")));
+}
+
 #[tokio::test]
 async fn restored_worker_reports_to_the_current_owner_of_the_saved_home() {
     use super::state::Entry;
@@ -736,4 +793,72 @@ async fn a_worker_is_ended_only_as_the_tab_its_processes_belong_to() {
         assert_eq!(answer.unwrap(), json!(ended), "{args}");
     }
     ctx.name_lane("held", None);
+}
+
+/// A device that joins a turn already running is told how long it has run, with no page event since it began: the
+/// clock the pool kept from that event read a silent turn as just started on the device.
+#[tokio::test]
+async fn a_device_that_joins_a_silent_turn_hears_its_real_age() {
+    let (_dir, ctx) = super::desktop_resume::test_desktop();
+    let began = momo_base::clock::now_ms() as i64 - 20_000;
+    ctx.with(|p| {
+        p.now = began;
+        let run = &mut p.entry_mut("held").unwrap().tracking.run;
+        run.running = true;
+        run.turn = true;
+        run.since = Some(began);
+    });
+    let run = ctx.device_snapshot("held")["run"].clone();
+    assert!(run["elapsedMs"].as_i64().unwrap() >= 20_000, "{run}");
+}
+
+/// The boards read the closed children again on `prefs:changed` only: a child closed without it never moved to "now".
+#[tokio::test]
+async fn a_recorded_close_tells_every_window_to_read_the_list_again() {
+    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    let prefs = profile.path().join("prefs.json");
+    ctx.with(|p| p.desktop.as_mut().unwrap().inputs = json!({"prefs":prefs}));
+    let (shell, _shell, mut windows) = crate::server::Events::capture();
+    momo_base::ipc::pages::attach(shell);
+    let child = json!({"path":"/s/done.jsonl", "openedBySession":"parent", "closedAt":1.0});
+    stored::record(&ctx, &json!({"child":child})).unwrap();
+    let mut heard = Vec::new();
+    while let Ok(push) = windows.try_recv() {
+        let frame: Value = serde_json::from_slice(push.parts().0).unwrap();
+        heard.push(frame["data"].clone());
+    }
+    assert_eq!(
+        heard,
+        [json!({"channel":"prefs:changed","data":{"key":stored::CLOSED}})]
+    );
+}
+
+/// A paired page away from its socket hears no close request, so the core releases its tab itself.
+#[tokio::test]
+async fn a_tab_of_a_page_that_is_away_is_released_by_the_core() {
+    const WIN: i64 = -7_041;
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    let prefs = profile.path().join("prefs.json");
+    ctx.with(|p| {
+        p.desktop.as_mut().unwrap().inputs = json!({"prefs":prefs});
+        p.windows.entry(WIN).or_default();
+        let seq = p.next_seq();
+        let mut child =
+            super::state::Entry::new(seq, "child".into(), WIN, "agent".into(), "ready".into());
+        child.cwd = Some("/work".into());
+        p.entries.push(child);
+    });
+    let state = snapshot(&ctx).await.unwrap();
+    let rows = state["observed"].as_array().unwrap();
+    let row = |tab: &str| rows.iter().find(|v| v["row"]["tabId"] == tab).unwrap();
+    assert_eq!(row("child")["webEdits"], "unreported");
+    // A desktop window closes its own tab when asked.
+    assert!(row("held")["webEdits"].is_null());
+    let args = json!({"tabId":"child", "callerTabId":"held"});
+    assert_eq!(
+        callbacks::dispatch(&ctx, "release", &args).await.unwrap(),
+        true
+    );
+    assert!(ctx.with(|p| p.entry("child").is_none() && p.entry("held").is_some()));
 }

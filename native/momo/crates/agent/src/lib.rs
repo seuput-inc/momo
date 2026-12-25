@@ -17,8 +17,8 @@ pub mod usage;
 // The lower layers (`crates/base`, `crates/services`), under the names these modules used when
 // they were part of `momo-core`.
 use momo_base::{
-    clock, control, disk, fs, hex, http, hub, ipc, json, paths, ports, proxy, redact, run, server,
-    sha256_hex, sys, tailscale, yaml,
+    clock, control, disk, fs, hex, http, hub, ipc, json, paths, ports, private_profile, proxy,
+    redact, run, server, sha256_hex, sys, tailscale, yaml,
 };
 use momo_services::stock;
 

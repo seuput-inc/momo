@@ -15,7 +15,7 @@ pub(super) async fn bridge(
             serde_json::from_str(v.get()).map_err(Fault::internal)
         })
 }
-fn stock_command(kind: &str, c: &Value) -> Option<Value> {
+pub(super) fn stock_command(kind: &str, c: &Value) -> Option<Value> {
     let fields: &[&str] = match kind {
         "steer_subagent" => &["subagentId", "message"],
         "get_turn_edits" | "get_session_mcp" => &[],
@@ -214,11 +214,20 @@ impl Session<'_> {
         Ok(stock)
     }
 
-    async fn goal(&self, c: &Value) -> R<Value> {
+    /// Stock's goal rules (`tabCommands`), over the pool's own desktop connection.
+    async fn goal_rule(ctx: &Ctx, method: &'static str, params: Value) -> R<Value> {
+        let events = ctx
+            .with(|pool| pool.desktop.as_ref().map(|desktop| desktop.events.clone()))
+            .ok_or_else(super::super::no_desktop)?;
+        let reply = super::desktop_launch::request_with(events, method, params, None).await?;
+        serde_json::from_str(reply.result.get()).map_err(Fault::internal)
+    }
+
+    async fn goal(&self, ctx: &Ctx, c: &Value) -> R<Value> {
         let plan = if c["type"] == "get_goal" {
             json!({"kind":"action","action":"get"})
         } else {
-            probe("tabCommands.goalPlan", json!({"command":c})).await?
+            Self::goal_rule(ctx, "tabCommands.goalPlan", json!({"command":c})).await?
         };
         let mut result = match plan["kind"].as_str() {
             Some("action") => {
@@ -240,7 +249,8 @@ impl Session<'_> {
         let objective = plan["kind"] == "objective";
         let mut fresh = false;
         if objective {
-            let current = probe("tabCommands.goalState", json!({"result":result})).await?;
+            let current =
+                Self::goal_rule(ctx, "tabCommands.goalState", json!({"result":result})).await?;
             let mut next = json!({"objective":plan["objective"]});
             if current["state"]["enabled"] == true {
                 if let Some(v) = plan.get("tokenBudget") {
@@ -266,7 +276,8 @@ impl Session<'_> {
             self.ask("modes.goal_set_time_limit", json!({"minutes":minutes}))
                 .await?;
         }
-        let mut view = probe("tabCommands.goalState", json!({"result":result})).await?;
+        let mut view =
+            Self::goal_rule(ctx, "tabCommands.goalState", json!({"result":result})).await?;
         if objective {
             if self.state().await?["isStreaming"] != true {
                 self.send(json!({"type":"prompt","message":plan["message"],"streamingBehavior":"followUp"})).await?;
@@ -426,7 +437,7 @@ pub(super) async fn dispatch(
             }
             .await
         }
-        "get_goal" | "set_goal" => s.goal(c).await,
+        "get_goal" | "set_goal" => s.goal(ctx, c).await,
         "get_active_tools" => s.tools().await,
         "get_provider_accounts" => s.accounts(c).await,
         "logout" => {

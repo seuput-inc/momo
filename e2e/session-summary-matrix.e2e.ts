@@ -32,6 +32,16 @@ import {
 const CAPTURES = process.env.MOMO_SUMMARY_MATRIX;
 const ONLY = process.env.MOMO_SUMMARY_MATRIX_ONLY?.split(",").map(item => item.trim());
 const SETTLE = 15_000;
+/**
+ * A case's own step (a turn starts or ends), not one of its checks. On a runner without a GPU every page of A can stop
+ * answering at once for a while (44 s in run 51807905693) and then go on: the step outlasts that, the rows are still
+ * held to `SETTLE`.
+ */
+const TURN_STEP = 60_000;
+
+// Three app windows and the phone paint running rows at once. Keep the action trace and DOM snapshots without a picture
+// of every frame, as remote-host-family.e2e.ts does.
+if (process.platform === "win32") test.use({ trace: { mode: "retain-on-failure", screenshots: false } });
 
 type Signal = "running" | "waiting" | "error" | "none";
 
@@ -295,6 +305,12 @@ test("a session's row says the same on this computer, a paired computer and the 
 						timeout: 1000,
 					});
 				}).toPass({ timeout: 30_000 });
+				// B works in a session of its own too, so closing its view below leaves it a tab: a start tab nobody wrote to
+				// goes as the view opens, and closing the last tab closes the window.
+				const own = (await tabsOf(b)).find(tab => tab.active)?.tabId ?? "";
+				expect(own).not.toBe("");
+				await runCommand(b, own, { type: "prompt", message: "B's own work" });
+				await answered(b, own);
 				await b.locator(`${paired.scope} [data-device-session=${cssString(row.path)}]`).click();
 				const focused = () =>
 					b.evaluate(
@@ -318,7 +334,13 @@ test("a session's row says the same on this computer, a paired computer and the 
 						{ timeout: 30_000 },
 					)
 					.toBe(2);
-				await b.evaluate(id => window.omp.tabs.close(id), view);
+				// Closed as a person closes it. A close sent past the page leaves the view in the page's own tabs, and the
+				// tab reopened below then closes as a second copy of its session (`tab-strip-sync.ts`).
+				const viewed = () => tabsOf(b).then(tabs => tabs.some(item => item.tabId === view));
+				await expect(async () => {
+					if (await viewed()) await b.keyboard.press("ControlOrMeta+w");
+					await expect.poll(viewed, { timeout: 3_000 }).toBe(false);
+				}).toPass({ timeout: 30_000 });
 				await a.evaluate(id => window.omp.tabs.close(id), tab);
 				await expect
 					.poll(
@@ -483,11 +505,11 @@ test("a session's row says the same on this computer, a paired computer and the 
 		};
 		const startTurn = async (session: Session) => {
 			if (!(await turnRunning(session))) await say(session, "fixture running");
-			await expect.poll(() => turnRunning(session), { timeout: 20_000 }).toBe(true);
+			await expect.poll(() => turnRunning(session), { timeout: TURN_STEP }).toBe(true);
 		};
 		const endTurn = async (session: Session) => {
 			if ((await tabOf(session))?.status === "running") await shell(session, "fixture:finish");
-			await expectReady(session.page, session.tabId, 20_000);
+			await expectReady(session.page, session.tabId, TURN_STEP);
 		};
 		const startSubagents = (session: Session) => shell(session, "fixture:subagents");
 		const finishSubagent = (session: Session, id: "sa-explore" | "sa-nested") =>

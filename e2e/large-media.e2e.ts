@@ -142,9 +142,25 @@ for (const engine of ENGINES)
 			ranged.length = 0;
 			await card.getByRole("button", { name: /^Play / }).tap();
 			const player = card.locator("video");
-			await expect
-				.poll(() => player.evaluate(element => (element as HTMLVideoElement).currentTime), { timeout: 30_000 })
-				.toBeGreaterThan(0);
+			try {
+				await expect
+					.poll(() => player.evaluate(element => (element as HTMLVideoElement).currentTime), { timeout: 30_000 })
+					.toBeGreaterThan(0);
+			} catch (error) {
+				// Which side stopped: the browser's media stack (its error and state), or an answer it was given.
+				const state = await player
+					.evaluate(element => {
+						const media = element as HTMLVideoElement;
+						const { networkState, readyState, paused, duration } = media;
+						const failed = media.error && { code: media.error.code, message: media.error.message };
+						return JSON.stringify({ networkState, readyState, paused, duration, error: failed });
+					})
+					.catch(reason => `no player: ${String(reason)}`);
+				const asked = host.proxy.requestLog().split("\n");
+				const blobs = asked.filter(line => line.includes("/blob/")).join("\n");
+				await test.info().attach("video-player.txt", { body: `${kind} ${state}\n${blobs}` });
+				throw error;
+			}
 			await captureTo(CAPTURES, phone, `${engine.name}-video-playing`);
 			await player.evaluate(element => {
 				const media = element as HTMLVideoElement;

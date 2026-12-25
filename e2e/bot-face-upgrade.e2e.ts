@@ -19,6 +19,12 @@ test("a legacy profile keeps its bot identities, template setup and original fil
 		{ id: "bot-old-managed", name: "Courier", folder: path.join(home, ".omp", "bots", "courier") },
 		{ id: "bot-old-custom", name: "Scout", folder: path.join(parent, "my-artwork") },
 	];
+	// A bot an older Momo made in ~/.omp/bots moves, whole, to ~/.momo/bots at an idle bot pass (`relocate_legacy`,
+	// agentctl/service/work/bot_move.rs); a folder the owner picked never moves.
+	const settled: Record<string, string> = {
+		"bot-old-managed": path.join(home, ".momo", "bots", "courier"),
+		"bot-old-custom": path.join(parent, "my-artwork"),
+	};
 	const png = Buffer.from(
 		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
 		"base64",
@@ -48,9 +54,20 @@ test("a legacy profile keeps its bot identities, template setup and original fil
 				const face = row.locator(`[data-bot-face="${bot.id}"]`);
 				await expect(face).toBeVisible();
 				const sourceSha256 = await digest(original);
-				const copySha256 = await digest(path.join(bot.folder, "picture.png"));
+				const folder = async () => {
+					const state = await page.evaluate(() => window.omp.bots.command({ action: "get" }));
+					return state.bots.find(entry => entry.id === bot.id)?.folder ?? "";
+				};
+				if (restart) await expect.poll(folder, { timeout: 60_000 }).toBe(settled[bot.id]);
+				let copySha256 = "";
+				// The pass may move the folder between the two reads.
+				await expect
+					.poll(async () => {
+						copySha256 = await digest(path.join(await folder(), "picture.png")).catch(() => "");
+						return copySha256;
+					})
+					.toBe(before);
 				expect(sourceSha256).toBe(before);
-				expect(copySha256).toBe(before);
 				evidence.push({
 					stage: restart ? "reopened" : "upgrade",
 					botId: bot.id,
@@ -60,6 +77,7 @@ test("a legacy profile keeps its bot identities, template setup and original fil
 				});
 			}
 			if (restart) {
+				await expect(fs.stat(path.join(home, ".omp", "bots", "courier"))).rejects.toThrow("ENOENT");
 				await test
 					.info()
 					.attach("legacy-face-reopened", { body: await page.screenshot(), contentType: "image/png" });

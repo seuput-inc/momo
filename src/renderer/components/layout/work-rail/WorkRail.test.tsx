@@ -7,6 +7,7 @@ import { PHONE_QUERY } from "../../../hooks/shell-queries";
 import { useRailHoldsWorkers } from "../../../hooks/use-panel-holds-work";
 import { resetShellModeForTests } from "../../../hooks/use-shell-mode";
 import { I18nProvider } from "../../../lib/i18n";
+import { useAgentReviewStore } from "../../../stores/agent-review";
 import { useTabsStore } from "../../../stores/tabs";
 import { useTodoStore } from "../../../stores/todo";
 import { useUiStore } from "../../../stores/ui";
@@ -694,6 +695,26 @@ describe("WorkRail: its own width is the one switch, on a phone and a desktop al
 		await resizeRail(480);
 		expect(part("agents")?.textContent).toBe("Agents 1");
 		expect(railHoldsWorkers).toBe(true);
+	});
+
+	it("asks for the sessions this one opened while it draws nothing, and shows once one is at work", async () => {
+		// A phone viewing a desktop's session holds no tab of the sessions its agent opened: only this list names them,
+		// and nothing else asks for it before the rail shows.
+		asPhone();
+		const commandForTab = vi.fn(async (_tabId: string, _command: { type: string }) => ({
+			success: true,
+			data: { items: [{ tabId: "c1", title: "Fix the upload", state: "running", answer: "" }] },
+		}));
+		Reflect.set(window.omp.rpc, "commandForTab", commandForTab);
+		try {
+			await mount();
+			expect(commandForTab).toHaveBeenCalledWith("t1", { type: "agent_control_review" });
+			expect(part("agents")?.textContent).toBe("Agents 1");
+			expect(opener()).not.toBeNull();
+		} finally {
+			Reflect.deleteProperty(window.omp.rpc, "commandForTab");
+			useAgentReviewStore.getState().reset();
+		}
 	});
 
 	it("says a failing check or a port on the line when it has nothing else to say", async () => {

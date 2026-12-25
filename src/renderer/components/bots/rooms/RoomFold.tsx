@@ -1,18 +1,21 @@
 /**
  * What one bot writes to another in a room, under a thin rule down its left. While it is being written it is one line
  * (`RoomWriting`), so the room does not grow and shrink with it; posted, it is folded to its first lines when it is
- * longer than those (`RoomFold`). The lines are counted as they are laid out, so a narrow window folds what a wide one
- * shows whole.
+ * longer than those (`RoomFold`), with Show more at the end of the last. The lines are counted as they are laid out, so
+ * a narrow window folds what a wide one shows whole.
  */
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { markdownPlainText } from "../../../lib/markdown-plain";
 import { LinkButton } from "../../common";
 
-/** A post of more lines than this is folded to as many. */
-export const FOLD_LINES = 3;
+/** A post of more lines than this is folded to as many (`.omp-room-fold` in components.css clamps at the same). */
+export const FOLD_LINES = 2;
 
-/** The laid out lines of `box`'s words, counted no further than `max`; null where nothing is laid out. */
+/**
+ * The laid out lines of `box`'s words, counted no further than `max`; null where nothing is laid out. A code block's
+ * bar is none of them: a folded post does not show it.
+ */
 function linesOf(box: HTMLElement, max: number): number | null {
 	if (box.clientWidth === 0 || !box.clientHeight) return null;
 	const words = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
@@ -21,6 +24,7 @@ function linesOf(box: HTMLElement, max: number): number | null {
 	let bottom = Number.NEGATIVE_INFINITY;
 	while (words.nextNode() && lines <= max) {
 		if (!words.currentNode.textContent?.trim()) continue;
+		if (words.currentNode.parentElement?.closest(".omp-code-header")) continue;
 		range.selectNodeContents(words.currentNode);
 		for (const rect of range.getClientRects()) {
 			// What starts above the middle of the line before it stands on that line.
@@ -69,10 +73,14 @@ export function RoomFold({ text, startOpen, children }: { text: string; startOpe
 	}, []);
 	return (
 		<div className="omp-room-aside" data-bot-room-aside>
-			<div className="omp-room-fold" data-folded={(long && !open) || undefined} id={id} ref={box}>
+			<div className="omp-room-fold omp-room-text" data-folded={(long && !open) || undefined} id={id} ref={box}>
 				{children}
 			</div>
-			{long && <FoldToggle controls={id} onToggle={() => setOpen(!open)} open={open} />}
+			{long && (
+				<div className={open ? undefined : "omp-room-more omp-room-text"}>
+					<FoldToggle controls={id} onToggle={() => setOpen(!open)} open={open} />
+				</div>
+			)}
 		</div>
 	);
 }

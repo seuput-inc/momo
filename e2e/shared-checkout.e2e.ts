@@ -4,8 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
-import { exitApp, launchApp, recordsOfType } from "./harness";
-import { openWorkBoard, workBoardPanel } from "./work-rail";
+import { exitApp, launchApp, recordsOfType, sessionRow } from "./harness";
+import { openWorkBoardZone } from "./work-rail";
 
 // Two sessions in one checkout (src/main/checkout-peers.ts, bridge modes/checkout-peers.ts): main tells each about
 // the other, one agent's `git add -A` is refused by the guard and it stages its own file by name, the other session's
@@ -56,6 +56,12 @@ test.afterEach(async () => {
 	if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	expect(errors).toEqual([]);
 });
+
+/** Show a session from its sidebar row: one no person opened is off the tab strip, so out of ⌘2's reach (#70). */
+async function showSession(tabId: string): Promise<void> {
+	await (await sessionRow(page, tabId)).click();
+	await expect(page.locator(`.omp-session-pane[data-tab-id="${tabId}"]`)).toHaveAttribute("data-active", "true");
+}
 
 async function lastAnswer(tabId: string): Promise<string> {
 	const response = await page.evaluate(
@@ -129,7 +135,7 @@ test("one session's bulk stage is refused, it commits its own file, and the othe
 		/Wait for the answer/,
 	);
 	await expect.poll(() => lastAnswer(second), { timeout: 30_000 }).toBe(`Read the question report from ${first}.`);
-	await page.keyboard.press("ControlOrMeta+2");
+	await showSession(second);
 	const pane = page.locator(`.omp-session-pane[data-tab-id="${second}"]`);
 	await expect(pane.locator("[data-agent-mail='note']")).toHaveCount(1, { timeout: 15_000 });
 	await expect(pane.locator("[data-agent-mail='question']")).toContainText("Shall I run the formatter");
@@ -175,13 +181,13 @@ test("an edit of a file the other session changed carries the overlap notice onc
 	expect(reverse).toContain("Another session also changed files you changed");
 	expect(reverse).toMatch(/also changed: src\/a\.ts/);
 
-	await page.keyboard.press("ControlOrMeta+2");
+	await showSession(second);
 	// The board shows once the session has a todo list: it opens from the composer's work rail (#48), the side panel
 	// (open by itself on this wide window) closed first.
 	await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:todo" }), second);
 	await page.setViewportSize({ width: 1600, height: 900 });
-	await openWorkBoard(page);
-	const board = workBoardPanel(page);
+	// The board opens on a summary, one folded line a zone: the peers' own row is in Current work.
+	const board = await openWorkBoardZone(page, "current");
 	const peers = board.locator("[data-board-session='peers']");
 	await expect(peers).toContainText("1 session in this checkout · 2 shared files", { timeout: 15_000 });
 	await peers.click();

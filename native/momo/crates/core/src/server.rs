@@ -29,9 +29,11 @@ pub(crate) fn cancel_running_gh(tools: &crate::tools::Tools) -> bool {
 /// Every method the core serves.
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
-    crate::disk::history_usage::set_default_journals(
-        crate::agent::registry::default_profile_journal_dir,
-    );
+    crate::disk::history_usage::set_default_journals(|| {
+        crate::accounts::shared_registry()
+            .user_data()
+            .join("agent-journals")
+    });
     crate::run::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
     crate::gh::auth::natives::install(crate::gh::auth::natives::Natives {
         broadcast: crate::pages::broadcast,
