@@ -445,6 +445,8 @@ export interface RoomMessage {
 	turns: RoomTurn[];
 	/** Hand-offs from the owner's post to this one. */
 	hops: number;
+	/** The `seq` of the post its chain began with (its own for that one). */
+	root?: number;
 }
 
 /**

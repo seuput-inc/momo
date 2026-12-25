@@ -345,6 +345,7 @@ const room = z.object({
 				}),
 			),
 			hops: nat,
+			root: z.optional(nat),
 			attachments: z.optional(z.array(z.object({ name: text, path: text, mimeType: text, size: nat }))),
 		}),
 	),

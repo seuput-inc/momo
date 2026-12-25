@@ -8,8 +8,9 @@
  * - The posts, oldest first, the owner's on the right. Below them each member at work with its face, what it does
  *   (thinking, a tool by name, writing) and the text as it writes it (`room-live.ts`), each with a Stop of its own. A
  *   turn that ended without a post says why under the post that asked it.
- * - A bot's post that asks other bots says whom (`Ada → Rex`), under a rule and folded when it is long (`RoomFold`): work
- *   among bots stays apart from what the owner is told. The `@names` in any post are chips (`room-marks.tsx`); a click on
+ * - What a bot writes to other bots says to whom (`Ada → Rex`, `room-recipients.ts`), under a rule: one line while it
+ *   writes, then folded when it is long (`RoomFold`). Work among bots stays apart from what the owner is told, which is
+ *   always whole. The `@names` in any post are chips (`room-marks.tsx`); a click on
  *   one, or on a name behind the arrow, puts it in the box.
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
  * - The box (`RoomBox`) carries Stop for all of them while anyone answers.
@@ -43,15 +44,15 @@ import { memberDoing, useMemberRuns } from "./member-state";
 import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
 import { RoomDraftFiles, RoomFilesScope } from "./RoomDraftFiles";
-import { RoomFold } from "./RoomFold";
+import { RoomFold, RoomWriting } from "./RoomFold";
 import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useRoomDraft } from "./room-drafts";
 import { roomAnswering, useRoomAway } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
-import { mentionsIn, spokenText } from "./room-mentions";
+import { type OpenAsk, useOpened } from "./room-opened";
+import { askedBy, type Member, writingTo } from "./room-recipients";
 
 type Translate = ReturnType<typeof useT>;
-type Member = ReturnType<typeof roomMembers>[number];
 
 /** What a member's face is drawn from: its bot, else its id and name when this window lists no such bot. */
 const faceOf = (member: Member | undefined) => member?.bot ?? member;
@@ -130,10 +131,12 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tab }) => (tab && !bot.device ? [{ bot, tabId: tab.id }] : []));
 	const elsewhere = asking.filter(({ bot, tab }) => !tab || bot.device);
-	// One row for a member, however many posts asked it.
-	const open = new Map<string, RoomTurn>();
+	// One row for a member, however many posts asked it: it answers the oldest first.
+	const open = new Map<string, OpenAsk>();
 	for (const message of room.messages)
-		for (const turn of message.turns) if (turn.state === "asked") open.set(turn.bot, turn);
+		for (const turn of message.turns)
+			if (turn.state === "asked" && !open.has(turn.bot)) open.set(turn.bot, { message, turn });
+	const opened = useOpened(room.messages, open);
 	const written = [...open.keys()].map(bot => live[bot]?.text.length ?? 0).join();
 	const toEnd = useCallback(() => {
 		const box = scroller.current;
@@ -183,19 +186,23 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 										marks={marks}
 										members={everyone}
 										message={message}
+										startOpen={opened.startsOpen(message.id)}
 									/>
 								))}
 								{pending && (
 									<OwnerPost marks={marks} pending={{ room, files: pending.files }} text={pending.text} />
 								)}
-								{[...open.values()].map(turn => (
+								{[...open.values()].map(({ message, turn }) => (
 									<RoomWorking
 										bot={faceOf(everyone.find(member => member.id === turn.bot))}
 										key={turn.bot}
 										live={live[turn.bot]}
 										marks={marks}
+										onOpen={next => opened.setOpen(turn.bot, next)}
 										onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
+										open={opened.isOpen(turn.bot)}
 										run={runs.find(({ bot }) => bot.id === turn.bot)?.run ?? null}
+										to={writingTo(live[turn.bot]?.text ?? "", turn.bot, message, room.messages, everyone)}
 										turn={turn}
 									/>
 								))}
@@ -312,18 +319,6 @@ function OwnerPost({
 
 const TURN_KEY = { stopped: "stopped", failed: "failed", passed: "passed" } as const;
 
-/** Whom a bot's post asks, by name: the everyone address it wrote, else each member that got a question of it. */
-function askedBy(message: RoomMessage, members: readonly Member[]): string[] {
-	if (message.author === "owner" || message.turns.length === 0) return [];
-	const called = mentionsIn(
-		spokenText(message.text),
-		members.map(member => member.name),
-	);
-	const everyone = called.find(mention => mention.everyone);
-	if (everyone) return [everyone.name];
-	return message.turns.map(turn => members.find(member => member.id === turn.bot)?.name ?? turn.name);
-}
-
 function AskedNames({ names }: { names: readonly string[] }) {
 	const t = useT();
 	const put = useContext(RoomMention);
@@ -357,11 +352,14 @@ const RoomPost = memo(
 		members,
 		marks,
 		device,
+		startOpen,
 	}: {
 		message: RoomMessage;
 		members: readonly Member[];
 		marks: MarkdownMarks;
 		device: string | undefined;
+		/** Read once, as the post is first drawn. */
+		startOpen: boolean;
 	}) {
 		const t = useT();
 		const bot = faceOf(members.find(member => member.id === message.author));
@@ -406,7 +404,13 @@ const RoomPost = memo(
 									{formatTimeAgo(message.at)}
 								</span>
 							</p>
-							{asked.length > 0 ? <RoomFold text={message.text}>{words}</RoomFold> : words}
+							{asked.length > 0 ? (
+								<RoomFold startOpen={startOpen} text={message.text}>
+									{words}
+								</RoomFold>
+							) : (
+								words
+							)}
 						</div>
 					</div>
 				)}
@@ -442,6 +446,9 @@ function RoomWorking({
 	live,
 	marks,
 	run,
+	to,
+	open,
+	onOpen,
 	onStop,
 }: {
 	turn: RoomTurn;
@@ -449,11 +456,21 @@ function RoomWorking({
 	live: LiveMember | undefined;
 	marks: MarkdownMarks;
 	run: SessionRun | null;
+	/** The bots its words are for, by name; none: they are for the owner. */
+	to: readonly string[];
+	/** Its words to other bots are shown whole. */
+	open: boolean;
+	onOpen: (open: boolean) => void;
 	/** Absent while the computer that keeps the group is away. */
 	onStop?: () => void;
 }) {
 	const t = useT();
 	const name = bot?.name ?? turn.name;
+	const words = live?.text ? (
+		<div className="omp-room-text">
+			<MarkdownRenderer content={live.text} marks={marks} streaming />
+		</div>
+	) : null;
 	return (
 		<article className="flex gap-2.5" data-bot-room-live={turn.bot} data-phase={live?.phase}>
 			{bot && (
@@ -462,6 +479,7 @@ function RoomWorking({
 			<div className="min-w-0 flex-1">
 				<div className="flex items-center gap-1.5 text-sc-sm">
 					<span className="min-w-0 truncate font-semibold">{name}</span>
+					{words && to.length > 0 && <AskedNames names={to} />}
 					{!run?.ask && <WorkingArc state="turn" />}
 					<span className="min-w-0 truncate text-sc-xs text-(--sc-text-muted)" data-bot-room-doing>
 						<LiveText state={live && !run?.ask ? "turn" : null} text={memberDoing(t, live, run)} />
@@ -476,10 +494,12 @@ function RoomWorking({
 						/>
 					)}
 				</div>
-				{live?.text && (
-					<div className="omp-room-text">
-						<MarkdownRenderer content={live.text} marks={marks} streaming />
-					</div>
+				{live?.text && to.length > 0 ? (
+					<RoomWriting onToggle={() => onOpen(!open)} open={open} text={live.text}>
+						{words}
+					</RoomWriting>
+				) : (
+					words
 				)}
 			</div>
 		</article>

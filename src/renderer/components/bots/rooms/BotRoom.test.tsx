@@ -788,11 +788,11 @@ describe("whom a post is for", () => {
 	});
 
 	it("folds only a long post of one bot to another", async () => {
-		const long = ["one", "two", "three", "four", "five", "six"].join("\n");
+		const long = ["one", "two", "three", "four"].join("\n");
 		await say([
 			post(1, "owner", long, [turn("ada", "replied")]),
 			post(2, "ada", long, [turn("rex", "replied")]),
-			post(3, "rex", "one\ntwo\nthree\nfour\nfive", [turn("ada", "replied")]),
+			post(3, "rex", "one\ntwo\nthree", [turn("ada", "replied")]),
 			post(4, "ada", long),
 		]);
 		const aside = $$("[data-bot-room-aside]").map(entry =>
@@ -806,6 +806,76 @@ describe("whom a post is for", () => {
 		expect(fold()).toBeNull();
 		await click(button("Show less"));
 		expect(fold()).not.toBeNull();
+	});
+});
+
+describe("what a bot is still writing", () => {
+	const LONG = "@Rex look\n\none\n\ntwo\n\nthree\n\nfour";
+	const by = (seq: number, author: string, text: string, root: number, turns: RoomTurn[]): RoomMessage => ({
+		...post(seq, author, text, turns),
+		root,
+	});
+	const show = (messages: RoomMessage[]) => draw(<BotRoom room={room({ messages, lastSeq: messages.length })} />);
+	const writes = (id: string, text: string) =>
+		live({ room: "r1", reset: true, live: [{ bot: id, tabId: id, phase: "writing", at: 0, text }] });
+	const row = (id: string) => $(`[data-bot-room-live="${id}"]`);
+	const line = (id: string) => row(id)?.querySelector("[data-bot-room-line]")?.textContent;
+	const to = (id: string) => row(id)?.querySelector("[data-bot-room-to]")?.textContent;
+	const ownerAsks = (state: RoomTurn["state"]) => by(1, "owner", "go", 1, [turn("ada", state)]);
+
+	it("is one line once it calls a bot, and three once it is posted", async () => {
+		await show([ownerAsks("asked")]);
+		await writes("ada", LONG);
+		expect(line("ada")).toBe("@Rex look one two three four");
+		expect(to("ada")).toBe("toRex");
+		expect(row("ada")?.querySelector("[data-bot-room-doing]")?.textContent).toContain("Writing");
+		await show([ownerAsks("replied"), by(2, "ada", LONG, 1, [turn("rex", "asked")])]);
+		expect(row("ada")).toBeNull();
+		expect($('[data-bot-room-post="2"] [data-folded]')).not.toBeNull();
+	});
+
+	it("stays open through its post when the owner opened it, and only that one", async () => {
+		await show([ownerAsks("asked")]);
+		await writes("ada", LONG);
+		await click(button("Show more"));
+		expect(line("ada")).toBeUndefined();
+		await writes("ada", `${LONG}\n\nfive`);
+		expect(row("ada")?.textContent).toContain("five");
+		expect(button("Show less")).toBeDefined();
+		const posted = [ownerAsks("replied"), by(2, "ada", LONG, 1, [turn("rex", "asked")])];
+		await show(posted);
+		expect($('[data-bot-room-post="2"] [data-bot-room-fold]')?.getAttribute("aria-expanded")).toBe("true");
+		// The next one starts as every other does.
+		await show([...posted, by(3, "owner", "again", 3, [turn("ada", "asked")])]);
+		await writes("ada", LONG);
+		expect(line("ada")).toBeDefined();
+	});
+
+	it("is whole while it is for the owner", async () => {
+		await show([ownerAsks("asked")]);
+		for (const text of ["one\n\ntwo\n\nthree\n\nfour", "see `@Rex", "see\n\n```\n@Rex", "mail a@Rex.dev"]) {
+			await writes("ada", text);
+			expect(row("ada")?.querySelector(".omp-room-text"), text).not.toBeNull();
+			expect(row("ada")?.querySelector("[data-bot-room-aside]"), text).toBeNull();
+			expect(to("ada"), text).toBeUndefined();
+		}
+	});
+
+	it("is one line from its first word when only a bot asked it", async () => {
+		const asked = [ownerAsks("replied"), by(2, "ada", "@Rex look", 1, [turn("rex", "asked")])];
+		await show(asked);
+		await writes("rex", "I looked");
+		expect(line("rex")).toBe("I looked");
+		expect(to("rex")).toBe("toAda");
+		// The owner asked Ada, which cannot ask Rex again: what it writes now is the report.
+		await show([
+			ownerAsks("replied"),
+			by(2, "ada", "@Rex look", 1, [turn("rex", "replied")]),
+			by(3, "rex", "@Ada done", 1, [turn("ada", "asked")]),
+		]);
+		await writes("ada", "Done, thanks to @Rex");
+		expect(row("ada")?.querySelector(".omp-room-text")).not.toBeNull();
+		expect(row("ada")?.querySelector("[data-bot-room-aside]")).toBeNull();
 	});
 });
 

@@ -3,6 +3,7 @@
  * post, two answers side by side, a hand-off, and two members answering now; `groupLive` is what `bots:roomLive` pushes
  * of them. `&groups=many`: five more groups, one per number of members, and the work of all of them at hand.
  * `&work=<needs_you,working,waiting,planned>`: Mina has that many more items of each, for a row of long counts.
+ * `&groups=talk`: the bots at work among themselves; Ada, writing to Rex, has posted it once the owner posts.
  */
 import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
@@ -11,6 +12,8 @@ import { moveHarnessFile } from "./harness-files";
 const ko = () => new URLSearchParams(location.search).get("lang") === "ko";
 /** More groups than one, each with another number of members. */
 const many = () => new URLSearchParams(location.search).get("groups") === "many";
+/** Bots writing to each other: long, short and still being written, beside what they tell the owner. */
+const talk = () => new URLSearchParams(location.search).get("groups") === "talk";
 const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 const bot = (id: string, name: string, specialty: string, over: Partial<Bot> = {}): Bot => ({
@@ -158,6 +161,59 @@ function groupRoom(): Room {
 	};
 }
 
+/** What Ada writes to Rex and what Rex writes to the owner. */
+function talkWords(): Record<"ada" | "rex", string> {
+	return ko()
+		? {
+				ada: "@렉스 휴대폰 화면을 한 번 더 봐 주세요. 멤버 목록 간격을 고쳤고, 확인할 곳은 세 군데예요.\n\n1. 390px에서 이름이 잘리지 않는지\n2. 어두운 테마에서 구분선이 보이는지\n3. 답하는 중에 화면이 튀지 않는지\n\n고친 파일은 `RoomPanel.tsx` 하나예요. 문제가 없으면 미나에게 넘길게요.",
+				rex: "검토를 마쳤어요. 막는 문제는 없어요.\n\n- 봇마다 전용 스레드를 써서 홈 채팅이 섞이지 않아요\n- 같은 봇끼리 되풀이해 부르지 않아요\n- 휴대폰 화면도 확인했어요\n\n남은 일은",
+			}
+		: {
+				ada: "@Rex please look at the phone once more. I fixed the member list's spacing, and there are three things to check.\n\n1. No name is cut at 390px\n2. The rule shows in the dark theme\n3. Nothing jumps while a bot answers\n\nOnly `RoomPanel.tsx` changed. If it holds, I hand it to Mina.",
+				rex: "The review is done. Nothing blocks it.\n\n- Each bot has its own thread, so home chats stay clean\n- No two bots keep calling each other\n- The phone is checked too\n\nWhat is left is",
+			};
+}
+
+function talkMessages(): RoomMessage[] {
+	const [ada, rex, mina] = groupBots();
+	const say = ko();
+	const [asks, , handsOn] = groupRoom().messages;
+	const turn = (of: Bot, state: "asked" | "replied") => ({ bot: of.id, name: of.name, state, at: at(2) });
+	const done = posted.length > 0;
+	return [
+		{ ...asks, root: 1, turns: [turn(ada, "replied"), turn(rex, "asked")] },
+		{ ...handsOn, seq: 2, root: 1 },
+		{
+			...handsOn,
+			id: "m3-short",
+			seq: 3,
+			at: at(4),
+			author: mina.id,
+			name: mina.name,
+			text: say
+				? `@${ada.name} 순서를 확인했어요. 세 플랫폼 검사가 끝나면 바로 올릴 수 있어요.`
+				: `@${ada.name} the order holds. It can ship as soon as the three platform checks finish.`,
+			turns: [turn(ada, done ? "replied" : "asked")],
+			hops: 2,
+			root: 1,
+		},
+		...(done
+			? [
+					{
+						...handsOn,
+						id: "m4-posted",
+						seq: 4,
+						at: at(0),
+						text: talkWords().ada,
+						turns: [turn(rex, "asked")],
+						hops: 3,
+						root: 1,
+					},
+				]
+			: []),
+	];
+}
+
 /** The members' items, of two projects and of none. */
 function groupItems(): Item[] {
 	const say = ko();
@@ -297,7 +353,7 @@ function moreRooms(room: Room): Room[] {
 
 export function groupState(): BotsState {
 	const room = groupRoom();
-	const messages = [...room.messages, ...posted];
+	const messages = [...(talk() ? talkMessages() : room.messages), ...posted];
 	return {
 		bots: groupBots(),
 		items: groupItems(),
@@ -306,6 +362,18 @@ export function groupState(): BotsState {
 }
 
 export function groupLive(): RoomLive {
+	if (talk())
+		return {
+			room: "room-release",
+			reset: true,
+			live: (["ada", "rex"] as const).map(bot => ({
+				bot,
+				tabId: `room-${bot}`,
+				phase: "writing",
+				at: 0,
+				text: talkWords()[bot],
+			})),
+		};
 	const text = ko()
 		? "남은 일은 두 가지예요.\n\n1. 휴대폰에서 멤버 고르기 간격 맞추기\n2. 빈 방 화면의"
 		: "Two things are left.\n\n1. Spacing of the member list on a phone\n2. The empty room's";
