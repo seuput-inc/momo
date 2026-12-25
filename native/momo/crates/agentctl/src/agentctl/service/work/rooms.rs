@@ -140,11 +140,12 @@ fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
         ));
     }
     if leads(bot) && members.len() > 1 {
-        lines.push(format!(
+        lines.push(
             "You lead: do your own part yourself, and give a part that fits another member's role to it by writing \
-             @its name and the task in your answer. What a member posts without an @name comes to you by itself, its \
-             answer to you too. What you post without an @name is for the owner and asks nobody."
-        ));
+             @its name and the task in your answer. A member's answer, and anything else it posts without an @name, \
+             comes to you by itself. What you post without an @name is for the owner and asks nobody."
+                .to_owned(),
+        );
     } else if let Some(lead) = members
         .iter()
         .find(|member| leads(member) && member.id != bot.id)

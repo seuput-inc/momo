@@ -725,3 +725,15 @@ it("deduplicates items already closed in itemsPage against a stale itemsFeed and
 	await vi.waitFor(() => expect(useBotsStore.getState().state.items).toHaveLength(0));
 	expect(feedRequests.at(-1)).toEqual({ since: undefined });
 });
+
+it("puts a project's picture before its name, and nothing on a row without one", async () => {
+	item.project = "Shop front";
+	publish();
+	await mount();
+	const badge = document.querySelector("[data-bot-item-project]");
+	expect(badge?.firstElementChild?.hasAttribute("data-item-project-mark")).toBe(true);
+	expect(badge?.lastElementChild?.textContent).toBe("Shop front");
+	delete item.project;
+	await act(async () => publish());
+	expect(document.querySelector("[data-bot-item-project], [data-item-project-mark]")).toBeNull();
+});

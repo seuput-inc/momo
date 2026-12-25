@@ -221,7 +221,7 @@ describe("bot groups", () => {
 		]);
 	});
 
-	it("adds its members' work up on its row, and says who answers beside it", async () => {
+	it("adds its members' work up on its row and never says who answers, as a bot's row", async () => {
 		const ada = bot("ada", "Ada", { workers: [worker("/s/w1")] });
 		const rex = bot("rex", "Rex");
 		const asked = { bot: "rex", name: "Rex", state: "asked" as const, at: "" };
@@ -241,9 +241,10 @@ describe("bot groups", () => {
 			["working", "1"],
 			["waiting", "2"],
 		]);
-		expect(row()?.querySelector("[data-bot-group-answering]")?.textContent).toBe("Answering");
+		// The counts alone, in a bot row's own box: nothing beside them takes their line.
+		expect(row()?.textContent).toBe("12");
 		await act(async () => useBotsStore.setState({ state: { bots: [rex], items: [], rooms: [room] } }));
-		expect(row()?.textContent).toBe("Rex answering");
+		expect(row()?.textContent).toBe("You: go");
 	});
 
 	it("keeps the person's order of the groups, a paired computer's too, over a restart", async () => {

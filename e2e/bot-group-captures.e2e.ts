@@ -4,6 +4,9 @@
  * answering at once beside its side panel (the group's items and its members; a phone's sheet), its `@` list, and the
  * group's and a bot's tabs in the strip (#1019); and, among six groups (`&groups=many`, #1028), their faces, work and
  * order, a long post between bots folded and whole, the group's model, one member's items; 1440×900 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
+ * `MOMO_BOT_GROUP_SHOTS` also gets the busy group's one line of counts and its tab beside a session's and an idle
+ * group's (#1034, `busy-*`), and what bots write to each other (`&groups=talk`, #1037, `talk-*`): one line while it is
+ * written, three once posted, and opened.
  * Behaviour is covered by `BotRoom.test.tsx` and `service/work/tests/rooms.rs`.
  */
 import * as fs from "node:fs/promises";
@@ -246,6 +249,142 @@ for (const theme of ["light", "dark"] as const)
 				await page.locator('[data-room-member="rex"] [data-room-member-items]').click();
 				await expect(list.locator("[data-inspector-open-item]")).toHaveCount(1);
 				await shot("member-items");
+			} finally {
+				await context.close();
+			}
+		});
+
+for (const theme of ["light", "dark"] as const)
+	for (const size of ["desktop", "mobile"] as const)
+		test(`a busy group's row and tab ${size} ${theme}`, async () => {
+			test.setTimeout(180_000);
+			if (!browser || !SHOTS) return;
+			const mobile = size === "mobile";
+			const context = await browser.newContext({
+				viewport: SIZES[size],
+				reducedMotion: "reduce",
+				deviceScaleFactor: 2,
+				hasTouch: mobile,
+			});
+			const page = await context.newPage();
+			const shot = async (view: string, clip?: { x: number; y: number; width: number; height: number }) => {
+				await page.waitForTimeout(400);
+				await page.screenshot({ path: path.join(SHOTS, `busy-${view}-${size}-${theme}.png`), clip });
+			};
+			const drawer = async () => {
+				if (mobile) await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
+			};
+			try {
+				await page.goto(
+					`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group&groups=many&work=1,7,2,2${mobile ? "&web=1" : "&platform=darwin"}`,
+				);
+				await page.locator("#root > *").first().waitFor({ timeout: 90_000 });
+				await page.evaluate(() => document.documentElement.setAttribute("data-gpu", "software"));
+				await drawer();
+				const row = page.locator('[data-bot-group="room-release"]');
+				await expect(row.locator("[data-bot-count]")).toHaveText(["1", "9", "3", "4"]);
+				const box = await page.locator("[data-bot-groups]").boundingBox();
+				if (!box) throw new Error("no groups");
+				await shot("sidebar", box);
+				await page.locator('[data-bot-group-row="room-1"]').click();
+				await drawer();
+				await page.locator('[data-bot-group-row="room-release"]').click();
+				await expect(page.locator("[data-bot-room]")).toBeVisible();
+				await shot("window");
+				await shot("tabs", { x: 0, y: 0, width: mobile ? 390 : 1200, height: mobile ? 56 : 38 });
+				if (!mobile) {
+					// The session's own chip at work, for the same spinner beside the group's.
+					await page.locator('[role="tab"][data-session-tab]').first().click();
+					await page.evaluate(() => {
+						const id = document
+							.querySelector('[role="tab"][data-session-tab][aria-selected="true"]')
+							?.getAttribute("data-session-tab");
+						if (id) window.__harness?.summaries.tab(id, { status: "running" });
+					});
+					await shot("tabs-session", { x: 0, y: 0, width: 1200, height: 38 });
+				}
+			} finally {
+				await context.close();
+			}
+		});
+
+for (const theme of ["light", "dark"] as const)
+	for (const size of ["desktop", "mobile"] as const)
+		test(`bots writing to each other ${size} ${theme}`, async () => {
+			test.setTimeout(180_000);
+			if (!browser || !SHOTS) return;
+			const mobile = size === "mobile";
+			const context = await browser.newContext({
+				viewport: SIZES[size],
+				reducedMotion: "reduce",
+				deviceScaleFactor: 2,
+				hasTouch: mobile,
+			});
+			const page = await context.newPage();
+			const room = page.locator("[data-bot-room]");
+			const writing = room.locator('[data-bot-room-live="ada"]');
+			const line = writing.locator("[data-bot-room-line]");
+			const shot = async (view: string) => {
+				await page.waitForTimeout(400);
+				await page.screenshot({ path: path.join(SHOTS, `talk-${view}-${size}-${theme}.png`) });
+			};
+			/** The rows of text the folded words of `post` show. */
+			const rows = (post: number) =>
+				room.locator(`[data-bot-room-post="${post}"] [data-folded]`).evaluate(box => {
+					const range = document.createRange();
+					range.selectNodeContents(box);
+					const { bottom } = box.getBoundingClientRect();
+					const middles = [...range.getClientRects()]
+						.filter(rect => rect.height > 0 && rect.height < 30)
+						.map(rect => rect.top + rect.height / 2)
+						.filter(middle => middle < bottom)
+						.sort((a, b) => a - b);
+					return middles.filter((middle, index) => index === 0 || middle - middles[index - 1] > 8).length;
+				});
+			const open = async () => {
+				await page.goto(
+					`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group&groups=talk${mobile ? "&web=1" : "&platform=darwin"}`,
+				);
+				await page.locator("#root > *").first().waitFor({ timeout: 90_000 });
+				await page.evaluate(() => document.documentElement.setAttribute("data-gpu", "software"));
+				if (mobile) await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
+				await page.locator("[data-bot-group-row]").click();
+				await expect(line).toContainText("휴대폰 화면을 한 번 더");
+			};
+			const post = async () => {
+				await room.locator("textarea").fill("좋아요, 이어서 해 주세요");
+				await room.locator("textarea").press(mobile ? "ControlOrMeta+Enter" : "Enter");
+				await expect(room.locator('[data-bot-room-post="4"]')).toBeVisible();
+				await expect(writing).toHaveCount(0);
+			};
+			try {
+				await open();
+				await expect(writing.locator("[data-bot-room-to]")).toHaveText(/렉스$/);
+				const height = (await line.boundingBox())?.height ?? 0;
+				expect(height).toBeGreaterThan(12);
+				expect(height).toBeLessThan(26);
+				// What Rex tells the owner is whole; a short post has nothing to open.
+				await expect(room.locator('[data-bot-room-live="rex"] [data-bot-room-aside]')).toHaveCount(0);
+				await expect(room.locator('[data-bot-room-post="3"] [data-bot-room-fold]')).toHaveCount(0);
+				expect(await rows(2)).toBe(3);
+				await shot("writing");
+				await post();
+				expect(await rows(4)).toBe(3);
+				await shot("posted");
+
+				// A press anywhere on the line opens it, the keyboard stays on its button, and its post stays open.
+				await open();
+				const at = await line.boundingBox();
+				if (!at) throw new Error("no line");
+				await page.mouse.click(at.x + 20, at.y + at.height / 2);
+				await expect(line).toHaveCount(0);
+				const fold = writing.locator("[data-bot-room-fold]");
+				await expect(fold).toHaveText("접기");
+				await expect(fold).toBeFocused();
+				await shot("writing-open");
+				await post();
+				await expect(room.locator('[data-bot-room-post="4"] [data-bot-room-fold]')).toHaveText("접기");
+				await shot("posted-open");
 			} finally {
 				await context.close();
 			}

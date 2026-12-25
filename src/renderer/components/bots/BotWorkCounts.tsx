@@ -1,13 +1,13 @@
 /**
  * What bots have at hand as icons with counts: what needs the person, waits for its merge, is worked on, waits and is
- * planned. A bot's sidebar row reads its own, a group's row and tab all of its members' together.
+ * planned. A bot's sidebar row reads its own, a group's row all of its members' together.
  */
 import { type ReactNode, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Bot } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { listedBotItems, useBotsStore } from "../../stores/bots";
-import { botWorkCounts, itemLive } from "./bot-view";
+import { botsLive, botWorkCounts } from "./bot-view";
 import { ItemStatusIcon, reviewName, statusName } from "./items/ItemStatusIcon";
 
 const WORK_ORDER = ["needs_you", "review", "working", "waiting", "planned"] as const;
@@ -49,9 +49,7 @@ export function useBotWork(bots: readonly Bot[]): BotWork {
 				return labels;
 			})
 			.join(" · ");
-		const live =
-			items.some(itemLive) || bots.some(bot => bot.workers?.some(worker => worker.state === "working") === true);
-		return { counts, active, live, label };
+		return { counts, active, live: botsLive(bots, items), label };
 	}, [bots, items, t]);
 }
 

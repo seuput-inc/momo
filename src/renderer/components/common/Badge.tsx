@@ -11,6 +11,7 @@
  * `size`: `sm` 20 px (default), `xs` 16 px for a mark inside a dense line (a folded header's waiting count, an
  * island's count). An icon child is drawn at 12 px. `truncate` lets a long badge (a path, a note) shrink with its
  * row and end in an ellipsis instead of pushing the row wider; say the whole text elsewhere (a `Tooltip` around it).
+ * `leading` puts a small mark (a project's picture) before the text, never cut with it.
  * DOM attributes (`data-*`, `title`, `aria-hidden`, `id`) reach the badge itself.
  */
 
@@ -53,6 +54,8 @@ export interface BadgeProps extends Omit<HTMLAttributes<HTMLSpanElement>, "child
 	size?: "xs" | "sm";
 	/** Shrink with the row and cut the text with an ellipsis. */
 	truncate?: boolean;
+	/** A mark of at most 14 px before the text. */
+	leading?: ReactNode;
 	children: ReactNode;
 }
 
@@ -62,6 +65,7 @@ export function Badge({
 	pulse,
 	size = "sm",
 	truncate,
+	leading,
 	className,
 	children,
 	...rest
@@ -71,7 +75,7 @@ export function Badge({
 			{...rest}
 			className={cx(
 				"inline-flex items-center rounded-full text-sc-2xs font-medium whitespace-nowrap [&_svg]:size-(--sc-icon-sm) [&_svg]:shrink-0",
-				size === "xs" ? "h-4 gap-0.5 px-1" : "h-5 gap-1.5 px-2",
+				size === "xs" ? "h-4 gap-0.5 px-1" : leading ? "h-5 gap-1 pr-2 pl-1" : "h-5 gap-1.5 px-2",
 				truncate ? "max-w-full min-w-0" : "shrink-0",
 				VARIANT_CLASSES[variant],
 				className,
@@ -83,6 +87,7 @@ export function Badge({
 					className={cx("size-1.5 shrink-0 rounded-full", pulse && "omp-pulse-dot", DOT_CLASSES[variant])}
 				/>
 			)}
+			{leading}
 			{truncate ? <span className="min-w-0 truncate">{children}</span> : children}
 		</span>
 	);
