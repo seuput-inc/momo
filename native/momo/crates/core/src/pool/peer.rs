@@ -1094,6 +1094,12 @@ async fn serve(
             schedule_reservation_id: None,
         },
     };
+    if rtab == crate::ipc::fs::ROOMS_TAB {
+        // The files of this computer's groups belong to no tab.
+        return crate::ipc::fs::serve_rooms(&method, params, wire.link, &caller, events)
+            .await
+            .map_err(Into::into);
+    }
     let key = (peer, rtab.to_owned());
     if method == "host.item.command" {
         item::wait_setup(&ctx, &key, wire.link, &params["command"]).await?;

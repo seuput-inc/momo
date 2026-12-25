@@ -273,6 +273,8 @@ export const botItemsEn: Record<string, string> = {
 	"bots.groups.members": "Members",
 	"bots.groups.memberSettings": "{name} settings",
 	"bots.groups.gone": "This group is gone",
+	"bots.groups.away": "{device} is offline. You can read what's here and write again once it's connected.",
+	"bots.groups.unread": "{count} unread",
 	"bots.groups.noPosts": "No messages yet",
 	"bots.groups.updateFailed": "Couldn't change the group",
 	"bots.groups.replies.all": "Everyone answers",
@@ -305,6 +307,10 @@ export const botItemsEn: Record<string, string> = {
 	"ipcError.room_full": "That's more bots than a group can hold.",
 	"ipcError.room_bot_unknown": "One of those bots is no longer listed. Pick the members again.",
 	"ipcError.room_bot_grouped": "One of those bots is already in another group. A bot is in one group at a time.",
+	"ipcError.room_bot_reach":
+		"One of the bots asked doesn't take messages from this computer. Allow it in that bot's settings.",
+	"ipcError.room_host_offline": "The computer that keeps this group is offline. Try again once it's connected.",
+	"ipcError.room_host_old": "The computer that keeps this group needs a newer Momo. Update Momo there first.",
 
 	"chat.botCards.hide": "Hide {kind} in chats",
 	"chat.botCards.hidden": "{kind}: hidden in chats.",
@@ -618,6 +624,8 @@ export const botItemsKo: Record<string, string> = {
 	"bots.groups.members": "멤버",
 	"bots.groups.memberSettings": "{name} 설정",
 	"bots.groups.gone": "이 그룹은 이제 없어요",
+	"bots.groups.away": "{device}: 오프라인이에요. 지난 대화는 볼 수 있고, 다시 연결되면 메시지를 보낼 수 있어요.",
+	"bots.groups.unread": "안 읽은 메시지 {count}개",
 	"bots.groups.noPosts": "아직 메시지가 없어요",
 	"bots.groups.updateFailed": "그룹을 바꾸지 못했어요",
 	"bots.groups.replies.all": "모두 답하기",
@@ -650,6 +658,11 @@ export const botItemsKo: Record<string, string> = {
 	"ipcError.room_full": "그룹에 넣을 수 있는 봇 수를 넘었어요.",
 	"ipcError.room_bot_unknown": "고른 봇 중에 이제 목록에 없는 봇이 있어요. 멤버를 다시 골라 주세요.",
 	"ipcError.room_bot_grouped": "고른 봇 중에 이미 다른 그룹에 든 봇이 있어요. 봇은 한 번에 한 그룹에만 들어가요.",
+	"ipcError.room_bot_reach":
+		"부른 봇 중에 이 컴퓨터의 메시지를 받지 않는 봇이 있어요. 그 봇의 설정에서 허용해 주세요.",
+	"ipcError.room_host_offline": "이 그룹이 있는 컴퓨터가 오프라인이에요. 다시 연결되면 시도해 주세요.",
+	"ipcError.room_host_old":
+		"이 그룹이 있는 컴퓨터의 Momo가 오래된 버전이에요. 그 컴퓨터의 Momo를 먼저 업데이트해 주세요.",
 
 	"chat.botCards.hide": "채팅에서 {kind} 숨기기",
 	"chat.botCards.hidden": "{kind}: 채팅에서 숨겼어요.",

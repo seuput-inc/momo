@@ -44,6 +44,7 @@ mod room_asked;
 mod room_files;
 pub mod room_runs;
 mod rooms;
+mod rooms_shared;
 mod schedule;
 pub(super) mod skills;
 #[cfg(test)]

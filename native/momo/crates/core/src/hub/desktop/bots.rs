@@ -82,7 +82,7 @@ pub(super) async fn request(
         items_feed::PEER_QUERY => {
             let revision = svc.bots.readers.relock().revision;
             let result = control
-                .items_answer_from(&params)
+                .items_answer_to(&params, &peer)
                 .await
                 .map_err(|e| service::fault_of(&e))?;
             if params["action"] == "itemsFeed" {
@@ -107,6 +107,12 @@ pub(super) async fn request(
             } else {
                 params["request"].clone()
             };
+            // What this computer's group members do right now goes to the link that shows the room, not to the device.
+            if !compact && request["action"] == "roomWatch" {
+                return crate::routines::room_feeds::watch_link(wire.link, &request)
+                    .then(|| json!({}))
+                    .ok_or_else(invalid);
+            }
             command(
                 &control,
                 &svc.profile,
@@ -159,8 +165,16 @@ pub(super) fn reserve_requests(
     ))
 }
 
-fn reservation(request: &Value, wire: &str) -> Option<(String, bool)> {
+/// The ledger's id for the work `request` starts, and whether the same id may come again. `asks`: how many of this
+/// computer's bots a post in one of its groups asks.
+fn reservation(request: &Value, wire: &str, asks: u64) -> Option<(String, bool)> {
     let logical_id = match request["action"].as_str()? {
+        // The room posts one message id once, so a post sent again is the same charge. Other words or members with it
+        // are another post.
+        "roomPost" if asks > 0 => {
+            let post = request["messageId"].as_str().filter(|id| !id.is_empty());
+            post.map(|post| json!([post, request["text"], asks]).to_string())
+        }
         "item" if request.get("answer").is_some() => item_request_key(request),
         "roomAsk" => request["mailId"]
             .as_str()
@@ -186,7 +200,8 @@ fn reservation(request: &Value, wire: &str) -> Option<(String, bool)> {
             key.push(json!("whole"));
         }
         let hash = momo_base::sha256_hex(key.to_string().as_bytes());
-        (format!("bot:{hash}"), request["action"] == "item")
+        let again = matches!(request["action"].as_str(), Some("item" | "roomPost"));
+        (format!("bot:{hash}"), again)
     } else {
         (wire.to_owned(), false)
     })
@@ -214,10 +229,18 @@ async fn command(
     // to any key the client put in the bot command.
     let create_key = (!compact && request["action"] == "create")
         .then(|| momo_base::sha256_hex(json!([peer, wire]).to_string().as_bytes()));
-    let charge = reservation(&request, wire);
+    let asks = if !compact && request["action"] == "roomPost" {
+        // Refused before it is charged.
+        control
+            .room_asks_here(&request, peer, name)
+            .map_err(|e| service::fault_of(&e))?
+    } else {
+        1
+    };
+    let charge = reservation(&request, wire, asks);
     let mut refund = None;
     if let Some((id, replay)) = &charge
-        && reserve(profile, peer, id, *replay)?
+        && reserve_requests(profile, peer, id, asks, *replay)?
     {
         refund = Some(id);
     }

@@ -253,6 +253,8 @@ pub struct HostCopy {
     rows: Rows,
     feed: Option<Feed>,
     feed_dirty: bool,
+    /// Its groups as this computer shows them (`rooms_shared::from_host`); None: it shares none (an older Momo).
+    pub rooms: Option<Vec<Value>>,
 }
 
 /// Paired hosts' last genuine v1 rows and compact feeds, read offline after a relaunch.
@@ -279,6 +281,9 @@ impl Copies {
                 let feed = entry
                     .get_mut("feed")
                     .and_then(|v| serde_json::from_value(v.take()).ok());
+                let rooms = entry
+                    .get_mut("rooms")
+                    .and_then(|v| serde_json::from_value(v.take()).ok());
                 let text = |key: &str| entry.get(key)?.as_str().map(str::to_owned);
                 Some((
                     text("device")?,
@@ -289,6 +294,7 @@ impl Copies {
                         rows: Rows::of(entry.get("state")?),
                         feed,
                         feed_dirty: false,
+                        rooms,
                     },
                 ))
             })
@@ -403,6 +409,9 @@ impl Copies {
                 if let Some(feed) = &copy.feed {
                     entry["feed"] = json!(feed);
                 }
+                if let Some(rooms) = &copy.rooms {
+                    entry["rooms"] = json!(rooms);
+                }
                 entry
             })
             .collect();
@@ -461,6 +470,7 @@ impl Copies {
             copy.rows = Rows::of(state);
             if change["legacyOnly"] == true {
                 copy.feed = None;
+                copy.rooms = None;
             }
             self.save();
             return true;
@@ -513,6 +523,7 @@ impl Copies {
                 copy.name = name.to_owned();
                 copy.online = online;
                 copy.rows.bots = rows_of(reply.get("bots"), Kind::Bots);
+                copy.rooms = super::rooms_shared::from_host(reply.get("rooms"), device);
                 copy.feed = Some(Feed {
                     version: version.to_owned(),
                     open,
@@ -565,10 +576,14 @@ impl Copies {
     pub fn cached(&self, device: &str, legacy: bool) -> Option<Value> {
         let copy = self.host(device)?;
         if !legacy && let Some(feed) = &copy.feed {
-            return Some(json!({"feed": {
+            let mut seed = json!({
                 "protocol": 2, "kind": "seed", "version": feed.version, "counts": feed.counts,
                 "open": feed.open.values().collect::<Vec<_>>(), "bots": values(&copy.rows.bots)
-            }}));
+            });
+            if let Some(rooms) = &copy.rooms {
+                seed["rooms"] = json!(rooms);
+            }
+            return Some(json!({ "feed": seed }));
         }
         (!copy.version.is_empty())
             .then(|| json!({"legacy":{"version":copy.version,"state":copy.rows.state()}}))
@@ -603,6 +618,28 @@ impl Copies {
                     || copy.rows.has(kind, id)
             })
             .map(|(device, _)| device.clone())
+    }
+
+    /// Every host's groups: the host's id, its name and the group.
+    pub fn rooms(&self) -> impl Iterator<Item = (&str, &str, &Value)> {
+        self.hosts.iter().flat_map(|(device, copy)| {
+            let rooms = copy.rooms.iter().flatten();
+            rooms.map(move |room| (device.as_str(), copy.name.as_str(), room))
+        })
+    }
+
+    /// The group `id` of the host `device`.
+    pub fn room(&self, device: &str, id: &str) -> Option<&Value> {
+        let rooms = self.host(device)?.rooms.as_ref()?;
+        rooms.iter().find(|room| room["id"] == id)
+    }
+
+    /// The host of the bot `id` and its name.
+    pub fn named(&self, id: &str) -> Option<(String, String)> {
+        self.hosts.iter().find_map(|(device, copy)| {
+            let (_, bot) = copy.rows.bots.iter().find(|(known, _)| known == id)?;
+            Some((device.clone(), bot["name"].as_str()?.to_owned()))
+        })
     }
 
     /// The copy of paired host `device`.

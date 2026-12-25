@@ -92,9 +92,6 @@ impl AgentControl {
         let Some(list) = request["attachments"].as_array().filter(|l| !l.is_empty()) else {
             return Ok(Vec::new());
         };
-        if list.len() > FILES_MAX {
-            return fail(format!("A post carries at most {FILES_MAX} files."));
-        }
         let paths: Option<Vec<String>> = list
             .iter()
             .map(|file| file["path"].as_str().map(str::to_owned))

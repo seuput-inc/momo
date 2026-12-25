@@ -37,7 +37,7 @@ import { type MouseEvent, useEffect, useRef, useState } from "react";
 import {
 	type IpcFsFilePreviewCountKind,
 	type IpcFsFilePreviewResult,
-	ROOM_FILES_TAB,
+	isRoomFilesTab,
 } from "../../../../shared/ipc-types";
 import { useNearViewport } from "../../../hooks/use-near-viewport";
 import { idleChunk } from "../../../lib/chunk-load";
@@ -354,7 +354,7 @@ function FileCardBody({
 	const kind = state.status === "ready" ? state.kind : pathKind;
 	const dir = kind === "folder";
 	// Where Momo keeps a group's file says nothing to the person.
-	const place = runtimeTabId === ROOM_FILES_TAB ? name : path;
+	const place = isRoomFilesTab(runtimeTabId) ? name : path;
 	const missing = state.status === "missing";
 	const meta = missing
 		? t("fileCard.deleted")

@@ -8,7 +8,7 @@ use crate::agentctl::service::fail::Fail;
 use momo_remote::web::uploads::LOCAL_DEVICE;
 
 /// The cores that are paired, by their device id.
-type Link = Arc<Mutex<HashMap<&'static str, AgentControl>>>;
+pub(super) type Link = Arc<Mutex<HashMap<&'static str, AgentControl>>>;
 
 /// Runs `work` for the fake main of another computer, which waits for it. None once the test is over: its tasks go, and
 /// with them what this waits for.
@@ -19,7 +19,7 @@ fn there<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> O
 }
 
 /// The computer `me` with bots `bots` of its own, paired with every other one of `link`. No group is made.
-async fn computer(root: &Scratch, link: &Link, me: &'static str, bots: &[&str]) -> Team {
+pub(super) async fn computer(root: &Scratch, link: &Link, me: &'static str, bots: &[&str]) -> Team {
     accounts(root);
     let chats = Chats::default();
     let (own, peers) = (fake(&chats), link.clone());
@@ -62,7 +62,7 @@ async fn computer(root: &Scratch, link: &Link, me: &'static str, bots: &[&str]) 
 
 impl Team {
     /// Hears of the bots of `host` as they are now.
-    fn hears(&self, device: &str, host: &Team, online: bool) {
+    pub(super) fn hears(&self, device: &str, host: &Team, online: bool) {
         self.control.bots_remote(&json!({
             "device": device, "name": device, "online": online, "change": host.control.bots_share(),
         }));
@@ -98,7 +98,7 @@ impl Team {
         });
     }
 
-    async fn refused(&self, request: Value) -> (Option<String>, String) {
+    pub(super) async fn refused(&self, request: Value) -> (Option<String>, String) {
         match self.control.bots_command(request).await.unwrap_err() {
             Fail::Other { message, code } => (code, message),
             other => (None, other.message()),

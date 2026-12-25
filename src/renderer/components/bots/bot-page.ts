@@ -5,6 +5,8 @@
 import { create } from "zustand";
 import type { Bot } from "../../../shared/bots";
 import { drawerModeNow } from "../../hooks/use-shell-mode";
+import { pageKey } from "../../lib/page-tab-memory";
+import { type RoomRef, roomKey } from "../../lib/rooms";
 import { openPageTab } from "../../stores/page-tabs";
 import { useUiStore } from "../../stores/ui";
 
@@ -34,9 +36,7 @@ export function botPageView(bot: Pick<Bot, "home"> | undefined, view: string): B
 	return tab === "chats" && bot?.home ? "items" : tab;
 }
 
-export function botPageKey(id: string, device?: string): string {
-	return device ? `${device}\0${id}` : id;
-}
+export const botPageKey = pageKey;
 
 /** The tab shows in the drawer's place too, also when it was on screen already. */
 function putDrawerAway(): void {
@@ -65,7 +65,7 @@ export function openBotFileInPanel(file: BotFilePage): void {
 }
 
 /** Shows a group's room in its tab. */
-export function openRoomPage(roomId: string): void {
-	openPageTab("room", roomId);
+export function openRoomPage(room: RoomRef): void {
+	openPageTab("room", roomKey(room));
 	putDrawerAway();
 }

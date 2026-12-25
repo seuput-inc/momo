@@ -11,28 +11,43 @@ use std::sync::atomic::{AtomicU64, Ordering};
 fn charge_uses_the_journals_item_key_and_never_the_current_connection_for_a_retry() {
     let item = |key: &str| json!({"action":"item","id":"i","answer":{"choice":1},"requestId":key});
     let key = "🐈".repeat(200);
-    let a = reservation(&item(&format!("\u{2003}{key}extra")), "old:1").unwrap();
-    assert_eq!(a, reservation(&item(&key), "new:1").unwrap());
+    let a = reservation(&item(&format!("\u{2003}{key}extra")), "old:1", 1).unwrap();
+    assert_eq!(a, reservation(&item(&key), "new:1", 1).unwrap());
     assert!(a.1);
     assert_eq!(
-        reservation(&item("\u{2003} "), "old:2"),
+        reservation(&item("\u{2003} "), "old:2", 1),
         Some(("old:2".to_owned(), false))
     );
     assert_eq!(
-        reservation(&json!({"action":"create","kickoff":"\u{2003}"}), "ignored"),
+        reservation(
+            &json!({"action":"create","kickoff":"\u{2003}"}),
+            "ignored",
+            1
+        ),
         None
     );
     let room = json!({"action":"roomAsk","id":"r","mailId":"m"});
-    let first = reservation(&room, "first").unwrap();
-    assert_eq!(Some(first.clone()), reservation(&room, "retry"));
+    let first = reservation(&room, "first", 1).unwrap();
+    assert_eq!(Some(first.clone()), reservation(&room, "retry", 1));
     assert!(!first.1);
     // Asked again with the whole room it is another request, and that one is charged once too.
     let ask =
         |whole: bool| json!({"action":"roomAsk","id":"r","mailId":"m","chat":null,"whole":whole});
-    assert_eq!(Some(first.clone()), reservation(&ask(false), "first"));
-    let anew = reservation(&ask(true), "first").unwrap();
+    assert_eq!(Some(first.clone()), reservation(&ask(false), "first", 1));
+    let anew = reservation(&ask(true), "first", 1).unwrap();
     assert_ne!(anew, first);
-    assert_eq!(Some(anew), reservation(&ask(true), "retry"));
+    assert_eq!(Some(anew), reservation(&ask(true), "retry", 1));
+    // A post in a group here is charged by who it asks, once for one post however often it is sent.
+    let post = |text: &str| json!({"action":"roomPost","id":"r","messageId":"m","text":text});
+    let posted = reservation(&post("hi"), "first", 2).unwrap();
+    assert_eq!(Some(posted.clone()), reservation(&post("hi"), "retry", 2));
+    assert!(posted.1);
+    assert_ne!(
+        reservation(&post("other"), "retry", 2),
+        Some(posted.clone())
+    );
+    assert_ne!(reservation(&post("hi"), "retry", 3), Some(posted));
+    assert_eq!(reservation(&post("hi"), "first", 0), None);
 }
 
 #[tokio::test]
@@ -439,4 +454,108 @@ async fn a_paired_groups_question_that_begins_anew_arrives_and_is_charged_once()
     assert_eq!(MAILS.relock().len(), 2);
     device.host.port().close();
     LINK.lock().await.take();
+}
+
+/// A paired computer makes, watches, writes in and deletes a group kept here over the real link. Its post is charged
+/// once for the bots here that it asks, a post sent again is not, and one that is refused is neither kept nor charged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask() {
+    use crate::agentctl::service::desktop::PORT;
+    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let _registry = crate::server::registry();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let (events, tx, rx) = Events::capture();
+    let mut wire = Loopback::open(profile, events.clone(), web::peer_request).await;
+    let _fixture = sessions::Fixture::new(profile, events.clone(), tx, rx, wire.id);
+    devices::instance(wire.id)
+        .unwrap()
+        .set_peer_limits(&json!({"deviceId":wire.peer, "limits":{"requestsPerDay":1}}))
+        .unwrap();
+    let files = Files {
+        bots: Some(profile.join("bots.json")),
+        bots_root: Some(profile.join("bots")),
+        items: Some(profile.join("items.json")),
+        ..Default::default()
+    };
+    let port = Port::open(&events, PORT, Default::default()).unwrap();
+    let (caps, tuning) = Default::default();
+    let host = AgentControl::new(port, caps, &files, tuning, system_clock()).unwrap();
+    host.host.port().test_attach(|method, args| {
+        let reply = notify(method, &args);
+        Box::pin(async move { Ok(reply) })
+    });
+    service::test_register(PORT, host.clone());
+    struct Unregister;
+    impl Drop for Unregister {
+        fn drop(&mut self) {
+            if let Ok(c) = service::instance(PORT) {
+                c.host.port().close();
+            }
+            service::test_unregister(PORT);
+        }
+    }
+    let _cleanup = Unregister;
+    let make = json!({"action":"create","name":"Rex"});
+    host.bots_command(make).await.unwrap();
+    let rex = host.bots().all()[0].id.clone();
+    let mut ask = async |request: Value| {
+        wire.request("host.bots.command", json!({ "request": request }))
+            .await
+    };
+    let made = ask(json!({"action":"roomCreate","name":"Team","bots":[rex]})).await;
+    let room = made["result"]["room"].as_str().expect("a room").to_owned();
+    let post = |id: &str| json!({"action":"roomPost","id":room,"text":"Go","messageId":id});
+    let kept = || host.rooms().find(&room).unwrap().messages.len();
+    host.bots().change(&rex, |bot| bot.all_paired = Some(false));
+    let refused = ask(post("m0")).await;
+    assert_eq!(refused["error"]["code"], "room_bot_reach", "{refused}");
+    assert_eq!(kept(), 0);
+    host.bots().change(&rex, |bot| bot.all_paired = Some(true));
+    // What a post cannot hold is refused before it is charged: the day's one request is still there for the next.
+    let with = |key: &str, value: Value| {
+        let mut request = post("m0");
+        request[key] = value;
+        request
+    };
+    for (request, reason) in [
+        (with("text", json!("x".repeat(20_001))), "at most 20000"),
+        (with("text", json!(" ")), "needs text or a file"),
+        (
+            with("attachments", json!(vec![json!({"path":"/x"}); 100])),
+            "files",
+        ),
+    ] {
+        let refused = ask(request).await;
+        let message = refused["error"]["message"].as_str().unwrap_or("");
+        assert!(message.contains(reason), "{refused}");
+    }
+    assert_eq!(kept(), 0);
+    for _ in 0..2 {
+        let posted = ask(post("m1")).await;
+        assert_eq!(posted["result"]["room"], json!(room), "{posted}");
+    }
+    assert_eq!(kept(), 1, "one post, however often it is sent");
+    let limited = ask(post("m2")).await;
+    assert_eq!(limited["error"]["code"], "remote_limit_reached");
+    assert_eq!(kept(), 1);
+    // Reading along costs nothing.
+    let watched = ask(json!({"action":"roomWatch","id":room,"on":true,"number":1})).await;
+    assert_eq!(watched["result"], json!({}), "{watched}");
+    let seen = ask(json!({"action":"roomSeen","id":room,"seq":1})).await;
+    assert_eq!(seen["result"]["room"], json!(room), "{seen}");
+    let live = wire.event("host.bots.roomLive").await;
+    assert_eq!(
+        (&live["room"], &live["reset"]),
+        (&json!(room), &json!(true))
+    );
+    let feed = json!({"action":"itemsFeed","protocol":2});
+    let feed = wire.request(items_feed::PEER_QUERY, feed).await;
+    let shared = &feed["result"]["rooms"][0];
+    assert_eq!(shared["roster"], json!([{ "id": rex, "name": "Rex" }]));
+    assert_eq!(shared["messages"][0]["id"], "m1");
+    let gone = json!({"request":{"action":"roomDelete","id":room}});
+    let gone = wire.request("host.bots.command", gone).await;
+    assert_eq!(gone["ok"], true, "{gone}");
+    assert!(host.rooms().all().is_empty());
 }

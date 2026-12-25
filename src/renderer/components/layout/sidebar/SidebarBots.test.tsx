@@ -295,6 +295,56 @@ describe("bot groups", () => {
 		}
 	});
 
+	it("of a paired computer stand beside one here of the same id, each with its own members and fold", async () => {
+		const far = bot("far", "Far", { device: "mini" });
+		const theirs: Room = {
+			...crew(["far", "rex"]),
+			device: "mini",
+			roster: [
+				{ id: "far", name: "Far", device: "mini" },
+				{ id: "rex", name: "Rex" },
+			],
+			lastSeq: 3,
+			ownerSeen: 1,
+		};
+		const state = (online: boolean) => ({
+			bots: [ada, rex, solo, far],
+			items: [],
+			rooms: [crew(["ada"]), theirs],
+			remote: [{ device: "mini", name: "Mini", online, bots: [far], items: [] }],
+		});
+		const draw = async (online: boolean) => {
+			useBotsStore.setState({ state: state(online) as never });
+			await render([ada, rex, solo, far].map(value => entry(value, botFacts(value, [], 0), 1)));
+		};
+		await draw(true);
+		// A bot of this computer in a group there is no longer under Bots here.
+		expect(under("[data-sidebar-bots]")).toEqual(["solo"]);
+		const group = (device?: string) =>
+			[...container.querySelectorAll('[data-bot-group="crew"]')].find(
+				row => row.getAttribute("data-room-device") === (device ?? null),
+			);
+		await click(group("mini")?.querySelector("[data-bot-group-fold]"));
+		expect(group("mini")?.querySelector("[data-bot-group-fold]")?.getAttribute("aria-expanded")).toBe("true");
+		expect(group()?.querySelector("[data-bot-group-fold]")?.getAttribute("aria-expanded")).toBe("false");
+		expect(group("mini")?.querySelector("[data-bot-owner]")?.textContent).toBe("Mini");
+		expect(group("mini")?.querySelector("[data-bot-group-unread]")?.getAttribute("data-bot-group-unread")).toBe("2");
+		expect(group()?.querySelector("[data-bot-group-unread]")).toBeNull();
+		await click(container.querySelector('[data-sidebar-bots] [data-bot-row="solo"]'), "contextmenu");
+		await click(inMenu("Add to Crew (Mini)"));
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ action: "roomUpdate", id: "crew", device: "mini", bots: ["far", "rex", "solo"] },
+		]);
+		// Away, it is still there to read and takes no change.
+		await draw(false);
+		await click(group("mini")?.querySelector("[data-bot-group-row]"), "contextmenu");
+		expect(inMenu("Open group")?.hasAttribute("disabled")).toBe(false);
+		for (const label of ["Edit group", "Delete group"]) {
+			const choice = inMenu(label);
+			expect(choice?.hasAttribute("disabled") || choice?.getAttribute("aria-disabled") === "true").toBe(true);
+		}
+	});
+
 	it("take a bot in and let it go from its menu", async () => {
 		const before = [crew(["ada", "rex"])];
 		await show(before);

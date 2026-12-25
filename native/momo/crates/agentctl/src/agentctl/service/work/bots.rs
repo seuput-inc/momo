@@ -24,6 +24,7 @@ use super::bots_share::Kind;
 use super::items::item_store_error;
 use super::room_asked::AwayAsk;
 use super::room_runs::RoomAsk;
+use super::rooms_shared::{is_room_action, takes_from};
 use super::schedule::is_absolute;
 use crate::agent::ResumeHandle;
 use crate::agentctl::journal::attachments::sha256_hex;
@@ -685,8 +686,9 @@ impl AgentControl {
             .collect();
         let mut metadata = json!({});
         metadata["bots"] = Value::Array(bots_json);
-        if view != BotView::Peer {
-            metadata["rooms"] = self.rooms_view();
+        metadata["rooms"] = self.rooms_view();
+        if view == BotView::Peer {
+            super::rooms_shared::fit_for_link(&mut metadata["rooms"]);
         }
         metadata
     }
@@ -2030,8 +2032,7 @@ impl AgentControl {
         device_name: Option<&str>,
     ) -> R<()> {
         if let Some(device) = device
-            && bot.all_paired != Some(true)
-            && !bot.reach.iter().any(|known| known == device)
+            && !takes_from(bot, device)
         {
             return fail(format!(
                 "This bot does not take messages from {}",
@@ -2210,6 +2211,9 @@ impl AgentControl {
                 None => fail("The computer returned no model roles."),
             };
         }
+        if request["action"].as_str().is_some_and(is_room_action) {
+            return self.room_command(request).await;
+        }
         if matches!(request["action"].as_str(), Some("item" | "itemBatch")) {
             let device = request.as_object_mut().and_then(|map| map.remove("device"));
             if request["action"] == "itemBatch" {
@@ -2331,8 +2335,8 @@ impl AgentControl {
     }
 
     /// A paired device's change to one of this computer's bots (`host.bots.command`): what the owner does on the bot
-    /// page, apart from importing, handing over a session (R91) and this computer's groups; and its own group's question
-    /// to one of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this computer's copy, a file, the delete preview or the proposed folder.
+    /// page, apart from importing and handing over a session (R91), a change to one of its groups (`room_from`); and its
+    /// own group's question to one of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this computer's copy, a file, the delete preview or the proposed folder.
     pub async fn bots_from(
         &self,
         request: Value,
@@ -2350,6 +2354,9 @@ impl AgentControl {
             "roomFile" => return self.room_file_here(&request, device, device_name).await,
             "roomAskState" => return self.room_ask_state(&request).await,
             "roomAskStop" => return self.room_ask_stop(&request).await,
+            action if is_room_action(action) => {
+                return self.room_from(request, device, device_name).await;
+            }
             _ => {}
         }
         if !FROM_DEVICE.contains(&action.as_str())
@@ -2815,9 +2822,6 @@ impl AgentControl {
                         }
                     });
                 }
-            }
-            "roomCreate" | "roomUpdate" | "roomDelete" | "roomPost" | "roomStop" => {
-                self.owner_room(&request).await?;
             }
             "handTo" => {
                 let bot = self.bot_named(&id)?;

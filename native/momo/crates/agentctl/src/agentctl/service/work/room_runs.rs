@@ -230,9 +230,11 @@ impl AgentControl {
                 .collect();
             room.threads = now.into_iter().collect();
         }
+        let rosters: Vec<Vec<Value>> = rooms.iter().map(|room| self.roster(room)).collect();
         let mut view = serde_json::to_value(rooms).unwrap_or_else(|_| json!([]));
         // A page of an older Momo refuses a group without the limits it could set. What it sends back is not read.
-        for room in view.as_array_mut().into_iter().flatten() {
+        for (room, roster) in view.as_array_mut().into_iter().flatten().zip(rosters) {
+            room["roster"] = Value::Array(roster);
             room["maxHandoffDepth"] = json!(5);
             room["maxHandoffsPerTurn"] = json!(8);
         }

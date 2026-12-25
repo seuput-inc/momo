@@ -918,7 +918,7 @@ async fn seed_delta_replay_archive_and_metadata_have_separate_payloads() {
         json!(["--approval-mode", "write"])
     );
     assert!(local["rooms"].is_array());
-    assert!(seed.get("rooms").is_none());
+    assert!(seed["rooms"].is_array());
     assert!(local.get("looks").is_none());
     for k in ["launch", "picture", "skillProjects", "hostMcp"] {
         assert!(seed["bots"][0].get(k).is_none());

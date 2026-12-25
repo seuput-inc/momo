@@ -4,8 +4,8 @@
  * arrow keys and Delete as the composer's strips (`strip-roving.ts`).
  */
 import { X } from "lucide-react";
-import { type ReactNode, useCallback, useState } from "react";
-import { ROOM_FILES_TAB } from "../../../../shared/ipc-types";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { roomFilesTab } from "../../../../shared/ipc-types";
 import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { activeTabCommand, type SessionRuntime, SessionRuntimeProvider } from "../../../stores/session-runtime-context";
@@ -15,24 +15,31 @@ import { useRovingStrip } from "../../layout/composer/strip-roving";
 import { FileCard } from "../../tools/media/FileCard";
 import type { RoomDraftFile } from "./room-drafts";
 
-/** What reads a group's files (`FileCard`, its preview and menu), whatever tab the window shows. */
-const ROOM_FILES: SessionRuntime = { tabId: ROOM_FILES_TAB, command: activeTabCommand, stores: new Map() };
-
-/** The groups' files for the cards inside, with a preview of their own. */
-export function RoomFilesScope({ children }: { children: ReactNode }) {
+/**
+ * The files of the groups `device` keeps (none: this computer) for the cards inside, with a preview of their own:
+ * whatever tab the window shows, they are read there (`FileCard`, its preview and menu).
+ */
+export function RoomFilesScope({ device, children }: { device: string | undefined; children: ReactNode }) {
+	const runtime = useMemo<SessionRuntime>(
+		() => ({ tabId: roomFilesTab(device), command: activeTabCommand, stores: new Map() }),
+		[device],
+	);
 	return (
-		<SessionRuntimeProvider runtime={ROOM_FILES}>
+		<SessionRuntimeProvider runtime={runtime}>
 			<ChatFilePreview>{children}</ChatFilePreview>
 		</SessionRuntimeProvider>
 	);
 }
 
 export function RoomDraftFiles({
+	device,
 	files,
 	onRemove,
 	focusField,
 	posting = false,
 }: {
+	/** The paired computer the files went to, with the group; none: this one. */
+	device: string | undefined;
 	files: readonly RoomDraftFile[];
 	onRemove: (id: string) => void;
 	focusField: () => void;
@@ -43,7 +50,7 @@ export function RoomDraftFiles({
 	const roving = useRovingStrip<HTMLDivElement>(focusField);
 	if (files.length === 0) return null;
 	return (
-		<RoomFilesScope>
+		<RoomFilesScope device={device}>
 			<div
 				aria-label={t("bots.groups.files.list")}
 				className="omp-attach-strip flex flex-wrap items-center gap-2.5 px-3 pt-3"

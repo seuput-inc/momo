@@ -1,0 +1,524 @@
+//! A group is one of every paired computer: each shows it from where it stands, and changes it on the one that owns it.
+//! The computers are real cores (`paired.rs`); what one reads of another is that one's feed for paired devices.
+
+use super::files::upload;
+use super::paired::{Link, computer};
+use super::*;
+use momo_remote::web::uploads::LOCAL_DEVICE;
+
+const FEED: &str = "itemsFeed";
+
+impl Team {
+    /// What `me` reads of this computer.
+    async fn feed_for(&self, me: &str) -> Value {
+        let read = json!({ "protocol": 2, "action": FEED });
+        self.control.items_answer_to(&read, me).await.unwrap()
+    }
+
+    /// Reads the feed of `host`, the paired computer `device`, as `me`.
+    async fn follows(&self, me: &str, device: &str, host: &Team) {
+        let feed = host.feed_for(me).await;
+        let told = self.control.bots_remote(&json!({
+            "device": device, "name": device, "online": true, "feed": feed,
+        }));
+        assert_eq!(told["applied"], true);
+    }
+
+    fn goes_offline(&self, device: &str) {
+        self.control
+            .bots_remote(&json!({ "device": device, "name": device, "online": false }));
+    }
+
+    /// The groups of `device` as this computer shows them.
+    fn shown(&self, device: &str) -> Vec<Value> {
+        let across = self.control.across();
+        let feed = across.copies.cached(device, false).unwrap();
+        feed["feed"]["rooms"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The owner here changes a group of the paired computer `device`.
+    async fn on(&self, device: &str, mut request: Value) -> Value {
+        request["device"] = json!(device);
+        self.control.bots_command(request).await.unwrap()
+    }
+
+    async fn refused_on(&self, device: &str, mut request: Value) -> (Option<String>, String) {
+        request["device"] = json!(device);
+        self.refused(request).await
+    }
+}
+
+/// Mini with Rex and Sol and Desk with Uma, each paired with the other.
+struct Pair {
+    mini: Team,
+    desk: Team,
+    roots: [Scratch; 2],
+}
+
+impl Pair {
+    async fn new() -> Pair {
+        let roots = [Scratch::new(), Scratch::new()];
+        let link = Link::default();
+        let mini = computer(&roots[0], &link, "Mini", &["Rex", "Sol"]).await;
+        let desk = computer(&roots[1], &link, "Desk", &["Uma"]).await;
+        let pair = Pair { mini, desk, roots };
+        pair.follow().await;
+        pair
+    }
+
+    async fn follow(&self) {
+        self.desk.follows("Desk", "Mini", &self.mini).await;
+        self.mini.follows("Mini", "Desk", &self.desk).await;
+    }
+
+    /// The only group of Mini, as Desk shows it now.
+    async fn seen(&self) -> Value {
+        self.follow().await;
+        let rooms = self.desk.shown("Mini");
+        assert_eq!(rooms.len(), 1);
+        rooms[0].clone()
+    }
+}
+
+fn roster(room: &Value) -> Vec<(String, Option<String>)> {
+    let members = room["roster"].as_array().unwrap().iter();
+    members
+        .map(|member| {
+            let device = member["device"].as_str().map(str::to_owned);
+            (member["name"].as_str().unwrap().to_owned(), device)
+        })
+        .collect()
+}
+
+fn names<const N: usize>(of: [(&str, Option<&str>); N]) -> Vec<(String, Option<String>)> {
+    of.map(|(name, device)| (name.to_owned(), device.map(str::to_owned)))
+        .to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_computer_shows_a_group_from_where_it_stands() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex", "Uma"]).await;
+    pair.mini.post("Plans?").await;
+    let room = pair.seen().await;
+    assert_eq!(room["device"], "Mini");
+    assert_eq!(room["id"], json!(pair.mini.room));
+    assert_eq!(room["messages"][0]["text"], "Plans?");
+    // Uma is Desk's own bot there, and Rex the paired computer's.
+    assert_eq!(roster(&room), names([("Rex", Some("Mini")), ("Uma", None)]));
+    // On its own computer it is the other way round, and the group names no computer.
+    let own = &pair.mini.control.rooms_view()[0];
+    assert!(own.get("device").is_none());
+    assert_eq!(roster(own), names([("Rex", None), ("Uma", Some("Desk"))]));
+    // Two computers may have a group of one name, and even of one id: each is its own.
+    let twin = RoomRecord {
+        id: pair.mini.room.clone(),
+        name: "Team".into(),
+        members: vec![],
+        reply_mode: "all".into(),
+        ..RoomRecord::default()
+    };
+    pair.desk.control.rooms().add(twin);
+    let rename = json!({ "action": "roomUpdate", "id": pair.mini.room, "name": "Crew" });
+    pair.desk.on("Mini", rename).await;
+    assert_eq!(pair.mini.record().name, "Crew");
+    assert_eq!(pair.desk.control.rooms().all()[0].name, "Team");
+    assert_eq!(pair.seen().await["name"], "Crew");
+    // Nothing but the owner's store keeps it, also over a relaunch and while the owner is away.
+    pair.desk.goes_offline("Mini");
+    assert_eq!(pair.desk.shown("Mini")[0]["name"], "Crew");
+    let kept = std::fs::read_to_string(pair.roots[1].0.join("rooms.json")).unwrap();
+    assert!(!kept.contains("Crew"), "{kept}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_computers_group_is_talked_in_and_changed_as_an_own_one() {
+    let mut pair = Pair::new().await;
+    let home = pair.mini.home("Rex").await;
+    pair.mini.group(&["Rex", "Uma"]).await;
+    pair.follow().await;
+    let (mini, desk) = (&pair.mini, &pair.desk);
+    let room = mini.room.clone();
+    let post = |text: &str, id: &str| json!({ "action": "roomPost", "id": room, "text": text, "messageId": id });
+    let asked = || {
+        let turns = mini.last().turns.into_iter();
+        turns.map(|turn| turn.name).collect::<Vec<_>>()
+    };
+    // No mention: the leader; a mention: that member, also Desk's own bot; everyone.
+    desk.on("Mini", post("Plans?", "m1")).await;
+    assert_eq!(
+        (mini.last().author.as_str(), asked()),
+        ("owner", vec!["Rex".into()])
+    );
+    mini.working(&["Rex"], 1).await;
+    assert!(
+        mini.mailed(&tab_id(&home)).is_empty(),
+        "the home chat hears nothing"
+    );
+    // Sent again after a lost answer it is one post.
+    desk.on("Mini", post("Plans?", "m1")).await;
+    assert_eq!(mini.record().messages.len(), 1);
+    mini.says("Rex", "Mine.").await;
+    let room_now = pair.seen().await;
+    assert_eq!(room_now["messages"][1]["text"], "Mine.");
+    assert_eq!(room_now["messages"][0]["turns"][0]["state"], "replied");
+    desk.on("Mini", post("@Uma you", "m2")).await;
+    assert_eq!(asked(), ["Uma"]);
+    desk.on("Mini", post("@전체 go", "m3")).await;
+    assert_eq!(asked(), ["Rex", "Uma"]);
+    // One is stopped, then all.
+    let stop = |bot: Option<&str>| {
+        let mut stop = json!({ "action": "roomStop", "id": room });
+        if let Some(bot) = bot {
+            stop["bot"] = json!(bot);
+        }
+        stop
+    };
+    let states = || {
+        let turns = mini.last().turns.into_iter();
+        turns.map(|turn| turn.state).collect::<Vec<_>>()
+    };
+    desk.on("Mini", stop(Some(&mini.ids["Rex"]))).await;
+    assert_eq!(states(), ["stopped", "asked"]);
+    desk.on("Mini", stop(None)).await;
+    assert!(mini.record().open_turns(None).next().is_none());
+    // Its settings: the name, who is in it, who leads.
+    let (rex, sol, uma) = (&mini.ids["Rex"], &mini.ids["Sol"], &desk.ids["Uma"]);
+    let change = json!({
+        "action": "roomUpdate", "id": room, "name": "Crew", "bots": [uma, sol], "replyMode": format!("bot:{sol}"),
+    });
+    desk.on("Mini", change).await;
+    let record = mini.record();
+    assert_eq!(
+        (record.name.as_str(), &record.members),
+        ("Crew", &vec![uma.clone(), sol.clone()])
+    );
+    assert_eq!(record.reply_mode, format!("bot:{sol}"));
+    assert!(!record.members.contains(rex));
+    assert_eq!(
+        roster(&pair.seen().await),
+        names([("Uma", None), ("Sol", Some("Mini"))])
+    );
+    desk.on("Mini", json!({ "action": "roomDelete", "id": room }))
+        .await;
+    assert!(mini.control.rooms().all().is_empty());
+    pair.follow().await;
+    assert!(desk.shown("Mini").is_empty());
+    let (code, _) = desk.refused_on("Mini", post("late", "m4")).await;
+    assert!(code.is_none_or(|code| code == "room_gone"));
+    assert!(
+        desk.control.rooms().all().is_empty(),
+        "nothing is written on the reader"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_the_owner_read_on_one_computer_is_read_on_all() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex"]).await;
+    pair.mini.post("Plans?").await;
+    pair.mini.working(&["Rex"], 1).await;
+    pair.mini.says("Rex", "Mine.").await;
+    let room = pair.seen().await;
+    // The owner's own post is read; the answer is news.
+    assert_eq!(
+        (&room["ownerSeen"], &room["lastSeq"]),
+        (&json!(1), &json!(2))
+    );
+    let seen = |seq: u64| json!({ "action": "roomSeen", "id": pair.mini.room, "seq": seq });
+    pair.desk.on("Mini", seen(99)).await;
+    assert_eq!(pair.mini.record().owner_seen, Some(2));
+    // An older look never makes it unread again, and changes nothing.
+    let before = pair.mini.feed_for("Desk").await["version"].clone();
+    pair.desk.on("Mini", seen(1)).await;
+    assert_eq!(pair.mini.record().owner_seen, Some(2));
+    assert_eq!(pair.mini.feed_for("Desk").await["version"], before);
+    assert_eq!(pair.seen().await["ownerSeen"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_posts_files_are_only_the_senders_own_uploads_on_the_groups_computer() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex"]).await;
+    pair.follow().await;
+    let root = &pair.roots[0].0;
+    let mine = upload(root, "Desk", "clip.mp4", b"clip").await;
+    let model = upload(root, "Desk", "part.glb", b"glTF").await;
+    let owners = upload(root, LOCAL_DEVICE, "secret.txt", b"secret").await;
+    let phones = upload(root, "phone", "other.txt", b"other").await;
+    let post = |paths: &[&str], id: &str| {
+        let files: Vec<Value> = paths.iter().map(|path| json!({ "path": path })).collect();
+        // Whose uploads they are is not the page's to say.
+        json!({ "action": "roomPost", "id": pair.mini.room, "text": "", "messageId": id,
+            "attachments": files, "uploader": LOCAL_DEVICE })
+    };
+    for path in [
+        &owners,
+        &phones,
+        &root.join("rooms.json").to_string_lossy().into_owned(),
+    ] {
+        pair.desk.refused_on("Mini", post(&[path], "no")).await;
+    }
+    assert!(pair.mini.record().messages.is_empty());
+    // Files alone are a post, and the leader gets them.
+    pair.desk.on("Mini", post(&[&mine, &model], "yes")).await;
+    let files = pair.mini.last().attachments;
+    let sent: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(sent, ["clip.mp4", "part.glb"]);
+    pair.mini.working(&["Rex"], 1).await;
+    assert!(pair.mini.questions("Rex")[0].contains("clip.mp4"));
+    let shown = pair.seen().await;
+    assert_eq!(
+        shown["messages"][0]["attachments"][0]["path"],
+        json!(files[0].path)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_group_of_one_other_computers_bots_is_made_there() {
+    let pair = Pair::new().await;
+    let make =
+        |name: &str, bots: Value| json!({ "action": "roomCreate", "name": name, "bots": bots });
+    let (rex, sol, uma) = (
+        &pair.mini.ids["Rex"],
+        &pair.mini.ids["Sol"],
+        &pair.desk.ids["Uma"],
+    );
+    let made = pair
+        .desk
+        .control
+        .bots_command(make("Away", json!([rex])))
+        .await;
+    let made = made.unwrap()["madeRoom"].clone();
+    assert_eq!(made["device"], "Mini");
+    assert!(pair.desk.control.rooms().all().is_empty());
+    {
+        let rooms = pair.mini.control.rooms();
+        assert_eq!(rooms.all().len(), 1);
+        assert_eq!(made["id"], json!(rooms.all()[0].id));
+        assert_eq!(rooms.all()[0].reply_mode, format!("bot:{rex}"));
+    }
+    // With a bot of this computer it is made here.
+    let mixed = pair
+        .desk
+        .control
+        .bots_command(make("Mixed", json!([uma, sol])))
+        .await;
+    let mixed = mixed.unwrap()["madeRoom"].clone();
+    assert!(mixed.get("device").is_none());
+    assert_eq!(
+        pair.desk.control.rooms().all()[0].id,
+        mixed["id"].as_str().unwrap()
+    );
+    pair.desk
+        .command(json!({ "action": "roomDelete", "id": mixed["id"] }))
+        .await;
+    // So it is while that computer is away.
+    pair.desk.goes_offline("Mini");
+    pair.desk.command(make("Later", json!([sol]))).await;
+    assert_eq!(pair.desk.control.rooms().all()[0].name, "Later");
+    assert_eq!(pair.mini.control.rooms().all().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bot_is_in_one_group_whichever_computer_keeps_it() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex", "Uma"]).await;
+    pair.follow().await;
+    let (rex, sol, uma) = (
+        &pair.mini.ids["Rex"],
+        &pair.mini.ids["Sol"],
+        &pair.desk.ids["Uma"],
+    );
+    let make = |bots: Value| json!({ "action": "roomCreate", "name": "Two", "bots": bots });
+    // Its own bot, and the other computer's, are both taken by the group over there.
+    for (bots, name) in [
+        (json!([uma]), "Uma"),
+        (json!([rex, sol]), "Rex"),
+        (json!([sol, uma]), "Uma"),
+    ] {
+        let (_, message) = pair.desk.refused(make(bots)).await;
+        assert!(
+            message.contains(&format!("{name} is already in the group \"Team\" on Mini")),
+            "{message}"
+        );
+    }
+    // Those it has already stay, and a free one joins.
+    let update =
+        |bots: Value| json!({ "action": "roomUpdate", "id": pair.mini.room, "bots": bots });
+    pair.desk.on("Mini", update(json!([rex, uma]))).await;
+    pair.desk.command(make(json!([sol]))).await;
+    // The new group was made on Mini, where Sol is; from both sides Sol is taken now.
+    pair.follow().await;
+    assert_eq!(pair.mini.control.rooms().all().len(), 2);
+    let (code, _) = pair
+        .desk
+        .refused_on("Mini", update(json!([rex, uma, sol])))
+        .await;
+    assert_eq!(code.as_deref(), Some("room_bot_grouped"));
+    // The owner checks too, whatever the other computer knew: here nothing of Desk's group.
+    pair.desk.command(json!({ "action": "roomDelete", "id": pair.mini.control.rooms().all()[1].id, "device": "Mini" })).await;
+    pair.mini.update(json!({ "bots": [rex] })).await;
+    pair.follow().await;
+    pair.desk.command(make(json!([uma]))).await;
+    pair.follow().await;
+    let (code, message) = pair.mini.refused(update(json!([rex, uma]))).await;
+    assert_eq!(code.as_deref(), Some("room_bot_grouped"), "{message}");
+    assert!(message.contains("on Desk"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_offline_owner_and_an_older_one_say_so_at_once() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex"]).await;
+    pair.follow().await;
+    let changes = |room: &str| {
+        [
+            json!({ "action": "roomPost", "id": room, "text": "hi", "messageId": "m" }),
+            json!({ "action": "roomUpdate", "id": room, "name": "x" }),
+            json!({ "action": "roomDelete", "id": room }),
+            json!({ "action": "roomStop", "id": room }),
+            json!({ "action": "roomSeen", "id": room, "seq": 1 }),
+        ]
+    };
+    pair.desk.goes_offline("Mini");
+    for change in changes(&pair.mini.room) {
+        let (code, message) = pair.desk.refused_on("Mini", change).await;
+        assert_eq!(code.as_deref(), Some("room_host_offline"), "{message}");
+        assert!(message.contains("Mini is offline"), "{message}");
+    }
+    assert_eq!(
+        pair.desk.shown("Mini").len(),
+        1,
+        "what it had is still shown"
+    );
+    // An older Momo's feed has no groups: its bots stay, and a group of them is made here.
+    let mut old = pair.mini.feed_for("Desk").await;
+    old.as_object_mut().unwrap().remove("rooms");
+    old["version"] = json!("old.1");
+    let told = json!({ "device": "Mini", "name": "Mini", "online": true, "feed": old });
+    assert_eq!(pair.desk.control.bots_remote(&told)["applied"], true);
+    let feed = pair
+        .desk
+        .control
+        .across()
+        .copies
+        .cached("Mini", false)
+        .unwrap();
+    assert!(feed["feed"].get("rooms").is_none());
+    assert_eq!(feed["feed"]["bots"].as_array().unwrap().len(), 2);
+    for change in changes(&pair.mini.room) {
+        let (code, _) = pair.desk.refused_on("Mini", change).await;
+        assert_eq!(code.as_deref(), Some("room_host_old"));
+    }
+    let make = json!({ "action": "roomCreate", "name": "Here", "bots": [pair.mini.ids["Sol"]] });
+    pair.desk.command(make).await;
+    assert_eq!(pair.desk.control.rooms().all()[0].name, "Here");
+    let (_, message) = pair.desk.refused_on("Gone", changes("r")[0].clone()).await;
+    assert!(message.contains("paired computer"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_post_from_a_paired_computer_asks_only_bots_that_take_its_messages() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex", "Sol"]).await;
+    pair.follow().await;
+    let rex = pair.mini.ids["Rex"].clone();
+    pair.mini.control.bots().change(&rex, |bot| {
+        bot.all_paired = Some(false);
+        bot.reach = vec!["Other".into()];
+    });
+    let root = &pair.roots[0].0;
+    let file = upload(root, "Desk", "plan.txt", b"plan").await;
+    let post = |text: &str| {
+        json!({ "action": "roomPost", "id": pair.mini.room, "text": text, "messageId": text,
+        "attachments": [{ "path": file }] })
+    };
+    let (_, message) = pair.desk.refused_on("Mini", post("@all go")).await;
+    assert!(
+        message.contains("Rex does not take messages from Desk"),
+        "{message}"
+    );
+    assert!(pair.mini.record().messages.is_empty());
+    assert!(
+        std::path::Path::new(&file).exists(),
+        "the file can be sent again"
+    );
+    let asks = |text: &str, messages: &str| {
+        let post = json!({ "id": pair.mini.room, "text": text, "messageId": messages });
+        pair.mini.control.room_asks_here(&post, "Desk", "Desk")
+    };
+    assert!(asks("@Rex", "a").is_err());
+    assert_eq!(asks("@Sol", "a").unwrap(), 1);
+    pair.desk.on("Mini", post("@Sol go")).await;
+    assert_eq!(
+        asks("@Sol go", "@Sol go").unwrap(),
+        0,
+        "it is posted already"
+    );
+    // The owner of the group is not held to that on its own computer.
+    pair.mini.post("@Rex go").await;
+    assert_eq!(pair.mini.last().turns.len(), 1);
+    // One in the reach list is.
+    pair.mini
+        .control
+        .bots()
+        .change(&rex, |bot| bot.reach.push("Desk".into()));
+    assert_eq!(asks("@all", "b").unwrap(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_malformed_group_of_a_host_is_left_out_and_harms_nothing() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex"]).await;
+    let mut feed = pair.mini.feed_for("Desk").await;
+    let good = feed["rooms"][0].clone();
+    let mut forged = good.clone();
+    forged["device"] = json!("Desk");
+    forged["id"] = json!("forged");
+    feed["rooms"] = json!([
+        good, forged, null, 4, { "id": 7 }, { "id": "", "name": "x" }, { "id": "a\u{0}b", "name": "x" },
+        { "id": "x", "name": "x", "messages": "none" },
+    ]);
+    let told = json!({ "device": "Mini", "name": "Mini", "online": true, "feed": feed });
+    assert_eq!(pair.desk.control.bots_remote(&told)["applied"], true);
+    let shown = pair.desk.shown("Mini");
+    assert_eq!(shown.len(), 2);
+    // Whose it is says the link, never the group.
+    assert!(shown.iter().all(|room| room["device"] == "Mini"));
+    assert!(
+        pair.desk
+            .control
+            .across()
+            .copies
+            .named(&pair.mini.ids["Rex"])
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_groups_of_a_feed_always_fit_the_link() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex"]).await;
+    let long = "긴".repeat(19_000);
+    pair.mini.control.rooms().change(&pair.mini.room, |room| {
+        for _ in 0..200 {
+            room.post(RoomMessage {
+                author: "owner".into(),
+                text: long.clone(),
+                ..RoomMessage::default()
+            });
+        }
+    });
+    pair.mini.control.items_v2_changed(true, false);
+    let feed = pair.mini.feed_for("Desk").await;
+    assert!(feed.to_string().len() < 5 * 1024 * 1024);
+    let kept = feed["rooms"][0]["messages"].as_array().unwrap();
+    // The newest stay.
+    assert!(kept.len() > 20 && kept.len() < 200);
+    assert_eq!(kept.last().unwrap()["seq"], 200);
+    assert_eq!(pair.mini.record().messages.len(), 200);
+}

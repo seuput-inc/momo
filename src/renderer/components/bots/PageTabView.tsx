@@ -2,6 +2,7 @@
 import { Bot as BotIcon, UsersRound } from "lucide-react";
 import { useEffect } from "react";
 import { useT } from "../../lib/i18n";
+import { roomByKey } from "../../lib/rooms";
 import { closePageTab, discardPageTab } from "../../lib/strip-tabs";
 import { ensureBots, useBotsStore } from "../../stores/bots";
 import { type PageTab, setPageTabView } from "../../stores/page-tabs";
@@ -14,7 +15,9 @@ import { useBotFacts } from "./use-bot-facts";
 /** Its bot or group is not in the list: its computer has not been read yet, or no longer answers for it. */
 function Missing({ tab }: { tab: PageTab }) {
 	const t = useT();
-	const live = useBotsStore(s => s.live);
+	const device = tab.key.split("\0").reverse()[1];
+	const host = useBotsStore(s => s.state.remote?.find(known => known.device === device));
+	const live = useBotsStore(s => s.live && (!host?.online || s.hostLive(device)));
 	if (!live) return <div aria-label={t("common.loading")} className="flex-1" role="status" />;
 	return (
 		<EmptyState
@@ -24,15 +27,20 @@ function Missing({ tab }: { tab: PageTab }) {
 				</Button>
 			}
 			icon={tab.kind === "room" ? <UsersRound /> : <BotIcon />}
-			title={t(tab.kind === "room" ? "bots.groups.gone" : "bots.page.gone")}
+			// A computer that is away may have it still.
+			title={
+				host && !host.online
+					? t("bots.remote.ownerOffline", { device: host.name })
+					: t(tab.kind === "room" ? "bots.groups.gone" : "bots.page.gone")
+			}
 		/>
 	);
 }
 
 function RoomTab({ tab }: { tab: PageTab }) {
-	const room = useBotsStore(s => s.state.rooms?.find(known => known.id === tab.key));
+	const room = useBotsStore(s => roomByKey(s.state.rooms, tab.key));
 	if (!room) return <Missing tab={tab} />;
-	return <BotRoom key={room.id} room={room} />;
+	return <BotRoom key={tab.key} room={room} />;
 }
 
 function BotTab({ tab }: { tab: PageTab }) {

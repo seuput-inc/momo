@@ -7,7 +7,7 @@
  */
 import { ArrowUp, AtSign, Paperclip, Square, UsersRound } from "lucide-react";
 import { type ClipboardEvent, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { Bot, Room } from "../../../../shared/bots";
+import type { Bot, Room, RoomMember } from "../../../../shared/bots";
 import { useFileDrop } from "../../../hooks/use-file-drop";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
 import { useShellInput } from "../../../hooks/use-shell-mode";
@@ -17,6 +17,7 @@ import { useCurrentLang, useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { textBesideFiles } from "../../../lib/pasted-files";
 import { focusIsAdrift } from "../../../lib/tab-focus";
+import { toast } from "../../../stores/toast";
 import { IconButton, OptionRow, PopoverSurface } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { BotAvatar } from "../BotAvatar";
@@ -27,11 +28,14 @@ import { type MentionOption, mentionAt, mentionOptions, withMention } from "./ro
 export function RoomBox({
 	room,
 	members,
+	away,
 	onPost,
 	onStop,
 }: {
 	room: Room;
-	members: readonly Bot[];
+	members: readonly (RoomMember & { bot?: Bot })[];
+	/** The paired computer that keeps the group is away (its name): words can be written, not sent. */
+	away?: string;
 	/** Posts the room's draft. */
 	onPost: () => void;
 	/** Stops every answer still open; absent while nobody answers. */
@@ -40,7 +44,7 @@ export function RoomBox({
 	const t = useT();
 	const korean = useCurrentLang() === "ko";
 	const touch = useShellInput() === "touch";
-	const { text, files, posting } = useRoomDraft(room.id);
+	const { text, files, posting } = useRoomDraft(room);
 	const [caret, setCaret] = useState(text.length);
 	const [index, setIndex] = useState(0);
 	const [closed, setClosed] = useState<number | null>(null);
@@ -52,8 +56,10 @@ export function RoomBox({
 	const endPick = useRef<(() => void) | null>(null);
 	const focusField = useCallback(() => field.current?.focus(), []);
 	const attach = async (picked: readonly File[], directories?: ReadonlySet<File>) => {
+		if (away !== undefined)
+			return void toast({ variant: "warning", message: t("bots.groups.away", { device: away }) });
 		focusField();
-		await attachRoomFiles(room.id, picked, t, directories);
+		await attachRoomFiles(room, picked, t, directories);
 	};
 	const dropping = useFileDrop({
 		regionRef: boxRef,
@@ -62,7 +68,8 @@ export function RoomBox({
 	});
 	const drop = useOverlayPresence(dropping, "fast");
 	const query = mentionAt(text, caret);
-	const options = query && query.start !== closed ? mentionOptions(query.query, members, korean) : [];
+	const named = members.map(({ bot, ...member }) => bot ?? member);
+	const options = query && query.start !== closed ? mentionOptions(query.query, named, korean) : [];
 	const at = Math.min(index, options.length - 1);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the field is measured again for every text it holds
 	useLayoutEffect(() => {
@@ -84,7 +91,7 @@ export function RoomBox({
 		if (focusIsAdrift(active) || active?.contains(field.current)) field.current?.focus({ preventScroll: true });
 	}, [touch]);
 	const write = (next: string, to: number) => {
-		setRoomText(room.id, next);
+		setRoomText(room, next);
 		setCaret(to);
 		setIndex(0);
 	};
@@ -94,7 +101,7 @@ export function RoomBox({
 		place.current = next.caret;
 		write(next.text, next.caret);
 	};
-	const ready = !posting && (text.trim() !== "" || files.length > 0);
+	const ready = !posting && away === undefined && (text.trim() !== "" || files.length > 0);
 	const post = () => {
 		if (!ready) return;
 		setCaret(0);
@@ -155,7 +162,12 @@ export function RoomBox({
 						{t("bots.groups.files.drop")}
 					</div>
 				)}
-				<RoomDraftFiles files={files} focusField={focusField} onRemove={id => removeRoomFile(room.id, id)} />
+				<RoomDraftFiles
+					device={room.device}
+					files={files}
+					focusField={focusField}
+					onRemove={id => removeRoomFile(room, id)}
+				/>
 				<div className="px-3 pt-2.5 pb-1" data-composer-field-row>
 					<textarea
 						aria-activedescendant={at >= 0 ? `${listId}-${at}` : undefined}
@@ -204,6 +216,7 @@ export function RoomBox({
 					<IconButton
 						className="omp-composer-add"
 						icon={<Paperclip />}
+						disabled={away !== undefined}
 						label={t("input.attach")}
 						onClick={() => {
 							const input = picker.current;

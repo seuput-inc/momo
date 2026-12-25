@@ -10,7 +10,7 @@ export interface PageTab {
 	/** `<kind>:<key>`, safe as a DOM attribute. */
 	id: string;
 	kind: PageTabKind;
-	/** The room's id, or the bot's `botPageKey` (its paired host included). */
+	/** The group's or the bot's `pageKey`: its id, with the paired computer it is on. */
 	key: string;
 	/** Which of its views a bot's page shows: `items`, `chats` or `settings`. A room has one. */
 	view: string;
@@ -40,6 +40,9 @@ export function windowSlot(): string {
 		return "0";
 	}
 }
+
+/** A group or a bot by its id and the paired computer it is on (none: this one). */
+export const pageKey = (id: string, device?: string): string => (device ? `${device}\0${id}` : id);
 
 export const pageTabId = (kind: PageTabKind, key: string): string => `${kind}:${encodeURIComponent(key)}`;
 

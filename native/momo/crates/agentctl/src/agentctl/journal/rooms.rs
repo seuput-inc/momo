@@ -130,6 +130,9 @@ pub struct RoomRecord {
     pub last_seq: u64,
     /// Per member (bot id): the newest post its chat for this room has been shown.
     pub seen: BTreeMap<String, u64>,
+    /// The newest post the owner has read, on whichever device; None in a file from before it was kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_seen: Option<u64>,
     /// Per member (bot id): its chat for this room, made on its first question on the computer the bot is on.
     pub threads: BTreeMap<String, String>,
 }
@@ -142,10 +145,27 @@ impl RoomRecord {
         if message.root == 0 {
             message.root = message.seq;
         }
+        if message.author == "owner" {
+            // Whoever writes in the room has it open.
+            self.owner_seen = Some(self.last_seq);
+        }
         self.messages.push(message);
         let extra = self.messages.len().saturating_sub(MESSAGES_KEPT);
         self.messages.drain(..extra);
         self.last_seq
+    }
+
+    /// Whether the owner has not read up to the post `seq` yet.
+    pub fn unread(&self, seq: u64) -> bool {
+        let seq = seq.min(self.last_seq);
+        self.owner_seen.is_none_or(|seen| seen < seq)
+    }
+
+    /// The owner read the room up to the post `seq`.
+    pub fn read_to(&mut self, seq: u64) {
+        if self.unread(seq) {
+            self.owner_seen = Some(seq.min(self.last_seq));
+        }
     }
 
     /// The files the question of `bot` on the post `seq` goes with: that post's own, and those of the owner's post its
@@ -238,6 +258,8 @@ impl Rooms {
                         turn.state = "stopped".to_owned();
                     }
                 }
+                // What an older Momo kept counts as read: it never said otherwise.
+                room.owner_seen.get_or_insert(room.last_seq);
                 room
             })
             .collect();
@@ -331,20 +353,6 @@ impl Rooms {
                 .iter()
                 .find(|room| room.name.to_lowercase() == key.to_lowercase())
         })
-    }
-
-    /// The first of `members` that another group holds, and that group: a bot is in one group at most. Those the group
-    /// `id` has already are let be, also when an older Momo put one in two groups.
-    pub fn held_elsewhere(&self, id: &str, members: &[String]) -> Option<(String, RoomRecord)> {
-        let own = self.rooms.iter().find(|room| room.id == id);
-        members
-            .iter()
-            .filter(|bot| own.is_none_or(|room| !room.members.contains(bot)))
-            .find_map(|bot| {
-                let mut others = self.rooms.iter().filter(|room| room.id != id);
-                let other = others.find(|room| room.members.contains(bot))?;
-                Some((bot.clone(), other.clone()))
-            })
     }
 
     pub fn add(&mut self, room: RoomRecord) {

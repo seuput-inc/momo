@@ -38,6 +38,8 @@ function listedSources(): ListedBotsState {
 			state.items.push(row);
 		}
 		for (const bot of feed.bots) state.bots.push(bot);
+		// This computer's groups first; an older host sends none.
+		if (device && feed.rooms?.length) state.rooms = [...(state.rooms ?? []), ...feed.rooms];
 		if (device) {
 			state.remote ??= [];
 			state.remote.push({ ...hosts.get(device)!, bots: feed.bots, items: feed.rows });
@@ -76,14 +78,14 @@ export function listedItemByNumber(state: ListedBotsState, device: string | unde
 
 let indexed = listedSources();
 export const itemEpoch = (device: string | null) => sources.get(device)?.epoch;
-type CommandResult = Pick<BotsState, "rooms" | "deleteChanged" | "deleted" | "refused" | "itemBatchResult"> &
+type CommandResult = Pick<BotsState, "madeRoom" | "deleteChanged" | "deleted" | "refused" | "itemBatchResult"> &
 	Partial<Pick<ListedBotsState, "bots" | "remote">>;
 type StoreRequest =
 	| Exclude<BotsRequest, { action: ItemChangeRequest["action"] }>
 	| (ItemChangeRequest & { device: string | null });
 
 interface BotsStore {
-	/** This computer's bots and items, then each paired host's (tagged `device`). */
+	/** This computer's bots, items and groups, then each paired host's (tagged `device`). */
 	state: ListedBotsState;
 	/** A live read or push arrived this run (until then `state` is the last run's). */
 	live: boolean;
@@ -117,10 +119,15 @@ function offlineOwner(state: ListedBotsState, request: BotsRequest): string | nu
 		return host?.online ? null : (host?.name ?? request.device);
 	}
 	const id = "id" in request ? request.id : undefined;
-	const device = id && state.bots.find(bot => bot.id === id)?.device;
+	const device = ofRoom(request) ? request.device : id && state.bots.find(bot => bot.id === id)?.device;
 	const host = device ? state.remote?.find(known => known.device === device) : undefined;
 	return host && !host.online ? host.name : null;
 }
+
+const ROOM_ACTIONS = ["roomUpdate", "roomDelete", "roomPost", "roomStop", "roomSeen"] as const;
+/** A change to a group there is: it names the computer that keeps it, and its id is no bot's. */
+const ofRoom = (request: BotsRequest): request is Extract<BotsRequest, { action: (typeof ROOM_ACTIONS)[number] }> =>
+	(ROOM_ACTIONS as readonly string[]).includes(request.action);
 
 export const useBotsStore = create<BotsStore>()((set, get) => ({
 	state: indexed,
@@ -130,7 +137,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 	linkRevision: (device, bot) => sources.get(device ?? null)?.linkRevisions.get(bot) ?? 0,
 	command: async request => {
 		const offline = offlineOwner(get().state, request);
-		if (offline) throw new Error(translate("bots.remote.offlineChange", { device: offline }));
+		if (offline)
+			throw new Error(
+				translate(ofRoom(request) ? "bots.groups.away" : "bots.remote.offlineChange", { device: offline }),
+			);
 		if (request.action === "item" || request.action === "itemBatch" || request.action === "itemsOpened") {
 			const { device, ...change } = request;
 			return window.omp.bots.itemChange(device, change);
@@ -142,7 +152,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 		// The command may remove its own routing row. Resolve its host and bot record before dispatch.
 		const deletedBot = request.action === "delete" ? get().state.bots.find(bot => bot.id === request.id) : undefined;
 		const device =
-			"device" in request
+			"device" in request || ofRoom(request)
 				? request.device
 				: "id" in request
 					? get().state.bots.find(bot => bot.id === request.id)?.device
@@ -158,7 +168,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 			if (!deletedBot.device) useSidebarPrefs.getState().forgetWorkspace(deletedBot.folder);
 		}
 		// A lost follow-up read does not undo the owner's confirmed write; it is read again later.
-		await readFeed(device ?? null, true).catch(() => retryLater(device ?? null));
+		// A new group is on the computer its reply names.
+		const changed = reply.madeRoom ? reply.madeRoom.device : device;
+		await readFeed(changed ?? null, true).catch(() => retryLater(changed ?? null));
 		return reply;
 	},
 	reset: () => set({ state: EMPTY, live: false }),

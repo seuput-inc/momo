@@ -12,6 +12,7 @@ import type { Bot, Room, RoomReplyMode } from "../../../../shared/bots";
 import { useInspectorRoom } from "../../../hooks/use-chat-inspector";
 import { currentShellMode } from "../../../hooks/use-shell-mode";
 import { useT } from "../../../lib/i18n";
+import { roomBots, roomKey, roomMembers, toRoom } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
 import { pageTabId } from "../../../stores/page-tabs";
 import { useUiStore } from "../../../stores/ui";
@@ -24,7 +25,7 @@ import { ItemsPane } from "../items/ItemsPane";
 import { DeleteGroup } from "./DeleteGroup";
 import { memberDoing, useMemberRuns } from "./member-state";
 import { shownReplyMode, useReplyModes } from "./reply-modes";
-import { roomAnswering, roomBots } from "./room-faces";
+import { roomAnswering, useRoomAway } from "./room-faces";
 import { useLiveRoom } from "./room-live";
 
 /** A phone's panel is a sheet over the room: it goes away with the room it was opened from. */
@@ -36,13 +37,16 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 	const t = useT();
 	const [deleting, setDeleting] = useState(false);
 	const runs = useMemberRuns(room, members);
-	const live = useLiveRoom(room.id);
+	const live = useLiveRoom(room);
 	const answering = roomAnswering(room);
-	const modes = useReplyModes(members);
+	const bots = useBotsStore(s => s.state.bots);
+	const everyone = useMemo(() => roomMembers(room, bots), [room, bots]);
+	const modes = useReplyModes(everyone);
+	const away = useRoomAway(room);
 	const setMode = (replyMode: RoomReplyMode) =>
 		void useBotsStore
 			.getState()
-			.command({ action: "roomUpdate", id: room.id, replyMode })
+			.command({ action: "roomUpdate", ...toRoom(room), replyMode })
 			.catch(toastFailure(t("bots.groups.updateFailed")));
 	return (
 		<div className="min-h-0 min-w-0 flex-1 overflow-y-auto" data-room-members={room.id}>
@@ -86,28 +90,51 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 						/>
 					);
 				})}
+				{everyone
+					.filter(member => !member.bot)
+					.map(({ id, name }) => (
+						// On a computer this one is not paired with: there is no chat or page of it to open here.
+						<ListRow
+							disabled
+							key={id}
+							leading={<BotAvatar bot={{ id, name }} size={28} working={answering.has(id)} />}
+							rowProps={{ "data-room-member": id }}
+							title={name}
+						/>
+					))}
 			</PanelSection>
 			<PanelSection headless label={t("bots.groups.replies.label")} name="room-replies">
 				<Select
 					data-room-mode
+					disabled={away !== undefined}
 					hint={t("bots.groups.replies.hint")}
 					label={t("bots.groups.replies.label")}
 					onChange={event => setMode(event.target.value as RoomReplyMode)}
 					options={modes}
-					value={shownReplyMode(room.replyMode, members)}
+					value={shownReplyMode(room.replyMode, everyone)}
 				/>
 			</PanelSection>
 			<PanelSection headless label={t("bots.groups.menuLabel", { name: room.name })} name="room-manage">
+				{away !== undefined && (
+					<p className="pb-2 text-sc-sm text-(--sc-text-muted)">{t("bots.groups.away", { device: away })}</p>
+				)}
 				<div className="flex flex-wrap gap-2">
 					<Button
+						disabled={away !== undefined}
 						icon={<Pencil />}
-						onClick={() => openBotDialog({ kind: "group", room: room.id })}
+						onClick={() => openBotDialog({ kind: "group", room: roomKey(room) })}
 						size="sm"
 						variant="secondary"
 					>
 						{t("bots.groups.edit")}
 					</Button>
-					<Button icon={<Trash2 />} onClick={() => setDeleting(true)} size="sm" variant="ghost">
+					<Button
+						disabled={away !== undefined}
+						icon={<Trash2 />}
+						onClick={() => setDeleting(true)}
+						size="sm"
+						variant="ghost"
+					>
 						{t("bots.groups.delete")}
 					</Button>
 				</div>
@@ -119,14 +146,14 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 
 export function RoomPanel({ view }: { view: "room-items" | "room-members" }) {
 	const shown = useInspectorRoom();
-	const room = useBotsStore(s => s.state.rooms?.find(known => pageTabId("room", known.id) === shown));
+	const room = useBotsStore(s => s.state.rooms?.find(known => pageTabId("room", roomKey(known)) === shown));
 	const bots = useBotsStore(s => s.state.bots);
 	const members = useMemo(() => (room ? roomBots(room, bots) : []), [room, bots]);
 	if (!room) return null;
-	if (view === "room-members") return <RoomMembers key={room.id} members={members} room={room} />;
+	if (view === "room-members") return <RoomMembers key={roomKey(room)} members={members} room={room} />;
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-col" data-room-items={room.id}>
-			<ItemsPane bots={members} group key={room.id} owner={room.id} />
+			<ItemsPane bots={members} group key={roomKey(room)} owner={roomKey(room)} />
 		</div>
 	);
 }
