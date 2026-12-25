@@ -96,6 +96,8 @@ pub enum LeasePushOutcome {
 
 struct LeaseQueueInner<T> {
     items: VecDeque<T>,
+    /// Someone reads the queue. Before that nothing makes room in it.
+    read: bool,
     closed: bool,
     overflowed: bool,
 }
@@ -119,6 +121,7 @@ impl<T> LeaseQueue<T> {
         Arc::new(Self {
             inner: StdMutex::new(LeaseQueueInner {
                 items: VecDeque::new(),
+                read: false,
                 closed: false,
                 overflowed: false,
             }),
@@ -132,12 +135,13 @@ impl<T> LeaseQueue<T> {
     /// Pushes `item` into this lease's queue.
     ///
     /// - When `sole_lease` is `true` and `!is_control`, waits for queue depth to fall below
-    ///   `soft_cap` (natural pipe backpressure).
+    ///   `soft_cap` (natural pipe backpressure), once the queue has a reader. A session reads it only after
+    ///   its server answered `initialize`: waiting for room before that would keep the answer unread.
     /// - When `sole_lease` is `false`, never blocks the shared stdout reader: enqueues up to
     ///   `hard_cap` for streaming notifications, and always enqueues `is_control` items so
     ///   lifecycle/approval/exit signals are never lost.
     pub async fn push(&self, item: T, is_control: bool, sole_lease: bool) -> LeasePushOutcome {
-        if sole_lease && !is_control {
+        if sole_lease && !is_control && self.inner.relock().read {
             loop {
                 let notified = {
                     let mut guard = self.inner.relock();
@@ -189,6 +193,7 @@ impl<T> LeaseQueue<T> {
         loop {
             let notified = {
                 let mut guard = self.inner.relock();
+                guard.read = true;
                 if let Some(item) = guard.items.pop_front() {
                     let woke_space = guard.items.len() < self.soft_cap;
                     drop(guard);
@@ -225,6 +230,9 @@ impl<T> LeaseQueue<T> {
         self.space_ready.notify_waiters();
     }
 }
+
+/// How long to wait for a server told to stop. Its supervisor ends the process tree in under 3 s.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 type DrainHook = Box<dyn Fn(&str, &mut Vec<watch::Receiver<bool>>) -> bool + Send + Sync>;
 type ProfileEvictHook =
@@ -294,7 +302,7 @@ pub async fn evict_idle_for_profile_dir(profile_dir: &Path) {
         out
     };
     for mut rx in waiters {
-        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let _ = tokio::time::timeout(EXIT_WAIT, async {
             while !*rx.borrow() {
                 if rx.changed().await.is_err() {
                     break;
@@ -688,11 +696,21 @@ impl<S: PooledServer> SharedPool<S> {
         if is_creator {
             launch(&lease.server)?;
         }
-        lease.caps = lease.server.state().handshake.wait(S::NAME).await?;
+        match lease.server.state().handshake.wait(S::NAME).await {
+            Ok(caps) => lease.caps = caps,
+            Err(err) => {
+                // The caller hears of the failure once the process is gone, so another try never runs beside it.
+                let exited = lease.server.wait_exited();
+                drop(lease);
+                let _ = tokio::time::timeout(EXIT_WAIT, exited).await;
+                return Err(err);
+            }
+        }
         Ok(Arc::new(lease))
     }
 
-    /// Runs `initialize` on a server just opened (`opened`), retiring it when either fails.
+    /// Runs `initialize` on a server just opened (`opened`) and tells every lease its result, retiring the server
+    /// when either fails.
     pub(super) fn launch<F>(
         self: &Arc<Self>,
         server: &Arc<S>,
@@ -700,7 +718,7 @@ impl<S: PooledServer> SharedPool<S> {
         initialize: impl FnOnce(Arc<S>) -> F,
     ) -> Result<(), AgentError>
     where
-        F: Future<Output = Result<(), AgentError>> + Send + 'static,
+        F: Future<Output = Result<S::Caps, AgentError>> + Send + 'static,
     {
         if let Err(err) = opened {
             server.fail_init(err.clone());
@@ -711,11 +729,17 @@ impl<S: PooledServer> SharedPool<S> {
         let init_server = Arc::clone(server);
         let init_pool = Arc::downgrade(self);
         tokio::spawn(async move {
-            if init.await.is_err() {
-                if let Some(pool) = init_pool.upgrade() {
-                    pool.evict_server(init_server.id());
+            let handshake = &init_server.state().handshake;
+            match init.await {
+                Ok(caps) => handshake.finish(Ok(caps)),
+                Err(err) => {
+                    // Out of the pool first: whoever tries again on hearing this gets a new server, not this answer.
+                    if let Some(pool) = init_pool.upgrade() {
+                        pool.evict_server(init_server.id());
+                    }
+                    handshake.fail_if_pending(&err);
+                    init_server.initiate_shutdown();
                 }
-                init_server.initiate_shutdown();
             }
         });
         Ok(())
@@ -966,6 +990,19 @@ mod tests {
     #[tokio::test]
     async fn lease_queue_backpressure_blocks_sole_lease_but_never_blocks_sibling_leases() {
         let q = LeaseQueue::<u32>::with_caps(2, 4);
+        // Nobody reads yet: a push past soft_cap does not wait, and hard_cap still bounds the queue.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            for item in 0..4 {
+                assert_eq!(q.push(item, false, true).await, LeasePushOutcome::Enqueued);
+            }
+        })
+        .await
+        .expect("a queue nobody reads makes no push wait");
+        assert_eq!(q.push(4, false, true).await, LeasePushOutcome::Overflowed);
+        assert!(q.take_overflowed());
+        for item in 0..4 {
+            assert_eq!(q.recv().await, Some(item));
+        }
         assert_eq!(q.push(1, false, true).await, LeasePushOutcome::Enqueued);
         assert_eq!(q.push(2, false, true).await, LeasePushOutcome::Enqueued);
 
