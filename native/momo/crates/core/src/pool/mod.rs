@@ -884,7 +884,8 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
         match q.as_str() {
             "window" => {
                 let win = item["win"].as_i64().unwrap_or_default();
-                let web = crate::web::router::names(win);
+                // Also while Mobile web is not serving yet: its tabs come back at launch.
+                let web = crate::web::router::window_of(win).is_some();
                 if win != peer::HOST && !web && item["view"] == true {
                     return crate::ipc::shell_request("win.facts", &item).await;
                 }
@@ -1512,6 +1513,8 @@ pub(crate) async fn desktop_window(action: String, win: i64, quitting: bool) -> 
                             d.saving = true
                         }
                     });
+                    // Before the interrupted turns go on: a phone's own go on in its tabs.
+                    crate::hub::desktop::restore_devices().await;
                     desktop_resume::launch().await?;
                     desktop_resume::sync(&ctx).await?;
                 }

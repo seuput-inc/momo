@@ -696,7 +696,11 @@ describe("Sidebar menus and pinned ordering", () => {
 		// Once the bots are read and there is none, the section offers the first one.
 		await act(async () => useBotsStore.setState({ live: true }));
 		expect(bots?.querySelector("[data-bots-empty]")?.textContent).toBe("No bots yetNew botTemplates");
-		await act(async () => useBotsStore.setState({ live: false }));
+		// The last run's list already says so, and the rows below never move when this run's arrives (#1040).
+		await act(async () => useBotsStore.setState({ known: true, live: false }));
+		expect(bots?.querySelector("[data-bots-empty]")).not.toBeNull();
+		await act(async () => useBotsStore.setState({ known: false }));
+		expect(bots?.querySelector("[data-bots-empty]")).toBeNull();
 		// There is no page of bots to open: the whole header folds the section.
 		expect(container.querySelector("[data-destination='bots']")).toBeNull();
 		await fire(container.querySelector("[data-sidebar-bots-toggle]"), "onClick");

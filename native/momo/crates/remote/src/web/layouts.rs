@@ -79,15 +79,30 @@ fn desktop(profile: &Path, action: Action) -> Result<Value, Fault> {
     })
 }
 
-pub fn read_desktop(profile: &Path, device: &str) -> Result<Value, Fault> {
+/// The saved layouts of the devices still paired, those of any other device forgotten.
+fn kept_layouts(profile: &Path) -> Result<Value, Fault> {
     let mut current = desktop(profile, Action::Read)?;
     if current["prune"] == true {
         desktop(profile, Action::Prune)?;
     }
-    Ok(current["layouts"]
+    Ok(current["layouts"].take())
+}
+
+pub fn read_desktop(profile: &Path, device: &str) -> Result<Value, Fault> {
+    Ok(kept_layouts(profile)?
         .get_mut(device)
         .map(Value::take)
         .unwrap_or_default())
+}
+
+/// The paired devices with tabs to give back at launch.
+pub fn restorable(profile: &Path) -> Result<Vec<String>, Fault> {
+    Ok(kept_layouts(profile)?
+        .as_object()
+        .into_iter()
+        .flat_map(Map::keys)
+        .cloned()
+        .collect())
 }
 
 pub fn save_desktop(profile: &Path, device_id: String, layout: &Value) -> Result<(), Fault> {

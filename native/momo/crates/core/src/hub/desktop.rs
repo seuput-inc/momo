@@ -26,7 +26,7 @@ mod managed;
 pub(crate) use managed::{check_peer_item, item_receipt, require_item_peer};
 mod peer_services;
 mod web;
-pub(crate) use web::{WEB_LAYOUT, save_web_layout};
+pub(crate) use web::{WEB_LAYOUT, restore_devices, save_web_layout};
 mod page;
 
 use crate::ipc::{Handled, IpcContext};
@@ -966,6 +966,87 @@ mod peer_tests {
         let denied = wire.request("host.item.fence", json!({})).await;
         assert_eq!(denied["error"]["code"], "remote_blocked", "{denied}");
         Box::pin(managed::tests::check(&mut wire, profile, events, case)).await;
+    }
+
+    /// The phone's tabs are open on this computer from its launch, not from the phone's next visit: an agent can close
+    /// one meanwhile, and an interrupted turn goes on in its own tab.
+    #[tokio::test]
+    async fn a_paired_pages_tabs_come_back_at_launch_without_the_page() {
+        const CHILD: &str = "MOMO_TEST_RESTORED_PAGE";
+        let home = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "hub::desktop::peer_tests::a_paired_pages_tabs_come_back_at_launch_without_the_page",
+                ])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", home.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let profile = home.path();
+        let device = json!({"deviceId":"phone","name":"n","userAgent":"u","tailscaleLogin":null,"nodeId":null,
+            "secretSha256":crate::sha256_hex(b"secret"),"publicKeyJwk":null,"grants":["workspace"],"uiPrefs":{},
+            "createdAt":1});
+        std::fs::write(
+            profile.join("web-devices.json"),
+            json!({"v":2,"devices":[device]}).to_string(),
+        )
+        .unwrap();
+        let layout = |title: &str| {
+            json!({"version":1,"activeIndex":0,"cwd":profile,
+                "tabs":[{"cwd":profile,"kind":"agent","title":title}]})
+        };
+        crate::prefs::set(
+            &profile.join("prefs.json").to_string_lossy(),
+            "webTabLayouts",
+            json!({"phone":layout("Child waits"),"removed":layout("Not paired")}),
+        )
+        .unwrap();
+        let (events, frames, rx) = Events::capture();
+        let wire = Loopback::open(profile, events.clone(), web::peer_request).await;
+        let _fixture = sessions::Fixture::new(profile, events.clone(), frames, rx, wire.id);
+        let _seen = peer::test_owner(events, profile.to_owned()).await;
+        // What reads a saved layout back (`hub::open_desktop`).
+        super::super::install();
+        let (send, opened) = tokio::sync::oneshot::channel();
+        super::super::post(move || {
+            let owner = super::super::Local {
+                ask: |_, _, _| Box::pin(async { Ok(Value::Null) }),
+                push: |_, _| {},
+            };
+            let _ = send.send(super::super::open_local(
+                &crate::pool::layout::KIND,
+                WEB_LAYOUT,
+                &json!({}),
+                owner,
+            ));
+        });
+        opened.await.unwrap().unwrap();
+        restore_devices().await;
+        let tabs = |win| crate::pool::ipc_tabs_for_window(Some(crate::pool::DESKTOP), win);
+        let phone = tabs(-1).await.unwrap();
+        assert_eq!(phone.as_array().unwrap().len(), 1, "{phone}");
+        assert_eq!(phone[0]["title"], "Child waits");
+        assert_eq!(tabs(-2).await.unwrap(), json!([]));
+        assert_eq!(
+            crate::web::router::window_of(-1),
+            Some((1, "phone".to_owned()))
+        );
+        // The page's own visit finds that window, not a second copy of its tabs.
+        restore_devices().await;
+        assert_eq!(tabs(-1).await.unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(tabs(-2).await.unwrap(), json!([]));
     }
 
     #[tokio::test]

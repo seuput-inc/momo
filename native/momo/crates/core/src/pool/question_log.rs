@@ -358,13 +358,14 @@ mod tests {
     /// The tab's request `q1`, open since `asked` and named `label` for other devices.
     fn hold(ctx: &Ctx, request: &Value, approval: bool, label: &str) {
         ctx.with(|pool| {
-            pool.now = 1_000;
             let kinds = Kinds {
                 blocking: true,
                 approval,
                 ..Kinds::default()
             };
             Ctx::hold_request(pool, 1, request, kinds, &json!(label), None);
+            let id = request["id"].as_str().unwrap().to_owned();
+            pool.request_bodies.get_mut(&id).unwrap().asked_at = 1_000;
         });
     }
 

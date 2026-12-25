@@ -2958,7 +2958,7 @@ impl Ctx {
     /// What a device's view of the tab is told as it joins: the asks open now, the session's meta and the run.
     pub(super) fn device_snapshot(&self, tab: &str) -> Value {
         self.with(|pool| {
-            let now = pool.now;
+            let now = pool.clock();
             let Some(entry) = pool.entry_any(tab) else {
                 return Value::Null;
             };

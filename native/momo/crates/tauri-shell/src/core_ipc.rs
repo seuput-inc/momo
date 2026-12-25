@@ -498,11 +498,12 @@ impl CoreIpc {
     }
 
     /// One of the core's pushes (`remotebytes.relaySend`): no id and no answer, in order with this connection's calls.
-    /// Only the running generation hears it; what it names ended with an earlier one.
+    /// The core names it by `push` (`base/src/wire.rs`): a `method` without an id is a frame it skips. Only the
+    /// running generation hears it; what it names ended with an earlier one.
     fn push_method(&self, method: &'static str, params: Value) {
         if let Phase::Ready { writer, .. } = &self.lock().phase {
             let _ = writer.send(WireFrame {
-                line: json!({"method": method, "params": params}).to_string(),
+                line: json!({"push": method, "params": params}).to_string(),
                 bin: None,
             });
         }
@@ -1579,6 +1580,28 @@ mod tests {
         drop(ipc);
         let error = call.wait_for(Duration::from_secs(1)).await.unwrap_err();
         assert_eq!(error["code"], "core_exited");
+    }
+
+    /// The core reads `push`, and skips a `method` without an id (`Head` of `base/src/wire.rs`): the agent's hello
+    /// and every relay frame after it, and `desktop.power`, were lost to the wrong key.
+    #[test]
+    fn a_push_names_its_method_the_way_the_core_reads_one() {
+        let ipc = CoreIpc::new();
+        let (writer, mut sent) = async_mpsc::unbounded_channel();
+        let (shutdown, _stopped) = oneshot::channel();
+        ipc.lock().phase = Phase::Ready {
+            generation: 74,
+            writer,
+            pending: Waiting::default(),
+            next_id: FIRST_CALL,
+            _shutdown: shutdown,
+        };
+        ipc.push_method("remotebytes.relaySend", json!({"socket":7,"data":"{}"}));
+        let line: Value = serde_json::from_str(&sent.try_recv().unwrap().line).unwrap();
+        assert_eq!(
+            line,
+            json!({"push":"remotebytes.relaySend","params":{"socket":7,"data":"{}"}})
+        );
     }
 
     fn test_addr(tag: &str) -> String {

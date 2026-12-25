@@ -281,22 +281,31 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             // The host pool has no page of its own: a tab there (a paired device's, a hosted chat's worker) closes
             // here once no window and no device views it. The pool checks that in the step that removes it, since a
             // viewer can join while the close waits on the worktree settings or the device's host.
-            let only = if win == pool::peer::HOST {
+            let hosted = win == pool::peer::HOST;
+            let only = if hosted {
                 pool::Only::Unviewed
-            } else if win > 0 {
-                pool::Only::Any
             } else {
-                return Ok(json!(false));
+                pool::Only::Any
             };
+            // A paired page's tab goes unless its page names unsaved Files edits, checked in the step that removes it.
+            let page = (win < 0 && !hosted)
+                .then(|| crate::web::router::window_of(win))
+                .flatten();
             let how = pool::close_tab::CloseHow {
                 expected: args.get("expectedTurn").cloned(),
-                unless_dirty: None,
+                unless_dirty: page.map(|(host, device)| json!({"host":host,"device":device})),
                 reject_if_busy: false,
                 only,
                 session,
             };
             let closed = Box::pin(ctx.close_tab(win, tab, how)).await?;
-            return Ok(json!(closed == pool::TabClose::Released));
+            let released = closed == pool::TabClose::Released;
+            // The window did not ask for this close, so it is told to drop the tab.
+            if released && !hosted {
+                ctx.send_tab_list(win, Some(&[tab.to_owned()]), None)
+                    .await?;
+            }
+            return Ok(json!(released));
         }
         // An agent's sign-in (`accounts.provider_sign_in`) is the tab's as a page's is (`ipc/rpc.rs::sign_in`): its
         // questions go to the sign-in panel, not to the chat as cards.
@@ -1177,24 +1186,10 @@ async fn command_for(
             ticket.finish(true).await?;
             return Err(pool::routes::target_changed());
         }
-        let delegated = request["message"]
-            .as_str()
-            .map(str::to_owned)
-            .filter(|_| kind == "prompt");
-        if let Some(text) = &delegated {
-            ctx.delegated_prompt(tab, text.clone(), false);
-        }
-        let result = ticket.send(request, timeout, Some(profile), None).await;
-        let refused = match &result {
-            Ok(response) => {
-                response["success"] != true || response["data"]["agentInvoked"] == false
-            }
-            Err(error) => error.code != "timeout",
-        };
-        if refused && let Some(text) = delegated {
-            ctx.delegated_prompt(tab, text, true);
-        }
-        ticket.finish(refused).await?;
+        let opening = opening_message(&kind, &request);
+        let sent = ticket.send(request, timeout, Some(profile), None);
+        let result = delegated(ctx, tab, opening, sent).await;
+        ticket.finish(refused(&result)).await?;
         return result;
     }
     // These are desktop operations even for a tab with a live stock process.
@@ -1206,7 +1201,12 @@ async fn command_for(
     let desktop_command = stock
         && match kind.as_str() {
             "set_goal" => pool::peer::item::current_lease().is_none(),
-            "get_usage" | "get_providers" | "project_ask_form" | "get_subagent_transcript" => true,
+            // Stock's own stats leave out what the session spent before a resume (`history`).
+            "get_session_stats"
+            | "get_usage"
+            | "get_providers"
+            | "project_ask_form"
+            | "get_subagent_transcript" => true,
             _ => false,
         };
     if (kind == "get_settings" && request["paths"] == json!(["tools.approvalMode"]))
@@ -1226,12 +1226,9 @@ async fn command_for(
             "mcp_add" | "mcp_action" | "mcp_test" => Duration::from_secs(60),
             _ => timeout,
         };
-        return pool::desktop_gui::page(
-            ctx,
-            tab,
-            &json!({"command":request,"timeoutMs":timeout.as_millis(),"win":win}),
-        )
-        .await;
+        let opening = opening_message(&kind, &request);
+        let args = json!({"command":request,"timeoutMs":timeout.as_millis(),"win":win});
+        return delegated(ctx, tab, opening, pool::desktop_gui::page(ctx, tab, &args)).await;
     }
     if !stock && kind == "agent_control_attachment" {
         return attachment::read(ctx, tab, &lane, &request, timeout).await;
@@ -1274,8 +1271,13 @@ async fn command_for(
             .map_err(Fault::internal)?;
         return Ok(json!({"type":"response","command":kind,"success":true,"data":data}));
     }
-    // Queue operations and transcript reads belong to the lane's GUI dispatcher.
-    let answer = if stock && matches!(kind.as_str(), "get_transcript_page" | "queue_clear") {
+    // Queue operations, transcript reads and the spend per provider belong to the lane's GUI dispatcher: stock's RPC has
+    // none of them.
+    let answer = if stock
+        && matches!(
+            kind.as_str(),
+            "get_transcript_page" | "queue_clear" | "get_session_spend"
+        ) {
         let local = LocalCommand::from_page(&request)
             .ok_or_else(|| Fault::invalid_params(format!("Invalid {kind} request")))?;
         lane.command(local, timeout).await?
@@ -1290,8 +1292,14 @@ async fn command_for(
             lease.verify(ctx).await?;
             lease.submitting();
         }
-        lane.command(LocalCommand::internal(request), timeout)
-            .await?
+        let opening = opening_message(&kind, &request);
+        let sent = async {
+            let answer = lane
+                .command(LocalCommand::internal(request), timeout)
+                .await?;
+            Ok(answer.unwrap_or(Value::Null))
+        };
+        Some(delegated(ctx, tab, opening, sent).await?).filter(|answer| !answer.is_null())
     };
     // A lane can decline a command while its session is changing. Only the
     // absence of the tab itself means that the session was closed.
@@ -1301,6 +1309,46 @@ async fn command_for(
         None => Ok(json!({"type":"response","command":kind,"success":false,
             "code":"sidecar_not_ready","error":"The session is not ready for this command."})),
     }
+}
+
+/// The message a command opens a run with: a prompt's own, or the first turn's of a goal another session sets (an item
+/// worker's brief, `service/sessions/open.rs`).
+fn opening_message(kind: &str, request: &Value) -> Option<String> {
+    matches!(kind, "prompt" | "set_goal")
+        .then(|| request["message"].as_str().map(str::to_owned))
+        .flatten()
+}
+
+/// The message never opened a run: the command was refused, or a busy tab skipped its goal's first turn.
+fn refused(result: &R<Value>) -> bool {
+    match result {
+        Ok(response) => {
+            response["success"] != true
+                || response["data"]["agentInvoked"] == false
+                || response["data"]["promptSkipped"] == true
+        }
+        Err(error) => error.code != "timeout",
+    }
+}
+
+/// Sends a command whose `opening` message another session wrote: the run it opens serves that session, so its
+/// questions go there (`note_run_message`). A refused one leaves no claim behind for a later run to take.
+async fn delegated(
+    ctx: &Ctx,
+    tab: &str,
+    opening: Option<String>,
+    send: impl Future<Output = R<Value>>,
+) -> R<Value> {
+    if let Some(text) = &opening {
+        ctx.delegated_prompt(tab, text.clone(), false);
+    }
+    let result = send.await;
+    if refused(&result)
+        && let Some(text) = opening
+    {
+        ctx.delegated_prompt(tab, text, true);
+    }
+    result
 }
 
 async fn ipc(ctx: &Ctx, key: &str, args: Value) -> R<Value> {
@@ -1507,6 +1555,13 @@ async fn live_omp_transcript_pages_use_the_gui_route_only_for_stock() {
     assert_eq!(
         seen.try_recv().unwrap(),
         json!({"gui":true,"command":clear})
+    );
+    // #1040: a review's cost split. Sent as stock's own command it was refused, and no child's row showed its price.
+    let spend = json!({"type":"get_session_spend"});
+    assert_eq!(read(spend.clone()).await.unwrap()["success"], true);
+    assert_eq!(
+        seen.try_recv().unwrap(),
+        json!({"gui":true,"command":spend})
     );
     let older =
         json!({"type":"get_transcript_page","cursor":answer["data"]["prevCursor"],"limit":1});
@@ -1762,6 +1817,94 @@ async fn app_usage_and_catalog_reads_of_an_omp_tab_reach_its_bridge() {
     }
     ctx.name_lane("held", None);
     task.await.unwrap();
+}
+
+/// #1040: a review's cost counts the whole journal (`history`, the bridge's), as the page's own read does. Stock's
+/// stats alone start over at a resume, so the row and the merge card showed no price.
+#[tokio::test(start_paused = true)]
+async fn an_agents_read_of_a_sessions_stats_carries_its_whole_history() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-stats-history";
+    let mut seen = crate::sidecar::register_test_scripted_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    let args = json!({"tabId":"held","command":{"type":"get_session_stats"},"timeoutMs":5_000});
+    let read = async {
+        let call = dispatch(&ctx, "command", &args);
+        tokio::pin!(call);
+        loop {
+            tokio::select! {
+                answer = &mut call => break answer.unwrap(),
+                Some(asked) = seen.recv() => match asked.kind.as_str() {
+                    "get_session_stats" => asked.answer(json!({"cost":0})),
+                    "sessions.usage_history" => asked.answer(json!({"cost":0.25})),
+                    other => panic!("unexpected {other}"),
+                },
+            }
+        }
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(60), read)
+        .await
+        .expect("the read hung");
+    assert_eq!(answer["data"]["history"]["cost"], 0.25, "{answer}");
+    ctx.name_lane("held", None);
+}
+
+/// #1040: an item's worker opens with a goal, not a prompt. Its first message names the session that opened it all the
+/// same, so a form the worker raises goes to that bot (`note_run_message`). A tab already at work skips the message, and
+/// then no later run may take the claim.
+#[tokio::test(start_paused = true)]
+async fn a_goals_first_message_names_the_session_its_run_serves() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    let brief = crate::agentctl::service::wrap::wrap_agent_message("Build it", "Ada", Some("chat"));
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-goal-origin";
+    let mut seen = crate::sidecar::register_test_scripted_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    let claimed = || ctx.with(|p| p.entry("held").unwrap().delegated_prompts.contains(&brief));
+    let args = json!({"tabId":"held","timeoutMs":5_000,"command":{"type":"set_goal",
+        "objective":"Build it","message":brief,"reportSkip":true}});
+    let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+    for (backend, busy) in [
+        (BackendId::Omp, false),
+        (BackendId::Omp, true),
+        (claude, false),
+    ] {
+        ctx.with(|p| {
+            let entry = p.entry_mut("held").unwrap();
+            entry.backend = Some(backend);
+            entry.delegated_prompts.clear();
+        });
+        let mut opened = false;
+        let sets = async {
+            let call = dispatch(&ctx, "command", &args);
+            tokio::pin!(call);
+            loop {
+                tokio::select! {
+                    answer = &mut call => break answer.unwrap(),
+                    Some(asked) = seen.recv() => match asked.kind.as_str() {
+                        "get_state" => asked.answer(json!({"isStreaming":busy})),
+                        // Stock's goal has a prompt of its own; another runtime's adapter opens the turn itself.
+                        "prompt" | "set_goal" => {
+                            assert_eq!(asked.body["message"], brief.as_str());
+                            assert!(claimed(), "the run may start before the answer");
+                            opened = true;
+                            asked.answer(json!({}));
+                        }
+                        _ => asked.answer(json!({"goal":null})),
+                    },
+                }
+            }
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(60), sets)
+            .await
+            .expect("the goal hung");
+        assert_eq!(answer["success"], true, "{answer}");
+        assert_eq!(opened, !busy, "{answer}");
+        assert_eq!(claimed(), !busy, "{answer}");
+    }
+    ctx.name_lane("held", None);
 }
 
 /// `formal/worker-reopen` F7: an agent that messages a closed worker opens it again here. An automatic retirement hears

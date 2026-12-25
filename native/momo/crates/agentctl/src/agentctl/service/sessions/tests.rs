@@ -2089,6 +2089,41 @@ async fn closing_a_saved_session_a_paired_host_still_runs_for_this_computer_clos
 }
 
 #[tokio::test]
+async fn an_id_the_list_just_printed_names_a_paired_hosts_session_this_apps_own_copy_has_not_heard_of()
+ {
+    // Windows e2e, 25 Dec 2026: `momo_sessions` read Desk live and printed the session's saved id; a send 118 ms later
+    // looked in this app's copy of Desk's list, which had not heard of it: "No session … open in this app or saved".
+    let mut state = desk_state(Vec::new());
+    state["summaries"] = json!({ "d1": [
+        { "sessionId": DESK_ID, "sessionPath": DESK_PATH, "status": "starting", "openFor": "Mini" }] });
+    let play = desk_main(None, false);
+    let (control, asked) = rig_with(7_398, state, move |method, args, port| {
+        if method == "stored" && args["forAgents"] != true {
+            return Ok(json!([]));
+        }
+        play(method, args, port)
+    });
+    let listed = control
+        .run("a", "momo_sessions", json!({ "scope": "app" }), None)
+        .await;
+    assert!(listed.text.contains(DESK_ID), "{}", listed.text);
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_stop",
+            json!({ "session": DESK_ID, "close": true }),
+            None,
+        )
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    let spawn = &names(&asked, "spawn")[0]["request"];
+    assert_eq!(spawn["sessionPath"], DESK_PATH);
+    assert_eq!(spawn["device"], "d1");
+    assert_eq!(spawn["join"], true);
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn closing_a_view_of_a_tab_another_computer_holds_says_that_tab_stays_open() {
     // 14 Nov 2026: a close answered "Closed" while the session stayed open in a tab on the MacBook: the tab here was
     // a view of the MacBook window's tab, and closing a view only leaves it.

@@ -45,6 +45,13 @@ pub(crate) fn save_web_layout(win: i64, layout: &Value) -> R<()> {
     Ok(())
 }
 
+/// Gives the paired phones' and browsers' tabs back, once the desktop's own windows have theirs.
+pub(crate) async fn restore_devices() {
+    if let Some(svc) = active() {
+        svc.restore_devices().await;
+    }
+}
+
 async fn checked_layout(profile: PathBuf, device: &str) -> R<Value> {
     let value = crate::web::layouts::read_desktop(&profile, device)?;
     if value.is_null() {
@@ -312,6 +319,61 @@ impl Services {
         }
     }
 
+    /// `device`'s window, made with its saved tabs the first time. The caller holds `registration`.
+    async fn device_window(&self, device: &str) -> i64 {
+        if let Some(win) = self.web.windows.relock().get(device).copied() {
+            return win;
+        }
+        let layout = checked_layout(self.profile.clone(), device)
+            .await
+            .unwrap_or_default();
+        let win = -1
+            - self
+                .web
+                .made
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.push(
+            "web.window",
+            json!({"host":1,"win":win,"device":device}),
+            None,
+        );
+        let cwd = layout["cwd"]
+            .as_str()
+            .map(PathBuf::from)
+            .or_else(std::env::home_dir)
+            .unwrap_or_default();
+        if pool("setWindowCwd", json!({"win":win,"cwd":cwd,"register":true}))
+            .await
+            .ok()
+            == Some(Value::Bool(true))
+        {
+            self.web.windows.relock().insert(device.to_owned(), win);
+            if layout.is_object() {
+                let _ = pool("restoreLayout", json!({"win":win,"layout":layout})).await;
+            }
+        }
+        win
+    }
+
+    /// The tabs of every device still paired come back at launch, connected or not: an agent can close one, and an
+    /// interrupted turn goes on in its own tab.
+    async fn restore_devices(&self) {
+        let _register = self.web.registration.lock().await;
+        let devices = match crate::web::layouts::restorable(&self.profile) {
+            Ok(devices) => devices,
+            Err(fault) => {
+                eprintln!("momo-core: paired tabs wait for their page: {}", fault.code);
+                return;
+            }
+        };
+        for device in devices {
+            if self.scope.cancelled() {
+                return;
+            }
+            self.device_window(&device).await;
+        }
+    }
+
     pub(super) fn resync(self: &Arc<Self>, pending: &mut JoinSet<()>, data: Value) {
         let svc = self.clone();
         pending.spawn(async move {
@@ -322,39 +384,7 @@ impl Services {
             if svc.scope.cancelled() {
                 return;
             }
-            let win = if let Some(win) = svc.web.window(&data["device"]) {
-                win
-            } else {
-                let layout = checked_layout(svc.profile.clone(), device)
-                    .await
-                    .unwrap_or_default();
-                let win = -1
-                    - svc
-                        .web
-                        .made
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                svc.push(
-                    "web.window",
-                    json!({"host":1,"win":win,"device":device}),
-                    None,
-                );
-                let cwd = layout["cwd"]
-                    .as_str()
-                    .map(PathBuf::from)
-                    .or_else(std::env::home_dir)
-                    .unwrap_or_default();
-                if pool("setWindowCwd", json!({"win":win,"cwd":cwd,"register":true}))
-                    .await
-                    .ok()
-                    == Some(Value::Bool(true))
-                {
-                    svc.web.windows.relock().insert(device.to_owned(), win);
-                    if layout.is_object() {
-                        let _ = pool("restoreLayout", json!({"win":win,"layout":layout})).await;
-                    }
-                }
-                win
-            };
+            let win = svc.device_window(device).await;
             let _ = pool("resnapshot", json!({"win":win})).await;
             svc.push("web.resynced", data, None);
         });

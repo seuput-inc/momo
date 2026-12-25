@@ -980,7 +980,9 @@ async fn execute(
                 .await
                 .map_err(wire)?;
             let session = crate::string(&answer, "sessionId")?.to_owned();
-            original(identity)?;
+            // A debugger holds the page, not its document: a load that commits meanwhile (the agent's own
+            // `about:blank` on a never-loaded page answers before its document changes) must not refuse it.
+            owns(pages, wc, &entry)?;
             let relay = params["previewRelay"]
                 .as_u64()
                 .filter(|_| entry.panel == Some(routing::Panel::Web))
