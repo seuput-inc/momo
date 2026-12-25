@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.43] - 2026-12-25
+
+연결된 컴퓨터의 봇 그룹을 어느 기기에서나 함께 쓰고, 연결된 컴퓨터의 봇과 세션도 이 컴퓨터에서처럼 관리할 수 있습니다.
+
+- **봇 그룹 공유** — 연결된 컴퓨터에 있는 봇 그룹이 사이드바에 함께 나타납니다. 대화를 읽고 메시지와 파일을 보내거나, 답변을 멈추고 그룹을 편집·삭제할 수 있습니다. 읽은 위치도 기기끼리 맞춰집니다. 그 컴퓨터가 오프라인이어도 지난 대화는 볼 수 있습니다. 연결된 컴퓨터의 Momo도 이 버전이어야 합니다.
+- **연결된 컴퓨터의 봇만으로 그룹 만들기** — 이 컴퓨터의 봇이 없어도 그룹을 만들 수 있습니다. 봇이 모두 한 컴퓨터에 있으면 그룹도 그 컴퓨터에 만들어집니다. 연결된 컴퓨터의 봇도 그룹 전용 채팅에서 답하므로 홈 채팅에 그룹 대화가 섞이지 않습니다.
+- **봇 그룹 대화** — 봇이 다른 봇을 부르면 누가 누구에게 말하는지 이름 옆에 보여 줍니다. `@이름`은 강조해 표시하고, 누르면 입력창에 들어갑니다. 봇끼리 주고받은 메시지가 다섯 줄을 넘으면 접어 두고 `더 보기`로 펼칩니다.
+- **그룹 모델 선택** — 그룹 입력창에서 모델과 생각 수준을 고르면 모든 멤버에게 한 번에 적용됩니다. 적용하지 못한 봇은 이유와 함께 알려 주며, 봇의 홈 채팅은 쓰던 모델을 그대로 씁니다.
+- **그룹 할일과 멤버** — 모든 멤버의 할일을 한 목록으로 모아 보고, 멤버 탭에서 각 봇의 상태를 실시간으로 확인합니다. 사이드바와 탭에는 멤버 얼굴을 모은 그룹 프로필과 작업 상태가 나타나고, 그룹 순서도 바꿀 수 있습니다.
+- **연결된 컴퓨터 관리** — 다른 컴퓨터에 가야 했던 작업을 이제 여기서 합니다. 봇의 접근 권한·루틴·예약 작업·커넥터 설정, 워크트리 만들기와 병합, 파일 포맷, `localhost` 미리보기, 프로젝트 이름 변경, 리소스 정리를 지원합니다. 커넥터 인증 파일은 이 컴퓨터에서 골라 봇이 있는 컴퓨터로 바로 보냅니다.
+- **휴대폰 사이드바** — 왼쪽 아이콘 줄에서 기기, 봇 그룹, 봇을 빼고 데스크톱처럼 페이지 이동, 설정, 도움말만 남겼습니다. 기기와 봇은 옆 목록에서 그대로 고를 수 있습니다.
+
+<!-- en -->
+
+You can now use a connected computer’s bot groups from any of your devices, and manage its bots and sessions the way you do on this computer.
+
+- **Shared bot groups** — Bot groups on connected computers now appear in your sidebar. You can read them, send messages and files, stop answers, and edit or delete the group. What you’ve read stays in sync across devices, and you can still read a group while its computer is offline. Momo on those computers needs this version too.
+- **Groups of bots on other computers** — A group no longer needs a bot from this computer. If every bot is on the same connected computer, the group is created there. Bots on connected computers also answer in a separate chat for the group, so group messages stay out of their home chats.
+- **Bot group chats** — When a bot calls another bot, you see who is talking to whom next to its name. `@name` mentions are highlighted, and selecting one adds it to the message box. Messages between bots that run longer than five lines are folded, with `Show more` to open them.
+- **One model for the group** — Pick a model and thinking level in the group’s message box to set them for every member at once. Momo names any bot it couldn’t change and why. Bots’ home chats keep the model they were using.
+- **Group items and members** — See every member’s items in one list and each bot’s live status in the members tab. The sidebar and tabs show a group picture made of its members’ faces along with its work status, and you can reorder your groups.
+- **Managing connected computers** — You can now do more without going to the other computer: set a bot’s access, routines, schedules and connectors, create and merge worktrees, format files, preview `localhost`, rename projects and free up resources. Choose a connector’s credential file on this computer, and it goes straight to the computer running the bot.
+- **Sidebar on phones** — The icon strip on the left no longer lists devices, bot groups and bots. Like on the desktop, it now has only pages, Settings and Help. You can still pick devices and bots from the list beside it.
+
 ## [0.18.42] - 2026-12-25
 
 봇 그룹에 사진·동영상·3D 모델과 파일을 첨부할 수 있고, 봇 그룹과 봇 설정이 대화처럼 탭으로 열립니다.
