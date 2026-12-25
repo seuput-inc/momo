@@ -75,7 +75,8 @@ pub struct QuestionEntry {
 }
 
 /// Words that name a secret, in a question or a form field's name. What a person types there is the session's alone.
-const SECRET_WORDS: [&str; 33] = [
+/// A space stands for any gap or none (`api_key`, `API-Key`, `apiKey`).
+const SECRET_WORDS: [&str; 31] = [
     "password",
     "passphrase",
     "passcode",
@@ -83,40 +84,45 @@ const SECRET_WORDS: [&str; 33] = [
     "token",
     "credential",
     "api key",
-    "api-key",
-    "api_key",
-    "apikey",
     "private key",
     "access key",
     "verification code",
+    "auth code",
+    "authentication code",
+    "security code",
     "recovery code",
-    "비밀번호",
+    "one time code",
     "비밀 번호",
+    "비번",
     "패스워드",
     "암호",
     "시크릿",
     "토큰",
     "api 키",
-    "api키",
     "비밀 키",
-    "비밀키",
     "개인 키",
-    "개인키",
     "액세스 키",
-    "인증번호",
+    "인증 키",
     "인증 번호",
-    "인증코드",
     "인증 코드",
+    "보안 번호",
+    "보안 코드",
     "복구 코드",
-    "복구코드",
 ];
 /// The same as words of their own, since longer ones hold them ("footprint", "shipping").
 const SECRET_NAMES: [&str; 2] = ["otp", "pin"];
 
-/// Whether `text` asks for a secret or names one.
+/// Whether `text` asks for a secret or names one, however its words are joined.
 pub fn names_secret(text: &str) -> bool {
-    let text = text.to_lowercase();
-    SECRET_WORDS.iter().any(|word| text.contains(word))
+    let text = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    SECRET_WORDS
+        .iter()
+        .any(|word| text.contains(word) || text.contains(&word.replace(' ', "")))
         || text
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| SECRET_NAMES.contains(&word))

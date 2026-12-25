@@ -1129,6 +1129,57 @@ fn every_way_a_bots_question_ends_is_kept_with_the_change_that_ended_it() {
 }
 
 #[test]
+fn a_question_for_a_secret_is_known_however_its_words_are_joined() {
+    use crate::agentctl::journal::items::names_secret;
+    for name in [
+        "verification code",
+        "private key",
+        "access key",
+        "api key",
+        "auth code",
+        "security code",
+        "recovery code",
+        "인증 번호",
+        "인증 코드",
+        "보안 코드",
+        "비밀 번호",
+        "비밀 키",
+        "개인 키",
+        "액세스 키",
+    ] {
+        for gap in ["_", "-", " ", "", "  ", "\u{a0}"] {
+            let name = name.replace(' ', gap);
+            for text in [
+                name.clone(),
+                name.to_uppercase(),
+                format!("Paste the {name}, please"),
+                format!("NEW_{name}_2를 입력해 주세요"),
+            ] {
+                assert!(names_secret(&text), "{text}");
+            }
+        }
+    }
+    for text in [
+        "otp",
+        "OTP_CODE",
+        "user_pin",
+        "passcode",
+        "privateKey",
+        "비번은?",
+    ] {
+        assert!(names_secret(text), "{text}");
+    }
+    for text in [
+        "Did it pass code review?",
+        "Which key opens the menu?",
+        "Is the footprint of shipping fine?",
+        "어떤 코드를 먼저 볼까요?",
+    ] {
+        assert!(!names_secret(text), "{text}");
+    }
+}
+
+#[test]
 fn what_the_owner_typed_at_a_bots_question_for_a_secret_is_not_kept() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("items.json");
@@ -1175,6 +1226,10 @@ fn what_the_owner_typed_at_a_bots_question_for_a_secret_is_not_kept() {
         "GitHub 토큰을 알려 주세요",
         "인증번호가 뭐예요?",
         "OTP를 입력해 주세요",
+        "verification_code?",
+        "Value of private_key",
+        "ACCESS_KEY for the bucket",
+        "보안코드를 알려 주세요",
     ]
     .into_iter()
     .enumerate()

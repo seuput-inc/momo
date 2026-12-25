@@ -488,6 +488,12 @@ mod tests {
             json!({"id":"a","question":"What is the password?","options":["Skip"]}),
             json!({"id":"a","header":"API key","question":"Paste it here","options":["Skip"]}),
             json!({"id":"a","question":"배포 토큰을 알려 주세요","options":["Skip"]}),
+            json!({"id":"a","header":"verification_code","question":"Paste it here","options":["Skip"]}),
+            json!({"id":"a","header":"private_key","question":"Paste it here","options":["Skip"]}),
+            json!({"id":"a","header":"access_key","question":"Paste it here","options":["Skip"]}),
+            json!({"id":"a","question":"What is verification_code?","options":["Skip"]}),
+            json!({"id":"a","question":"What is private_key?","options":["Skip"]}),
+            json!({"id":"a","question":"What is access_key?","options":["Skip"]}),
         ] {
             hold(&ctx, &one(question), false, "");
             let row = entry(&ctx, Some(&typed(json!([]))), "owner").unwrap();
