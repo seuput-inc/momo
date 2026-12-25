@@ -3475,6 +3475,25 @@ async fn no_session_hears_what_was_typed_at_a_question_for_a_secret() {
             cases.push((one(asked), given(json!(["Skip"]), "482913"), "Skip"));
         }
     }
+    // Only an offered choice's own words may say what to type.
+    for options in [
+        json!([{"label": "계속", "description": "직접 입력란에 인증 코드를 입력하세요"}, {"label": "건너뛰기"}]),
+        json!([{"label": "인증 코드 직접 입력"}, {"label": "건너뛰기"}]),
+        json!(["인증 코드 직접 입력", "건너뛰기"]),
+    ] {
+        let asked = one(json!({"id": "a", "question": "어떻게 진행할까요?", "options": options}));
+        cases.push((asked.clone(), given(json!([]), "482913"), "submitted"));
+        cases.push((
+            asked.clone(),
+            given(json!(["건너뛰기"]), "482913"),
+            "건너뛰기",
+        ));
+        cases.push((asked, given(json!(["건너뛰기"]), ""), "건너뛰기"));
+    }
+    let select = json!({"method": "select", "title": "어떻게 진행할까요?", "options": ["계속", "건너뛰기"],
+        "optionDetails": [{"description": "인증 코드를 입력하세요"}, {}]});
+    cases.push((select.clone(), value("482913"), "submitted"));
+    cases.push((select, value("건너뛰기"), "건너뛰기"));
     let two = json!({"method": "ask", "questions": [
         {"id": "a", "question": "Which token?", "options": ["Old", "New"]},
         {"id": "b", "question": "When?", "options": ["Now"]}]});

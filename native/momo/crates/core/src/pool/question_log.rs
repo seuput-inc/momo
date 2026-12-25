@@ -192,14 +192,27 @@ fn names_secret_in(asked: &Value, fields: &[&str]) -> bool {
         .any(|field| asked[field].as_str().is_some_and(names_secret))
 }
 
+/// Whether an offered choice, by its label or its description, asks for a secret: it may say what to type beside it.
+fn offers_secret(options: &Value) -> bool {
+    labels(options).iter().any(|label| names_secret(label))
+        || options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|option| names_secret_in(option, &["description"]))
+}
+
 fn question_asks_secret(question: &Value) -> bool {
     names_secret_in(question, &["question", "header", "context"])
+        || offers_secret(&question["options"])
 }
 
 /// Whether the request asks for a secret anywhere, whatever its kind.
 pub(super) fn asks_secret(held: &Held) -> bool {
     form_asks_secret(held)
         || names_secret_in(&held.request, &["title", "placeholder", "prefill"])
+        || offers_secret(&held.request["options"])
+        || offers_secret(&held.request["optionDetails"])
         || questions(held).iter().any(question_asks_secret)
 }
 
@@ -622,6 +635,14 @@ mod tests {
             hold(&ctx, &asked, false, "");
             assert_eq!(entry(&ctx, Some(&value), "owner").unwrap().answer, None);
         }
+        // Or a choice it offers, which is itself kept.
+        let offers = one(json!({"id":"a","question":"어떻게 진행할까요?","options":[
+            {"label":"계속","description":"직접 입력란에 인증 코드를 입력하세요"},{"label":"건너뛰기"}]}));
+        hold(&ctx, &offers, false, "");
+        let row = entry(&ctx, Some(&typed(json!([]))), "owner").unwrap();
+        assert_eq!((row.outcome.as_str(), row.answer), ("answered", None));
+        let row = entry(&ctx, Some(&typed(json!(["건너뛰기"]))), "owner").unwrap();
+        assert_eq!(row.answer.as_deref(), Some("건너뛰기"));
         let asked =
             one(json!({"id":"a","context":"인증 코드","question":"Value","options":["Skip"]}));
         hold(&ctx, &asked, false, "");
