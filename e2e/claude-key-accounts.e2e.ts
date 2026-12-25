@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import { CLAUDE_API_URL } from "../resources/gui-bridge/claude-key-models";
 import { en } from "../src/renderer/locales/en";
-import type { RpcSessionState, RpcSkillsResult } from "../src/shared/rpc-types";
+import type { RpcSessionState } from "../src/shared/rpc-types";
 import { guardProvider, keys, offered, profile, provider, ready, seedKeyModels, shared } from "./claude-key-fixture";
 import { E2E_OMP_ACCOUNT_ID } from "./fixture/account-seed";
 import { exitApp, pressShortcutUntilVisible, watchExternalOpens } from "./harness";
@@ -132,17 +132,8 @@ test("one row stands for the model both Claude keys serve, and a spent key hands
 		const chip = page.locator("[data-model-chip]:visible").first();
 		const badge = page.locator("[data-claude-key-used]:visible").last();
 		const state = () => page.evaluate(async () => (await window.omp.rpc.getState()).data as RpcSessionState);
-		/** Requests of `key` that carried a turn: every POST but stock's skill descriptions. */
-		const turnPosts = (key: number) =>
-			fake.posts.filter(account => account === key).length - fake.hints.filter(hint => hint.account === key).length;
-		const eligibleSkills = () =>
-			page.evaluate(async () => {
-				const response = await window.omp.rpc.getSkills();
-				if (!response.success) throw new Error(response.error);
-				return (response.data as RpcSkillsResult).skills
-					.filter(s => s.enabled && !s.hidden && s.description.replace(/\s+/g, " ").trim().length > 100)
-					.map(s => s.name);
-			});
+		/** Requests of `key`: stock sends nothing but the turns. */
+		const turnPosts = (key: number) => fake.posts.filter(account => account === key).length;
 		/** The tab runs on `key`: the session's route, its account, and the one row the picker shows for the model. */
 		const expectRoute = async (key: number, pick: boolean) => {
 			await expect
@@ -173,7 +164,6 @@ test("one row stands for the model both Claude keys serve, and a spent key hands
 			await expect(badge).toContainText(`API key ${key + 1}`);
 		};
 
-		const skills: string[][] = [];
 		for (const n of [1, 2]) {
 			if (n === 2) {
 				await page.keyboard.press("ControlOrMeta+t");
@@ -192,7 +182,6 @@ test("one row stands for the model both Claude keys serve, and a spent key hands
 			await expect.poll(() => turnPosts(0)).toBe(n);
 			expect(turnPosts(1), "The key not in use sent nothing").toBe(0);
 		}
-		skills.push(await eligibleSkills());
 		await badge.screenshot({ path: test.info().outputPath("served-1.png") });
 
 		// The first key's limit: the tab moves to the second account and goes on there, with nobody picking.
@@ -218,7 +207,6 @@ test("one row stands for the model both Claude keys serve, and a spent key hands
 		expect(continuations, "One continuation, not the refused prompt again").toBe(1);
 		expect(refusals, "The refused request was sent once").toBe(1);
 		expect(turnPosts(0), "The spent key is asked nothing more").toBe(3);
-		skills.push(await eligibleSkills());
 
 		// The chat stays on the key that serves it.
 		await input.fill("test-key-turn-2");
@@ -238,30 +226,14 @@ test("one row stands for the model both Claude keys serve, and a spent key hands
 			{ prompt: "test-key-turn-1", account: 0 },
 		]);
 		expect(fake.turns.at(-1)).toEqual({ prompt: "test-key-turn-2", account: 1 });
-		await expect
-			.poll(() => [refusals, turnPosts(0), turnPosts(1)], "Every POST is a turn or a stock skill description")
-			.toEqual([1, 3, 2]);
-		expect(new Set(fake.posts), "Only the two keys sent anything").toEqual(new Set([0, 1]));
-
-		// Each account's profile is cold once: its first process asks for the routing hints, no later one does.
-		const guards = [...fake.guards];
-		expect(fake.hints.length, "Cold profile requests stock routing hints").toBeGreaterThan(0);
-		for (const [key, cold] of [guards[0], guards[2]].entries()) {
-			const hints = fake.hints.filter(hint => hint.account === key);
-			expect(new Set(hints.map(h => h.skill)).size, "No skill is compressed twice").toBe(hints.length);
-			for (const hint of hints) {
-				expect(skills[key]).toContain(hint.skill);
-				expect(hint.model).toBe(shared);
-				expect(`/guard/${hint.process}`, "Warm session sends no compression requests").toBe(cold);
-			}
-		}
+		expect(refusals).toBe(1);
+		expect(fake.posts, "Every POST is a turn of the key in use").toEqual([0, 0, 0, 1, 1]);
 	} finally {
 		console.log("#42 loopback request ordinals", {
 			verifiedKeys: fake.lists,
 			postedKeys: fake.posts,
 			sent: fake.turns,
 			refusals,
-			skillDescriptions: fake.hints,
 		});
 		await exitApp(app);
 		fake.close();

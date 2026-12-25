@@ -55,6 +55,14 @@ export class FileSessionStorage {
 	}
 }
 
+/**
+ * session-storage `tryAcquireSessionLease`: the fake omp owns no session, so every lease is free. Without this export
+ * the strict probe (`sessions.owned` with `requireFreeLease`) reads as occupied, and a bot's home chat never opens.
+ */
+export function tryAcquireSessionLease(_sessionId: string): { release(): void } | null {
+	return { release() {} };
+}
+
 /** The fake omp creates and lists its stock-shaped journals in the same directory as rpc-ui.ts. */
 export const SessionManager = {
 	getDefaultSessionDir: (_cwd: string): string => join(process.env.PI_CODING_AGENT_DIR ?? "", "sessions", "fixture"),

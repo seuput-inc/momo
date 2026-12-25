@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { exitApp, launchApp, readRecords, untilAnswered } from "./harness";
-import { openWorkBoard } from "./work-rail";
+import { keepSessionRail, openWorkBoardZone } from "./work-rail";
 
 // Fan-out into git worktrees, then compare and merge (src/main/agent-control): the work board shows the children as
 // plain rows and no review section; the opener's agent lands them with the tools. The fake
@@ -205,8 +205,10 @@ test("fan out into worktrees, compare, merge two through the tool, close a third
 
 	// The board has no review section and no Approve/Discard/Review buttons: the agent reviews and lands its own
 	// children with the tools. The children show only as "Opened sessions" status rows.
-	// The board opens from the composer's work rail (#48), the side panel closed first.
-	await openWorkBoard(page);
+	// The board opens from the composer's work rail (#48), the side panel closed first; the children, finished, raise no
+	// rail by themselves (#73), an open todo of main's does.
+	await keepSessionRail(page);
+	await openWorkBoardZone(page, "now");
 	await expect(page.locator("[data-work-board-panel] [data-board-opened]")).toHaveCount(3, { timeout: 30_000 });
 	await expect(page.locator('[data-board-section="review"]')).toHaveCount(0);
 	await expect(page.locator("[data-review-child]")).toHaveCount(0);
@@ -242,15 +244,17 @@ test("fan out into worktrees, compare, merge two through the tool, close a third
 		.getByRole("button", { name: /Needs input/ })
 		.first()
 		.click({ timeout: 30_000 });
-	await expect(page.getByText("[Momo]").first()).toBeVisible({ timeout: 30_000 });
-	await page.getByRole("button", { name: /^Deny/ }).first().click();
+	// The card carries the mark no agent may answer, and names what it asks: which branch, into which.
+	const card = page.getByRole("region", { name: "[Momo] An agent wants to merge a branch", exact: true });
+	await expect(card).toContainText(`wants to merge branch ${second.branch}`, { timeout: 30_000 });
+	await card.getByRole("button", { name: /^Deny/ }).click();
 	expect((await asked).text).toContain("declined");
 	await expect(fs.readFile(path.join(project, "part-b.txt"), "utf8")).rejects.toThrow();
 
 	// Full control on again (the default): the tool merges at once with no card.
 	await page.evaluate(() => window.omp.prefs.set("agentControlFull", true));
 	const mergedResult = await call("momo_merge", { session: second.tabId });
-	await expect(page.getByText("[Momo]")).toHaveCount(0);
+	await expect(card).toHaveCount(0);
 	expect(mergedResult.isError).toBe(false);
 	expect(mergedResult.text).toContain("Nothing was pushed");
 	expect(await fs.readFile(path.join(project, "part-b.txt"), "utf8")).toContain("work of b");

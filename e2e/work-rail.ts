@@ -5,7 +5,7 @@
  * one line with one way in (#121): it opens the work sheet, which holds the usage meters, the panel's view and the
  * board's zones that view does not list; the helpers below reach the board in either place.
  */
-import type { Locator, Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /** The docked side panel. */
 export const dockedPanel = (page: Page): Locator => page.locator("aside[data-docked]");
@@ -42,6 +42,15 @@ export async function closeSidePanel(page: Page): Promise<void> {
 			if (await panel.isVisible()) throw error;
 		});
 	await panel.waitFor({ state: "hidden" });
+}
+
+/**
+ * Give the shown session an open todo, so its rail and the board behind it stay (#73): finished children alone raise
+ * no rail, and one whose children stop running (or whose paired computer drops out) takes the open board with it.
+ */
+export async function keepSessionRail(page: Page): Promise<void> {
+	const todo = await page.evaluate(() => window.omp.rpc.command({ type: "bash", command: "fixture:todo" }));
+	expect(todo).toMatchObject({ success: true });
 }
 
 /** A phone's rail line: the one tap target that opens the work sheet. */

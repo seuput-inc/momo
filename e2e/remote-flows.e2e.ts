@@ -5,7 +5,7 @@
  * - the Terminal runs B's shell in B's folder, and "Run in terminal" types into it;
  * - Files lists, edits, saves, keeps file tabs and searches B's project;
  * - Changes commits, pushes and shows the history of B's repository;
- * - the agent's media plays (over the link, capped), its file cards open B's files,
+ * - the agent's media streams over the link whatever its size, its file cards open B's files,
  *   and a file of B saves to A over the link in parts;
  * - the context inspector reads B's omp.
  * Captures in the test output directory.
@@ -60,6 +60,9 @@ async function seedHostProject(root: string, project: string): Promise<string> {
 	git(project, "push", "-q", "-u", "origin", "main");
 	return remote;
 }
+
+/** A desktop player's stream, a paired host's file too; WebView2 loads it from `http://momo-media.localhost/`. */
+const MEDIA_STREAM_URL = /^(momo-media:\/\/|http:\/\/momo-media\.localhost\/)stream\//;
 
 async function exists(file: string): Promise<boolean> {
 	return fs.stat(file).then(
@@ -195,7 +198,7 @@ for (const language of variants(["en", "ko"] as const))
 					await aside.getByRole("combobox", { name: t("diffPanel.title") }).selectOption("repository");
 				});
 
-				await test.step("media plays over the link, capped; file cards read the host", async () => {
+				await test.step("media streams over the link; file cards read the host", async () => {
 					await a.locator("aside[data-docked] [data-panel-close]").click();
 					await expect(a.locator("aside[data-docked]")).toHaveCount(0);
 					const input = a.locator("textarea").first();
@@ -204,17 +207,49 @@ for (const language of variants(["en", "ko"] as const))
 					const reply = a.locator('.markdown-body:has(a[href="out/clip.webm"])');
 					await expect(reply).toBeVisible({ timeout: 30_000 });
 					const player = (name: string) => reply.locator(".omp-chat-media").filter({ hasText: name });
-					// A remote tab's file comes over the link whole (a blob), so it plays…
+					// Each player reads its file from the host in ranges once it nears the screen (#1011), and none has it on A.
+					const ready = (media: Locator) =>
+						expect
+							.poll(
+								() =>
+									media.evaluate(element => {
+										const { readyState, preload, duration } = element as HTMLMediaElement;
+										// A video whose computer drew a poster reads nothing until it is asked for more.
+										if (preload === "none") (element as HTMLMediaElement).preload = "metadata";
+										return readyState >= 1 && duration > 0;
+									}),
+								{ timeout: 20_000 },
+							)
+							.toBe(true);
 					const clip = player("clip.webm").locator("video");
-					await expect(clip).toHaveAttribute("src", /^blob:/, { timeout: 20_000 });
-					await expect
-						.poll(() => clip.evaluate(element => (element as HTMLVideoElement).readyState), { timeout: 20_000 })
-						.toBeGreaterThanOrEqual(1);
-					await expect(player("tone.mp3").locator("audio")).toHaveAttribute("src", /^blob:/, { timeout: 20_000 });
-					// …up to the link's cap: the 40 MB take says it is too large instead of loading.
-					const long = reply.locator("[data-chat-media-too-large='video']").filter({ hasText: "long.mp4" });
+					await player("clip.webm").scrollIntoViewIfNeeded();
+					await expect(clip).toHaveAttribute("src", MEDIA_STREAM_URL, { timeout: 20_000 });
+					await ready(clip);
+					const tone = player("tone.mp3").locator("audio");
+					await player("tone.mp3").scrollIntoViewIfNeeded();
+					await expect(tone).toHaveAttribute("src", MEDIA_STREAM_URL, { timeout: 20_000 });
+					await ready(tone);
+					// The 40 MB take plays and seeks the same way: no cap, no chip in its place.
+					const long = player("long.mp4");
 					await long.scrollIntoViewIfNeeded();
-					await expect(long).toBeVisible({ timeout: 20_000 });
+					const take = long.locator("video");
+					await expect(take).toHaveAttribute("src", MEDIA_STREAM_URL, { timeout: 20_000 });
+					await ready(take);
+					await take.evaluate(element => {
+						(element as HTMLVideoElement).currentTime = 1;
+					});
+					await expect
+						.poll(
+							() =>
+								take.evaluate(element => {
+									const { seeking, currentTime } = element as HTMLVideoElement;
+									return !seeking && currentTime >= 0.9;
+								}),
+							{ timeout: 20_000 },
+						)
+						.toBe(true);
+					await expect(reply.locator("[data-chat-media-too-large]")).toHaveCount(0);
+					await reply.locator("[data-file-card='pdf']").scrollIntoViewIfNeeded();
 					await expect(reply.locator("[data-file-card='pdf']")).toHaveAttribute("data-state", "ready", {
 						timeout: 20_000,
 					});
@@ -247,9 +282,10 @@ for (const language of variants(["en", "ko"] as const))
 						"Excel · ",
 					);
 					await expect(cards.locator('[data-file-card="csv"][data-state="ready"]')).toContainText("North");
-					await expect(cards.locator('[data-file-card="presentation"][data-state="ready"]')).toContainText(
-						"Roadmap 2025",
-					);
+					// The deck includes a raster, so its card uses that thumbnail ahead of the text excerpt.
+					const deck = cards.locator('[data-file-card="presentation"][data-state="ready"]');
+					await expect(deck).toContainText(language === "en" ? "2 slides" : "2장");
+					await expect(deck.locator("img")).toHaveJSProperty("naturalWidth", 120);
 					await expect(cards.locator('[data-file-card][data-state="missing"]')).toHaveCount(0);
 					await expect(a.locator("[data-reply-files]")).toHaveCount(0);
 					await cards.scrollIntoViewIfNeeded();
@@ -533,7 +569,8 @@ for (const language of variants(["en", "ko"] as const))
 					// The refused prompt stays in the composer, not in the transcript.
 					await expect(a.locator("textarea").first()).toHaveValue("Over the limit");
 					await capture(a, `${language}-${theme}-limit-reached`);
-					await expect(row.locator("[data-peer-usage]")).toContainText(`${limit}/${limit}`);
+					// A spent request reaches B's Settings with its next tailnet poll, 15 s apart (`TAILNET_POLL_MS`).
+					await expect(row.locator("[data-peer-usage]")).toContainText(`${limit}/${limit}`, { timeout: 20_000 });
 					await row.scrollIntoViewIfNeeded();
 					await capture(b, `${language}-${theme}-host-limits`);
 					await b.keyboard.press("Escape");

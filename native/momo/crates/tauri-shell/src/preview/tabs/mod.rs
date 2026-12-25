@@ -923,7 +923,7 @@ async fn page(owner: i64, raw: &Value) -> Result<Value, WireError> {
     Ok(json!({"image":image,"elements":result["elements"]}))
 }
 
-/// The pages showing a visual, for `gui_visualize` (the core's `preview.visualize`): close, inspect, choose, capture
+/// The pages showing a visual, for `gui_visualize` (the core's `ipc::preview::Visualize`): close, inspect, choose, capture
 /// and flag.
 async fn visual(params: Value) -> Result<Value, WireError> {
     let id = params["visual"]

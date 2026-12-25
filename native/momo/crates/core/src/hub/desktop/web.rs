@@ -45,6 +45,13 @@ pub(crate) fn save_web_layout(win: i64, layout: &Value) -> R<()> {
     Ok(())
 }
 
+/// Gives the paired phones' and browsers' tabs back, once the desktop's own windows have theirs.
+pub(crate) async fn restore_devices() {
+    if let Some(svc) = active() {
+        svc.restore_devices().await;
+    }
+}
+
 async fn checked_layout(profile: PathBuf, device: &str) -> R<Value> {
     let value = crate::web::layouts::read_desktop(&profile, device)?;
     if value.is_null() {
@@ -181,9 +188,12 @@ impl Services {
         if let Some(&id) = self.web.tailnet.get() {
             crate::remote::tailnet::close_desktop(id);
         }
-        let _ = self.call("mobileWeb.dispose", self.mobile_params()).await;
+        // The listener ends first: until it has, it answers the pages that reconnect, and the accounts it lets in are
+        // the mobile service's. Without that service it told every paired page its account is not allowed, and the
+        // page left for the pairing screen instead of waiting for the next start.
         let _guard = self.web.publication.lock().await;
         let _ = self.call("web.stop", json!({"host":1})).await;
+        let _ = self.call("mobileWeb.dispose", self.mobile_params()).await;
         self.push("web.settings.close", json!({"host":1}), None);
         if let Some(id) = self.web.awake.get() {
             let _ = self.call("keepAwake.dispose", json!({"policy":id})).await;
@@ -309,6 +319,61 @@ impl Services {
         }
     }
 
+    /// `device`'s window, made with its saved tabs the first time. The caller holds `registration`.
+    async fn device_window(&self, device: &str) -> i64 {
+        if let Some(win) = self.web.windows.relock().get(device).copied() {
+            return win;
+        }
+        let layout = checked_layout(self.profile.clone(), device)
+            .await
+            .unwrap_or_default();
+        let win = -1
+            - self
+                .web
+                .made
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.push(
+            "web.window",
+            json!({"host":1,"win":win,"device":device}),
+            None,
+        );
+        let cwd = layout["cwd"]
+            .as_str()
+            .map(PathBuf::from)
+            .or_else(std::env::home_dir)
+            .unwrap_or_default();
+        if pool("setWindowCwd", json!({"win":win,"cwd":cwd,"register":true}))
+            .await
+            .ok()
+            == Some(Value::Bool(true))
+        {
+            self.web.windows.relock().insert(device.to_owned(), win);
+            if layout.is_object() {
+                let _ = pool("restoreLayout", json!({"win":win,"layout":layout})).await;
+            }
+        }
+        win
+    }
+
+    /// The tabs of every device still paired and not expired come back at launch, connected or not: an agent can close
+    /// one, and an interrupted turn goes on in its own tab.
+    async fn restore_devices(&self) {
+        let _register = self.web.registration.lock().await;
+        let devices = match crate::web::layouts::restorable(&self.profile) {
+            Ok(devices) => devices,
+            Err(fault) => {
+                eprintln!("momo-core: paired tabs wait for their page: {}", fault.code);
+                return;
+            }
+        };
+        for device in devices {
+            if self.scope.cancelled() {
+                return;
+            }
+            self.device_window(&device).await;
+        }
+    }
+
     pub(super) fn resync(self: &Arc<Self>, pending: &mut JoinSet<()>, data: Value) {
         let svc = self.clone();
         pending.spawn(async move {
@@ -319,39 +384,7 @@ impl Services {
             if svc.scope.cancelled() {
                 return;
             }
-            let win = if let Some(win) = svc.web.window(&data["device"]) {
-                win
-            } else {
-                let layout = checked_layout(svc.profile.clone(), device)
-                    .await
-                    .unwrap_or_default();
-                let win = -1
-                    - svc
-                        .web
-                        .made
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                svc.push(
-                    "web.window",
-                    json!({"host":1,"win":win,"device":device}),
-                    None,
-                );
-                let cwd = layout["cwd"]
-                    .as_str()
-                    .map(PathBuf::from)
-                    .or_else(std::env::home_dir)
-                    .unwrap_or_default();
-                if pool("setWindowCwd", json!({"win":win,"cwd":cwd,"register":true}))
-                    .await
-                    .ok()
-                    == Some(Value::Bool(true))
-                {
-                    svc.web.windows.relock().insert(device.to_owned(), win);
-                    if layout.is_object() {
-                        let _ = pool("restoreLayout", json!({"win":win,"layout":layout})).await;
-                    }
-                }
-                win
-            };
+            let win = svc.device_window(device).await;
             let _ = pool("resnapshot", json!({"win":win})).await;
             svc.push("web.resynced", data, None);
         });
@@ -625,6 +658,76 @@ mod tests {
         svc.device_removed("gone").await;
         assert_eq!(left("gone").await, (false, false));
         assert_eq!(left("kept").await, (true, true));
+    }
+
+    #[tokio::test]
+    async fn a_quit_never_tells_a_reconnecting_page_that_its_account_is_refused() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let _registry = crate::server::registry();
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(
+            profile.path().join("prefs.json"),
+            r#"{"mobileWeb":{"enabled":false,"allowedUsers":["me@example.com"]}}"#,
+        )
+        .unwrap();
+        let (frames, _rx) = mpsc::unbounded_channel();
+        let svc = Services::new(
+            Events::new(&frames),
+            profile.path().to_owned(),
+            json!({"platform":"darwin"}),
+            &frames,
+        );
+        svc.call(
+            "web.settings.open",
+            json!({"host":1,"userData":profile.path(),"presets":config()["presets"]}),
+        )
+        .await
+        .unwrap();
+        svc.call("mobileWeb.start", svc.mobile_params())
+            .await
+            .unwrap();
+        let secret = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+        let started = svc
+            .call(
+                "web.start",
+                json!({"host":1,"userData":profile.path(),"nativeAccess":true,"port":0,"staticRoot":null,
+                    "buildMeta":config()["buildMeta"],"router":config(),"address":{"host":"phone.tail1234.ts.net",
+                    "publicPort":443,"secure":true,"servePrefix":secret,"pendingPrefix":null,"allowedUsers":[]}}),
+            )
+            .await
+            .unwrap();
+        // Tailscale serve keeps its connections to the listener, so a page's next request arrives on an open one.
+        let port = u16::try_from(started["port"].as_u64().unwrap()).unwrap();
+        let mut serve = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST /{secret}/api/session HTTP/1.1\r\nhost: phone.tail1234.ts.net\r\n\
+             origin: https://phone.tail1234.ts.net\r\ntailscale-user-login: me@example.com\r\n\
+             x-forwarded-for: 100.64.0.9\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{{}}"
+        );
+        let mut ask = async || {
+            serve.write_all(request.as_bytes()).await.ok()?;
+            let mut answer = vec![0; 4096];
+            let read = serve.read(&mut answer).await.ok()?;
+            let answer = String::from_utf8_lossy(&answer[..read]).into_owned();
+            answer.split(' ').nth(1).map(str::to_owned)
+        };
+        // This page has no pairing, so the account check passed when the answer is 401.
+        assert_eq!(ask().await.as_deref(), Some("401"));
+
+        svc.scope.cancel();
+        let asked = async {
+            let mut answers = Vec::new();
+            while let Some(answer) = ask().await {
+                answers.push(answer);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            answers
+        };
+        let ((), answers) = tokio::join!(svc.stop_web(), asked);
+        assert!(!answers.is_empty());
+        assert!(answers.iter().all(|status| status != "403"), "{answers:?}");
     }
 
     #[tokio::test]

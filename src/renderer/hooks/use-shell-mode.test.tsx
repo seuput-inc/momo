@@ -181,7 +181,7 @@ describe("LIST_DRAWER_QUERY", () => {
 	it("is what the web boot shell hides its rail and list by, and its list fits beside the session's 320 px", () => {
 		const { style } = bootShell("web");
 		expect(style).toContain(
-			`@media ${LIST_DRAWER_QUERY}{.boot-shell .boot-sidebar,.boot-shell .boot-rail{display:none}}`,
+			`@media ${LIST_DRAWER_QUERY}{.boot-shell .boot-sidebar,.boot-shell .boot-rail,.boot-shell .boot-panel{display:none}}`,
 		);
 		// The list as the app fits it with the panel closed: 800 px with a saved 500 draws 440 beside the 40 px rail.
 		expect(style).toContain("min(var(--boot-sidebar-w,280px),500px,calc(100vw - 360px))");

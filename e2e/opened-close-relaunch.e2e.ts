@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import { cssString, exitApp, fixtureOmp, quitApp, readRecords } from "./harness";
+import { keepSessionRail, openWorkBoardZone } from "./work-rail";
 
 interface Profile {
 	root: string;
@@ -41,7 +42,6 @@ async function makeProfile(): Promise<Profile> {
 		MOMO_OMP: await fixtureOmp(root),
 		MOMO_HEADLESS: "1",
 		MOMO_TEST_SESSION_FILES: "1",
-		MOMO_TEST_AGENT_SWEEP_MS: "500",
 		MOMO_TEST_RECORD: record,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -102,6 +102,9 @@ test("a finished child restored by a relaunch leaves the open list by itself and
 		await quitApp(first.app);
 		current = undefined;
 
+		// The passes that start, settle and close the restored child follow each other quickly from here on; before the
+		// quit a quick pass could report the answer first.
+		profile.env.MOMO_TEST_AGENT_SWEEP_MS = "500";
 		const second = await launch(profile);
 		current = second.app;
 		// The relaunch continues the opener's cut-off turn; once that turn has run and ended (the opener has nothing
@@ -110,12 +113,15 @@ test("a finished child restored by a relaunch leaves the open list by itself and
 		await expect
 			.poll(async () => (await tabs(second.page)).some(tab => tab.sessionPath === childPath), { timeout: 15_000 })
 			.toBe(false);
-		// The work board folds it into its "1 done" row: no open row is left for it; unfolded, it is a done row.
-		const fold = second.page.locator("[data-board-opened-done]");
+		// The work board, opened from the rail an open todo keeps (#73: a finished child alone raises none), folds it
+		// into its "1 done" row: no open row is left for it; unfolded, it is a done row.
+		await keepSessionRail(second.page);
+		const board = await openWorkBoardZone(second.page, "now");
+		const fold = board.locator("[data-board-opened-done]");
 		await expect(fold).toHaveText("1 done", { timeout: 15_000 });
-		await expect(second.page.locator("[data-board-opened]")).toHaveCount(0);
+		await expect(board.locator("[data-board-opened]")).toHaveCount(0);
 		await fold.click();
-		const row = second.page.locator(`[data-board-opened=${cssString(childPath)}]`);
+		const row = board.locator(`[data-board-opened=${cssString(childPath)}]`);
 		await expect(row).toHaveAttribute("data-status", "done");
 		await quitApp(second.app);
 		current = undefined;

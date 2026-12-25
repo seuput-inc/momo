@@ -225,6 +225,40 @@ fn a_load_shows_the_address_and_a_pdf_names_the_loaded_page() {
     assert!(tabs.page_target(APP, "stream").is_err());
 }
 
+/// The panel's `agentStart` names a tab and its relay, nothing else (`PreviewCommand` in src/shared/preview.ts).
+#[test]
+fn an_agent_is_let_in_with_what_the_panel_sends_and_keeps_the_pages_frame() {
+    let (fake, mut tabs) = table();
+    let layout = json!({"action":"layout","bounds":{"x":0,"y":0,"width":400,"height":300},"visible":true,"dpr":2});
+    for owner in [APP, VIEWER] {
+        command(&mut tabs, owner, layout.clone(), None).unwrap();
+        command(
+            &mut tabs,
+            owner,
+            json!({"action":"viewport","viewport":"phone"}),
+            None,
+        )
+        .unwrap();
+        let (_, start) = tabs
+            .agent_begin(
+                owner,
+                &json!({"action":"agentStart","tabId":"t1","url":"ws://127.0.0.1:9/extension","token":"k"}),
+            )
+            .unwrap();
+        assert_eq!(start["tabId"], "t1");
+        assert_eq!(start["wc"], shown_wc(&tabs, owner));
+        tabs.publish(owner, &tabs.hosts[&owner].active.clone(), |_| {});
+        let state = fake.last_push(owner);
+        assert_eq!(
+            state["agent"],
+            json!({"tabId":"t1","attached":false,"lastAction":""})
+        );
+        assert_eq!(state["viewport"], "phone");
+        tabs.stop_agent(owner);
+        assert!(fake.last_push(owner)["agent"].is_null());
+    }
+}
+
 #[test]
 fn new_tabs_stop_at_the_limit_and_closing_the_last_leaves_an_empty_one() {
     let (_fake, mut tabs) = table();

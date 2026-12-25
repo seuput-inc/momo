@@ -144,12 +144,14 @@ for (const language of variants(["en", "ko"] as const satisfies readonly Languag
 				expect(s.labels).toEqual([names.preview, names.code, names.copy, names.download, names.expand]);
 				await shoot(svg, "svg");
 
-				// Code block: language left, Wrap / Copy right, the same compact header.
+				// Code block: language left, Wrap / Copy right. Both headers are one compact row at their own designed
+				// height (`FigureHeader`): a figure's band is --sc-control-sm, a code block's bandless one Orca's 30 px.
 				const block = page.locator(".omp-code-block").filter({ hasText: "export const answer" }).first();
 				const c = await headerOf(block);
 				expect(c.title).toBe("TypeScript");
 				expect(c.labels).toEqual([names.wrap, names.copy]);
-				expect(Math.abs(c.height - m.height)).toBeLessThan(2);
+				expect(Math.round(m.height)).toBe(28);
+				expect(Math.round(c.height)).toBe(30);
 				await shoot(block, "code");
 
 				// A write's figure in its tool card: file name left, the same icons.

@@ -20,12 +20,12 @@
  *   the list never takes room the closing panel still holds.
  */
 
-import { SESSION_MIN_PX, SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
+import { PANEL_WIDTH, SESSION_MIN_PX, SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
 
 export const SESSION_MIN_WIDTH = SESSION_MIN_PX;
-export const PANEL_MIN_WIDTH = 220;
-export const PANEL_MIN_WIDTH_TOUCH = 280;
-export const PANEL_MAX_WIDTH = 840;
+export const PANEL_MIN_WIDTH = PANEL_WIDTH.min;
+export const PANEL_MIN_WIDTH_TOUCH = PANEL_WIDTH.minTouch;
+export const PANEL_MAX_WIDTH = PANEL_WIDTH.max;
 
 export interface SideInput {
 	/** The window's width: the shell spans it. */

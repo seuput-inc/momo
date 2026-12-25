@@ -9,12 +9,14 @@
  *
  * The phone's layout keeps its own rule (`usePanelClosedEnteringSheet`): the panel there is a full-screen sheet.
  */
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { PANEL_OPEN_MIN_PX } from "../../shared/boot-shell-geometry";
 import { panelEditorDirty, useUiStore } from "../stores/ui";
 import type { ShellMode } from "./shell-queries";
 
-/** The narrowest window that shows the panel by itself: the rail, the sidebar, a 46rem transcript and the panel. */
-export const PANEL_OPEN_MIN_PX = 1200;
+/** The narrowest window that shows the panel by itself (the boot shell draws it there too, scripts/boot-shell.ts). */
+export { PANEL_OPEN_MIN_PX };
+
 const WIDE_QUERY = `(min-width: ${PANEL_OPEN_MIN_PX}px)`;
 
 function wideNow(): boolean {
@@ -36,15 +38,24 @@ export function usePanelRoom(shellMode: ShellMode | null): boolean {
 	return wide && (shellMode === null || shellMode === "tablet-landscape");
 }
 
-/** Open the panel on a wide window's first frame, hide it when the window narrows, bring it back when it widens. */
-export function usePanelFollowsWidth(wide: boolean): void {
+/**
+ * Open the panel in a wide window's first frame (a layout effect: no frame is painted without it), hide it when the
+ * window narrows, bring it back when it widens. Answers whether the panel on screen (`shown`) has stood since that
+ * first frame: it takes the place of the boot shell's column, so it has no entrance to play (its slide started 24 px
+ * off the column and see-through). Once it leaves the screen, it comes back with one like any panel opened later.
+ */
+export function usePanelFollowsWidth(wide: boolean, shown: boolean): boolean {
 	const first = useRef(true);
 	const hidden = useRef(false);
-	useEffect(() => {
+	const [sinceLaunch, setSinceLaunch] = useState(false);
+	if (sinceLaunch && !shown) setSinceLaunch(false);
+	useLayoutEffect(() => {
 		const ui = useUiStore.getState();
 		if (first.current) {
 			first.current = false;
-			if (wide && !ui.panelVisible) useUiStore.setState({ panelVisible: true });
+			if (!wide) return;
+			setSinceLaunch(true);
+			if (!ui.panelVisible) useUiStore.setState({ panelVisible: true });
 			return;
 		}
 		if (!wide) {
@@ -58,4 +69,5 @@ export function usePanelFollowsWidth(wide: boolean): void {
 		hidden.current = false;
 		if (!ui.panelVisible) useUiStore.setState({ panelVisible: true });
 	}, [wide]);
+	return sinceLaunch && shown;
 }

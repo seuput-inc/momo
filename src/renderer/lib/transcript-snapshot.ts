@@ -121,7 +121,10 @@ export function seedStoredRows(
 	return true;
 }
 
-/** What a row shows beside its `content`, by role: a seed can hold a long one cut to its end. */
+/**
+ * What a row shows beside its `content`, by role: a seed can hold a long one cut to its end, and a prompt from another
+ * device has its label only in the live page (a journal's end and a live delivery name no sender).
+ */
 const SHOWN = [
 	"command",
 	"code",
@@ -131,6 +134,8 @@ const SHOWN = [
 	"errorMessage",
 	"details",
 	"files",
+	"promptFrom",
+	"fromOtherViewer",
 ] as const satisfies (keyof AgentMessage)[];
 
 const sameRow = (left: AgentMessage, right: AgentMessage): boolean =>

@@ -959,12 +959,23 @@ pub(super) fn batch(ctx: &Ctx, tab: &str, mut events: Vec<Value>) -> Vec<Value> 
     events
 }
 
-fn sign_in(ctx: &Ctx, tab: &str, active: bool, provider: &str) {
-    ctx.note_sign_in(tab, active, Some((provider.to_owned(), None)));
+/// A device's `login` started (`ended` None) or answered with its error, null when it connected. The device hears how
+/// it ended: a sign-in whose end carries no outcome shows neither as connected nor as failed there.
+fn sign_in(ctx: &Ctx, tab: &str, provider: &str, ended: Option<Option<String>>) {
+    let error = ended.clone().flatten();
+    ctx.note_sign_in(tab, ended.is_none(), Some((provider.to_owned(), error)));
+    emit(tab, "signIn", &sign_in_arg(ctx, tab, provider, ended));
+}
+
+fn sign_in_arg(ctx: &Ctx, tab: &str, provider: &str, ended: Option<Option<String>>) -> Value {
     let providers = ctx
         .with(|p| p.entry(tab).map(|e| e.sign_in_providers.clone()))
         .unwrap_or_default();
-    emit(tab, "signIn", &json!({"active":providers}));
+    let mut arg = json!({"active":providers});
+    if let Some(error) = ended {
+        arg["ended"] = json!({"providerId":provider,"error":error});
+    }
+    arg
 }
 
 fn gate(key: &Key) -> Rc<tokio::sync::Mutex<()>> {
@@ -1406,7 +1417,7 @@ async fn serve(
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .ok_or_else(invalid)?;
-                sign_in(&ctx, &tab, true, provider);
+                sign_in(&ctx, &tab, provider, None);
                 Some(provider)
             } else {
                 None
@@ -1447,7 +1458,8 @@ async fn serve(
                 });
             }
             if let Some(provider) = provider {
-                sign_in(&ctx, &tab, false, provider);
+                let error = super::sign_in_error(result.as_ref());
+                sign_in(&ctx, &tab, provider, Some(error));
             }
             return result.map_err(Into::into);
         }
@@ -2016,6 +2028,33 @@ mod tests {
             assert!(ctx.acquire(args, None).await.unwrap().0);
         }
         super::super::close(instance);
+    }
+
+    /// The device's sign-in panel reads the end of a login from `ended` alone (`listen.rs::feed_sign_in`).
+    #[tokio::test]
+    async fn a_device_hears_how_the_sign_in_it_asked_for_ended() {
+        let (_home, ctx) = crate::pool::desktop_resume::test_desktop();
+        for (result, error) in [
+            (Ok(json!({"success":true})), Value::Null),
+            (
+                Ok(json!({"success":false,"error":"Login cancelled"})),
+                json!("Login cancelled"),
+            ),
+            (Err(Fault::new("timeout", "No answer")), json!("No answer")),
+        ] {
+            sign_in(&ctx, "held", "anthropic", None);
+            assert_eq!(
+                sign_in_arg(&ctx, "held", "anthropic", None),
+                json!({"active":["anthropic"]})
+            );
+            let ended = Some(super::super::sign_in_error(result.as_ref()));
+            sign_in(&ctx, "held", "anthropic", ended.clone());
+            assert!(!ctx.sign_in_active("held"));
+            assert_eq!(
+                sign_in_arg(&ctx, "held", "anthropic", ended),
+                json!({"active":[],"ended":{"providerId":"anthropic","error":error}})
+            );
+        }
     }
 
     #[tokio::test]

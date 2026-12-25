@@ -13,7 +13,7 @@ import { chromium, devices, expect, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { exitApp, fixtureOmp } from "./harness";
+import { exitApp, fixtureOmp, sessionRow } from "./harness";
 
 test("a phone opening a session after its turn ended shows the suggestion it had, and again after a reload", async () => {
 	test.setTimeout(240_000);
@@ -73,6 +73,9 @@ test("a phone opening a session after its turn ended shows the suggestion it had
 		await expect
 			.poll(async () => (await deskTabs()).find(tab => tab.tabId === tabId)?.lastRun?.reply, { timeout: 30_000 })
 			.toBe("Local fixture reply");
+		// A tab nobody shows asks for no suggestion (smart-features.md): a person opens it on the desktop first.
+		await (await sessionRow(desk, tabId)).locator("button[data-roving-item]").click();
+		await expect.poll(async () => (await deskTabs()).find(tab => tab.active)?.tabId).toBe(tabId);
 		await expect
 			.poll(
 				async () => {

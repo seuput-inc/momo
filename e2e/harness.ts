@@ -56,6 +56,7 @@ export async function fixtureOmp(dir: string): Promise<string> {
 				"./session/history-storage": "./history-storage.ts",
 				"./session/session-listing": "./session-store.ts",
 				"./session/session-manager": "./session-manager.ts",
+				"./session/session-paths": "./session-paths.ts",
 				"./session/session-storage": "./session-store.ts",
 				"./session/session-loader": "./session-store.ts",
 				"./session/session-title-slot": "./session-store.ts",
@@ -72,15 +73,16 @@ export async function fixtureOmp(dir: string): Promise<string> {
 	await writeFile(path.join(root, "session-store.ts"), `export * from ${JSON.stringify(store)};\n`);
 	// A move must exercise stock's journal relocation and ownership checks, not a simulated header rewrite.
 	const bunHome = process.env.BUN_INSTALL || path.join(os.homedir(), ".bun");
-	const manager = path.join(
-		bunHome,
-		"install/global/node_modules/@oh-my-pi/pi-coding-agent/src/session/session-manager.ts",
-	);
+	const stockSession = path.join(bunHome, "install/global/node_modules/@oh-my-pi/pi-coding-agent/src/session");
+	const manager = path.join(stockSession, "session-manager.ts");
 	await writeFile(
 		path.join(root, "session-manager.ts"),
 		`import { SessionManager as Fixture } from "./session-store.ts";
 export const SessionManager = { ...Fixture, open: async (...args) => (await import(${JSON.stringify(pathToFileURL(manager).href)})).SessionManager.open(...args) };\n`,
 	);
+	// The move's plan (`sessions.planMove`) names the same destination by stock's own rule.
+	const paths = pathToFileURL(path.join(stockSession, "session-paths.ts")).href;
+	await writeFile(path.join(root, "session-paths.ts"), `export { sessionDirForCwd } from ${JSON.stringify(paths)};\n`);
 	const history = pathToFileURL(path.resolve("e2e/history-store-fixture.ts")).href;
 	await writeFile(path.join(root, "history-storage.ts"), `export * from ${JSON.stringify(history)};\n`);
 	const config = pathToFileURL(path.resolve("e2e/models-config-fixture.ts")).href;

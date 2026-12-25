@@ -1,3 +1,4 @@
+import { codedError, ipcErrorCode, isIpcErrorCode } from "../shared/ipc-error-codes";
 import {
 	IPC_COMMANDS,
 	type IpcFsReadBinaryResult,
@@ -149,8 +150,12 @@ function nativeCall(kind: Kind, payload: string): Promise<unknown> {
 	if (!invoke) throw new Error("Tauri invoke is unavailable");
 	return invoke("omp_ipc", { kind, payload }).catch(error => {
 		if (error instanceof Error) throw error;
-		if (error && typeof error === "object" && "message" in error && typeof error.message === "string")
+		if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+			// The page reads a refusal's code from its message (`ipcErrorCode`), as over the web transport.
+			if ("code" in error && isIpcErrorCode(error.code) && !ipcErrorCode(error.message))
+				throw codedError(error.code, error.message);
 			throw new Error(error.message);
+		}
 		throw new Error(String(error));
 	});
 }

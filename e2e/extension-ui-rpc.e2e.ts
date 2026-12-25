@@ -27,6 +27,7 @@ const TEXT: Record<
 		cancel: string;
 		noLink: string;
 		collab: string;
+		record: string;
 		slow: string;
 		cancelExec: string;
 		steerSent: string;
@@ -37,7 +38,8 @@ const TEXT: Record<
 		waiting: count => `+${count} waiting`,
 		cancel: "Cancel",
 		noLink: "No link to open.",
-		collab: "works only in the omp terminal app",
+		collab: "Run /collab, /join or /leave in the omp terminal app.",
+		record: "Run /record in the omp terminal to record its screen.",
 		slow: "Slow mode",
 		cancelExec: "Cancel",
 		steerSent: "Sent to",
@@ -47,7 +49,8 @@ const TEXT: Record<
 		waiting: count => `+${count}개 대기 중`,
 		cancel: "취소",
 		noLink: "열 링크가 없어요.",
-		collab: "omp 터미널 앱에서만 쓸 수 있어요",
+		collab: "/collab, /join, /leave는 omp 터미널에서 실행해 주세요.",
+		record: "omp 터미널에서 /record로 화면을 녹화하세요.",
 		slow: "느린 모드",
 		cancelExec: "취소",
 		steerSent: "보냈어요",
@@ -172,10 +175,17 @@ for (const language of variants(["en", "ko"] as const))
 				await page.locator(".omp-composer-input").fill("/collab");
 				await expect(page.locator(".omp-composer-input")).toHaveAttribute("aria-expanded", "true");
 				await page.locator(".omp-composer-input").fill("");
-				for (const command of ["/collab start", "/join https://relay.example/s/1", "/leave", "/record"]) {
+				for (const command of ["/collab start", "/join https://relay.example/s/1"]) await submit(page, command);
+				// A bare name has its completion menu open: the first Enter picks the row, the second submits.
+				const composer = page.locator(".omp-composer-input");
+				for (const command of ["/leave", "/record"]) {
 					await submit(page, command);
+					await expect(composer).toHaveValue(`${command} `);
+					await expect(composer).not.toHaveAttribute("aria-expanded", "true");
+					await composer.press("Enter");
 				}
 				await expect(page.getByText(text.collab).first()).toBeVisible();
+				await expect(page.getByText(text.record).first()).toBeVisible();
 				await capture(page, `slash-terminal-only-${language}-${theme}`);
 				// With an argument the completion menu is closed, so Enter submits (stock accepts `link`).
 				await submit(page, "/open link");
@@ -208,6 +218,8 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(page.locator(".omp-execution-turn")).toHaveCount(0);
 
 				// ── Steer a running subagent from its sheet ─────────────────────
+				// A new tab has no session row until its first prompt or title, and this one never prompts.
+				await fixture(page, "fixture:title:Extension paths");
 				await fixture(page, "fixture:subagents");
 				// The session row's key moves to its file once a turn wrote one; there is a single session here.
 				await openSidebarFamily(page);

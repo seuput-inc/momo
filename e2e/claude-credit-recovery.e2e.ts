@@ -1,4 +1,8 @@
-/** Real shell, stock process and HTTP receiver. bridge-claude-api-route-stock.test.ts covers in-budget same-key retries. */
+/**
+ * Real shell, stock process and HTTP receiver. A key's explicit limit moves the turn to the account's other key with one
+ * continuation, never the refused prompt again (.momo/rules/models-accounts.md, Account rotation). A lost response is no
+ * limit: stock asks the same key again until it answers or a person stops the turn.
+ */
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import { en } from "../src/renderer/locales/en";
@@ -30,7 +34,7 @@ const expectedTitle = {
 } as const;
 
 for (const scenario of ["lowCredit", "monthly", "transient", "lost response"] as const) {
-	test(`${scenario}: restarting and choosing another Claude key never resends the first turn`, async () => {
+	test(`${scenario}: going on with the other Claude key after a restart never resends the first turn`, async () => {
 		test.skip(
 			process.platform !== "win32" || process.env.RUNNER_ENVIRONMENT !== "github-hosted",
 			"Isolated Windows stock host only",
@@ -57,48 +61,74 @@ for (const scenario of ["lowCredit", "monthly", "transient", "lost response"] as
 				await expect.poll(() => fake.guards.size).toBe(1);
 				const chip = page.locator("[data-model-chip]:visible").first();
 				await expect(chip).toContainText(shared);
-				// #58: the coordinator picker names each Claude key's copy of the shared model (no automatic key group).
 				const providers = ["anthropic-api-key", "anthropic-api-key-2"];
-				const keyRow = (provider: string) =>
-					page.locator(`[data-model-option][data-model-sub-provider="${provider}"]`).filter({ hasText: shared });
 				const [selected, other] = [0, 1];
-				const route = providers[selected];
-				await chip.click();
-				await keyRow(providers[selected] as string).click();
-				await expect(keyRow(providers[selected] as string)).toBeHidden();
+				// #518: the picker lists the model once, on the key the chat uses.
+				const row = page.locator("[data-model-option]").filter({ hasText: shared });
+				const openPicker = async (key: number) => {
+					await chip.click();
+					await expect(row).toHaveCount(1);
+					await expect(row).toHaveAttribute("data-model-sub-provider", providers[key] as string);
+				};
+				await openPicker(selected);
+				await row.click();
+				await expect(row).toBeHidden();
 				const state = () => page.evaluate(async () => (await window.omp.rpc.getState()).data as RpcSessionState);
-				await expect.poll(state).toMatchObject({ model: { provider: route, id: shared } });
+				await expect.poll(state).toMatchObject({ model: { provider: providers[selected], id: shared } });
 				const first = { prompt: "test-key-turn-1", account: selected };
 				const input = page.locator(".omp-composer-input:visible").first();
 				await input.fill(first.prompt);
 				await input.press("Enter");
-				await expect.poll(() => fake.turns, { timeout: 60_000 }).toEqual([first]);
-				if (scenario !== "lost response") {
-					// An explicitly picked key's refusal is the turn's own error card (the shared-balance wording belongs to
-					// the automatic key route).
-					const notice = page.locator(".omp-message-error").last();
-					await expect(notice).toBeVisible({ timeout: 60_000 });
-					await expect(notice).toContainText(en[expectedTitle[scenario]]);
+				const stop = page.getByRole("button", { name: "Stop", exact: true });
+				if (scenario === "lost response") {
+					await expect.poll(() => fake.turns.length, { timeout: 60_000 }).toBeGreaterThan(0);
+					await stop.click();
+				} else {
+					await expect.poll(() => fake.posts, { timeout: 60_000 }).toEqual([selected, other]);
 				}
 				const idle = { isSettled: true, queuedMessageCount: 0 };
 				await expect.poll(state, { timeout: 60_000 }).toMatchObject(idle);
+				await expect(stop).toHaveCount(0);
+				// What was asked stays in the chat, whatever became of it.
+				await expect(page.locator(".omp-user-bubble").filter({ hasText: first.prompt })).toHaveCount(1);
+				const route = scenario === "lost response" ? selected : other;
+				if (scenario === "lost response") {
+					expect(new Set(fake.posts), "The other key was asked nothing").toEqual(new Set([selected]));
+				} else {
+					// The refusal stays above the continuation that follows it.
+					const notice = page.locator(".omp-message-error");
+					await expect(notice).toHaveCount(1);
+					await expect(notice).toContainText(en[expectedTitle[scenario]]);
+					expect(fake.turns, "The refused prompt was sent once").toEqual([first]);
+				}
+				await expect.poll(state).toMatchObject({ model: { provider: providers[route], id: shared } });
 				const { sessionId, sessionFile } = await state();
 				expect(sessionId).toBeTruthy();
 				expect(sessionFile).toBeTruthy();
 				const beforeRestart = fake.posts.length;
-				expect(beforeRestart).toBe(fake.hints.length + 1);
+				const sent = [...fake.turns];
 				await page.evaluate(() => window.omp.sidecar.restart());
 				await expect.poll(() => fake.guards.size, { timeout: 90_000 }).toBe(2);
 				await ready(page);
-				await expect.poll(state).toMatchObject({ ...idle, sessionId, sessionFile, model: { provider: route } });
-				await chip.click();
-				const explicit = keyRow(providers[other] as string);
-				await expect(explicit).toBeVisible();
+				await expect
+					.poll(state)
+					.toMatchObject({ ...idle, sessionId, sessionFile, model: { provider: providers[route], id: shared } });
+				await openPicker(route);
 				await page.keyboard.press("Escape");
-				await expect(explicit).toBeHidden();
-				await expect.poll(state).toMatchObject({ model: { provider: route } });
-				await chip.click();
-				await explicit.click();
+				await expect(row).toBeHidden();
+				// A limit has moved the chat already. Otherwise choose the other key with the call the picker makes: its one
+				// row stands for both.
+				if (route !== other) {
+					const chosen = await page.evaluate(
+						async pick => {
+							const tab = (await window.omp.tabs.list()).find(entry => entry.active);
+							if (!tab?.accountId) throw new Error("The tab names no account");
+							return window.omp.tabs.setSelection({ tabId: tab.tabId, accountId: tab.accountId, ...pick });
+						},
+						{ modelId: shared, subProvider: providers[other] },
+					);
+					expect(chosen).toMatchObject({ ok: true });
+				}
 				await expect.poll(state).toMatchObject({ ...idle, model: { provider: providers[other], id: shared } });
 				expect(fake.posts).toHaveLength(beforeRestart);
 				const second = { prompt: "test-key-turn-2", account: other };
@@ -106,7 +136,7 @@ for (const scenario of ["lowCredit", "monthly", "transient", "lost response"] as
 				await input.press("Enter");
 				await expect(page.getByText("Local answer 2", { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 				await expect.poll(state).toMatchObject({ ...idle, sessionId, sessionFile });
-				expect(fake.turns).toEqual([first, second]);
+				expect(fake.turns).toEqual([...sent, second]);
 				expectedPosts = beforeRestart + 1;
 			} finally {
 				await exitApp(app);

@@ -6,6 +6,8 @@
  * Same linkedom + react-dom harness as composer/ComposerModes.chip.test.tsx.
  */
 
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -146,6 +148,35 @@ function FileLinkHarness({ content = "[report](docs/report.md)" }: { content?: s
 }
 
 describe("PanelContainer", () => {
+	it("names its view with a heading, so a view's h3 sections never follow the session's h1 straight away", async () => {
+		seedActiveTab("agent");
+		useUiStore.setState({ panelTab: "work", panelVisible: true });
+		await mount(<PanelContainer />);
+		const headings = [...document.querySelectorAll("aside.omp-inspector :is(h1, h2, h3)")];
+		expect(headings[0]?.tagName).toBe("H2");
+		expect(headings[0]?.textContent).toBe("Work");
+	});
+
+	it("stands without its slide in the boot shell's column, and slides in when opened later", async () => {
+		seedActiveTab("agent");
+		useUiStore.setState({ panelTab: "work", panelVisible: true });
+		await mount(<PanelContainer sinceLaunch />);
+		expect(document.querySelector("aside.omp-inspector")?.hasAttribute("data-since-launch")).toBe(true);
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<PanelContainer />
+				</I18nProvider>,
+			),
+		);
+		expect(document.querySelector("aside.omp-inspector")?.hasAttribute("data-since-launch")).toBe(false);
+		const css = readFileSync(path.resolve("src/renderer/styles/global.css"), "utf8");
+		const slide = css.search(/\n\.omp-inspector \{[^}]*animation: omp-slide-in-right/);
+		const still = css.search(/\n\.omp-inspector\[data-since-launch\] \{\s*animation: none;/);
+		expect(slide).toBeGreaterThan(-1);
+		expect(still).toBeGreaterThan(slide);
+	});
+
 	for (const kind of ["agent", "chat"] as const) {
 		it(`shows five views, Work first, and no View options list in an ${kind} tab, labelled as one region`, async () => {
 			seedActiveTab(kind);

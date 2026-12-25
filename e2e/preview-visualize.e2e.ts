@@ -119,7 +119,8 @@ for (const [language, theme] of variants([
 			await expect.poll(async () => (await results()).join("\n")).toContain("Showing");
 			const id = /visual ([0-9a-f]{16})/.exec((await results())[0] ?? "")?.[1] ?? "";
 			expect(id).toMatch(/^[0-9a-f]{16}$/);
-			await expect(status).toHaveText("Plan options");
+			// The first page also starts the installed browser, which took 10 s on a loaded runner (nightly 51563754791).
+			await expect(status).toHaveText("Plan options", { timeout: 60_000 });
 			const bar = aside.locator(`[data-preview-visual="${id}"]`);
 			await expect(bar).toContainText("plans.html");
 			// Its stylesheet loads from the project; hidden files never do.

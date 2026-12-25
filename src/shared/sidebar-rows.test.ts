@@ -16,6 +16,7 @@ import {
 	findSessionTab,
 	holdRows,
 	indexRowTabs,
+	indexShownTabs,
 	openerOfSessions,
 	type RowActivity,
 	type RowOrder,
@@ -549,6 +550,26 @@ describe("remoteOpenedChildren: a session opened on a paired device nests where 
 		expect(nest("r1")).toBe(BOSS);
 	});
 
+	it("nests under an opener that wrote no session file yet, whose row goes by its live reference", () => {
+		const base = world([]);
+		const live = "momo-live:opener";
+		const opener: RowTab = {
+			id: "t-opener",
+			cwd: APP,
+			kind: "agent",
+			title: null,
+			status: "ready",
+			seenAt: "2026-10-02T00:00:00Z",
+		};
+		const row = { ...listed(live, 3, null), sessionRef: live, liveRef: live, ownerTabId: opener.id };
+		for (const sessionPath of [undefined, "/s/not-written-yet.jsonl"]) {
+			const tabs = [{ ...opener, sessionPath }, remote("r1", { openedBy: opener.id })];
+			const rows = sidebarRows({ ...base, sessions: [...base.sessions, row], ownerCatalog: true, tabs });
+			expect(rows.sessions.some(session => session.path === live)).toBe(true);
+			expect(remoteOpenedChildren(tabs, rows).get("r1"), String(sessionPath)).toBe(live);
+		}
+	});
+
 	it("leaves to its device a tab whose opener is no session of this computer", () => {
 		const { nest } = computer([remote("r1", { openedBySession: "/s/elsewhere.jsonl" }), remote("r2", {})]);
 		expect(nest("r1")).toBeUndefined();
@@ -898,6 +919,21 @@ describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
 		const owner = { ...ref, viewPath: "view", backendKind: "provider", ownerTabId: "owner" };
 		expect(byRow({ ...owner, device: "remote" })?.id).toBe("view");
 		expect(byRow(owner)?.id).toBe("owner");
+	});
+
+	it("selects a row by last run's picture of its tab only while no tab holds it", () => {
+		const row = { id: "s", path: "/s/one" };
+		const ghost = { id: "ghost", ghost: true, sessionPath: "/s/one", sessionId: "s" };
+		const shown = (tabs: { id: string; ghost?: boolean; sessionPath?: string; sessionId?: string }[]) => {
+			const held = indexRowTabs(tabs);
+			return { held: held(row)?.id, shown: indexShownTabs(tabs, held)(row)?.id };
+		};
+		expect(shown([ghost])).toEqual({ held: undefined, shown: "ghost" });
+		expect(shown([ghost, { id: "live", sessionPath: "/s/one" }])).toEqual({ held: "live", shown: "live" });
+		expect(shown([{ ...ghost, sessionPath: "/s/two", sessionId: "t" }])).toEqual({
+			held: undefined,
+			shown: undefined,
+		});
 	});
 
 	it("matches macOS /private aliases and single-dot segments while keeping POSIX case-sensitive", () => {

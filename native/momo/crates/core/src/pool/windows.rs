@@ -478,7 +478,7 @@ impl Ctx {
     pub(super) fn set_window_cwd(&self, p: &P) -> R<Value> {
         let win = p.i("win")?;
         let cwd = p.s("cwd")?;
-        if p.b("register") && (win > 0 || crate::web::router::names(win)) {
+        if p.b("register") && (win > 0 || crate::web::router::window_of(win).is_some()) {
             self.with_window(win, |window| window.cwd = Some(cwd));
             return Ok(Value::Bool(true));
         }
@@ -1246,11 +1246,12 @@ impl Ctx {
             AcquireSlot::Seeded(at) => at,
         };
         let (seq, needs_file) = self.with(|pool| {
+            let now = pool.clock();
             let entry = &mut pool.entries[at];
             entry.hosted_view = true;
             // The device's tab may be mid-turn as this window joins it: its events so far reached nobody here.
             if let Some(reading) = &reading {
-                entry.tracking.run = super::run::RunState::from_reading(reading, None, pool.now);
+                entry.tracking.run = super::run::RunState::from_reading(reading, None, now);
             }
             (entry.seq, entry.session_file.is_none())
         });

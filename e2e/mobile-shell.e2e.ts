@@ -400,18 +400,17 @@ for (const { engine, device } of variants(
 				});
 				if (order.meters !== null && order.view !== null) expect(order.meters).toBeLessThan(order.view);
 				// A list row's own button is no box to measure: its hit area is the whole row (`data-row-hit`), so the row is.
-				const small = await sheet.evaluate(
-					element =>
-						[...element.querySelectorAll("button")]
-							.filter(button => button.getClientRects().length > 0)
-							.map(
-								button =>
-									(button.hasAttribute("data-row-hit") ? button.closest(".omp-list-row") : null) ?? button,
-							)
-							.map(target => target.getBoundingClientRect())
-							.filter(box => box.height < 40).length,
+				const small = await sheet.evaluate(element =>
+					[...element.querySelectorAll("button")]
+						.filter(button => button.getClientRects().length > 0)
+						.map(
+							button => (button.hasAttribute("data-row-hit") ? button.closest(".omp-list-row") : null) ?? button,
+						)
+						// A 40 px box at a fractional offset reads 39.99998: float rounding, no smaller target.
+						.filter(target => target.getBoundingClientRect().height < 39.99)
+						.map(target => `${target.getBoundingClientRect().height} px: ${target.outerHTML.slice(0, 200)}`),
 				);
-				expect(small).toBe(0);
+				expect(small).toEqual([]);
 				// A standalone icon keeps its full reach, even when a compact title bar bounds nearby groups.
 				const close = await hitSizes(sheet.locator("[data-dialog-close]"));
 				expect(close).toHaveLength(1);

@@ -92,6 +92,8 @@ interface BotsStore {
 	state: ListedBotsState;
 	/** A live read or push arrived this run (until then `state` is the last run's). */
 	live: boolean;
+	/** The last run's list was read back at launch, so a list with no bot in it means there was none then. */
+	known: boolean;
 	hostLive: (device?: string) => boolean;
 	/** Applies the owner's change; the state after it is kept. Rejects with the core's reason. */
 	command: (request: StoreRequest) => Promise<CommandResult>;
@@ -135,6 +137,7 @@ const ofRoom = (request: BotsRequest): request is Extract<BotsRequest, { action:
 export const useBotsStore = create<BotsStore>()((set, get) => ({
 	state: indexed,
 	live: false,
+	known: itemEpoch(null) !== undefined,
 	hostLive: device => (device ? Boolean(hosts.get(device)?.online && sources.get(device)?.ready) : get().live),
 	itemRevision: (device, bot) => sources.get(device ?? null)?.revisions.get(bot) ?? 0,
 	linkRevision: (device, bot) => sources.get(device ?? null)?.linkRevisions.get(bot) ?? 0,
@@ -176,7 +179,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 		await readFeed(changed ?? null, true).catch(() => retryLater(changed ?? null));
 		return reply;
 	},
-	reset: () => set({ state: EMPTY, live: false }),
+	reset: () => set({ state: EMPTY, live: false, known: false }),
 }));
 
 const reads = new Map<string | null, { again: boolean; seed: boolean; promise: Promise<void> }>();

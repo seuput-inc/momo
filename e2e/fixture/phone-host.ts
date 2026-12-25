@@ -171,6 +171,7 @@ export async function startHost(engine: Engine, profile: Profile): Promise<Host>
 		if (!site) throw new Error("serve publishes no handler");
 		const proxy = await ServeProxy.start(site, "seuput@example.com", undefined, {
 			plainCookie: engine.name === "webkit",
+			mediaWithoutCookies: engine.name === "webkit" && process.platform === "win32",
 		});
 		return { desktop, proxy };
 	} catch (error) {

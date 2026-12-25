@@ -1,6 +1,8 @@
 {
 	"sidebarWidth": { "min": 220, "max": 500, "default": 280 },
 	"railPx": 40,
+	"panelWidth": { "min": 220, "minTouch": 280, "max": 840, "default": 280 },
+	"panelOpenMinPx": 1200,
 	"sessionMinPx": 320,
 	"composerBoxPx": { "desktop": 86.25, "phone": 84 },
 	"topbarPx": 36,

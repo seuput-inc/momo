@@ -268,14 +268,16 @@ test("removing an attachment, a card or a queued message, or cancelling a paste,
 			data.setData("text/plain", "caption text");
 			field?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
 		});
-		await expect(input).toHaveValue("caption text");
+		// The draft names the picture where it was put (#1 in the strip); taking the picture out takes that name along.
+		await expect(input).toHaveValue("caption text [Image #1] ");
 		const removeImage = page.getByRole("button", { name: "Remove image 1" });
 		await expect(removeImage).toHaveCount(1);
 		await removeImage.click();
 		await expect(removeImage).toHaveCount(0);
+		await expect(input).toHaveValue("caption text ");
 		expect(await composerFocused(page)).toBe(true);
 		await page.keyboard.type("!");
-		await expect(input).toHaveValue("caption text!");
+		await expect(input).toHaveValue("caption text !");
 
 		// A file card's ✕.
 		await input.fill("see @notes.md ");

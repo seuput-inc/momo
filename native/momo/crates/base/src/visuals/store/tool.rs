@@ -1,5 +1,5 @@
 //! `gui_visualize`, the agent's host tool: what its arguments may be (the schema in `src/shared/visualize-tool.json`,
-//! which main lists to the agent) and the text the agent reads. The core's `preview.visualize` does what needs a
+//! which main lists to the agent) and the text the agent reads. The core's `ipc::preview::Visualize` does what needs a
 //! window (`crates/core/src/ipc/preview.rs`): reveal a visual, run the Preview check, look at a page, wait for the
 //! user's choice and close pages. A step answers either the agent's text (and what is still done with it) or what must
 //! be looked at first; the step is then taken again with what was `seen` (or what the Preview check found on an opened

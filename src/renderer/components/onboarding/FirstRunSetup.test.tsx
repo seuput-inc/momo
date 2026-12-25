@@ -341,6 +341,34 @@ describe("FirstRunGate", () => {
 		expect(useFirstRunStore.getState().phase).toBe("idle");
 	});
 
+	it.each(["catalog", "accounts"])("asks again after a failed %s read while the session stays ready", async failed => {
+		vi.useFakeTimers();
+		const omp = window.omp as unknown as Record<string, unknown>;
+		const list = vi.fn(async () => ({
+			revision: 1,
+			accounts: [{ id: "acc_omp", kind: "omp", enabled: true, cachedModels: [] }],
+		}));
+		try {
+			if (failed === "accounts") {
+				omp.accounts = { list };
+				list.mockRejectedValueOnce(new Error("transport"));
+			} else rpc.getProviders.mockRejectedValueOnce(new Error("transport"));
+			catalog = { ...catalog, providers: [anthropic], models: [] };
+			useSessionStore.getState().setStatus("ready", "/tmp/project");
+			const root = createRoot(document.body as unknown as Element);
+			roots.push(root);
+			await act(async () => root.render(<I18nProvider>{<FirstRunGate />}</I18nProvider>));
+			await act(async () => vi.advanceTimersByTimeAsync(500));
+			expect(useFirstRunStore.getState().phase).toBe("idle");
+			await act(async () => vi.advanceTimersByTimeAsync(1_000));
+			expect(useFirstRunStore.getState().phase).toBe("connect");
+		} finally {
+			vi.useRealTimers();
+			delete omp.accounts;
+			useAccountsStore.getState().reset();
+		}
+	});
+
 	describe("while the stock helper's provider list has not answered (G22)", () => {
 		/** models.yml's endpoints through the stock helper: every read held until the test answers them. */
 		function heldConfigs() {
@@ -384,6 +412,29 @@ describe("FirstRunGate", () => {
 			await act(async () => delay(0));
 			expect(useFirstRunStore.getState().phase).toBe("idle");
 			expect(rpc.setModelRole).toHaveBeenCalledWith("default", "acme/acme-opus-5");
+		});
+
+		// The nightly's `oauth-login`: the session's status, the tab or the language changed while the helper was asked,
+		// and the check, already counted as done, never opened the provider step (#1040).
+		it("still decides when the session restarts while the list is asked", async () => {
+			for (const [providers, phase, pinned] of [
+				[[provider({ id: "local", loginAvailable: false, modelCount: 1 }), anthropic], "connect", false],
+				[[acme], "idle", true],
+			] as const) {
+				rpc.setModelRole.mockClear();
+				const answer = heldConfigs();
+				catalog = { ...catalog, providers: [...providers], models: [opus] };
+				useSessionStore.getState().setStatus("ready", "/tmp/project");
+				await mount(<FirstRunGate />);
+				await act(async () => useSessionStore.getState().setStatus("starting", "/tmp/project"));
+				await act(async () => useSessionStore.getState().setStatus("ready", "/tmp/project"));
+				await act(async () => answer([]));
+				await act(async () => delay(0));
+				expect(useFirstRunStore.getState().phase).toBe(phase);
+				expect(rpc.setModelRole.mock.calls.length).toBe(pinned ? 1 : 0);
+				await act(async () => roots.pop()?.unmount());
+				useFirstRunStore.getState().reset();
+			}
 		});
 
 		it("decides a keyless endpoint only once the list answers, showing nothing meanwhile", async () => {

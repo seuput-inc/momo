@@ -78,6 +78,22 @@ fn publish(event: &str, data: Value) {
     }
 }
 
+static LAYOUT_CHANGED: OnceLock<fn()> = OnceLock::new();
+
+/// What runs after an edit here that moves the sidebar's layout (a pin, an archive, an order): the project list, which
+/// tells the paired computers that show this one's section. The first owner stays.
+pub fn on_layout_changed(run: fn()) {
+    let _ = LAYOUT_CHANGED.set(run);
+}
+
+static KEY_CHANGED: OnceLock<fn(&str)> = OnceLock::new();
+
+/// What runs with the key of every preference written here, by a window, a page or a paired computer: a service that
+/// acts at the change itself (the updaters), not at its next read. The first owner stays.
+pub fn on_key_changed(run: fn(&str)) {
+    let _ = KEY_CHANGED.set(run);
+}
+
 fn changed(ctx: &IpcContext, effect: Value) {
     // The private mirror receives extra effects such as logging information.
     // Other pages receive only the key and read their own preference overlay.
@@ -86,6 +102,14 @@ fn changed(ctx: &IpcContext, effect: Value) {
         json!({"key":effect["key"]}),
         ctx.caller.window,
     );
+    if let (Some(run), Some(key)) = (KEY_CHANGED.get(), effect["key"].as_str()) {
+        run(key);
+    }
+    if effect["refreshProjects"] == true
+        && let Some(run) = LAYOUT_CHANGED.get()
+    {
+        run();
+    }
     publish(
         "prefs.changed",
         json!({"window":ctx.caller.window,"effect":effect}),
@@ -619,6 +643,8 @@ mod tests {
         assert_eq!(status().await.unwrap(), Some(installed));
         assert!(frames.try_recv().is_err());
 
+        static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        on_key_changed(|key| HEARD.relock().push(key.to_owned()));
         let set_val = tokio::spawn(ipc_set(
             ctx(Some(2), None),
             vec![json!({"key": "fontSize", "value": 18})],
@@ -628,6 +654,8 @@ mod tests {
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["event"], "prefs.changed");
         assert_eq!(set_val.await.unwrap().unwrap(), (None, None));
+        // A service that acts at the change (the updaters) hears the key once it is stored.
+        assert!(HEARD.relock().iter().any(|key| key == "fontSize"));
         assert_eq!(
             super::super::get(&file, "fontSize").unwrap(),
             Some(json!(18))

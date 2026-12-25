@@ -34,11 +34,22 @@ fn host_result(method: &str, value: Value) -> Value {
     }
 }
 
-pub fn handle(call: Call) {
-    #[cfg(feature = "test-automation")]
-    if let Some(v) = crate::test_driver::dialog(&call.method) {
-        return call.ok(v);
+/// A test's answer in the host's reply shape (`host_result`), as the value [`present`] hands on.
+#[cfg(any(test, feature = "test-automation"))]
+fn chosen(method: &str, answer: Value) -> Value {
+    let key = match method {
+        "dialog.openDialog" => "filePaths",
+        "dialog.saveDialog" => "filePath",
+        _ => return answer,
+    };
+    if answer["canceled"] == true {
+        Value::Null
+    } else {
+        answer[key].clone()
     }
+}
+
+pub fn handle(call: Call) {
     let options = &call.params["options"];
     let dialog = match call.method.as_str() {
         "dialog.messageBox" => Dialog::Message(MessageBoxSpec::from_json(options)),
@@ -79,6 +90,11 @@ pub(crate) fn present(
     dialog: Dialog,
     done: impl FnOnce(Result<Value, String>) + Send + 'static,
 ) {
+    // Every dialog passes here, the pages' own (`page_dialogs`) and the host's: a test answers it, none is shown.
+    #[cfg(feature = "test-automation")]
+    if let Some(answer) = crate::test_driver::dialog(&method) {
+        return done(Ok(chosen(&method, answer)));
+    }
     let finish = move |result: Result<Value, String>| {
         if let Err(why) = &result {
             log("dialog.failed", json!({ "method": method, "error": why }));
@@ -117,6 +133,35 @@ pub(crate) fn present(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tests_answer_reads_as_the_panels_own_for_a_page_and_the_host() {
+        for (method, answer, value) in [
+            (
+                "dialog.saveDialog",
+                json!({"canceled":false,"filePath":"a"}),
+                json!("a"),
+            ),
+            (
+                "dialog.saveDialog",
+                json!({"canceled":true,"filePath":""}),
+                Value::Null,
+            ),
+            (
+                "dialog.openDialog",
+                json!({"canceled":false,"filePaths":["a","b"]}),
+                json!(["a", "b"]),
+            ),
+            (
+                "dialog.messageBox",
+                json!({"response":0,"checkboxChecked":false}),
+                json!({"response":0,"checkboxChecked":false}),
+            ),
+        ] {
+            assert_eq!(chosen(method, answer.clone()), value, "{method}");
+            assert_eq!(host_result(method, value), answer, "{method}");
+        }
+    }
 
     #[test]
     fn panel_cancellation_is_null_for_pages_and_keeps_the_host_reply_shape() {

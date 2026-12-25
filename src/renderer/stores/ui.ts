@@ -3,6 +3,7 @@ import type { CustomProviderView, IpcSavedFolder, SessionInfo } from "../../shar
 import type { SshTarget } from "../../shared/ssh-tools";
 import { KEYMAP_ACTIONS, type KeymapOverrides, sanitizeOverrides } from "../lib/keymap";
 import { readPageTabs } from "../lib/page-tab-memory";
+import { readPanelSide } from "../lib/panel-memory";
 import { PREFS_BOOT_RETRY_MS, readPref } from "../lib/prefs-read";
 import { readSidebarVisible, writeSidebarVisible } from "../lib/sidebar-memory";
 import { readPrepaintThemeMode, type ThemeMode } from "../lib/theme";
@@ -632,7 +633,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	followAgentTheme: false,
 	reduceVisualEffects: false,
 	linkPreview: false,
-	panelSide: "right",
+	panelSide: readPanelSide(),
 	thinkingExpanded: false,
 	thinkingExpandedSeq: 0,
 	transcriptDetail: "compact",

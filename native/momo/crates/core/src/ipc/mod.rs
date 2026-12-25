@@ -8,7 +8,7 @@ mod aimemory_os;
 mod bot_connectors;
 pub(crate) mod fs;
 pub(crate) mod mac_permissions;
-mod preview;
+pub(crate) mod preview;
 mod procs;
 mod profiles;
 mod remote_accounts;

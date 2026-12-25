@@ -8,9 +8,8 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useRef } from "react";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { rememberRead } from "../../lib/last-read";
 import { useUiStore } from "../../stores/ui";
-import { PANEL_WIDTH_PREF, PANEL_WIDTH_READ } from "./panel-dock-width";
+import { PANEL_WIDTH_PREF, rememberPanelWidth } from "./panel-dock-width";
 import type { SideFit } from "./side-widths";
 
 /** A drag or key on the divider takes over from an expanded Files or terminal viewer: the dragged width rules again. */
@@ -61,7 +60,7 @@ export function PanelDockControls({
 				if (cancelled || resized.current !== null) return;
 				const saved = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null;
 				if (saved !== null) {
-					rememberRead(undefined, PANEL_WIDTH_READ, saved);
+					rememberPanelWidth(saved);
 					setWidth(saved);
 				}
 			})
@@ -72,7 +71,7 @@ export function PanelDockControls({
 	}, [setWidth]);
 
 	const saveWidth = useCallback((value: number) => {
-		rememberRead(undefined, PANEL_WIDTH_READ, value);
+		rememberPanelWidth(value);
 		void window.omp?.prefs?.set?.(PANEL_WIDTH_PREF, value).catch(() => {});
 	}, []);
 

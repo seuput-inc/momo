@@ -11,8 +11,8 @@
 //! What is drawn, in the page's colours (src/shared/window-background.json `bootShell`, pinned to the stylesheet by
 //! tokens.test.ts) and geometry (src/shared/boot-shell-geometry.json, pinned by boot-shell-geometry.test.ts): the
 //! rail and sidebar band (the list at the width and visibility the `sidebarWidth`/`sidebarVisible` prefs left it, the
-//! rail always), the composer box, and
-//! the Momo Peach-Orb mark between the top bar and the composer. The skeleton bars inside them are left out: they
+//! rail always), the side panel's column where the window is wide enough to open with it, the composer box, and the
+//! Momo Peach-Orb mark between the top bar and the composer. The skeleton bars inside them are left out: they
 //! shimmer in the page.
 #![allow(unsafe_code)]
 
@@ -54,6 +54,14 @@ struct SidebarWidth {
 
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
+struct PanelWidth {
+    min: f64,
+    max: f64,
+    default: f64,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
 struct ColumnPad {
     min: f64,
     share: f64,
@@ -79,6 +87,8 @@ struct Mark {
 struct Geometry {
     sidebar_width: SidebarWidth,
     rail_px: f64,
+    panel_width: PanelWidth,
+    panel_open_min_px: f64,
     session_min_px: f64,
     composer_box_px: ComposerBox,
     topbar_px: f64,
@@ -140,26 +150,47 @@ struct Scene {
     mark: Option<Vec<(f64, f64)>>,
 }
 
-/// The boot shell's shapes for a `width` × `height` DIP client area, back to front. `sidebar` is the docked list's
-/// width, `None` when it was left collapsed; the 40 DIP rail (`railPx`, layout/sidebar/SidebarRail.tsx) is drawn
+/// What docks on either side of the sessions, as the prefs left it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sides {
+    /// The docked list's width, `None` when it was left collapsed.
+    list: Option<f64>,
+    /// The side panel's width; it shows from `panelOpenMinPx` up.
+    panel: f64,
+    panel_left: bool,
+}
+
+/// The boot shell's shapes for a `width` × `height` DIP client area, back to front. The 40 DIP rail (`railPx`,
+/// layout/sidebar/SidebarRail.tsx) is drawn
 /// either way, in the same band as the list, each with its `border-r`.
-fn layout(g: &Geometry, width: f64, height: f64, sidebar: Option<f64>) -> Scene {
+fn layout(g: &Geometry, width: f64, height: f64, sides: Sides) -> Scene {
     let mut shapes = vec![Shape::rect(0.0, 0.0, width, height, Fill::Background)];
     let top = g.topbar_px.min(height);
     shapes.push(Shape::rect(0.0, 0.0, width, top, Fill::TitleBar));
     shapes.push(Shape::rect(0.0, top - 1.0, width, 1.0, Fill::Border));
     let rail = g.rail_px.min(width);
-    // The list as the app fits it with the panel closed (layout/side-widths.ts): its chosen width in its range, no
-    // wider than leaves the session `sessionMinPx` beside the rail, never under its minimum, never past the window.
-    let list = sidebar.map_or(0.0, |w| {
+    // The list as the app fits it (layout/side-widths.ts): its chosen width in its range, no wider than leaves the
+    // session `sessionMinPx` beside the rail, never under its minimum, never past the window. Where the panel shows, it
+    // gives way before the list does.
+    let list = sides.list.map_or(0.0, |w| {
         w.clamp(g.sidebar_width.min, g.sidebar_width.max)
             .min(width - rail - g.session_min_px)
             .max(g.sidebar_width.min)
             .min(width - rail)
     });
-    let main_x = rail + list;
+    let panel = if width >= g.panel_open_min_px {
+        sides
+            .panel
+            .clamp(g.panel_width.min, g.panel_width.max)
+            .min(width - rail - list - g.session_min_px)
+            .max(g.panel_width.min)
+    } else {
+        0.0
+    };
+    let band = rail + list;
+    let main_x = band + if sides.panel_left { panel } else { 0.0 };
     // One band (the Mica tint finds it as the first Surface), then each column's `border-r` inside its width.
-    shapes.push(Shape::rect(0.0, top, main_x, height - top, Fill::Surface));
+    shapes.push(Shape::rect(0.0, top, band, height - top, Fill::Surface));
     shapes.push(Shape::rect(
         rail - 1.0,
         top,
@@ -169,14 +200,24 @@ fn layout(g: &Geometry, width: f64, height: f64, sidebar: Option<f64>) -> Scene 
     ));
     if list > 0.0 {
         shapes.push(Shape::rect(
-            main_x - 1.0,
+            band - 1.0,
             top,
             1.0,
             height - top,
             Fill::Border,
         ));
     }
-    let main_w = width - main_x;
+    let main_w = width - band - panel;
+    // The panel's column on its side, its border towards the sessions; the Mica tint is the band's alone.
+    if panel > 0.0 {
+        let (x, border) = if sides.panel_left {
+            (band, main_x - 1.0)
+        } else {
+            (width - panel, width - panel)
+        };
+        shapes.push(Shape::rect(x, top, panel, height - top, Fill::Surface));
+        shapes.push(Shape::rect(border, top, 1.0, height - top, Fill::Border));
+    }
     // .omp-composer-region keeps the scrollbar's width free on its right; .omp-composer-shell is the reading column
     // plus its pad on each side, centred in what is left, and the box fills the shell inside the pad.
     let region_w = (main_w - g.scrollbar_px).max(0.0);
@@ -217,17 +258,21 @@ fn mark_polygon(m: &Mark, k: f64, (cx, cy): (f64, f64)) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// The sidebar the page will open with: `sidebarVisible` and `sidebarWidth` of `<userData>/prefs.json`, as the
-/// renderer reads them (a missing width is the first-run default).
-fn sidebar_from_prefs(prefs: &Value, g: &Geometry) -> Option<f64> {
-    if prefs["sidebarVisible"] == Value::Bool(false) {
-        return None;
-    }
-    Some(
+/// The sides the page will open with: `sidebarVisible`, `sidebarWidth`, `gui.panelWidth` and `panelSide` of
+/// `<userData>/prefs.json`, as the renderer reads them (a missing width is the first-run default).
+fn sides_from_prefs(prefs: &Value, g: &Geometry) -> Sides {
+    let list = (prefs["sidebarVisible"] != Value::Bool(false)).then(|| {
         prefs["sidebarWidth"]
             .as_f64()
-            .unwrap_or(g.sidebar_width.default),
-    )
+            .unwrap_or(g.sidebar_width.default)
+    });
+    Sides {
+        list,
+        panel: prefs["gui.panelWidth"]
+            .as_f64()
+            .unwrap_or(g.panel_width.default),
+        panel_left: prefs["panelSide"] == "left",
+    }
 }
 
 /// `COLORREF`s of each fill in one scheme.
@@ -301,7 +346,7 @@ struct Pending {
     fields: Value,
     geometry: Geometry,
     palette: Palette,
-    sidebar: Option<f64>,
+    sides: Sides,
     show: Option<EarlyShow>,
     armed: Instant,
     shown: bool,
@@ -313,7 +358,7 @@ struct Painting {
     previous: WNDPROC,
     geometry: Geometry,
     palette: Palette,
-    sidebar: Option<f64>,
+    sides: Sides,
     painted: bool,
     /// Once the real page has painted (`ready_to_show`), never run the full-window boot DIB
     /// software renderer again on subsequent resize `WM_PAINT` messages.
@@ -345,13 +390,13 @@ pub fn arm(
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .unwrap_or(Value::Null);
-    let sidebar = sidebar_from_prefs(&prefs, &geometry);
+    let sides = sides_from_prefs(&prefs, &geometry);
     *PENDING.relock() = Some(Pending {
         wc,
-        fields: json!({"wcId": wc, "dark": dark, "mica": mica, "sidebar": sidebar}),
+        fields: json!({"wcId": wc, "dark": dark, "mica": mica, "sidebar": sides.list}),
         geometry,
         palette,
-        sidebar,
+        sides,
         show,
         armed: Instant::now(),
         shown: false,
@@ -427,7 +472,7 @@ pub fn page_painted(wc: u64) {
 /// parent shows now, drawn with the shell before the container is visible over it, so a cold start that holds the
 /// thread before its first message pump still has the shell on screen.
 fn container_created(container: HWND, parent: HWND) {
-    let (wc, mut fields, geometry, palette, sidebar, show, armed) = {
+    let (wc, mut fields, geometry, palette, sides, show, armed) = {
         let mut pending = PENDING.relock();
         let Some(pending) = pending.as_mut() else {
             return;
@@ -438,7 +483,7 @@ fn container_created(container: HWND, parent: HWND) {
             pending.fields.clone(),
             pending.geometry.clone(),
             pending.palette,
-            pending.sidebar,
+            pending.sides,
             pending.show,
             pending.armed,
         );
@@ -468,7 +513,7 @@ fn container_created(container: HWND, parent: HWND) {
             previous,
             geometry: geometry.clone(),
             palette,
-            sidebar,
+            sides,
             painted: false,
             retired: false,
         });
@@ -485,7 +530,7 @@ fn container_created(container: HWND, parent: HWND) {
             ShowWindow(parent, command);
             let dc = GetDC(parent);
             if !dc.is_null() {
-                render(parent, dc, &geometry, &palette, sidebar);
+                render(parent, dc, &geometry, &palette, sides);
                 ReleaseDC(parent, dc);
             }
         }
@@ -500,7 +545,7 @@ fn container_created(container: HWND, parent: HWND) {
 
 enum PaintPlan {
     Retired(Palette),
-    Active(Box<(Geometry, Palette, Option<f64>)>),
+    Active(Box<(Geometry, Palette, Sides)>),
 }
 
 unsafe extern "system" fn container_proc(
@@ -524,7 +569,7 @@ unsafe extern "system" fn container_proc(
                         PaintPlan::Active(Box::new((
                             painting.geometry.clone(),
                             painting.palette,
-                            painting.sidebar,
+                            painting.sides,
                         )))
                     }
                 });
@@ -550,8 +595,8 @@ unsafe extern "system" fn container_proc(
                                 }
                             }
                             PaintPlan::Active(active) => {
-                                let (geometry, palette, sidebar) = &**active;
-                                render(hwnd, dc, geometry, palette, *sidebar);
+                                let (geometry, palette, sides) = &**active;
+                                render(hwnd, dc, geometry, palette, *sides);
                             }
                         }
                     }
@@ -682,13 +727,7 @@ fn translucent_columns(scene: &Scene, scale: f64) -> Option<(Vec<std::ops::Range
 
 /// # Safety
 /// `dc` is a live device context of `hwnd`, a window of this thread.
-unsafe fn render(
-    hwnd: HWND,
-    dc: HDC,
-    geometry: &Geometry,
-    palette: &Palette,
-    sidebar: Option<f64>,
-) {
+unsafe fn render(hwnd: HWND, dc: HDC, geometry: &Geometry, palette: &Palette, sides: Sides) {
     // SAFETY: per the caller; every GDI object made here is selected out and deleted before returning, and the DIB's
     // pixels are read only while it lives, after GdiFlush.
     unsafe {
@@ -699,12 +738,7 @@ unsafe fn render(
             return;
         }
         let scale = f64::from(GetDpiForWindow(hwnd).max(96)) / 96.0;
-        let scene = layout(
-            geometry,
-            f64::from(w) / scale,
-            f64::from(h) / scale,
-            sidebar,
-        );
+        let scene = layout(geometry, f64::from(w) / scale, f64::from(h) / scale, sides);
         // A 32-bit DIB, so every pixel carries its alpha: a Mica window composes the client area by it, and GDI
         // alone leaves it 0 (transparent).
         let mut info: BITMAPINFO = std::mem::zeroed();
@@ -851,6 +885,15 @@ mod tests {
         Geometry::parse().expect("boot-shell-geometry.json")
     }
 
+    /// The list as given, the panel as a first run has it.
+    fn sides(list: Option<f64>) -> Sides {
+        Sides {
+            list,
+            panel: 280.0,
+            panel_left: false,
+        }
+    }
+
     fn find(shapes: &[Shape], fill: Fill) -> Vec<Shape> {
         shapes
             .iter()
@@ -863,18 +906,18 @@ mod tests {
     fn the_sidebar_is_drawn_as_the_prefs_left_it() {
         let g = geometry();
         assert_eq!(
-            sidebar_from_prefs(&json!({"sidebarWidth": 320}), &g),
-            Some(320.0)
+            sides_from_prefs(&json!({"sidebarWidth": 320}), &g),
+            sides(Some(320.0))
         );
         assert_eq!(
-            sidebar_from_prefs(&Value::Null, &g),
-            Some(g.sidebar_width.default)
+            sides_from_prefs(&Value::Null, &g),
+            sides(Some(g.sidebar_width.default))
         );
         assert_eq!(
-            sidebar_from_prefs(&json!({"sidebarWidth": 320, "sidebarVisible": false}), &g),
-            None
+            sides_from_prefs(&json!({"sidebarWidth": 320, "sidebarVisible": false}), &g),
+            sides(None)
         );
-        let scene = layout(&g, 1400.0, 900.0, Some(9999.0));
+        let scene = layout(&g, 1400.0, 900.0, sides(Some(9999.0)));
         // The rail and the list share one band: the rail's 40 DIP, then the list at its widest.
         assert_eq!(g.rail_px, 40.0);
         assert_eq!(
@@ -892,29 +935,70 @@ mod tests {
         assert_eq!(find(&scene.shapes, Fill::TitleBar)[0].w, 1400.0);
         // window-before-paint.e2e.ts's window (1400 DIP, the list's 320): the main pane starts past the rail, at 360,
         // the list's border its last pixel before it.
-        let e2e = layout(&g, 1400.0, 900.0, Some(320.0));
+        let e2e = layout(&g, 1400.0, 900.0, sides(Some(320.0)));
         assert_eq!(find(&e2e.shapes, Fill::Surface)[0].w, g.rail_px + 320.0);
         assert_eq!(
             find(&e2e.shapes, Fill::Border)[2].x,
             g.rail_px + 320.0 - 1.0
         );
         // An 800 DIP window with a saved 500: the list leaves the session its 320 beside the rail, as the page does.
-        let fitted = layout(&g, 800.0, 900.0, Some(500.0));
+        let fitted = layout(&g, 800.0, 900.0, sides(Some(500.0)));
         assert_eq!(g.session_min_px, 320.0);
         assert_eq!(
             find(&fitted.shapes, Fill::Surface)[0].w,
             800.0 - g.session_min_px
         );
         // Narrower than rail, list minimum and session: the list keeps its minimum.
-        let floor = layout(&g, 500.0, 900.0, Some(500.0));
+        let floor = layout(&g, 500.0, 900.0, sides(Some(500.0)));
         assert_eq!(
             find(&floor.shapes, Fill::Surface)[0].w,
             g.rail_px + g.sidebar_width.min
         );
         // A list left collapsed keeps the rail.
-        let collapsed = layout(&g, 1400.0, 900.0, None);
+        let collapsed = layout(&g, 1400.0, 900.0, sides(None));
         assert_eq!(find(&collapsed.shapes, Fill::Surface)[0].w, g.rail_px);
-        assert_eq!(find(&collapsed.shapes, Fill::Border).len(), 2);
+        assert_eq!(find(&collapsed.shapes, Fill::Border).len(), 3);
+    }
+
+    #[test]
+    fn the_side_panel_stands_where_the_page_opens_with_it() {
+        let g = geometry();
+        assert_eq!(
+            sides_from_prefs(&json!({"gui.panelWidth": 304, "panelSide": "left"}), &g),
+            Sides {
+                list: Some(g.sidebar_width.default),
+                panel: 304.0,
+                panel_left: true,
+            }
+        );
+        let columns = |width: f64, sides: Sides| -> Vec<(f64, f64)> {
+            find(&layout(&g, width, 900.0, sides).shapes, Fill::Surface)
+                .iter()
+                .map(|shape| (shape.x, shape.w))
+                .collect()
+        };
+        // The first run in the default 1400 DIP window, and the same with the panel on the left.
+        let first = sides(Some(280.0));
+        assert_eq!(columns(1400.0, first), [(0.0, 320.0), (1120.0, 280.0)]);
+        let left = Sides {
+            panel_left: true,
+            ..first
+        };
+        assert_eq!(columns(1400.0, left), [(0.0, 320.0), (320.0, 280.0)]);
+        // At the narrowest window that opens with it, the panel gives way to a wide list and the session's 320.
+        let wide = Sides {
+            list: Some(500.0),
+            panel: 840.0,
+            panel_left: false,
+        };
+        assert_eq!(
+            columns(g.panel_open_min_px, wide),
+            [(0.0, 540.0), (860.0, 340.0)]
+        );
+        assert_eq!(columns(g.panel_open_min_px - 1.0, wide), [(0.0, 540.0)]);
+        // The composer keeps to the sessions between the two.
+        let composer = find(&layout(&g, 1400.0, 900.0, left).shapes, Fill::Field)[0];
+        assert!(composer.x > 600.0 && composer.x + composer.w < 1400.0);
     }
 
     #[test]
@@ -922,7 +1006,7 @@ mod tests {
         let g = geometry();
         // window-before-paint.e2e.ts's window: the rail's border (x 39) and the list's (x 359) stay opaque, the
         // surfaces either side of them take the tint, the title bar above the band none of it.
-        let scene = layout(&g, 1400.0, 900.0, Some(320.0));
+        let scene = layout(&g, 1400.0, 900.0, sides(Some(320.0)));
         assert_eq!(
             translucent_columns(&scene, 1.0),
             Some((vec![0..39, 40..359], 36))
@@ -933,7 +1017,7 @@ mod tests {
             Some((vec![0..59, 60..539], 54))
         );
         // A list left collapsed: the rail alone, its border opaque.
-        let collapsed = layout(&g, 1400.0, 900.0, None);
+        let collapsed = layout(&g, 1400.0, 900.0, sides(None));
         let rail_only: Vec<std::ops::Range<usize>> = std::iter::once(0..39).collect();
         assert_eq!(translucent_columns(&collapsed, 1.0), Some((rail_only, 36)));
     }
@@ -941,23 +1025,23 @@ mod tests {
     #[test]
     fn the_composer_sits_in_the_reading_column_above_the_bottom_pad() {
         let g = geometry();
-        let scene = layout(&g, 1400.0, 900.0, Some(280.0));
+        let scene = layout(&g, 1400.0, 900.0, sides(Some(280.0)));
         let composer = find(&scene.shapes, Fill::Field)[0];
-        // A 1080-wide pane beside the rail and list: the 40 px pad caps 3% of it, and the column is narrower.
+        // An 800-wide pane between the list and the panel: its pad is 3 % of it, and the column is narrower.
         assert_eq!(composer.w, g.column_reading_px);
-        let region = 1080.0 - g.scrollbar_px;
+        let region = 800.0 - g.scrollbar_px;
         assert_eq!(composer.x, 320.0 + (region - g.column_reading_px) / 2.0);
         assert_eq!(composer.y + composer.h, 900.0 - g.composer_bottom_px);
         assert_eq!(composer.outline, Some(Fill::Border));
         // A narrow pane: the box fills the region inside the minimum pad.
-        let narrow = find(&layout(&g, 540.0, 600.0, None).shapes, Fill::Field)[0];
+        let narrow = find(&layout(&g, 540.0, 600.0, sides(None)).shapes, Fill::Field)[0];
         assert_eq!(narrow.w, 500.0 - g.scrollbar_px - 2.0 * g.column_pad_px.min);
     }
 
     #[test]
     fn the_mark_is_centred_between_the_top_bar_and_the_composer() {
         let g = geometry();
-        let scene = layout(&g, 1400.0, 900.0, Some(280.0));
+        let scene = layout(&g, 1400.0, 900.0, sides(Some(280.0)));
         let points = scene.mark.expect("Peach-Orb polygon");
         assert!(points.len() >= 12);
         let min_x = points.iter().map(|&(x, _)| x).fold(f64::INFINITY, f64::min);
@@ -970,7 +1054,7 @@ mod tests {
             .iter()
             .map(|&(_, y)| y)
             .fold(f64::NEG_INFINITY, f64::max);
-        let centre_x = 320.0 + 1080.0 / 2.0;
+        let centre_x = 320.0 + 800.0 / 2.0;
         assert!(((min_x + max_x) / 2.0 - centre_x).abs() < 1e-9);
         let composer = find(&scene.shapes, Fill::Field)[0];
         let centre_y = (g.topbar_px + composer.y - g.composer_gap_px) / 2.0;
@@ -978,7 +1062,7 @@ mod tests {
         assert!(max_x - min_x <= g.mark_px);
         assert!(max_y - min_y <= g.mark_px);
         // No room between the bars: no mark.
-        assert!(layout(&g, 1400.0, 150.0, None).mark.is_none());
+        assert!(layout(&g, 1400.0, 150.0, sides(None)).mark.is_none());
     }
 
     #[test]
@@ -1009,7 +1093,7 @@ mod tests {
                 previous: None,
                 geometry: g.clone(),
                 palette,
-                sidebar: None,
+                sides: sides(None),
                 painted: true,
                 retired: false,
             });
@@ -1019,7 +1103,7 @@ mod tests {
                 previous: None,
                 geometry: g,
                 palette,
-                sidebar: None,
+                sides: sides(None),
                 painted: true,
                 retired: false,
             });

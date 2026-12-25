@@ -229,10 +229,42 @@ pub fn trash(path: &str) -> Result<bool, WireError> {
         .user_data
         .parent()
         .ok_or_else(|| failed("no fixture root"))?;
-    let file = root.join("project/src/renamed.ts");
-    if file != std::path::Path::new(path) || fs::canonicalize(&file).map_err(failed)? != file {
-        return Err(failed("outside trash fixture"));
-    }
+    let file = trash_fixture(root, path)?;
     fs::rename(file, root.join("trashed.ts")).map_err(failed)?;
     Ok(true)
+}
+
+/// The one file a test may trash, `project/src/renamed.ts` beside the profile, reached through no link. Both sides are
+/// resolved: on Windows that gives `\\?\C:\…`, which the path the page names never is.
+fn trash_fixture(root: &std::path::Path, path: &str) -> Result<std::path::PathBuf, WireError> {
+    let file = fs::canonicalize(root)
+        .map_err(failed)?
+        .join("project")
+        .join("src")
+        .join("renamed.ts");
+    if fs::canonicalize(path).map_err(failed)? != file {
+        return Err(failed("outside trash fixture"));
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_fixture_file_is_trashed_however_the_system_spells_it() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("project").join("src");
+        fs::create_dir_all(&src).unwrap();
+        for name in ["renamed.ts", "app.ts"] {
+            fs::write(src.join(name), "").unwrap();
+        }
+        let named = |name: &str| src.join(name).to_string_lossy().into_owned();
+        // The plain spelling the page sends, which on Windows differs from the resolved one.
+        let file = trash_fixture(root.path(), &named("renamed.ts")).unwrap();
+        assert_eq!(file, fs::canonicalize(src.join("renamed.ts")).unwrap());
+        assert!(trash_fixture(root.path(), &named("app.ts")).is_err());
+        assert!(trash_fixture(root.path(), &named("gone.ts")).is_err());
+    }
 }

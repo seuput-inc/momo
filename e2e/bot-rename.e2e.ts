@@ -18,20 +18,22 @@ let page: Page;
 let profile: string;
 let errors: string[];
 let folder: string;
-let missing: string;
+let closed: string;
 
 test.beforeEach(async () => {
-	profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-rename-"));
+	// A real path: the tabs that move with the bot are found by their folder's own name (Windows' temp is an 8.3 alias).
+	profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-bot-rename-")));
 	const project = path.join(profile, "project");
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	folder = path.join(profile, BOTS_FOLDER, "rex");
 	await fs.mkdir(folder, { recursive: true });
-	missing = path.join(agent, "sessions", "fixture", "2026-11-01_missing-chat.jsonl");
+	closed = path.join(agent, "sessions", "fixture", "2026-11-01_closed-chat.jsonl");
+	await fs.mkdir(path.dirname(closed), { recursive: true });
 	await fs.writeFile(
 		path.join(desktop, "bots.json"),
-		JSON.stringify([{ id: "bot-rex", name: "Rex", folder, sessions: [missing] }]),
+		JSON.stringify([{ id: "bot-rex", name: "Rex", folder, sessions: [closed] }]),
 	);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
 	app = await launchApp({
@@ -83,6 +85,23 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 	await fs.copyFile(original, path.join(folder, "picture.png"));
 	const before = await digest(original);
 	await fs.writeFile(path.join(folder, "notes.md"), "kept");
+	// A second chat of the bot, closed: a folder moves only when every chat of its bot can move along.
+	const timestamp = "2026-11-01T00:00:00Z";
+	await fs.writeFile(
+		closed,
+		[
+			{ type: "session", version: 3, id: "closed-chat", timestamp, cwd: folder },
+			{
+				type: "message",
+				id: "first",
+				parentId: null,
+				timestamp,
+				message: { role: "user", content: "Second chat", timestamp: Date.parse(timestamp) },
+			},
+		]
+			.map(entry => `${JSON.stringify(entry)}\n`)
+			.join(""),
+	);
 	const saved = await page.evaluate(
 		cwd =>
 			window.omp.schedules.command({
@@ -165,37 +184,19 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 		.toBe(moved);
 	expect(await exists(folder)).toBe(false);
 	expect(await fs.readFile(path.join(moved, "notes.md"), "utf8")).toBe("kept");
-	// The home journal moved, but the index cannot find the second journal on either side.
 	await expect.poll(() => exists(oldFile), { timeout: 30_000 }).toBe(false);
-	expect(await getBot()).toMatchObject({ home: oldFile, sessions: expect.arrayContaining([missing]) });
+	await expect.poll(() => exists(closed), { timeout: 30_000 }).toBe(false);
 	const routine = () =>
 		page.evaluate(
 			async id => (await window.omp.schedules.command({ action: "get" })).schedules.find(r => r.id === id),
 			routineId,
 		);
-	expect(await routine()).toMatchObject({ cwd: folder });
-	const timestamp = "2026-11-01T00:00:00Z";
-	await fs.writeFile(
-		missing,
-		[
-			{ type: "session", version: 3, id: "missing-chat", timestamp, cwd: folder },
-			{
-				type: "message",
-				id: "first",
-				parentId: null,
-				timestamp,
-				message: { role: "user", content: "Second chat", timestamp: Date.parse(timestamp) },
-			},
-		]
-			.map(entry => `${JSON.stringify(entry)}\n`)
-			.join(""),
-	);
 	await expect.poll(routine, { timeout: 30_000 }).toMatchObject({ name: "Ruby: nightly", cwd: moved });
-	await expect.poll(async () => (await getBot()).sessions).not.toContain(missing);
+	await expect.poll(async () => (await getBot()).sessions).not.toContain(closed);
 	const savedBot = await getBot();
-	const second = savedBot.sessions.find(file => path.basename(file) === path.basename(missing));
+	const second = savedBot.sessions.find(file => path.basename(file) === path.basename(closed));
 	expect(second).toBeTruthy();
-	expect(second).not.toBe(missing);
+	expect(second).not.toBe(closed);
 	expect(await fs.readFile(String(second), "utf8")).toContain("Second chat");
 	expect(await digest(original)).toBe(before);
 	expect(await digest(path.join(moved, "picture.png"))).toBe(before);
@@ -224,7 +225,7 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 		resumedId: field(state.data, "sessionId"),
 		sourceSha256: before,
 		afterSha256: await digest(original),
-		recoveredSecond: path.basename(String(second)),
+		movedSecond: path.basename(String(second)),
 	});
 });
 

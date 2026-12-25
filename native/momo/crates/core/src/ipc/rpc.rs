@@ -80,17 +80,11 @@ fn sign_in(ctx: IpcContext, mut payload: Value, for_tab: bool) -> Handled {
         // The window may show another tab before the person is back from the browser.
         payload["tabId"] = json!(tab);
         let answer = dispatch(ctx, payload, true, None).await;
-        let error = match &answer {
-            Ok(Some(response)) if response["success"] == true => None,
-            Ok(response) => Some(
-                response
-                    .as_ref()
-                    .and_then(|response| response["error"].as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-            ),
-            Err(fault) => Some(fault.message.to_string()),
-        };
+        let error = crate::pool::sign_in_error(
+            answer
+                .as_ref()
+                .map(|response| response.as_ref().unwrap_or(&Value::Null)),
+        );
         crate::pool::end_sign_in(tab, provider, error).await?;
         answer
     };
