@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.18.44] - 2026-12-25
+
+봇 그룹에서 먼저 답하는 봇이 멤버의 질문과 보고를 챙기고, 질문함에서 연결된 컴퓨터의 지난 질문과 답까지 볼 수 있습니다.
+
+- **그룹 질문 1차 검토** — 그룹의 `답할 봇`에서 먼저 답할 봇을 정해 두면, 다른 멤버가 `확인 필요`로 올린 새 질문을 그 봇이 먼저 봅니다. 작업에 관한 선택은 그 봇이 정해 주어 멤버가 이어서 일하고, 결제·배포·영구 삭제·보안처럼 직접 결정해야 할 일은 그대로 남겨 둡니다. 오간 내용은 그룹 대화에 보이고, 그동안에도 직접 답할 수 있습니다. 연결된 컴퓨터의 봇도 마찬가지입니다. 이미 기다리던 질문은 넘기지 않습니다.
+- **멤버의 보고 전달** — 멤버가 아무도 부르지 않고 쓴 보고도 먼저 답하는 봇에게 전달됩니다. 작업이 끝난 뒤 올린 보고와 연결된 컴퓨터의 봇이 보낸 보고도 빠지지 않습니다. 답변을 멈춘 뒤 그 멤버가 다음 질문을 받지 못하던 문제도 고쳤습니다.
+- **질문함 기록** — 끝난 질문이 질문함의 `기록`에 남습니다. 연결된 컴퓨터의 질문까지 최신순으로 모아 보여 주고, 직접 답했는지 봇이 정했는지, 철회·취소·만료됐는지 배지로 알려 줍니다. 한 줄로 접혀 있고, 누르면 질문과 선택지, 답이 펼쳐집니다. 비밀번호나 키를 묻는 질문의 답은 저장하지 않고, 숨긴 봇과 세션의 질문은 다른 컴퓨터에 보내지 않습니다. 연결된 컴퓨터의 Momo도 이 버전이어야 합니다.
+- **봇이 관리하는 보드** — 할일 상태는 이제 봇만 바꿉니다. 체크박스와 여러 개 선택, 상태 메뉴, 다시 알림, 취소, 댓글 입력을 없앴습니다. 할일을 읽고, 봇의 질문에 답하고, 작업 세션과 링크를 여는 것은 그대로입니다.
+- **할일의 프로젝트 그림** — 봇과 그룹의 할일 목록에서 프로젝트 이름 앞에 사이드바와 같은 그림이 나타납니다. 연결된 컴퓨터의 프로젝트도 같습니다.
+- **봇끼리 나눈 메시지 접기** — 봇이 다른 봇에게 쓰는 메시지는 쓰는 동안 한 줄, 다 쓰면 세 줄로 접힙니다. 펼친 메시지는 다 쓴 뒤에도 펼쳐져 있고, 봇이 나에게 하는 답은 항상 전체를 보여 줍니다.
+- **연결된 컴퓨터 봇의 사진과 파일** — 그룹 대화에서 연결된 컴퓨터의 봇이 보낸 사진·동영상·파일이 열리지 않던 문제를 고쳤습니다. 사진을 크게 볼 때와 `C:\Users\…` 같은 Windows 경로도 제대로 열립니다. 연결된 컴퓨터의 Momo도 이 버전이어야 합니다.
+- **그룹 행과 탭** — 사이드바의 그룹 행은 할일 수를 한 줄로만 보여 줍니다. 그룹 탭과 휴대폰의 위쪽 막대는 봇 탭처럼 작업 중 표시, 그룹 프로필, 이름만 보여 줍니다.
+
+<!-- en -->
+
+In a bot group, the bot that answers first now looks after the other members’ questions and reports, and the question inbox keeps past questions and answers, including those from connected computers.
+
+- **First look at group questions** — Under `Who answers`, choose a bot to answer first. When another member has a new question for you (`Needs you`), that bot sees it first. It settles choices about the work so the member can carry on, and leaves decisions that are yours, such as payments, deployments, permanent deletion and security, to you. You can follow it in the group chat and still answer the question yourself in the meantime. Bots on connected computers work the same way. Questions that were already waiting aren’t passed on.
+- **Reports reach the first bot** — A member’s report now goes to the bot that answers first even when it names nobody. That includes reports posted after the work ended and those from bots on connected computers. We also fixed a member not getting its next question after you stopped its answer.
+- **Question history** — Questions that have ended now stay under `History` in the question inbox. It lists those from connected computers too, newest first, and a badge shows whether you answered, a bot decided, or the question was withdrawn, canceled or expired. Each one is folded to a single line; select it to see the question, its choices and the answer. Answers to questions that ask for a password or key aren’t saved, and questions from hidden bots and sessions aren’t sent to other computers. Momo on connected computers needs this version too.
+- **Boards run by bots** — Only bots change the status of their items now. The checkboxes, multiple selection, status menu, snooze, cancel and comment box are gone. You can still read items, answer a bot’s questions, and open work sessions and links.
+- **Project pictures on items** — In the item lists of bots and groups, each project’s name now has the same picture as in the sidebar, including projects on connected computers.
+- **Folded messages between bots** — What a bot writes to another bot is folded to one line while it’s being written and three lines once it’s done. A message you opened stays open, and a bot’s answers to you are always shown in full.
+- **Pictures and files from bots on other computers** — Fixed pictures, videos and files that wouldn’t open in a group chat when the bot was on a connected computer. Full-size pictures and Windows paths such as `C:\Users\…` now open correctly too. Momo on connected computers needs this version too.
+- **Group rows and tabs** — A group’s row in the sidebar now shows only its item counts, on one line. The group’s tab, and the top bar on phones, shows a working indicator, the group picture and the name, like a bot’s tab.
+
 ## [0.18.43] - 2026-12-25
 
 연결된 컴퓨터의 봇 그룹을 어느 기기에서나 함께 쓰고, 연결된 컴퓨터의 봇과 세션도 이 컴퓨터에서처럼 관리할 수 있습니다.
