@@ -23,7 +23,6 @@ import {
 	Fragment,
 	lazy,
 	type KeyboardEvent as ReactKeyboardEvent,
-	type MouseEvent as ReactMouseEvent,
 	type ReactNode,
 	type PointerEvent as ReactPointerEvent,
 	Suspense,
@@ -198,9 +197,11 @@ import {
 import { NewTaskRows } from "./NewTaskRows";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
 import { ProjectGlyph } from "./ProjectGlyph";
+import { portMenuActions } from "./port-menu";
 import { deleteProject, isStoredRow } from "./project-delete";
 import { projectMenuItems } from "./project-menu";
 import { RAIL_PIN_ICONS } from "./rail-pin-icons";
+import { clearPicks, LOCAL_ROWS, pickRow, usePickedRows } from "./row-picks";
 import { logSelection, useRowSelection } from "./row-selection";
 import { SessionStatusLane } from "./SessionStatusLane";
 import { type SidebarBotEntry, SidebarBots } from "./SidebarBots";
@@ -309,7 +310,7 @@ type PendingDelete =
 	| { kind: "archived"; sessions: SidebarSession[] }
 	| { kind: "picked"; sessions: SidebarSession[] };
 
-const NO_PICKS: ReadonlySet<string> = new Set();
+const NO_GROUPS: ReadonlySet<string> = new Set();
 
 /** Floor for the docked column: the sidebar never folds on its own, so this is what a narrow window keeps. */
 
@@ -531,8 +532,8 @@ export function Sidebar({
 		here: boolean;
 	} | null>(null);
 	// The rows ⌘/Shift-click picked (stored sessions of this computer), whose menu acts on them all.
-	const [picked, setPicked] = useState<ReadonlySet<string>>(NO_PICKS);
-	const pickAnchor = useRef<string | null>(null);
+	const picked = usePickedRows(LOCAL_ROWS);
+	useEffect(() => () => void clearPicks(), []);
 	/** The session whose links dialog is open. */
 	const [linksFor, setLinksFor] = useState<string | null>(null);
 	// A session row's actions are one ⋯ on every input, so the title keeps its width: at rest under touch (no hover
@@ -582,7 +583,8 @@ export function Sidebar({
 	const localTabs = useTabsStore(useShallow(s => s.tabs.filter(tab => tab.device === undefined)));
 	// What each open tab's processes listen on: its row's tooltip and menu (stores/session-ports.ts).
 	// A tab waiting for an account runs no omp, so it has no processes to read.
-	useSessionPortsPoll(localTabs.map(tab => tab.id));
+	// A paired host answers for its own tabs' rows the same way.
+	useSessionPortsPoll(tabs.map(tab => tab.id));
 	const portsByTab = useSessionPortsStore(s => s.byTab);
 	const activeTabRemote = activeTab?.device !== undefined;
 	// What every row shows of the sessions this computer runs (its windows' tabs, and those it runs for paired devices),
@@ -638,7 +640,7 @@ export function Sidebar({
 	// The sleep rule's clock: once a minute, and only while sleeping rows fold.
 	const minute = useMinuteTick(hideSleeping);
 	// The projects whose "N sleeping" line the person opened, this launch.
-	const [wokenGroups, setWokenGroups] = useState<ReadonlySet<string>>(NO_PICKS);
+	const [wokenGroups, setWokenGroups] = useState<ReadonlySet<string>>(NO_GROUPS);
 	// The projects this computer lists apart from its sessions: an empty one keeps its group (src/main/sidebar-projects.ts).
 	const projectList = useProjectList();
 	const {
@@ -1559,7 +1561,7 @@ export function Sidebar({
 				deleted.push(session.id);
 			}
 			setPendingDelete(null);
-			setPicked(NO_PICKS);
+			clearPicks();
 			if (running.length > 0) toast({ variant: "warning", message: t("sidebar.menu.taskRunning") });
 		} catch (error) {
 			toastError({ title: t("sidebar.deleteFailed"), error });
@@ -1568,38 +1570,6 @@ export function Sidebar({
 			if (deleted.length > 0) void useSidebarPrefs.getState().setSessionsArchived(deleted, false);
 			setDeleting(false);
 		}
-	};
-
-	/**
-	 * ⌘/Ctrl-click adds a stored row of this computer to the picked rows or drops it, Shift-click picks the run from
-	 * the last pick (else the current session); a plain click forgets them and opens the row. Orca
-	 * worktree-list/navigation/use-selection.ts:66. Answers whether the click only picked.
-	 */
-	const pickRow = (session: SidebarSession, event: ReactMouseEvent, pickable: boolean): boolean => {
-		const toggle = event.metaKey || event.ctrlKey;
-		if (!pickable || !(toggle || event.shiftKey)) {
-			if (picked.size > 0) setPicked(NO_PICKS);
-			pickAnchor.current = pickable ? session.path : null;
-			return false;
-		}
-		const paths = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-pickable]") ?? [])].map(
-			row => row.dataset.sessionPath ?? "",
-		);
-		const anchor = pickAnchor.current ?? activeSessionKey;
-		const from = anchor ? paths.indexOf(anchor) : -1;
-		const to = paths.indexOf(session.path);
-		if (event.shiftKey && from !== -1 && to !== -1) {
-			const run = paths.slice(Math.min(from, to), Math.max(from, to) + 1);
-			setPicked(new Set([...(toggle ? picked : []), ...run]));
-			return true;
-		}
-		// The first ⌘-click keeps the row in view picked too, as Orca's selection starts from it.
-		const shown = activeSessionKey !== undefined && paths.includes(activeSessionKey) ? [activeSessionKey] : [];
-		const next = new Set(picked.size === 0 ? shown : picked);
-		if (!next.delete(session.path)) next.add(session.path);
-		pickAnchor.current = session.path;
-		setPicked(next);
-		return true;
 	};
 
 	const opensMenu = (event: ReactKeyboardEvent) =>
@@ -1690,9 +1660,8 @@ export function Sidebar({
 			? `device-session:${owner.device}:${file}`
 			: activeSessionKey && `session:${activeSessionKey}`;
 	const onListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-		if (event.key === "Escape" && picked.size > 0) {
+		if (event.key === "Escape" && clearPicks()) {
 			event.preventDefault();
-			setPicked(NO_PICKS);
 			return;
 		}
 		if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -2273,6 +2242,11 @@ export function Sidebar({
 	/** A session row's menu: the one builder (session-menu.ts) given what this computer's list knows and can do. */
 	const rowMenuItems = (session: SidebarSession, anchor: ContextMenuAnchor): ContextMenuItem[] => {
 		const targetTab = tabForSession(session);
+		const ports = portMenuActions(
+			targetTab?.id ?? "",
+			t,
+			targetTab?.worktree?.path ?? (projectName(session.cwd).worktree ? session.cwd : null),
+		);
 		const { split } = useTabsStore.getState();
 		const list = sessionListOf(session);
 		// Every action closes the menu first.
@@ -2423,29 +2397,8 @@ export function Sidebar({
 				remove: then(() => setPendingDelete({ kind: "session", session })),
 				...(targetTab
 					? {
-							openPort: port =>
-								then(() => {
-									const worktree =
-										targetTab.worktree?.path ?? (projectName(session.cwd).worktree ? session.cwd : null);
-									void import("../../../lib/session-port-actions")
-										.then(actions => actions.openSessionPort(targetTab.id, port, worktree))
-										.catch((error: unknown) => toastError({ title: t("sidebar.ports.openFailed"), error }));
-								})(),
-							stopPort: (process, port) =>
-								then(() => {
-									import("../../../lib/session-port-actions")
-										.then(actions => actions.endSessionPort(targetTab.id, process))
-										.then(
-											ended =>
-												toast(
-													ended
-														? { variant: "success", message: t("sidebar.ports.stopped", { port }) }
-														: { variant: "warning", message: t("sidebar.ports.stopFailed", { port }) },
-												),
-											(error: unknown) =>
-												toastError({ title: t("sidebar.ports.stopFailed", { port }), error }),
-										);
-								})(),
+							openPort: port => then(() => ports.openPort(port))(),
+							stopPort: (process, port) => then(() => ports.stopPort(process, port))(),
 						}
 					: {}),
 			},
@@ -2727,7 +2680,20 @@ export function Sidebar({
 							</SessionRowEnd>
 						}
 						onClick={event => {
-							if (pickRow(session, event, pickable)) return;
+							if (
+								pickRow({
+									list: LOCAL_ROWS,
+									path: session.path,
+									pickable,
+									event,
+									rows: () =>
+										[...(listRef.current?.querySelectorAll<HTMLElement>("[data-pickable]") ?? [])].map(
+											row => row.dataset.sessionPath ?? "",
+										),
+									shown: activeSessionKey,
+								})
+							)
+								return;
 							// Clicking the session already in view folds/unfolds its family rows.
 							if (active && (summary?.agents.length ?? 0) + opened.length > 0)
 								toggleSidebarSubagents(session.path);
@@ -3469,7 +3435,9 @@ export function Sidebar({
 										useUiStore.getState().closeDestination();
 										void openTab({ cwd: group.cwd });
 									}),
-									newWorktree: then(() => useUiStore.getState().openWorktreeDialog({ baseCwd: group.cwd })),
+									newWorktree: then(() =>
+										useUiStore.getState().openWorktreeDialog({ baseCwd: group.cwd, device: null }),
+									),
 									// The folder opens on the computer the window runs on: a paired page has none of its own.
 									...(!webRuntime() && !group.missing
 										? { openFolder: then(() => void showProjectFolder(group.cwd)) }
@@ -3549,7 +3517,7 @@ export function Sidebar({
 									actions: {
 										toggleArchive: () => {
 											setSessionMenu(null);
-											setPicked(NO_PICKS);
+											clearPicks();
 											setArchived(archivable, !archived);
 										},
 										remove: () => {

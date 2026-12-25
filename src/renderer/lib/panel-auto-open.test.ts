@@ -159,7 +159,7 @@ describe("dev server → Preview", () => {
 		const ui = useUiStore.getState();
 		expect([ui.panelVisible, ui.panelTab, ui.previewUrl]).toEqual([true, "preview", "http://localhost:5173/"]);
 	});
-	it("does nothing for an unfocused tab or a paired host's tab", async () => {
+	it("does nothing for an unfocused tab, and shows the server a paired host's tab started", async () => {
 		mountTab("t2");
 		handleAutoOpenEvents("t2", [bashUpdate("Local: http://localhost:5173/")]);
 		await settle();
@@ -171,7 +171,12 @@ describe("dev server → Preview", () => {
 		});
 		handleAutoOpenEvents(TAB, [bashUpdate("Local: http://localhost:5173/")]);
 		await settle();
-		expect(useUiStore.getState().panelVisible).toBe(false);
+		// The Preview turns the host's address into this computer's stand-in for it (lib/host-ports.ts).
+		expect(useUiStore.getState()).toMatchObject({
+			panelVisible: true,
+			panelTab: "preview",
+			previewUrl: "http://localhost:5173/",
+		});
 	});
 	it("opens once per URL: a re-detection or a closed preview stays closed", async () => {
 		handleAutoOpenEvents(TAB, [bashUpdate("Local: http://localhost:5173/")]);

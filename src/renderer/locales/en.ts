@@ -4949,7 +4949,7 @@ export const en: Record<string, string> = {
 	"diff.showMore": "Show {count} more lines",
 
 	// Sidecar status banner
-	"sidecar.hostAccount": "Add an account in Settings › Accounts on the computer running this chat.",
+	"sidecar.hostAccount": "This chat runs on another computer. Add an account for it in Settings › Accounts.",
 	"sidecar.noAccount": "No account connected",
 	"sidecar.addAccount": "Add an account in Settings › Accounts to start chatting.",
 	"sidecar.accountSettings": "Open Account Settings",
@@ -5684,7 +5684,6 @@ export const en: Record<string, string> = {
 	"panel.preview.problemsCopy": "Copy problems",
 	"panel.preview.problemError": "Error:",
 	"panel.preview.problemWarning": "Warning:",
-	"panel.preview.remote": "This localhost address is on the remote device, so this computer can't preview it.",
 	"panel.preview.failed": "Couldn't load this page",
 	"panel.preview.browserMissing.title": "Preview needs Chrome",
 	"panel.preview.browserMissing.body": "Install Google Chrome, or Microsoft Edge or Chromium, then try again.",
@@ -7698,6 +7697,8 @@ export const en: Record<string, string> = {
 	"remote.sidebar.color.green": "Green",
 	"remote.sidebar.offline": "Offline. Sessions show up when it's back.",
 	"remote.sidebar.tailscaleHint": "Check that Tailscale is on.",
+	"remote.sidebar.deletePickedMessage":
+		"This permanently deletes the transcripts of {count} sessions on {device}. A running one stays.",
 	"remote.sidebar.deleteMessage": "This permanently deletes the transcript of {name} on {device}.",
 	"remote.sidebar.deleteRunning": "This session is running on {device}.",
 	"remote.sidebar.stopFailed": "Couldn't stop the session on {device}",

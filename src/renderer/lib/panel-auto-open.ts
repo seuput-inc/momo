@@ -198,8 +198,6 @@ function openPanel(write: () => void): void {
 
 function offerPreview(tabId: string, url: string): void {
 	if (!focusedTab(tabId)) return;
-	// A paired host's loopback is not this computer's: the Preview blocks it, so it never opens for one.
-	if (useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.device) return;
 	const key = sessionKey(tabId);
 	const offered = offeredPreviews.get(key) ?? new Set<string>();
 	if (offered.has(url)) return;
@@ -208,6 +206,7 @@ function offerPreview(tabId: string, url: string): void {
 	keepNewest(offeredPreviews);
 	if (useUiStore.getState().previewUrl === url || !panelYields(gate())) return;
 	void prefOn(AUTO_PREVIEW_DEV_SERVER_PREF).then(on => {
+		// A paired host's tab names the host's own server: the Preview opens it through the stand-in here.
 		if (!on || !focusedTab(tabId) || !panelYields(gate())) return;
 		openPanel(() => useUiStore.getState().openPreview(url));
 	});

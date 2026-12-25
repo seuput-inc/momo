@@ -94,7 +94,6 @@ export function PreviewStart({
 			rows: home
 				? [
 						startRow("home", House, new URL(home).host, home, () => onOpen(home), {
-							disabled: remote && hostTabCannotOpen(home),
 							tooltip: home,
 						}),
 					]
@@ -160,7 +159,7 @@ export function PreviewStart({
 			),
 			rows: recent.map(e =>
 				startRow(e.url, History, e.title || new URL(e.url).host, e.url, () => onOpen(e.url), {
-					disabled: remote && !e.url.startsWith("https:"),
+					disabled: remote && hostTabCannotOpen(e.url),
 					tooltip: e.url,
 					actions: (
 						<IconButton

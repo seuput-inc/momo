@@ -56,6 +56,7 @@ import { useRemoteStateSync, useRemoteStore } from "../../../stores/remote";
 import { useSessionStore } from "../../../stores/session";
 import { useSessionLinksStore } from "../../../stores/session-links";
 import { resetSessionListFeeds, sessionListFeed } from "../../../stores/session-list";
+import { useSessionPortsStore } from "../../../stores/session-ports";
 import { deleteSessionRuntime, setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { resetSessionTargetsForTest } from "../../../stores/session-targets";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
@@ -9041,6 +9042,62 @@ describe("Sidebar device sections", () => {
 			target.dispatchEvent = original;
 		}
 		expect(refocused.filter(event => event.type === "omp:tab-drag")).toEqual([]);
+	});
+
+	it("opens a host tab's ports, starts a task in a host project and archives several host rows at once", async () => {
+		const otherPath = "/Users/kim/.omp/agent/sessions/app/two.jsonl";
+		const omp = installWithRemote();
+		REMOTE.push(session(otherPath, "/Users/kim/code/app", { title: "Second one", device: "dev-studio" }));
+		try {
+			seedStores();
+			useTabsStore.setState({
+				tabs: [
+					{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false },
+					hostTab("ready"),
+				],
+				activeTabId: "t0",
+			});
+			pairHost("online");
+			useSessionPortsStore.setState({ byTab: { tr: [{ pid: 7, name: "vite", ports: [5173], startedMs: 1 }] } });
+			await mount(<Sidebar />);
+			const row = (path: string) => container.querySelector(`[data-device-session="${path}"]`);
+			await openRowMenu(row(remotePath));
+			expect(menuItemLabels()).toContain("Open :5173 in Preview");
+			expect(menuItemLabels().some(label => label.includes("vite"))).toBe(true);
+			await fire(menuItem("Copy title"), "onClick");
+
+			const click = async (path: string, keys: { metaKey?: boolean; shiftKey?: boolean }) => {
+				const button = row(path)?.querySelector("[data-roving-item]");
+				if (!button) throw new Error("row button missing");
+				await act(async () =>
+					reactProps<{ onClick: (event: unknown) => void }>(button).onClick({
+						metaKey: false,
+						ctrlKey: false,
+						shiftKey: false,
+						...keys,
+						currentTarget: button,
+					}),
+				);
+				await flush();
+			};
+			await click(remotePath, { metaKey: true });
+			await click(otherPath, { metaKey: true });
+			expect(container.querySelectorAll("[data-device-session][data-picked]")).toHaveLength(2);
+			await openRowMenu(row(otherPath));
+			await fire(menuItem("Delete 2 sessions…"), "onClick");
+			const confirm = [...document.body.querySelectorAll('[role="dialog"] button')].find(
+				b => (b.textContent ?? "").trim() === "Delete",
+			) as unknown as Element;
+			await fire(confirm, "onClick");
+			await flush();
+			expect(omp.sessions.delete.mock.calls.map((call: unknown[]) => call.slice(0, 2)).sort()).toEqual([
+				[remotePath, "dev-studio"],
+				[otherPath, "dev-studio"],
+			]);
+		} finally {
+			REMOTE.pop();
+			useSessionPortsStore.getState().reset();
+		}
 	});
 
 	it("closes and deletes a host's session from its row, naming the host and deleting it there", async () => {

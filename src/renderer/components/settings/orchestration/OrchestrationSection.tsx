@@ -340,38 +340,40 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 			/>
 		);
 
-	const localControls = device ? null : (
-		<>
-			<FallbackModelsSection />
-			<SchemaSection id="settings-models-defaults" paths={DEFAULT_PATHS} title={t("settings.models.defaults")} />
-			<SettingsSection
-				actions={
-					<Button
-						aria-controls={compareId}
-						aria-expanded={compareOpen}
-						icon={<ChevronDown className={cx("omp-disclosure-chevron", compareOpen && "rotate-180")} />}
-						onClick={() => setCompareOpen(open => !open)}
-						size="sm"
-						variant="ghost"
-					>
-						{compareOpen ? t("settings.models.compareHide") : t("settings.models.compareShow")}
-					</Button>
-				}
-				id="settings-orchestration-compare"
-				title={t("settings.models.compare")}
-			>
-				<div id={compareId}>
-					{compareOpen && <ModelCompareSection onOpenBenchmark={() => useUiStore.getState().openBenchmark()} />}
-				</div>
-			</SettingsSection>
-		</>
-	);
+	// They read and write through the focused tab's omp, so they show for the computer running it.
+	const tabControls =
+		device !== focusedDevice ? null : (
+			<>
+				<FallbackModelsSection />
+				<SchemaSection id="settings-models-defaults" paths={DEFAULT_PATHS} title={t("settings.models.defaults")} />
+				<SettingsSection
+					actions={
+						<Button
+							aria-controls={compareId}
+							aria-expanded={compareOpen}
+							icon={<ChevronDown className={cx("omp-disclosure-chevron", compareOpen && "rotate-180")} />}
+							onClick={() => setCompareOpen(open => !open)}
+							size="sm"
+							variant="ghost"
+						>
+							{compareOpen ? t("settings.models.compareHide") : t("settings.models.compareShow")}
+						</Button>
+					}
+					id="settings-orchestration-compare"
+					title={t("settings.models.compare")}
+				>
+					<div id={compareId}>
+						{compareOpen && <ModelCompareSection onOpenBenchmark={() => useUiStore.getState().openBenchmark()} />}
+					</div>
+				</SettingsSection>
+			</>
+		);
 
 	const ompAdvanced = showOmpAdvanced ? (
 		<>
 			<ModelSetupEntry />
 			<ModelRolesSection />
-			{localControls}
+			{tabControls}
 		</>
 	) : null;
 

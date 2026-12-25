@@ -186,6 +186,8 @@ export interface GuiDisplayPreferences {
 /** What opens the new task sheet with: its project, and a name and first prompt to start from. */
 export interface NewTaskSheetContext {
 	baseCwd?: string;
+	/** The paired host `baseCwd` is on, null for this computer; without it the focused tab's computer. */
+	device?: string | null;
 	name?: string;
 	prompt?: string;
 	/** The exact branch the worktree gets (a Linear issue's `branchName`), never prefixed or renamed. */

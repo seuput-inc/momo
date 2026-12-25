@@ -140,13 +140,17 @@ export function WorktreeDialog() {
 	const draftAction = useBusyAction();
 
 	const rpc = useDeviceRpc(device);
-	const projects = useProjects(device, device === focusedDevice ? [dialog?.baseCwd ?? "", sessionCwd] : []);
+	const startDevice = dialog?.device === undefined ? focusedDevice : (dialog.device ?? undefined);
+	/** The folder `on` starts with: the one the sheet opened for, else the focused tab's. */
+	const startProject = (on: string | undefined) =>
+		(on === startDevice && dialog?.baseCwd) || (on === focusedDevice ? sessionCwd : "");
+	const projects = useProjects(device, [startProject(device), device === focusedDevice ? sessionCwd : ""]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: an opening sets the start values.
 	useEffect(() => {
 		if (!dialog) return;
-		setDevice(focusedDevice);
-		setProject(dialog.baseCwd ?? sessionCwd);
+		setDevice(startDevice);
+		setProject(startProject(startDevice));
 		setPrompt(dialog.prompt ?? "");
 		setFiles([]);
 		setWorktree(true);
@@ -300,7 +304,7 @@ export function WorktreeDialog() {
 						onChange={e => {
 							const next = e.target.value || undefined;
 							setDevice(next);
-							setProject(next === focusedDevice ? (dialog?.baseCwd ?? sessionCwd) : "");
+							setProject(startProject(next));
 						}}
 						options={deviceOptions}
 						value={device ?? LOCAL}

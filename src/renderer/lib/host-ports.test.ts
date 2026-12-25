@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hostPortUrl, hostTabCannotOpen } from "./host-ports";
+import { hostPortUrl, hostTabCannotOpen, hostTabUrl } from "./host-ports";
 
 const globals = globalThis as Record<string, unknown>;
 
@@ -21,5 +21,18 @@ describe("a paired host tab's servers in this computer's Preview", () => {
 		expect(hostTabCannotOpen("http://127.0.0.1:3000/")).toBe(true);
 		// A web address is not this computer's: the host tab opens it as any page.
 		expect(hostTabCannotOpen("https://example.com/")).toBe(false);
+	});
+
+	it("turns the host's own localhost address into its stand-in, path and query kept", async () => {
+		const hostPort = vi.fn(async () => "http://localhost:61000/");
+		globals.window = { omp: { preview: { hostPort } } };
+		expect(await hostTabUrl("tab-1", "http://127.0.0.1:8080/docs?q=1#top")).toBe(
+			"http://localhost:61000/docs?q=1#top",
+		);
+		expect(hostPort).toHaveBeenCalledWith("tab-1", 8080);
+		// The stand-in it became and any web address open as they are.
+		expect(await hostTabUrl("tab-1", "http://localhost:61000/docs")).toBe("http://localhost:61000/docs");
+		expect(await hostTabUrl("tab-1", "https://example.com/")).toBe("https://example.com/");
+		expect(hostPort).toHaveBeenCalledTimes(1);
 	});
 });

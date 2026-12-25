@@ -4937,7 +4937,7 @@ export const ko: Record<string, string> = {
 	"diff.showMore": "{count}줄 더 보기",
 
 	// Sidecar status banner
-	"sidecar.hostAccount": "이 채팅을 실행하는 컴퓨터의 설정 › 계정에서 계정을 추가하세요.",
+	"sidecar.hostAccount": "이 채팅은 다른 컴퓨터에서 실행돼요. 설정 › 계정에서 그 컴퓨터의 계정을 추가하세요.",
 	"sidecar.noAccount": "연결된 계정이 없어요",
 	"sidecar.addAccount": "설정 › 계정에서 계정을 추가하면 채팅을 시작할 수 있어요.",
 	"sidecar.accountSettings": "계정 설정 열기",
@@ -5673,7 +5673,6 @@ export const ko: Record<string, string> = {
 	"panel.preview.problemsCopy": "문제 복사하기",
 	"panel.preview.problemError": "오류:",
 	"panel.preview.problemWarning": "경고:",
-	"panel.preview.remote": "이 localhost 주소는 원격 기기의 주소라서 이 컴퓨터에서 미리 볼 수 없어요.",
 	"panel.preview.failed": "페이지를 불러오지 못했어요",
 	"panel.preview.browserMissing.title": "Preview에는 Chrome이 필요해요",
 	"panel.preview.browserMissing.body": "Google Chrome이나 Microsoft Edge, Chromium을 설치한 뒤 다시 시도하세요.",
@@ -7678,6 +7677,8 @@ export const ko: Record<string, string> = {
 	"remote.sidebar.color.green": "초록",
 	"remote.sidebar.offline": "오프라인이에요. 다시 연결되면 세션이 보여요.",
 	"remote.sidebar.tailscaleHint": "Tailscale이 켜져 있는지 확인하세요.",
+	"remote.sidebar.deletePickedMessage":
+		"{device}에 있는 세션 {count}개의 기록이 영구 삭제돼요. 실행 중인 세션은 남아요.",
 	"remote.sidebar.deleteMessage": "{device}에 있는 {name}의 기록이 영구 삭제돼요.",
 	"remote.sidebar.deleteRunning": "{device}에서 이 세션이 실행 중이에요.",
 	"remote.sidebar.stopFailed": "{device}의 세션을 중단하지 못했어요",
