@@ -298,6 +298,33 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             let closed = Box::pin(ctx.close_tab(win, tab, how)).await?;
             return Ok(json!(closed == pool::TabClose::Released));
         }
+        // An agent's sign-in (`accounts.provider_sign_in`) is the tab's as a page's is (`ipc/rpc.rs::sign_in`): its
+        // questions go to the sign-in panel, not to the chat as cards.
+        "appPorts.rpc" if args["command"]["type"] == "login" => {
+            let request = args["command"].clone();
+            let provider = request["providerId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Fault::invalid_params("Expected a provider"))?
+                .to_owned();
+            if ctx.sign_in_active(tab) {
+                return Err(pool::sign_in_busy());
+            }
+            let ms = args["timeoutMs"]
+                .as_u64()
+                .or_else(|| crate::agentctl::service::work::command_timeout("login"))
+                .unwrap_or(660_000);
+            ctx.note_sign_in(tab, true, Some((provider.clone(), None)));
+            let wait = Duration::from_millis(ms);
+            let answer = command_for(ctx, tab, &args["expected"], request, wait).await;
+            let error = pool::sign_in_error(answer.as_ref());
+            let connected = error.is_none();
+            ctx.note_sign_in(tab, false, Some((provider, error)));
+            if connected {
+                pool::credentials_changed().await?;
+            }
+            return answer;
+        }
         "command" | "appPorts.rpc" => {
             let ms = args["timeoutMs"]
                 .as_u64()
@@ -356,7 +383,19 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             if runtime::is_outside(caller) {
                 return Ok(json!(false));
             }
-            let answer=command(ctx,caller,json!({"type":"agent_control_confirm","title":args["title"],"message":args["message"]}),Duration::from_secs(86_400)).await?;
+            // The mark says the card is Momo's own: no agent may answer it, no bot is asked it first.
+            let title = format!(
+                "{}{}",
+                crate::agentctl::service::wrap::AGENT_CARD_PREFIX,
+                args["title"].as_str().unwrap_or_default()
+            );
+            let answer = command(
+                ctx,
+                caller,
+                json!({"type":"agent_control_confirm","title":title,"message":args["message"]}),
+                Duration::from_secs(86_400),
+            )
+            .await?;
             return Ok(json!(
                 answer["success"] == true && answer["data"]["approved"] == true
             ));
@@ -394,13 +433,16 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
                 // Read in the same step: the file named below is the approved session's.
                 ctx.expect_session(tab, &args["expected"]).await?;
                 ctx.with(|pool| {
-                    let e = pool.entry(tab)?;
-                    Some(
-                        json!({"sessionPath":e.session_file.as_ref()?,"device":e.device,
-                        "backend":e.backend,"resumeHandle":e.resume_handle}),
-                    )
-                })
-                .ok_or_else(gone)?
+                    let e = pool.entry(tab).ok_or_else(gone)?;
+                    let file = e.session_file.as_ref().ok_or_else(|| {
+                        Fault::new(
+                            "session_unsaved",
+                            "That session has no saved file yet; closing it is enough.",
+                        )
+                    })?;
+                    Ok::<_, Fault>(json!({"sessionPath":file,"device":e.device,
+                        "backend":e.backend,"resumeHandle":e.resume_handle}))
+                })?
             } else {
                 let session = &args["session"];
                 let mut target = json!({"sessionPath":session["path"],"device":session["device"],
@@ -1279,9 +1321,22 @@ async fn local_call(ctx: &Ctx, key: &str, args: Value, bin: Option<Vec<u8>>) -> 
     serde_json::from_str(result.result.get()).map_err(Fault::internal)
 }
 
+/// The Preview check's judge of a tab that runs omp: its own bridge.
+fn preview_judge(lane: crate::sidecar::LocalLane) -> crate::ipc::preview::TabJudge {
+    Box::new(move |method, params, limit| {
+        let lane = lane.clone();
+        Box::pin(async move {
+            let raw = lane.bridge(method, &params, limit).await?;
+            raw.map_or(Ok(Value::Null), |raw| {
+                serde_json::from_str(raw.get()).map_err(Fault::internal)
+            })
+        })
+    })
+}
+
 pub(super) async fn gui(tab: &str, tool: &str, args: Value) -> R<ToolOutcome> {
     let ctx = pool::ctx_of(DESKTOP).ok_or_else(no_desktop)?;
-    let (win, views, cwd, profile) = ctx
+    let (win, views, cwd, profile, lane) = ctx
         .with(|pool| {
             let e = pool
                 .entry(tab)
@@ -1291,6 +1346,10 @@ pub(super) async fn gui(tab: &str, tool: &str, args: Value) -> R<ToolOutcome> {
                 e.device_views.clone(),
                 e.cwd.clone()?,
                 pool.desktop.as_ref()?.profile.clone(),
+                e.local_lane.clone().filter(|_| {
+                    e.backend.unwrap_or(crate::agent::BackendId::Omp)
+                        == crate::agent::BackendId::Omp
+                }),
             ))
         })
         .ok_or_else(gone)?;
@@ -1309,12 +1368,18 @@ pub(super) async fn gui(tab: &str, tool: &str, args: Value) -> R<ToolOutcome> {
             is_error: false,
         });
     }
-    let data = ipc(
-        &ctx,
-        "preview.visualize",
-        json!({"dir":profile.join("visuals"),"tab":tab,"win":win,"cwd":cwd,"args":args}),
-    )
-    .await?;
+    let prefs = profile.join("prefs.json");
+    let judging = crate::prefs::get(&prefs.to_string_lossy(), "judgeAssist")? != Some(json!(false));
+    let data = crate::ipc::preview::Visualize {
+        dir: profile.join("visuals"),
+        tab: tab.to_owned(),
+        win,
+        cwd,
+        args,
+        judge: lane.filter(|_| judging).map(preview_judge),
+    }
+    .run()
+    .await;
     Ok(ToolOutcome {
         text: data["text"].as_str().ok_or_else(gone)?.into(),
         is_error: data["isError"] == true,
@@ -2191,6 +2256,86 @@ async fn a_delete_approved_for_one_session_spares_the_one_that_took_its_tab() {
         ctx.with(|p| p.entry("held").unwrap().session_file.clone()),
         Some(b)
     );
+}
+
+/// A tab with no saved file (a new one nothing was written in) is open, not gone: the refusal says to close it.
+#[tokio::test]
+async fn a_delete_of_a_session_with_no_saved_file_says_closing_is_enough() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    ctx.with(|p| p.entry_mut("held").unwrap().session_file = None);
+    let args = json!({"callerTabId":"held","tabId":"held"});
+    let error = dispatch(&ctx, "deleteSession", &args).await.unwrap_err();
+    assert_eq!(error.code, "session_unsaved");
+    assert!(
+        error.message.contains("no saved file yet"),
+        "{}",
+        error.message
+    );
+}
+
+/// The card an agent's request raises carries Momo's mark, which is what keeps agents from answering it
+/// (`is_agent_card`) and routes from handing it to a bot (`routable_origin`).
+#[tokio::test]
+async fn a_confirmation_card_carries_the_mark_no_agent_may_answer() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-confirm-mark";
+    let (task, mut seen) = crate::sidecar::register_test_bridge_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    let args = json!({"callerTabId":"held","title":"Stop it?","message":"m"});
+    let _ = dispatch(&ctx, "confirm", &args).await;
+    let (method, card) = seen.try_recv().unwrap();
+    assert_eq!(card["title"], "[Momo] Stop it?", "{method} {card}");
+    ctx.name_lane("held", None);
+    task.await.unwrap();
+}
+
+/// The tab carries an agent's sign-in while it runs, so its questions belong to the sign-in panel, and lets go of it
+/// once it is answered, failed included.
+#[tokio::test(start_paused = true)]
+async fn an_agents_sign_in_is_marked_on_its_tab_until_it_is_answered() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-login-mark";
+    // The lane that hands over every command: `register_test_command_lane` drops a login unseen, and its reader waits on.
+    let mut seen = crate::sidecar::register_test_scripted_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    let args = json!({"tabId":"held","command":{"type":"login","providerId":"anthropic"},"timeoutMs":5_000});
+    let signs_in = async {
+        // omp declines it, then goes away under it.
+        for declined in [true, false] {
+            let call = dispatch(&ctx, "appPorts.rpc", &args);
+            tokio::pin!(call);
+            let sent = tokio::select! {
+                ended = &mut call => panic!("the sign-in ended before its omp heard of it: {ended:?}"),
+                sent = seen.recv() => sent.expect("the lane is open"),
+            };
+            assert_eq!(sent.kind, "login", "{}", sent.body);
+            assert_eq!(sent.body["providerId"], "anthropic");
+            assert!(ctx.sign_in_active("held"));
+            assert_eq!(
+                ctx.with(|p| p.entry("held").unwrap().sign_in_providers.clone()),
+                ["anthropic"]
+            );
+            if declined {
+                sent.decline();
+                assert_eq!(call.await.unwrap()["code"], "sidecar_not_ready");
+            } else {
+                drop(sent);
+                assert_eq!(call.await.unwrap_err().code, "sidecar_disconnected");
+            }
+            assert!(!ctx.sign_in_active("held"));
+        }
+
+        ctx.note_sign_in("held", true, Some(("openai-codex".into(), None)));
+        let error = dispatch(&ctx, "appPorts.rpc", &args).await.unwrap_err();
+        assert_eq!(error.code, "login_in_progress");
+        assert!(seen.try_recv().is_err());
+    };
+    // The paused clock runs on once nothing here can move: a wait that would never end fails at once.
+    tokio::time::timeout(Duration::from_secs(60), signs_in)
+        .await
+        .expect("the sign-in hung");
 }
 
 /// F22: a delivery that names the session it is for reaches that one alone, whichever way it goes to the lane.

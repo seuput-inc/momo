@@ -9,12 +9,14 @@
  *
  * The phone's layout keeps its own rule (`usePanelClosedEnteringSheet`): the panel there is a full-screen sheet.
  */
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { PANEL_OPEN_MIN_PX } from "../../shared/boot-shell-geometry";
 import { panelEditorDirty, useUiStore } from "../stores/ui";
 import type { ShellMode } from "./shell-queries";
 
-/** The narrowest window that shows the panel by itself: the rail, the sidebar, a 46rem transcript and the panel. */
-export const PANEL_OPEN_MIN_PX = 1200;
+/** The narrowest window that shows the panel by itself (the boot shell draws it there too, scripts/boot-shell.ts). */
+export { PANEL_OPEN_MIN_PX };
+
 const WIDE_QUERY = `(min-width: ${PANEL_OPEN_MIN_PX}px)`;
 
 function wideNow(): boolean {
@@ -36,11 +38,11 @@ export function usePanelRoom(shellMode: ShellMode | null): boolean {
 	return wide && (shellMode === null || shellMode === "tablet-landscape");
 }
 
-/** Open the panel on a wide window's first frame, hide it when the window narrows, bring it back when it widens. */
+/** Open the panel in a wide window's first frame (a layout effect: no frame is painted without it), hide it when the window narrows, bring it back when it widens. */
 export function usePanelFollowsWidth(wide: boolean): void {
 	const first = useRef(true);
 	const hidden = useRef(false);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const ui = useUiStore.getState();
 		if (first.current) {
 			first.current = false;

@@ -15,7 +15,7 @@ pub(super) async fn bridge(
             serde_json::from_str(v.get()).map_err(Fault::internal)
         })
 }
-fn stock_command(kind: &str, c: &Value) -> Option<Value> {
+pub(super) fn stock_command(kind: &str, c: &Value) -> Option<Value> {
     let fields: &[&str] = match kind {
         "steer_subagent" => &["subagentId", "message"],
         "get_turn_edits" | "get_session_mcp" => &[],

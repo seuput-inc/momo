@@ -55,6 +55,16 @@ pub fn items_file(profile: &Path) -> std::path::PathBuf {
     profile.join("items.json")
 }
 
+/// The runtime's own waits, but a test profile's `MOMO_TEST_AGENT_SWEEP_MS` sets how often the opened sessions are
+/// swept: a finished child a relaunch restored needs three passes to go (start it, settle its message, close it).
+fn runtime_options(env: impl Fn(&str) -> Option<String>) -> Value {
+    env("MOMO_TEST_MOMO_HOME")
+        .filter(|home| !home.is_empty())
+        .and_then(|_| env("MOMO_TEST_AGENT_SWEEP_MS")?.parse::<u64>().ok())
+        .filter(|ms| *ms >= 100)
+        .map_or_else(|| json!({}), |ms| json!({ "sweepMs": ms }))
+}
+
 pub fn open(events: &Events, profile: &Path, initial: &Value, invoke: Invoke) -> Result<(), Fault> {
     let options = json!({
         "port":PORT, "state":initial,
@@ -71,7 +81,7 @@ pub fn open(events: &Events, profile: &Path, initial: &Value, invoke: Invoke) ->
             "items":items_file(profile),
             "botsRoot":crate::paths::bots_root(&crate::paths::momo_home()),
         },
-        "runtime":{}
+        "runtime":runtime_options(|name| std::env::var(name).ok())
     });
     let options: OpenParams =
         serde_json::from_str(&options.to_string()).map_err(Fault::internal)?;
@@ -230,6 +240,26 @@ impl HostPort {
             return Ok(());
         };
         self.run_local(invoke, method, args).await
+    }
+}
+
+#[test]
+fn a_test_profile_alone_sets_how_often_opened_sessions_are_swept() {
+    let sweep = |home: &str, ms: &str| {
+        let options = runtime_options(|name| {
+            Some(match name {
+                "MOMO_TEST_MOMO_HOME" => home.to_owned(),
+                _ => ms.to_owned(),
+            })
+        });
+        serde_json::from_value::<crate::agentctl::runtime::RuntimeConfig>(options)
+            .unwrap()
+            .sweep_ms
+    };
+    assert_eq!(sweep("/tmp/home", "500"), 500);
+    // No test profile, or a period that would spin or turn the timer off: the app's own.
+    for (home, ms) in [("", "500"), ("/tmp/home", "0"), ("/tmp/home", "soon")] {
+        assert_eq!(sweep(home, ms), 10_000);
     }
 }
 

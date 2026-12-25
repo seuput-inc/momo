@@ -529,23 +529,33 @@ struct RouteAskParams {
 /// bot chat's session file it went to as a card, or null when it stays with the owner (`service/route.rs`).
 async fn route_ask_call(call: Call) -> Result<Reply, Fault> {
     let params: RouteAskParams = call.params()?;
-    let runtime = runtime_of(params.port)?;
-    let control = &runtime.control;
-    let chat = match tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        control.route_ask(&params.tab_id, &params.request_id, &params.origin),
+    let chat = held_ask_chat(
+        params.port,
+        &params.tab_id,
+        &params.request_id,
+        &params.origin,
     )
-    .await
-    {
-        Ok(chat) => chat,
-        Err(_) => {
-            control
-                .routed_ask_closed(&params.tab_id, &params.request_id, None)
-                .await;
-            None
-        }
-    };
+    .await?;
     Reply::json(&json!({ "chat": chat }))
+}
+
+/// The bot chat's session file a held question went to, within 30 s; None leaves it with the owner.
+pub async fn held_ask_chat(
+    port: u64,
+    tab: &str,
+    request: &str,
+    origin: &crate::agentctl::service::route::AskOrigin,
+) -> Result<Option<String>, Fault> {
+    let runtime = runtime_of(port)?;
+    let control = &runtime.control;
+    let limit = std::time::Duration::from_secs(30);
+    match tokio::time::timeout(limit, control.route_ask(tab, request, origin)).await {
+        Ok(chat) => Ok(chat),
+        Err(_) => {
+            control.routed_ask_closed(tab, request, None).await;
+            Ok(None)
+        }
+    }
 }
 
 #[derive(Deserialize)]

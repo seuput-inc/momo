@@ -416,6 +416,16 @@ export function remoteOpenedChildren(
 			: rows.sessions.find(session => sameSessionPath(session.path, path, options))?.path;
 		return resolved ? (rows.rootOf.get(resolved) ?? resolved) : undefined;
 	};
+	// An opener that wrote no message yet has no session file to be found by, and its row goes by the owner's live
+	// reference (`momo-live:…`): the row the tab holds, found as a local child's opener is (`openerOfSessions`).
+	const tabFor = indexRowTabs(
+		tabs.filter(tab => tab.device === undefined),
+		options,
+	);
+	const heldRow = (opener: FamilyTab): string | undefined => {
+		const path = rows.sessions.find(session => tabFor(session)?.id === opener.id)?.path;
+		return path && rootOf(path);
+	};
 	const children = new Map<string, string>();
 	for (const tab of tabs) {
 		if (tab.device === undefined || tab.openedByDevice) continue;
@@ -425,7 +435,8 @@ export function remoteOpenedChildren(
 				? tabs.find(entry => sameSessionPath(entry.sessionPath, tab.openedBySession, options))
 				: undefined);
 		const path = opener
-			? opener.device === undefined && opener.sessionPath && (rootOf(opener.sessionPath) ?? opener.sessionPath)
+			? opener.device === undefined &&
+				((opener.sessionPath && rootOf(opener.sessionPath)) || heldRow(opener) || opener.sessionPath)
 			: tab.openedBySession && rootOf(tab.openedBySession);
 		if (path) children.set(tab.id, path);
 	}

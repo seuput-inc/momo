@@ -20,12 +20,13 @@ import { deleteSessionRuntime } from "../../stores/session-runtime-context";
 import { useSidebarPrefs } from "../../stores/sidebar-prefs";
 import { useSubagentsStore } from "../../stores/subagents";
 import { createTabRuntime } from "../../stores/tab-runtime";
-import { useTabsStore } from "../../stores/tabs";
+import { offStripTabId, useTabsStore } from "../../stores/tabs";
 import { useTodoStore } from "../../stores/todo";
 import { useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { flushTimeout as flush } from "../../test-support/clock";
 import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
+import { setWebRuntime, type WebRuntime } from "../../web/runtime";
 import { TabHousekeeping } from "./TabHousekeeping";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -208,6 +209,30 @@ describe("TabHousekeeping", () => {
 		await flush();
 		expect(omp.tabs.close).not.toHaveBeenCalled();
 		expect(useTabsStore.getState().activeTabId).toBe("start");
+	});
+
+	it("keeps a paired page's start tab when the page opens a sign-in tab for itself, not when the person's arrives", async () => {
+		omp.sessions.list.mockResolvedValue([]);
+		setWebRuntime({} as WebRuntime);
+		try {
+			const base = { cwd: "/work", kind: "chat" as const, status: "ready" as const };
+			useTabsStore.setState({
+				tabs: [{ ...base, id: "start", placeholder: true, unreadDone: false }],
+				activeTabId: "start",
+			});
+			await mount(<TabHousekeeping />);
+			// The host's first status push can beat the spawn's answer: only the id says whose tab it is.
+			const signIn = offStripTabId();
+			await act(async () => useTabsStore.getState().applyTabStatus({ ...base, tabId: signIn, unstarted: true }));
+			await flush();
+			expect(omp.tabs.close).not.toHaveBeenCalled();
+			expect(useTabsStore.getState().activeTabId).toBe("start");
+			await act(async () => useTabsStore.getState().applyTabStatus({ ...base, tabId: "theirs" }));
+			await flush();
+			expect(omp.tabs.close).toHaveBeenCalledWith("start");
+		} finally {
+			setWebRuntime(null as never);
+		}
 	});
 
 	it("removes a truly empty startup placeholder after a real session tab exists", async () => {

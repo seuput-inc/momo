@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { bootShell } from "../../scripts/boot-shell";
 import geometry from "./boot-shell-geometry.json" with { type: "json" };
 
 // The Tauri host paints the boot shell natively from boot-shell-geometry.json (boot_paint.rs) before WebView2 has
@@ -43,5 +44,17 @@ describe("boot-shell-geometry.json", () => {
 		expect(shell).toContain('omp-composer-region relative shrink-0 bg-transparent pb-3"');
 		expect(geometry.composerBottomPx).toBe(12);
 		expect(shell).toContain(`width="${geometry.markPx}" height="${geometry.markPx}"`);
+	});
+
+	it("draws the side panel's column in every window wide enough to open with it", () => {
+		const { min, minTouch, max, default: initial } = geometry.panelWidth;
+		for (const variant of ["desktop", "web"] as const) {
+			const { style, html } = bootShell(variant);
+			expect(html.match(/class="boot-panel /g), variant).toHaveLength(1);
+			expect(html.indexOf("boot-panel"), variant).toBeGreaterThan(html.indexOf("</main>"));
+			expect(style).toContain(`@media (min-width:${geometry.panelOpenMinPx}px){.boot-panel{display:block}}`);
+			expect(style).toContain(`var(--boot-panel-min,${min}px),min(var(--boot-panel-w,${initial}px),${max}px,`);
+		}
+		expect(bootShell("web").style).toContain(`--boot-panel-min:${minTouch}px`);
 	});
 });

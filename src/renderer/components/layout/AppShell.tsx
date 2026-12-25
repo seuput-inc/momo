@@ -28,6 +28,7 @@ import { loadDeferredChunk } from "../../lib/deferred-chunk";
 import { useT } from "../../lib/i18n";
 import { whenIdle } from "../../lib/idle";
 import { actionShortcut } from "../../lib/keymap";
+import { writePanelSide } from "../../lib/panel-memory";
 import { settingsDeviceSwitching } from "../../lib/settings-device";
 import { markChromePlatform, syncWindowControls } from "../../lib/window-chrome";
 import { ensureBots } from "../../stores/bots";
@@ -457,6 +458,8 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	useEffect(syncWindowControls, []);
 
 	usePanelClosedEnteringSheet(panelSheet);
+	// The next start draws its first frame, and the boot shell before it, with the panel on this side.
+	useEffect(() => writePanelSide(panelSide), [panelSide]);
 	// Wide: the panel shows by itself; narrowed, it steps aside and comes back when there is room again.
 	usePanelFollowsWidth(usePanelRoom(shellMode));
 

@@ -826,10 +826,6 @@ impl Tabs {
         if page.kind == Kind::Visual {
             return Err(invalid("Agent browsing is for web pages, not visuals"));
         }
-        let shown = request["viewport"].as_str().unwrap_or_default().to_owned();
-        if viewport(&shown).is_none() {
-            return Err(invalid("Unknown preview viewport"));
-        }
         let page_id = page.id.clone();
         let agent_tab = page
             .state
@@ -858,8 +854,6 @@ impl Tabs {
             "persistentProfile": page.profile.is_some(),
         });
         owned::hold(wc, true);
-        self.set_state(owner, &page_id, |state| state.viewport = shown);
-        self.place(owner);
         self.publish(owner, &page_id, |state| {
             state.agent = Some(json!({"tabId":tab,"attached":false,"lastAction":""}));
         });

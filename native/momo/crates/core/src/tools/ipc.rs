@@ -215,6 +215,25 @@ pub(crate) async fn spawn_path() -> String {
     std::env::var("PATH").unwrap_or_default()
 }
 
+/// A preference was written: "Keep tools up to date" and the hidden follow switch take effect now, not at the next
+/// check. Turned on, the updaters check; turned off, stock's own `update.auto` is given back.
+pub(crate) fn pref_changed(key: &str) {
+    let parts: &'static [&'static str] = match key {
+        "toolsAutoUpdate" => &["omp.prefChanged", "cli.prefChanged", "ext.prefChanged"],
+        "ompFollowVerified" => &["omp.prefChanged"],
+        _ => return,
+    };
+    hub::post(move || {
+        let Some(tools) = active_instance() else {
+            return;
+        };
+        let raw = raw_json(&json!({}));
+        for method in parts {
+            fire_and_forget(call_tools(&tools, method, &raw));
+        }
+    });
+}
+
 pub(crate) fn ipc_setup_get_state(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         on_hub(|tools| match tools {
@@ -445,7 +464,14 @@ mod tests {
     impl Main for StubMain {
         crate::tools::test_env!();
 
-        fn push(&self, _item: Value) {}
+        fn push(&self, item: Value) {
+            if item["k"] == "state" {
+                self.asks
+                    .lock()
+                    .unwrap()
+                    .push(format!("state:{}", item["part"].as_str().unwrap_or("")));
+            }
+        }
 
         fn ask(&self, q: &str, payload: Value) -> hub::LocalFuture<Result<Value, Fault>> {
             self.asks
@@ -583,6 +609,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_written_update_switch_reaches_the_updaters_it_governs() {
+        let _guard = TEST_LOCK.lock().await;
+        let (id, _dir, asks) = mount_tools(json!({})).await;
+        for (key, parts) in [
+            ("fontSize", &[][..]),
+            ("ompFollowVerified", &["state:omp"][..]),
+            (
+                "toolsAutoUpdate",
+                &["state:cli", "state:ext", "state:omp"][..],
+            ),
+        ] {
+            asks.lock().unwrap().clear();
+            pref_changed(key);
+            // The hub runs posts in order: this one answers after the change was handled.
+            on_hub(|_| ()).await.unwrap();
+            let mut told: Vec<String> = asks.lock().unwrap().clone();
+            told.retain(|line| line.starts_with("state:"));
+            told.sort();
+            told.dedup();
+            assert_eq!(told, parts, "{key}");
+        }
+        unmount_tools(id).await;
+    }
+
+    #[tokio::test]
     async fn omp_and_cli_update_channels_validate_and_return_state() {
         let _guard = TEST_LOCK.lock().await;
         let (id, _dir, asks) = mount_tools(json!({})).await;
@@ -633,7 +684,12 @@ mod tests {
 
         // Wait briefly for queued rescan to touch stock ask.
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        assert!(!asks.lock().unwrap().is_empty());
+        assert!(
+            asks.lock()
+                .unwrap()
+                .iter()
+                .any(|line| !line.starts_with("state:"))
+        );
 
         unmount_tools(id).await;
     }

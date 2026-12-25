@@ -2349,10 +2349,7 @@ impl Ctx {
         let tab = self
             .with(|pool| Ctx::entry_for_window(pool, win, tab).map(|entry| entry.tab_id.clone()))?;
         if self.sign_in_active(&tab) {
-            return Some(Err(Fault::new(
-                "login_in_progress",
-                "A provider sign-in is already in progress in this tab",
-            )));
+            return Some(Err(sign_in_busy()));
         }
         self.note_sign_in(&tab, true, Some((provider.to_owned(), None)));
         Some(Ok(tab))
@@ -3489,6 +3486,22 @@ pub(crate) async fn end_sign_in(
         })
     })
     .await
+}
+
+pub(super) fn sign_in_busy() -> Fault {
+    Fault::new(
+        "login_in_progress",
+        "A provider sign-in is already in progress in this tab",
+    )
+}
+
+/// What a `login`'s answer says of the sign-in: None when it connected, else why not.
+pub(crate) fn sign_in_error(answer: Result<&Value, &Fault>) -> Option<String> {
+    match answer {
+        Ok(response) if response["success"] == true => None,
+        Ok(response) => Some(response["error"].as_str().unwrap_or_default().to_owned()),
+        Err(fault) => Some(fault.message.to_string()),
+    }
 }
 
 /// A login or logout wrote the credential store every omp here shares: each reads it again, so a new account's image

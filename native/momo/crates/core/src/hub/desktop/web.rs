@@ -181,9 +181,12 @@ impl Services {
         if let Some(&id) = self.web.tailnet.get() {
             crate::remote::tailnet::close_desktop(id);
         }
-        let _ = self.call("mobileWeb.dispose", self.mobile_params()).await;
+        // The listener ends first: until it has, it answers the pages that reconnect, and the accounts it lets in are
+        // the mobile service's. Without that service it told every paired page its account is not allowed, and the
+        // page left for the pairing screen instead of waiting for the next start.
         let _guard = self.web.publication.lock().await;
         let _ = self.call("web.stop", json!({"host":1})).await;
+        let _ = self.call("mobileWeb.dispose", self.mobile_params()).await;
         self.push("web.settings.close", json!({"host":1}), None);
         if let Some(id) = self.web.awake.get() {
             let _ = self.call("keepAwake.dispose", json!({"policy":id})).await;
@@ -625,6 +628,76 @@ mod tests {
         svc.device_removed("gone").await;
         assert_eq!(left("gone").await, (false, false));
         assert_eq!(left("kept").await, (true, true));
+    }
+
+    #[tokio::test]
+    async fn a_quit_never_tells_a_reconnecting_page_that_its_account_is_refused() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let _registry = crate::server::registry();
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(
+            profile.path().join("prefs.json"),
+            r#"{"mobileWeb":{"enabled":false,"allowedUsers":["me@example.com"]}}"#,
+        )
+        .unwrap();
+        let (frames, _rx) = mpsc::unbounded_channel();
+        let svc = Services::new(
+            Events::new(&frames),
+            profile.path().to_owned(),
+            json!({"platform":"darwin"}),
+            &frames,
+        );
+        svc.call(
+            "web.settings.open",
+            json!({"host":1,"userData":profile.path(),"presets":config()["presets"]}),
+        )
+        .await
+        .unwrap();
+        svc.call("mobileWeb.start", svc.mobile_params())
+            .await
+            .unwrap();
+        let secret = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+        let started = svc
+            .call(
+                "web.start",
+                json!({"host":1,"userData":profile.path(),"nativeAccess":true,"port":0,"staticRoot":null,
+                    "buildMeta":config()["buildMeta"],"router":config(),"address":{"host":"phone.tail1234.ts.net",
+                    "publicPort":443,"secure":true,"servePrefix":secret,"pendingPrefix":null,"allowedUsers":[]}}),
+            )
+            .await
+            .unwrap();
+        // Tailscale serve keeps its connections to the listener, so a page's next request arrives on an open one.
+        let port = u16::try_from(started["port"].as_u64().unwrap()).unwrap();
+        let mut serve = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST /{secret}/api/session HTTP/1.1\r\nhost: phone.tail1234.ts.net\r\n\
+             origin: https://phone.tail1234.ts.net\r\ntailscale-user-login: me@example.com\r\n\
+             x-forwarded-for: 100.64.0.9\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{{}}"
+        );
+        let mut ask = async || {
+            serve.write_all(request.as_bytes()).await.ok()?;
+            let mut answer = vec![0; 4096];
+            let read = serve.read(&mut answer).await.ok()?;
+            let answer = String::from_utf8_lossy(&answer[..read]).into_owned();
+            answer.split(' ').nth(1).map(str::to_owned)
+        };
+        // This page has no pairing, so the account check passed when the answer is 401.
+        assert_eq!(ask().await.as_deref(), Some("401"));
+
+        svc.scope.cancel();
+        let asked = async {
+            let mut answers = Vec::new();
+            while let Some(answer) = ask().await {
+                answers.push(answer);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            answers
+        };
+        let ((), answers) = tokio::join!(svc.stop_web(), asked);
+        assert!(!answers.is_empty());
+        assert!(answers.iter().all(|status| status != "403"), "{answers:?}");
     }
 
     #[tokio::test]

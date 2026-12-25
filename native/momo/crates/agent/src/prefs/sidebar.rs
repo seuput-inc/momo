@@ -18,7 +18,7 @@ use crate::server::Fault;
 
 pub mod layout;
 
-pub(super) const KEY: &str = "sidebar";
+pub const KEY: &str = "sidebar";
 
 /// The footer shortcuts, in their order (`RAIL_PINS`).
 const RAIL_PINS: [&str; 9] = [

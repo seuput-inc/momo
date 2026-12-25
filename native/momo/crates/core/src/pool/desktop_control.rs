@@ -389,7 +389,12 @@ pub(super) fn push(id: u64, item: &Value) {
     let mut activity = item["activity"].clone();
     super::spawn(async move {
         let Some(ctx) = ctx_of(DESKTOP) else { return };
-        if refresh(&ctx).await.is_err() {
+        let fresh = refresh(&ctx).await.is_ok();
+        if activity["type"] == "askHeld" {
+            route_held(&ctx, &activity).await;
+            return;
+        }
+        if !fresh {
             return;
         }
         if let Some(tab) = activity["tabId"].as_str().map(str::to_owned)
@@ -405,6 +410,26 @@ pub(super) fn push(id: u64, item: &Value) {
             }
         }
     });
+}
+
+/// A question of a run another session started (`askHeld`) waits off every window until agentctl says whose it is: the
+/// bot whose chat sent that message holds it, or the owner gets it as any other ask. No decision (agentctl down, a
+/// failure) is the owner's too: a held question nobody was told of would keep its session waiting without end.
+async fn route_held(ctx: &Ctx, activity: &Value) {
+    let (Some(tab), Some(request)) = (activity["tabId"].as_str(), activity["requestId"].as_str())
+    else {
+        return;
+    };
+    let origin = serde_json::from_value(activity["origin"].clone()).unwrap_or_default();
+    let chat = runtime::held_ask_chat(PORT, tab, request, &origin)
+        .await
+        .unwrap_or_default();
+    if let Err(error) = ctx.route_ask(tab, request, chat, false).await {
+        eprintln!(
+            "[agent-control] could not route a question: {}",
+            error.message
+        );
+    }
 }
 
 // Desktop callbacks run as separate hub jobs. Keep the calling lane's
@@ -570,6 +595,30 @@ async fn desktop_snapshot_preserves_retry_timestamps_in_the_control_host() {
         assert_eq!(scheduled.attempt, 2);
         assert!(scheduled.limit);
     }
+}
+
+/// A question held for agentctl always gets a decision: with no bot to take it, the owner's windows show it.
+#[tokio::test]
+async fn a_held_question_no_bot_takes_goes_to_the_owner() {
+    use super::state::{Kinds, Routed};
+    let (_dir, ctx) = super::desktop_resume::test_desktop();
+    let request = json!({"type":"extension_ui_request","id":"q","method":"ask","questions":[]});
+    ctx.with(|p| {
+        let seq = p.entry("held").unwrap().seq;
+        let kinds = Kinds::of(&json!({"blocking":true}));
+        Ctx::hold_request(p, seq, &request, kinds, &Value::Null, None);
+        p.routed.insert("q".into(), Routed::Deciding);
+    });
+    push(
+        DESKTOP,
+        &json!({"k":"announce","activity":{"type":"askHeld","tabId":"held","requestId":"q",
+        "origin":{"session":"gone","mark":null}}}),
+    );
+    for _ in 0..50 {
+        crate::hub::run_here();
+        tokio::task::yield_now().await;
+    }
+    assert!(ctx.with(|p| !p.routed.contains_key("q")));
 }
 
 #[tokio::test]
