@@ -339,14 +339,25 @@ impl Folder {
     }
 }
 
+/// One of cargo's locks, held shared.
+struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // A child another thread is starting has a copy of the descriptor until its exec: closing ours alone would
+        // leave the lock held that long, and a build there waiting for it.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Every lock of a profile, shared and without waiting; none when a build has one.
-fn hold(profile: &Path) -> Option<Vec<File>> {
-    let held: Vec<File> = locks(profile)
+fn hold(profile: &Path) -> Option<Vec<Held>> {
+    let held: Vec<Held> = locks(profile)
         .iter()
         .map(|lock| {
             let file = File::open(lock).ok()?;
             file.try_lock_shared().ok()?;
-            Some(file)
+            Some(Held(file))
         })
         .collect::<Option<_>>()?;
     (!held.is_empty()).then_some(held)
@@ -625,8 +636,34 @@ mod tests {
         let second = world.worktree("second");
         assert_eq!(world.clone(&second, plain).await, []);
         assert!(!second.join("native/target").exists());
-        drop(busy);
+        // Not by closing it: a child another test is starting may have a copy of the descriptor.
+        busy.unlock().unwrap();
         assert_eq!(world.clone(&second, plain).await.len(), 1);
+    }
+
+    #[test]
+    fn frees_the_locks_while_a_starting_child_still_has_their_descriptors() {
+        let world = World::new("inherited");
+        let repo = world.at("repo");
+        build(&repo, "debug", "main");
+        let profile = repo.join("native/target/debug");
+        let open = |name: &str| File::open(profile.join(name)).unwrap();
+        let free = || {
+            [".cargo-lock", ".cargo-build-lock"]
+                .iter()
+                .all(|name| open(name).try_lock().is_ok())
+        };
+
+        let held = hold(&profile).unwrap();
+        // The same open file, as a child has it between its fork and its exec.
+        let inherited: Vec<File> = held
+            .iter()
+            .map(|lock| lock.0.try_clone().unwrap())
+            .collect();
+        assert_eq!(inherited.len(), 2);
+        assert!(!free());
+        drop(held);
+        assert!(free());
     }
 
     #[tokio::test(flavor = "multi_thread")]

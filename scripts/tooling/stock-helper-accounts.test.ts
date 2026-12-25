@@ -123,6 +123,10 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stoc
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-login-roster-"));
 		tempDirs.push(dir);
 		const env = { ...stockFixtureEnv(dir), ANTHROPIC_API_KEY: "throwaway-test-only" };
+		// An RPC session joins stock's agent mesh, which starts omp's daemon: a process of its own that outlives omp and
+		// still writes its log and Bun's transpiler cache into this HOME while the cleanup removes it (ENOTEMPTY).
+		await fs.mkdir(path.join(dir, "agent"));
+		await fs.writeFile(path.join(dir, "agent", "config.yml"), "task:\n  crossInstance: false\n");
 		const child = spawn(
 			"bun",
 			[
@@ -150,6 +154,8 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stoc
 			const answer = await ask(realRoot, {}, "catalog.roster", env);
 			expect(answer.error).toBeUndefined();
 			expect((answer.result as { loginProviders: unknown[] }).loginProviders).toEqual(expected);
+			// Made before a daemon is started: nothing but the two children above works in this HOME.
+			expect(existsSync(path.join(dir, "run", "daemon"))).toBe(false);
 			return;
 		}
 		throw new Error("Stock exited before answering get_login_providers");
