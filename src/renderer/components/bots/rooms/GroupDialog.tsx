@@ -1,7 +1,7 @@
 /**
  * New group, and a group's members and leader (Orca's `BotGroupMembersDialog.tsx:1-408`, `NewBotDialog`'s group path,
- * MIT, re-implemented; FK-B41): a name, the bots it holds (at least one) and who answers a post that names nobody (the
- * first bot picked until another is chosen). The bots stand two to a row, one on a phone. Those picked are named under
+ * MIT, re-implemented; FK-B41): a name, the bots it holds (at least one, on whichever computers) and who answers a post
+ * that names nobody (the first bot picked until another is chosen). The bots stand two to a row, one on a phone. Those picked are named under
  * the list, which scrolls: the leader can be out of sight in it. A bot is in one group at most, so those of other groups
  * are not offered. A new group opens its room. A chunk of its own, loaded when the dialog is first opened.
  */
@@ -14,7 +14,7 @@ import { BotAvatar } from "../BotAvatar";
 import { BotOwner } from "../BotOwner";
 import { ChoiceLabel, FormDialog, useFormAction } from "../bot-kit";
 import { openRoomPage } from "../bot-page";
-import { useReplyModes } from "./reply-modes";
+import { shownReplyMode, useReplyModes } from "./reply-modes";
 
 export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => void }) {
 	const t = useT();
@@ -26,16 +26,12 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 	const [picked, setPicked] = useState<RoomReplyMode | null>(room?.replyMode ?? null);
 	const legend = useId();
 	const { busy, error, run } = useFormAction();
-	const ready = name.trim().length > 0 && members.length > 0;
 	const elsewhere = new Set(rooms?.flatMap(other => (other.id === room?.id ? [] : other.members)));
 	const offered = bots.filter(bot => room?.members.includes(bot.id) || !elsewhere.has(bot.id));
 	const known = members.flatMap(id => bots.find(bot => bot.id === id) ?? []);
-	// A leader taken out of the group, or one no list names, hands the lead to the first bot left: the choice shown is
-	// the one saved.
-	const replyMode: RoomReplyMode =
-		picked && (!picked.startsWith("bot:") || known.some(bot => bot.id === picked.slice(4)))
-			? picked
-			: `bot:${known[0]?.id ?? members[0] ?? ""}`;
+	// A member no computer lists any more does not count: the core drops it with the next change.
+	const ready = name.trim().length > 0 && known.length > 0;
+	const replyMode = shownReplyMode(picked, known);
 	const modes = useReplyModes(known);
 	const submit = () => {
 		if (!ready) return;
@@ -55,7 +51,7 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 			busy={busy}
 			className="flex flex-col gap-4"
 			disabled={!ready}
-			disabledReason={members.length === 0 ? t("bots.groups.pickOne") : undefined}
+			disabledReason={known.length === 0 ? t("bots.groups.pickOne") : undefined}
 			error={error}
 			formProps={{ "data-bot-group-dialog": true }}
 			onClose={onClose}
@@ -116,7 +112,7 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 			</fieldset>
 			<Select
 				data-bot-group-mode
-				disabled={members.length === 0}
+				disabled={known.length === 0}
 				hint={t("bots.groups.replies.hint")}
 				label={t("bots.groups.replies.label")}
 				onChange={event => setPicked(event.target.value as RoomReplyMode)}

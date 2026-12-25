@@ -277,6 +277,16 @@ impl BotRecord {
         self.room_chats.iter().any(|known| known == session)
     }
 
+    /// Its chat for a group's room that was named `chat`, as it is named now. None when it is no such chat, also once it
+    /// is the home chat.
+    pub fn room_chat(&self, chat: &str) -> Option<String> {
+        let now = self
+            .superseded_sessions
+            .get(chat)
+            .map_or(chat, String::as_str);
+        (self.is_room_chat(now) && self.home.as_deref() != Some(now)).then(|| now.to_owned())
+    }
+
     /// A room chat whose provider has not told its real id yet: a chat seen now may be that one.
     fn room_chat_unnamed(&self) -> bool {
         self.room_chats.iter().any(|chat| {

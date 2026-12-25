@@ -43,7 +43,7 @@ pub(super) fn host_takes(request: &Value) -> Value {
     json!({ "path": format!("/up/{}/{}", upload.as_str().unwrap(), name.as_str().unwrap()) })
 }
 
-async fn upload(root: &Path, device: &str, name: &str, bytes: &[u8]) -> String {
+pub(super) async fn upload(root: &Path, device: &str, name: &str, bytes: &[u8]) -> String {
     let now = crate::clock::now_ms() as i64;
     let store = uploads::open(root);
     let kept = store
@@ -53,7 +53,12 @@ async fn upload(root: &Path, device: &str, name: &str, bytes: &[u8]) -> String {
 }
 
 impl Team {
-    async fn post_files(&self, text: &str, uploader: Value, paths: &[&str]) -> Result<(), String> {
+    pub(super) async fn post_files(
+        &self,
+        text: &str,
+        uploader: Value,
+        paths: &[&str],
+    ) -> Result<(), String> {
         let attachments: Vec<Value> = paths.iter().map(|path| json!({ "path": path })).collect();
         let request = json!({
             "action": "roomPost", "id": self.room, "text": text, "messageId": format!("m-{text}-{}", paths.len()),

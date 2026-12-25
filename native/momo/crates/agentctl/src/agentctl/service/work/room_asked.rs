@@ -1,6 +1,8 @@
 //! A paired device's group asks one of this computer's bots (control-tools.md › Bots, items and rooms › Groups and
-//! rooms, a paired host's bot as a member). The question goes to the bot's home chat, waits in the mail outbox like any
-//! mail and is kept in `Across.asked`, by which the bot's post finds its way back. The device sends a bot its next
+//! rooms, a paired host's bot as a member). The question goes to a chat of the bot's own for that group, as one of a
+//! group here does, and never to its home chat (a device from before those chats names none: its question goes there).
+//! The device keeps which chat it is, so nothing of its groups is kept here. The question waits in the mail outbox like
+//! any mail and is kept in `Across.asked`, by which the bot's post finds its way back. The device sends a bot its next
 //! question once `roomAskState` says the turn of the one before is over (`room_runs.rs` `room_watch`), so it waits
 //! for no word this computer could lose.
 
@@ -12,9 +14,10 @@ use super::super::fail::{R, fail};
 use super::super::host::for_session;
 use super::super::types::RunOutcome;
 use super::bots::{WAKING, session_mail_details};
-use super::bots_share::{AskedRoom, Fate};
+use super::bots_share::{AskedRoom, AskedTurn, Fate};
 use super::room_runs::{INTERRUPTED, STOP_WATCH_MS, goes_on};
 use super::rooms::room_mail;
+use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::rules::mail::mail_text;
 
@@ -35,10 +38,10 @@ impl AwayAsk {
 }
 
 impl AgentControl {
-    /// A paired device's group asks one of this computer's bots (`roomAsk {id, room, roomName, mailId, text, files?}`,
-    /// `files`: the paths the text names, sent before with `roomFile`): the
-    /// question goes to the bot's home chat here as the device's own room would put it, and the bot's post to that
-    /// room goes back to the device (`AskedRoom`). The same mail id asked again is handed over once.
+    /// A paired device's group asks one of this computer's bots (`roomAsk {id, room, roomName, mailId, text, chat?,
+    /// whole?, files?}`, `files`: the paths the text names, sent before with `roomFile`): the question goes to the bot's
+    /// chat for that group (`away_chat`) as the device's own room would put it, and the bot's post to that room goes
+    /// back to the device (`AskedRoom`). The answer names the chat. The same mail id asked again is handed over once.
     pub async fn room_ask_here(
         &self,
         request: &Value,
@@ -47,13 +50,28 @@ impl AgentControl {
     ) -> R<Value> {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
-        let home = Self::message_home(&bot, Some(device), Some(device_name))?;
+        Self::takes_messages(&bot, Some(device), Some(device_name))?;
         let (room, name) = (text("room"), text("roomName"));
         if room.is_empty() || text("mailId").is_empty() {
             return fail("roomAsk needs room and mailId.");
         }
         let files = self.asked_files(request, device).await?;
-        let media = self.room_media(&files, home).await;
+        let own = request.get("chat").is_some();
+        let (chat, handle) = if own {
+            match self.away_chat(&bot, request).await? {
+                Some(found) => found,
+                None => {
+                    return Ok(json!({
+                        "refused": format!("{}'s chat for the group is gone.", bot.name),
+                        "fromStart": true,
+                    }));
+                }
+            }
+        } else {
+            let home = Self::message_home(&bot, Some(device), Some(device_name))?;
+            (home.to_owned(), None)
+        };
+        let chat = chat.as_str();
         self.across().remember(
             AskedRoom {
                 bot: bot.id.clone(),
@@ -64,8 +82,18 @@ impl AgentControl {
                 turns: Vec::new(),
             },
             text("mailId"),
-            home,
+            chat,
         );
+        let tab = match self.reach_chat(chat, handle.as_ref()).await {
+            Ok(tab) => tab,
+            // Only the handle opens a chat made just now, and no later pass has it.
+            Err(error) if handle.is_some() => return Err(error),
+            Err(error) => {
+                eprintln!("[bots] could not reach {chat}: {}", error.message());
+                None
+            }
+        };
+        let media = self.room_media(&files, chat).await;
         let from = format!("the group {name} on {device_name}");
         let words = format!("{}{}", text("text"), media.note);
         let mut mail = room_mail(text("mailId"), &from, &words, self.now());
@@ -77,11 +105,11 @@ impl AgentControl {
             room: room.to_owned(),
             bot: bot.id.clone(),
         };
-        let mut details = session_mail_details(&mail, home);
+        let mut details = session_mail_details(&mail, chat);
         details[AWAY_FIELD] = json!(asked);
         let kept = OutboxMail {
             id: mail.id.clone(),
-            session_path: home.to_owned(),
+            session_path: chat.to_owned(),
             device: None,
             from: None,
             from_device: None,
@@ -92,24 +120,58 @@ impl AgentControl {
             attachments_corrupt: false,
             at: mail.at,
         };
+        let answer = if own {
+            json!({ "asked": true, "chat": chat })
+        } else {
+            json!({ "asked": true })
+        };
+        // Stopped while its chat was opening.
+        let stopped = |turn: &mut AskedTurn| turn.stopped;
+        if self
+            .across()
+            .turn(&bot.id, room, &kept.id)
+            .is_some_and(stopped)
+        {
+            return Ok(answer);
+        }
         // Kept first and sent from there, now or by a later pass: a stop has one place to take it back from.
         if let Some(outbox) = self.host.outbox() {
             outbox.keep(kept.clone());
         }
-        match self.reach_chat(home, None).await {
-            Ok(Some(tab)) => {
-                if let Some(answer) = self.away_redeliver(&asked, &tab, &kept).await
-                    && answer.duplicate
-                    && answer.journaled
-                    && let Some(outbox) = self.host.outbox()
-                {
-                    outbox.settle(&kept.id);
-                }
-            }
-            Ok(None) => {}
-            Err(error) => eprintln!("[bots] could not reach {home}: {}", error.message()),
+        if let Some(tab) = tab
+            && let Some(answer) = self.away_redeliver(&asked, &tab, &kept).await
+            && answer.duplicate
+            && answer.journaled
+            && let Some(outbox) = self.host.outbox()
+        {
+            outbox.settle(&kept.id);
         }
-        Ok(json!({ "asked": true }))
+        Ok(answer)
+    }
+
+    /// The chat of `bot` for the group of a device's question, and the handle that opens one made now: the one this
+    /// question went to before, the one the device names (`chat`), else a new one. None when that needs the room from
+    /// its start and the question does not bring it (`whole`).
+    async fn away_chat(
+        &self,
+        bot: &BotRecord,
+        request: &Value,
+    ) -> R<Option<(String, Option<Value>)>> {
+        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
+        let went = {
+            let mut across = self.across();
+            across.follow(bot);
+            let turn = across.turn(&bot.id, text("room"), text("mailId"));
+            turn.map(|turn| turn.chat.clone())
+        };
+        let named = went.as_deref().unwrap_or(text("chat"));
+        if let Some(chat) = self.kept_room_chat(bot, named) {
+            return Ok(Some((chat, None)));
+        }
+        if request["whole"] != true {
+            return Ok(None);
+        }
+        self.new_room_chat(bot).await.map(Some)
     }
 
     /// Hands a device's kept question to the tab `tab_id` of its chat. None: it waits on, for a chat that sleeps or for
@@ -207,6 +269,7 @@ impl AgentControl {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
         let (room, mail) = (text("room"), text("mailId"));
+        self.across().follow(&bot);
         let ended = |state: &str, error: Option<&str>| {
             Ok(json!({ "over": true, "state": state, "error": error }))
         };
@@ -244,14 +307,18 @@ impl AgentControl {
                 withdraw();
                 ended("failed", Some(INTERRUPTED))
             }
-            Fate::Over => match last {
-                Some(last) if last.stop_reason == "aborted" => ended("stopped", None),
-                Some(last) if last.stop_reason == "error" => {
-                    let why = last.error_message.filter(|why| !why.trim().is_empty());
-                    ended("failed", Some(why.as_deref().unwrap_or("Its turn failed.")))
+            Fate::Over => {
+                // Under the name its chat had before, no journal would settle it any more.
+                withdraw();
+                match last {
+                    Some(last) if last.stop_reason == "aborted" => ended("stopped", None),
+                    Some(last) if last.stop_reason == "error" => {
+                        let why = last.error_message.filter(|why| !why.trim().is_empty());
+                        ended("failed", Some(why.as_deref().unwrap_or("Its turn failed.")))
+                    }
+                    _ => ended("passed", None),
                 }
-                _ => ended("passed", None),
-            },
+            }
         }
     }
 
@@ -266,6 +333,7 @@ impl AgentControl {
             outbox.discard(mail);
         }
         let _ = self.host.fresh().await;
+        self.across().follow(&bot);
         let stopped = Ok(json!({ "stopped": true }));
         let chat = self
             .across()

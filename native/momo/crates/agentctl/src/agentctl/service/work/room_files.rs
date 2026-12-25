@@ -257,7 +257,7 @@ impl AgentControl {
     ) -> R<Value> {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
-        Self::message_home(&bot, Some(device), Some(device_name))?;
+        Self::takes_messages(&bot, Some(device), Some(device_name))?;
         let (upload, name) = (text("upload"), text("name"));
         let index = request["index"].as_u64().filter(|index| *index < 1 << 32);
         let data = text("dataBase64");

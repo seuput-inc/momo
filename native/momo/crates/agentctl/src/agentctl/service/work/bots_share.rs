@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value, json};
 
 use super::super::types::RunOutcome;
+use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::{read_array, stringify, write_text};
 
 // Between whole seeds, a crash can recover this much of the compact feed. Past it the host
@@ -791,6 +792,16 @@ impl Across {
             share: Share::new(super::bots::new_id("bots")),
             copies: Copies::load(file),
             asked: Vec::new(),
+        }
+    }
+
+    /// The questions to `bot` go by the names their chats have now: a provider confirms a new chat's id late.
+    pub fn follow(&mut self, bot: &BotRecord) {
+        let asked = self.asked.iter_mut().filter(|asked| asked.bot == bot.id);
+        for turn in asked.flat_map(|asked| asked.turns.iter_mut()) {
+            if let Some(now) = bot.superseded_sessions.get(&turn.chat) {
+                turn.chat.clone_from(now);
+            }
         }
     }
 

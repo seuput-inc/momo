@@ -55,6 +55,8 @@ export interface Bot extends Partial<BotAppearance> {
 	sessions: string[];
 	/** Previous chat IDs mapped by the owning host to the currently registered ID after a handoff. */
 	sessionAliases?: Record<string, string>;
+	/** Those of its chats that answer a group's room, here or on a paired device. */
+	roomChats?: string[];
 	/** Verified native titles keyed by the owning host's registered chat IDs. */
 	sessionTitles?: Record<string, string>;
 	/** A paused bot is woken by nothing: its mail is held until it is resumed, sends to it are refused. */
@@ -450,7 +452,7 @@ export interface Room {
 	lastSeq: number;
 	/** Per member, the newest post it was shown. */
 	seen: Record<string, number>;
-	/** Per member of this computer that was asked, the session of its chat for the room. */
+	/** Per member that was asked, the session of its chat for the room, on the computer the bot is on. */
 	threads: Record<string, string>;
 }
 
