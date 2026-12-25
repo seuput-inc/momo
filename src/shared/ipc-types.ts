@@ -1770,6 +1770,23 @@ export const roomFilesTab = (device?: string): string => (device ? `${ROOM_FILES
 export const isRoomFilesTab = (tabId: string | null | undefined): boolean =>
 	tabId === ROOM_FILES_TAB || Boolean(tabId?.startsWith(`${ROOM_FILES_TAB}:`));
 
+const BOT_FILES_TAB = "~bots:";
+
+/**
+ * The tab that names the files the bot `bot` wrote of to `window.omp.fs`, whatever tab is active: read only, on the
+ * computer the bot is on (the paired one `device`; none: this one), as in a chat in the bot's folder.
+ */
+export const botFilesTab = (bot: string, device?: string): string => `${BOT_FILES_TAB}${device ?? ""}:${bot}`;
+
+/** Whether `tabId` names the files of a bot, on whichever computer. */
+export const isBotFilesTab = (tabId: string | null | undefined): boolean => Boolean(tabId?.startsWith(BOT_FILES_TAB));
+
+/** The paired computer whose files `tabId` names, when it names a group's or a bot's; none: this one's, or a real tab. */
+export function filesTabDevice(tabId: string | null | undefined): string | undefined {
+	const prefix = isBotFilesTab(tabId) ? BOT_FILES_TAB : isRoomFilesTab(tabId) ? `${ROOM_FILES_TAB}:` : undefined;
+	return prefix ? tabId?.slice(prefix.length).split(":")[0] || undefined : undefined;
+}
+
 export interface IpcOpenPathResult {
 	ok: boolean;
 	error?: string;

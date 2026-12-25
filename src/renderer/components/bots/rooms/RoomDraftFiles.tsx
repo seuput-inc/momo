@@ -5,7 +5,7 @@
  */
 import { X } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
-import { roomFilesTab } from "../../../../shared/ipc-types";
+import { botFilesTab, roomFilesTab } from "../../../../shared/ipc-types";
 import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { activeTabCommand, type SessionRuntime, SessionRuntimeProvider } from "../../../stores/session-runtime-context";
@@ -16,19 +16,34 @@ import { FileCard } from "../../tools/media/FileCard";
 import type { RoomDraftFile } from "./room-drafts";
 
 /**
- * The files of the groups `device` keeps (none: this computer) for the cards inside, with a preview of their own:
- * whatever tab the window shows, they are read there (`FileCard`, its preview and menu).
+ * The files the tab id `tabId` names for the cards, pictures and links inside, with a preview of their own: whatever
+ * tab the window shows, they are read there (`FileCard`, its preview and menu).
  */
-export function RoomFilesScope({ device, children }: { device: string | undefined; children: ReactNode }) {
-	const runtime = useMemo<SessionRuntime>(
-		() => ({ tabId: roomFilesTab(device), command: activeTabCommand, stores: new Map() }),
-		[device],
-	);
+function FilesScope({ tabId, children }: { tabId: string; children: ReactNode }) {
+	const runtime = useMemo<SessionRuntime>(() => ({ tabId, command: activeTabCommand, stores: new Map() }), [tabId]);
 	return (
 		<SessionRuntimeProvider runtime={runtime}>
 			<ChatFilePreview>{children}</ChatFilePreview>
 		</SessionRuntimeProvider>
 	);
+}
+
+/** The files of the groups `device` keeps (none: this computer). */
+export function RoomFilesScope({ device, children }: { device: string | undefined; children: ReactNode }) {
+	return <FilesScope tabId={roomFilesTab(device)}>{children}</FilesScope>;
+}
+
+/** The files a bot writes of are on the computer it is on, `device` (none: this one), whichever keeps the group. */
+export function BotFilesScope({
+	bot,
+	device,
+	children,
+}: {
+	bot: string;
+	device: string | undefined;
+	children: ReactNode;
+}) {
+	return <FilesScope tabId={botFilesTab(bot, device)}>{children}</FilesScope>;
 }
 
 export function RoomDraftFiles({

@@ -134,6 +134,12 @@ pub(super) async fn request(
     }
 }
 
+/// The folder of the bot `bot` of this computer, whose files the owner's pages show where the bot names them. For the
+/// paired computer `device` only while the bot takes messages from it.
+pub(crate) fn folder(bot: &str, device: Option<&str>) -> Option<String> {
+    active()?.control()?.bot_folder(bot, device)
+}
+
 /// A second attempt can only reuse a charge when the recipient also dedupes
 /// that same id. Returning false means this invocation must never refund it.
 pub(crate) fn reserve(profile: &Path, device: &str, id: &str, replay_charged: bool) -> R<bool> {

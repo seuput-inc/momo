@@ -1,13 +1,19 @@
 import { ExternalLink, PanelRightOpen, X } from "lucide-react";
 import { type ReactNode, Suspense, useCallback, useState } from "react";
-import { isRoomFilesTab } from "../../../shared/ipc-types";
+import { isBotFilesTab, isRoomFilesTab } from "../../../shared/ipc-types";
 import { lazyChunk } from "../../lib/chunk-load";
 import { basename } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { IconButton, Modal, PanelErrorBoundary, Skeleton } from "../common";
 import { viewerKind } from "../panels/viewers/file-kind";
-import { defaultAppAction, FileLinkContext, previewFile, useFileSurface } from "../tools/media/file-actions";
+import {
+	defaultAppAction,
+	FileLinkContext,
+	previewFile,
+	revealFolder,
+	useFileSurface,
+} from "../tools/media/file-actions";
 
 // Keep the modal and its focus handling synchronous while only the selected viewer loads.
 const ChatMediaPreview = lazyChunk(() => import("./ChatMediaPreview"));
@@ -52,10 +58,15 @@ export function ChatFilePreview({ children }: { children: ReactNode }) {
 	const tabId = useRuntimeTabId();
 	const surface = useFileSurface(tabId);
 	const [target, setTarget] = useState<Target | null>(null);
-	const openLink = useCallback((path: string, dir: boolean, line?: number) => {
-		if (dir) previewFile(path, true);
-		else setTarget({ path, line });
-	}, []);
+	const ofBot = isBotFilesTab(tabId);
+	const openLink = useCallback(
+		(path: string, dir: boolean, line?: number) => {
+			if (!dir) setTarget({ path, line });
+			else if (ofBot) revealFolder(path, tabId, t);
+			else previewFile(path, true);
+		},
+		[ofBot, tabId, t],
+	);
 	const close = () => setTarget(null);
 	const name = basename(target?.path);
 	const external = target && defaultAppAction({ path: target.path, tabId, surface, t });
@@ -77,7 +88,7 @@ export function ChatFilePreview({ children }: { children: ReactNode }) {
 							data-dialog-nofocus=""
 						>
 							<h2 className="mr-2 min-w-0 flex-1 truncate text-sc-md font-semibold">{name}</h2>
-							{!isRoomFilesTab(tabId) && (
+							{!isRoomFilesTab(tabId) && !ofBot && (
 								<IconButton
 									icon={<PanelRightOpen />}
 									label={t("fileCard.openInPanel")}

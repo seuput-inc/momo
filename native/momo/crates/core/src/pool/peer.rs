@@ -1100,6 +1100,12 @@ async fn serve(
             .await
             .map_err(Into::into);
     }
+    if let Some(bot) = crate::ipc::fs::served_bot(rtab).map(str::to_owned) {
+        // Nor do the files a bot of this computer names in a group.
+        return crate::ipc::fs::serve_bot(&bot, &method, params, wire.link, &caller, events)
+            .await
+            .map_err(Into::into);
+    }
     let key = (peer, rtab.to_owned());
     if method == "host.item.command" {
         item::wait_setup(&ctx, &key, wire.link, &params["command"]).await?;

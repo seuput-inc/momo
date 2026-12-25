@@ -288,6 +288,38 @@ async fn a_groups_files_are_read_and_never_changed_whatever_tab_shows() {
     assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"kept");
 }
 
+/// `~bots:<device>:<bot>` goes to the bot's computer under the name that computer knows it by, for a page that may read
+/// files at all. A page of a paired computer's connection that names a window of this one may not.
+#[tokio::test]
+async fn a_bots_files_are_asked_of_the_computer_the_bot_is_on() {
+    let profile = tempdir().unwrap();
+    let desktop = ctx(profile.path());
+    let mut phone = desktop.clone();
+    phone.caller.window = Some(-406);
+    phone.caller.conn_id = Some("phone".into());
+    let mut request = json!({"tabId":"~bots:mini:ada","path":"C:\\Users\\me\\shot.png"});
+    for page in [&desktop, &phone] {
+        let located = locate(page, &mut request).await.unwrap().ok().unwrap();
+        let Workspace::Remote { device, tab_id } = located else {
+            panic!("read on this computer");
+        };
+        assert_eq!((device.as_str(), tab_id.as_str()), ("mini", "~bots::ada"));
+        assert_eq!(served_bot(&tab_id), Some("ada"));
+    }
+    assert_eq!(request["path"], "C:\\Users\\me\\shot.png");
+    let mut stranger = desktop.clone();
+    stranger.caller.conn_id = Some("peer".into());
+    // Nor is a bot this computer does not have looked for anywhere else.
+    let unknown = json!({"tabId":"~bots::gone","path":"a.png"});
+    for (page, mut request) in [(&stranger, request), (&desktop, unknown)] {
+        let refused = locate(page, &mut request).await.unwrap().err().unwrap();
+        assert_eq!(refused.code, "no_workspace");
+    }
+    for other in ["~bots:mini:ada", "~bots::", "~bots", "~rooms", "t1"] {
+        assert_eq!(served_bot(other), None, "{other}");
+    }
+}
+
 #[tokio::test]
 async fn nothing_outside_the_groups_files_is_reached_through_them() {
     use base64::Engine;

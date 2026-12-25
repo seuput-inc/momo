@@ -30,6 +30,7 @@ import ReactMarkdown, { type Components, defaultUrlTransform, type ExtraProps, t
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { filesTabDevice } from "../../shared/ipc-types";
 import { CodeBlock as SharedCodeBlock, StreamingCodeBlock } from "../components/chat/CodeBlock";
 import { LinkPeek } from "../components/chat/LinkPeek";
 import { MermaidBlock } from "../components/chat/MermaidBlock";
@@ -865,7 +866,8 @@ type ImageReads = ReadonlyMap<string, ImageRead>;
 function useImageReads(paths: readonly string[], near: boolean): ImageReads {
 	const tabId = useRuntimeTabId();
 	const workspace = useWorkspaceAccess();
-	const device = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device);
+	const ofTab = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device);
+	const device = ofTab ?? filesTabDevice(tabId);
 	const attaching = useTabsStore(state => {
 		const tab = state.tabs.find(entry => entry.id === tabId);
 		return (

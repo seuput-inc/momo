@@ -10,7 +10,9 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::{Value, json};
 
+use super::super::AgentControl;
 use super::super::fail::{R, fail};
+use super::rooms_shared::takes_from;
 use crate::disk::tree::write_atomic_if;
 
 /// The largest soul or memory file read or written here.
@@ -22,6 +24,19 @@ const SKILL_MAX: usize = 20_000;
 pub const PURPOSE_MAX: usize = 200;
 /// The most sources `importSources` lists.
 const SOURCES_MAX: usize = 20;
+
+impl AgentControl {
+    /// The folder of the bot with the id `id` on this computer, which the files it names are read from. For the paired
+    /// computer `device` only while the bot takes messages from it.
+    pub fn bot_folder(&self, id: &str, device: Option<&str>) -> Option<String> {
+        let bots = self.bots();
+        // `find` also takes a name; whoever asks has the id.
+        let bot = bots.find(id).filter(|bot| bot.id == id)?;
+        device
+            .is_none_or(|device| takes_from(bot, device))
+            .then(|| bot.folder.clone())
+    }
+}
 
 /// The bot's folder itself is a real folder: not a link, a junction or another reparse point (`lstat`), so nothing read
 /// or written below it is led elsewhere by its own name.

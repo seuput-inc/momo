@@ -42,3 +42,17 @@ export function roomMembers(room: Members, bots: readonly Bot[]): (RoomMember & 
 		return room.roster?.find(member => member.id === id) ?? [];
 	});
 }
+
+/**
+ * The computer the bot `id` that wrote in the group is on (none: this one): a member's as `members` (`roomMembers`)
+ * say, that of one which left as this window lists it, else the group's own.
+ */
+export function authorDevice(
+	room: RoomRef,
+	members: readonly RoomMember[],
+	bots: readonly Bot[],
+	id: string,
+): string | undefined {
+	const author = members.find(member => member.id === id) ?? bots.find(bot => bot.id === id);
+	return author ? author.device : room.device;
+}

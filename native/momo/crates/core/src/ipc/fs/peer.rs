@@ -144,9 +144,10 @@ impl<'a> Transfer<'a> {
             return Ok(None);
         };
         let Self { device, tab, .. } = *self;
-        if tab == super::ROOMS_TAB {
-            // No tab of a window: the host's own check says what is read, and an unpaired one is not asked.
-            let cwd = String::new();
+        if super::files_tab(tab) {
+            // No tab of a window: the host's own check says what is read, and an unpaired one is not asked. The name
+            // stands for the folder, so what is kept of two bots' files of one name stays apart.
+            let cwd = tab.to_owned();
             return Ok(Some(Peer { device, tab, cwd }));
         }
         Ok(

@@ -117,6 +117,23 @@ describe("markdown images", () => {
 			path: "C:\\Users\\me\\my shot.png",
 		});
 	});
+
+	it("keeps every separator of a Windows path, also before what Markdown escapes", () => {
+		const shot = "C:\\Users\\me\\.momo\\_shots\\-1\\#2.png";
+		for (const written of [
+			`![shot](${shot})`,
+			`![shot](<${shot}>)`,
+			`![shot](${shot} "title")`,
+			`![shot][a]\n\n[a]: ${shot}`,
+		])
+			expect(render(written), written).toContain(`>${shot}<`);
+		expect(render("[report](C:\\Users\\me\\.momo\\report.pdf)")).toContain(
+			'href="file:///C:/Users/me/.momo/report.pdf"',
+		);
+		// Separators written as escapes, and any other destination, are read as Markdown reads them.
+		expect(render("![shot](C:\\\\Users\\\\.momo\\\\shot.png)")).toContain(">C:\\Users\\.momo\\shot.png<");
+		expect(render("![shot](out/a\\_b.png)")).toContain(">out/a_b.png<");
+	});
 });
 
 // #380: `**Title**⏎![shot](a.png)` put a large picture to the right of its title, since the thumbnail button is an
