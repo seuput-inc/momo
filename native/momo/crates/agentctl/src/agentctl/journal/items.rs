@@ -426,6 +426,19 @@ impl ItemRecord {
         is_open(&self.status)
     }
 
+    /// The newest event by which the owner answered a question, and by which the bot closed one itself; 0 for none.
+    pub fn questions_closed(&self) -> (u64, u64) {
+        let newest = |kinds: &[&str]| {
+            let events = self.events.iter();
+            let closed = events.filter(|event| kinds.contains(&event.kind.as_str()));
+            closed.map(|event| event.id).max().unwrap_or(0)
+        };
+        (
+            newest(&["answered"]),
+            newest(&["withdrawn", "self_decided"]),
+        )
+    }
+
     /// Whether it is snoozed at `now` (epoch ms).
     pub fn snoozed(&self, now: f64) -> bool {
         self.is_open()

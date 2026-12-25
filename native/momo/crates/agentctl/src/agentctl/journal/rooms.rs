@@ -5,6 +5,9 @@
 //! A post records which members it asked to reply (`turns`) and how each one went. A member answers in a chat of its
 //! own for this room (`threads`), never its home chat; `seen` says up to which post that chat has been shown the room.
 //!
+//! A member's question to the owner goes to the group's leader first, as a post of that member (`review`). `reviews` says
+//! which questions the room has dealt with, in the same record as the posts: one write holds both, so none goes twice.
+//!
 //! The files of the owner's posts lie in `<userData>/room-files/<room>/<uuid>/<name>`, out of the upload store, whose
 //! files last a day; each goes with its post.
 
@@ -107,6 +110,31 @@ pub struct RoomMessage {
     /// The `seq` of the post its chain began with (its own for the owner's); 0 on a post from before chains.
     #[serde(skip_serializing_if = "is_none_seq")]
     pub root: u64,
+    /// The member's question to the owner that this post brings to the leader (`work/room_reviews.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<RoomReview>,
+}
+
+/// The question an item of the post's author waits on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RoomReview {
+    /// The item's id.
+    pub item: String,
+    pub number: u32,
+    /// The question's id (`ItemQuestion.id`).
+    pub question: u64,
+}
+
+/// What a room did with the questions of one item.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemReviews {
+    /// The newest question it dealt with, whether or not the leader got it. Only a newer one is new.
+    pub last: u64,
+    /// Those the leader got, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<u64>,
 }
 
 fn is_none_seq(value: &u64) -> bool {
@@ -135,6 +163,10 @@ pub struct RoomRecord {
     pub owner_seen: Option<u64>,
     /// Per member (bot id): its chat for this room, made on its first question on the computer the bot is on.
     pub threads: BTreeMap<String, String>,
+    /// Per member (bot id), then per item id: the questions dealt with. A member without an entry is new: what it asks
+    /// at that moment stays with the owner.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviews: BTreeMap<String, BTreeMap<String, ItemReviews>>,
 }
 
 impl RoomRecord {
@@ -223,6 +255,7 @@ impl RoomRecord {
         self.members.retain(|member| member != bot);
         self.seen.remove(bot);
         self.threads.remove(bot);
+        self.reviews.remove(bot);
         for turn in self.open_turns_mut(Some(bot)) {
             turn.state = "stopped".to_owned();
         }

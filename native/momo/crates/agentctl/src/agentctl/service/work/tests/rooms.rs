@@ -3,6 +3,7 @@
 mod files;
 mod model;
 mod paired;
+mod reviews;
 mod shared;
 
 use std::collections::BTreeMap;

@@ -88,7 +88,7 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 /// An ask as plain words (Orca's `botItemAskText`): the words around it, then each question and its quick replies.
-fn ask_words(context: &str, decisions: &[ItemDecision]) -> String {
+pub(super) fn ask_words(context: &str, decisions: &[ItemDecision]) -> String {
     let several = decisions.len() > 1;
     let parts = decisions.iter().enumerate().map(|(at, decision)| {
         let head = if several {

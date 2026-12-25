@@ -249,6 +249,8 @@ struct Feed {
 pub struct HostCopy {
     pub name: String,
     pub online: bool,
+    /// Its rows were read since its link came up: until then they are what it had when it went away.
+    heard: bool,
     version: String,
     rows: Rows,
     feed: Option<Feed>,
@@ -290,6 +292,7 @@ impl Copies {
                     HostCopy {
                         name: text("name")?,
                         online: false,
+                        heard: false,
                         version: text("version")?,
                         rows: Rows::of(entry.get("state")?),
                         feed,
@@ -441,6 +444,7 @@ impl Copies {
         let Some(change) = change else {
             if let Some(copy) = self.hosts.get_mut(device) {
                 copy.name = name.to_owned();
+                copy.heard &= online && copy.online;
                 copy.online = online;
                 if !online && copy.feed_dirty {
                     copy.feed_dirty = false;
@@ -460,12 +464,14 @@ impl Copies {
                 if let Some(copy) = self.hosts.get_mut(device) {
                     copy.name = name.to_owned();
                     copy.online = online;
+                    copy.heard = online;
                 }
                 return true;
             }
             let copy = self.hosts.entry(device.to_owned()).or_default();
             copy.name = name.to_owned();
             copy.online = online;
+            copy.heard = online;
             copy.version = version.to_owned();
             copy.rows = Rows::of(state);
             if change["legacyOnly"] == true {
@@ -499,6 +505,7 @@ impl Copies {
         copy.version = version.to_owned();
         copy.name = name.to_owned();
         copy.online = online;
+        copy.heard = online;
         self.save();
         true
     }
@@ -522,6 +529,7 @@ impl Copies {
                 let copy = self.hosts.entry(device.to_owned()).or_default();
                 copy.name = name.to_owned();
                 copy.online = online;
+                copy.heard = online;
                 copy.rows.bots = rows_of(reply.get("bots"), Kind::Bots);
                 copy.rooms = super::rooms_shared::from_host(reply.get("rooms"), device);
                 copy.feed = Some(Feed {
@@ -543,6 +551,7 @@ impl Copies {
                     return false;
                 }
                 copy.online = online;
+                copy.heard = online;
                 if version != feed.version {
                     let (Some(remove), Some(set)) =
                         (reply["remove"].as_array(), reply["set"].as_array())
@@ -640,6 +649,18 @@ impl Copies {
             let (_, bot) = copy.rows.bots.iter().find(|(known, _)| known == id)?;
             Some((device.clone(), bot["name"].as_str()?.to_owned()))
         })
+    }
+
+    /// The rows of the open items the bot `bot` has on `device`, as that host shows them now. None while it is away, or
+    /// has not been read since it came back.
+    pub fn open_items(&self, device: &str, bot: &str) -> Option<Vec<Value>> {
+        let copy = self.host(device).filter(|copy| copy.online && copy.heard)?;
+        let rows: Vec<&Value> = match &copy.feed {
+            Some(feed) => feed.open.values().collect(),
+            None => copy.rows.items.iter().map(|(_, row)| row).collect(),
+        };
+        let of_bot = rows.into_iter().filter(|row| row["bot"] == bot);
+        Some(of_bot.cloned().collect())
     }
 
     /// The copy of paired host `device`.

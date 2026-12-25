@@ -223,6 +223,8 @@ impl AgentControl {
     pub(super) fn rooms_view(&self) -> Value {
         let mut rooms = self.rooms().all().to_vec();
         for room in &mut rooms {
+            // Only this computer's own look at them, and it grows.
+            room.reviews.clear();
             let now: Vec<(String, String)> = room
                 .threads
                 .keys()
@@ -301,7 +303,7 @@ impl AgentControl {
         Ok(())
     }
 
-    fn room_ask_all(&self, room_id: &str, asked: &[Member]) {
+    pub(super) fn room_ask_all(&self, room_id: &str, asked: &[Member]) {
         for member in asked {
             self.room_pump(room_id, &member.id);
         }
@@ -326,6 +328,11 @@ impl AgentControl {
         let _entry = gate.lock().await;
         while let Some((seq, member)) = self.room_waiting(room_id, bot) {
             let ask = RoomAsk::new(room_id, seq, bot);
+            if self.review_is_over(room_id, seq) {
+                self.room_end(&ask, "stopped", None);
+                self.bots_changed();
+                continue;
+            }
             let asked = match &member.device {
                 Some(device) => self.ask_remote(&ask, &member, device).await.map(|()| true),
                 None => self.ask_chat(&ask, &member).await,
@@ -857,6 +864,11 @@ impl AgentControl {
             .runs
             .get(ask)
             .is_some_and(|run| run.sent);
+        if !turn.delivered && !sent && self.review_is_over(&ask.room, ask.seq) {
+            self.room_end(ask, "stopped", None);
+            self.bots_changed();
+            return None;
+        }
         let busy = tab.as_ref().is_some_and(|tab| tab.busy);
         (turn.delivered || sent || !busy).then_some((turn, tab))
     }
@@ -1408,7 +1420,7 @@ fn hand_over(
         .collect()
 }
 
-fn turn_of(member: &Member, at: &str) -> RoomTurn {
+pub(super) fn turn_of(member: &Member, at: &str) -> RoomTurn {
     RoomTurn {
         bot: member.id.clone(),
         name: member.name.clone(),

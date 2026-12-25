@@ -1268,6 +1268,7 @@ impl AgentControl {
                 self.memory_pass().await;
             }
             self.settle_rooms().await;
+            self.review_questions();
             self.drain_item_mail().await;
             self.recover_queue().await;
             {
@@ -2476,6 +2477,9 @@ impl AgentControl {
         if applied && update["feed"]["kind"] != "delta" {
             // A group's member may be on no computer any more, or its host be back.
             self.schedule_rooms_settle();
+        }
+        if applied {
+            self.review_questions();
         }
         if applied && self.mem().legacy_bot_audience.0 {
             self.host

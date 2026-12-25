@@ -62,6 +62,10 @@ fn summary(item: &ItemRecord, after_number: Option<u32>) -> Value {
     );
     if let Some(q) = &item.question {
         row["question"] = json!(q);
+        // A paired group tells a new question from one its leader had by these (`work/room_reviews.rs`).
+        let (answered, decided) = item.questions_closed();
+        row["answeredLast"] = json!(answered);
+        row["decidedLast"] = json!(decided);
     }
     if let Some(wait) = &item.wait {
         row["wait"] = json!(wait);

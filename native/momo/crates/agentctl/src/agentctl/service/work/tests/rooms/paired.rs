@@ -83,7 +83,7 @@ impl Team {
     }
 
     /// `chat` runs a turn, posts `text` in the group and ends.
-    async fn answers(&self, chat: &str, text: &str) {
+    pub(super) async fn answers(&self, chat: &str, text: &str) {
         self.change_chat(chat, |chat| chat.busy = true);
         let post = json!({ "action": "post", "room": "Team", "text": text });
         self.tool(chat, post).await;
@@ -107,16 +107,16 @@ impl Team {
 }
 
 /// Two hosts, Mini with Rex and Sol and Desk with Uma, and the computer Mac without a bot of its own.
-struct Three {
-    mac: Team,
-    mini: Team,
-    desk: Team,
+pub(super) struct Three {
+    pub(super) mac: Team,
+    pub(super) mini: Team,
+    pub(super) desk: Team,
     /// The folders of Mini, Desk and Mac.
     roots: [Scratch; 3],
 }
 
 impl Three {
-    async fn new() -> Three {
+    pub(super) async fn new() -> Three {
         let roots = [Scratch::new(), Scratch::new(), Scratch::new()];
         let link = Link::default();
         let mini = computer(&roots[0], &link, "Mini", &["Rex", "Sol"]).await;
@@ -132,7 +132,7 @@ impl Three {
         three
     }
 
-    fn hear(&self) {
+    pub(super) fn hear(&self) {
         self.mac.hears("Mini", &self.mini, true);
         self.mac.hears("Desk", &self.desk, true);
     }
@@ -147,7 +147,7 @@ impl Three {
     }
 
     /// Waits for the question on the group's newest post to reach `name`: the chat it went to, and what it says.
-    async fn asked(&self, name: &str) -> (String, String) {
+    pub(super) async fn asked(&self, name: &str) -> (String, String) {
         let (host, id) = self.host(name);
         let mail = self.mac.mail(self.mac.last().seq, &id);
         let got = |host: &Team| {
@@ -167,7 +167,7 @@ impl Three {
     }
 
     /// `name` answers the question on the newest post with `text`, and its turn there ends.
-    async fn answer(&self, name: &str, text: &str) {
+    pub(super) async fn answer(&self, name: &str, text: &str) {
         let (chat, _) = self.asked(name).await;
         self.host(name).0.answers(&chat, text).await;
     }
