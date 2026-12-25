@@ -5,12 +5,12 @@
 use serde_json::{Map, Value, json};
 
 use super::routes::{ESCALATED_PREFIX, stop_settled};
-use super::state::{Ctx, Entry, R, owner_key};
+use super::state::{Ctx, Entry, Held, R, owner_key};
 use crate::server::Fault;
 
-/// The choice kept in answer logs, with the same field precedence as the page response. `label` is the question's: a
-/// form's fields are named, except where they or the label name a secret.
-fn describe_answer(frame: &Value, label: &str) -> String {
+/// The choice kept in answer logs, with the same field precedence as the page response. A form's fields are named only
+/// where neither they nor `held`, the form itself, ask for a secret: another session's agent reads this.
+fn describe_answer(frame: &Value, held: Option<&Held>) -> String {
     if frame["cancelled"] == true {
         return "dismissed".into();
     }
@@ -21,7 +21,7 @@ fn describe_answer(frame: &Value, label: &str) -> String {
         return if confirmed { "yes" } else { "no" }.into();
     }
     if frame["data"].is_object() {
-        let said = super::question_log::form_choice(&frame["data"], label);
+        let said = held.and_then(|held| super::question_log::form_choice(&frame["data"], held));
         return said.unwrap_or_else(|| "submitted".into());
     }
     let mut choices = Vec::new();
@@ -385,8 +385,7 @@ impl Ctx {
             frame["id"] = json!(id);
         }
         let id = id.to_string();
-        let label = ctx.with(|p| p.request_bodies.get(&id).map(|held| held.label.clone()));
-        let choice = describe_answer(&frame, label.as_deref().unwrap_or_default());
+        let choice = ctx.with(|p| describe_answer(&frame, p.request_bodies.get(&id)));
         // Capture the sender before yielding. A replacement can reuse the same tab and request id.
         let native = ctx.out.id() == super::DESKTOP;
         let peer = native
@@ -831,23 +830,8 @@ async fn late_desktop_answer_requires_the_same_live_tab_and_a_viewer() {
     }
 }
 
-/// #1040: a bot that passed a form on was told "The owner answered …: ." with nothing after the colon.
 #[test]
-fn a_forms_answer_says_what_was_chosen_and_never_a_secret() {
-    let said = |data: Value, label: &str| describe_answer(&json!({"data":data}), label);
-    assert_eq!(said(json!({"color":"blue"}), "Pick"), "color: blue");
-    assert_eq!(
-        said(json!({"name":"Sam","password":"hunter2"}), "Sign in"),
-        "name: Sam"
-    );
-    assert_eq!(said(json!({"password":"hunter2"}), "Sign in"), "submitted");
-    assert_eq!(
-        said(json!({"value":"hunter2"}), "Your password"),
-        "submitted"
-    );
-    assert_eq!(said(json!({}), "Pick"), "submitted");
-    assert_eq!(
-        describe_answer(&json!({"cancelled":true,"data":{"color":"blue"}}), "Pick"),
-        "dismissed"
-    );
+fn a_dismissed_form_says_so_whatever_it_held() {
+    let frame = json!({"cancelled":true,"data":{"color":"blue"}});
+    assert_eq!(describe_answer(&frame, None), "dismissed");
 }

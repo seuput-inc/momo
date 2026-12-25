@@ -95,13 +95,16 @@ pub fn read_desktop(profile: &Path, device: &str) -> Result<Value, Fault> {
         .unwrap_or_default())
 }
 
-/// The paired devices with tabs to give back at launch.
+/// The paired devices with tabs to give back at launch: never one whose cookie would be refused as expired. Its layout
+/// and pairing stay until it next asks, so a wrong clock at launch loses nothing.
 pub fn restorable(profile: &Path) -> Result<Vec<String>, Fault> {
-    Ok(kept_layouts(profile)?
-        .as_object()
+    let layouts = kept_layouts(profile)?;
+    let now = super::now_ms();
+    Ok(FileDevices::open(profile)
+        .devices()
         .into_iter()
-        .flat_map(Map::keys)
-        .cloned()
+        .filter(|device| !device.expired(now) && layouts.get(&device.device_id).is_some())
+        .map(|device| device.device_id)
         .collect())
 }
 

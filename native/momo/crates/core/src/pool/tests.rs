@@ -3372,6 +3372,105 @@ async fn a_bot_s_question_waits_off_the_owner_s_windows_and_shows_in_its_chat_on
     );
 }
 
+/// #1040: the bot that passed a form on hears what the owner chose, and never what was typed at a form for a secret: the
+/// words that say so are often only in the form's text, its field being called `value`.
+#[tokio::test]
+async fn a_bot_hears_the_answer_of_a_form_it_passed_on_but_never_a_secret() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("work", 1, None, false).await;
+    main.acquire("chat", 2, None, false).await;
+    main.call(
+        "delegatedPrompt",
+        json!({"tab": "work", "text": bot_run()[1]["message"]["text"]}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "work", "event": "events", "payload": bot_run()}),
+    )
+    .await;
+    let typed = || json!({"value": "482913"});
+    let cases = [
+        (
+            r#"<form><p>인증 코드</p><input name="value"></form>"#,
+            typed(),
+            "submitted",
+        ),
+        (
+            r#"<form><p>인증 <b>코드</b></p><input name="value"></form>"#,
+            typed(),
+            "submitted",
+        ),
+        (
+            r#"<form><p>pass<b>word</b></p><input name="value"></form>"#,
+            typed(),
+            "submitted",
+        ),
+        (
+            r#"<form><p>API&nbsp;key</p><input name="value"></form>"#,
+            typed(),
+            "submitted",
+        ),
+        (
+            r#"<form><p>&#51064;증 코드</p><input name="value"></form>"#,
+            typed(),
+            "submitted",
+        ),
+        (
+            r#"<form><input name="value" type="password"></form>"#,
+            typed(),
+            "submitted",
+        ),
+        (
+            r#"<form><input name="value" placeholder="Token"></form>"#,
+            typed(),
+            "submitted",
+        ),
+        (
+            "<form></form>",
+            json!({"name": "Sam", "password": "hunter2"}),
+            "name: Sam",
+        ),
+        ("<form></form>", json!({"password": "hunter2"}), "submitted"),
+        ("<form></form>", json!({}), "submitted"),
+        // What an A2UI surface asked is not in its form.
+        (
+            r#"<form><textarea name="a2ui_answer"></textarea></form>"#,
+            json!({"a2ui_answer": r#"{"name":"send","context":{"value":"482913"}}"#}),
+            "submitted",
+        ),
+        (
+            r#"<form><p>색상을 골라 주세요</p><input name="value"></form>"#,
+            json!({"value": "blue"}),
+            "value: blue",
+        ),
+    ];
+    for (at, (html, data, heard)) in cases.into_iter().enumerate() {
+        let id = format!("f{at}");
+        let request =
+            json!({"type": "extension_ui_request", "id": id, "method": "form", "html": html});
+        main.call("feed", ask_feed("work", &request)).await;
+        main.call(
+            "routeAsk",
+            json!({"tab": "work", "id": id, "chat": "chat", "escalate": true}),
+        )
+        .await;
+        let shown = format!("momo-escalated:{id}");
+        main.call(
+            "routeSideChannel",
+            json!({"token": at + 1, "id": shown, "tab": "chat", "responder": 2,
+                "frame": {"type": "extension_ui_response", "id": shown, "data": data}}),
+        )
+        .await;
+        for _ in 0..10 {
+            main.call("size", json!({})).await;
+        }
+        let closed = activities(&main, "askClosed");
+        assert_eq!(closed.len(), at + 1, "{html}");
+        assert_eq!(closed[at]["answered"]["choice"], heard, "{html}");
+    }
+}
+
 #[tokio::test]
 async fn the_owner_s_own_run_and_a_bot_message_that_only_joined_it_keep_today_s_card() {
     let mut main = Main::start(opts()).await;

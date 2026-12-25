@@ -3,6 +3,7 @@
 //! this computer's own tab (a paired host's is that host's), never a sign-in's own traffic, nor one the bot that asked
 //! for the work holds.
 
+use momo_base::web_peek::decode_entities;
 use serde_json::Value;
 
 use super::routes::ESCALATED_PREFIX;
@@ -130,9 +131,50 @@ fn form_words(data: &Value) -> String {
     }
 }
 
-/// What a form's answer says of itself, or nothing where it holds nothing to show or `label` asks for a secret.
-pub(super) fn form_choice(data: &Value, label: &str) -> Option<String> {
-    Some(form_words(data)).filter(|said| !said.is_empty() && !names_secret(label))
+/// `html` without its tags, `gap` where each stood.
+fn without_tags(html: &str, gap: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => {
+                tag = true;
+                out.push_str(gap);
+            }
+            '>' if tag => tag = false,
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether a form asks for a secret, by its headline or anywhere in its HTML: the text a person reads, whole or split
+/// by tags, and the attributes (`type`, `placeholder`, `aria-label`). A field's own name often says nothing (`value`).
+fn form_asks_secret(held: &Held) -> bool {
+    let html = held.request["html"].as_str().unwrap_or_default();
+    names_secret(&held.label)
+        || [
+            html.to_owned(),
+            without_tags(html, " "),
+            without_tags(html, ""),
+        ]
+        .iter()
+        .any(|text| names_secret(&decode_entities(text)))
+}
+
+/// What a form's answer says of itself, or nothing where it holds nothing to show or the form asks for a secret.
+fn form_answer(data: &Value, held: &Held) -> Option<String> {
+    Some(form_words(data)).filter(|said| !said.is_empty() && !form_asks_secret(held))
+}
+
+/// `form_answer` for the sessions told how the question closed. An A2UI surface's words are not in its marker form, so
+/// what it asked for is unknown here and its answer is not repeated.
+pub(super) fn form_choice(data: &Value, held: &Held) -> Option<String> {
+    data.get("a2ui_answer")
+        .is_none()
+        .then(|| form_answer(data, held))
+        .flatten()
 }
 
 /// How `frame` answered `held`, into `entry`. What was typed at a question for a secret is never kept, only the choices
@@ -200,7 +242,7 @@ fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
             entry.answers = each;
         }
     } else if frame["data"].is_object() {
-        entry.answer = form_choice(&frame["data"], &entry.question.text);
+        entry.answer = form_answer(&frame["data"], held);
     }
 }
 
@@ -536,6 +578,20 @@ mod tests {
         );
         let frame = json!({"id":"q1","data":{"value":"blue horse"}});
         assert_eq!(entry(&ctx, Some(&frame), "owner").unwrap().answer, None);
+        // The form may say it only in its own text.
+        let mut form = json!({"id":"q1","method":"form",
+            "html":"<form><p>인증 코드</p><input name=\"value\"></form>"});
+        hold(&ctx, &form, false, "");
+        assert_eq!(entry(&ctx, Some(&frame), "owner").unwrap().answer, None);
+        form["html"] = json!("<form><p>Name the horse</p><input name=\"value\"></form>");
+        hold(&ctx, &form, false, "");
+        assert_eq!(
+            entry(&ctx, Some(&frame), "owner")
+                .unwrap()
+                .answer
+                .as_deref(),
+            Some("value: blue horse")
+        );
     }
 
     #[tokio::test]

@@ -969,7 +969,8 @@ mod peer_tests {
     }
 
     /// The phone's tabs are open on this computer from its launch, not from the phone's next visit: an agent can close
-    /// one meanwhile, and an interrupted turn goes on in its own tab.
+    /// one meanwhile, and an interrupted turn goes on in its own tab. A device whose cookie has expired gets none: its
+    /// tabs would start their agents for nobody.
     #[tokio::test]
     async fn a_paired_pages_tabs_come_back_at_launch_without_the_page() {
         const CHILD: &str = "MOMO_TEST_RESTORED_PAGE";
@@ -995,12 +996,18 @@ mod peer_tests {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         crate::server::registry();
         let profile = home.path();
-        let device = json!({"deviceId":"phone","name":"n","userAgent":"u","tailscaleLogin":null,"nodeId":null,
-            "secretSha256":crate::sha256_hex(b"secret"),"publicKeyJwk":null,"grants":["workspace"],"uiPrefs":{},
-            "createdAt":1});
+        let now = momo_base::clock::now_ms();
+        let device = |id: &str, paired_days: u64, seen_days: u64| {
+            let ago = |days: u64| now - days * 24 * 60 * 60 * 1000;
+            json!({"deviceId":id,"name":"n","userAgent":"u","tailscaleLogin":null,"nodeId":null,
+                "secretSha256":crate::sha256_hex(b"secret"),"publicKeyJwk":null,"grants":["workspace"],"uiPrefs":{},
+                "createdAt":ago(paired_days),"lastSeenAt":ago(seen_days)})
+        };
         std::fs::write(
             profile.join("web-devices.json"),
-            json!({"v":2,"devices":[device]}).to_string(),
+            json!({"v":2,"devices":[
+                device("away", 40, 15), device("old", 91, 0), device("phone", 40, 13)]})
+            .to_string(),
         )
         .unwrap();
         let layout = |title: &str| {
@@ -1010,7 +1017,8 @@ mod peer_tests {
         crate::prefs::set(
             &profile.join("prefs.json").to_string_lossy(),
             "webTabLayouts",
-            json!({"phone":layout("Child waits"),"removed":layout("Not paired")}),
+            json!({"away":layout("Not seen for 15 days"),"old":layout("Paired 91 days ago"),
+                "phone":layout("Child waits"),"removed":layout("Not paired")}),
         )
         .unwrap();
         let (events, frames, rx) = Events::capture();

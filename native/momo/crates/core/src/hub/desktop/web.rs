@@ -355,8 +355,8 @@ impl Services {
         win
     }
 
-    /// The tabs of every device still paired come back at launch, connected or not: an agent can close one, and an
-    /// interrupted turn goes on in its own tab.
+    /// The tabs of every device still paired and not expired come back at launch, connected or not: an agent can close
+    /// one, and an interrupted turn goes on in its own tab.
     async fn restore_devices(&self) {
         let _register = self.web.registration.lock().await;
         let devices = match crate::web::layouts::restorable(&self.profile) {
