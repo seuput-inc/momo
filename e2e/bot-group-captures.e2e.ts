@@ -6,7 +6,7 @@
  * order, a long post between bots folded and whole, the group's model, one member's items; 1440×900 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
  * `MOMO_BOT_GROUP_SHOTS` also gets the busy group's one line of counts and its tab beside a session's and an idle
  * group's (#1034, `busy-*`), and what bots write to each other (`&groups=talk`, #1037, `talk-*`): one line while it is
- * written, three once posted, and opened.
+ * written, two once posted, and opened.
  * Behaviour is covered by `BotRoom.test.tsx` and `service/work/tests/rooms.rs`.
  */
 import * as fs from "node:fs/promises";
@@ -366,10 +366,10 @@ for (const theme of ["light", "dark"] as const)
 				// What Rex tells the owner is whole; a short post has nothing to open.
 				await expect(room.locator('[data-bot-room-live="rex"] [data-bot-room-aside]')).toHaveCount(0);
 				await expect(room.locator('[data-bot-room-post="3"] [data-bot-room-fold]')).toHaveCount(0);
-				expect(await rows(2)).toBe(3);
+				expect(await rows(2)).toBe(2);
 				await shot("writing");
 				await post();
-				expect(await rows(4)).toBe(3);
+				expect(await rows(4)).toBe(2);
 				await shot("posted");
 
 				// A press anywhere on the line opens it, the keyboard stays on its button, and its post stays open.

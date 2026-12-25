@@ -980,14 +980,14 @@ describe("whom a post is for", () => {
 		await say([
 			post(1, "owner", long, [turn("ada", "replied")]),
 			post(2, "ada", long, [turn("rex", "replied")]),
-			post(3, "rex", "one\ntwo\nthree", [turn("ada", "replied")]),
+			post(3, "rex", "one\ntwo", [turn("ada", "replied")]),
 			post(4, "ada", long),
+			post(5, "rex", "one\ntwo\nthree", [turn("ada", "replied")]),
 		]);
-		const aside = $$("[data-bot-room-aside]").map(entry =>
-			entry.closest("[data-bot-room-post]")?.getAttribute("data-bot-room-post"),
-		);
-		expect(aside).toEqual(["2", "3"]);
-		expect($$("[data-bot-room-fold]")).toHaveLength(1);
+		const posts = (inside: string) =>
+			$$(inside).map(entry => entry.closest("[data-bot-room-post]")?.getAttribute("data-bot-room-post"));
+		expect(posts("[data-bot-room-aside]")).toEqual(["2", "3", "5"]);
+		expect(posts("[data-bot-room-fold]")).toEqual(["2", "5"]);
 		const fold = () => $('[data-bot-room-post="2"] [data-folded]');
 		expect(fold()).not.toBeNull();
 		await click(button("Show more"));
@@ -1031,7 +1031,7 @@ describe("what a bot is still writing", () => {
 	const to = (id: string) => row(id)?.querySelector("[data-bot-room-to]")?.textContent;
 	const ownerAsks = (state: RoomTurn["state"]) => by(1, "owner", "go", 1, [turn("ada", state)]);
 
-	it("is one line once it calls a bot, and three once it is posted", async () => {
+	it("is one line once it calls a bot, and two once it is posted", async () => {
 		await show([ownerAsks("asked")]);
 		await writes("ada", LONG);
 		expect(line("ada")).toBe("@Rex look one two three four");
@@ -1042,7 +1042,7 @@ describe("what a bot is still writing", () => {
 		expect($('[data-bot-room-post="2"] [data-folded]')).not.toBeNull();
 	});
 
-	it("has Show more on its third line, Show less under its words, and neither when it is short", async () => {
+	it("has Show more on its second line, Show less under its words, and neither when it is short", async () => {
 		const posted = (text: string) => [ownerAsks("replied"), by(2, "ada", text, 1, [turn("rex", "asked")])];
 		await show(posted(LONG));
 		const toggle = () => $('[data-bot-room-post="2"] [data-bot-room-fold]');
@@ -1058,7 +1058,7 @@ describe("what a bot is still writing", () => {
 		await click(toggle());
 		expect(toggle()?.closest(".omp-room-more")).not.toBeNull();
 		await draw(null);
-		await show(posted("@Rex look\n\none\n\ntwo"));
+		await show(posted("@Rex look\n\none"));
 		expect($('[data-bot-room-post="2"] [data-bot-room-aside]')).not.toBeNull();
 		expect(toggle()).toBeNull();
 	});
