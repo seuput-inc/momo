@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { exitApp, launchApp, recordsOfType, sessionRow } from "./harness";
-import { openWorkBoard, workBoardPanel } from "./work-rail";
+import { openWorkBoardZone } from "./work-rail";
 
 // Two sessions in one checkout (src/main/checkout-peers.ts, bridge modes/checkout-peers.ts): main tells each about
 // the other, one agent's `git add -A` is refused by the guard and it stages its own file by name, the other session's
@@ -186,8 +186,8 @@ test("an edit of a file the other session changed carries the overlap notice onc
 	// (open by itself on this wide window) closed first.
 	await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:todo" }), second);
 	await page.setViewportSize({ width: 1600, height: 900 });
-	await openWorkBoard(page);
-	const board = workBoardPanel(page);
+	// The board opens on a summary, one folded line a zone: the peers' own row is in Current work.
+	const board = await openWorkBoardZone(page, "current");
 	const peers = board.locator("[data-board-session='peers']");
 	await expect(peers).toContainText("1 session in this checkout · 2 shared files", { timeout: 15_000 });
 	await peers.click();

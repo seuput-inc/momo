@@ -160,6 +160,12 @@ export interface ServeProxyOptions {
 	 * page the device cookie under a plain name without `Secure` and gives the app its real name back.
 	 */
 	plainCookie?: boolean;
+	/**
+	 * Playwright's WebKit on Windows gives a `<video>`'s address to the system's media stack, which asks for it without
+	 * the page's cookies: the host rightly answers 401 (run 51797437685) and nothing plays. An iPhone's WebKit, and
+	 * Playwright's on macOS, send them. A `/blob/` read that comes with no cookie gets the page's here, and the log says so.
+	 */
+	mediaWithoutCookies?: boolean;
 	/** Shape the traffic like this link (unset: loopback speed). `setLink` changes it later. */
 	link?: LinkProfile;
 }
@@ -202,6 +208,9 @@ export class ServeProxy {
 	readonly #login: string;
 	readonly #address: string;
 	readonly #plainCookie: boolean;
+	readonly #mediaWithoutCookies: boolean;
+	/** The cookies the page last sent, for its media stack's reads (`mediaWithoutCookies`). */
+	#pageCookie: string | undefined;
 	readonly #sockets = new Set<net.Socket>();
 	readonly #down = new LinkPipe();
 	readonly #up = new LinkPipe();
@@ -252,6 +261,7 @@ export class ServeProxy {
 		this.#login = login;
 		this.#address = address;
 		this.#plainCookie = options.plainCookie === true;
+		this.#mediaWithoutCookies = options.mediaWithoutCookies === true;
 		this.#link = options.link;
 	}
 
@@ -368,6 +378,15 @@ export class ServeProxy {
 		headers["x-forwarded-for"] = this.#address;
 		if (this.#plainCookie && typeof headers.cookie === "string") {
 			headers.cookie = headers.cookie.replaceAll(`${PLAIN_COOKIE}=`, `${DEVICE_COOKIE}=`);
+		}
+		if (this.#mediaWithoutCookies) {
+			if (typeof headers.cookie === "string") this.#pageCookie = headers.cookie;
+			else if (this.#pageCookie && req.method === "GET" && req.url?.startsWith("/blob/")) {
+				headers.cookie = this.#pageCookie;
+				this.#note(
+					`no cookie on ${req.url} (${req.headers["user-agent"] ?? "no user agent"}): the page's was added`,
+				);
+			}
 		}
 		return headers;
 	}

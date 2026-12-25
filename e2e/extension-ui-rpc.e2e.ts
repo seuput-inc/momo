@@ -175,8 +175,14 @@ for (const language of variants(["en", "ko"] as const))
 				await page.locator(".omp-composer-input").fill("/collab");
 				await expect(page.locator(".omp-composer-input")).toHaveAttribute("aria-expanded", "true");
 				await page.locator(".omp-composer-input").fill("");
-				for (const command of ["/collab start", "/join https://relay.example/s/1", "/leave", "/record"]) {
+				for (const command of ["/collab start", "/join https://relay.example/s/1"]) await submit(page, command);
+				// A bare name has its completion menu open: the first Enter picks the row, the second submits.
+				const composer = page.locator(".omp-composer-input");
+				for (const command of ["/leave", "/record"]) {
 					await submit(page, command);
+					await expect(composer).toHaveValue(`${command} `);
+					await expect(composer).not.toHaveAttribute("aria-expanded", "true");
+					await composer.press("Enter");
 				}
 				await expect(page.getByText(text.collab).first()).toBeVisible();
 				await expect(page.getByText(text.record).first()).toBeVisible();

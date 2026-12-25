@@ -30,6 +30,7 @@ test.beforeEach(async () => {
 	folder = path.join(profile, BOTS_FOLDER, "rex");
 	await fs.mkdir(folder, { recursive: true });
 	closed = path.join(agent, "sessions", "fixture", "2026-11-01_closed-chat.jsonl");
+	await fs.mkdir(path.dirname(closed), { recursive: true });
 	await fs.writeFile(
 		path.join(desktop, "bots.json"),
 		JSON.stringify([{ id: "bot-rex", name: "Rex", folder, sessions: [closed] }]),

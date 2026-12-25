@@ -937,11 +937,12 @@ test.describe("on a paired device", () => {
 		expect(usageThere.isError, usageThere.text).toBe(false);
 		expect(usageThere.text).toContain("anthropic");
 		expect(usageHere.text).not.toContain("anthropic");
-		const rotate = await action("orchestration.set", { rotateOnUsageLimit: true, device: "PC-B" });
-		expect(rotate.isError, rotate.text).toBe(false);
-		const rotation = "Switch to another account on a usage limit: ";
-		expect((await action("orchestration.get", { device: "PC-B" })).text).toContain(`${rotation}on`);
-		expect((await action("orchestration.get")).text).toContain(`${rotation}off`);
+		// Automatic fallback, off by default: account rotation is always on, so it no longer tells the two apart.
+		const changed = await action("orchestration.set", { fallback: true, device: "PC-B" });
+		expect(changed.isError, changed.text).toBe(false);
+		const fallback = "Automatic fallback: ";
+		expect((await action("orchestration.get", { device: "PC-B" })).text).toContain(`${fallback}on;`);
+		expect((await action("orchestration.get")).text).toContain(`${fallback}off;`);
 
 		// 6. No session open on the device: each action opens one there for the call and deletes it after.
 		expect((await call("momo_session_stop", { session: there, close: true })).isError).toBe(false);

@@ -295,6 +295,12 @@ test("a session's row says the same on this computer, a paired computer and the 
 						timeout: 1000,
 					});
 				}).toPass({ timeout: 30_000 });
+				// B works in a session of its own too, so closing its view below leaves it a tab: a start tab nobody wrote to
+				// goes as the view opens, and closing the last tab closes the window.
+				const own = (await tabsOf(b)).find(tab => tab.active)?.tabId ?? "";
+				expect(own).not.toBe("");
+				await runCommand(b, own, { type: "prompt", message: "B's own work" });
+				await answered(b, own);
 				await b.locator(`${paired.scope} [data-device-session=${cssString(row.path)}]`).click();
 				const focused = () =>
 					b.evaluate(

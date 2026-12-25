@@ -404,8 +404,12 @@ test("a reload mid-sign-in leaves no chat card and the panel shows the sign-in a
 	const { app, page, record, errors, root, opened } = await launch("en", "light");
 	try {
 		await startAgentSignIn(page, record);
-		await expect(page.locator("[data-login-panel] [data-login-progress]")).toBeVisible();
-		await expect.poll(opened).toHaveLength(1);
+		const panel = page.locator("[data-login-panel]");
+		await expect(panel.locator("[data-login-progress]")).toBeVisible();
+		// A sign-in the page only takes over (an agent's, or its own from before a reload) opens no browser by itself:
+		// the panel offers the page. The person's own opens it once (the smoke test above).
+		await expect(panel.getByRole("button", { name: en["providerList.login.openBrowser"] })).toBeVisible();
+		expect(await opened()).toEqual([]);
 		await page.keyboard.press("Escape");
 		await reloadMidSignIn(page);
 		await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
@@ -420,11 +424,11 @@ test("a reload mid-sign-in leaves no chat card and the panel shows the sign-in a
 		await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
 
 		// The browser half still reaches the callback server of the login that survived the reload.
-		// The sign-in already opened the browser once by itself; the button reopens the same page.
-		await expect.poll(opened).toHaveLength(1);
+		expect(await opened(), "The reload opened no browser").toEqual([]);
 		await anthropic.getByRole("button", { name: en["providerList.login.openBrowser"] }).click();
-		await expect.poll(opened).toHaveLength(2);
-		const launchUrl = (await opened()).at(-1);
+		await expect.poll(opened).toHaveLength(1);
+		const [launchUrl] = await opened();
+		expect(launchUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/launch$/);
 		expect(await finishInBrowser(launchUrl ?? "", { code: "abc" })).toBe(200);
 
 		await expect(page.getByText(tr("en", "providers.loginSuccess", { provider: "Claude" }))).toBeVisible();

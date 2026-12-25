@@ -337,8 +337,10 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 		// that read as the app having stopped), each held by lib/cue-clock.ts: running, playback rate 0, moved by the
 		// clock every CUE_STEP_MS.
 		expect(await probeLoops(page)).toEqual(LOOPS);
-		// Keep the Animation objects in the page. Only preparation may retry while animationstart
-		// hands the loops to the clock. A later change of membership must never erase a bad step.
+		// Keep the Animation objects in the page. A loop runs at its own pace from its mount until its animationstart
+		// hands it to the clock (a frame), and the sidebar row's arc and light mount a moment after the composer's cue: so
+		// the loops to measure are the very ones the wait saw held. A second read after the wait met new ones in between.
+		// Only that wait may retry. A later change of membership must never erase a bad step.
 		const read = await page.evaluateHandle(
 			classes => () => {
 				const running = new Set(
@@ -360,17 +362,25 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 			LOOPS,
 		);
 		try {
-			await expect
-				.poll(() => read.evaluate(snapshot => [...snapshot().running].every(loop => loop.playbackRate === 0)))
-				.toBe(true);
 			const failures = await read.evaluate(async snapshot => {
-				const first = snapshot();
-				const times = new Map([...first.running].map(loop => [loop, Number(loop.currentTime)]));
 				const problems: string[] = [];
 				const name = (loop: Animation) => (loop instanceof CSSAnimation ? loop.animationName : loop.id);
-				for (const loop of first.running) {
-					if (loop.playbackRate !== 0) problems.push(`${name(loop)} initial rate ${loop.playbackRate}`);
-				}
+				/** The loops of the first look that finds every one held; what is still at its own pace after 5 s is named. */
+				const allHeld = async (when: string) => {
+					const until = performance.now() + 5000;
+					for (;;) {
+						const seen = snapshot();
+						const loose = [...seen.running].filter(loop => loop.playbackRate !== 0);
+						if (loose.length === 0) return seen;
+						if (performance.now() > until) {
+							for (const loop of loose) problems.push(`${name(loop)} ${when} rate ${loop.playbackRate}`);
+							return seen;
+						}
+						await new Promise(resolve => setTimeout(resolve, 20));
+					}
+				};
+				const first = await allHeld("initial");
+				const times = new Map([...first.running].map(loop => [loop, Number(loop.currentTime)]));
 				await new Promise(resolve => setTimeout(resolve, 350));
 				const later = snapshot();
 				// A title can appear or leave during the sample. Check every loop present at both ends.
@@ -384,6 +394,8 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 				first.probes.forEach((loop, i) => {
 					if (later.probes[i] !== loop) problems.push(`Replaced probe: ${name(loop)}`);
 				});
+				// The clock takes the loops that started during the sample too.
+				await allHeld("later");
 				return problems;
 			});
 			expect(failures).toEqual([]);

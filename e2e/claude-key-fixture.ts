@@ -74,7 +74,6 @@ export async function provider(refuse?: (res: ServerResponse) => void) {
 	const posts: number[] = [];
 	const guards = new Set<string>();
 	const turns: { prompt: string; account: number }[] = [];
-	const hints: { skill: string; account: number; model: string; process: string }[] = [];
 	const server = createServer(async (req, res) => {
 		if (req.method === "GET" && /^\/guard\/\d+$/.test(req.url ?? "")) {
 			guards.add(String(req.url));
@@ -103,16 +102,10 @@ export async function provider(refuse?: (res: ServerResponse) => void) {
 		}
 		let body = "";
 		for await (const chunk of req) body += chunk;
-		const { messages, model }: { messages: ProviderMessage[]; model: string } = JSON.parse(body);
+		const { messages }: { messages: ProviderMessage[] } = JSON.parse(body);
 		const prompt = turnPrompt(messages);
 		if (prompt) turns.push({ prompt, account });
 		if (refuse && prompt === "test-key-turn-1") return refuse(res);
-		const content = messages.length === 1 && messages[0]?.role === "user" ? messages[0].content : "";
-		const text = typeof content === "string" ? content : (content[0]?.text ?? "");
-		if (!prompt && text.startsWith("Compress into one routing hint of at most 12 words:")) {
-			const skill = /^Skill: ([^\r\n]+)\r?$/m.exec(text)?.[1];
-			if (skill) hints.push({ skill, account, model, process: String(req.headers["x-fixture-pid"]) });
-		}
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		const event = (type: string, data: object) =>
 			res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -146,7 +139,6 @@ export async function provider(refuse?: (res: ServerResponse) => void) {
 		lists,
 		posts,
 		turns,
-		hints,
 		close: () => server.close(),
 	};
 }
@@ -175,7 +167,6 @@ globalThis.fetch = Object.assign(async (input, init) => {
 	if (!allowed.includes(request.headers.get("x-api-key"))) {
 		throw new Error("expected a dummy fixture key in x-api-key");
 	}
-	if (request.method === "POST") request.headers.set("x-fixture-pid", String(process.pid));
 	return send(origin + url.pathname + url.search, {
 		method: request.method, headers: request.headers,
 		body: request.method === "POST" ? await request.arrayBuffer() : undefined,
