@@ -9,14 +9,21 @@ import { I18nProvider } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
 import { openPageTab, usePageTabs } from "../../stores/page-tabs";
 import { showsPanel, useUiStore } from "../../stores/ui";
+import type * as PanelViews from "./PanelViews";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
 
-vi.mock("./PanelViews", async () => ({
-	PanelStrip: (await import("./PanelStrip")).PanelStrip,
-	PanelView: ({ panelTab }: { panelTab: string }) => <p data-view={panelTab} />,
-}));
+// Typed as the whole module: DockedPanel reads the divider from it whenever its own import settles, so a missing export
+// fails some runs only.
+vi.mock(
+	"./PanelViews",
+	async (): Promise<typeof PanelViews> => ({
+		PanelDockControls: (await import("./PanelDock")).PanelDockControls,
+		PanelStrip: (await import("./PanelStrip")).PanelStrip,
+		PanelView: ({ panelTab }: { panelTab: string }) => <p data-view={panelTab} />,
+	}),
+);
 const { PanelContainer, preloadPanelViews } = await import("./PanelContainer");
 beforeAll(() => preloadPanelViews());
 
