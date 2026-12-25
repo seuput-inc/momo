@@ -2,6 +2,8 @@ import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { type Bot, type BotsRequest, type BotsState, ITEMS_V2_CHANGED, type Item } from "../src/shared/bots";
+import { IPC_EVENTS } from "../src/shared/ipc-types";
+import type { EndedQuestion } from "../src/shared/items-v2";
 import { openBotTab } from "./bot-tab";
 import { freePort } from "./fixture/test-ports";
 import { captureTo } from "./harness";
@@ -382,3 +384,179 @@ for (const lang of ["en", "ko"] as const) {
 			}
 		});
 }
+
+/** Questions that ended here (`""`) and on the paired Studio Mac, each its own way. */
+function endedQuestions(ko: boolean): Record<string, EndedQuestion[]> {
+	const now = Date.now();
+	const minutes = (n: number) => now - n * 60_000;
+	const say = (korean: string, english: string) => (ko ? korean : english);
+	const session = { session: "/fixture/sessions/docs.jsonl", cwd: "/projects/Docs" };
+	const item = (bot: string, number: number) => ({
+		source: "item" as const,
+		key: `${bot}/item:${number}`,
+		bot,
+		botName: bot,
+		item: `ended-${number}`,
+		number,
+		session: `/projects/${bot}/chat`,
+	});
+	return {
+		"": [
+			{
+				...item("Maple", 12),
+				title: say("배포 일정", "Release window"),
+				question: {
+					text: say(
+						"새 버전을 언제 배포할까요?\n\n- 오전: 지원 인력이 모두 있어요\n- 오후: 번역 검토를 끝낼 수 있어요",
+						"When should the new version ship?\n\n- Morning: everyone on support is in\n- Afternoon: the translation review can finish",
+					),
+					options: ko ? ["오전", "오후", "내일"] : ["Morning", "Afternoon", "Tomorrow"],
+					recommended: 1,
+				},
+				outcome: "answered",
+				answer: say("오후", "Afternoon"),
+				askedAt: minutes(26),
+				at: minutes(12),
+			},
+			{
+				source: "approval",
+				key: "local/approval:1",
+				title: say("빌드 스크립트 정리", "Tidy the build scripts"),
+				...session,
+				question: { text: "Allow tool: bash", options: [] },
+				outcome: "answered",
+				confirmed: true,
+				askedAt: minutes(41),
+				at: minutes(40),
+			},
+			{
+				...item("Birch", 7),
+				title: say("첫 화면 문구", "Welcome message"),
+				question: {
+					text: say("첫 화면 문구를 짧게 줄일까요?", "Shorten the welcome message?"),
+					options: ko ? ["줄이기", "그대로"] : ["Shorten", "Keep it"],
+				},
+				outcome: "withdrawn",
+				askedAt: minutes(150),
+				at: minutes(95),
+			},
+			{
+				source: "ask",
+				key: "local/ask:2",
+				title: say("의존성 업데이트", "Dependency update"),
+				...session,
+				question: { text: say("잠금 파일도 함께 올릴까요?", "Update the lock file too?"), options: [] },
+				outcome: "expired",
+				askedAt: minutes(320),
+				at: minutes(260),
+			},
+		],
+		studio: [
+			{
+				source: "ask",
+				key: "studio/ask:1",
+				title: say("도움말 예제", "Help examples"),
+				...session,
+				question: {
+					text: "",
+					options: [],
+					decisions: [
+						{
+							question: say("어떤 예제를 넣을까요?", "Which examples go in?"),
+							options: ko ? ["설치", "페어링", "질문함"] : ["Install", "Pairing", "Question inbox"],
+							multi: true,
+						},
+						{
+							question: say("화면 캡처도 넣을까요?", "Add screenshots?"),
+							options: ko ? ["넣기", "글만"] : ["Yes", "Text only"],
+						},
+					],
+				},
+				outcome: "answered",
+				answer: say("설치, 질문함 · 넣기, 다크 화면도", "Install, Question inbox · Yes, dark ones too"),
+				answers: ko ? ["설치, 질문함", "넣기, 다크 화면도"] : ["Install, Question inbox", "Yes, dark ones too"],
+				askedAt: minutes(33),
+				at: minutes(21),
+			},
+			{
+				...item("Cedar", 31),
+				key: "studio/item:31",
+				title: say("다음 검토자", "Next reviewer"),
+				question: { text: say("다음 검토를 누가 맡을까요?", "Who should review next?"), options: [] },
+				outcome: "self_decided",
+				answer: say("기존 검토자가 이어서 맡아요", "The same reviewer carries on"),
+				askedAt: minutes(80),
+				at: minutes(60),
+			},
+		],
+	};
+}
+
+for (const [name, look] of [
+	["desktop-dark", { width: 1280, height: 860, device: "electron", orientation: "landscape", theme: "dark" }],
+	["desktop-light", { width: 1280, height: 860, device: "electron", orientation: "landscape", theme: "light" }],
+	["phone-dark", { width: 390, height: 844, orientation: "portrait", theme: "dark" }],
+	["phone-light", { width: 390, height: 844, orientation: "portrait", theme: "light" }],
+] as const)
+	test(`history ${name}: ended questions of both computers in one folded list, one opened`, async ({ browser }) => {
+		const full: Look = { ...look, dpr: 2, lang: "ko" };
+		const page = await openLook(browser, full, { origin });
+		const surface = SURFACES.find(entry => entry.id === "question-inbox")!;
+		const shots = process.env.MOMO_QUESTION_INBOX_SHOTS;
+		try {
+			const open = questions(true);
+			open.items = open.items.slice(0, 1);
+			open.remote![0]!.items = [];
+			await page.evaluate(
+				async ([open, history, itemsChanged, remoteChanged]) => {
+					const harness = window.__harness;
+					if (!harness) throw new Error("No harness");
+					harness.bots = async () => open;
+					harness.questionHistory = history;
+					harness.emit(remoteChanged, {
+						...(await window.omp.remote.getState()),
+						hosts: [
+							{ deviceId: "studio", name: "Studio Mac", state: "online", platform: "darwin" },
+							// Older than the history: it answers with an error and lists nothing.
+							{ deviceId: "attic", name: "Attic PC", state: "online", platform: "win32" },
+						],
+					});
+					harness.emit(itemsChanged, { device: null, reseed: true });
+				},
+				[open, endedQuestions(true), ITEMS_V2_CHANGED, IPC_EVENTS.REMOTE_STATE] as const,
+			);
+			await surface.open(page, full);
+			const rows = page.locator("[data-history-row]");
+			await expect(rows).toHaveCount(6);
+			await expect(page.locator("[data-question-row]")).toHaveCount(1);
+			// Newest first, the two computers' rows between each other, every one folded to one line.
+			expect(await rows.evaluateAll(list => list.map(row => row.getAttribute("data-history-row")))).toEqual([
+				"Maple/item:12",
+				"studio/ask:1",
+				"local/approval:1",
+				"studio/item:31",
+				"Birch/item:7",
+				"local/ask:2",
+			]);
+			await expect(page.locator("[data-history-details]")).toHaveCount(0);
+			for (const row of await rows.all()) {
+				const box = await row.boundingBox();
+				expect(box!.height).toBeLessThanOrEqual(look.width === 390 ? 48 : 36);
+			}
+			await expect(rows.nth(1)).toContainText("Studio Mac");
+			const shoot = async (state: string) => {
+				if (!shots) return;
+				await page.locator("[data-question-history]").scrollIntoViewIfNeeded();
+				await page.screenshot({ path: path.join(shots, `history-${name}-${state}.png`), animations: "disabled" });
+			};
+			await shoot("folded");
+			await rows.nth(1).getByRole("button").first().click();
+			await expect(page.locator("[data-history-details]")).toHaveCount(1);
+			await expect(rows.nth(1).locator('[data-history-option="picked"]')).toHaveText(["설치", "질문함", "넣기"]);
+			await expect(rows.nth(1).locator("[data-history-open]")).toBeVisible();
+			expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+			await shoot("open");
+		} finally {
+			await page.context().close();
+		}
+	});

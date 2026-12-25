@@ -402,4 +402,33 @@ describe("previous host item projection", () => {
 		const legacy = projectLegacyItemsV2(request, old([item(1)]));
 		expect(legacy.backgroundTasks).toEqual([]);
 	});
+
+	it("reads a host's ended questions, drops only the rows it cannot read, and finds none on a previous host", () => {
+		const request = { protocol: 2, action: "questionHistory" } as const;
+		expect(ItemsV2RequestSchema.safeParse({ ...request, before: { at: 5, number: 1 } }).success).toBe(true);
+		expect(ItemsV2RequestSchema.safeParse({ ...request, device: "x" }).success).toBe(false);
+		const row = {
+			key: "owner/ask:1",
+			source: "ask",
+			title: "Work",
+			question: { text: "Ship it?", options: ["Yes"] },
+			outcome: "answered",
+			answer: "Yes",
+			at: 5,
+		};
+		const reply = parseItemsV2Reply(request, {
+			protocol: 2,
+			history: [
+				{ ...row, later: true },
+				{ ...row, source: "poll" },
+				{ ...row, outcome: "merged" },
+				{ ...row, source: "item" },
+				null,
+			],
+			next: { at: 5, number: 9 },
+		});
+		expect(reply.history).toEqual([row]);
+		expect(reply.next).toEqual({ at: 5, number: 9 });
+		expect(projectLegacyItemsV2(request, old([]))).toEqual({ protocol: 2, legacy: true, history: [], next: null });
+	});
 });

@@ -6,7 +6,10 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::{initialize, load};
-use crate::agentctl::journal::items::{ItemLink, ItemQuestion, ItemRecord, Items};
+use crate::agentctl::journal::items::{
+    HISTORY_APPROVALS, HISTORY_PAGE, HISTORY_ROWS, ItemLink, ItemQuestion, ItemRecord, Items,
+    QuestionEntry,
+};
 use crate::agentctl::rules::mail::{Mail, MailKind};
 
 fn item(id: &str, bot: &str, number: u32) -> ItemRecord {
@@ -285,12 +288,12 @@ fn damaged_or_missing_sqlite_is_never_replaced_with_the_original() {
         .db
         .query_row("PRAGMA page_size", [], |r| r.get(0))
         .unwrap();
-    // Damage a live b-tree root at EOF, not unused slack at the end of its page.
-    let last_is_root: bool = items.db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE rootpage=(SELECT page_count FROM pragma_page_count))",
-        [], |r| r.get(0),
-    ).unwrap();
-    assert!(last_is_root);
+    // Damage a live page at EOF: every page of the file is in use.
+    let unused: u32 = items
+        .db
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(unused, 0);
     assert_eq!(
         Items::new(Some(path.clone())).err().unwrap().kind(),
         io::ErrorKind::WouldBlock
@@ -319,7 +322,9 @@ fn damaged_or_missing_sqlite_is_never_replaced_with_the_original() {
         "DROP INDEX item_mail_session",
         "DROP INDEX item_mail_wake",
         "DROP TABLE bot_memory_change",
-        "PRAGMA user_version=4",
+        "DROP TABLE question_history",
+        "DROP INDEX question_history_at",
+        "PRAGMA user_version=5",
         "PRAGMA application_id=0",
     ] {
         fs::write(&database, &clean).unwrap();
@@ -379,6 +384,7 @@ fn batch_receipts_and_chat_intents_survive_reload_and_removal_keeps_the_high_wat
         .unwrap()
         .execute_batch(
             "DROP INDEX item_mail_wake; DROP INDEX item_mail_session; DROP TABLE bot_memory_change;
+             DROP TABLE question_history; DROP TABLE question_owner;
              PRAGMA user_version=1;",
         )
         .unwrap();
@@ -973,4 +979,271 @@ fn an_item_saved_before_predecessors_loads_without_one_and_a_predecessor_survive
     assert_eq!(items.get("old").unwrap().after, None);
     let rows = items.feed_rows(None).to_string();
     assert!(rows.contains(r#""after":"old","afterNumber":1"#), "{rows}");
+}
+
+/// `item` waiting on `text`, asked by an event of its own.
+fn ask_owner(items: &mut Items, id: &str, text: &str) -> u64 {
+    let asked = items
+        .change(id, |row| {
+            row.event("2026-12-01T09:00:00.000Z", "bot", "asked", Some(text));
+        })
+        .unwrap()
+        .unwrap();
+    let question = asked.events.last().unwrap().id;
+    items
+        .change(id, |row| {
+            row.question = Some(ItemQuestion {
+                id: question,
+                text: text.into(),
+                options: vec!["Yes".into(), "No".into()],
+                ..Default::default()
+            });
+        })
+        .unwrap();
+    question
+}
+
+fn history(items: &mut Items) -> Vec<QuestionEntry> {
+    items.question_history(None, |_| false, |_| true).unwrap().0
+}
+
+fn session_entry(source: &str, n: i64) -> QuestionEntry {
+    QuestionEntry {
+        key: format!("{source}:{n}"),
+        source: source.into(),
+        session: Some("/s/a.jsonl".into()),
+        title: "Work".into(),
+        outcome: "answered".into(),
+        answer: Some(n.to_string()),
+        at: n,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn every_way_a_bots_question_ends_is_kept_with_the_change_that_ended_it() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("items.json");
+    let mut items = Items::new(Some(file.clone())).unwrap();
+    for (number, id) in ["answered", "decided", "withdrawn", "replaced", "canceled"]
+        .into_iter()
+        .enumerate()
+    {
+        items.add(item(id, "b", number as u32 + 1)).unwrap();
+        ask_owner(&mut items, id, "Ship it?");
+    }
+    // Still waiting: nothing has ended.
+    assert!(history(&mut items).is_empty());
+    let end = |items: &mut Items, id: &str, at: &str, kind: &str, text: Option<&str>| {
+        items
+            .change(id, |row| {
+                let asked = row.question.take().unwrap().id;
+                row.event(at, "owner", kind, text).question = Some(asked);
+            })
+            .unwrap();
+    };
+    // The write that ends a question and its history row are one: refused together, kept together.
+    items.set_fail_writes(true).unwrap();
+    assert!(
+        items
+            .change("answered", |row| {
+                row.question = None;
+                row.event("2026-12-01T09:01:00.000Z", "owner", "answered", Some("Yes"));
+            })
+            .is_err()
+    );
+    items.set_fail_writes(false).unwrap();
+    assert!(history(&mut items).is_empty());
+    assert!(items.get("answered").unwrap().question.is_some());
+
+    end(
+        &mut items,
+        "answered",
+        "2026-12-01T09:01:00.000Z",
+        "answered",
+        Some("Yes"),
+    );
+    end(
+        &mut items,
+        "decided",
+        "2026-12-01T09:02:00.000Z",
+        "self_decided",
+        Some("No: too late"),
+    );
+    end(
+        &mut items,
+        "withdrawn",
+        "2026-12-01T09:03:00.000Z",
+        "withdrawn",
+        None,
+    );
+    items
+        .change("replaced", |row| {
+            row.question.as_mut().unwrap().id += 100;
+            row.event("2026-12-01T09:04:00.000Z", "bot", "asked", Some("Other?"));
+        })
+        .unwrap();
+    items
+        .change("canceled", |row| {
+            row.question = None;
+            row.event("2026-12-01T09:05:00.000Z", "owner", "status", None)
+                .note = Some("Not needed".into());
+        })
+        .unwrap();
+    // An edit that leaves the question waiting ends nothing.
+    items
+        .change("replaced", |row| row.title = "Renamed".into())
+        .unwrap();
+    drop(items);
+
+    let mut items = Items::new(Some(file)).unwrap();
+    let rows = history(&mut items);
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.item.as_deref().unwrap(),
+                row.outcome.as_str(),
+                row.answer.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("canceled", "canceled", Some("Not needed")),
+            ("replaced", "withdrawn", None),
+            ("withdrawn", "withdrawn", None),
+            ("decided", "self_decided", Some("No: too late")),
+            ("answered", "answered", Some("Yes")),
+        ]
+    );
+    let row = &rows[4];
+    assert_eq!((row.source.as_str(), row.number), ("item", Some(1)));
+    assert_eq!(row.question.text, "Ship it?");
+    assert_eq!(row.question.options, ["Yes", "No"]);
+    assert_eq!(row.at - row.asked_at.unwrap(), 60_000);
+    // A deleted bot takes its questions with it.
+    items.remove_bot("b").unwrap();
+    assert!(history(&mut items).is_empty());
+}
+
+#[test]
+fn question_history_pages_newest_first_and_prunes_approvals_apart() {
+    let mut items = Items::new(None).unwrap();
+    for n in 1..=(HISTORY_PAGE as i64 + 5) {
+        items.record_question(session_entry("ask", n));
+    }
+    // Two that ended in the same millisecond are still one row each across the page break.
+    items.record_question(QuestionEntry {
+        key: "ask:twin".into(),
+        ..session_entry("ask", 6)
+    });
+    let (first, next) = items.question_history(None, |_| false, |_| true).unwrap();
+    assert_eq!(first.len(), HISTORY_PAGE);
+    assert_eq!(first[0].at, HISTORY_PAGE as i64 + 5);
+    let (rest, end) = items.question_history(next, |_| false, |_| true).unwrap();
+    assert_eq!(end, None);
+    let keys: std::collections::HashSet<_> = first
+        .iter()
+        .chain(&rest)
+        .map(|row| row.key.clone())
+        .collect();
+    assert_eq!(keys.len(), HISTORY_PAGE + 6);
+    // Hidden rows are stepped over and never leave a short page behind.
+    let (odd, _) = items
+        .question_history(None, |_| false, |row| row.at % 2 == 1)
+        .unwrap();
+    assert!(odd.iter().all(|row| row.at % 2 == 1));
+    assert_eq!(odd.len(), 28);
+
+    for n in 0..HISTORY_APPROVALS + 20 {
+        items.record_question(session_entry("approval", 10_000 + n));
+    }
+    let count = |items: &Items, source: &str| -> i64 {
+        items
+            .db
+            .query_row(
+                "SELECT count(*) FROM question_history WHERE source=?1",
+                [source],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(&items, "approval"), HISTORY_APPROVALS);
+    assert_eq!(count(&items, "ask"), HISTORY_PAGE as i64 + 6);
+    items
+        .db
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+             INSERT INTO question_history(key,source,at,entry_json)
+             SELECT 'fill:'||i,'ask',-i,json_object('key','fill:'||i,'source','ask','at',-i) FROM n",
+            [HISTORY_ROWS],
+        )
+        .unwrap();
+    items.record_question(session_entry("ask", 20_000));
+    assert_eq!(count(&items, "ask"), HISTORY_ROWS);
+    assert_eq!(history(&mut items)[0].at, 20_000);
+}
+
+#[test]
+fn ended_questions_are_masked_follow_a_moved_chat_and_wait_for_a_full_disk() {
+    let mut items = Items::new(None).unwrap();
+    let mut entry = session_entry("ask", 1);
+    entry.question.text = "Use password=hunter2?".into();
+    entry.question.options = vec!["token=abcdef123456".into()];
+    entry.answer = Some("password=hunter2".into());
+    items.record_question(entry);
+    let said = serde_json::to_string(&history(&mut items)[0]).unwrap();
+    assert!(
+        !said.contains("hunter2") && !said.contains("abcdef"),
+        "{said}"
+    );
+
+    items.db.execute_batch("PRAGMA query_only=ON").unwrap();
+    items.record_question(session_entry("ask", 2));
+    assert_eq!(items.unsaved_questions.len(), 1);
+    items.db.execute_batch("PRAGMA query_only=OFF").unwrap();
+    items
+        .move_questions("/s/a.jsonl", "/s/moved.jsonl")
+        .unwrap();
+    let rows = history(&mut items);
+    assert!(items.unsaved_questions.is_empty());
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.session.as_deref() == Some("/s/moved.jsonl"))
+    );
+
+    // A deleted session's rows leave the disk as they are read.
+    let (rows, _) = items
+        .question_history(None, |row| row.at == 1, |_| true)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(history(&mut items).len(), 1);
+}
+
+#[test]
+fn a_store_from_before_the_history_gains_it_once_and_keeps_its_owner_id() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("items.json");
+    let mut items = Items::new(Some(file.clone())).unwrap();
+    items.add(item("a", "b", 1)).unwrap();
+    drop(items);
+    Connection::open(file.with_extension("sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE question_history; DROP TABLE question_owner; PRAGMA user_version=3;",
+        )
+        .unwrap();
+    let mut items = Items::new(Some(file.clone())).unwrap();
+    assert_eq!(items.get("a").unwrap().title, "a");
+    let owner = items.question_owner().unwrap();
+    assert!(owner.len() >= 16, "{owner}");
+    items.record_question(session_entry("ask", 1));
+    drop(items);
+    let mut items = Items::new(Some(file)).unwrap();
+    assert_eq!(items.question_owner().unwrap(), owner);
+    assert_eq!(history(&mut items).len(), 1);
+    assert_ne!(Items::new(None).unwrap().question_owner().unwrap(), owner);
 }

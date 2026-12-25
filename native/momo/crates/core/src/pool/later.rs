@@ -443,6 +443,7 @@ impl Ctx {
             if pool.request_owners.get(&key) != Some(&seq) {
                 return (false, None);
             }
+            self.log_question(pool, id, Some(frame), actor);
             pool.request_owners.remove(&key);
             let record = pool.by_seq(seq).filter(|entry| entry.device.is_none() && !entry.hosted_view)
                 .filter(|_| frame["id"] == id && !pool.sign_in_requests.contains(&key)

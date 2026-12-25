@@ -1,0 +1,547 @@
+//! What the question inbox's history keeps of a request a tab held (`agentctl/journal/items/questions.rs`): made as the
+//! request leaves `request_owners`, whoever answered or withdrew it. Only what the owner's inbox listed: a question of
+//! this computer's own tab (a paired host's is that host's), never a sign-in's own traffic, nor one the bot that asked
+//! for the work holds.
+
+use serde_json::Value;
+
+use super::routes::ESCALATED_PREFIX;
+use super::state::{Ctx, Held, Pool, Routed};
+use crate::agentctl::journal::items::{ItemDecision, ItemQuestion, QuestionEntry};
+
+/// Words that name a secret, in a prompt that asks for one line of text or in a form field's name. Its answer is the
+/// session's alone.
+const SECRET_WORDS: [&str; 12] = [
+    "password",
+    "passphrase",
+    "passcode",
+    "secret",
+    "token",
+    "credential",
+    "api key",
+    "api-key",
+    "api_key",
+    "apikey",
+    "비밀번호",
+    "암호",
+];
+
+/// The answer of a tool approval that refuses it, as stock offers it last.
+const APPROVE_DENY: &str = "Deny";
+
+fn names_secret(text: &str) -> bool {
+    let text = text.to_lowercase();
+    SECRET_WORDS.iter().any(|word| text.contains(word))
+}
+
+fn words(value: &Value) -> String {
+    value.as_str().unwrap_or_default().trim().to_owned()
+}
+
+/// The request's own words and choices. An approval keeps the headline other devices see, never its whole command.
+fn question_of(held: &Held) -> ItemQuestion {
+    let request = &held.request;
+    let labels = |options: &Value| -> Vec<String> {
+        options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|option| {
+                words(if option.is_string() {
+                    option
+                } else {
+                    &option["label"]
+                })
+            })
+            .filter(|label| !label.is_empty())
+            .collect()
+    };
+    let asked = |question: &Value| {
+        let text = words(&question["question"]);
+        if text.is_empty() {
+            words(&question["header"])
+        } else {
+            text
+        }
+    };
+    let recommended = |question: &Value| {
+        question["recommended"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let mut question = ItemQuestion::default();
+    match request["method"].as_str() {
+        Some("ask") => {
+            let list = request["questions"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            if let [one] = list
+                && one["multi"] != true
+            {
+                question.text = asked(one);
+                question.options = labels(&one["options"]);
+                question.recommended = recommended(one);
+            } else {
+                question.decisions = list
+                    .iter()
+                    .map(|one| ItemDecision {
+                        question: asked(one),
+                        options: labels(&one["options"]),
+                        recommended: recommended(one),
+                        multi: one["multi"] == true,
+                    })
+                    .collect();
+            }
+        }
+        Some("select") => {
+            question.text = if held.kinds.approval {
+                held.label.clone()
+            } else {
+                words(&request["title"])
+            };
+            // An approval's answers name the folder or command they cover.
+            if !held.kinds.approval {
+                question.options = labels(&request["options"]);
+            }
+        }
+        Some("confirm") => {
+            question.text = [words(&request["title"]), words(&request["message"])]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        Some("input" | "editor") => question.text = words(&request["title"]),
+        _ => question.text.clone_from(&held.label),
+    }
+    question
+}
+
+/// A form's values, a line each. An A2UI surface sends its action as one JSON text, whose `context` holds them.
+fn form_words(data: &Value) -> String {
+    let action = data["a2ui_answer"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let fields = action.as_ref().map_or(data, |action| &action["context"]);
+    let shown = |value: &Value| match value {
+        Value::String(text) => text.trim().to_owned(),
+        Value::Array(list) => list
+            .iter()
+            .map(|one| one.as_str().map_or_else(|| one.to_string(), str::to_owned))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Null | Value::Object(_) => String::new(),
+        other => other.to_string(),
+    };
+    let lines: Vec<String> = fields
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !names_secret(name))
+        .filter_map(|(name, value)| {
+            let value = shown(value);
+            (!value.is_empty()).then(|| format!("{name}: {value}"))
+        })
+        .collect();
+    if lines.is_empty() {
+        action.map_or_else(String::new, |action| words(&action["name"]))
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// How `frame` answered `held`, into `entry`.
+fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
+    if frame["cancelled"] == true {
+        let outcome = if frame["timedOut"] == true {
+            "expired"
+        } else {
+            "canceled"
+        };
+        entry.outcome = outcome.to_owned();
+        return;
+    }
+    if let Some(value) = frame["value"].as_str() {
+        if held.kinds.approval {
+            entry.confirmed = Some(value != APPROVE_DENY);
+            return;
+        }
+        // What a prompt for a secret took is never kept.
+        let secret = held.request["method"] == "input" && names_secret(&entry.question.text);
+        entry.answer = (!secret).then(|| value.to_owned());
+    } else if let Some(confirmed) = frame["confirmed"].as_bool() {
+        entry.confirmed = Some(confirmed);
+    } else if let Some(answers) = frame["answers"].as_array() {
+        let list = held.request["questions"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let each: Vec<String> = list
+            .iter()
+            .map(|question| {
+                let Some(given) = answers.iter().find(|given| given["id"] == question["id"]) else {
+                    return String::new();
+                };
+                given["selectedOptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain([&given["customInput"]])
+                    .map(words)
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .collect();
+        entry.answer = Some(
+            each.iter()
+                .filter(|part| !part.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" · "),
+        );
+        if each.len() > 1 {
+            entry.answers = each;
+        }
+    } else if frame["data"].is_object() {
+        entry.answer = Some(form_words(&frame["data"]));
+    }
+}
+
+/// The history row of the open request `id` as it ends: answered by `frame`, or withdrawn (`None`).
+pub(super) fn entry_of(
+    pool: &Pool,
+    id: &str,
+    frame: Option<&Value>,
+    actor: &str,
+    now: i64,
+) -> Option<QuestionEntry> {
+    let key = id.to_owned();
+    let owner = pool.by_seq(*pool.request_owners.get(&key)?)?;
+    let held = pool.request_bodies.get(&key)?;
+    if !held.kinds.blocking
+        || held.request["method"] == "open_url"
+        || pool.sign_in_requests.contains(id)
+        || owner.device.is_some()
+        || owner.hosted_view
+    {
+        return None;
+    }
+    // Listed under the chat that showed it, as the summaries do.
+    let (chat, shown) = match pool.routed.get(id) {
+        None => (owner, key),
+        Some(Routed::Escalated(chat)) => (pool.entry(chat)?, format!("{ESCALATED_PREFIX}{id}")),
+        Some(Routed::Deciding | Routed::Bot) => return None,
+    };
+    let source = if held.kinds.approval {
+        "approval"
+    } else {
+        "ask"
+    };
+    let title = [&chat.title, &chat.auto_title]
+        .into_iter()
+        .find_map(|title| title.clone().flatten().filter(|title| !title.is_empty()));
+    let session = chat
+        .session_file
+        .clone()
+        .or_else(|| chat.provisional_file.clone());
+    let mut entry = QuestionEntry {
+        key: format!(
+            "{source}:{}:{shown}:{}",
+            session.as_deref().unwrap_or(&chat.tab_id),
+            held.asked_at
+        ),
+        source: source.to_owned(),
+        session,
+        cwd: chat.cwd.clone(),
+        backend: chat.backend,
+        title: title.unwrap_or_default(),
+        question: question_of(held),
+        outcome: "canceled".to_owned(),
+        asked_at: Some(held.asked_at),
+        at: now,
+        ..Default::default()
+    };
+    match frame {
+        Some(frame) => {
+            // A bot answered for the owner (`momo_session_answer`).
+            entry.outcome = if actor.starts_with("bot:") {
+                "self_decided"
+            } else {
+                "answered"
+            }
+            .to_owned();
+            answer(&mut entry, held, frame);
+        }
+        None => {
+            if let Some(limit) = held.request["timeout"].as_i64().filter(|limit| *limit > 0)
+                && now >= held.asked_at.saturating_add(limit)
+            {
+                entry.outcome = "expired".to_owned();
+            }
+        }
+    }
+    Some(entry)
+}
+
+/// Writes `entries` off the hub's thread.
+fn save(entries: Vec<QuestionEntry>) -> Option<tokio::task::JoinHandle<()>> {
+    if entries.is_empty() {
+        return None;
+    }
+    let control = crate::agentctl::service::instance(super::desktop_control::PORT).ok()?;
+    Some(tokio::task::spawn_blocking(move || {
+        for entry in entries {
+            control.record_question(entry);
+        }
+    }))
+}
+
+impl Ctx {
+    /// The open request `id` ends now. Call it while the pool still holds the request.
+    pub(super) fn log_question(&self, pool: &Pool, id: &str, frame: Option<&Value>, actor: &str) {
+        if self.out.id() == super::DESKTOP {
+            let now = momo_base::clock::now_ms() as i64;
+            save(entry_of(pool, id, frame, actor, now).into_iter().collect());
+        }
+    }
+
+    /// Every request the tab still held ends unanswered with it.
+    pub(super) fn log_questions_of(
+        &self,
+        pool: &Pool,
+        seq: u64,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if self.out.id() != super::DESKTOP {
+            return None;
+        }
+        let now = momo_base::clock::now_ms() as i64;
+        let entries = pool
+            .request_owners
+            .iter()
+            .filter(|(_, owner)| **owner == seq)
+            .filter_map(|(id, _)| entry_of(pool, id, None, "", now))
+            .collect();
+        save(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::desktop_resume::test_desktop;
+    use super::super::state::Kinds;
+    use super::*;
+
+    /// The tab's request `q1`, open since `asked` and named `label` for other devices.
+    fn hold(ctx: &Ctx, request: &Value, approval: bool, label: &str) {
+        ctx.with(|pool| {
+            pool.now = 1_000;
+            let kinds = Kinds {
+                blocking: true,
+                approval,
+                ..Kinds::default()
+            };
+            Ctx::hold_request(pool, 1, request, kinds, &json!(label), None);
+        });
+    }
+
+    fn entry(ctx: &Ctx, frame: Option<&Value>, actor: &str) -> Option<QuestionEntry> {
+        ctx.with(|pool| entry_of(pool, "q1", frame, actor, 5_000))
+    }
+
+    #[tokio::test]
+    async fn a_sessions_answered_question_keeps_its_words_choices_and_answer() {
+        let (_profile, ctx) = test_desktop();
+        ctx.with(|pool| {
+            let tab = pool.entry_mut("held").unwrap();
+            tab.session_file = Some("/s/a.jsonl".into());
+            tab.title = Some(Some("Release notes".into()));
+        });
+        let one = json!({"id":"q1","method":"ask","questions":[
+            {"id":"a","header":"Ship","question":"Ship it?","recommended":0,
+             "options":[{"label":"Yes"},{"label":"No"}]}]});
+        hold(&ctx, &one, false, "Ship");
+        let frame = json!({"id":"q1","answers":[{"id":"a","selectedOptions":["Yes"],"customInput":"today"}]});
+        let row = entry(&ctx, Some(&frame), "owner").unwrap();
+        assert_eq!(row.key, "ask:/s/a.jsonl:q1:1000");
+        assert_eq!(
+            (row.title.as_str(), row.outcome.as_str()),
+            ("Release notes", "answered")
+        );
+        assert_eq!(row.question.text, "Ship it?");
+        assert_eq!(row.question.options, ["Yes", "No"]);
+        assert_eq!(row.question.recommended, Some(0));
+        assert_eq!(row.answer.as_deref(), Some("Yes, today"));
+        assert!(row.answers.is_empty());
+        assert_eq!((row.asked_at, row.at), (Some(1_000), 5_000));
+        // A bot that answered for the owner decided it itself.
+        assert_eq!(
+            entry(&ctx, Some(&frame), "bot:ada").unwrap().outcome,
+            "self_decided"
+        );
+
+        let several = json!({"id":"q1","method":"ask","questions":[
+            {"id":"a","question":"Where?","options":["Here","There"]},
+            {"id":"b","question":"Which?","multi":true,"options":["One","Two"]}]});
+        hold(&ctx, &several, false, "Where");
+        let frame = json!({"id":"q1","answers":[{"id":"b","selectedOptions":["One","Two"]}]});
+        let row = entry(&ctx, Some(&frame), "owner").unwrap();
+        assert_eq!(row.answers, ["", "One, Two"]);
+        assert_eq!(row.answer.as_deref(), Some("One, Two"));
+        assert!(row.question.decisions[1].multi);
+    }
+
+    #[tokio::test]
+    async fn an_approval_keeps_its_headline_and_a_secret_its_silence() {
+        let (_profile, ctx) = test_desktop();
+        let approval = json!({"id":"q1","method":"select","title":"Run?\nrm -rf /private/folder",
+            "options":["Approve","Deny"]});
+        hold(&ctx, &approval, true, "Run a command");
+        let row = entry(&ctx, Some(&json!({"id":"q1","value":"Approve"})), "owner").unwrap();
+        assert_eq!(row.source, "approval");
+        assert_eq!(row.question.text, "Run a command");
+        assert_eq!((row.answer, row.confirmed), (None, Some(true)));
+        assert!(row.question.options.is_empty());
+        let row = entry(&ctx, Some(&json!({"id":"q1","value":"Deny"})), "owner").unwrap();
+        assert_eq!(row.confirmed, Some(false));
+
+        hold(
+            &ctx,
+            &json!({"id":"q1","method":"input","title":"API key for the feed"}),
+            false,
+            "",
+        );
+        let row = entry(&ctx, Some(&json!({"id":"q1","value":"k-12345"})), "owner").unwrap();
+        assert_eq!((row.outcome.as_str(), row.answer), ("answered", None));
+
+        hold(&ctx, &json!({"id":"q1","method":"form"}), false, "Sign up");
+        let frame = json!({"id":"q1","data":{"name":"Sam","password":"hunter2"}});
+        assert_eq!(
+            entry(&ctx, Some(&frame), "owner")
+                .unwrap()
+                .answer
+                .as_deref(),
+            Some("name: Sam")
+        );
+
+        hold(
+            &ctx,
+            &json!({"id":"q1","method":"confirm","title":"Delete?","message":"3 files"}),
+            false,
+            "",
+        );
+        let row = entry(&ctx, Some(&json!({"id":"q1","confirmed":false})), "owner").unwrap();
+        assert_eq!(
+            (row.question.text.as_str(), row.confirmed),
+            ("Delete?\n3 files", Some(false))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_that_ends_unanswered_says_whether_it_ran_out_of_time() {
+        let (_profile, ctx) = test_desktop();
+        let outcome = |frame: Option<&Value>| entry(&ctx, frame, "").unwrap().outcome;
+        hold(
+            &ctx,
+            &json!({"id":"q1","method":"input","title":"Name?"}),
+            false,
+            "",
+        );
+        assert_eq!(outcome(None), "canceled");
+        assert_eq!(outcome(Some(&json!({"cancelled":true}))), "canceled");
+        assert_eq!(
+            outcome(Some(&json!({"cancelled":true,"timedOut":true}))),
+            "expired"
+        );
+        hold(
+            &ctx,
+            &json!({"id":"q1","method":"input","title":"Name?","timeout":4_000}),
+            false,
+            "",
+        );
+        assert_eq!(outcome(None), "expired");
+    }
+
+    #[tokio::test]
+    async fn only_what_the_owners_inbox_listed_here_is_kept() {
+        let (_profile, ctx) = test_desktop();
+        let ask = json!({"id":"q1","method":"input","title":"Name?"});
+        hold(&ctx, &ask, false, "");
+        assert!(entry(&ctx, None, "").is_some());
+        // The bot that asked for the work holds it, not the owner.
+        ctx.with(|pool| pool.routed.insert("q1".into(), Routed::Bot));
+        assert!(entry(&ctx, None, "").is_none());
+        // It handed the question up: the bot's own chat showed it.
+        ctx.with(|pool| {
+            pool.routed
+                .insert("q1".into(), Routed::Escalated("held".into()))
+        });
+        assert!(
+            entry(&ctx, None, "")
+                .unwrap()
+                .key
+                .contains(ESCALATED_PREFIX)
+        );
+        ctx.with(|pool| pool.routed.remove("q1"));
+        // A sign-in's own traffic, a link to open, and a paired computer's tab.
+        ctx.with(|pool| pool.sign_in_requests.insert("q1".into()));
+        assert!(entry(&ctx, None, "").is_none());
+        ctx.with(|pool| pool.sign_in_requests.remove("q1"));
+        hold(&ctx, &json!({"id":"q1","method":"open_url"}), false, "");
+        assert!(entry(&ctx, None, "").is_none());
+        hold(&ctx, &ask, false, "");
+        ctx.with(|pool| pool.entry_mut("held").unwrap().device = Some("peer".into()));
+        assert!(entry(&ctx, None, "").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_answer_and_a_closed_tab_reach_the_store_once_each() {
+        use crate::agentctl::service;
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (dir, ctx) = test_desktop();
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let control =
+            super::super::selection::tests::bot_control(&events, 98_231, dir.path(), "/s/h.jsonl");
+        service::test_register(super::super::desktop_control::PORT, control.clone());
+        let rows = || {
+            control
+                .items()
+                .question_history(None, |_| false, |_| true)
+                .unwrap()
+                .0
+        };
+        let settled = async |count: usize| {
+            for _ in 0..400 {
+                if rows().len() >= count {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            rows()
+        };
+        hold(
+            &ctx,
+            &json!({"id":"q1","method":"input","title":"Name?"}),
+            false,
+            "",
+        );
+        let frame = json!({"id":"q1","value":"Momo"});
+        assert!(ctx.take_answer(1, "q1", &frame, "owner"));
+        assert!(!ctx.take_answer(1, "q1", &frame, "owner"));
+        assert_eq!(settled(1).await[0].answer.as_deref(), Some("Momo"));
+
+        hold(
+            &ctx,
+            &json!({"id":"q2","method":"input","title":"Still there?"}),
+            false,
+            "",
+        );
+        let saved = ctx.with(|pool| ctx.log_questions_of(pool, 1)).unwrap();
+        saved.await.unwrap();
+        let kept = rows();
+        service::test_unregister(super::super::desktop_control::PORT);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].outcome, "canceled");
+    }
+}

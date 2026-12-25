@@ -863,6 +863,13 @@ async fn move_file(
         }
     };
     let moved = moved.as_str();
+    // Before its old path stops being hidden: the questions it asked are found under the new one by then.
+    if let Some(port) = index.control_port
+        && let Ok(control) = crate::agentctl::service::instance(port)
+        && let Err(error) = control.items().move_questions(&source, moved)
+    {
+        eprintln!("momo-core: a moved session's ended questions keep its old path: {error}");
+    }
     if let Err(error) = hide_moved(ctx, &source, &planned, moved).await {
         // It is where it was hidden above; only the entry of its old path stayed.
         eprintln!(

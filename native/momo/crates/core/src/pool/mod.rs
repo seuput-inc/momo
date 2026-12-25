@@ -75,6 +75,7 @@ mod model_wait;
 mod omap;
 mod page;
 mod persist;
+mod question_log;
 mod removing;
 pub(crate) mod rotation;
 mod routes;

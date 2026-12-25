@@ -17,6 +17,7 @@ mod items_feed;
 mod owner_replay;
 mod paired_artifacts;
 mod peer_create;
+mod question_history;
 mod retire;
 mod rooms;
 mod skills;

@@ -113,6 +113,7 @@ fn update(
         return Err(invalid("a new item event already has an id"));
     }
     stamp(item, start, next)?;
+    super::questions::close(tx, old, item)?;
     save_row(tx, item, start, false)
 }
 
@@ -617,6 +618,8 @@ impl Items {
         tx.execute("DELETE FROM item_board WHERE bot=?1", [bot])
             .map_err(sql)?;
         tx.execute("DELETE FROM bot_memory_change WHERE bot=?1", [bot])
+            .map_err(sql)?;
+        tx.execute("DELETE FROM question_history WHERE bot=?1", [bot])
             .map_err(sql)?;
         if deleted != 0 {
             tx.execute(

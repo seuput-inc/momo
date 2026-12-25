@@ -2881,7 +2881,12 @@ impl Ctx {
             .flatten()
             .filter_map(|stop| Some((stop["tab"].as_str()?, stop)))
             .collect();
-        self.with(|pool| {
+        let logged = self.with(|pool| {
+            let logged: Vec<_> = pool
+                .entries
+                .iter()
+                .filter_map(|entry| self.log_questions_of(pool, entry.seq))
+                .collect();
             for mut entry in pool.entries.drain(..) {
                 let stop = stops
                     .get(entry.tab_id.as_str())
@@ -2898,7 +2903,11 @@ impl Ctx {
             pool.answered.clear();
             pool.routed.clear();
             pool.restoring.clear();
+            logged
         });
+        for saved in logged {
+            let _ = saved.await;
+        }
         released.map(|_| ())
     }
 

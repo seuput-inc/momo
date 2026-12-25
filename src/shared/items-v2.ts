@@ -106,6 +106,12 @@ export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
 		requestId,
 		question: z.optional(positive),
 	}),
+	/** The host's own questions that ended, newest first: each host answers for itself alone. */
+	z.strictObject({
+		protocol,
+		action: z.literal("questionHistory"),
+		before: z.optional(z.strictObject(cursorFields)),
+	}),
 ]);
 export type ItemsV2Request = z.infer<typeof ItemsV2RequestSchema>;
 const meta = { protocol, legacy: z.optional(z.literal(true)) };
@@ -362,6 +368,43 @@ const delta = z.object({
 	remove: z.array(key),
 	counts,
 });
+export const QUESTION_OUTCOMES = ["answered", "self_decided", "withdrawn", "canceled", "expired"] as const;
+const historyFields = {
+	/** One name for a question wherever it is read: its host's own id, then its key there. */
+	key: sessionKey,
+	/** The item's or session's title, or who asked for access. */
+	title: text,
+	question,
+	outcome: z.enum(QUESTION_OUTCOMES),
+	/** The answer's words, or why it ended without one. */
+	answer: optionalText,
+	/** Each answer of a session's several questions, in their order. */
+	answers: z.optional(texts),
+	/** A yes or no. */
+	confirmed: z.optional(z.boolean()),
+	askedAt: z.optional(z.int()),
+	/** When it stopped waiting. */
+	at: z.int(),
+};
+const historyChat = { session: optionalText, cwd: optionalText };
+const historyBot = { bot: key, botName: optionalText };
+const historyRow = z.discriminatedUnion("source", [
+	z.object({ ...historyFields, ...historyChat, ...historyBot, source: z.literal("item"), item: key, number }),
+	z.object({ ...historyFields, ...historyChat, source: z.literal("ask") }),
+	z.object({ ...historyFields, ...historyChat, source: z.literal("approval") }),
+	z.object({ ...historyFields, ...historyChat, ...historyBot, source: z.literal("access"), service: optionalText }),
+]);
+export type EndedQuestion = z.infer<typeof historyRow>;
+// A row a newer host words in a way this Momo does not know costs that row, never the page.
+const historyRows = z.pipe(
+	z.array(z.unknown()),
+	z.transform(rows =>
+		rows.flatMap(row => {
+			const known = historyRow.safeParse(row);
+			return known.success ? [known.data] : [];
+		}),
+	),
+);
 const reply = {
 	itemsFeed: z.discriminatedUnion("kind", [seed, delta]),
 	itemsLinked: z.object({
@@ -437,6 +480,7 @@ const reply = {
 		...meta,
 		outcome: z.enum(["answered", "commented", "changed", "question_changed", "unknown"]),
 	}),
+	questionHistory: z.object({ ...meta, history: historyRows, next: z.nullable(z.object(cursorFields)) }),
 };
 type Replies = { [K in keyof typeof reply]: z.infer<(typeof reply)[K]> };
 export type ItemsV2Reply<R extends ItemsV2Request = ItemsV2Request> = Replies[R["action"]];
@@ -565,6 +609,8 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 						})),
 				),
 		};
+	} else if (r.action === "questionHistory") {
+		value = { ...flags, history: [], next: null };
 	} else if (r.action === "itemsLive") {
 		// A previous host says nothing of what its workers do now; the rows keep their word.
 		value = { ...flags, live: [] };
