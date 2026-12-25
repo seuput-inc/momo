@@ -12,9 +12,12 @@ import { useSignal } from "../use-signal";
 import { ChartView } from "./Chart";
 import { IconView, ImageView, TextView } from "./content";
 import { BadgeView, CalloutView, CodeView, ProgressView, StatView, TableView } from "./display";
+import { GalleryView } from "./Gallery";
+import { ImageCompareView } from "./ImageCompare";
 import { ButtonView, CheckBoxView, ChoicePickerView, DateTimeInputView, SliderView, TextFieldView } from "./inputs";
 import { CardView, ColumnView, DividerView, ListView, ModalView, RowView, TabsView } from "./layout";
 import { Model3DView } from "./Model3D";
+import { AccordionView, FileTreeView, KeyValueView, StepsView } from "./outline";
 import type { ViewProps } from "./props";
 import { DiagramView, FileView, MediaView, RichDiffView } from "./rich";
 
@@ -50,6 +53,12 @@ export const A2UI_VIEWS: Record<string, View> = {
 	Code: CodeView,
 	Callout: CalloutView,
 	Model3D: Model3DView,
+	ImageCompare: ImageCompareView,
+	Gallery: GalleryView,
+	Accordion: AccordionView,
+	KeyValue: KeyValueView,
+	Steps: StepsView,
+	FileTree: FileTreeView,
 };
 
 // Size each child when its own props resolve. A streaming placeholder or a changed Image variant
@@ -65,6 +74,12 @@ const ROW_BLOCKS = new Set([
 	"Media",
 	"File",
 	"Diff",
+	"ImageCompare",
+	"Gallery",
+	"Accordion",
+	"KeyValue",
+	"Steps",
+	"FileTree",
 ]);
 
 function isRowBlock(type: string, variant: unknown): boolean {

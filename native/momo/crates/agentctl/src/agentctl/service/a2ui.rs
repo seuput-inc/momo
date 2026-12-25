@@ -7,6 +7,7 @@
 //! - Enforces every security & integrity cap: messages ≤ 256 KB, ≤ 200 components/surface, nesting depth ≤ 20,
 //!   dataModel ≤ 256 KB, `Image.url` must be a literal string (no `@path`/`@call`), `Model3D.url` a literal string
 //!   naming a model file (`model3d_format`, the bridge's `a2ui-model3d-contracts.ts`), literal local `File.path` and `Media.url`,
+//!   two `ImageCompare` pictures that are no web address,
 //!   no `TextField.variant == "obscured"`, no `callRendererFunction`/`agentFunctionResponse`, UAX #31 component
 //!   ids and metadata extension names, prototype-pollution path blocking, `openUrl` http(s) check, exactly one
 //!   `root` per surface, every child reference resolves, no cycles, unique `surfaceId` per session, updates only
@@ -219,7 +220,63 @@ fn collect_ref_paths(node: &Value, path: &mut Vec<String>, out: &mut Vec<RefPath
     }
 }
 
-fn build_component_line(defs: &Map<String, Value>, name: &str) -> String {
+/// A schema's props as an agent reads them (the bridge's `propsText`): `*` when required, enum values after `:`, an
+/// array entry's own fields in `[…]`. `told` keeps the values first given for each prop name, so a list already
+/// spelled out (`tone`, `align`) is not paid for again; one that differs is written out.
+fn props_text(
+    node: &Value,
+    required: &HashSet<&str>,
+    told: &mut HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut props = Vec::new();
+    for (key, prop) in node
+        .get("properties")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        if key == "component" || key == "weight" {
+            continue;
+        }
+        let mut detail = String::new();
+        if let Some(values) = prop.get("enum").and_then(Value::as_array) {
+            let listed: Vec<String> = values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let mut set = listed.clone();
+            set.sort();
+            if told.get(key) != Some(&set) {
+                detail = format!(":{}", listed.join("|"));
+            }
+            told.entry(key.clone()).or_insert(set);
+        }
+        if let Some(entry) = prop.get("items").filter(|i| i.get("properties").is_some()) {
+            let own = entry
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            detail = format!("[{}]", props_text(entry, &own, told).join(","));
+        }
+        let star = if required.contains(key.as_str()) {
+            "*"
+        } else {
+            ""
+        };
+        props.push(format!("{key}{star}{detail}"));
+    }
+    props
+}
+
+fn build_component_line(
+    defs: &Map<String, Value>,
+    name: &str,
+    told: &mut HashMap<String, Vec<String>>,
+) -> String {
     let key = format!("catalog_component_{name}");
     let Some(raw) = defs.get(&key) else {
         return format!("{name}()");
@@ -231,45 +288,17 @@ fn build_component_line(defs: &Map<String, Value>, name: &str) -> String {
             parts.push(resolve_node(defs, part));
         }
     }
-    let mut required = HashSet::new();
-    for part in &parts {
-        if let Some(req) = part.get("required").and_then(Value::as_array) {
-            for item in req {
-                if let Some(s) = item.as_str() {
-                    required.insert(s.to_owned());
-                }
-            }
-        }
-    }
-    let mut props = Vec::new();
-    for part in &parts {
-        if let Some(map) = part.get("properties").and_then(Value::as_object) {
-            for (prop_key, prop_val) in map {
-                if prop_key == "component" || prop_key == "weight" {
-                    continue;
-                }
-                let enum_suffix = prop_val
-                    .get("enum")
-                    .and_then(Value::as_array)
-                    .map(|vals| {
-                        let joined = vals
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join("|");
-                        if joined.is_empty() {
-                            String::new()
-                        } else {
-                            format!(": {joined}")
-                        }
-                    })
-                    .unwrap_or_default();
-                let star = if required.contains(prop_key) { "*" } else { "" };
-                props.push(format!("{prop_key}{star}{enum_suffix}"));
-            }
-        }
-    }
-    format!("{name}({})", props.join(", "))
+    let required = parts
+        .iter()
+        .filter_map(|part| part.get("required").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let props: Vec<String> = parts
+        .iter()
+        .flat_map(|part| props_text(part, &required, told))
+        .collect();
+    format!("{name}({})", props.join(","))
 }
 
 fn build_catalog_index() -> CatalogIndex {
@@ -287,6 +316,7 @@ fn build_catalog_index() -> CatalogIndex {
 
     let mut component_names = Vec::new();
     let mut components = HashMap::new();
+    let mut told = HashMap::new();
     if let Some(cat_components) = catalog.get("components").and_then(Value::as_object) {
         for name in cat_components.keys() {
             component_names.push(name.clone());
@@ -301,7 +331,7 @@ fn build_catalog_index() -> CatalogIndex {
                 collect_ref_paths(def, &mut path, &mut refs);
                 refs.retain(|r| r.path.first().map(String::as_str) != Some("id"));
             }
-            let summary_line = build_component_line(defs, name);
+            let summary_line = build_component_line(defs, name, &mut told);
             components.insert(
                 name.clone(),
                 ComponentMeta {
@@ -344,27 +374,28 @@ fn build_catalog_index() -> CatalogIndex {
     let example = json!([{
         "version": "1.0",
         "createSurface": {
-            "surfaceId": "city",
+            "surfaceId": "q",
             "components": [
                 { "id": "root", "component": "Column", "children": ["c", "go"] },
                 { "id": "c", "component": "TextField", "label": "City", "value": { "@path": "/city" } },
                 { "id": "go", "component": "Button", "child": "t",
-                  "action": { "event": { "name": "search", "context": { "city": { "@path": "/city" } } } } },
-                { "id": "t", "component": "Text", "text": "Search" }
+                  "action": { "event": { "name": "go", "context": { "city": { "@path": "/city" } } } } },
+                { "id": "t", "component": "Text", "text": "Go" }
             ],
             "dataModel": { "city": "" }
         }
     }]);
     let description = [
         "Prefer momo_a2ui for inline visuals. Use gui_visualize for custom HTML.",
-        A2UI_USE_HINT,
+        // Every chat's Tools section holds the whole hint; what names the components is the list below.
+        A2UI_USE_HINT.split(" Use (").next().unwrap_or_default(),
         r#""version":"1.0" + createSurface, updateComponents, updateDataModel or deleteSurface. Flat components, one root, child ids (letters, digits, _)."#,
-        "Only event buttons wait. They return resolved context and, with createSurface.sendDataModel, the model.",
+        "Only event buttons wait, returning resolved context and, with createSurface.sendDataModel, the model.",
         "Unique surfaceId per session. Update only in the creating turn. Never request passwords or other secrets. Answers stay in session.",
-        &format!("Components (* required, File/Media local only, Diff takes before+after or patch or diff): {}.", component_lines.join("; ")),
+        &format!("Components (* required, [entry fields], options listed once, File/Media/ImageCompare local only, Diff: before+after, patch or diff): {}.", component_lines.join(";")),
         &format!(
-            r#"Functions in values or @checks [{{condition,message}}] via {{"@call":name,"args":{{...}}}}: {}, @index."#,
-            function_names.join(", ")
+            r#"Functions in values or @checks [{{condition,message}}] via {{"@call":name,"args":{{...}}}}: {},@index."#,
+            function_names.join(",")
         ),
         &format!("Example: {example}"),
     ]
@@ -381,7 +412,7 @@ fn build_catalog_index() -> CatalogIndex {
 
 /// When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of a markdown
 /// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-contracts.ts`). A bot's owner-approval question stays on `momo_item`.
-pub const A2UI_USE_HINT: &str = "Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Use (Progress), (Stat), (Table), (Chart), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals.";
+pub const A2UI_USE_HINT: &str = "Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Compare two images (before/after screenshots) in one (ImageCompare) slider, never two Images. Use (Progress), (Stat), (KeyValue), (Table), (Chart), (Steps), (Accordion), (Gallery), (FileTree), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals.";
 
 /// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
 pub fn a2ui_tool_schema() -> ToolSchema {
@@ -394,7 +425,7 @@ pub fn a2ui_tool_schema() -> ToolSchema {
                 "messages": {
                     "type": "array",
                     "items": { "type": "object" },
-                    "description": "A2UI v1.0 messages, applied in order"
+                    "description": "Applied in order"
                 }
             },
             "required": ["messages"],
@@ -850,6 +881,19 @@ fn check_calls(value: &Value, path: &mut Vec<String>, report: &mut dyn FnMut(&[S
     }
 }
 
+/// What an agent is told when `ImageCompare.before` or `after` is no picture this computer holds (the bridge's
+/// `IMAGE_COMPARE_MESSAGE`).
+pub const IMAGE_COMPARE_MESSAGE: &str = "ImageCompare lays two local pictures over each other: use an absolute path, a session-relative path or a file:// URL. Web addresses are never loaded.";
+
+/// The slider can only draw pictures it may read (`isComparableImage` in `a2ui-rich-contracts.ts`).
+fn is_comparable_image(url: &str) -> bool {
+    let url = js_trim(url).to_ascii_lowercase();
+    !url.is_empty()
+        && !["http://", "https://", "//"]
+            .iter()
+            .any(|web| url.starts_with(web))
+}
+
 /// What an agent is told when `Model3D.url` names anything but a model file (the bridge's `MODEL3D_URL_MESSAGE`).
 pub const MODEL3D_URL_MESSAGE: &str = "Model3D.url must name a .glb, .gltf, .obj, .fbx, .stl, .ply or .dae file: an absolute path, a file:// URL or an https:// URL.";
 
@@ -1151,18 +1195,26 @@ fn check_components(
             p.push("@metadata".to_owned());
             check_metadata(metadata, &p, &mut local);
         }
-        // Security §4: Image.url MUST be a literal string, never a data binding or function call.
-        if kind == "Image"
-            && let Some(url) = comp.get("url")
-            && !url.is_string()
-        {
+        // Security §4: a picture's address MUST be a literal string, never a data binding or function call.
+        // `Gallery.images[].url` is the schema's to refuse.
+        let pictures: &[&str] = match kind {
+            "Image" => &["url"],
+            "ImageCompare" => &["before", "after"],
+            _ => &[],
+        };
+        for &key in pictures {
+            let message = match comp.get(key) {
+                Some(Value::String(url)) if kind == "ImageCompare" && !is_comparable_image(url) => {
+                    IMAGE_COMPARE_MESSAGE.to_owned()
+                }
+                None | Some(Value::String(_)) => continue,
+                Some(_) => format!(
+                    "{kind}.{key} must be a literal string (data bindings are not allowed for image URLs)."
+                ),
+            };
             let mut p = comp_path.clone();
-            p.push("url".to_owned());
-            local(
-                &p,
-                "Image.url must be a literal string (data bindings are not allowed for image URLs)."
-                    .to_owned(),
-            );
+            p.push(key.to_owned());
+            local(&p, message);
         }
         // Security §4: Model3D.url is a literal string naming a model file; the viewer reads no other file.
         if kind == "Model3D"
@@ -2068,15 +2120,31 @@ mod tests {
             assert!(schema.description.contains(name), "missing {name}");
         }
         assert!(schema.description.contains(
-            "Model3D(url*, description, height, renderMode: pbr|unlit|wireframe|normals, wireframe, showGrid, showAxes, showBounds, showSkeleton, showStats, background: dark|light|checker, autoRotate, animation)"
+            "Model3D(url*,description,height,renderMode:pbr|unlit|wireframe|normals,wireframe,showGrid,showAxes,showBounds,showSkeleton,showStats,background:dark|light|checker,autoRotate,animation)"
         ));
         assert!(A2UI_USE_HINT.contains("(Model3D)"));
-        assert_eq!(CATALOG.component_names.len(), 28);
+        assert!(A2UI_USE_HINT.contains("in one (ImageCompare) slider, never two Images"));
+        assert_eq!(CATALOG.component_names.len(), 34);
+        // An array entry's own fields are named, so a first call gets them right; a repeated list is told once.
+        for line in [
+            "ImageCompare(before*,after*,beforeLabel,afterLabel,initialPosition,fit:contain|cover,caption)",
+            "Gallery(images*[url*,caption],layout:grid|carousel,fit:contain|cover)",
+            "KeyValue(items*[label*,value*,tone,code])",
+            "Steps(items*[title*,status:done|active|pending|error|skipped,detail,time])",
+            "Tabs(tabs*[title*,child*])",
+            "Progress(value*,max,label,tone)",
+        ] {
+            assert!(schema.description.contains(line), "missing {line}");
+        }
         assert!(schema.description.contains("ChoicePicker("));
         assert!(!schema.description.contains("Video("));
         assert!(!schema.description.contains("AudioPlayer("));
         assert_eq!(schema.input_schema["required"], json!(["messages"]));
-        assert!(schema.description.contains(A2UI_USE_HINT));
+        assert!(
+            schema
+                .description
+                .contains("in one (ImageCompare) slider, never two Images.\n")
+        );
         assert!(
             A2UI_USE_HINT.contains("Make Column, Row or the content root. Skip the outer Card.")
         );
@@ -2374,6 +2442,101 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn validates_picture_comparisons_and_report_components() {
+        let errors = |mut view: Value| {
+            view["id"] = json!("root");
+            let messages = json!([{ "version": "1.0", "createSurface": {
+                "surfaceId": "report", "components": [view, { "id": "t", "component": "Text", "text": "x" }]
+            } }]);
+            check_a2ui_call(Some(&messages), &[]).errors
+        };
+        for view in [
+            json!({"component":"ImageCompare","before":"/tmp/a b.png","after":"file:///tmp/b.png"}),
+            json!({"component":"ImageCompare","before":r"C:\shots\a.png","after":"./b.png","beforeLabel":"Old",
+                "afterLabel":{"@path":"/label"},"initialPosition":0,"fit":"cover","caption":"Denser"}),
+            json!({"component":"Gallery","images":[{"url":"a.png","caption":"A"},{"url":"b.png"}],"layout":"carousel"}),
+            json!({"component":"Accordion","items":[{"title":"Log","child":"t","badge":"3","tone":"warning","open":true}]}),
+            json!({"component":"KeyValue","items":[{"label":"Commit","value":"3f9c2ab","code":true}]}),
+            json!({"component":"Steps","items":[{"title":"Build","status":"done","detail":"ok","time":"2 min"}]}),
+            json!({"component":"FileTree","files":[{"path":"src/a.ts","status":"added","note":"+3"}],"collapsed":true}),
+            json!({"component":"Stat","label":"Tests","value":"12","trend":[1,2.5]}),
+            json!({"component":"Stat","label":"Tests","value":"12","trend":{"@path":"/runs"}}),
+        ] {
+            let issues = errors(view.clone());
+            assert!(issues.is_empty(), "{view}: {issues:?}");
+        }
+        let images: Vec<Value> = (0..25).map(|_| json!({"url":"a.png"})).collect();
+        for (view, at) in [
+            (
+                json!({"component":"ImageCompare","before":"a.png"}),
+                "/after",
+            ),
+            (
+                json!({"component":"ImageCompare","before":"a.png","after":{"@path":"/secret"}}),
+                "/after",
+            ),
+            (
+                json!({"component":"ImageCompare","before":"a.png","after":"b.png","initialPosition":101}),
+                "/initialPosition",
+            ),
+            (
+                json!({"component":"ImageCompare","before":"a.png","after":"b.png","fit":"fill"}),
+                "/fit",
+            ),
+            (json!({"component":"Gallery","images":[]}), "/images"),
+            (json!({"component":"Gallery","images":images}), "/images"),
+            (
+                json!({"component":"Gallery","images":[{"url":{"@path":"/secret"}}]}),
+                "/images/0/url",
+            ),
+            (
+                json!({"component":"Accordion","items":[{"title":"Log"}]}),
+                "/items/0/child",
+            ),
+            (
+                json!({"component":"Accordion","items":[{"title":"Log","child":"gone"}]}),
+                "/items/0/child",
+            ),
+            (
+                json!({"component":"KeyValue","items":[{"label":"Commit"}]}),
+                "/items/0/value",
+            ),
+            (
+                json!({"component":"Steps","items":[{"title":"Build","status":"running"}]}),
+                "/items/0/status",
+            ),
+            (
+                json!({"component":"FileTree","files":[{"path":"a.ts","size":3}]}),
+                "/files/0/size",
+            ),
+            (
+                json!({"component":"Stat","label":"Tests","value":"12","trend":[1]}),
+                "/trend",
+            ),
+        ] {
+            let issues = errors(view.clone());
+            assert!(
+                issues.iter().any(|e| e.path.ends_with(at)),
+                "{view}: {issues:?}"
+            );
+        }
+        // A picture the slider could never draw is refused with the reason; `Image` still takes a link.
+        for url in [
+            "",
+            "  ",
+            "https://example.com/a.png",
+            " HTTP://example.com/a.png",
+            "//example.com/a.png",
+        ] {
+            let issues = errors(json!({"component":"ImageCompare","before":url,"after":"b.png"}));
+            assert_eq!(issues.len(), 1, "{url}: {issues:?}");
+            assert_eq!(issues[0].message, IMAGE_COMPARE_MESSAGE, "{url}");
+            assert!(issues[0].path.ends_with("/before"), "{url}");
+        }
+        assert!(errors(json!({"component":"Image","url":"https://example.com/a.png"})).is_empty());
     }
 
     #[test]

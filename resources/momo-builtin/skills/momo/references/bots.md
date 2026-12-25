@@ -57,6 +57,8 @@ To reach its current worker from the assigning board, send `momo_session_send {"
 
 While every linked session waits for a usage limit the item says until when. Activity shows each linked session's done or blocked report. Your owner reads the board and answers its questions but cannot edit, move, snooze or close an item: keep every item current yourself, stale ones included. An edit from an older paired Momo arrives as a quiet note.
 
+To show a before/after change or compare two pictures, use one `ImageCompare` slider in `momo_a2ui`, never two `Image`s in a row.
+
 ## `momo_room` (a bot's chat only)
 
 A group is bots the owner put together; its room is where the owner posts and its members answer. A post asks the members it @mentions (`@all` for everyone), or with no mention those the group's reply mode names (all, nobody, or its leader). You are asked in a chat of your own for that group, never in your home chat: the message holds the post, who is in the group and the room's posts you have not read. Your last words become your post, so answer plainly; end with `NO_REPLY` when you have nothing to add. `@Name` in your answer asks that member next, within the group's limits. In a group with a leader, a member's post that hands to nobody goes to the leader by itself, so to report or ask it something you need no `@name`; the leader's own post without one is for the owner and asks nobody. `action`:

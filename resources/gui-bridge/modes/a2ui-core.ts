@@ -9,7 +9,7 @@
  * - the state rules: one `root`, every child reference resolves, no cycles, surface ids unique in the session, a surface
  *   changes only in the turn that created it, and the size caps;
  * - `Model3D.url` names a model file by its suffix (`a2ui-model3d-contracts.ts`): the viewer reads no other file.
- * - File and Media allow only literal local paths. Diagram and patch text must have some content.
+ * - File and Media allow only literal local paths, ImageCompare no web address. Diagram and patch text must have some content.
  * No agent-invoked renderer functions: `callRendererFunction` and `agentFunctionResponse` are refused.
  */
 import catalog from "./a2ui-catalog.json";
@@ -21,7 +21,7 @@ import {
 	type A2uiToolDetails,
 } from "./a2ui-contracts";
 import { MODEL3D_URL_MESSAGE, model3dFormat } from "./a2ui-model3d-contracts";
-import { a2uiLocalPath } from "./a2ui-rich-contracts";
+import { a2uiLocalPath, IMAGE_COMPARE_MESSAGE, isComparableImage } from "./a2ui-rich-contracts";
 import schema from "./a2ui-schema.json";
 
 export { A2UI_USE_HINT };
@@ -410,6 +410,10 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 				if (typeof value === "string" && !a2uiLocalPath(value))
 					local([...path, key], "Use a local file path without parent directory segments.");
 			}
+			for (const key of type === "ImageCompare" ? ["before", "after"] : []) {
+				const value = component[key];
+				if (typeof value === "string" && !isComparableImage(value)) local([...path, key], IMAGE_COMPARE_MESSAGE);
+			}
 			for (const key of type === "Diagram" ? ["source"] : type === "Diff" ? ["patch", "diff"] : []) {
 				const value = component[key];
 				if (typeof value === "string" && !value.trim()) local([...path, key], "Expected non-blank text.");
@@ -609,20 +613,35 @@ export function a2uiUnanswerable(activeTools: readonly string[], canAsk: boolean
 	};
 }
 
-/** One line per component: its props, `*` when required, enum values after `:`. */
-function componentLine(name: string): string {
+/**
+ * A schema's props as an agent reads them: `*` when required, enum values after `:`, an array entry's own fields in
+ * `[…]`. `told` keeps the values first given for each prop name, so a list already spelled out (`tone`, `align`) is not
+ * paid for again; one that differs is written out.
+ */
+function propsText(node: Rec, required: ReadonlySet<string>, told: Map<string, string>): string[] {
+	return Object.entries(isRec(node.properties) ? node.properties : {})
+		.filter(([key]) => key !== "component" && key !== "weight")
+		.map(([key, prop]) => {
+			let detail = "";
+			if (isRec(prop) && Array.isArray(prop.enum)) {
+				const set = prop.enum.map(String).sort().join("|");
+				if (told.get(key) !== set) detail = `:${prop.enum.join("|")}`;
+				if (!told.has(key)) told.set(key, set);
+			}
+			if (isRec(prop) && isRec(prop.items) && isRec(prop.items.properties)) {
+				const own = new Set(Array.isArray(prop.items.required) ? prop.items.required.map(String) : []);
+				detail = `[${propsText(prop.items, own, told).join(",")}]`;
+			}
+			return `${key}${required.has(key) ? "*" : ""}${detail}`;
+		});
+}
+
+function componentLine(name: string, told: Map<string, string>): string {
 	const def = resolve(DEFS[`catalog_component_${name}`]);
 	const parts = [def, ...(Array.isArray(def.allOf) ? def.allOf.map(resolve) : [])];
 	const required = new Set(parts.flatMap(part => (Array.isArray(part.required) ? part.required.map(String) : [])));
-	const props = parts.flatMap(part =>
-		Object.entries(isRec(part.properties) ? part.properties : {})
-			.filter(([key]) => key !== "component" && key !== "weight")
-			.map(([key, prop]) => {
-				const values = isRec(prop) && Array.isArray(prop.enum) ? `: ${prop.enum.join("|")}` : "";
-				return `${key}${required.has(key) ? "*" : ""}${values}`;
-			}),
-	);
-	return `${name}(${props.join(", ")})`;
+	const props = parts.flatMap(part => propsText(part, required, told));
+	return `${name}(${props.join(",")})`;
 }
 
 const EXAMPLE = [
@@ -647,14 +666,15 @@ const EXAMPLE = [
 ];
 
 export function a2uiToolDescription(): string {
+	const told = new Map<string, string>();
 	return [
 		"Prefer a2ui for structured visuals. Use gui_visualize for custom interactive HTML, ask for quick questions.",
 		A2UI_USE_HINT,
 		'Each message: "version":"1.0" plus createSurface, updateComponents, updateDataModel or deleteSurface. Flat components, one root, child ids (letters, digits, _). Bind inputs via {"@path":"/key"}.',
 		"Returns immediately unless an event button waits for a press. Returns action with resolved context, plus model if createSurface.sendDataModel=true.",
 		"Unique surfaceId per session. Update only in the creating turn. Never request passwords or other secrets. Answers stay in session.",
-		`Components (* required, File/Media local paths only, Diff takes before+after or patch or diff): ${A2UI_COMPONENT_NAMES.map(componentLine).join("; ")}.`,
-		`Functions in values or @checks [{condition,message}] via {"@call":name,"args":{...}}: ${Object.keys(FUNCTIONS).join(", ")}, @index.`,
+		`Components (* required, [entry fields], options listed once, File/Media/ImageCompare local only, Diff: before+after, patch or diff): ${A2UI_COMPONENT_NAMES.map(name => componentLine(name, told)).join(";")}.`,
+		`Functions in values or @checks [{condition,message}] via {"@call":name,"args":{...}}: ${Object.keys(FUNCTIONS).join(",")},@index.`,
 		`Example: ${JSON.stringify(EXAMPLE)}`,
 	].join("\n");
 }

@@ -1,3 +1,12 @@
+/** What an agent is told when `ImageCompare.before` or `after` is no picture this computer holds (the core's `IMAGE_COMPARE_MESSAGE`). */
+export const IMAGE_COMPARE_MESSAGE =
+	"ImageCompare lays two local pictures over each other: use an absolute path, a session-relative path or a file:// URL. Web addresses are never loaded.";
+
+/** The slider can only draw pictures it may read. `Image` shows a web address as a link; half a comparison helps nobody. */
+export function isComparableImage(url: string): boolean {
+	return url.trim() !== "" && !/^\s*(?:https?:)?\/\//i.test(url);
+}
+
 /**
  * Literal paths for A2UI File and Media. The bridge and the lazy views check the same input, including replayed
  * calls from an older client. Resolve against the session host only after this check, with its normal workspace

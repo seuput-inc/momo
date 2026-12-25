@@ -1621,6 +1621,22 @@
 					],
 					"default": "neutral"
 				},
+				"trend": {
+					"description": "Recent values, oldest first, drawn as a small line beside the figure: a literal array or a path to a number array in the data model.",
+					"oneOf": [
+						{
+							"type": "array",
+							"minItems": 2,
+							"maxItems": 120,
+							"items": {
+								"type": "number"
+							}
+						},
+						{
+							"$ref": "#/$defs/DataBinding"
+						}
+					]
+				},
 				"weight": {
 					"$ref": "#/$defs/catalog_Weight"
 				}
@@ -2014,6 +2030,343 @@
 					]
 				}
 			}
+		},
+		"catalog_component_ImageCompare": {
+			"type": "object",
+			"description": "Two versions of one picture laid over each other with a divider the person drags: before on the left, after on the right. Use it for before/after screenshots instead of two Images.",
+			"properties": {
+				"component": {
+					"const": "ImageCompare"
+				},
+				"before": {
+					"type": "string",
+					"description": "The earlier picture: a literal local path, as in Image.url. A web address is not loaded."
+				},
+				"after": {
+					"type": "string",
+					"description": "The later picture, best with the same size and framing: a literal local path."
+				},
+				"beforeLabel": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "The mark on the left picture; \"Before\" in the person's language when left out."
+				},
+				"afterLabel": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "The mark on the right picture; \"After\" in the person's language when left out."
+				},
+				"initialPosition": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 100,
+					"default": 50,
+					"description": "Where the divider starts, in percent from the left."
+				},
+				"fit": {
+					"type": "string",
+					"enum": [
+						"contain",
+						"cover"
+					],
+					"default": "contain",
+					"description": "contain shows both pictures whole; cover fills the later picture's frame."
+				},
+				"caption": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "One short line under the pictures: what changed."
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"before",
+				"after"
+			]
+		},
+		"catalog_component_Gallery": {
+			"type": "object",
+			"description": "Several pictures with captions, as a grid of thumbnails or one large picture at a time. Each opens full size.",
+			"properties": {
+				"component": {
+					"const": "Gallery"
+				},
+				"images": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 24,
+					"description": "The pictures, in order.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"url": {
+								"type": "string",
+								"description": "A literal URL or file path, as in Image.url."
+							},
+							"caption": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "A short line under the picture, also its accessible name."
+							}
+						},
+						"required": [
+							"url"
+						],
+						"additionalProperties": false
+					}
+				},
+				"layout": {
+					"type": "string",
+					"enum": [
+						"grid",
+						"carousel"
+					],
+					"default": "grid",
+					"description": "grid shows them side by side; carousel shows one at a time."
+				},
+				"fit": {
+					"type": "string",
+					"enum": [
+						"contain",
+						"cover"
+					],
+					"default": "contain",
+					"description": "contain shows each picture whole; cover fills its tile."
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"images"
+			]
+		},
+		"catalog_component_Accordion": {
+			"type": "object",
+			"description": "Sections folded under their titles, for detail most people skip (logs, long lists, reasoning).",
+			"properties": {
+				"component": {
+					"const": "Accordion"
+				},
+				"items": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 20,
+					"description": "The sections, in order.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"title": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "The section's heading."
+							},
+							"child": {
+								"$ref": "#/$defs/Child",
+								"description": "The ID of the component shown when it is open."
+							},
+							"badge": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "A short count or state beside the heading."
+							},
+							"tone": {
+								"type": "string",
+								"enum": [
+									"neutral",
+									"accent",
+									"success",
+									"warning",
+									"danger"
+								],
+								"default": "neutral",
+								"description": "The badge's colour."
+							},
+							"open": {
+								"type": "boolean",
+								"default": false,
+								"description": "Whether the section starts open."
+							}
+						},
+						"required": [
+							"title",
+							"child"
+						],
+						"additionalProperties": false
+					}
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"items"
+			]
+		},
+		"catalog_component_KeyValue": {
+			"type": "object",
+			"description": "Named values in dense rows: a version, a branch, a commit, settings. Use Table for several records.",
+			"properties": {
+				"component": {
+					"const": "KeyValue"
+				},
+				"items": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 60,
+					"description": "The pairs, in order.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"label": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "The name."
+							},
+							"value": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "The value as shown."
+							},
+							"tone": {
+								"type": "string",
+								"enum": [
+									"neutral",
+									"accent",
+									"success",
+									"warning",
+									"danger"
+								],
+								"description": "Draws the value as a badge of this colour, for a state."
+							},
+							"code": {
+								"type": "boolean",
+								"default": false,
+								"description": "Monospace, for a hash, a path or a command."
+							}
+						},
+						"required": [
+							"label",
+							"value"
+						],
+						"additionalProperties": false
+					}
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"items"
+			]
+		},
+		"catalog_component_Steps": {
+			"type": "object",
+			"description": "Steps or events in order down one line: a plan's progress, a deploy, an incident's history.",
+			"properties": {
+				"component": {
+					"const": "Steps"
+				},
+				"items": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 50,
+					"description": "The steps, first to last.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"title": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "What the step is."
+							},
+							"status": {
+								"type": "string",
+								"enum": [
+									"done",
+									"active",
+									"pending",
+									"error",
+									"skipped"
+								],
+								"default": "pending",
+								"description": "Where the step stands."
+							},
+							"detail": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "One or two lines under the title."
+							},
+							"time": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "When it happened or how long it took, as shown."
+							}
+						},
+						"required": [
+							"title"
+						],
+						"additionalProperties": false
+					}
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"items"
+			]
+		},
+		"catalog_component_FileTree": {
+			"type": "object",
+			"description": "Files as a tree of folders that fold, each with its change. The paths are labels; use File to preview one.",
+			"properties": {
+				"component": {
+					"const": "FileTree"
+				},
+				"files": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 300,
+					"description": "The files. Folders come from their paths.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"path": {
+								"type": "string",
+								"description": "The path with / between folders, relative to what the tree shows."
+							},
+							"status": {
+								"type": "string",
+								"enum": [
+									"added",
+									"modified",
+									"deleted",
+									"renamed",
+									"conflicted"
+								],
+								"description": "How the file changed."
+							},
+							"note": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "A short remark at the row's end, e.g. \"+12 −3\"."
+							}
+						},
+						"required": [
+							"path"
+						],
+						"additionalProperties": false
+					}
+				},
+				"collapsed": {
+					"type": "boolean",
+					"default": false,
+					"description": "Start with every folder folded."
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"files"
+			]
 		},
 		"catalog_function_required": {
 			"type": "object",
@@ -2590,6 +2943,24 @@
 				},
 				{
 					"$ref": "#/$defs/catalog_component_Diff"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_ImageCompare"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Gallery"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Accordion"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_KeyValue"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Steps"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_FileTree"
 				}
 			],
 			"discriminator": {

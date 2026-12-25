@@ -17,16 +17,16 @@ const TABLE_MAX_ROWS = 200;
 
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 
-function tone(value: unknown, fallback: Tone): Tone {
+export function tone(value: unknown, fallback: Tone): Tone {
 	return value === "neutral" || value === "accent" || value === "success" || value === "warning" || value === "danger"
 		? value
 		: fallback;
 }
 
 // Keep the dense 16px badge above the responsive audit's text floor.
-const BADGE_TEXT = "text-sc-xs! leading-none!";
+export const BADGE_TEXT = "text-sc-xs! leading-none!";
 
-const BADGE_VARIANT: Record<Tone, BadgeVariant> = {
+export const BADGE_VARIANT: Record<Tone, BadgeVariant> = {
 	neutral: "default",
 	accent: "accent",
 	success: "success",
@@ -83,6 +83,39 @@ export function ProgressView({ props }: ViewProps) {
 	);
 }
 
+const TREND = { width: 64, height: 20, max: 120 };
+
+/** The figure's recent values as one line: the delta and caption say it in words, so it is decoration to a reader. */
+function Trend({ values, color }: { values: readonly number[]; color: string }) {
+	const low = Math.min(...values);
+	const span = Math.max(...values) - low;
+	const points = values.map((value, index) => {
+		const x = (index / (values.length - 1)) * TREND.width;
+		// A flat line sits in the middle; the 1.5 px margin keeps the stroke whole at both edges.
+		const y = span ? 1.5 + (1 - (value - low) / span) * (TREND.height - 3) : TREND.height / 2;
+		return `${x.toFixed(1)},${y.toFixed(1)}`;
+	});
+	return (
+		<svg
+			aria-hidden
+			className="ms-auto h-5 w-16 shrink-0 self-center"
+			data-a2ui-trend=""
+			preserveAspectRatio="none"
+			viewBox={`0 0 ${TREND.width} ${TREND.height}`}
+		>
+			<polyline
+				fill="none"
+				points={points.join(" ")}
+				stroke={color}
+				strokeLinecap="round"
+				strokeLinejoin="round"
+				strokeWidth="1.5"
+				vectorEffect="non-scaling-stroke"
+			/>
+		</svg>
+	);
+}
+
 export function StatView({ props }: ViewProps) {
 	const value = readText(props.value);
 	// The catalog supplies a formatted string. Keep the exact text and only separate a trailing unit.
@@ -90,6 +123,10 @@ export function StatView({ props }: ViewProps) {
 	const delta = readText(props.delta);
 	const Direction = /^\+\s*\d/.test(delta) ? ArrowUp : /^[-−]\s*\d/.test(delta) ? ArrowDown : null;
 	const caption = readText(props.caption);
+	const rawTrend = read(props.trend);
+	const trend = (Array.isArray(rawTrend) ? rawTrend : [])
+		.filter((point): point is number => typeof point === "number" && Number.isFinite(point))
+		.slice(-TREND.max);
 	return (
 		<Card
 			className="flex min-w-0 flex-col gap-0.5 px-2 py-1.5 tabular-nums"
@@ -122,6 +159,7 @@ export function StatView({ props }: ViewProps) {
 						</span>
 					</Badge>
 				)}
+				{trend.length > 1 && <Trend color={TONE_COLOR[tone(props.tone, "neutral")]} values={trend} />}
 			</span>
 			{caption && <span className="truncate text-sc-xs text-(--sc-text-muted)">{caption}</span>}
 		</Card>

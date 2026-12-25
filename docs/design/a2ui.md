@@ -1,6 +1,6 @@
 # A2UI in Momo
 
-**Shipped in v0.18.30.** Chat tools, prompt controls and bot cards share 28 component types. The owner of each surface decides where its input goes. The [original design and experiments](https://github.com/seuput-inc/momo/blob/v0.18.30/docs/design/a2ui.md) record the earlier implementation stages.
+**Shipped in v0.18.30.** Chat tools, prompt controls and bot cards share 34 component types. The owner of each surface decides where its input goes. The [original design and experiments](https://github.com/seuput-inc/momo/blob/v0.18.30/docs/design/a2ui.md) record the earlier implementation stages.
 
 ## 1. How the agent emits A2UI
 
@@ -45,9 +45,18 @@ Send multiple surfaces together in the same call. Sibling calls in one assistant
 | [Layout](../../src/renderer/lib/a2ui/views/layout.tsx) | `Row`, `Column`, `List`, `Card`, `Tabs`, `Modal`, `Divider` | Use a Row, Column or the content as root. A root Card draws its child directly. Nested cards frame individual items. |
 | [Inputs](../../src/renderer/lib/a2ui/views/inputs.tsx) | `Button`, `TextField`, `CheckBox`, `ChoicePicker`, `Slider`, `DateTimeInput` | Local input state, validation and explicit actions |
 | [Display](../../src/renderer/lib/a2ui/views/display.tsx) | `Badge`, `Progress`, `Stat`, `Table`, `Code`, `Callout` | Status, figures, tabular data, code and notices |
+| [Picture comparison](../../src/renderer/lib/a2ui/views/ImageCompare.tsx) | `ImageCompare` | Two versions of a picture under one divider that a pointer, a finger or the arrow keys move |
+| [Gallery](../../src/renderer/lib/a2ui/views/Gallery.tsx) | `Gallery` | Captioned pictures in a grid or one at a time |
+| [Report outline](../../src/renderer/lib/a2ui/views/outline.tsx) | `Accordion`, `KeyValue`, `Steps`, `FileTree` | Folding sections, facts, a timeline and changed files, without frames of their own |
 | [Chart](../../src/renderer/lib/a2ui/views/Chart.tsx) | `Chart` | Bar, line or doughnut chart with shared labels |
 | [Rich content](../../src/renderer/lib/a2ui/views/rich.tsx) | `Diagram`, `Media`, `File`, `Diff` | Mermaid or SVG, session-host media and files, or a lazy comparison |
 | [Model viewer](../../src/renderer/lib/a2ui/views/Model3D.tsx) | `Model3D` | Local 3D asset with interactive camera and optional animation controls |
+
+### Comparing pictures
+
+Show before/after screenshots, or any two pictures to compare, in one `ImageCompare` instead of two `Image`s. `before` is on the left of the divider and `after` on the right. `beforeLabel`, `afterLabel` and `caption` are text, `initialPosition` is 0–100 (50 by default) and `fit` is `contain` or `cover`. Drag the divider, click or tap the picture, or focus the divider and use the arrow keys (Shift or Page Up/Down for larger steps, Home and End for the edges). A finger that moves up or down scrolls the chat. The button beside the caption opens the same comparison in a full-window sheet.
+
+Pictures are read like `Image`'s, on the computer that owns the session, so paired devices and group bots work alike. If a picture cannot be read or drawn, the two are shown side by side with the reason.
 
 ### The 3D viewer
 
@@ -77,8 +86,8 @@ The action identifies the surface, source component, event name and context. Set
 
 ## 4. Security
 
-- The [bridge validator](../../resources/gui-bridge/modes/a2ui-core.ts) and [Rust validator](../../native/momo/crates/agentctl/src/agentctl/service/a2ui.rs) constrain messages and data models to 256 KiB each, surfaces to 200 components and depth 20, and answers to 65,536 characters. Chart series count is 1–8. Tables accept 1–12 columns and up to 200 literal rows.
-- Reject unsafe property paths and calls to arbitrary renderer or agent functions. Use the catalog's HTTP(S) handler for `openUrl`. Image URLs are literal. There is no password field. Keep secrets out of the data model.
+- The [bridge validator](../../resources/gui-bridge/modes/a2ui-core.ts) and [Rust validator](../../native/momo/crates/agentctl/src/agentctl/service/a2ui.rs) constrain messages and data models to 256 KiB each, surfaces to 200 components and depth 20, and answers to 65,536 characters. Chart series count is 1–8. Tables accept 1–12 columns and up to 200 literal rows. A Gallery holds 1–24 pictures, an Accordion 1–20 sections, KeyValue 1–60 facts, Steps 1–50 steps and FileTree 1–300 files. `Stat.trend` takes 2–120 numbers.
+- Reject unsafe property paths and calls to arbitrary renderer or agent functions. Use the catalog's HTTP(S) handler for `openUrl`. Image URLs are literal, in `Gallery` and `ImageCompare` too. `ImageCompare` refuses web addresses, which are never loaded. There is no password field. Keep secrets out of the data model.
 - [File and Media path checks](../../resources/gui-bridge/modes/a2ui-rich-contracts.ts) reject remote and parent paths after one decode. Check again on replay. Resolve files on the session host with workspace permissions. Diagrams use the chat's isolated Mermaid and SVG views. A diff accepts a before/after pair or one unified patch in `patch` or `diff`. Its path labels the comparison.
 - [Model3D](../../resources/gui-bridge/modes/a2ui-model3d-contracts.ts) accepts literal GLB, glTF, OBJ, FBX, STL, PLY and DAE references. Remote links remain links. [Local reads](../../src/renderer/lib/a2ui/model3d/model-files.ts) check size first and restrict side files to the model directory. The combined budget is 256 MiB on desktop and 64 MiB on web. Read in 2 MiB ranges and stop on cancellation.
 - Parse models in memory. [glTF packing](../../src/renderer/lib/a2ui/model3d/gltf-pack.ts) handles embedded and side data without loader fetches. EXT Meshopt decoding loads on demand, bounds decoded views at twice the input limit and uses WebAssembly under the existing CSP. Draco and KTX2 remain unsupported.

@@ -1,6 +1,7 @@
 /**
- * The style guide's A2UI sample: one release summary that uses every display component of Momo's catalog (Badge,
- * Progress, Stat, Table, Code, Callout) with a Card, Tabs and Buttons, as an agent would send it.
+ * The style guide's A2UI samples, as an agent would send them: one release summary that uses the display components of
+ * Momo's catalog (Badge, Progress, Stat, Table, Code, Callout) with a Card, Tabs and Buttons, and one UI change report
+ * with the comparison, picture and outline components (ImageCompare, Gallery, Steps, KeyValue, FileTree, Accordion).
  */
 
 const CATALOG_ID = "https://github.com/seuput-inc/momo/a2ui/v1";
@@ -27,7 +28,14 @@ export const A2UI_SHOWCASE: readonly unknown[] = [
 					delta: "+1.6 KB",
 					tone: "warning",
 				},
-				{ id: "s_time", component: "Stat", label: "Build", value: "48 s", caption: "Mac mini, cold cache" },
+				{
+					id: "s_time",
+					component: "Stat",
+					label: "Build",
+					value: "48 s",
+					caption: "Mac mini, cold cache",
+					trend: [71, 66, 68, 59, 61, 52, 48],
+				},
 				{ id: "bars", component: "Column", children: ["p_rollout", "p_review"] },
 				{ id: "p_rollout", component: "Progress", label: "Rollout", value: { "@path": "/rollout" } },
 				{ id: "p_review", component: "Progress", label: "Review", value: 3, max: 4, tone: "success" },
@@ -84,6 +92,108 @@ export const A2UI_SHOWCASE: readonly unknown[] = [
 					{ check: "E2E smoke", platform: "Windows", ms: "96,402", result: "…" },
 				],
 			},
+		},
+	},
+];
+
+/** A drawn window for the samples: the page never reads a file or an address for them. */
+function sketch(background: string, panel: string, accent: string, rows: number, wide: boolean): string {
+	const lines = Array.from(
+		{ length: rows },
+		(_, row) =>
+			`<rect x="${wide ? 170 : 210}" y="${70 + row * (wide ? 26 : 44)}" width="${(wide ? 420 : 340) - (row % 3) * 60}" height="${wide ? 12 : 18}" rx="4" fill="${panel}"/>`,
+	).join("");
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="${background}"/><rect width="${wide ? 140 : 180}" height="360" fill="${panel}"/><circle cx="24" cy="24" r="8" fill="${accent}"/>${lines}<rect x="${wide ? 170 : 210}" y="24" width="150" height="22" rx="6" fill="${accent}"/></svg>`;
+	return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+const BEFORE = sketch("#f6f3ee", "#ddd6ca", "#b4643c", 6, false);
+const AFTER = sketch("#ffffff", "#e6e8ec", "#e8794a", 10, true);
+const DARK = sketch("#17181b", "#2b2d33", "#f0936a", 10, true);
+
+export const A2UI_REPORT_SHOWCASE: readonly unknown[] = [
+	{
+		version: "1.0",
+		createSurface: {
+			surfaceId: "styleguide_report",
+			catalogId: CATALOG_ID,
+			components: [
+				{
+					id: "root",
+					component: "Column",
+					children: ["compare", "facts", "steps", "shots", "strip", "tree", "more"],
+				},
+				{
+					id: "compare",
+					component: "ImageCompare",
+					before: BEFORE,
+					after: AFTER,
+					initialPosition: 45,
+					caption: "The list is denser: 10 rows where 6 fit.",
+				},
+				{
+					id: "facts",
+					component: "KeyValue",
+					items: [
+						{ label: "Branch", value: "feat/dense-list", code: true },
+						{ label: "Commit", value: "3f9c2ab", code: true },
+						{ label: "Checks", value: "Passed", tone: "success" },
+						{ label: "Row height", value: "44 → 26 px" },
+						{ label: "First screen JS", value: "+0.4 KB" },
+						{ label: "Reviewer", value: "Momo" },
+					],
+				},
+				{
+					id: "steps",
+					component: "Steps",
+					items: [
+						{ title: "Reproduce at 390 px", status: "done", time: "2 min" },
+						{ title: "Tighten the rows", status: "done", detail: "Tokens only, no new sizes", time: "11 min" },
+						{ title: "Run the checks", status: "active", detail: "214 of 260 tests" },
+						{ title: "Capture Windows", status: "error", detail: "The runner went away" },
+						{ title: "Merge", status: "pending" },
+					],
+				},
+				{
+					id: "shots",
+					component: "Gallery",
+					images: [
+						{ url: BEFORE, caption: "Before" },
+						{ url: AFTER, caption: "After, light" },
+						{ url: DARK, caption: "After, dark" },
+					],
+				},
+				{
+					id: "strip",
+					component: "Gallery",
+					layout: "carousel",
+					images: [
+						{ url: AFTER, caption: "Light" },
+						{ url: DARK, caption: "Dark" },
+					],
+				},
+				{
+					id: "tree",
+					component: "FileTree",
+					files: [
+						{ path: "src/renderer/components/list/Row.tsx", status: "modified", note: "+12 −31" },
+						{ path: "src/renderer/components/list/Row.test.tsx", status: "added", note: "+48" },
+						{ path: "src/renderer/styles/list.css", status: "deleted", note: "−96" },
+						{ path: "docs/design/list.md", status: "renamed" },
+						{ path: "README.md" },
+					],
+				},
+				{
+					id: "more",
+					component: "Accordion",
+					items: [
+						{ title: "Test output", child: "log", badge: "2 warnings", tone: "warning", open: true },
+						{ title: "Why not a table", child: "why" },
+					],
+				},
+				{ id: "log", component: "Code", language: "bash", code: "bunx vitest run src/renderer/components/list" },
+				{ id: "why", component: "Text", text: "Rows open a session, which a table cell cannot say." },
+			],
 		},
 	},
 ];
