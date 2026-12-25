@@ -74,7 +74,7 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		await client.locator("[data-bot-template-use]").click();
 		await expect(computer).toHaveValue(device);
 		await expect(form.getByRole("button", { name: "Model", exact: true })).toHaveCount(0);
-		await expect(form.getByText("Routines start off. Turn them on at Studio.")).toBeVisible();
+		await expect(form.getByText("Routines start off. Turn them on in the bot’s settings.")).toBeVisible();
 		const input = form.getByRole("textbox", { name: "Name", exact: true });
 		await input.fill(name);
 		await client.locator("[data-new-bot-create]").click();
@@ -115,7 +115,6 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		const ids = await kickoffIds(home, bot.folder);
 		await expect.poll(async () => (await botState(host)).bots[0]?.peerPending, wait).toBeUndefined();
 		const peerRow = await showRoutine(client, bot.id);
-		await expect(peerRow.getByText("Turn on at Studio", { exact: true })).toBeVisible();
 		await expect(peerRow.getByText("Off", { exact: true })).toBeVisible();
 		await expect(peerRow.getByRole("button", { name: "Run now" })).toHaveCount(0);
 		await checkPlacement(client);
@@ -124,22 +123,17 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		);
 		if (!routine) throw new Error("B did not save the template routine at its home");
 		expect(routine.enabled).toBe(false);
-		for (const action of ["setEnabled", "runNow"] as const) {
-			await expect(
-				client.evaluate(
-					({ action, id, device }) =>
-						window.omp.schedules.command(
-							action === "setEnabled" ? { action, id, enabled: true } : { action, id },
-							device,
-						),
-					{ action, id: routine.id, device },
-				),
-			).rejects.toThrow("Turn this bot routine on in a window on its host computer first.");
-		}
-		const hostRow = await showRoutine(host, bot.id);
-		await hostRow.getByText(label, { exact: true }).click();
+		await expect(
+			client.evaluate(({ id, device }) => window.omp.schedules.command({ action: "runNow", id }, device), {
+				id: routine.id,
+				device,
+			}),
+		).rejects.toThrow("The bot's owner turns this routine on first, on the bot's page.");
+		// Its owner turns it on from the other computer, and its own shows it.
+		await peerRow.getByText(label, { exact: true }).click();
 		await expect(peerRow.getByText("On", { exact: true })).toBeVisible(wait);
-		await expect(peerRow.getByText("Turn on at Studio", { exact: true })).toHaveCount(0);
+		const hostRow = await showRoutine(host, bot.id);
+		await expect(hostRow.getByText("On", { exact: true })).toBeVisible(wait);
 		// From the bot's own row menu: the dialog starts on that bot's computer.
 		await client
 			.locator(`[data-bot-row="${bot.id}"]:visible`)

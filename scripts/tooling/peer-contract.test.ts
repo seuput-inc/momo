@@ -54,7 +54,7 @@ function nativeCalls() {
 		if (!file.endsWith("host_call.rs") && !/host_call|\.peer\b|machine::request|\bpeer_or\b/.test(code)) continue;
 		for (const name of captures(
 			code,
-			/\b(?:page_request|page_result|request|peer|peer_or)(?:::<\w+>)?\(\s*[^\n,]+,\s*"([\w.]+)"/g,
+			/\b(?:page_request|page_result|request|peer|peer_or|there|git_there)(?:::<\w+>)?\(\s*[^\n,]+,\s*"([\w.]+)"/g,
 		))
 			directCalls.add(name);
 		for (const name of captures(code, /\brequest_in\(\s*[^,]+,\s*[^,]+,\s*"([\w.]+)"/g)) directCalls.add(name);
@@ -115,6 +115,9 @@ it("binds the paired computer requests sent by the native clients exactly once",
 	// stored_transcript selects the wire method before calling request(device, method, ...).
 	const stored = source("agentctl/src/sessions/ipc.rs").split("fn stored_transcript(")[1].split("\n}")[0];
 	for (const name of methods(stored)) sent.add(name);
+	// worktree_there selects the wire method before calling git_there(device, route, ...).
+	const worktree = source("core/src/pool/desktop_control/callbacks.rs").split("fn worktree_there(")[1].split("\n}")[0];
+	for (const name of methods(worktree)) sent.add(name);
 	expect([...registered, ...machine].sort()).toEqual([...sent].sort());
 });
 
@@ -194,4 +197,12 @@ it("admits precisely the account operations emitted by a remote accountTarget", 
 	await visit(api.accountTarget?.("peer") ?? {});
 	const list = source(`${devices}host_call.rs`).split("const PAIRED_ACCOUNT_CHANNELS:")[1].split("];")[0];
 	expect(captures(list, /"([\w:-]+)"/g).sort()).toEqual(sent.sort());
+	// A bot's service accounts are read there, never changed.
+	for (const [channel, action] of [
+		["bot-connectors:command", "list"],
+		["mail-accounts:command", "list"],
+		["trackers:command", "state"],
+	])
+		for (const args of [[], [{ action: "remove" }], [{ action, id: "a" }]])
+			expect(() => pairedAccountRequest({ channel, args }), channel).toThrow("Invalid paired account operation");
 });

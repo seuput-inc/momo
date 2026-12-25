@@ -127,6 +127,8 @@ Reflect.set(window, "omp", {
 			rooms: answer.rooms,
 		}),
 		onItemsV2Changed: () => () => {},
+		// An opened item reads its files once its page has loaded.
+		artifacts: async () => ({ artifacts: [], holder: null }),
 	},
 	ui: { respondExtensionUi, submitWorkQuestion: respondExtensionUi },
 	system: { openExternal: async () => {} },

@@ -1017,11 +1017,20 @@ pub enum ScheduleEvent {
     },
 }
 
+/// Workspace builds enable serde_json/arbitrary_precision through momo-cli. A tagged enum read from text then holds
+/// a decimal as a private number map, which `Number` can decode but `f64` cannot.
+fn decimal<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    serde_json::Number::deserialize(deserializer)?
+        .as_f64()
+        .ok_or_else(|| serde::de::Error::custom("number out of range"))
+}
+
 /// When a schedule starts (`ScheduleFrequency`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ScheduleFrequency {
     Interval {
+        #[serde(deserialize_with = "decimal")]
         minutes: f64,
     },
     Daily {

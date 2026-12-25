@@ -7,8 +7,10 @@
  * into the initial renderer bundle.
  */
 
+import { BOT_CONNECTORS_COMMAND } from "./bot-connector-channels";
 import type { IpcAgentBackendId } from "./ipc-types";
-
+import { MAIL_ACCOUNTS_COMMAND } from "./mail-accounts";
+import { TRACKERS_COMMAND } from "./tracker-channels";
 import { USAGE_HISTORY, USAGE_OVERVIEW, USAGE_REFRESH } from "./usage-overview";
 
 export const ACCOUNTS_LIST = "accounts:list";
@@ -47,6 +49,18 @@ export const ACCOUNT_IPC_CHANNELS = [
 
 export const REMOTE_ACCOUNTS = "remote:accounts";
 
+/** The accounts a host's bots and schedules use are only listed for a peer (`listing` in host_call.rs). */
+const PAIRED_LISTINGS = new Map([
+	[BOT_CONNECTORS_COMMAND, "list"],
+	[MAIL_ACCOUNTS_COMMAND, "list"],
+	[TRACKERS_COMMAND, "state"],
+]);
+
+function listsAccounts(channel: unknown, args: unknown): boolean {
+	const action = typeof channel === "string" && PAIRED_LISTINGS.get(channel);
+	return !!action && JSON.stringify(args) === JSON.stringify([{ action }]);
+}
+
 /** A peer cannot invoke tab operations, resolve secrets, or redirect an existing key to a new endpoint. */
 export function pairedAccountRequest(raw: unknown): { channel: string; args: unknown[] } {
 	if (
@@ -57,6 +71,7 @@ export function pairedAccountRequest(raw: unknown): { channel: string; args: unk
 		(raw.channel !== USAGE_OVERVIEW &&
 			raw.channel !== USAGE_HISTORY &&
 			raw.channel !== USAGE_REFRESH &&
+			!listsAccounts(raw.channel, raw.args) &&
 			!ACCOUNT_IPC_CHANNELS.some(c => c !== TABS_SET_SELECTION && c === raw.channel)) ||
 		typeof raw.channel !== "string" ||
 		!Array.isArray(raw.args) ||

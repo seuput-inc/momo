@@ -131,6 +131,9 @@ pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path)
     let repo = home.join("project");
     std::fs::create_dir_all(&repo).unwrap();
     sh(&repo, &["init", "-q", "-b", "main"]);
+    // The merge is the app's own git, which has no identity on a runner.
+    sh(&repo, &["config", "user.name", "Momo Test"]);
+    sh(&repo, &["config", "user.email", "test@example.com"]);
     sh(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
     let input = json!({"baseCwd":repo,"name":"far","branchPrefix":"momo/agent/","baseRef":null});
     let made = wire.request("host.git.create", input.clone()).await;
@@ -142,9 +145,14 @@ pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path)
     sh(&folder, &["add", "work.txt"]);
     sh(&folder, &["commit", "-qm", "work"]);
 
+    // A retirement names the session that worked there: on Windows only its exit tells that the folder is free.
+    let session = "/test/far.jsonl";
     // Unlanded work stays, whoever asks.
     let kept = wire
-        .request("host.git.retire", json!({"worktree":tree}))
+        .request(
+            "host.git.retire",
+            json!({"worktree":tree,"session":session}),
+        )
         .await;
     assert_eq!(kept["ok"], true, "{kept}");
     assert!(kept["result"].is_null() && folder.exists(), "{kept}");
@@ -158,7 +166,10 @@ pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path)
     assert_eq!(merged["result"]["merged"], true, "{merged}");
     assert!(repo.join("work.txt").is_file());
     let gone = wire
-        .request("host.git.retire", json!({"worktree":tree}))
+        .request(
+            "host.git.retire",
+            json!({"worktree":tree,"session":session}),
+        )
         .await;
     assert_eq!(gone["result"]["removal"], "removed", "{gone}");
     assert!(!folder.exists());

@@ -5321,10 +5321,15 @@ async fn a_paired_device_lists_this_computers_bots_and_its_answer_lands_here_onc
         })
         .unwrap();
     // After it, the owner changes who and what reaches the bot from any of their computers.
+    let app = if cfg!(windows) {
+        r"C:\work\app"
+    } else {
+        "/work/app"
+    };
     for request in [
         json!({"action":"update", "id":ada_id, "reach":["dev-b"]}),
         json!({"action":"update", "id":ada_id, "chatApproval":"always-ask"}),
-        json!({"action":"update", "id":ada_id, "skillProjects":["/work/app"]}),
+        json!({"action":"update", "id":ada_id, "skillProjects":[app]}),
         json!({"action":"update", "id":ada_id, "hostMcp":["linear"]}),
     ] {
         from_device(request).await.unwrap();
@@ -5334,7 +5339,7 @@ async fn a_paired_device_lists_this_computers_bots_and_its_answer_lands_here_onc
         from_device(json!({"action":"access", "id":ada_id}))
             .await
             .unwrap(),
-        json!({"undecided":false, "skillProjects":["/work/app"], "hostMcp":["linear"], "chatApproval":"always-ask"})
+        json!({"undecided":false, "skillProjects":[app], "hostMcp":["linear"], "chatApproval":"always-ask"})
     );
 
     // The device: its main carries a change of the host's to it (`botsCommand`) and hands back the host's answer.
