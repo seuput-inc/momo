@@ -650,13 +650,17 @@ impl MailOutbox {
     }
 
     /// A worker report accepted before its opener switched models still belongs
-    /// to that conversation. Leave the id and the report itself untouched.
+    /// to that conversation. Leave the id and the report itself untouched. Mail bound to that session (`itemSession`)
+    /// is bound to its new name: its receiver refuses any other.
     pub fn promote_local_session(&self, old: &str, new: &str) {
         let mut state = self.state();
         let mut changed = false;
         for (entry, _) in &mut state.entries {
             if entry.device.is_none() && entry.session_path == old {
                 new.clone_into(&mut entry.session_path);
+                if entry.details["itemSession"] == old {
+                    entry.details["itemSession"] = new.into();
+                }
                 changed = true;
             }
             if entry.from_device.is_none() && entry.from.as_deref() == Some(old) {

@@ -37,6 +37,8 @@ export interface RoomDraft {
 	files: readonly RoomDraftFile[];
 	/** The post on its way, until the core has it. */
 	posting: { messageId: string; text: string; files: readonly RoomDraftFile[] } | null;
+	/** A member's name to put in where the caret is, picked outside the box; the box takes it. */
+	mention?: string;
 }
 
 const EMPTY: RoomDraft = { text: "", files: [], posting: null };
@@ -57,12 +59,17 @@ const draftOf = (room: string): RoomDraft => useRoomDrafts.getState()[room] ?? E
 function change(room: string, part: Partial<RoomDraft>): void {
 	const draft = { ...draftOf(room), ...part };
 	const { [room]: _, ...others } = useRoomDrafts.getState();
-	const kept = draft.text || draft.files.length > 0 || draft.posting;
+	const kept = draft.text || draft.files.length > 0 || draft.posting || draft.mention;
 	useRoomDrafts.setState(kept ? { ...others, [room]: draft } : others, true);
 }
 
 export function setRoomText(room: RoomRef, text: string): void {
 	change(roomKey(room), { text });
+}
+
+/** `@name` for the room's box, from a name in a post or a member's row; undefined once the box has it. */
+export function setRoomMention(room: RoomRef, name: string | undefined): void {
+	change(roomKey(room), { mention: name });
 }
 
 /** Changes the file `id` where it is, in the box or in the post on its way; null takes it out. */

@@ -10,7 +10,7 @@ import { useDrawerMode } from "../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { useT } from "../../lib/i18n";
 import { actionShortcut } from "../../lib/keymap";
-import { roomBots, roomKey } from "../../lib/rooms";
+import { roomKey } from "../../lib/rooms";
 import { closePageTab, discardPageTab } from "../../lib/strip-tabs";
 import { unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotsStore } from "../../stores/bots";
@@ -18,7 +18,7 @@ import { pageTabId, usePageTabs, useShownPageTab } from "../../stores/page-tabs"
 import { useUiStore } from "../../stores/ui";
 import { BotOwner } from "../bots/BotOwner";
 import { PageTabView } from "../bots/PageTabView";
-import { GroupFaces, roomAnswering } from "../bots/rooms/room-faces";
+import { GroupFaces, GroupWork, useGroupWork } from "../bots/rooms/room-faces";
 import { ConfirmDialog, IconButton } from "../common";
 import { PanelToggle } from "./PanelToggle";
 import { usePageTabName } from "./page-tab-name";
@@ -31,10 +31,10 @@ function PageTabBar({ id }: { id: string }) {
 	const toggleSidebar = useUiStore(s => s.toggleSidebar);
 	const name = usePageTabName(id);
 	const panelVisible = useUiStore(s => s.panelVisible);
-	const bots = useBotsStore(s => s.state.bots);
 	const rooms = useBotsStore(s => s.state.rooms);
 	const isRoom = usePageTabs(s => s.tabs.find(tab => tab.id === id)?.kind === "room");
 	const room = rooms?.find(known => pageTabId("room", roomKey(known)) === id);
+	const { members, answering, work } = useGroupWork(room);
 	return (
 		<div
 			className="omp-topbar drag-region flex h-(--sc-topbar-h) shrink-0 items-center gap-1 border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-3"
@@ -52,11 +52,16 @@ function PageTabBar({ id }: { id: string }) {
 			{isRoom ? (
 				// A chat's bar, as `WebSessionBar`: who it is, and the side panel's button at its end.
 				<span className="flex min-w-0 flex-1 items-center gap-1.5 px-2">
-					{room && <GroupFaces bots={roomBots(room, bots)} size={18} working={roomAnswering(room)} />}
+					{room && <GroupFaces bots={members} size={20} working={answering} />}
 					<span aria-hidden className="min-w-0 truncate text-sc-md font-semibold">
 						{name}
 					</span>
 					<BotOwner device={room?.device} />
+					{(work.active.length > 0 || answering.size > 0) && (
+						<span className="ml-auto shrink-0 text-sc-xs text-(--sc-text-muted)">
+							<GroupWork answering={answering} members={members} short={drawer} work={work} />
+						</span>
+					)}
 				</span>
 			) : (
 				// What this is: the page under it has the name in its own header.

@@ -1,5 +1,5 @@
 /**
- * A bot's Items tab, or a group's items (Orca's `BotItemsSection.tsx:1-158`, `BotItemsList.tsx:1-408`,
+ * A bot's Items tab (Orca's `BotItemsSection.tsx:1-158`, `BotItemsList.tsx:1-408`,
  * `BotItemRow.tsx:1-384`, `BotItemsFilter.tsx:40-210`, `BotItemSelectionPill.tsx:1-91`, `use-bot-items-seen-mark.ts:1-72`,
  * MIT, re-implemented on the kit; FK-B35, C2-32, C2-39):
  *
@@ -7,13 +7,13 @@
  *   many it holds and how many are new). Each shows five rows, then Show N more; Needs you shows them all.
  * - A row: its status glyph (a checkbox on hover, or while any row is checked), `#n` and title, the new mark and its
  *   age (a snoozed row its wake time); hover or focus swaps the age for Done, Snooze and More. Its question or what it
- *   waits on is the row's tooltip. An item whose work runs in a project carries that project's name (the core's `project`). A group's list puts each row's bot face before its title.
+ *   waits on is the row's tooltip. An item whose work runs in a project carries that project's name (the core's `project`).
  * - The new mark: rows changed by anyone but the owner since the tab was last opened. The mark is taken as the tab
  *   opens from the core's live read, and a bot's own tab then moves it (`itemsOpened`), so it is shared by every window
- *   and device; the dots stay while the tab stays open. A group's list reads its members' marks and moves none.
+ *   and device; the dots stay while the tab stays open.
  * - Checked rows float a bar: "N selected", Move to (a status, a snooze) and clear. A move of several is one write.
  *   Shift-click checks a range. Stale's header cancels them all, after saying the reason sent to the bot.
- * - Filter: Needs you only (with its chip), and in a group's list which bots, each with its count; Clear filters.
+ * - Filter: Needs you only (with its chip); Clear filters. A group's items are `rooms/RoomItems`.
  */
 import { Check, Clock, ListChecks, ListFilter, MoreHorizontal, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -37,7 +37,6 @@ import {
 	ListRow,
 	MenuButton,
 } from "../../common";
-import { BotAvatar } from "../BotAvatar";
 import { botPageKey } from "../bot-page";
 import { type ItemWorkers, itemWorkerIndex } from "../bot-view";
 import { formatSnooze, presetName, SnoozeDialog, WaitDialog } from "./BotItemDialogs";
@@ -64,8 +63,8 @@ import {
 import { rowPlace } from "./item-place";
 import { moveItems, offerItemBatchRetries, snoozeItems } from "./item-store";
 
-/** Each bot's seen mark as this list opened; `own` (a bot's own tab) then marks its items seen. */
-function useSeenAtOpen(bots: readonly Bot[], own: boolean): ReadonlyMap<string, number> | null {
+/** The bot's seen mark as this list opened, which then marks its items seen. */
+function useSeenAtOpen(bots: readonly Bot[]): ReadonlyMap<string, number> | null {
 	const live = useBotsStore(s => s.live && bots.every(bot => s.hostLive(bot.device)));
 	const command = useBotsStore(s => s.command);
 	const [atOpen, setAtOpen] = useState<ReadonlyMap<string, number> | null>(null);
@@ -73,7 +72,7 @@ function useSeenAtOpen(bots: readonly Bot[], own: boolean): ReadonlyMap<string, 
 	if (atOpen === null && live)
 		setAtOpen(new Map(bots.map(bot => [botPageKey(bot.id, bot.device), bot.itemsSeen ?? 0])));
 	const [only] = bots;
-	const botId = own ? only?.id : undefined;
+	const botId = only?.id;
 	const device = only?.device ?? null;
 	useEffect(() => {
 		if (!live || !botId) return;
@@ -185,21 +184,18 @@ export function moveMenu(
 }
 
 export interface BotItemsProps {
-	/** The bot, or a group's members. */
 	bots: readonly Bot[];
-	/** A group's list: rows carry their bot's face, the filter names the bots, no seen mark moves. */
-	group: boolean;
 	active?: boolean;
 	onOpen: (item: ListedItem) => void;
 	/** The list's order as shown, for the item page's previous and next. */
 	onOrder?: (order: readonly string[], rows: readonly ListedItem[]) => void;
 }
 
-export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotItemsProps) {
+export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 	const t = useT();
 	const state = useBotsStore(s => s.state);
 	const live = useBotsStore(s => s.live);
-	const seen = useSeenAtOpen(bots, !group);
+	const seen = useSeenAtOpen(bots);
 	const [filter, setFilter] = useState<ItemFilter>(NO_FILTER);
 	const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 	const [anchor, setAnchor] = useState<string | null>(null);
@@ -246,7 +242,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 			totalKnown = false;
 		if (!count?.closedTotal) return null;
 		allCount += count.closedTotal;
-		if (filter.needsYou || (filter.bots && !filter.bots.includes(botKey))) return null;
+		if (filter.needsYou) return null;
 		closedTotal += count.closedTotal;
 		const mark = seen?.get(botKey) ?? bot.itemsSeen ?? 0;
 		const source = JSON.stringify([itemEpoch(bot.device ?? null), bot.device, bot.id, count.archiveRevision, mark]);
@@ -341,34 +337,11 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 		: t("bots.items.stale.reasonPlain");
 
 	const filterItemsMenu: ContextMenuItem[] = [
-		...(group
-			? bots.map(
-					(bot, index): ContextMenuItem => ({
-						id: `bot-${botPageKey(bot.id, bot.device)}`,
-						label: bot.name,
-						hint: String(
-							counts[index]?.openCount ??
-								openItems.filter(
-									item => item.bot === bot.id && item.device === bot.device && !isClosed(item.status),
-								).length,
-						),
-						checked: filter.bots?.includes(botPageKey(bot.id, bot.device)) ?? false,
-						separatorBefore: index === 0,
-						onSelect: () => {
-							const key = botPageKey(bot.id, bot.device);
-							const rest = (filter.bots ?? []).filter(id => id !== key);
-							const next = filter.bots?.includes(key) ? rest : [...rest, key];
-							setFilter({ ...filter, bots: next.length > 0 ? next : null });
-						},
-					}),
-				)
-			: []),
 		{
 			id: "needs-you",
 			label: t("bots.items.filter.needsYou"),
 			hint: String(needsYou),
 			checked: filter.needsYou,
-			separatorBefore: group,
 			onSelect: () => setFilter({ ...filter, needsYou: !filter.needsYou }),
 		},
 		...(filterOn(filter)
@@ -449,7 +422,6 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 				>
 					{ITEM_GROUPS.map(id => (
 						<ItemGroup
-							botOf={group ? botOf : undefined}
 							workersOf={workersOf}
 							archive={
 								id === "closed"
@@ -524,7 +496,6 @@ function ItemGroup({
 	seenOf,
 	now,
 	moves,
-	botOf,
 	workersOf,
 	onOpen,
 	onSelect,
@@ -538,7 +509,6 @@ function ItemGroup({
 	now: number;
 	moves: ItemMoves;
 	workersOf: (item: ListedItem) => ItemWorkers | undefined;
-	botOf?: (item: ListedItem) => Bot | undefined;
 	onOpen: (item: ListedItem) => void;
 	onSelect: (item: ListedItem, on: boolean, range: boolean) => void;
 	onCancelAll?: () => void;
@@ -582,7 +552,6 @@ function ItemGroup({
 				<div className="@container/items flex flex-col gap-0.5" role="list">
 					{drawn.map(item => (
 						<ItemRow
-							face={botOf?.(item)}
 							workers={item.status === "working" ? workersOf(item) : undefined}
 							item={item}
 							key={rowPlace(item)}
@@ -626,7 +595,6 @@ function ItemGroup({
 
 function ItemRow({
 	item,
-	face,
 	workers,
 	muted,
 	unseen,
@@ -638,7 +606,6 @@ function ItemRow({
 	onSelect,
 }: {
 	item: ListedItem;
-	face?: Bot;
 	workers?: ItemWorkers;
 	muted: boolean;
 	unseen: boolean;
@@ -753,7 +720,6 @@ function ItemRow({
 								(muted || closed) && "text-(--sc-text-muted)",
 							)}
 						>
-							{face && <BotAvatar bot={face} size={16} />}
 							<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">#{item.number}</span>
 							<span className={cx("min-w-0 truncate", tone && "font-medium")}>{item.title}</span>
 						</span>

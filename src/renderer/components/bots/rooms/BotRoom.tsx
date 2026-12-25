@@ -8,21 +8,33 @@
  * - The posts, oldest first, the owner's on the right. Below them each member at work with its face, what it does
  *   (thinking, a tool by name, writing) and the text as it writes it (`room-live.ts`), each with a Stop of its own. A
  *   turn that ended without a post says why under the post that asked it.
+ * - A bot's post that asks other bots says whom (`Ada → Rex`), under a rule and folded when it is long (`RoomFold`): work
+ *   among bots stays apart from what the owner is told. The `@names` in any post are chips (`room-marks.tsx`); a click on
+ *   one, or on a name behind the arrow, puts it in the box.
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
  * - The box (`RoomBox`) carries Stop for all of them while anyone answers.
  * - A post's files are the cards a prompt's are (`FileCard`): pictures, playing videos, turning 3D models, the rest.
  */
-import { Square, UsersRound } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Square, UsersRound } from "lucide-react";
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Bot, Room, RoomFile, RoomMessage, RoomTurn } from "../../../../shared/bots";
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { MarkdownRenderer } from "../../../lib/markdown";
+import { type MarkdownMarks, MarkdownRenderer } from "../../../lib/markdown";
 import { type RoomRef, roomBots, roomKey, roomMembers, roomUnread, toRoom } from "../../../lib/rooms";
 import type { SessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
-import { Button, EmptyState, IconButton, JumpToLatest, LiveText, StatusDot, WorkingArc } from "../../common";
+import {
+	Button,
+	EmptyState,
+	IconButton,
+	JumpToLatest,
+	LinkButton,
+	LiveText,
+	StatusDot,
+	WorkingArc,
+} from "../../common";
 import { FileCard } from "../../tools/media/FileCard";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
@@ -31,9 +43,12 @@ import { memberDoing, useMemberRuns } from "./member-state";
 import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
 import { RoomDraftFiles, RoomFilesScope } from "./RoomDraftFiles";
-import { postRoomDraft, type RoomDraftFile, removeRoomFile, useRoomDraft } from "./room-drafts";
+import { RoomFold } from "./RoomFold";
+import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useRoomDraft } from "./room-drafts";
 import { roomAnswering, useRoomAway } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
+import { RoomMention, useMentionMarks } from "./room-marks";
+import { mentionsIn, spokenText } from "./room-mentions";
 
 type Translate = ReturnType<typeof useT>;
 type Member = ReturnType<typeof roomMembers>[number];
@@ -105,6 +120,9 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	const { posting } = useRoomDraft(room);
 	const bots = useBotsStore(s => s.state.bots);
 	const everyone = useMemo(() => roomMembers(room, bots), [room, bots]);
+	const marks = useMentionMarks(everyone.map(member => member.name));
+	const { id, device } = room;
+	const mention = useCallback((name: string) => setRoomMention({ id, device }, name), [id, device]);
 	const away = useRoomAway(room);
 	const scroller = useRef<HTMLDivElement>(null);
 	const [atEnd, setAtEnd] = useState(true);
@@ -138,98 +156,116 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	}, [atEnd, empty, toEnd]);
 	const pending = posting && !room.messages.some(message => message.id === posting.messageId) ? posting : null;
 	return (
-		<div className="flex min-h-0 flex-1 flex-col">
-			<div className="relative flex min-h-0 flex-1 flex-col">
-				<div
-					className="omp-transcript-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-4"
-					data-bot-room-messages
-					onScroll={event => {
-						const box = event.currentTarget;
-						setAtEnd(box.scrollHeight - box.scrollTop - box.clientHeight < END_PX);
-					}}
-					ref={scroller}
-				>
-					{empty ? (
-						<EmptyState icon={<UsersRound />} size="sm" title={t("bots.groups.emptyTitle")} />
-					) : (
-						<div className="omp-transcript-row flex flex-col gap-5 px-(--sc-column-pad)" ref={posts} role="log">
-							{room.messages.map(message => (
-								<RoomPost device={room.device} key={message.id} members={everyone} message={message} />
-							))}
-							{pending && <OwnerPost pending={{ room, files: pending.files }} text={pending.text} />}
-							{[...open.values()].map(turn => (
-								<RoomWorking
-									bot={faceOf(everyone.find(member => member.id === turn.bot))}
-									key={turn.bot}
-									live={live[turn.bot]}
-									onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
-									run={runs.find(({ bot }) => bot.id === turn.bot)?.run ?? null}
-									turn={turn}
-								/>
-							))}
-						</div>
-					)}
-				</div>
-				<JumpToLatest
-					className="bottom-3"
-					onClick={() => {
-						setAtEnd(true);
-						toEnd();
-					}}
-					pinned={atEnd}
-				/>
-			</div>
-			<div className="omp-composer-region relative shrink-0 bg-transparent pb-3">
-				<div className="omp-composer-shell relative w-full">
-					<RoomAsks asks={here} roomId={roomKey(room)} />
-					{elsewhere.map(({ bot, path, run }) => (
-						<div className="flex items-center gap-2 py-2 text-sc-sm" key={bot.id}>
-							<StatusDot decorative tone="attention" />
-							<BotAvatar bot={bot} size={18} />
-							<span className="min-w-0 flex-1 truncate">
-								{run?.ask === "approval"
-									? t("bots.groups.needsApproval", { name: bot.name })
-									: t("bots.groups.needsAnswer", { name: bot.name })}
-							</span>
-							{/* The chat that asks, whichever window or paired host runs it. */}
-							<Button
-								onClick={() => void openBotChat(bot, path === bot.home ? null : (path ?? null)).catch(() => {})}
-								size="sm"
-								variant="secondary"
-							>
-								{t("bots.needs.open")}
-							</Button>
-						</div>
-					))}
-					{away !== undefined && (
-						<p
-							className="flex items-center gap-2 py-2 text-sc-sm text-(--sc-text-muted)"
-							data-bot-room-away
-							role="status"
-						>
-							<StatusDot decorative tone="neutral" />
-							{t("bots.groups.away", { device: away })}
-						</p>
-					)}
-					<RoomBox
-						away={away}
-						members={everyone}
-						onPost={() => {
-							setAtEnd(true);
-							void postRoomDraft(room, t);
+		<RoomMention.Provider value={mention}>
+			<div className="flex min-h-0 flex-1 flex-col">
+				<div className="relative flex min-h-0 flex-1 flex-col">
+					<div
+						className="omp-transcript-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-4"
+						data-bot-room-messages
+						onScroll={event => {
+							const box = event.currentTarget;
+							setAtEnd(box.scrollHeight - box.scrollTop - box.clientHeight < END_PX);
 						}}
-						onStop={answering && away === undefined ? () => stopRoom(room, t) : undefined}
-						room={room}
+						ref={scroller}
+					>
+						{empty ? (
+							<EmptyState icon={<UsersRound />} size="sm" title={t("bots.groups.emptyTitle")} />
+						) : (
+							<div
+								className="omp-transcript-row flex flex-col gap-5 px-(--sc-column-pad)"
+								ref={posts}
+								role="log"
+							>
+								{room.messages.map(message => (
+									<RoomPost
+										device={room.device}
+										key={message.id}
+										marks={marks}
+										members={everyone}
+										message={message}
+									/>
+								))}
+								{pending && (
+									<OwnerPost marks={marks} pending={{ room, files: pending.files }} text={pending.text} />
+								)}
+								{[...open.values()].map(turn => (
+									<RoomWorking
+										bot={faceOf(everyone.find(member => member.id === turn.bot))}
+										key={turn.bot}
+										live={live[turn.bot]}
+										marks={marks}
+										onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
+										run={runs.find(({ bot }) => bot.id === turn.bot)?.run ?? null}
+										turn={turn}
+									/>
+								))}
+							</div>
+						)}
+					</div>
+					<JumpToLatest
+						className="bottom-3"
+						onClick={() => {
+							setAtEnd(true);
+							toEnd();
+						}}
+						pinned={atEnd}
 					/>
 				</div>
+				<div className="omp-composer-region relative shrink-0 bg-transparent pb-3">
+					<div className="omp-composer-shell relative w-full">
+						<RoomAsks asks={here} roomId={roomKey(room)} />
+						{elsewhere.map(({ bot, path, run }) => (
+							<div className="flex items-center gap-2 py-2 text-sc-sm" key={bot.id}>
+								<StatusDot decorative tone="attention" />
+								<BotAvatar bot={bot} size={18} />
+								<span className="min-w-0 flex-1 truncate">
+									{run?.ask === "approval"
+										? t("bots.groups.needsApproval", { name: bot.name })
+										: t("bots.groups.needsAnswer", { name: bot.name })}
+								</span>
+								{/* The chat that asks, whichever window or paired host runs it. */}
+								<Button
+									onClick={() =>
+										void openBotChat(bot, path === bot.home ? null : (path ?? null)).catch(() => {})
+									}
+									size="sm"
+									variant="secondary"
+								>
+									{t("bots.needs.open")}
+								</Button>
+							</div>
+						))}
+						{away !== undefined && (
+							<p
+								className="flex items-center gap-2 py-2 text-sc-sm text-(--sc-text-muted)"
+								data-bot-room-away
+								role="status"
+							>
+								<StatusDot decorative tone="neutral" />
+								{t("bots.groups.away", { device: away })}
+							</p>
+						)}
+						<RoomBox
+							away={away}
+							members={everyone}
+							onPost={() => {
+								setAtEnd(true);
+								void postRoomDraft(room, t);
+							}}
+							onStop={answering && away === undefined ? () => stopRoom(room, t) : undefined}
+							room={room}
+						/>
+					</div>
+				</div>
 			</div>
-		</div>
+		</RoomMention.Provider>
 	);
 }
 
 /** The owner's words and files; `pending`: a post still on its way, with the files it waits for. */
 function OwnerPost({
 	text,
+	marks,
 	files = [],
 	device = undefined,
 	pending,
@@ -240,6 +276,7 @@ function OwnerPost({
 	/** The paired computer that keeps the group's files. */
 	device?: string;
 	pending?: { room: RoomRef; files: readonly RoomDraftFile[] };
+	marks: MarkdownMarks;
 	at?: string;
 }) {
 	const t = useT();
@@ -250,7 +287,7 @@ function OwnerPost({
 			title={at ? formatClock(at) : undefined}
 		>
 			<span className="sr-only">{t("bots.items.activity.you")}</span>
-			{text && <MarkdownRenderer content={text} userText />}
+			{text && <MarkdownRenderer content={text} marks={marks} userText />}
 			{pending && (
 				<RoomDraftFiles
 					device={pending.room.device}
@@ -275,15 +312,55 @@ function OwnerPost({
 
 const TURN_KEY = { stopped: "stopped", failed: "failed", passed: "passed" } as const;
 
+/** Whom a bot's post asks, by name: the everyone address it wrote, else each member that got a question of it. */
+function askedBy(message: RoomMessage, members: readonly Member[]): string[] {
+	if (message.author === "owner" || message.turns.length === 0) return [];
+	const called = mentionsIn(
+		spokenText(message.text),
+		members.map(member => member.name),
+	);
+	const everyone = called.find(mention => mention.everyone);
+	if (everyone) return [everyone.name];
+	return message.turns.map(turn => members.find(member => member.id === turn.bot)?.name ?? turn.name);
+}
+
+function AskedNames({ names }: { names: readonly string[] }) {
+	const t = useT();
+	const put = useContext(RoomMention);
+	return (
+		<span className="flex min-w-0 items-baseline gap-1" data-bot-room-to>
+			<ArrowRight aria-hidden className="size-3 shrink-0 self-center text-(--sc-text-subtle)" />
+			<span className="sr-only">{t("bots.groups.to")}</span>
+			<span className="min-w-0 truncate">
+				{names.map((name, index) => (
+					<Fragment key={name}>
+						{index > 0 && ", "}
+						<LinkButton
+							className="font-semibold"
+							onClick={() => put(name)}
+							title={t("bots.groups.mentionOne", { name })}
+							tone="inherit"
+						>
+							{name}
+						</LinkButton>
+					</Fragment>
+				))}
+			</span>
+		</span>
+	);
+}
+
 /** One post. Rooms keep up to 200 and re-render as members write: a post is drawn again only when it changed. */
 const RoomPost = memo(
 	function RoomPost({
 		message,
 		members,
+		marks,
 		device,
 	}: {
 		message: RoomMessage;
 		members: readonly Member[];
+		marks: MarkdownMarks;
 		device: string | undefined;
 	}) {
 		const t = useT();
@@ -291,6 +368,12 @@ const RoomPost = memo(
 		const name = (turn: RoomTurn) => members.find(member => member.id === turn.bot)?.name ?? turn.name;
 		const quiet = message.turns.filter(turn => turn.state in TURN_KEY);
 		const owner = message.author === "owner";
+		const asked = askedBy(message, members);
+		const words = (
+			<div className="omp-room-text">
+				<MarkdownRenderer content={message.text} marks={marks} />
+			</div>
+		);
 		return (
 			<article
 				className="flex flex-col gap-1.5"
@@ -298,7 +381,13 @@ const RoomPost = memo(
 				data-bot-room-post={message.seq}
 			>
 				{owner ? (
-					<OwnerPost at={message.at} device={device} files={message.attachments} text={message.text} />
+					<OwnerPost
+						at={message.at}
+						device={device}
+						files={message.attachments}
+						marks={marks}
+						text={message.text}
+					/>
 				) : (
 					<div className="flex gap-2.5">
 						{bot ? (
@@ -312,13 +401,12 @@ const RoomPost = memo(
 						<div className="min-w-0 flex-1">
 							<p className="flex items-baseline gap-1.5 text-sc-sm">
 								<span className="min-w-0 truncate font-semibold">{bot?.name ?? message.name}</span>
+								{asked.length > 0 && <AskedNames names={asked} />}
 								<span className="shrink-0 text-sc-xs text-(--sc-text-subtle)" title={formatClock(message.at)}>
 									{formatTimeAgo(message.at)}
 								</span>
 							</p>
-							<div className="omp-room-text">
-								<MarkdownRenderer content={message.text} />
-							</div>
+							{asked.length > 0 ? <RoomFold text={message.text}>{words}</RoomFold> : words}
 						</div>
 					</div>
 				)}
@@ -343,6 +431,7 @@ const RoomPost = memo(
 	(before, after) =>
 		before.device === after.device &&
 		before.members === after.members &&
+		before.marks === after.marks &&
 		JSON.stringify(before.message) === JSON.stringify(after.message),
 );
 
@@ -351,12 +440,14 @@ function RoomWorking({
 	turn,
 	bot,
 	live,
+	marks,
 	run,
 	onStop,
 }: {
 	turn: RoomTurn;
 	bot: ReturnType<typeof faceOf>;
 	live: LiveMember | undefined;
+	marks: MarkdownMarks;
 	run: SessionRun | null;
 	/** Absent while the computer that keeps the group is away. */
 	onStop?: () => void;
@@ -387,7 +478,7 @@ function RoomWorking({
 				</div>
 				{live?.text && (
 					<div className="omp-room-text">
-						<MarkdownRenderer content={live.text} streaming />
+						<MarkdownRenderer content={live.text} marks={marks} streaming />
 					</div>
 				)}
 			</div>

@@ -18,18 +18,20 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
+use super::room_model::{NOT_SET, ROOM_MODEL};
 use super::rooms::{GONE, Member, owner_post, refuse};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::rooms::RoomRecord;
 
 /// The owner's changes to a group (`BotsRequest`), on this computer or on the one that owns it.
-const ACTIONS: [&str; 6] = [
+const ACTIONS: [&str; 7] = [
     "roomCreate",
     "roomUpdate",
     "roomDelete",
     "roomPost",
     "roomStop",
     "roomSeen",
+    ROOM_MODEL,
 ];
 /// What a feed for a paired device carries of the groups at most: the oldest posts of the fullest group go first, so
 /// the frame always fits the link (`codec::MAX_FRAME_BYTES`) beside the bots and items.
@@ -283,11 +285,23 @@ impl AgentControl {
             None | Some(Value::Null) => None,
             _ => return fail("Select a paired computer by its id."),
         };
+        let mut not_set = Value::Null;
         let made = match &device {
-            Some(device) => Some(self.room_command_on(device, request.clone()).await?),
+            Some(device) => {
+                let mut answer = self.room_command_on(device, request.clone()).await?;
+                not_set = answer[NOT_SET].take();
+                answer["room"].as_str().map(str::to_owned)
+            }
+            None if request["action"] == ROOM_MODEL => {
+                not_set = self.set_room_model(&request).await?;
+                None
+            }
             None => self.owner_room(&request, None).await?,
         };
         let mut state = self.bots_state();
+        if request["action"] == ROOM_MODEL {
+            state[NOT_SET] = not_set;
+        }
         if request["action"] == "roomCreate"
             && let Some(id) = made
         {
@@ -299,8 +313,8 @@ impl AgentControl {
         Ok(state)
     }
 
-    /// The change `request` to a group of the host `device`, made there: the group's id.
-    async fn room_command_on(&self, device: &str, mut request: Value) -> R<String> {
+    /// The change `request` to a group of the host `device`, made there: its answer, which names the group.
+    async fn room_command_on(&self, device: &str, mut request: Value) -> R<Value> {
         let host = {
             let across = self.across();
             let copy = across.copies.host(device);
@@ -336,7 +350,7 @@ impl AgentControl {
             answer => answer?,
         };
         match answer["room"].as_str() {
-            Some(room) => Ok(room.to_owned()),
+            Some(_) => Ok(answer),
             None => Err(Fail::other(answer["refused"].as_str().map_or_else(
                 || format!("{name} did not confirm the change to its group."),
                 str::to_owned,
@@ -361,6 +375,10 @@ impl AgentControl {
         // Only its own uploads, whatever it says.
         fields.insert("uploader".into(), json!(device));
         let id = request["id"].as_str().unwrap_or("").to_owned();
+        if request["action"] == ROOM_MODEL {
+            let not_set = self.set_room_model(&request).await?;
+            return Ok(json!({ "room": id, NOT_SET: not_set }));
+        }
         let made = self
             .owner_room(&request, Some((device, device_name)))
             .await?;

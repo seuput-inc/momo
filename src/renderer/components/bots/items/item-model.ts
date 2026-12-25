@@ -14,7 +14,6 @@
 import type { Item, ItemDecision, ItemEvent, ItemQuestion, ItemStatus } from "../../../../shared/bots";
 import { activityAt, othersLast } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
-import { botPageKey } from "../bot-page";
 
 export const ITEM_GROUPS = ["needs_you", "working", "waiting", "planned", "snoozed", "stale", "closed"] as const;
 export type ItemGroupId = (typeof ITEM_GROUPS)[number];
@@ -88,23 +87,16 @@ export function groupItems(
 	return groups;
 }
 
-/** The Items tab's filter: only what needs the owner, and (a group's list) which bots; null = all. */
+/** The Items tab's filter: only what needs the owner. */
 export interface ItemFilter {
 	needsYou: boolean;
-	bots: readonly string[] | null;
 }
-export const NO_FILTER: ItemFilter = { needsYou: false, bots: null };
+export const NO_FILTER: ItemFilter = { needsYou: false };
 
-export function filterOn(filter: ItemFilter): boolean {
-	return filter.needsYou || filter.bots !== null;
-}
+export const filterOn = (filter: ItemFilter): boolean => filter.needsYou;
 
 export function filterItems(items: readonly ListedItem[], filter: ItemFilter): ListedItem[] {
-	return items.filter(
-		item =>
-			(filter.bots === null || filter.bots.includes(botPageKey(item.bot, item.device))) &&
-			(!filter.needsYou || item.status === "needs_you"),
-	);
+	return items.filter(item => !filter.needsYou || item.status === "needs_you");
 }
 
 /** The ids in the list's order: what previous and next step through. */

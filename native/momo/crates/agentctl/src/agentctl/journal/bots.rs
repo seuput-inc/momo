@@ -65,6 +65,13 @@ pub struct BotRecord {
     /// Optional execution backend override; `None` runs its chats on the account pool's default (`effective_backend`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<crate::agent::BackendId>,
+    /// `model` and `backend` are what the owner picked for a whole group (`service/work/room_model.rs`): the rest of
+    /// that pick. Gone, with that backend, once anything else sets the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_model: Option<GroupModel>,
+    /// Its chats for groups that do not run on that pick yet: each takes it before its next question.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub model_due: Vec<String>,
     pub auto_approve: bool,
     /// Paired devices (by id) whose agents may message it.
     pub reach: Vec<String>,
@@ -103,6 +110,17 @@ pub struct BotRecord {
     pub kickoffs: Vec<String>,
     /// The newest kickoff's turn ended without a word: its page offers Try again.
     pub kickoff_silent: bool,
+}
+
+/// What a group's pick says beside the model and its backend (`BotRecord.group_model`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GroupModel {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub_provider: Option<String>,
+    /// A level the model offers, or `auto`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -228,7 +246,17 @@ impl BotRecord {
             .is_some_and(|m| crate::agent::concrete_model(m).is_none())
         {
             self.model = previous;
+        } else if self.model != previous && self.group_model.take().is_some() {
+            // Set by something else than a group's pick (`pick_group_model`): that ends the pick.
+            self.backend = None;
+            self.model_due.clear();
         }
+    }
+
+    /// Whether its room chat `chat` still has to take the model picked for the group.
+    pub fn owes_model(&self, chat: &str) -> bool {
+        let named = |due: &String| self.room_chat(due).as_deref() == Some(chat);
+        self.group_model.is_some() && self.model_due.iter().any(named)
     }
 
     /// The provider changed the id of this conversation. Keep its position and
@@ -731,6 +759,25 @@ impl Bots {
     pub fn change(&mut self, id: &str, change: impl FnOnce(&mut BotRecord)) -> Option<BotRecord> {
         let bot = self.bots.iter_mut().find(|bot| bot.id == id)?;
         bot.apply_change(change);
+        let changed = bot.clone();
+        self.save();
+        Some(changed)
+    }
+
+    /// The model `model` of `backend`, with `rest`, as the owner picked it for a whole group: also over an earlier pick
+    /// that differs by the model alone. Each of its chats for groups owes it from now on.
+    pub fn pick_group_model(
+        &mut self,
+        id: &str,
+        backend: crate::agent::BackendId,
+        model: Option<String>,
+        rest: GroupModel,
+    ) -> Option<BotRecord> {
+        let bot = self.bots.iter_mut().find(|bot| bot.id == id)?;
+        bot.model = model;
+        bot.backend = Some(backend);
+        bot.group_model = Some(rest);
+        bot.model_due.clone_from(&bot.room_chats);
         let changed = bot.clone();
         self.save();
         Some(changed)

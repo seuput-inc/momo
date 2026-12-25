@@ -37,6 +37,8 @@ const { I18nProvider } = await import("../../../lib/i18n");
 const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
 const { useBotsStore } = await import("../../../stores/bots");
 const { useTabsStore } = await import("../../../stores/tabs");
+const { useAccountsStore } = await import("../../../stores/accounts");
+const { useToastStore } = await import("../../../stores/toast");
 const { useHostedSessionsStore } = await import("../../../stores/hosted-sessions");
 const { useRemoteStore } = await import("../../../stores/remote");
 const { ensureTabRuntime } = await import("../../../stores/tab-runtime");
@@ -46,7 +48,7 @@ const { BotDialogs } = await import("../BotDialogs");
 const { useBotDialogs } = await import("../bot-launch");
 const { openPageTab, pageTabId, usePageTabs } = await import("../../../stores/page-tabs");
 const { useUiStore } = await import("../../../stores/ui");
-const { BotItems } = await import("../items/BotItems");
+const { useItemsUi } = await import("../items/item-store");
 const { BotRoom } = await import("./BotRoom");
 const { RoomPanel } = await import("./RoomPanel");
 const { flush } = await import("../../../test-support/clock");
@@ -185,6 +187,7 @@ afterEach(async () => {
 	useBotsStore.getState().reset();
 	useBotDialogs.getState().close();
 	usePageTabs.setState({ tabs: [], order: [] });
+	useItemsUi.setState({ open: {}, only: {} });
 	useUiStore.getState().closeDestination();
 	useTabsStore.setState({ tabs: [], activeTabId: null });
 	useHostedSessionsStore.setState({ summaries: {} });
@@ -619,29 +622,94 @@ describe("a room's members", () => {
 		expect($("[data-bot-room] .omp-composer-shell [data-bot-room-box]")).not.toBeNull();
 	});
 
-	it("have their project named on the group's items, and only where there is one", async () => {
-		const item = (number: number, project?: string) => ({
-			id: `i${number}`,
-			bot: "ada",
-			number,
-			status: "working",
-			title: `Task ${number}`,
-			session: "/s/ada-home.jsonl",
-			sessionLinks: [],
-			version: 1,
-			createdAt: AT,
-			updatedAt: AT,
-			touched: 0,
-			askedAt: null,
-			lastEvent: 0,
-			othersLast: 0,
-			...(project && { project }),
+	const item = (number: number, owner: string, status: string, over: object = {}) => ({
+		id: `i${number}`,
+		bot: owner,
+		number,
+		status,
+		title: `Task ${number}`,
+		session: `/s/${owner}-home.jsonl`,
+		sessionLinks: [],
+		version: 1,
+		createdAt: AT,
+		updatedAt: AT,
+		touched: 0,
+		askedAt: null,
+		lastEvent: 0,
+		othersLast: 0,
+		...over,
+	});
+	const closed = (number: number, owner: string, minute: number, over: object = {}) =>
+		item(number, owner, "done", { closedAt: `2026-12-01T00:0${minute}:00Z`, ...over });
+	const showItems = async (items: object[]) => {
+		useBotsStore.setState({ state: { ...answer, items } as never });
+		await act(async () => openPageTab("room", "r1"));
+		await draw(<RoomPanel view="room-items" />);
+	};
+	const numbers = (list: string) =>
+		$$(`[${list}] [data-inspector-item-name] > :first-child`).map(name => name.textContent);
+	const row = (id: string) => $(`[data-inspector-open-item="${id}"], [data-inspector-done-item="${id}"]`);
+
+	it("have their items in one flat list: at work, then waiting, planned and the newest closed", async () => {
+		await showItems([
+			item(7, "ada", "planned", { project: "shop" }),
+			item(4, "rex", "waiting"),
+			item(9, "mina", "working", { project: "site" }),
+			closed(1, "ada", 1),
+			closed(2, "rex", 5, { project: "shop", usageTotal: 1200 }),
+			closed(3, "mina", 3),
+			closed(5, "ada", 4),
+		]);
+		expect(numbers("data-inspector-items")).toEqual(["#9", "#4", "#7"]);
+		expect($("[data-room-items]")?.textContent).not.toMatch(/items|In progress/);
+		expect($$("[data-room-item-list] [aria-expanded]:not([aria-haspopup])").map(entry => entry.textContent)).toEqual([
+			"+1 more",
+		]);
+		// Each with its bot's face and its project; a plain row says its state, a closed one its tokens.
+		expect(row("i9")?.querySelector("[data-bot-face]")?.getAttribute("data-bot-face")).toBe("mina");
+		expect(row("i9")?.querySelector("[data-inspector-item-project]")?.textContent).toBe("site");
+		expect(row("i7")?.textContent).toMatch(/#7 Task 7.*shop.*Planned/);
+		expect(row("i4")?.querySelector("[data-inspector-item-project]")).toBeNull();
+		expect(numbers("data-inspector-done-items")).toEqual(["#2", "#5", "#3"]);
+		expect(row("i2")?.textContent).toMatch(/shop.*1\.2K/i);
+		await click($("[data-inspector-done-more]"));
+		expect(numbers("data-inspector-done-earlier")).toEqual(["#1"]);
+		// An item opens in the list's place and comes back to it.
+		await click(row("i4")?.querySelector("button"));
+		expect(useItemsUi.getState().open.r1).toContain("i4");
+	});
+
+	it("are called into the box and have their items picked out from their row", async () => {
+		await showItems([item(1, "ada", "planned"), item(2, "rex", "planned")]);
+		await showMembers();
+		await click(button("Mention Rex"));
+		await draw(<BotRoom room={room()} />);
+		expect(Reflect.get(box() as object, "value")).toBe("@Rex ");
+		await type("");
+		await showItems([item(1, "ada", "planned"), item(2, "rex", "planned")]);
+		await draw(<RoomPanel view="room-members" />);
+		await click(button("Only Rex's items"));
+		expect(useUiStore.getState().panelTab).toBe("room-items");
+		await draw(<RoomPanel view="room-items" />);
+		expect(numbers("data-inspector-items")).toEqual(["#2"]);
+		await click(button("Remove filter Rex"));
+		expect(numbers("data-inspector-items")).toEqual(["#1", "#2"]);
+	});
+
+	it("say what they have at hand and what they run on", async () => {
+		const [ada, ...others] = BOTS;
+		const runs = { backend: { kind: "provider_cli", provider: "codex" }, modelId: "gpt-6-codex", effort: "high" };
+		answer = { ...answer, bots: [{ ...ada, runs } as Bot, ...others] };
+		useBotsStore.setState({
+			state: { ...answer, items: [item(1, "ada", "waiting"), item(2, "ada", "waiting")] } as never,
 		});
-		useBotsStore.setState({ state: { ...answer, items: [item(1, "shop"), item(2)] } as never });
-		await draw(<BotItems bots={BOTS} group onOpen={() => {}} />);
-		expect($('[data-bot-item="1"] [data-bot-item-project]')?.textContent).toBe("shop");
-		expect($('[data-bot-item="2"]')?.textContent).toContain("Task 2");
-		expect($('[data-bot-item="2"] [data-bot-item-project]')).toBeNull();
+		await act(async () => openPageTab("room", "r1"));
+		await draw(<RoomPanel view="room-members" />);
+		expect($('[data-room-member="ada"] [data-bot-count="waiting"]')?.textContent).toBe("2");
+		expect($('[data-room-member="ada"] [data-room-member-model]')?.textContent).toMatch(/6.*High/);
+		// Nothing at hand and no model known: its name and its buttons.
+		expect($('[data-room-member="rex"] [data-bot-count]')).toBeNull();
+		expect($('[data-room-member="rex"] [data-list-row-description]')).toBeNull();
 	});
 
 	it("have their items in one list also when each is on another paired computer", async () => {
@@ -673,6 +741,141 @@ describe("a room's members", () => {
 		expect(list).toContain("Task of sf");
 		expect(list).toContain("Task of lap");
 		expect(list).not.toContain("Task of ada");
+	});
+});
+
+describe("whom a post is for", () => {
+	const say = (messages: RoomMessage[]) => draw(<BotRoom room={room({ messages, lastSeq: messages.length })} />);
+	const to = (seq: number) => $(`[data-bot-room-post="${seq}"] [data-bot-room-to]`);
+	const chips = (seq: number) => $$(`[data-bot-room-post="${seq}"] [data-room-mention]`).map(chip => chip.textContent);
+
+	it("names the bots a bot asks behind its own name, and nobody behind an answer to the owner", async () => {
+		await say([
+			post(1, "owner", "@Ada go", [turn("ada", "replied")]),
+			post(2, "ada", "@Rex and @Mina, look", [turn("rex", "replied"), turn("mina", "replied")]),
+			post(3, "ada", "@all look", [turn("rex", "replied"), turn("mina", "replied")]),
+			post(4, "ada", "Done, thanks to @Rex"),
+		]);
+		expect(to(1)).toBeNull();
+		expect(to(2)?.textContent).toBe("toRex, Mina");
+		expect(to(3)?.textContent).toBe("toall");
+		expect(to(4)).toBeNull();
+		await click([...(to(2)?.querySelectorAll("button") ?? [])][1] as unknown as HTMLElement);
+		expect(Reflect.get(box() as object, "value")).toBe("@Mina ");
+	});
+
+	it("names the bots a post really asked when it quotes the everyone address as code", async () => {
+		await say([
+			post(1, "ada", "@Rex, `@all` asks everyone", [turn("rex", "replied")]),
+			post(2, "ada", "@Rex, see\n\n```\n@all\n```", [turn("rex", "replied")]),
+			post(3, "ada", "`x` @all, `y`", [turn("rex", "replied"), turn("mina", "replied")]),
+		]);
+		expect([1, 2, 3].map(seq => to(seq)?.textContent)).toEqual(["toRex", "toRex", "toall"]);
+	});
+
+	it("marks the members and everyone a post calls, never code, an address or a stranger", async () => {
+		await say([
+			post(1, "owner", "@Ada, @all and @Ghost: ada@Rex.dev"),
+			post(2, "ada", "@Rex님 `@Mina`\n\n~~~\n@Mina\n~~~\n\n[@Mina](https://a.dev) **@mina**"),
+		]);
+		expect(chips(1)).toEqual(["@Ada", "@all"]);
+		expect(chips(2)).toEqual(["@Rex", "@mina"]);
+		await type("hey");
+		await click($('[data-bot-room-post="2"] [data-room-mention="Mina"]'));
+		expect(Reflect.get(box() as object, "value")).toBe("hey @Mina ");
+	});
+
+	it("folds only a long post of one bot to another", async () => {
+		const long = ["one", "two", "three", "four", "five", "six"].join("\n");
+		await say([
+			post(1, "owner", long, [turn("ada", "replied")]),
+			post(2, "ada", long, [turn("rex", "replied")]),
+			post(3, "rex", "one\ntwo\nthree\nfour\nfive", [turn("ada", "replied")]),
+			post(4, "ada", long),
+		]);
+		const aside = $$("[data-bot-room-aside]").map(entry =>
+			entry.closest("[data-bot-room-post]")?.getAttribute("data-bot-room-post"),
+		);
+		expect(aside).toEqual(["2", "3"]);
+		expect($$("[data-bot-room-fold]")).toHaveLength(1);
+		const fold = () => $('[data-bot-room-post="2"] [data-folded]');
+		expect(fold()).not.toBeNull();
+		await click(button("Show more"));
+		expect(fold()).toBeNull();
+		await click(button("Show less"));
+		expect(fold()).not.toBeNull();
+	});
+});
+
+describe("the model of a group", () => {
+	const claude = { kind: "provider_cli", provider: "claude_code" } as const;
+	const model = (id: string, name: string, reasoningEfforts: string[]) => ({
+		id,
+		name,
+		provider: "anthropic",
+		reasoningEfforts,
+	});
+	const account = {
+		id: "acc",
+		kind: "cli",
+		label: "Claude",
+		enabled: true,
+		backend: claude,
+		status: { state: "ready" },
+		storage: { kind: "cli_home" },
+		cachedModels: [
+			model("claude-opus-5-6", "Claude Opus 5.6", ["low", "high"]),
+			model("claude-haiku-5-5", "Claude Haiku 5.5", ["low", "medium"]),
+		],
+	};
+	const onModel = (modelId: string, effort?: string) => ({ runs: { backend: claude, modelId, effort } });
+	const chip = () => $("[data-bot-room-box] [data-model-chip]");
+	const show = async (bots: Bot[], over: Partial<Room> = {}) => {
+		answer = { ...answer, bots };
+		useBotsStore.setState({ state: answer as never });
+		Reflect.set(Reflect.get(window, "omp"), "accounts", {
+			list: async () => ({ accounts: [account], revision: 1 }),
+		});
+		useAccountsStore.setState({ accounts: [account] as never, loaded: true });
+		await draw(<BotRoom room={room(over)} />);
+	};
+	afterEach(() => {
+		Reflect.deleteProperty(Reflect.get(window, "omp"), "accounts");
+		useAccountsStore.getState().reset();
+	});
+
+	it("is its leader's", async () => {
+		const [ada, rex, mina] = BOTS;
+		const bots = [
+			{ ...ada, ...onModel("claude-opus-5-6", "high") },
+			{ ...rex, ...onModel("claude-haiku-5-5") },
+			mina,
+		];
+		await show(bots, { replyMode: "bot:rex" });
+		expect(chip()?.textContent).toBe("Haiku 5.5");
+		await draw(<BotRoom room={room()} />);
+		expect(chip()?.textContent).toBe("Opus 5.6· High");
+	});
+
+	it("goes to every member with the level kept, and says who did not take it", async () => {
+		await show(BOTS.map(entry => ({ ...entry, ...onModel("claude-opus-5-6", "low") })));
+		answer = {
+			...answer,
+			roomModelNotSet: [
+				{ bot: "rex", name: "Rex", reason: "offline" },
+				{ bot: "mina", name: "Mina", reason: "failed" },
+			],
+		};
+		await click(chip());
+		await act(async () => void (await import("./RoomModelPicker")));
+		await flush();
+		await click($('[data-model-option][data-model-id="claude-haiku-5-5"]'));
+		await flush();
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ action: "roomModel", id: "r1", model: { backend: claude, modelId: "claude-haiku-5-5", effort: "low" } },
+		]);
+		expect($("[data-bot-room-model-picker]")).toBeNull();
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe("Not changed for Rex (offline), Mina");
 	});
 });
 

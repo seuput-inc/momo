@@ -1,12 +1,15 @@
 /**
  * `?quiet=bot-group`: six bots, a group of three of them and its room at work, for `e2e/bot-group-captures.e2e.ts`. A
  * post, two answers side by side, a hand-off, and two members answering now; `groupLive` is what `bots:roomLive` pushes
- * of them.
+ * of them. `&groups=many`: five more groups, one per number of members, and the work of all of them at hand.
  */
 import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage } from "../../shared/bots";
+import type { ItemsV2Reply } from "../../shared/items-v2";
 import { moveHarnessFile } from "./harness-files";
 
 const ko = () => new URLSearchParams(location.search).get("lang") === "ko";
+/** More groups than one, each with another number of members. */
+const many = () => new URLSearchParams(location.search).get("groups") === "many";
 const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 const bot = (id: string, name: string, specialty: string, over: Partial<Bot> = {}): Bot => ({
@@ -26,6 +29,17 @@ const bot = (id: string, name: string, specialty: string, over: Partial<Bot> = {
 	...over,
 });
 
+/** The model the group's bots run on, as `roomModel` last set it. */
+let runs: Bot["runs"] = {
+	backend: { kind: "provider_cli", provider: "claude_code" },
+	modelId: "claude-opus-5-5",
+	effort: "high",
+};
+
+export function groupModel({ model }: Extract<BotsRequest, { action: "roomModel" }>): void {
+	runs = model;
+}
+
 export function groupBots(): Bot[] {
 	const text = ko()
 		? [
@@ -44,13 +58,16 @@ export function groupBots(): Bot[] {
 				"Answers questions",
 				"Watches the numbers",
 			];
+	const team = { runs };
 	return [
-		bot("ada", ko() ? "에이다" : "Ada", text[0], { avatarColor: "iris", avatarShape: "orb" }),
-		bot("rex", ko() ? "렉스" : "Rex", text[1], { avatarColor: "mint", avatarShape: "cat" }),
-		bot("mina", ko() ? "미나" : "Mina", text[2], { avatarColor: "apricot", avatarShape: "cloud" }),
+		bot("ada", ko() ? "에이다" : "Ada", text[0], { avatarColor: "iris", avatarShape: "orb", ...team }),
+		bot("rex", ko() ? "렉스" : "Rex", text[1], { avatarColor: "mint", avatarShape: "cat", ...team }),
+		bot("mina", ko() ? "미나" : "Mina", text[2], { avatarColor: "apricot", avatarShape: "cloud", ...team }),
 		bot("doc", ko() ? "도도" : "Dodo", text[3], { avatarColor: "sky", avatarShape: "pebble" }),
 		bot("sora", ko() ? "소라" : "Sora", text[4], { avatarColor: "mint", avatarShape: "orb" }),
 		bot("haru", ko() ? "하루" : "Haru", text[5], { avatarColor: "iris", avatarShape: "cloud" }),
+		// In no group, so Bots still lists one beside the groups.
+		...(many() ? [bot("noa", ko() ? "노아" : "Noa", "", { avatarColor: "sky", avatarShape: "orb" })] : []),
 	];
 }
 
@@ -99,8 +116,8 @@ function groupRoom(): Room {
 				author: ada.id,
 				name: ada.name,
 				text: say
-					? `화면은 준비됐어요. @${mina.name} 배포 순서를 확인해 주세요.`
-					: `The screens are ready. @${mina.name}, please check the release order.`,
+					? `화면은 준비됐어요. @${mina.name} 배포 순서를 확인해 주세요. 남은 차례는 이렇습니다.\n\n1. 세 플랫폼 검사 결과를 모아요\n2. 변경 기록에 그룹 채팅 항목을 넣어요\n3. \`release@momo\` 태그 규칙을 확인해요\n4. 이전 버전에서 올라오는 업데이트를 시험해요\n5. 릴리스 노트 초안을 @${rex.name}에게 보여 줘요\n6. 문제가 없으면 올리고 여기에 알려 주세요`
+					: `The screens are ready. @${mina.name}, please check the release order. This is what is left.\n\n1. Collect the three platform checks\n2. Add group chat to the changelog\n3. Check the \`release@momo\` tag rule\n4. Try the update from the version before\n5. Show the draft notes to @${rex.name}\n6. Ship it if nothing blocks, and say so here`,
 				turns: [turn(mina, "replied")],
 				hops: 1,
 			},
@@ -158,12 +175,22 @@ function groupItems(): Item[] {
 		project,
 	});
 	const shop = say ? "쇼핑몰" : "storefront";
+	const done = (number: number, of: string, title: string, tokens: number, project?: string): Item => ({
+		...item(number, of, "done", title, project),
+		closedAt: at(number * 3),
+		usageTotal: tokens,
+	});
 	return [
 		item(31, "ada", "working", say ? "그룹 채팅 화면 다듬기" : "Polish the group chat", "momo"),
 		item(12, "rex", "working", say ? "결제 흐름 검토" : "Review the checkout flow", shop),
 		item(8, "mina", "waiting", say ? "릴리스 노트 확인 받기" : "Get the release notes checked", "momo"),
 		item(32, "ada", "planned", say ? "장바구니 빈 화면 그리기" : "Draw the empty cart", shop),
 		item(9, "mina", "planned", say ? "주간 회고 정리" : "Write up the weekly review"),
+		done(28, "rex", say ? "로그인 오류 고치기" : "Fix the login error", 412_000, shop),
+		done(27, "ada", say ? "알림 화면 그리기" : "Draw the notices", 96_400, "momo"),
+		done(29, "mina", say ? "지난 릴리스 되짚기" : "Look back at the last release", 58_200, "momo"),
+		done(33, "ada", say ? "아이콘 정리" : "Tidy the icons", 21_000, "momo"),
+		done(34, "rex", say ? "검사 시간 줄이기" : "Shorten the checks", 133_000, "momo"),
 	];
 }
 
@@ -189,13 +216,84 @@ export function groupPost({ messageId, text, attachments }: Extract<BotsRequest,
 	});
 }
 
+const LIVE = {
+	ada: {
+		usageTotal: 1_284_000,
+		tokensPerSecond: 58.4,
+		tool: "Edit",
+		detail: "BotRoom.tsx",
+		model: "anthropic/claude-opus-5-5",
+		elapsed: 194_000,
+	},
+	rex: {
+		usageTotal: 342_700,
+		tokensPerSecond: 41.2,
+		estimatedRate: true,
+		tool: "Bash",
+		detail: "bun run test:checkout",
+		model: "anthropic/claude-opus-5-5",
+		elapsed: 47_000,
+	},
+} as const;
+
+/** What the group's bots do now: Ada and Rex each have a worker on an item. */
+export function groupBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "botHome"; bot: string }> {
+	const live = LIVE[bot.id as keyof typeof LIVE];
+	const item = live && groupItems().find(known => known.bot === bot.id && known.status === "working");
+	return {
+		protocol: 2,
+		bot: bot.id,
+		workers: item
+			? [
+					{
+						session: `/fixture/sessions/${bot.id}-worker.jsonl`,
+						tabId: `worker-${bot.id}`,
+						title: item.title,
+						cwd: "/fixture",
+						branch: `momo/${bot.id}`,
+						since: at(4),
+						state: "working",
+						itemId: item.id,
+						holdsItem: true,
+						live,
+					},
+				]
+			: [],
+		live: item ? [{ item: item.id, session: `/fixture/sessions/${bot.id}-worker.jsonl`, ...live }] : [],
+		routines: [],
+		backgroundTasks: [],
+		identity: { specialty: bot.specialty ?? null, soulExists: true, memoryExists: true },
+	};
+}
+
+/** One more group for one, two, four, five and six members. */
+function moreRooms(room: Room): Room[] {
+	const names = ko()
+		? ["문서", "디자인 검토", "고객 지원", "주간 회고", "전체 회의"]
+		: ["Docs", "Design review", "Support", "Weekly review", "All hands"];
+	const members = [["doc"], ["sora", "haru"], ["doc", "sora", "haru", "rex"]];
+	const all = groupBots()
+		.map(({ id }) => id)
+		.slice(0, 6);
+	return [...members, all.slice(0, 5), all].map((ids, index) => ({
+		...room,
+		id: `room-${index}`,
+		name: names[index],
+		members: ids,
+		replyMode: "all",
+		messages: room.messages.slice(3, 4),
+		lastSeq: 1,
+		threads: {},
+	}));
+}
+
 export function groupState(): BotsState {
 	const room = groupRoom();
 	const messages = [...room.messages, ...posted];
 	return {
 		bots: groupBots(),
 		items: groupItems(),
-		rooms: [{ ...room, messages, lastSeq: messages.length }],
+		rooms: [{ ...room, messages, lastSeq: messages.length }, ...(many() ? moreRooms(room) : [])],
 	};
 }
 

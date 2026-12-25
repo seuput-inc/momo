@@ -1,6 +1,7 @@
 /**
- * The `@` list of a room's box: which name the caret is writing, the members (and everyone) it could be, and the text
- * with the picked one in it. Who a post really asks is the core's to say (`rules/rooms.rs`).
+ * The `@` names of a room: which one the caret is writing in its box, the members (and everyone) it could be, the text
+ * with the picked one in it, and the names a post's words hold (`mentionsIn`). Who a post really asks is the core's to
+ * say (`rules/rooms.rs`).
  */
 import { WORD_CHAR } from "../../../../../resources/gui-bridge/word-char";
 import { type Bot, ROOM_EVERYONE } from "../../../../shared/bots";
@@ -46,4 +47,80 @@ export function withMention(text: string, { start, query }: MentionQuery, name: 
 	const rest = text.slice(start + 1 + query.length);
 	const inserted = `${text.slice(0, start)}@${name} `;
 	return { text: inserted + rest.replace(/^ /, ""), caret: inserted.length };
+}
+
+/** `text` with `@name` put in at `caret`, apart from the words around it, and where the caret goes. */
+export function putMention(text: string, caret: number, name: string) {
+	const head = text.slice(0, caret);
+	const inserted = `${head}${head && !/\s$/.test(head) ? " " : ""}@${name} `;
+	return { text: inserted + text.slice(caret).replace(/^ /, ""), caret: inserted.length };
+}
+
+/**
+ * Particles a Korean writer puts right after a name. The core's own list (`PARTICLES` of `agentctl/rules/rooms.rs`),
+ * copied: a page draws the names of a post without asking it.
+ */
+const PARTICLES =
+	"에게서 한테서 이랑은 에게는 한테는 으로 에게 한테 이랑 까지 부터 처럼 보다 이나 께서 이야 님이 님은 님께 님 씨 은 는 이 가 을 를 과 와 도 만 의 랑 야 아 께 로".split(
+		" ",
+	);
+
+/** Whether the name before `rest` ends there (the core's `ends_name`). */
+function endsName(rest: string): boolean {
+	const wordEnds = (after: string) => {
+		const next = after.replace(/^_+/, "").replace(/^-/, "");
+		return next === "" || !WORD_CHAR.test(String.fromCodePoint(next.codePointAt(0) ?? 0));
+	};
+	return (
+		wordEnds(rest) || PARTICLES.some(particle => rest.startsWith(particle) && wordEnds(rest.slice(particle.length)))
+	);
+}
+
+/** `text` with its code (fenced and inline) blanked, as the core blanks it (`spoken`): a quoted `@name` calls nobody. */
+export function spokenText(text: string): string {
+	const runs = [...text.matchAll(/`+/g)];
+	let spoken = "";
+	let from = 0;
+	for (let at = 0; at < runs.length; at++) {
+		const open = runs[at];
+		// A run of the same length closes it; without one the ticks are plain text.
+		const close = runs.findIndex((run, index) => index > at && run[0].length === open[0].length);
+		spoken += `${text.slice(from, open.index)} `;
+		if (close > 0) at = close;
+		from = runs[at].index + runs[at][0].length;
+	}
+	return spoken + text.slice(from);
+}
+
+export interface Mention {
+	start: number;
+	end: number;
+	/** The member's own name, or the everyone address as it was written. */
+	name: string;
+	everyone: boolean;
+}
+
+/**
+ * The members of `names` and the everyone address that the plain words `text` call, in order, by the core's rules
+ * (`mentions` of `agentctl/rules/rooms.rs`): the longest name wins, a member named like the everyone address is that
+ * member, and an `@` inside a word (an e-mail address) calls nobody. Code is the caller's to leave out
+ * (`spokenText`).
+ */
+export function mentionsIn(text: string, names: readonly string[]): Mention[] {
+	const found: Mention[] = [];
+	const byLength = names.map(name => name.trim()).sort((a, b) => b.length - a.length);
+	for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
+		const before = [...text.slice(Math.max(0, at - 2), at)].at(-1);
+		if (before !== undefined && WORD_CHAR.test(before)) continue;
+		const fits = (name: string) =>
+			name !== "" &&
+			text.slice(at + 1, at + 1 + name.length).toLowerCase() === name.toLowerCase() &&
+			endsName(text.slice(at + 1 + name.length));
+		const member = byLength.find(fits);
+		const address = member ?? ROOM_EVERYONE.find(fits);
+		if (address === undefined) continue;
+		const end = at + 1 + address.length;
+		found.push({ start: at, end, name: member ?? text.slice(at + 1, end), everyone: member === undefined });
+	}
+	return found;
 }

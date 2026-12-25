@@ -277,20 +277,26 @@ export function PickerBodyState(p: {
 	return <>{p.children}</>;
 }
 
-export function ModelPickerModal(p: Pick<ModalProps, "open" | "ariaLabel" | "children"> & { onClose: () => void }) {
+/** Opens above `box`, or above the active session's composer. */
+export function ModelPickerModal(
+	p: Pick<ModalProps, "open" | "ariaLabel" | "children"> & {
+		onClose: () => void;
+		box?: RefObject<HTMLElement | null>;
+	},
+) {
 	const [anchor, setAnchor] = useState<ModalAnchor | null>(null);
 	useLayoutEffect(() => {
 		if (!p.open) return;
 		const measure = () => {
-			const box = document
-				.querySelector('.omp-session-pane[data-active="true"] .omp-composer-box')
-				?.getBoundingClientRect();
+			const box = (
+				p.box?.current ?? document.querySelector('.omp-session-pane[data-active="true"] .omp-composer-box')
+			)?.getBoundingClientRect();
 			setAnchor(box && box.width > 0 && box.height > 0 ? { top: box.top, right: box.right } : null);
 		};
 		measure();
 		window.addEventListener("resize", measure);
 		return () => window.removeEventListener("resize", measure);
-	}, [p.open]);
+	}, [p.open, p.box]);
 	return (
 		<Modal
 			anchor={anchor}

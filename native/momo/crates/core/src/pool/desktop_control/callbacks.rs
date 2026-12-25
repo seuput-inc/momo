@@ -57,6 +57,7 @@ pub(crate) fn invoke(method: &str, args: Value) -> desktop::Response {
                         | "setOpener"
                         | "rebindOpener"
                         | "spawn"
+                        | "selectModel"
                         | "answer"
                         | "release"
                         | "appPorts.setPref"
@@ -344,6 +345,11 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             }
             let wait = Duration::from_millis(ms);
             return command_for(ctx, tab, &args["expected"], request.clone(), wait).await;
+        }
+        // A bot's room chat takes the model its owner picked for the group (`service/work/room_model.rs`).
+        "selectModel" => {
+            let request = serde_json::from_value(args.clone()).map_err(Fault::invalid_params)?;
+            pool::selection::apply_selection(ctx, window(ctx, tab)?, &request, None).await?;
         }
         "confirm" => {
             if runtime::is_outside(caller) {

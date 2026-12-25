@@ -23,6 +23,7 @@ use super::bot_package;
 use super::bots_share::Kind;
 use super::items::item_store_error;
 use super::room_asked::AwayAsk;
+use super::room_model::{BOT_MODEL, own_coordinator, runs_on};
 use super::room_runs::RoomAsk;
 use super::rooms_shared::{is_room_action, takes_from};
 use super::schedule::is_absolute;
@@ -551,6 +552,7 @@ impl AgentControl {
         worker_items: &HashMap<String, WorkerItems>,
     ) -> Value {
         let profile = self.bots().profile().map(Path::to_owned);
+        let coordinator = profile.as_deref().and_then(own_coordinator);
         // No old id may shadow a current chat. Never share a title across conflicting owners.
         let mut registered = HashMap::new();
         for (owner, bot) in bots.iter().enumerate() {
@@ -570,12 +572,18 @@ impl AgentControl {
                 let mut pins = std::mem::take(&mut bot.chat_pins);
                 let mut aliases = std::mem::take(&mut bot.superseded_sessions);
                 let room_chats = std::mem::take(&mut bot.room_chats);
+                bot.model_due.clear();
+                let runs = runs_on(&bot, coordinator.as_ref());
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;
                 let mut value = serde_json::to_value(&bot).unwrap_or(Value::Null);
                 if let Some(fields) = value.as_object_mut() {
                     fields.insert("itemReceipts".into(), Value::Bool(true));
+                    fields.remove("groupModel");
+                    if let Some(runs) = runs {
+                        fields.insert("runs".into(), runs);
+                    }
                     if !room_chats.is_empty() {
                         // A device that holds one of them tells it from the bot's own chats (`said_by_remote`).
                         fields.insert("roomChats".into(), json!(room_chats));
@@ -2386,6 +2394,7 @@ impl AgentControl {
             "roomFile" => return self.room_file_here(&request, device, device_name).await,
             "roomAskState" => return self.room_ask_state(&request).await,
             "roomAskStop" => return self.room_ask_stop(&request).await,
+            BOT_MODEL => return self.group_model_here(&request).await,
             "kickoff" | "packageExport" | "packageImport" => {
                 return self.bot_across(&action, &request).await;
             }

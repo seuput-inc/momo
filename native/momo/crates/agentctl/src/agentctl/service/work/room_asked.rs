@@ -75,7 +75,6 @@ impl AgentControl {
             let home = Self::message_home(&bot, Some(device), Some(device_name))?;
             (home.to_owned(), None)
         };
-        let chat = chat.as_str();
         self.across().remember(
             AskedRoom {
                 bot: bot.id.clone(),
@@ -86,10 +85,10 @@ impl AgentControl {
                 turns: Vec::new(),
             },
             text("mailId"),
-            chat,
+            &chat,
             own,
         );
-        let tab = match self.reach_chat(chat, handle.as_ref()).await {
+        let tab = match self.reach_chat(&chat, handle.as_ref()).await {
             Ok(tab) => tab,
             // Only the handle opens a chat made just now, and no later pass has it.
             Err(error) if handle.is_some() => return Err(error),
@@ -98,6 +97,15 @@ impl AgentControl {
                 None
             }
         };
+        let chat = if own {
+            let _ = self.host.fresh().await;
+            self.take_group_model(&bot.id, chat.clone(), tab.as_deref())
+                .await
+                .unwrap_or(chat)
+        } else {
+            chat
+        };
+        let chat = chat.as_str();
         let media = self.room_media(&files, chat).await;
         let from = format!("the group {name} on {device_name}");
         let words = format!("{}{}", text("text"), media.note);
@@ -203,19 +211,33 @@ impl AgentControl {
         let gate = self.room_gate(&asked.room, &asked.bot);
         let _entry = gate.try_lock().ok()?;
         let chat = &mail.session_path;
-        let still = |control: &AgentControl| {
+        let still = |control: &AgentControl, chat: &str| {
             let ours = control.still_asked_in(&asked.bot, chat, asked.room_chat);
             if !ours && let Some(outbox) = control.host.outbox() {
                 outbox.discard(&mail.id);
             }
             ours
         };
-        if !still(self) {
+        if !still(self, chat) {
             return None;
         }
         if self.host.holds(chat, None) || self.host.start_for_mail(tab_id, mail.delivery) {
             return None;
         }
+        let busy = self.chat_tab(chat).is_some_and(|tab| tab.busy);
+        let with_it = {
+            let mut across = self.across();
+            let turn = across.turn(&asked.bot, &asked.room, &mail.id);
+            turn.is_some_and(|turn| turn.taken || turn.sent && busy)
+        };
+        // One that is with the chat already goes again only to be counted; the home chat takes no group's model.
+        let mail = if with_it || !asked.room_chat {
+            mail.clone()
+        } else {
+            self.mail_on_group_model(&asked.bot, tab_id, mail).await?
+        };
+        let mail = &mail;
+        let chat = &mail.session_path;
         let images = match self.host.stored_images_p(mail.attachments.as_ref()).await {
             Ok(images) => images,
             Err(problem) => {
@@ -226,7 +248,7 @@ impl AgentControl {
             }
         };
         // Its pictures took time to read: the chat may have become the home meanwhile.
-        if !still(self) {
+        if !still(self, chat) {
             return None;
         }
         let tab = self.chat_tab(chat);

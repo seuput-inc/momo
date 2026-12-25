@@ -3012,15 +3012,23 @@ pub(crate) fn bot_chat_approval(cwd: &str) -> Option<String> {
     bot_setting(cwd, |bot| bot.chat_approval.clone()).flatten()
 }
 
-pub(crate) fn bot_chat_model(cwd: &str, backend: crate::agent::BackendId) -> Option<String> {
+/// The model a bot's new chat on `backend` starts with, and what a group's pick says beside it.
+pub(crate) fn bot_chat_model(
+    cwd: &str,
+    backend: crate::agent::BackendId,
+) -> Option<(String, crate::agentctl::journal::bots::GroupModel)> {
     bot_setting(cwd, |bot| {
         if bot.backend.is_some_and(|configured| configured != backend) {
             return None;
         }
-        bot.model
+        let model = bot
+            .model
             .as_deref()
-            .and_then(crate::agent::concrete_model)
-            .map(str::to_owned)
+            .and_then(crate::agent::concrete_model)?;
+        Some((
+            model.to_owned(),
+            bot.group_model.clone().unwrap_or_default(),
+        ))
     })
     .flatten()
 }

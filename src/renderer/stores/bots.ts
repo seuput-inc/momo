@@ -78,7 +78,10 @@ export function listedItemByNumber(state: ListedBotsState, device: string | unde
 
 let indexed = listedSources();
 export const itemEpoch = (device: string | null) => sources.get(device)?.epoch;
-type CommandResult = Pick<BotsState, "madeRoom" | "deleteChanged" | "deleted" | "refused" | "itemBatchResult"> &
+type CommandResult = Pick<
+	BotsState,
+	"madeRoom" | "roomModelNotSet" | "deleteChanged" | "deleted" | "refused" | "itemBatchResult"
+> &
 	Partial<Pick<ListedBotsState, "bots" | "remote">>;
 type StoreRequest =
 	| Exclude<BotsRequest, { action: ItemChangeRequest["action"] }>
@@ -124,7 +127,7 @@ function offlineOwner(state: ListedBotsState, request: BotsRequest): string | nu
 	return host && !host.online ? host.name : null;
 }
 
-const ROOM_ACTIONS = ["roomUpdate", "roomDelete", "roomPost", "roomStop", "roomSeen"] as const;
+const ROOM_ACTIONS = ["roomUpdate", "roomDelete", "roomPost", "roomStop", "roomSeen", "roomModel"] as const;
 /** A change to a group there is: it names the computer that keeps it, and its id is no bot's. */
 const ofRoom = (request: BotsRequest): request is Extract<BotsRequest, { action: (typeof ROOM_ACTIONS)[number] }> =>
 	(ROOM_ACTIONS as readonly string[]).includes(request.action);

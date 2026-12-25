@@ -95,6 +95,18 @@ describe("protocol 2 across host versions", () => {
 		expect(parseItemsV2Reply(feed, changed)).toEqual(changed);
 	});
 
+	it("keeps what a bot runs on for the first frame, without a backend it does not know (#1028)", () => {
+		const seed = projectLegacyItemsV2(feed, old([]));
+		const runs = {
+			backend: { kind: "provider_cli", provider: "claude_code" },
+			modelId: "claude-opus-5-5",
+			effort: "high",
+		};
+		const parsed = (value: unknown) => parseItemsV2Reply(feed, { ...seed, bots: [{ ...bot, runs: value }] });
+		expect(parsed(runs)).toEqual({ ...seed, bots: [{ ...bot, runs }] });
+		expect(parsed({ ...runs, backend: { kind: "from-a-newer-host" } })).toMatchObject({ bots: [{ id: bot.id }] });
+	});
+
 	it("keeps known usage and drops new fields from snapshots, updates and live activity", () => {
 		const seed = projectLegacyItemsV2(feed, old([{ ...item(1), status: "working", usageTotal: 42 }]));
 		if (seed.kind !== "seed") throw new Error("expected seed");

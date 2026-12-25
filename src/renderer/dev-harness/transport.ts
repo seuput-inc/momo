@@ -146,7 +146,7 @@ import {
 	DOCK_WORKERS,
 	familyEdits,
 } from "./fixture-board";
-import { groupLive, groupPost, groupState } from "./fixture-bot-group";
+import { groupBotHome, groupLive, groupModel, groupPost, groupState } from "./fixture-bot-group";
 import { WAVE_C_WEB_PEEKS } from "./fixture-chat-wave";
 import { createCliToolsFixture } from "./fixture-cli-tools";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
@@ -1662,6 +1662,8 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				if (channel === BOTS_COMMAND && harness.bots) return harness.bots(payload as BotsRequest);
 				if (action === "roomPost" && quietScenario === "bot-group")
 					groupPost(payload as Extract<BotsRequest, { action: "roomPost" }>);
+				if (action === "roomModel" && quietScenario === "bot-group")
+					groupModel(payload as Extract<BotsRequest, { action: "roomModel" }>);
 				if (action === "learning") {
 					const { op } = (payload as { request: { op: string } }).request;
 					if (op === "skills") return { skills: [] };
@@ -1719,7 +1721,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				if (request.action === "itemsLive" && !harness.bots) return quietLive();
 				if (request.action === "botHome" && !harness.bots) {
 					const found = source.bots.find(b => b.id === request.bot);
-					if (found) return quietBotHome(found);
+					if (found) return quietScenario === "bot-group" ? groupBotHome(found) : quietBotHome(found);
 				}
 				const { legacy: _legacy, ...reply } = projectLegacyItemsV2(request, {
 					version: `fixture.${itemVersion}`,

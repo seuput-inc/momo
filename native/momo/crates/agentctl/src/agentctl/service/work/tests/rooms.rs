@@ -1,6 +1,7 @@
 //! A bot group's room over a fake main: each member answers in a chat of its own, together, and every chain ends.
 
 mod files;
+mod model;
 mod paired;
 mod shared;
 
@@ -13,8 +14,11 @@ use serde_json::{Value, json};
 use super::super::super::host::Caps;
 use super::super::super::tests::Asked;
 use super::super::super::{AgentControl, Files};
-use super::{Mails, Scratch, bots_main, kept_files, rig_files, rig_files_at, run, tab};
+use super::{
+    Away, Mails, Scratch, bots_main, kept_files, rig_away, rig_files, rig_files_at, run, tab,
+};
 use crate::agentctl::journal::rooms::{RoomMessage, RoomRecord};
+use crate::agentctl::journal::system_clock;
 
 /// The chats main holds, by session: the folder, whether a turn runs and the last outcome.
 #[derive(Clone, Default)]
@@ -22,6 +26,8 @@ struct Chat {
     folder: String,
     busy: bool,
     asleep: bool,
+    /// Its tab opened and is not up yet.
+    starting: bool,
     last: Value,
 }
 
@@ -45,6 +51,11 @@ fn accounts(root: &Scratch) {
             "storageSpec": { "kind": "omp_profile", "isolated": true, "relative_dir": "omp/test" },
             "identity": { "email": "fixture", "planTier": "fixture" },
             "status": { "state": "ready" }, "createdAtMs": 1, "updatedAtMs": 1,
+            "cachedModels": [
+                { "id": "opus", "name": "Opus", "provider": "anthropic", "subProvider": "anthropic", "reasoning": true, "reasoningEfforts": ["low", "high"] },
+                { "id": "sonnet", "name": "Sonnet", "provider": "anthropic", "subProvider": "anthropic", "reasoning": true, "reasoningEfforts": ["low", "high"] },
+                { "id": "mini", "name": "Mini", "provider": "openai", "subProvider": "openai" },
+            ],
         }] })
         .to_string(),
     )
@@ -62,9 +73,15 @@ fn world(chats: &Chats) -> Value {
         if chat.folder.is_empty() {
             continue;
         }
+        let status = match chat {
+            Chat { asleep: true, .. } => "asleep",
+            Chat { starting: true, .. } => "starting",
+            Chat { busy: true, .. } => "running",
+            _ => "ready",
+        };
         let row = json!({
             "title": session, "cwd": chat.folder, "sessionPath": session, "busy": chat.busy,
-            "status": if chat.asleep { "asleep" } else if chat.busy { "running" } else { "ready" }, "lastRun": chat.last,
+            "status": status, "lastRun": chat.last,
         });
         let id = tab_id(session);
         tabs.push(tab(&id, row));
@@ -73,8 +90,10 @@ fn world(chats: &Chats) -> Value {
     json!({ "enabled": true, "manageEnabled": true, "scheduleDevices": [""], "tabs": tabs, "windowOf": windows })
 }
 
+/// A chat that went on under another name (`-b`) is still in the tab it was.
 fn tab_id(session: &str) -> String {
-    format!("tab{}", session.replace(['/', '.'], "-"))
+    let first = session.replace("-b.jsonl", ".jsonl");
+    format!("tab{}", first.replace(['/', '.'], "-"))
 }
 
 /// What a mail says, whether or not pictures go with it.
@@ -126,7 +145,20 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             chats.lock().unwrap().insert(path.clone(), chat);
             Some(json!({ "path": path, "id": format!("{name}-{n}") }))
         }
-        "reach" => Some(json!(tab_id(args["sessionPath"].as_str().unwrap()))),
+        // Main names the tab it opened only once that is up.
+        "reach" => {
+            let session = args["sessionPath"].as_str().unwrap();
+            let opening = chats
+                .lock()
+                .unwrap()
+                .get(session)
+                .is_some_and(|chat| chat.starting);
+            Some(if opening {
+                Value::Null
+            } else {
+                json!(tab_id(session))
+            })
+        }
         "mail" => {
             let content = words(args);
             let held = {
@@ -142,6 +174,7 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
         }
         "botsRoomPostTo" => Some(json!({ "sent": true })),
         "roomMedia" => Some(files::media(args)),
+        "selectModel" => Some(Value::Null),
         "botsCommand" if args["request"]["action"] == "roomFile" => {
             Some(files::host_takes(&args["request"]))
         }
@@ -176,7 +209,7 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
                 let text = held.map_or(Value::Null, |(_, chat)| chat.last["whole"].clone());
                 Some(json!({ "success": true, "data": { "text": text } }))
             }
-            Some("abort") => Some(json!({ "success": true })),
+            Some("abort" | "set_thinking_level") => Some(json!({ "success": true })),
             _ => None,
         },
         _ => None,

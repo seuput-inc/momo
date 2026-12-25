@@ -107,6 +107,16 @@ interface MarkdownRendererProps {
 	 * only churn.
 	 */
 	streaming?: boolean;
+	/** Marks its page draws in the text, after sanitize. */
+	marks?: MarkdownMarks;
+}
+
+/** A pass over the safe tree with the elements it makes: what one page adds to its markdown (a room's `@names`). */
+export interface MarkdownMarks {
+	/** Two passes that mark every text alike have one key. */
+	key: string;
+	rehype: RehypePlugin;
+	components: Components;
 }
 
 // Hoisted to module scope: stable plugin arrays and component maps keep
@@ -1196,7 +1206,9 @@ function buildMarkdown(
 	katex: RehypePlugin | undefined,
 	fadeFrom?: number,
 	fadeHold?: WordFadeHold,
+	marks?: MarkdownMarks,
 ): ReactElement {
+	const fading = fadeFrom === undefined || !wordFade ? COMPONENTS : wordFade.components;
 	// react-markdown's component is a plain function of its props: calling it keeps the
 	// element tree it returns, which every later mount of the same source reuses.
 	return ReactMarkdown({
@@ -1210,9 +1222,10 @@ function buildMarkdown(
 			rehypeAlerts,
 			rehypeLocalPaths,
 			...(katex ? [katex] : []),
+			...(marks ? [marks.rehype] : []),
 			...(fadeFrom === undefined || !wordFade ? [] : [() => wordFade?.plugin(fadeFrom, fadeHold)]),
 		],
-		components: fadeFrom === undefined || !wordFade ? COMPONENTS : wordFade.components,
+		components: marks ? { ...fading, ...marks.components } : fading,
 		urlTransform: URL_TRANSFORM,
 	});
 }
@@ -1222,11 +1235,12 @@ function renderMarkdown(
 	userText: boolean,
 	rawHtml: RehypePlugin | undefined,
 	katex: RehypePlugin | undefined,
+	marks?: MarkdownMarks,
 ): ReactElement {
-	const key = `${userText ? "u" : "-"}${rawHtml ? "h" : "-"}${katex ? "k" : "-"}${content}`;
+	const key = `${userText ? "u" : "-"}${rawHtml ? "h" : "-"}${katex ? "k" : "-"}${marks ? `${marks.key}\0` : ""}${content}`;
 	const cached = rendered.get(key);
 	if (cached) return cached;
-	const element = buildMarkdown(content, userText, rawHtml, katex);
+	const element = buildMarkdown(content, userText, rawHtml, katex, undefined, undefined, marks);
 	rendered.set(key, element, key.length);
 	return element;
 }
@@ -1248,6 +1262,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 	streaming = false,
 	fadeFrom,
 	fadeHold,
+	marks,
 }: MarkdownRendererProps) {
 	// A prompt's tags are shown as typed: the raw-HTML parser never loads for it.
 	const rawHtml = useLazyRehypeStep(RAW_HTML_STEP, userText ? "" : content);
@@ -1269,9 +1284,10 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 						katex,
 						fade,
 						holdFrom === undefined || holdTo === undefined ? undefined : { from: holdFrom, to: holdTo },
+						marks,
 					)
-				: renderMarkdown(content, userText, userText ? undefined : rawHtml, katex),
-		[content, userText, rawHtml, katex, streaming, fade, holdFrom, holdTo],
+				: renderMarkdown(content, userText, userText ? undefined : rawHtml, katex, marks),
+		[content, userText, rawHtml, katex, streaming, fade, holdFrom, holdTo, marks],
 	);
 	return (
 		<div className="markdown-body text-[1em] leading-[1.5]" data-word-fade={fade === undefined ? undefined : ""}>
