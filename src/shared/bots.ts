@@ -347,6 +347,9 @@ export interface Item {
 	limitUntil?: string;
 	/** Read-time: the project its work runs in, by the name the sidebar shows; absent without one. */
 	project?: string;
+	/** That project's folder and the paired computer that has it (absent: the item's own), for its picture. */
+	projectFolder?: string;
+	projectDevice?: string;
 	/** A paired host's item (its device id), as this computer's views list it; absent = this computer's own. */
 	device?: string;
 }
@@ -445,6 +448,8 @@ export interface RoomMessage {
 	turns: RoomTurn[];
 	/** Hand-offs from the owner's post to this one. */
 	hops: number;
+	/** The `seq` of the post its chain began with (its own for that one). */
+	root?: number;
 }
 
 /**

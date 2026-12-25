@@ -37,6 +37,7 @@ import {
 } from "./bot-view";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemParticles } from "./ItemParticles";
+import { ItemProjectMark } from "./items/ItemProjectMark";
 import { ItemReviewBadge, ItemStatusIcon, reviewName, statusName, WorkerStatusIcon } from "./items/ItemStatusIcon";
 import { isClosed } from "./items/item-model";
 
@@ -552,11 +553,15 @@ function WorkingItemRow({
 	);
 }
 
-/** The project an item's work runs in, as a group's list names it: its members work in several. */
+/** The project an item's work runs in, its picture and its name, as a group's list names it: its members work in several. */
 function ItemProject({ item }: { item: ListedItem }) {
 	return item.project ? (
-		<span className="max-w-24 shrink-0 truncate" data-inspector-item-project title={item.project}>
-			{item.project}
+		// In a line with no room left the name gives way, never the picture.
+		<span className="inline-flex min-w-0 items-center gap-1" title={item.project}>
+			<ItemProjectMark item={item} name={item.project} />
+			<span className="max-w-24 min-w-0 truncate" data-inspector-item-project>
+				{item.project}
+			</span>
 		</span>
 	) : null;
 }

@@ -37,11 +37,18 @@ struct Service {
     foreign: Vec<String>,
 }
 
+/// A project as the list shows it: its name and its own folder, which keys its color and emoji.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Shown {
+    pub name: String,
+    pub folder: String,
+}
+
 /// The list as it stands, for readers that must not wait for it (the item feed names projects by it).
 #[derive(Clone, Debug, Default, Hash)]
 pub struct Listed {
-    /// Folder keys (`path_key`) and the name each shows, the longest first.
-    names: Vec<(String, String)>,
+    /// Folder keys (`path_key`) and the project each shows, the longest first.
+    projects: Vec<(String, Shown)>,
     /// The chats without a project.
     chats: Vec<String>,
     bots: Vec<String>,
@@ -67,36 +74,38 @@ impl Listed {
         roots: &Roots,
     ) -> Listed {
         let shown = |path: &str| {
-            alias(path).unwrap_or_else(|| {
+            let name = alias(path).unwrap_or_else(|| {
                 let name = path.split(['/', '\\']).rfind(|part| !part.is_empty());
                 name.unwrap_or(path).to_owned()
-            })
+            });
+            let folder = path.to_owned();
+            Shown { name, folder }
         };
         let trees = worktrees
             .into_iter()
             .map(|(tree, of)| (path_key(&tree), shown(&of)));
-        let mut names: Vec<_> = projects
+        let mut projects: Vec<_> = projects
             .iter()
             .map(|path| (path_key(path), shown(path)))
             .chain(trees)
             .collect();
-        names.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
+        projects.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
         let bots = roots.bots_root.iter().flat_map(|root| {
             crate::paths::managed_bot_roots(std::path::Path::new(root))
                 .into_iter()
                 .map(|root| path_key(&root.to_string_lossy()))
         });
         Listed {
-            names,
+            projects,
             chats: roots.chats.iter().map(|chat| path_key(chat)).collect(),
             bots: bots.collect(),
         }
     }
 
-    /// The name of the project `folder` is in: the nearest listed folder at or above it.
-    pub fn name(&self, folder: &str) -> Option<String> {
+    /// The project `folder` is in: the nearest listed folder at or above it.
+    pub fn project(&self, folder: &str) -> Option<Shown> {
         let key = path_key(folder);
-        let found = self.names.iter().find(|(path, _)| below(&key, path))?;
+        let found = self.projects.iter().find(|(path, _)| below(&key, path))?;
         Some(found.1.clone())
     }
 
