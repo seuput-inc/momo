@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.18.45] - 2026-12-26
+
+바꾸기 전과 후의 이미지를 채팅에서 겹쳐 비교할 수 있고, 휴대폰에서 Momo가 더 빨리 열립니다.
+
+- **이미지 비교** — 에이전트가 바꾸기 전과 후의 이미지를 한자리에 겹쳐 보여 줍니다. 가운데 선을 마우스, 손가락, 방향키로 움직여 비교하고, `크게 비교하기`로 넓게 볼 수 있습니다. 연결된 컴퓨터와 봇 그룹의 이미지도 같은 방식으로 비교합니다.
+- **채팅 속 보고서** — 에이전트가 이미지 모음, 접었다 펴는 항목, 이름과 값 목록, 단계별 진행 상황, 바뀐 파일 목록, 숫자 옆의 작은 추세선을 채팅에 그릴 수 있습니다.
+- **첫 화면** — 휴대폰과 브라우저에서 Momo를 열 때 처음 불러오는 스크립트 파일을 46개에서 15개로, 용량을 약 8% 줄였습니다. 느린 연결에서 더 빨리 열립니다.
+- **봇끼리 나눈 메시지** — 봇이 다른 봇에게 쓴 메시지는 이제 세 줄이 아니라 두 줄로 접히고, `더 보기`가 둘째 줄 끝에 붙습니다. 코드와 표도 접힌 높이에 맞춰 보여 줍니다. 덧붙일 말이 없는 봇은 더 이상 상태 줄을 남기지 않습니다.
+- **비밀값 보호** — 비밀번호나 키를 묻는 질문에 입력한 값이 작업을 맡긴 봇이나 세션에 전달되거나 질문 기록에 남을 수 있던 문제를 고쳤습니다. 입력창과 양식, 선택지 옆에 직접 쓴 답, 제공사 로그인에 모두 적용됩니다.
+- **Antigravity와 Codex** — Antigravity가 답변을 시작하지 못하고 `operation timed out: agy acp initialize` 오류로 끝나던 문제를 고쳤습니다. 그래도 응답이 없으면 프로세스를 정리하고 한 번 더 시작합니다. UTF-8이 아닌 출력이 섞이면 Antigravity나 Codex와의 연결이 끊기던 문제도 고쳤습니다.
+- **다시 작동하는 기능** — 에이전트가 미리보기 브라우저에 연결하지 못하던 문제, 한도에 걸려 다른 키로 넘어갈 때 보낸 메시지와 오류 카드가 사라지던 문제, 목표 작업의 질문과 양식의 답이 일을 맡긴 봇에게 전달되지 않던 문제를 고쳤습니다. 첫 실행 설정의 로그인 단계, 대체 모델 추가 버튼, 도구 자동 업데이트 스위치, 저장하지 않은 파일을 닫을 때 묻는 창도 제대로 작동합니다.
+- **연결된 기기의 탭** — Momo를 다시 켜면 연결된 휴대폰과 브라우저에서 열어 둔 탭도 함께 돌아옵니다. 연결이 만료된 기기의 탭은 열지 않습니다. Momo를 종료하는 동안 다시 연결한 휴대폰이 페어링 화면으로 넘어가던 문제도 고쳤습니다.
+- **시작 화면** — 넓은 창에서는 오른쪽 패널이 처음부터 제자리에 나타납니다. 사이드바도 열려 있던 대화를 바로 표시하고, 목록이 뒤늦게 밀리지 않습니다.
+- **별도 프로필** — `MOMO_DATA_DIR`이나 `--user-data-dir`로 따로 연 Momo는 평소 쓰는 프로필의 로그인, API 키, 사용량, 대화, 메모리를 가져다 쓰지 않습니다. 평소 쓰는 프로필은 그대로입니다.
+- **새 워크트리** — macOS에서 새 워크트리로 Rust 빌드 결과를 가져온 직후, 원래 폴더의 빌드가 잠깐 기다릴 수 있던 문제를 고쳤습니다.
+
+<!-- en -->
+
+You can now compare before and after pictures in one slider right in the chat, and Momo opens faster on phones.
+
+- **Comparing pictures** — Agents can lay a before and an after picture over each other. Move the divider with a mouse, a finger or the arrow keys, or select `Compare full size` for a larger view. Pictures from connected computers and bot groups work the same way.
+- **Reports in chat** — Agents can now draw picture galleries, folding sections, lists of names and values, step-by-step progress, lists of changed files, and small trend lines beside numbers.
+- **First screen** — When you open Momo on a phone or in a browser, it now loads 15 script files instead of 46 before the first screen, about 8% less data. It opens faster on slow connections.
+- **Messages between bots** — What a bot writes to another bot now folds to two lines instead of three, with `Show more` at the end of the second. Code and tables fit the folded height too. A bot with nothing to add no longer leaves a status line.
+- **Protecting secrets** — Fixed cases where what you typed at a question asking for a password or key could be passed to the bot or session that asked for the work, or stay in the question history. This covers text boxes, forms, answers typed beside a choice and provider sign-ins.
+- **Antigravity and Codex** — Fixed Antigravity failing to start an answer with `operation timed out: agy acp initialize`. If it still doesn’t respond, Momo ends the process and starts it once more. Output that isn’t UTF-8 no longer drops the connection to Antigravity or Codex.
+- **Working again** — Agents can connect to the Preview browser again. Your message and the error card stay when a chat reaches a limit and moves to another key, and questions from goals and answers to forms reach the bot that asked for the work. The sign-in step in first-run setup, the button that adds a fallback model, the automatic tool update switch and the prompt about unsaved files also work properly.
+- **Tabs on connected devices** — When you restart Momo, the tabs you left open on connected phones and browsers come back too. Tabs of devices whose connection has expired stay closed. We also fixed phones that reconnected while Momo was quitting being sent to the pairing screen.
+- **Startup** — In a wide window, the panel on the right is in place from the first frame. The sidebar marks the open chat right away, and its list no longer shifts afterward.
+- **Separate profiles** — A Momo opened with `MOMO_DATA_DIR` or `--user-data-dir` no longer uses the sign-ins, API keys, usage, chats or memory of your regular profile. Your regular profile is unchanged.
+- **New worktrees** — On macOS, fixed a brief wait that builds in the original folder could hit right after a new worktree copied its Rust build output.
+
 ## [0.18.44] - 2026-12-25
 
 봇 그룹에서 먼저 답하는 봇이 멤버의 질문과 보고를 챙기고, 질문함에서 연결된 컴퓨터의 지난 질문과 답까지 볼 수 있습니다.
