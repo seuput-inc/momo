@@ -413,13 +413,31 @@ impl AgentControl {
         }))
     }
 
-    /// Refuses to ask the leader `lead` when the post `seq` brings it a question of a paired computer's bot and a post
-    /// from that computer would be refused: the leader takes no messages from it, or it has no request left today. A
-    /// leader on another computer is charged there.
-    pub(super) async fn review_admitted(&self, room_id: &str, seq: u64, lead: &Member) -> R<()> {
-        let Some((bot, review)) = self.review_of(room_id, seq) else {
-            return self.report_admitted(room_id, seq, lead);
+    /// The bot of a paired computer whose post `seq` asks `asked` on its own (`RoomTurn.admit`).
+    fn asked_by_itself(&self, room_id: &str, seq: u64, asked: &str) -> Option<String> {
+        let rooms = self.rooms();
+        let mut posts = rooms.find(room_id)?.messages.iter();
+        let post = posts.find(|message| message.seq == seq)?;
+        let mut turns = post.turns.iter();
+        turns
+            .any(|turn| turn.bot == asked && turn.admit)
+            .then(|| post.author.clone())
+    }
+
+    /// Refuses to ask `member` about the post `seq` when that brings it a question of a paired computer's bot, or a post
+    /// that bot asks it by on its own, and a post from that computer would be refused: the member takes no messages from
+    /// it, or it has no request left today. A member on another computer is charged there.
+    pub(super) async fn asked_admitted(&self, room_id: &str, seq: u64, member: &Member) -> R<()> {
+        let (bot, item, question) = if let Some((bot, review)) = self.review_of(room_id, seq) {
+            (bot, review.item, review.question)
+        } else if let Some(bot) = self.asked_by_itself(room_id, seq, &member.id) {
+            (bot, format!("post:{}", member.id), seq)
+        } else {
+            return Ok(());
         };
+        if self.bots().find(&bot).is_some() {
+            return Ok(());
+        }
         let from = {
             let across = self.across();
             across.copies.bot(&bot).map(|(device, _)| {
@@ -428,14 +446,15 @@ impl AgentControl {
                 (device, name)
             })
         };
-        let Some((device, name)) = from.filter(|_| self.bots().find(&bot).is_none()) else {
-            return Ok(());
+        let Some((device, name)) = from else {
+            return fail("The bot that asks is on no computer paired with this one.");
         };
-        self.takes_all(slice::from_ref(lead), &device, &name)?;
-        if lead.device.is_some() {
+        self.takes_all(slice::from_ref(member), &device, &name)?;
+        if member.device.is_some() {
             return Ok(());
         }
-        match self.host.review_charge(&device, room_id, &review).await? {
+        let charge = self.host.review_charge(&device, room_id, &item, question);
+        match charge.await? {
             Some(why) => fail(format!("{name}: {why}")),
             None => Ok(()),
         }

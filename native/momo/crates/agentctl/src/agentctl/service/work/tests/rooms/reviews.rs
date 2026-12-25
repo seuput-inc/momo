@@ -90,7 +90,7 @@ impl Team {
     }
 
     /// The questions the paired computer `device` was charged for, by their items.
-    fn charged(&self, device: &str) -> Vec<String> {
+    pub(super) fn charged(&self, device: &str) -> Vec<String> {
         let asked = self.asked.lock().unwrap();
         let charges = asked
             .iter()
@@ -101,7 +101,7 @@ impl Team {
     }
 
     /// The paired computer `device` has no request left on this one today, or has some again.
-    fn used_up(&self, device: &str, used_up: bool) {
+    pub(super) fn used_up(&self, device: &str, used_up: bool) {
         let (mut chats, key) = (self.chats.lock().unwrap(), format!("used up {device}"));
         if used_up {
             chats.insert(key, Chat::default());

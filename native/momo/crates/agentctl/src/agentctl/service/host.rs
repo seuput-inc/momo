@@ -27,7 +27,6 @@ use crate::agentctl::app::AppState;
 use crate::agentctl::journal::Clock;
 use crate::agentctl::journal::attachments::{AttachedSet, AttachmentStore, LandedCache};
 use crate::agentctl::journal::mail_outbox::{MailAnswer, MailOutbox, OutboxMail, Registration};
-use crate::agentctl::journal::rooms::RoomReview;
 use crate::agentctl::rules::mail::{DeliveryFailure, MailDelivery, REPORT_CONFLICT};
 use crate::close_turn::AutoCloseTurn;
 use crate::ports::Port;
@@ -1221,17 +1220,18 @@ impl Host {
         Ok(answer.get("sent").and_then(Value::as_bool) == Some(true))
     }
 
-    /// `botsReviewCharge {device, room, item, question}`: a bot here leads the group `room` and is asked about a question
-    /// of paired device `device`'s bot, one request of that device's for today. The same question is charged once. The
-    /// answer is why it may not, when that device has none left.
+    /// `botsReviewCharge {device, room, item, question}`: a bot here is asked in the group `room` for paired device
+    /// `device`'s bot, one request of that device's for today: about its question `question` on `item`, or about its post
+    /// (`asked_admitted`). The same one is charged once. The answer is why it may not, when that device has none left.
     pub async fn review_charge(
         &self,
         device: &str,
         room: &str,
-        review: &RoomReview,
+        item: &str,
+        question: u64,
     ) -> R<Option<String>> {
         let asked = json!({
-            "device": device, "room": room, "item": review.item, "question": review.question,
+            "device": device, "room": room, "item": item, "question": question,
         });
         let answer: Value = self.ask("botsReviewCharge", asked).await?;
         Ok(answer["refused"].as_str().map(str::to_owned))

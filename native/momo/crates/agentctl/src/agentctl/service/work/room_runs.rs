@@ -114,6 +114,13 @@ pub struct RoomRuns {
     again: bool,
 }
 
+#[cfg(test)]
+impl RoomRuns {
+    pub(super) fn knows(&self, mail: &str) -> bool {
+        self.runs.keys().any(|ask| ask.mail_id() == mail)
+    }
+}
+
 /// What a look at a member's chat says of one question.
 #[derive(Debug, PartialEq)]
 enum Look {
@@ -336,7 +343,7 @@ impl AgentControl {
                 continue;
             }
             let asked = match (
-                self.review_admitted(room_id, seq, &member).await,
+                self.asked_admitted(room_id, seq, &member).await,
                 &member.device,
             ) {
                 (Err(refused), _) => Err(refused),
@@ -363,33 +370,6 @@ impl AgentControl {
                 return;
             }
         }
-    }
-
-    /// Refuses to ask the leader `lead` about the post `seq` of a paired computer's bot that does not call it, when the
-    /// leader takes no messages from that computer. The post says so.
-    pub(super) fn report_admitted(&self, room_id: &str, seq: u64, lead: &Member) -> R<()> {
-        let Some(room) = self.rooms().find(room_id).cloned() else {
-            return Ok(());
-        };
-        let Some(post) = room.messages.iter().find(|post| post.seq == seq) else {
-            return Ok(());
-        };
-        let members = self.room_members_of(&room);
-        let author = members.iter().find(|member| member.id == post.author);
-        let Some(device) = author.and_then(|author| author.device.as_deref()) else {
-            return Ok(());
-        };
-        let called = mentions(&post.text, &[lead.name.as_str()]);
-        if called.any() {
-            return Ok(());
-        }
-        let host = self
-            .across()
-            .copies
-            .host(device)
-            .map(|host| host.name.clone());
-        let name = host.as_deref().unwrap_or(device);
-        self.takes_all(std::slice::from_ref(lead), device, name)
     }
 
     /// Drops the question `ask` when it brings a member's question that must not go to the leader now: one that is over
@@ -421,10 +401,14 @@ impl AgentControl {
             return None;
         }
         let (message, _) = room.open_turns(Some(bot)).next()?;
+        // Only an open question's: one that ended, or whose post the room keeps no more, holds nothing back.
         let on_its_way = {
             let mem = self.mem();
-            let mut runs = mem.room_runs.runs.keys();
-            runs.any(|ask| ask.room == room_id && ask.bot == bot)
+            let mut open = room.open_turns(Some(bot));
+            open.any(|(message, _)| {
+                let ask = RoomAsk::new(room_id, message.seq, bot);
+                mem.room_runs.runs.contains_key(&ask)
+            })
         };
         (!on_its_way).then_some((message.seq, member))
     }
@@ -519,6 +503,24 @@ impl AgentControl {
         }
     }
 
+    /// Forgets the question `ask` unless it is open. Asked after its run was noted: a stop that came between its look at
+    /// the turn and that note found nothing to forget. Whether it is open.
+    fn room_still(&self, ask: &RoomAsk) -> bool {
+        let open = self.room_turn(ask).is_some_and(|turn| turn.open());
+        if !open {
+            self.room_forget(ask);
+        }
+        open
+    }
+
+    /// Forgets the runs of questions that are over, or whose posts the room keeps no more: nothing ends those.
+    fn room_sweep(&self) {
+        let runs: Vec<RoomAsk> = self.mem().room_runs.runs.keys().cloned().collect();
+        for ask in runs {
+            self.room_still(&ask);
+        }
+    }
+
     /// A paired host's bot is asked on its host (`roomAsk`), which hands the same words to the bot's chat for the room
     /// there: `chat`, the one it named before, or one it makes and names in its answer. `whole` says that the words show
     /// the room from its start. When they do not and the host must make a chat, it asks for the start (`fromStart`)
@@ -604,6 +606,7 @@ impl AgentControl {
                 .is_none_or(|turn| turn.state == "stopped")
         {
             self.stop_remote(device, ask).await;
+            self.room_still(ask);
         } else if taken.is_ok() {
             self.room_watched(ask, device);
         }
@@ -642,6 +645,9 @@ impl AgentControl {
             if std::mem::replace(&mut run.watched, true) {
                 return;
             }
+        }
+        if !self.room_still(ask) {
+            return;
         }
         let service = Arc::downgrade(&self.0);
         let (ask, device) = (ask.clone(), device.to_owned());
@@ -1055,13 +1061,16 @@ impl AgentControl {
                     .cloned()
                     .or_else(|| newest_ask(record, &bot.id)),
             };
+            // In a turn the room asked it for, a member hands on as the room's; else it asks on its own.
+            let in_turn = base.as_ref().is_some_and(|base| base.turn.open());
+            let mut admit = bot.device.is_some() && !in_turn;
             let handed = if base.is_none() && said != Said::Unasked {
                 Vec::new()
             } else {
                 let handed = hand_over(record, &members, author, &called, base.as_ref());
-                let goes_on = matches!(said, Said::During | Said::Answer(_))
-                    && base.as_ref().is_some_and(|base| base.turn.open());
+                let goes_on = matches!(said, Said::During | Said::Answer(_)) && in_turn;
                 if handed.is_empty() && !goes_on {
+                    admit = bot.device.is_some();
                     let lead = report(record, &members, author, base.as_ref());
                     lead.into_iter().collect()
                 } else {
@@ -1110,7 +1119,13 @@ impl AgentControl {
                 text: text.to_owned(),
                 hops: base.as_ref().map_or(0, |base| base.hops + 1),
                 root: base.as_ref().map_or(0, |base| base.root),
-                turns: handed.iter().map(|member| turn_of(member, &at)).collect(),
+                turns: handed
+                    .iter()
+                    .map(|member| RoomTurn {
+                        admit,
+                        ..turn_of(member, &at)
+                    })
+                    .collect(),
                 ..RoomMessage::default()
             });
             posted = Some(handed);
@@ -1176,6 +1191,7 @@ impl AgentControl {
     }
 
     async fn settle_rooms_once(&self) {
+        self.room_sweep();
         let rooms: Vec<RoomRecord> = self
             .rooms()
             .all()
@@ -1195,9 +1211,7 @@ impl AgentControl {
             for member in &members {
                 if let Some((ask, delivered)) = self.room_current(&room, &member.id) {
                     match &member.device {
-                        None => {
-                            self.settle_member(member, &ask, delivered).await;
-                        }
+                        None => self.settle_member(member, &ask).await,
                         // Its host says how it ends, also to a launch after the one that asked.
                         Some(device) if delivered => self.room_watched(&ask, device),
                         Some(_) => {}
@@ -1213,7 +1227,7 @@ impl AgentControl {
         }
     }
 
-    async fn settle_member(&self, member: &Member, ask: &RoomAsk, delivered: bool) {
+    async fn settle_member(&self, member: &Member, ask: &RoomAsk) {
         let now = self.now();
         // Whether a tab held the chat comes before the chat, and the tab under the runs' lock: a chat or a tab made
         // meanwhile must not count as closed, nor an outcome from before the question as its own.
@@ -1224,6 +1238,12 @@ impl AgentControl {
         let Some(room) = self.rooms().find(&ask.room).cloned() else {
             return;
         };
+        // As it is now: it may have ended while the members before this one were looked at.
+        let turn = ask_at(&room, &ask.bot, ask.seq).map(|base| base.turn);
+        let Some(turn) = turn.filter(RoomTurn::open) else {
+            return;
+        };
+        let delivered = turn.delivered;
         let chat = self.room_chat(&room, &member.id);
         let tab_now = || chat.as_ref().and_then(|chat| self.chat_tab(chat));
         if !delivered {
@@ -1286,6 +1306,9 @@ impl AgentControl {
             run.held |= tab.is_some();
             (look, tab)
         };
+        if !self.room_still(ask) {
+            return;
+        }
         if let Some(tab) = &tab {
             room_feeds::bind(&tab.tab_id, &room.id, &member.id);
         }
@@ -1562,7 +1585,10 @@ fn report_turn(
     if !post.turns.is_empty() {
         return None;
     }
-    post.turns.push(turn_of(&lead, at));
+    post.turns.push(RoomTurn {
+        admit: author.is_some_and(|at| members[at].device.is_some()),
+        ..turn_of(&lead, at)
+    });
     let mut asked = record
         .messages
         .iter_mut()
