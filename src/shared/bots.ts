@@ -80,8 +80,8 @@ export interface Bot extends Partial<BotAppearance> {
 	/** Project folders whose skills its chats load besides its own. */
 	skillProjects?: string[];
 	/**
-	 * The host MCP servers (names in this computer's MCP config) its chats may use; null or absent = every one. Only its
-	 * owner on this computer changes it; a paired device never sees it.
+	 * The host MCP servers (names in this computer's MCP config) its chats may use; null or absent = every one. Absent
+	 * from a paired host's bot, whose settings read it there (`BotAccess`).
 	 */
 	hostMcp?: string[] | null;
 	/** The flags its chats start with (`--approval-mode`, a `--config` overlay); main adds them to every spawn. */
@@ -752,6 +752,18 @@ export type ItemArtifactsAnswer<C extends ItemArtifactsCall> = C extends { actio
 		? { artifact: ItemArtifact; text: string | null; truncated: boolean }
 		: { artifact: ItemArtifact };
 
+/** What a paired host's bot settings read on its own computer; the row this computer keeps of it carries none of it. */
+export interface BotAccess {
+	/** Nobody chose yet who may ask this older bot: its own computer's window makes that first choice. */
+	undecided: boolean;
+	skillProjects: string[];
+	/** Null = every MCP server of that computer. */
+	hostMcp: string[] | null;
+	chatApproval?: ApprovalMode | null;
+	/** The devices paired with that computer, whom `reach` names. */
+	peers: { deviceId: string; name: string; online: boolean }[];
+}
+
 export type BotHomeChat = {
 	path: string;
 	cwd: string;
@@ -765,6 +777,7 @@ export type BotsCall =
 	| DecisionTraceRequest
 	| BotsRequest
 	| { action: "deletePreview"; id: string }
+	| { action: "access"; id: string }
 	| BotFileRequest
 	| { action: "importSources"; device?: string }
 	| BotExportRequest
@@ -796,7 +809,9 @@ export type BotsAnswer<C extends BotsCall> = C extends {
 									? BotDecisionTrace
 									: C extends { action: "deletePreview" }
 										? BotDeletePreview
-										: BotsState;
+										: C extends { action: "access" }
+											? BotAccess
+											: BotsState;
 
 export interface BotsApi {
 	/** Native owner only. Reads never opt in. Starting is idempotent for the life of this profile's service. */
@@ -812,6 +827,8 @@ export interface BotsApi {
 	createFolder(name: string, device?: string): Promise<BotFolderPreview>;
 	createModels(device?: string): Promise<ModelRolesResult>;
 	deletePreview(request: { id: string }): Promise<BotDeletePreview>;
+	/** A paired host's bot: who and what may reach it, as that computer holds it. */
+	access(id: string): Promise<BotAccess>;
 	artifacts<C extends ItemArtifactsCall>(request: C): Promise<ItemArtifactsAnswer<C>>;
 	file(request: Omit<BotFileRequest, "action">): Promise<BotFile>;
 	learning<R extends BotLearningRequest>(id: string, device: string | null, request: R): Promise<LearningAnswer<R>>;

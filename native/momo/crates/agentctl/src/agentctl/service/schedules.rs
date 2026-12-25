@@ -142,6 +142,16 @@ impl ScheduleSource<'_> {
         self.command(json!({ "action": "get" })).await
     }
 
+    /// A paired host from before `devicePrechecks` drops a precheck without a word, and its runs would start unchecked.
+    pub async fn takes_precheck(&self) -> R<()> {
+        if self.device.is_some() && !self.state().await?.device_prechecks {
+            return super::fail::fail(
+                "That computer's Momo cannot take a precheck from here yet. Update Momo on it, then try again.",
+            );
+        }
+        Ok(())
+    }
+
     /// The id comes from the save itself: a diff against an earlier read would hand a concurrent create's schedule to
     /// this caller.
     pub async fn save(&self, draft: &ScheduleDraft) -> R<ScheduleRow> {

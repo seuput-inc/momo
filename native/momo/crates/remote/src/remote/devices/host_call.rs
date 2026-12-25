@@ -463,7 +463,8 @@ pub const PAIRED_ACCOUNT_CHANNELS: &[&str] = &[
 ];
 
 /// The accounts a host's bots and schedules use (Slack apps, Google sign-ins, mailboxes, Linear) are listed for a paired
-/// computer, never changed by it: their credentials enter in the host's own window.
+/// computer here. A bot's credential chosen there comes over `host.botConnectors.import`; a mailbox's enters in the
+/// host's own window.
 fn listing(channel: &str) -> Option<&'static str> {
     match channel {
         "bot-connectors:command" | "mail-accounts:command" => Some("list"),

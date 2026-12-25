@@ -130,6 +130,7 @@ pub const DESKTOP_METHODS: &[&str] = &[
     "tabs.kept",
     "host.signIn.callback",
     "host.accounts",
+    "host.botConnectors.import",
     "terminal.shells",
     "terminal.request",
     "host.memory.pull",

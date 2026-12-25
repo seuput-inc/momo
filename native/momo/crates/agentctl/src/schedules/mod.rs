@@ -755,8 +755,9 @@ struct CommandParams {
     origin: Option<String>,
     #[serde(rename = "reservationId")]
     reservation_id: Option<String>,
-    #[serde(default, rename = "hostWindow")]
-    host_window: bool,
+    /// A person asks from this computer or its paired page. A paired computer (`origin`) says so in the request.
+    #[serde(default)]
+    person: bool,
 }
 
 #[derive(Deserialize)]
@@ -943,7 +944,7 @@ async fn local_service(user_data: &Path) -> Result<Arc<Service>, Fault> {
 pub(crate) async fn local_command(
     user_data: &Path,
     request: Value,
-    host_window: bool,
+    person: bool,
     reservation_id: Option<String>,
 ) -> Result<Value, Fault> {
     let service = local_service(user_data).await?;
@@ -953,7 +954,7 @@ pub(crate) async fn local_command(
         now,
         CommandParams {
             request,
-            host_window,
+            person,
             reservation_id,
             origin: None,
         },
@@ -993,16 +994,22 @@ async fn apply_command(
     }
     let waiting = {
         let mut engine = service.engine.relock();
-        let commanded = if params.host_window && params.origin.is_none() {
-            engine.host_window_command(&params.request, now)
-        } else {
-            engine.command(
-                &params.request,
-                params.origin.as_deref(),
-                params.reservation_id.as_deref(),
-                now,
-            )
-        };
+        let commanded =
+            if params.person || params.origin.is_some() && params.request["person"] == true {
+                engine.person_command(
+                    &params.request,
+                    params.origin.as_deref(),
+                    params.reservation_id.as_deref(),
+                    now,
+                )
+            } else {
+                engine.command(
+                    &params.request,
+                    params.origin.as_deref(),
+                    params.reservation_id.as_deref(),
+                    now,
+                )
+            };
         service.settle(&mut engine);
         match commanded? {
             Commanded::Done => None,

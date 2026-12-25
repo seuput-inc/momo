@@ -341,6 +341,99 @@ async fn a_picked_file_that_is_not_a_credential_file_says_nothing_of_itself() {
 }
 
 #[tokio::test]
+async fn a_credential_for_a_paired_computers_bot_is_read_here_and_kept_only_there() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let linear = json!({"action": "importLinear"});
+    // A phone page has no picker, a request that is no import is none, and a cancelled one sends nothing.
+    assert!(
+        bot_connectors::for_paired(&linear, false, never_pick, never_open)
+            .await
+            .is_err()
+    );
+    for request in [
+        json!({"action": "list"}),
+        json!({"action": "importLinear", "path": "/tmp/x"}),
+    ] {
+        let fault = bot_connectors::for_paired(&request, true, never_pick, never_open)
+            .await
+            .unwrap_err();
+        assert_eq!(fault.message, "Invalid bot connectors request");
+    }
+    let cancelled = || -> Picked { Box::pin(async { Ok(None) }) };
+    assert_eq!(
+        bot_connectors::for_paired(&linear, true, cancelled, never_open)
+            .await
+            .unwrap(),
+        None
+    );
+    let file = here.path().join("linear.txt");
+    std::fs::write(&file, "short").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let chosen = bot_connectors::for_paired(
+        &linear,
+        true,
+        move || -> Picked { Box::pin(async move { Ok(Some(path)) }) },
+        never_open,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chosen, json!({"request": linear, "text": "short"}));
+
+    // The computer it goes to checks it as its own and says nothing of a bad one.
+    let fault = bot_connectors::accept(there.path(), &chosen)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        fault.message,
+        "Could not connect the account. Check the credential file and sign-in, then try again."
+    );
+    let google = json!({"clientId": "c.apps.googleusercontent.com", "clientSecret": "client-secret",
+        "email": "me@example.com", "refreshToken": "refresh-token"});
+    let sign_in = |google: &Value| json!({"request": {"action": "signInGoogle"}, "google": google});
+    for (key, wrong) in [
+        ("clientId", "c.example.com"),
+        ("clientSecret", "two words"),
+        ("email", "Me@Example.com"),
+        ("refreshToken", ""),
+    ] {
+        let mut google = google.clone();
+        google[key] = wrong.into();
+        assert!(
+            bot_connectors::accept(there.path(), &sign_in(&google))
+                .await
+                .is_err(),
+            "{key}"
+        );
+    }
+    for request in [
+        json!({"action": "removeSlack", "id": "slack-0123456789abcdef"}),
+        json!({"action": "list"}),
+    ] {
+        assert!(
+            bot_connectors::accept(there.path(), &json!({"request": request}))
+                .await
+                .is_err()
+        );
+    }
+    let kept = bot_connectors::accept(there.path(), &sign_in(&google))
+        .await
+        .unwrap();
+    assert_eq!(kept["google"][0]["email"], "me@example.com");
+    assert_eq!(kept["importedId"], kept["google"][0]["id"]);
+    for secret in ["client-secret", "refresh-token"] {
+        assert!(!kept.to_string().contains(secret));
+    }
+    let value = super::routine_value_in(there.path(), "google", "me@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(value["refreshToken"], "refresh-token");
+    // Nothing of it stayed on the computer it was chosen on.
+    assert!(!here.path().join("bot-connectors.json").exists());
+}
+
+#[tokio::test]
 async fn kept_slack_and_google_secrets_answer_the_routines_and_replies() {
     let dir = tempfile::tempdir().unwrap();
     let app = "slack-0123456789abcdef";

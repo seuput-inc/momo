@@ -338,6 +338,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			},
 			deletePreview: async ({ id }) =>
 				deletionPreview(await transport.invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id })),
+			access: id => transport.invoke(BOTS_COMMAND, { action: "access", id }),
 			artifacts: call(BOTS_COMMAND),
 			createFolder: (name, device) => transport.invoke(BOTS_COMMAND, { action: "createFolder", name, device }),
 			createModels: device => transport.invoke(BOTS_COMMAND, { action: "createModels", device }),
@@ -360,7 +361,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				),
 		},
 		botConnectors: {
-			command: call(BOT_CONNECTORS_COMMAND),
+			command: request => transport.invoke(BOT_CONNECTORS_COMMAND, request),
+			importOn: (device, request) => transport.invoke(BOT_CONNECTORS_COMMAND, request, device),
 		} satisfies BotConnectorsApi,
 		mailAccounts: {
 			command: call(MAIL_ACCOUNTS_COMMAND),

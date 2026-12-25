@@ -508,6 +508,8 @@ fn shown(schedule: &Object) -> Object {
     shown
 }
 
+const ROUTINE_OFF: &str = "The bot's owner turns this routine on first, on the bot's page.";
+
 /// `timingSafeEqual` behind its length check: whether two keys are the same, in a time that says nothing of where
 /// they differ.
 fn same_key(want: &[u8], got: &[u8]) -> bool {
@@ -991,6 +993,7 @@ impl Engine {
             "nextRuns": next_runs,
             // A paired device offers bot schedules, "Send again" and access requests only where the host takes them.
             "deviceEdits": true,
+            "devicePrechecks": true,
         });
         if let Some(calls) = self.per_schedule(&self.calls) {
             state["calls"] = calls;
@@ -1777,9 +1780,7 @@ impl Engine {
             && self.schedules[at].contains_key("peerBotRequester")
             && !matches!(request["action"].as_str(), Some("get" | "delete"))
         {
-            return Err(fault(
-                "Turn this bot routine on in a window on its host computer first.",
-            ));
+            return Err(fault(ROUTINE_OFF));
         }
         if let Some(at) = id.and_then(Value::as_str).and_then(|id| self.find(id))
             && follow_up(&self.schedules[at]).is_some()
@@ -1995,9 +1996,7 @@ impl Engine {
             .find(schedule)
             .ok_or_else(|| fault("Schedule not found"))?;
         if self.schedules[at].contains_key("peerBotRequester") {
-            return Err(fault(
-                "Turn this bot routine on in a window on its host computer first.",
-            ));
+            return Err(fault(ROUTINE_OFF));
         }
         if self.active.contains_key(schedule) {
             return Err(fault("This schedule is already running"));
@@ -2220,10 +2219,13 @@ impl Engine {
         moved
     }
 
-    /// Provenance is supplied by main, never by a field in a schedule request.
-    pub(super) fn host_window_command(
+    /// A person's request: from this computer's window or its paired page (`origin` None), or from a paired computer.
+    /// Only a person turns a template routine on the first time; who asks is supplied by main and the link.
+    pub(super) fn person_command(
         &mut self,
         request: &Value,
+        origin: Option<&str>,
+        reservation_id: Option<&str>,
         now: i64,
     ) -> Result<Commanded, Fault> {
         if request["action"] == "setEnabled"
@@ -2237,8 +2239,12 @@ impl Engine {
                 return Err(fault("This bot routine has no verified requester or home."));
             }
             self.schedules[at].shift_remove("peerBotRequester");
+            // Its runs count against the device that turned it on, as a schedule that device saves.
+            if let Some(origin) = origin {
+                self.schedules[at].insert("device".into(), origin.into());
+            }
         }
-        self.command(request, None, None, now)
+        self.command(request, origin, reservation_id, now)
     }
 
     fn save(
@@ -2377,14 +2383,6 @@ impl Engine {
                     "Invalid schedule: only this computer's own sessions are woken",
                 ));
             }
-        }
-        if origin.is_some()
-            && !kept("precheck")
-            && text(&clean, "precheck").is_some_and(|command| !command.trim().is_empty())
-        {
-            return Err(fault(
-                "Invalid schedule: only this computer's own schedules run a precheck",
-            ));
         }
         if origin.is_some()
             && !kept("resultsTo")

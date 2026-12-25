@@ -67,7 +67,7 @@ pub(crate) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your f
 /// How `bots_from` ends its refusal of an action it does not know or allow. Released hosts say it: never change it.
 const REFUSED_HERE: &str = " the bots of this computer.";
 /// What a paired device may ask of this computer's bots (`bots_from`).
-const FROM_DEVICE: [&str; 18] = [
+const FROM_DEVICE: [&str; 19] = [
     "get",
     "create",
     "createFolder",
@@ -86,6 +86,7 @@ const FROM_DEVICE: [&str; 18] = [
     "connect",
     "disconnect",
     "importSources",
+    "access",
 ];
 
 /// A paired bot command that returns its own payload instead of a new roster.
@@ -100,6 +101,7 @@ fn direct_bot_answer(action: &str) -> bool {
             | "homeChat"
             | "importSources"
             | "packageExport"
+            | "access"
     )
 }
 
@@ -2255,9 +2257,8 @@ impl AgentControl {
     pub(super) fn bots_owner(&self, request: &Value) -> Option<String> {
         let kind = match request.get("action").and_then(Value::as_str)? {
             "update" | "deletePreview" | "delete" | "itemsOpened" | "file" | "memoryHistory"
-            | "stopWorker" | "kickoff" | "handTo" | "connect" | "disconnect" | "export" => {
-                Kind::Bots
-            }
+            | "stopWorker" | "kickoff" | "handTo" | "connect" | "disconnect" | "export"
+            | "access" => Kind::Bots,
             "item" => Kind::Items,
             _ => return None,
         };
@@ -2344,12 +2345,12 @@ impl AgentControl {
     }
 
     /// A paired device's change to one of this computer's bots (`host.bots.command`): what the owner does on the bot
-    /// page, apart from who may reach the bot, diagnostics and this computer's groups; and its own group's question to one
-    /// of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this computer's copy, or the payload asked for
+    /// page, apart from the first access choice of a legacy bot, diagnostics and this computer's groups; and its own group's
+    /// question to one of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this computer's copy, or the payload asked for
     /// (`direct_bot_answer`). A session handed over (`handTo`) is one of this computer's.
     pub async fn bots_from(
         &self,
-        request: Value,
+        mut request: Value,
         device: &str,
         device_name: &str,
         create_key: Option<&str>,
@@ -2372,12 +2373,12 @@ impl AgentControl {
         if !FROM_DEVICE.contains(&action.as_str())
             || (matches!(action.as_str(), "create" | "createFolder")
                 && !allowed_create_fields(&request, &action))
-            || (action == "update"
-                && ["reach", "chatApproval", "skillProjects", "hostMcp"]
-                    .iter()
-                    .any(|key| request.get(*key).is_some()))
         {
             return fail(format!("{device_name} cannot {action}{REFUSED_HERE}"));
+        }
+        if action == "update" {
+            // As from this computer's paired page: a legacy bot's first access choice is made in its own window.
+            request["pairedWeb"] = json!(true);
         }
         if action == "itemBatch" {
             validate_item_batch(&request)?;
@@ -2642,6 +2643,17 @@ impl AgentControl {
             "memoryHistory" => {
                 let bot = self.bot_named(&id)?;
                 return self.memory_history_of(&bot);
+            }
+            // What its settings say of who and what may reach it: a paired computer's page reads it when shown, and the
+            // row that computer keeps carries none of it (`bots_share::peer_bot`).
+            "access" => {
+                let bot = self.bot_named(&id)?;
+                return Ok(json!({
+                    "undecided": bot.undecided_reach(),
+                    "skillProjects": bot.skill_projects,
+                    "hostMcp": bot.host_mcp,
+                    "chatApproval": bot.chat_approval,
+                }));
             }
             // Other apps' bots on this computer an import can bring over: `{sources}`, not the state.
             "importSources" => {

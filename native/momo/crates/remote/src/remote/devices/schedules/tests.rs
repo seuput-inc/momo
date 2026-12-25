@@ -4,7 +4,7 @@ use serde_json::json;
 
 fn draft() -> Value {
     json!({"name":"task","prompt":"check","cwd":"/work","model":null,"autoApprove":false,"enabled":true,
-        "frequency":{"kind":"daily","time":"09:00","days":[1]}})
+        "frequency":{"kind":"daily","time":"09:00","days":[1]},"precheck":"test -f ready"})
 }
 
 #[test]
@@ -25,7 +25,7 @@ fn host_projects_create_and_save_before_main_and_preserves_the_envelope() {
             "/params/request/draft"
         };
         let raw = frame.pointer_mut(path).unwrap();
-        raw["precheck"] = json!("local");
+        raw["resultsTo"] = json!({"kind":"session","session":"local"});
         if method.ends_with("create") {
             raw["wakeSession"] = json!("local");
         }
@@ -208,7 +208,7 @@ fn state_replies_creations_and_notices_use_the_same_projection() {
         "status":"running","exitCode":null,"error":null,"asked":["why"],"usage":{"input":1,"output":0,"cost":0.1,"cacheRead":0,"cacheWrite":0}});
     let state = json!({"paused":false,"schedules":[schedule],"runs":[run],"nextRuns":{"s":null},
         "calls":{"s":[{"id":"c","at":"","verdict":"off","sample":true}]},
-        "asking":{"s":[{"person":"U1","name":"Kim","place":"C1","at":"now"}]},"deviceEdits":true});
+        "asking":{"s":[{"person":"U1","name":"Kim","place":"C1","at":"now"}]},"deviceEdits":true,"devicePrechecks":true});
     let duplicate = br#"{"data":{"paused":false,"schedules":[],"runs":[],"nextRuns":{"s":1,"\u0073":null,"__proto__":false}}}"#;
     assert_eq!(
         notices::schedules(duplicate).unwrap()["nextRuns"],
@@ -226,7 +226,7 @@ fn state_replies_creations_and_notices_use_the_same_projection() {
         );
     };
     let mut extra = state.clone();
-    extra["schedules"][0]["precheck"] = "local".into();
+    extra["schedules"][0]["resultsTo"] = json!({"kind":"session","session":"local"});
     extra["threads"] = json!({});
     extra["runs"][0]["usage"]["other"] = false.into();
     check(&extra, Some(state.clone()));

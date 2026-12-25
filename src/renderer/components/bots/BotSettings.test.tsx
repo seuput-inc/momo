@@ -2,13 +2,15 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Bot } from "../../../shared/bots";
+import type { Bot, BotAccess } from "../../../shared/bots";
 import { createOmpApi } from "../../../shared/omp-api";
 import type { SchedulesState } from "../../../shared/schedules";
 import { I18nProvider } from "../../lib/i18n";
+import { resetLastReadForTest } from "../../lib/last-read";
 import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
 import { useToastStore } from "../../stores/toast";
+import { Automations } from "./BotSections";
 import { BotSettings } from "./BotSettings";
 import { HandToBotDialog } from "./HandToBotDialog";
 import { ImportBotDialog } from "./ImportBotDialog";
@@ -29,7 +31,7 @@ const bot = (id: string, device?: string): Bot => ({
 	createdAt: "2026-12-01T00:00:00.000Z",
 	...(device ? { device } : {}),
 });
-const hostSchedules: SchedulesState = {
+let hostSchedules: SchedulesState = {
 	paused: false,
 	runs: [],
 	nextRuns: {},
@@ -51,6 +53,13 @@ const hostSchedules: SchedulesState = {
 		},
 	],
 };
+const access: BotAccess = {
+	undecided: false,
+	skillProjects: ["/work/app"],
+	hostMcp: ["linear"],
+	peers: [{ deviceId: "air", name: "Air", online: true }],
+};
+let hostAccess: BotAccess | null = access;
 let root: Root;
 const invoke = vi.fn(async (channel: string, ...args: unknown[]): Promise<unknown> => {
 	const [request] = args as [Record<string, unknown> | undefined];
@@ -62,6 +71,9 @@ const invoke = vi.fn(async (channel: string, ...args: unknown[]): Promise<unknow
 	}
 	if (channel === "bots:command")
 		switch (request?.action) {
+			case "access":
+				if (!hostAccess) throw new Error("Mini cannot access the bots of this computer.");
+				return hostAccess;
 			case "importSources":
 				return { sources: request.device ? [{ app: "hermes", name: "Otter", folder: "/old/otter" }] : [] };
 			case "memoryHistory":
@@ -98,6 +110,7 @@ beforeEach(() => {
 	}))
 		vi.stubGlobal(key, value);
 	invoke.mockClear();
+	hostAccess = access;
 	Reflect.set(window, "omp", createOmpApi({ invoke: invoke as never, send: vi.fn(), on: () => () => {} }));
 	useBotsStore.setState({ state: { bots: [bot("bo"), bot("ada", PEER)], items: [] } });
 	useRemoteStore.setState({
@@ -125,8 +138,92 @@ it("sets a paired computer's bot like one's own, with that computer's accounts a
 		args: [{ action: "list" }],
 	});
 	expect(invoke).not.toHaveBeenCalledWith("bot-connectors:command", expect.anything());
-	// Who may reach it is set on its own computer.
-	expect(query("[data-bot-skill-projects]")).toBeNull();
+	// What the row leaves out is read there: the projects whose skills it takes and its MCP servers.
+	expect(query("[data-bot-skill-projects]")?.textContent).toContain("app");
+	expect(query("[data-bot-host-mcp]")?.textContent).toContain("linear");
+});
+
+it("lets a device of a paired computer reach its bot, except where nobody chose yet", async () => {
+	const open = async () => {
+		await show(<BotSettings bot={{ ...bot("ada", PEER), reach: ["air"] }} />);
+		await click(
+			[...document.body.querySelectorAll("[data-bot-page-link]")]
+				.find(row => row.textContent?.includes("Who can ask"))
+				?.querySelector("button"),
+		);
+	};
+	await open();
+	const page = query("[data-bot-access]");
+	expect(page?.textContent).toContain("Devices paired with Mini");
+	expect(page?.textContent).toContain("Air");
+	expect(page?.querySelector("input")?.hasAttribute("disabled")).toBe(false);
+	await click(buttonOf("Keep only me"));
+	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", reach: [] });
+
+	await act(async () => root.render(null));
+	hostAccess = { ...access, undecided: true };
+	await open();
+	expect(query("[data-bot-access]")?.textContent).toContain("in Momo on Mini first");
+	expect(query("[data-bot-access] input")?.hasAttribute("disabled")).toBe(true);
+});
+
+it("says so when a paired computer's Momo cannot tell a bot's access", async () => {
+	hostAccess = null;
+	resetLastReadForTest();
+	await show(<BotSettings bot={bot("ada", PEER)} />);
+	expect(query("[data-bot-access-unread]")?.textContent).toContain("Mini");
+	expect(query("[data-bot-host-mcp]")).toBeNull();
+
+	// It reads again once that computer comes back.
+	hostAccess = access;
+	const link = (state: string) =>
+		act(async () =>
+			useRemoteStore.setState({
+				state: { host: { peers: [] }, hosts: [{ deviceId: PEER, name: "Mini", state }] } as never,
+			}),
+		);
+	await link("offline");
+	expect(query("[data-bot-access-unread]")).toBeTruthy();
+	await link("online");
+	expect(query("[data-bot-access-unread]")).toBeNull();
+	expect(query("[data-bot-host-mcp]")).toBeTruthy();
+});
+
+it("chooses a credential file here for a paired computer's bot", async () => {
+	vi.stubGlobal("navigator", { userAgent: "", platform: "MacIntel" });
+	await show(<BotSettings bot={bot("ada", PEER)} />);
+	await click(query("[data-bot-connectors-add]"));
+	await click(query("[data-connector-pick=linear] button"));
+	await click(buttonOf("Choose credential file…"));
+	expect(invoke).toHaveBeenCalledWith("bot-connectors:command", { action: "importLinear" }, PEER);
+	expect(useToastStore.getState().toasts).toEqual([]);
+});
+
+it("turns a template routine of a paired computer's bot on, and runs it only then", async () => {
+	const kept = hostSchedules;
+	const row = kept.schedules[0]!;
+	hostSchedules = {
+		...kept,
+		schedules: [
+			{
+				...row,
+				enabled: false,
+				needsHostActivation: true,
+				frequency: { kind: "interval", minutes: 60 },
+				device: undefined,
+			},
+		],
+	};
+	try {
+		await show(<Automations bot={bot("ada", PEER)} />);
+		const shown = query("[data-bot-automation]");
+		expect(shown).toBeTruthy();
+		expect(query("[aria-label='Run now']")).toBeNull();
+		await click(shown?.querySelector("button") ?? shown);
+		expect(invoke).toHaveBeenCalledWith("schedules:command", { action: "setEnabled", id: "s1", enabled: true }, PEER);
+	} finally {
+		hostSchedules = kept;
+	}
 });
 
 it("hands a paired computer's session only to a bot of that computer", async () => {

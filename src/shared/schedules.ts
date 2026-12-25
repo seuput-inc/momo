@@ -274,7 +274,7 @@ export interface Schedule extends ScheduleDraft {
 	createdAt: string;
 	/** The paired device that saved it (its agent or Settings there): every run counts against that device's daily model limit on this computer. Absent = this computer's own. */
 	device?: string;
-	/** The host window must turn on this peer-requested template routine before any device can run it. */
+	/** A template routine of a bot made from a paired computer: a person turns it on before anything runs it. */
 	needsHostActivation?: boolean;
 	/** A spent wait's receipt: the run that spent it, when and how. Gone once the wait is turned on again. */
 	fired?: { run: string; at: string; outcome: ScheduleWaitOutcome };
@@ -340,6 +340,8 @@ export interface SchedulesState {
 	/** This host lets a paired device aim a schedule at a bot's chat, send a run again and answer askers; absent from
 	 *  one whose Momo is older. */
 	deviceEdits?: boolean;
+	/** This host takes a precheck from a paired device; an older one drops it, so the device refuses to send one. */
+	devicePrechecks?: boolean;
 }
 
 /**

@@ -134,13 +134,15 @@ async fn peer_bot_mutations_use_the_host_registry_and_the_durable_quota_receipts
         assert!(!readers.legacy.contains(&wire.link));
         assert!(readers.feeds.contains(&wire.link));
     }
-    let blocked = wire
+    let access = wire
         .request(
             COMMAND,
-            json!({"request":{"action":"update","id":row["id"],"reach":["client"]}}),
+            json!({"request":{"action":"access","id":row["id"]}}),
         )
         .await;
-    assert_eq!(blocked["ok"], false);
+    assert_eq!(access["result"]["undecided"], false, "{access}");
+    assert_eq!(access["result"]["hostMcp"], Value::Null);
+    assert!(access["result"]["peers"].is_array(), "{access}");
     let identity =
         json!({"cwd":row["folder"],"sessionId":"home","sessionPath":profile.join("home.jsonl")});
     let sent = Cell::new(false);

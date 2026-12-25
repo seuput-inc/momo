@@ -488,6 +488,11 @@ pub(super) fn peer_request(
                     svc.call("ipc.call", account_call(&peer, &params)?).await?["value"].take(),
                 );
             }
+            "host.botConnectors.import" => {
+                return crate::routines::accounts::bot_connectors::accept(&svc.profile, &params)
+                    .await
+                    .map_err(Into::into);
+            }
             "terminal.shells" => return crate::stock::terminal_shells().await.map_err(Into::into),
             name if name.starts_with("tab.")
                 || name.starts_with("host.previewRelay.")

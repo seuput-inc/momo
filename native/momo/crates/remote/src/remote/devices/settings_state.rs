@@ -69,6 +69,22 @@ impl Devices {
         Some(row["name"].as_str().unwrap_or(peer).to_owned())
     }
 
+    /// The devices paired with this computer, by the public identity its own settings show.
+    pub fn paired_peers(&self) -> Value {
+        let peers = self.peers.relock().list();
+        let inner = self.inner();
+        let rows = peers.iter().map(|peer| {
+            let online = inner.host.running
+                && inner
+                    .host
+                    .links
+                    .iter()
+                    .any(|link| peer["deviceId"] == link.device.as_str());
+            json!({"deviceId": peer["deviceId"], "name": peer["name"], "online": online})
+        });
+        rows.collect()
+    }
+
     pub fn connected_links(&self) -> Vec<u64> {
         self.inner().host.links.iter().map(|link| link.id).collect()
     }

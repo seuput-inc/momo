@@ -71,8 +71,19 @@ export type BotConnectorsRequest =
 	| { action: "cancelGoogle" }
 	| { action: "removeGoogle"; id: string };
 
+/** The requests that choose a credential file. */
+export type BotConnectorImport = Extract<
+	BotConnectorsRequest,
+	{ action: "importSlack" | "importLinear" | "signInGoogle" }
+>;
+
 export interface BotConnectorsApi {
 	command(request: BotConnectorsRequest): Promise<BotConnectorsState>;
+	/**
+	 * An import for a bot of paired computer `device`: the file is chosen (and Google signed in to) on this computer, and
+	 * that computer checks and keeps it. Null when cancelled.
+	 */
+	importOn(device: string, request: BotConnectorImport): Promise<BotConnectorsState | null>;
 }
 
 /** Who may ask through a connector: `*` is anyone. */

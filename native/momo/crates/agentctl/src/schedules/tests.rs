@@ -46,13 +46,13 @@ const CORE_RUN_FIELDS: [&str; 6] = [
 ];
 
 /// A state or a journal (`pretty`) as the TypeScript would have had it: without `CORE_RUN_FIELDS`, and without the
-/// webhook routines' recent calls (`calls`) and what paired devices may do (`deviceEdits`), which the core added too.
+/// webhook routines' recent calls (`calls`) and what paired devices may do (`deviceEdits`, `devicePrechecks`), which the core added too.
 fn ts_view(text: &str, pretty: bool) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(text) else {
         return text.to_owned();
     };
     let mut stripped = value.as_object_mut().is_some_and(|value| {
-        ["calls", "deliveries", "deviceEdits"]
+        ["calls", "deliveries", "deviceEdits", "devicePrechecks"]
             .map(|added| value.shift_remove(added).is_some())
             .contains(&true)
     });
@@ -682,7 +682,7 @@ fn an_old_routine_quota_answer_cannot_start_or_release_the_new_generations_run()
 }
 
 #[test]
-fn peer_bot_routines_wait_for_this_hosts_window_and_replay_keeps_the_owners_choice() {
+fn peer_bot_routines_wait_for_a_person_and_replay_keeps_their_choice() {
     use serde_json::json;
     let mut bot: crate::agentctl::journal::bots::BotRecord = serde_json::from_value(json!({
         "id":"bot-ada", "name":"Ada", "folder":"/bots/ada",
@@ -778,7 +778,18 @@ fn peer_bot_routines_wait_for_this_hosts_window_and_replay_keeps_the_owners_choi
             .is_err()
     );
     assert!(play.launches.is_empty());
-    play.engine.host_window_command(&enable, play.now).unwrap();
+    // Only turning it on starts it: a person's other request of a waiting routine is refused as anyone's.
+    let run = json!({"action":"runNow","id":id});
+    assert!(
+        play.engine
+            .person_command(&run, Some("creator"), None, play.now)
+            .is_err()
+    );
+    // A person on a paired computer turns it on, and its runs count against that computer.
+    play.engine
+        .person_command(&enable, Some("creator"), None, play.now)
+        .unwrap();
+    assert_eq!(play.engine.state()["schedules"][0]["device"], "creator");
     play.engine.install_peer_routines(&bot, play.now).unwrap();
     play.settle();
     play.relaunch(0);
@@ -790,7 +801,7 @@ fn peer_bot_routines_wait_for_this_hosts_window_and_replay_keeps_the_owners_choi
     let mut stored: Value = serde_json::from_str(&play.engine.journal()).unwrap();
     stored["schedules"][0]["peerBotRequester"] = json!({});
     play.engine.load(Some(&stored.to_string()), 0);
-    assert!(play.engine.host_window_command(&enable, 0).is_err());
+    assert!(play.engine.person_command(&enable, None, None, 0).is_err());
     assert_eq!(play.engine.state()["schedules"][0]["enabled"], false);
 }
 
@@ -846,6 +857,22 @@ async fn an_interrupted_routine_install_replays_from_both_real_journals() {
     assert_eq!(rows[0]["id"], "bot-routine-0");
     assert_eq!(rows[0]["enabled"], false);
     assert_eq!(read(&registry)[0]["peerCreate"]["routines"], json!([]));
+    // Only a paired request marked as a person's turns it on: an agent's or an older Momo's carries no mark.
+    let service = super::SERVICES.relock().get(&name).unwrap().clone();
+    let enable = |person: Value| {
+        let mut request = json!({"action":"setEnabled","id":"bot-routine-0","enabled":true});
+        if !person.is_null() {
+            request["person"] = person;
+        }
+        let params = json!({"request":request,"origin":"peer"});
+        super::apply_command(&service, 0, serde_json::from_value(params).unwrap())
+    };
+    for unmarked in [Value::Null, json!(false)] {
+        assert!(enable(unmarked).await.is_err());
+    }
+    let state = enable(json!(true)).await.unwrap();
+    assert_eq!(state["schedules"][0]["enabled"], true);
+    drop(service);
     close().close(Some(0.0)).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1085,8 +1112,8 @@ fn a_precheck_decides_the_start_and_a_repeated_no_folds_into_one_row() {
     assert!(play.engine.fire(&id, "c.ts changed", 0));
     play.settle();
     assert_eq!(play.launches.len(), 1);
-    // A paired device never sets a shell command that runs on this computer.
-    assert!(play.engine.create(&routine, Some("dev-a"), 0).is_err());
+    // The person sets one from their paired computer too.
+    assert!(play.engine.create(&routine, Some("dev-a"), 0).is_ok());
 }
 
 #[test]
@@ -3150,13 +3177,21 @@ fn a_paired_device_edits_a_hosts_schedule_without_adding_what_only_the_host_sets
     assert_eq!(kept["prompt"], "Changed");
     assert_eq!(kept["wakeSession"], "/sessions/mine.jsonl");
     assert_eq!(kept["precheck"], "test -f /work/ready");
-    // Another session or command it cannot name, but a bot's home chat it can.
+    // Another session it cannot name, but a bot's home chat it can.
     let mut other = edit.clone();
     other["wakeSession"] = "/sessions/other.jsonl".into();
     assert!(save(&mut play, &other).is_err());
+    // A precheck it adds, changes and takes away, as on this computer.
     let mut command = edit.clone();
-    command["precheck"] = "rm -rf /".into();
-    assert!(save(&mut play, &command).is_err());
+    command["precheck"] = "test -f /work/other".into();
+    assert!(save(&mut play, &command).is_ok());
+    assert_eq!(
+        play.engine.state()["schedules"][0]["precheck"],
+        "test -f /work/other"
+    );
+    command["precheck"] = "test -f /work/ready".into();
+    assert!(save(&mut play, &command).is_ok());
+    assert_eq!(play.engine.state()["devicePrechecks"], true);
     let mut home = upkeep_home("a");
     home.home = Some("/sessions/other.jsonl".into());
     play.engine.sync_memory_upkeep(&[home], 0);

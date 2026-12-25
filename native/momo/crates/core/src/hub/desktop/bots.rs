@@ -107,7 +107,8 @@ pub(super) async fn request(
             } else {
                 params["request"].clone()
             };
-            command(
+            let access = !compact && request["action"] == "access";
+            let mut answer = command(
                 &control,
                 &svc.profile,
                 &peer,
@@ -116,7 +117,12 @@ pub(super) async fn request(
                 request,
                 compact,
             )
-            .await
+            .await?;
+            if access {
+                // The devices paired with this computer, whom `reach` names.
+                answer["peers"] = links.paired_peers();
+            }
+            Ok(answer)
         }
         _ => Err(invalid()),
     }

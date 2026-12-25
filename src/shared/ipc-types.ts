@@ -3748,7 +3748,7 @@ export interface OmpApi {
 		usageRefresh(request?: UsageRefreshRequest): Promise<UsageOverview>;
 		/** That computer's usage history (its own book's samples), never this one's. */
 		usageHistory(request?: UsageHistoryRequest): Promise<UsageHistory>;
-		/** The accounts its bots and schedules use, listed only: their credentials enter on that computer. */
+		/** The accounts its bots and schedules use, listed only (`botConnectors.importOn` adds one). */
 		serviceAccounts: {
 			connectors(): Promise<BotConnectorsState>;
 			trackers(): Promise<TrackersState>;

@@ -1194,6 +1194,9 @@ pub struct SchedulesState {
     pub runs: Vec<ScheduleRun>,
     #[serde(default)]
     pub next_runs: HashMap<String, Option<String>>,
+    /// It takes a precheck from a paired device; a host from before that drops the field without a word.
+    #[serde(default)]
+    pub device_prechecks: bool,
 }
 
 /// `schedules.create`'s answer: the new id and the state after it.

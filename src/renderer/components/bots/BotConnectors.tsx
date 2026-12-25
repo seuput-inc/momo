@@ -18,6 +18,7 @@ import {
 	ANYONE,
 	BOT_CONNECTOR_SERVICES,
 	type BotConnector,
+	type BotConnectorImport,
 	type BotConnectorService,
 	type BotConnectorsState,
 	connectorOf,
@@ -474,13 +475,17 @@ function SetupFooter({
 	);
 }
 
-/** Credentials enter in the bot's own computer's window only: a phone or another computer is told where. */
-const importsHere = (bot: Bot) => !bot.device && chromePlatform() !== "web";
+/** A credential file is chosen in a computer's own window, for a paired computer's bot too: a phone is told where. */
+const importsHere = () => chromePlatform() !== "web";
 
-function CredentialFileButton({ bot, onImport }: { bot: Bot; onImport: () => Promise<void> }) {
+/** Chooses a credential file here for `bot`, kept by the bot's own computer. Null when a paired one's was cancelled. */
+const importFor = (bot: Bot, request: BotConnectorImport): Promise<BotConnectorsState | null> =>
+	bot.device ? window.omp.botConnectors.importOn(bot.device, request) : window.omp.botConnectors.command(request);
+
+function CredentialFileButton({ onImport }: { onImport: () => Promise<void> }) {
 	const t = useT();
 	const [busy, run] = useBusy();
-	if (!importsHere(bot)) return <Banner variant="neutral">{t("bots.connectors.hostImport")}</Banner>;
+	if (!importsHere()) return <Banner variant="neutral">{t("bots.connectors.hostImport")}</Banner>;
 	return (
 		<Button
 			disabled={busy}
@@ -555,13 +560,13 @@ function SlackSetup({
 					/>
 				)}
 				<CredentialFileButton
-					bot={bot}
 					onImport={async () => {
-						const state = await window.omp.botConnectors.command({
+						const state = await importFor(bot, {
 							action: "importSlack",
 							mode,
 							...(kept ? { id: kept.id } : {}),
 						});
+						if (!state) return;
 						onApps(state);
 						if (state.importedId) setAccount(state.importedId);
 					}}
@@ -667,12 +672,14 @@ function LinearSetup({
 				<>
 					<Hint>{t("bots.connectors.linear.keyHint")}</Hint>
 					<CredentialFileButton
-						bot={bot}
 						onImport={async () => {
-							const state = await window.omp.botConnectors.command({ action: "importLinear" });
-							if (!state.importedId) return;
+							const state = await importFor(bot, { action: "importLinear" });
+							if (!state?.importedId) return;
 							setAccount(state.importedId);
-							onTrackers(await window.omp.trackers.command({ action: "state" }));
+							const trackers = bot.device
+								? await window.omp.accountTarget?.(bot.device).serviceAccounts.trackers()
+								: await window.omp.trackers.command({ action: "state" });
+							if (trackers) onTrackers(trackers);
 						}}
 					/>
 				</>
@@ -695,8 +702,8 @@ const cancelGoogleSignIn = () => void window.omp.botConnectors.command({ action:
 
 /**
  * Google (Orca `google-setup.md`, `google-scopes.ts:24-68`, `google-trigger-match.ts:173-199`): the person's own
- * Desktop OAuth client signs in from this computer's browser; the bot is woken before calendar events, by new Gmail,
- * or both (each its own routine). Editing one changes only that one.
+ * Desktop OAuth client signs in from this computer's browser, for a paired computer's bot too; the bot is woken before
+ * calendar events, by new Gmail, or both (each its own routine). Editing one changes only that one.
  */
 function GoogleSetup({
 	bot,
@@ -715,7 +722,7 @@ function GoogleSetup({
 	const [gmailFrom, setGmailFrom] = useState(connector?.service === "gmail" ? (connector.from ?? "") : "");
 	const kept = apps.google.find(known => known.email === account);
 	const minutes = Number.parseInt(lead, 10);
-	const elsewhere = !importsHere(bot);
+	const elsewhere = !importsHere();
 	const ready =
 		Boolean(bot.home) &&
 		Boolean(kept) &&
@@ -724,7 +731,8 @@ function GoogleSetup({
 		(!calendar || (minutes >= 0 && minutes <= 1440));
 	const signIn = () =>
 		void runSignIn(async () => {
-			const state = await window.omp.botConnectors.command({ action: "signInGoogle" });
+			const state = await importFor(bot, { action: "signInGoogle" });
+			if (!state) return;
 			onApps(state);
 			const signed = state.google.find(item => item.id === state.importedId);
 			if (signed) setAccount(signed.email);
