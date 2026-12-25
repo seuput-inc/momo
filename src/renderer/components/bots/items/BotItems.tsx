@@ -1,24 +1,25 @@
 /**
  * A bot's Items tab (Orca's `BotItemsSection.tsx:1-158`, `BotItemsList.tsx:1-408`,
- * `BotItemRow.tsx:1-384`, `BotItemsFilter.tsx:40-210`, `BotItemSelectionPill.tsx:1-91`, `use-bot-items-seen-mark.ts:1-72`,
+ * `BotItemRow.tsx:1-384`, `BotItemsFilter.tsx:40-210`, `use-bot-items-seen-mark.ts:1-72`,
  * MIT, re-implemented on the kit; FK-B35, C2-32, C2-39):
+ *
+ * The bot keeps this list; its owner reads it, opens an item and answers the bot's questions there, and changes nothing
+ * here (work-board › The board is the bot's).
  *
  * - Groups: Needs you, In progress and Waiting open; Planned, Snoozed, Stale and Closed folded (a folded group says how
  *   many it holds and how many are new). Each shows five rows, then Show N more; Needs you shows them all.
- * - A row: its status glyph (a checkbox on hover, or while any row is checked), `#n` and title, the new mark and its
- *   age (a snoozed row its wake time); hover or focus swaps the age for Done, Snooze and More. Its question or what it
- *   waits on is the row's tooltip. An item whose work runs in a project carries that project's name (the core's `project`).
+ * - A row: its status glyph, `#n` and title, the new mark and its age (a snoozed row its wake time), the same under the
+ *   pointer. Its question or what it waits on is the row's tooltip. An item whose work runs in a project carries that
+ *   project's name (the core's `project`).
  * - The new mark: rows changed by anyone but the owner since the tab was last opened. The mark is taken as the tab
  *   opens from the core's live read, and a bot's own tab then moves it (`itemsOpened`), so it is shared by every window
  *   and device; the dots stay while the tab stays open.
- * - Checked rows float a bar: "N selected", Move to (a status, a snooze) and clear. A move of several is one write.
- *   Shift-click checks a range. Stale's header cancels them all, after saying the reason sent to the bot.
  * - Filter: Needs you only (with its chip); Clear filters. A group's items are `rooms/RoomItems`.
  */
-import { Check, Clock, ListChecks, ListFilter, MoreHorizontal, X } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { ListChecks, ListFilter, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { Bot, ItemStatus } from "../../../../shared/bots";
+import type { Bot } from "../../../../shared/bots";
 import { activityAt } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { cx, formatTimeAgo } from "../../../lib/format";
@@ -27,24 +28,21 @@ import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from
 import {
 	Badge,
 	Button,
-	Checkbox,
 	Chip,
-	ConfirmDialog,
 	type ContextMenuItem,
 	DisclosureButton,
 	EmptyState,
-	IconButton,
 	ListRow,
 	MenuButton,
 } from "../../common";
 import { botPageKey } from "../bot-page";
 import { type ItemWorkers, itemWorkerIndex } from "../bot-view";
-import { formatSnooze, presetName, SnoozeDialog, WaitDialog } from "./BotItemDialogs";
-import { ItemReviewBadge, ItemStatusIcon, itemIndicator, statusName } from "./ItemStatusIcon";
+import { ItemReviewBadge, ItemStatusIcon, itemIndicator } from "./ItemStatusIcon";
 import { ArchiveReader, type ArchiveSlice } from "./item-archive";
 import {
 	filterItems,
 	filterOn,
+	formatSnooze,
 	GROUP_FOLDED,
 	GROUP_ROWS,
 	groupItems,
@@ -56,12 +54,9 @@ import {
 	isSnoozed,
 	isUnseen,
 	NO_FILTER,
-	PICKER_STATUSES,
 	questionLine,
-	snoozePresets,
 } from "./item-model";
 import { rowPlace } from "./item-place";
-import { moveItems, offerItemBatchRetries, snoozeItems } from "./item-store";
 
 /** The bot's seen mark as this list opened, which then marks its items seen. */
 function useSeenAtOpen(bots: readonly Bot[]): ReadonlyMap<string, number> | null {
@@ -81,108 +76,6 @@ function useSeenAtOpen(bots: readonly Bot[]): ReadonlyMap<string, number> | null
 	return atOpen;
 }
 
-/** The moves that ask something first (Waiting, a snooze picked by date), as dialogs beside the menus. */
-type Asking = { kind: "wait" | "snooze"; items: readonly ListedItem[] } | null;
-
-/** The owner's moves of items; `dialog` is mounted beside the menus that open it. */
-export interface ItemMoves {
-	move: (items: readonly ListedItem[], status: ItemStatus) => void;
-	snooze: (items: readonly ListedItem[], until: number | null) => void;
-	pickSnooze: (items: readonly ListedItem[]) => void;
-	dialog: ReactNode;
-}
-
-function eachItemHost(items: readonly ListedItem[], send: (rows: ListedItem[], requestId: string) => void): void {
-	for (const rows of Map.groupBy(items, item => item.device).values()) send(rows, crypto.randomUUID());
-}
-
-export function useItemMoves(onDone?: () => void): ItemMoves {
-	const [asking, setAsking] = useState<Asking>(null);
-	useEffect(offerItemBatchRetries, []);
-	const move = (items: readonly ListedItem[], status: ItemStatus) => {
-		if (status === "waiting") setAsking({ kind: "wait", items });
-		else {
-			eachItemHost(items, (rows, id) => void moveItems(rows, status, id));
-			onDone?.();
-		}
-	};
-	const snooze = (items: readonly ListedItem[], until: number | null) => {
-		eachItemHost(items, (rows, id) => void snoozeItems(rows, until, id));
-		onDone?.();
-	};
-	const dialog =
-		asking?.kind === "wait" ? (
-			<WaitDialog
-				items={asking.items}
-				onClose={() => setAsking(null)}
-				onDone={wait => {
-					eachItemHost(asking.items, (rows, id) => void moveItems(rows, "waiting", id, { wait }));
-					setAsking(null);
-					onDone?.();
-				}}
-			/>
-		) : asking?.kind === "snooze" ? (
-			<SnoozeDialog
-				onClose={() => setAsking(null)}
-				onSnooze={until => {
-					snooze(asking.items, until);
-					setAsking(null);
-				}}
-			/>
-		) : null;
-	return { move, snooze, pickSnooze: items => setAsking({ kind: "snooze", items }), dialog };
-}
-
-/** The snooze choices for `items`: the presets, Pick a time…, and Unsnooze while any is snoozed. */
-export function snoozeMenu(
-	items: readonly ListedItem[],
-	moves: ItemMoves,
-	t: (key: string, params?: Record<string, string | number>) => string,
-	separatorBefore = false,
-): ContextMenuItem[] {
-	const now = Date.now();
-	return [
-		...snoozePresets(now).map(
-			(preset, index): ContextMenuItem => ({
-				id: `snooze-${preset.id}`,
-				label: presetName(preset, t),
-				hint: formatSnooze(preset.at, now),
-				icon: index === 0 ? Clock : undefined,
-				separatorBefore: separatorBefore && index === 0,
-				onSelect: () => moves.snooze(items, preset.at),
-			}),
-		),
-		{ id: "snooze-pick", label: t("bots.items.snooze.pick"), onSelect: () => moves.pickSnooze(items) },
-		...(items.some(item => isSnoozed(item, now))
-			? [{ id: "unsnooze", label: t("bots.items.snooze.unsnooze"), onSelect: () => moves.snooze(items, null) }]
-			: []),
-	];
-}
-
-/**
- * Move to: each status (`current`, one item's, checked; Waiting again edits what it waits on, any other the same is
- * off), then the snooze choices for the ones still open.
- */
-export function moveMenu(
-	items: readonly ListedItem[],
-	moves: ItemMoves,
-	t: (key: string, params?: Record<string, string | number>) => string,
-	current?: ItemStatus,
-): ContextMenuItem[] {
-	const open = items.filter(item => !isClosed(item.status));
-	return [
-		...PICKER_STATUSES.map(
-			(status): ContextMenuItem => ({
-				id: status,
-				label: statusName(status, t, true),
-				...(current && { checked: status === current, disabled: status === current && status !== "waiting" }),
-				onSelect: () => moves.move(items, status),
-			}),
-		),
-		...(open.length > 0 ? snoozeMenu(open, moves, t, true) : []),
-	];
-}
-
 export interface BotItemsProps {
 	bots: readonly Bot[];
 	active?: boolean;
@@ -197,9 +90,6 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 	const live = useBotsStore(s => s.live);
 	const seen = useSeenAtOpen(bots);
 	const [filter, setFilter] = useState<ItemFilter>(NO_FILTER);
-	const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-	const [anchor, setAnchor] = useState<string | null>(null);
-	const [cancelling, setCancelling] = useState<readonly ListedItem[] | null>(null);
 	const counts = useBotsStore(useShallow(() => bots.map(bot => itemCounts(bot.device, bot.id))));
 	useBotsStore(useShallow(s => (active ? bots.map(bot => s.itemRevision(bot.device, bot.id)) : [])));
 	const hosts = useBotsStore(s => s.state.remote);
@@ -209,7 +99,6 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 	const publish = useCallback((bot: string, device: string | undefined, source: string, page: ArchiveSlice) => {
 		setPages(previous => ({ ...previous, [botPageKey(bot, device)]: { source, page } }));
 	}, []);
-	const moves = useItemMoves(() => setSelected(new Set()));
 	const now = Date.now();
 	const items = bots.flatMap(bot => listedBotItems(state, bot.device, bot.id));
 	const byBot = new Map(
@@ -314,28 +203,7 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 		lastOrder.current = orderKeys;
 		onOrder(orderKeys, order);
 	}, [orderKeys, order, onOrder]);
-	const picked = order.filter(item => selected.has(rowPlace(item)));
-	const select = (item: ListedItem, on: boolean, range: boolean) => {
-		setSelected(current => {
-			const next = new Set(current);
-			const from = anchor ? orderKeys.indexOf(anchor) : -1;
-			const to = orderKeys.indexOf(rowPlace(item));
-			const span =
-				range && from >= 0 ? orderKeys.slice(Math.min(from, to), Math.max(from, to) + 1) : [rowPlace(item)];
-			for (const id of span) {
-				if (on) next.add(id);
-				else next.delete(id);
-			}
-			return next;
-		});
-		setAnchor(rowPlace(item));
-	};
 	const needsYou = openItems.filter(item => item.status === "needs_you").length;
-	const staleDays = bots.length === 1 ? bots[0]?.staleDays : null;
-	const staleReason = staleDays
-		? t("bots.items.stale.reason", { count: staleDays })
-		: t("bots.items.stale.reasonPlain");
-
 	const filterItemsMenu: ContextMenuItem[] = [
 		{
 			id: "needs-you",
@@ -366,7 +234,7 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 		groups.working.length === 0;
 
 	return (
-		<div className="flex flex-col gap-2 px-4 py-3" data-bot-items>
+		<div className="flex flex-col gap-1.5 px-4 py-2" data-bot-items>
 			{readers}
 			<div className="flex min-h-(--sc-control-sm) items-center gap-2 border-b border-(--sc-line) pb-1.5">
 				<span className="flex-1 text-sc-xs text-(--sc-text-muted)">
@@ -411,15 +279,7 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 					title={t("bots.items.empty.needsYou")}
 				/>
 			) : (
-				<div
-					className="flex flex-col gap-2"
-					onKeyDown={event => {
-						if (event.key === "Escape" && selected.size > 0) {
-							event.preventDefault();
-							setSelected(new Set());
-						}
-					}}
-				>
+				<div className="flex flex-col gap-1.5">
 					{ITEM_GROUPS.map(id => (
 						<ItemGroup
 							workersOf={workersOf}
@@ -437,53 +297,13 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 							groups={groups}
 							id={id}
 							key={id}
-							moves={moves}
 							now={now}
-							onCancelAll={id === "stale" ? () => setCancelling(groups.stale) : undefined}
 							onOpen={onOpen}
-							onSelect={select}
 							seenOf={seenOf}
-							selected={selected}
 						/>
 					))}
 				</div>
 			)}
-			{picked.length > 0 && (
-				<div
-					className="sticky bottom-2 z-(--sc-z-raised) mx-auto flex items-center gap-1 rounded-(--sc-radius-full) border border-(--sc-line) bg-(--sc-surface-popover) px-3 py-1 shadow-(--sc-shadow-md)"
-					data-bot-items-selection
-				>
-					<span className="text-sc-sm">{t("bots.items.selected", { count: picked.length })}</span>
-					<MenuButton
-						items={moveMenu(picked, moves, t)}
-						label={t("bots.items.pill.moveCount", { count: picked.length })}
-						side="above"
-						size="sm"
-						variant="ghost"
-					>
-						{t("bots.items.pill.moveTo")}
-					</MenuButton>
-					<IconButton
-						icon={<X />}
-						label={t("bots.items.pill.clear")}
-						onClick={() => setSelected(new Set())}
-						size="sm"
-					/>
-				</div>
-			)}
-			{moves.dialog}
-			<ConfirmDialog
-				confirmLabel={t("bots.items.stale.confirmMany", { count: cancelling?.length ?? 0 })}
-				consequence={t("bots.items.stale.confirmWhy", { reason: staleReason })}
-				onCancel={() => setCancelling(null)}
-				onConfirm={() => {
-					if (cancelling)
-						eachItemHost(cancelling, (rows, id) => void moveItems(rows, "canceled", id, { note: staleReason }));
-					setCancelling(null);
-				}}
-				open={cancelling !== null}
-				title={t("bots.items.stale.confirm", { count: cancelling?.length ?? 0 })}
-			/>
 		</div>
 	);
 }
@@ -492,26 +312,18 @@ function ItemGroup({
 	id,
 	archive,
 	groups,
-	selected,
 	seenOf,
 	now,
-	moves,
 	workersOf,
 	onOpen,
-	onSelect,
-	onCancelAll,
 }: {
 	id: ItemGroupId;
 	archive?: { total: number; fresh: number; take: (n: number) => void; error?: string; retry: () => void };
 	groups: ItemGroups;
-	selected: ReadonlySet<string>;
 	seenOf: (item: ListedItem) => number;
 	now: number;
-	moves: ItemMoves;
 	workersOf: (item: ListedItem) => ItemWorkers | undefined;
 	onOpen: (item: ListedItem) => void;
-	onSelect: (item: ListedItem, on: boolean, range: boolean) => void;
-	onCancelAll?: () => void;
 }) {
 	const t = useT();
 	const items = groups[id];
@@ -542,11 +354,6 @@ function ItemGroup({
 						)}
 					</span>
 				</DisclosureButton>
-				{onCancelAll && (
-					<Button onClick={onCancelAll} size="sm" variant="ghost">
-						{t("bots.items.stale.cancelAll")}
-					</Button>
-				)}
 			</div>
 			{open && (
 				<div className="@container/items flex flex-col gap-0.5" role="list">
@@ -555,13 +362,9 @@ function ItemGroup({
 							workers={item.status === "working" ? workersOf(item) : undefined}
 							item={item}
 							key={rowPlace(item)}
-							moves={moves}
 							muted={id === "stale" || id === "snoozed"}
 							now={now}
 							onOpen={onOpen}
-							onSelect={onSelect}
-							selected={selected.has(rowPlace(item))}
-							selecting={selected.size > 0}
 							unseen={isUnseen(item, seenOf(item))}
 						/>
 					))}
@@ -598,23 +401,15 @@ function ItemRow({
 	workers,
 	muted,
 	unseen,
-	selected,
-	selecting,
 	now,
-	moves,
 	onOpen,
-	onSelect,
 }: {
 	item: ListedItem;
 	workers?: ItemWorkers;
 	muted: boolean;
 	unseen: boolean;
-	selected: boolean;
-	selecting: boolean;
 	now: number;
-	moves: ItemMoves;
 	onOpen: (item: ListedItem) => void;
-	onSelect: (item: ListedItem, on: boolean, range: boolean) => void;
 }) {
 	const t = useT();
 	const closed = isClosed(item.status);
@@ -635,61 +430,12 @@ function ItemRow({
 	return (
 		<div data-bot-item={item.number} role="listitem">
 			<ListRow
-				actionCount={3}
-				actions={
-					closed ? undefined : (
-						<>
-							<IconButton
-								icon={<Check />}
-								label={t("bots.items.row.done")}
-								onClick={() => moves.move([item], "done")}
-								size="sm"
-							/>
-							<MenuButton
-								align="end"
-								icon={<Clock />}
-								items={snoozeMenu([item], moves, t)}
-								label={t("bots.items.snooze.menu")}
-								size="sm"
-								variant="ghost"
-							/>
-							<MenuButton
-								align="end"
-								icon={<MoreHorizontal />}
-								items={[
-									{ id: "done", label: t("bots.items.row.done"), onSelect: () => moves.move([item], "done") },
-									{
-										id: "cancel",
-										label: t("bots.items.row.cancel"),
-										onSelect: () => moves.move([item], "canceled"),
-									},
-								]}
-								label={t("bots.items.row.more")}
-								size="sm"
-								variant="ghost"
-							/>
-						</>
-					)
-				}
-				actionsOnHover
 				buttonProps={{ "data-bot-item-open": item.id, "aria-description": review ? undefined : label }}
 				className="min-h-8"
 				rowProps={{ "data-item-tone": tone }}
 				leading={
-					<span className="relative z-(--sc-z-raised) flex size-4 items-center justify-center">
-						<span className={cx("flex", selecting || selected ? "hidden" : "group-hover/row:hidden")}>
-							<ItemStatusIcon live={live} muted={muted} status={status} />
-						</span>
-						<Checkbox
-							aria-label={t("bots.items.row.select", { title: item.title })}
-							checked={selected}
-							className={cx(!(selecting || selected) && "hidden group-hover/row:block")}
-							onChange={() => {}}
-							onClick={event => {
-								event.preventDefault();
-								onSelect(item, !selected, event.shiftKey);
-							}}
-						/>
+					<span className="flex size-4 items-center justify-center">
+						<ItemStatusIcon live={live} muted={muted} status={status} />
 					</span>
 				}
 				meta={
@@ -710,7 +456,6 @@ function ItemRow({
 					</span>
 				}
 				onClick={() => onOpen(item)}
-				selected={selected}
 				size="sm"
 				title={
 					<span className="flex min-w-0 flex-col items-start gap-0.5 @min-[480px]/items:flex-row @min-[480px]/items:items-center @min-[480px]/items:gap-2">

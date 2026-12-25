@@ -55,7 +55,7 @@ The assigned worker confirms its own assignment with `claim`. Pass its immutable
 
 To reach its current worker from the assigning board, send `momo_session_send {"item":"#9","message":"The build is green.","request_id":"build-green-9"}`. Retry the same message with the same ID. If the board predates permanent numbering, use the immutable item ID from `list` instead. Use `show` to see whether there is a holder. Restarting the app does not give the work to another session.
 
-While every linked session waits for a usage limit the item says until when. Activity shows each linked session's done or blocked report. Owner edits arrive as quiet notes; a move of several items produces one note, a snooze alone none.
+While every linked session waits for a usage limit the item says until when. Activity shows each linked session's done or blocked report. Your owner reads the board and answers its questions but cannot edit, move, snooze or close an item: keep every item current yourself, stale ones included. An edit from an older paired Momo arrives as a quiet note.
 
 ## `momo_room` (a bot's chat only)
 

@@ -56,7 +56,10 @@ export function BotQuestionCard({ tabId, item, asks, focus }: BotQuestionCardPro
 		setAnswers(next);
 		holdAnswers(key, qid, next);
 	};
+	/** An older host may not name its question: an answer could not say what it answers, so none is taken. */
+	const answerable = question.id !== undefined;
 	const answered = (words: string) => {
+		if (question.id === undefined) return;
 		const next = nextAfter(asks, item.id);
 		sendComment(item, words, question.id);
 		hold(decisions.map(() => null));
@@ -117,9 +120,9 @@ export function BotQuestionCard({ tabId, item, asks, focus }: BotQuestionCardPro
 			footer={
 				gathering ? (
 					<AnswerStepButtons onStep={setStep} step={step} total={decisions.length}>
-						<AnswerSendButton answers={answers} onSend={sendAnswers} question={question} />
+						{answerable && <AnswerSendButton answers={answers} onSend={sendAnswers} question={question} />}
 					</AnswerStepButtons>
-				) : writing ? undefined : (
+				) : writing || !answerable ? undefined : (
 					<Button
 						className="-ml-1.5 text-(--sc-text-muted)"
 						data-bot-question-reply=""
@@ -174,6 +177,7 @@ export function BotQuestionCard({ tabId, item, asks, focus }: BotQuestionCardPro
 			<div className="min-w-0 space-y-3 pt-1 [overflow-wrap:anywhere]">
 				<AnswerStep
 					answers={answers}
+					disabled={!answerable}
 					onChange={hold}
 					onPick={gathering ? undefined : answered}
 					onStep={setStep}

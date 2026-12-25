@@ -1,4 +1,4 @@
-/** Review and reviewing belong to an open item. They are display states only, never a status the picker can write. */
+/** Review and reviewing belong to an open item. They are display states only, never a stored status. */
 import { useRef } from "react";
 import type { BotWorker, ItemStatus } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
@@ -124,7 +124,7 @@ export function reviewName(merge: boolean, t: ReturnType<typeof useT>) {
 	return t(merge ? "bots.inspector.itemReview" : "bots.items.status.workerDone");
 }
 
-/** The grouped list and the detail view retain the item's editable status. Only Working can show its review substates;
+/** The grouped list and the detail view retain the item's own status. Only Working can show its review substates;
  * `badge` is the words of one. */
 export function itemIndicator(
 	item: ListedItem,
@@ -159,7 +159,6 @@ export function ItemReviewBadge({ label }: { label: string }) {
 	);
 }
 
-/** A status's name; `picker`: Waiting ends in an ellipsis, as it asks what the item waits on first. */
-export function statusName(status: ItemStatus, t: (key: string) => string, picker = false): string {
-	return picker && status === "waiting" ? t("bots.items.status.waitingPick") : t(`bots.items.status.${status}`);
+export function statusName(status: ItemStatus, t: (key: string) => string): string {
+	return t(`bots.items.status.${status}`);
 }
