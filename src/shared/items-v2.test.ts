@@ -131,7 +131,7 @@ describe("protocol 2 across host versions", () => {
 		expect(() => parseItemsV2Reply(request, live(-1))).toThrow();
 	});
 
-	it("keeps a group's computer, members by computer, read mark and files, and reads one without them", () => {
+	it("keeps a group's computer, members by computer, read mark, chains and files, and reads one without them", () => {
 		const plain = {
 			id: "r1",
 			name: "Crew",
@@ -152,7 +152,7 @@ describe("protocol 2 across host versions", () => {
 				{ id: "far", name: "Far", device: "mini" },
 			],
 			ownerSeen: 1,
-			messages: [{ ...plain.messages[0], attachments }],
+			messages: [{ ...plain.messages[0], root: 1, attachments }],
 		};
 		const seed = {
 			protocol: 2,

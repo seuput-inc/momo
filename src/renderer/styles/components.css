@@ -1497,16 +1497,49 @@
 	mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
 }
 
-/* A group's room (bots/rooms/): what a bot writes to other bots stands beside a thin rule, folded to its first lines. */
+/* A group's room (bots/rooms/): what a bot writes to other bots stands beside a thin rule, one line while it is being
+   written (`RoomWriting`), then folded to its first three (`RoomFold`). Its headings are as large as its words, folded
+   or not, so opening it wraps nothing anew and the count of its lines holds. */
 .omp-room-aside {
 	margin-top: var(--sc-space-0-5);
-	padding-inline-start: 0.75rem;
+	padding-inline-start: 0.625rem;
 	border-inline-start: 2px solid var(--sc-line);
 }
+.omp-transcript-editorial .omp-room-aside .markdown-body :is(h1, h2, h3, h4, h5, h6) {
+	font-size: inherit;
+	line-height: inherit;
+}
+/* The clamp counts lines of text; the height holds what it does not count (a code block, a table). */
 .omp-room-fold[data-folded] {
-	max-height: calc(5 * var(--sc-chat-font-size, var(--sc-font-lg)) * var(--sc-leading-relaxed));
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	max-height: calc(3 * var(--sc-chat-font-size, var(--sc-font-lg)) * var(--sc-leading-relaxed));
 	overflow: hidden;
-	mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
+}
+.omp-transcript-editorial
+	.omp-room-fold[data-folded]
+	.markdown-body
+	:is(p, .omp-md-p, ul, ol, li, blockquote, h1, h2, h3, h4, h5, h6) {
+	margin-block: 0;
+}
+.omp-room-line {
+	position: relative;
+	display: flex;
+	align-items: baseline;
+	gap: var(--sc-space-2);
+	font-size: var(--sc-chat-font-size, var(--sc-font-lg));
+	line-height: var(--sc-leading-relaxed);
+	color: var(--sc-text-secondary);
+}
+/* The whole line opens it: the button's reach (a touch screen's own too) is the row's, not its word's. */
+.omp-room-aside .omp-room-line > button[data-bot-room-fold][aria-expanded] {
+	position: static;
+}
+.omp-room-line > button::after {
+	content: "";
+	position: absolute;
+	inset: 0;
 }
 /* An `@name` in a post: a soft wash, on the line of the words around it. */
 .omp-room-mention {
