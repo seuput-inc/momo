@@ -77,6 +77,7 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 	const regionPayloads: Array<{ width: number; height: number; cells: unknown[] }> = [];
 	const windowControls: Array<Record<string, unknown>> = [];
 	const resizeListeners: Array<() => void> = [];
+	const mutations: Array<(records: Array<{ target: Node }>) => void> = [];
 	const context: Record<string, unknown> = {
 		console,
 		Uint8Array,
@@ -110,6 +111,9 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 		},
 		getComputedStyle: () => ({ visibility: "visible", pointerEvents: "auto" }),
 		MutationObserver: class {
+			constructor(callback: (records: Array<{ target: Node }>) => void) {
+				mutations.push(callback);
+			}
 			observe(): void {}
 			disconnect(): void {}
 		},
@@ -164,6 +168,9 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 		push,
 		setWidth: (w: number) => {
 			innerWidth = w;
+		},
+		mutate: (target: Node) => {
+			for (const callback of mutations) callback([{ target }]);
 		},
 		fireResize: () => {
 			for (const listener of resizeListeners) listener();
@@ -349,6 +356,34 @@ describe("tauri preload watchCaptionRegions resize coalescing & deduplication", 
 		expect(invokeOut.nullProto.data).toBeInstanceOf(Uint8Array);
 		expect(Array.from(invokeOut.nullProto.data as Uint8Array)).toEqual([111, 107]);
 		expect(invokeOut.nullProto.name).toBe("null-proto");
+	});
+
+	it("does not measure the row again for what moves inside a no-drag box, such as a bot's breathing face", async () => {
+		const h = await createPreloadHarness();
+		const strip = h.dom.document.createElement("div");
+		strip.innerHTML = '<span class="omp-face-breath"></span>';
+		const buttons = h.dom.document.createElement("div");
+		buttons.append(...h.bar.querySelectorAll("[data-caption]"));
+		for (const box of [strip, buttons]) {
+			box.className = "no-drag";
+			box.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 36 }) as DOMRect;
+		}
+		h.bar.append(strip, buttons);
+		h.runFrames();
+		await h.flushMicrotasks();
+		expect(h.frames.size).toBe(0);
+
+		const breath = strip.querySelector(".omp-face-breath");
+		h.mutate(breath as unknown as Node);
+		expect(h.frames.size).toBe(0);
+
+		// The box itself, a caption button and the row still count.
+		for (const target of [strip, buttons.querySelector("[data-caption]"), h.bar]) {
+			h.mutate(target as unknown as Node);
+			expect(h.frames.size).toBe(1);
+			h.runFrames();
+			await h.flushMicrotasks();
+		}
 	});
 
 	it("clears cached sent key on regions invoke failure so A -> B(fail) -> A sends all 3 calls", async () => {

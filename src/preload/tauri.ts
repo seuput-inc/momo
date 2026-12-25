@@ -333,7 +333,9 @@ function watchCaptionRegions(): void {
 		".omp-dialog-overlay,.omp-action-sheet-overlay,[data-sheet-placement],.omp-pop-in,dialog[open],[popover]:popover-open,[role=dialog],[role=menu]";
 	const controls = "button,a,input,textarea,select,[role=button],[role=tab],[contenteditable=true]";
 	const rowSelector = "[data-desktop-titlebar]";
-	const changes = new MutationObserver(schedule);
+	const changes = new MutationObserver(records => {
+		if (records.some(record => !covered(record.target))) schedule();
+	});
 	const watched = new Set<Element>();
 	let frame = 0;
 	let resizeTimer = 0;
@@ -343,6 +345,12 @@ function watchCaptionRegions(): void {
 	let dirty = false;
 	let immediateDirty = false;
 	let bar: Element | null = null;
+	// What changes inside a no-drag box leaves its one cell as it is, and the ResizeObserver sees the box itself grow. A
+	// bot's face in the tab strip breathes on every frame: the row is not measured again for it.
+	function covered(target: Node): boolean {
+		const box = target.parentElement?.closest(".no-drag");
+		return !!box && !!bar?.contains(box) && !box.querySelector("[data-caption]");
+	}
 	function cancelResizeTimer(): void {
 		if (!resizeTimer) return;
 		window.clearTimeout(resizeTimer);

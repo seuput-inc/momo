@@ -11,6 +11,7 @@
 - **그룹 할일과 멤버** — 모든 멤버의 할일을 한 목록으로 모아 보고, 멤버 탭에서 각 봇의 상태를 실시간으로 확인합니다. 사이드바와 탭에는 멤버 얼굴을 모은 그룹 프로필과 작업 상태가 나타나고, 그룹 순서도 바꿀 수 있습니다.
 - **연결된 컴퓨터 관리** — 다른 컴퓨터에 가야 했던 작업을 이제 여기서 합니다. 봇의 접근 권한·루틴·예약 작업·커넥터 설정, 워크트리 만들기와 병합, 파일 포맷, `localhost` 미리보기, 프로젝트 이름 변경, 리소스 정리를 지원합니다. 커넥터 인증 파일은 이 컴퓨터에서 골라 봇이 있는 컴퓨터로 바로 보냅니다.
 - **휴대폰 사이드바** — 왼쪽 아이콘 줄에서 기기, 봇 그룹, 봇을 빼고 데스크톱처럼 페이지 이동, 설정, 도움말만 남겼습니다. 기기와 봇은 옆 목록에서 그대로 고를 수 있습니다.
+- **Windows 성능** — 봇 페이지를 탭으로 열어 두면 움직이는 봇 얼굴 때문에 제목 표시줄을 화면이 바뀔 때마다 다시 계산하던 문제를 고쳤습니다.
 
 <!-- en -->
 
@@ -23,6 +24,7 @@ You can now use a connected computer’s bot groups from any of your devices, an
 - **Group items and members** — See every member’s items in one list and each bot’s live status in the members tab. The sidebar and tabs show a group picture made of its members’ faces along with its work status, and you can reorder your groups.
 - **Managing connected computers** — You can now do more without going to the other computer: set a bot’s access, routines, schedules and connectors, create and merge worktrees, format files, preview `localhost`, rename projects and free up resources. Choose a connector’s credential file on this computer, and it goes straight to the computer running the bot.
 - **Sidebar on phones** — The icon strip on the left no longer lists devices, bot groups and bots. Like on the desktop, it now has only pages, Settings and Help. You can still pick devices and bots from the list beside it.
+- **Performance on Windows** — With a bot’s page open in a tab, Momo no longer measures the title bar again every time the bot’s face moves.
 
 ## [0.18.42] - 2026-12-25
 
