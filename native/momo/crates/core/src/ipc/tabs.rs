@@ -382,6 +382,25 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
     spawn(ctx, payload, false)
 }
 
+/// `[device, request]`: a new task's worktree on a paired computer none of whose tabs is open here. That computer makes,
+/// seeds and sets it up (`host.git.create`); the page then opens the session in it.
+pub(super) fn ipc_worktree_on(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let mut args = args.into_iter();
+        let device = args.next().unwrap_or_default();
+        let (Some(_), Some(device), Some(request)) = (
+            pool_window(&ctx),
+            device.as_str().filter(|id| !id.is_empty()),
+            args.next().filter(Value::is_object),
+        ) else {
+            return Err(crate::server::Fault::invalid_params(
+                "Invalid worktree request",
+            ));
+        };
+        crate::pool::worktree_on(device, request).await.map(Some)
+    })
+}
+
 /// Resolve the profile's bot home through the same service as `bots:command`, including its
 /// per-bot gate and peer routing. The pool receives only the resolved launch, never a second
 /// request to create a conversation.

@@ -108,21 +108,23 @@ export async function newSessionNow(): Promise<RpcResponse> {
  * switchTab (which hydrates); a foreign window → openInNewWindow, which main
  * turns into a focus of the owner window for an owned path. A paired device's
  * tab on this computer (`hosted`) → a tab of this window viewing it (`kind`
- * the session's). Resolves with openInNewWindow's result for the foreign case,
+ * the session's). `device` is the paired host the session is on. Resolves with openInNewWindow's result for the foreign case,
  * whether a tab opened for the hosted one, true for the local switch.
  */
 export async function routeToSessionOwner(
 	owner: IpcSessionOwner,
 	sessionPath: string,
 	kind?: SessionKind,
+	device?: string,
 ): Promise<boolean> {
 	const tabsStore = useTabsStore.getState();
-	if (owner.hosted) return (await tabsStore.openTab({ sessionPath, ...(kind ? { kind } : {}) })) !== null;
+	const there = device === undefined ? {} : { device };
+	if (owner.hosted) return (await tabsStore.openTab({ sessionPath, ...(kind ? { kind } : {}), ...there })) !== null;
 	if (tabsStore.tabs.some(tab => tab.id === owner.tabId)) {
 		await focusSessionTab(owner.tabId);
 		return true;
 	}
-	return window.omp.sessions.openInNewWindow({ sessionPath });
+	return window.omp.sessions.openInNewWindow({ sessionPath, ...there });
 }
 
 /**
@@ -165,15 +167,15 @@ export const useSwitchingTabs = create<readonly string[]>(() => []);
 /**
  * The focused tab is still the untouched landing surface: no transcript, no
  * draft, nothing queued or running. A project picked there re-roots it, and a
- * session opens beside it, so no empty tab stays behind.
+ * session opens beside it, so no empty tab stays behind. `device` is the computer the pick is on: a tab runs on its
+ * own computer for good, so it can never be re-rooted to another's sessions or folders.
  */
-export function activeTabUntouched(): boolean {
+export function activeTabUntouched(device?: string): boolean {
 	const tabs = useTabsStore.getState();
 	// A pane of a split is never re-rooted by opening a session or project: that opens it alone.
 	if (tabs.split) return false;
 	const tab = tabs.tabs.find(entry => entry.id === tabs.activeTabId);
-	// A remote tab runs on its host: it can never be re-rooted to this device's sessions or folders.
-	if (!tab || tab.device !== undefined || tab.worktree || tab.status === "running" || tab.compacting) return false;
+	if (!tab || tab.device !== device || tab.worktree || tab.status === "running" || tab.compacting) return false;
 	// A pick still loading has not reached the stores below: the tab is not empty, whatever they read yet.
 	if (useSwitchingTabs.getState().includes(tab.id)) return false;
 	// Main names a saved session there (a switch it answered, a restored tab): its transcript may still be loading, and
@@ -212,13 +214,15 @@ export async function switchSessionNow(session: SessionInfo, model?: SessionMode
 	const tabId = focusedSessionRuntime()?.tabId ?? useTabsStore.getState().activeTabId;
 	if (!tabId) return switchSession(session, model);
 	// Nothing here to replace, and its agent may still be starting: the session opens as a tab, shown at once.
-	const blank = useTabsStore.getState().tabs.some(tab => tab.id === tabId && tab.unstarted === true);
-	if (!model && blank && activeTabUntouched())
+	const focused = useTabsStore.getState().tabs.find(tab => tab.id === tabId);
+	const device = session.device ?? focused?.device;
+	if (!model && focused?.unstarted === true && activeTabUntouched(device))
 		return (
 			(await useTabsStore.getState().openTab({
 				cwd: session.cwd,
 				sessionPath: session.path,
 				kind: session.kind === "chat" ? "chat" : "agent",
+				...(device === undefined ? {} : { device }),
 			})) !== null
 		);
 	useSwitchingTabs.setState(tabs => [...tabs, tabId], true);
@@ -234,6 +238,9 @@ async function switchSession(session: SessionInfo, model?: SessionModelOverride)
 	const originStore = runtime ? sessionRuntimeStore<SessionStore>(runtime.tabId, "session")! : useSessionStore;
 	const originSessionId = originStore.getState().sessionId;
 	const originTabId = runtime?.tabId ?? useTabsStore.getState().activeTabId;
+	// The picker lists the sessions of the computer the tab runs on: each stays there wherever it opens.
+	const device = session.device ?? useTabsStore.getState().tabs.find(tab => tab.id === originTabId)?.device;
+	const there = device === undefined ? {} : { device };
 	const stillCurrent = () => {
 		if (!runtime) return true;
 		if (sessionRuntime(runtime.tabId) !== runtime) return false;
@@ -248,8 +255,9 @@ async function switchSession(session: SessionInfo, model?: SessionModelOverride)
 		);
 	};
 	try {
-		const owner = await window.omp.tabs.getSessionOwner(session.path);
-		if (owner) return await routeToSessionOwner(owner, session.path, session.kind === "chat" ? "chat" : "agent");
+		const owner = await window.omp.tabs.getSessionOwner(session.path, device);
+		if (owner)
+			return await routeToSessionOwner(owner, session.path, session.kind === "chat" ? "chat" : "agent", device);
 	} catch {
 		// Pre-check best-effort — the main-process refusal is the backstop.
 	}
@@ -262,12 +270,12 @@ async function switchSession(session: SessionInfo, model?: SessionModelOverride)
 	const tabsState = useTabsStore.getState();
 	// A pane of a split keeps its session: the picked one opens alone, full width.
 	if (tabsState.split) {
-		const tabId = await tabsState.openTab({ sessionPath: session.path, kind: fileKind });
+		const tabId = await tabsState.openTab({ sessionPath: session.path, kind: fileKind, ...there });
 		return tabId !== null;
 	}
 	const activeTab = tabsState.tabs.find(tab => tab.id === originTabId);
 	if (activeTab && activeTab.kind !== fileKind) {
-		const tabId = await tabsState.openTab({ sessionPath: session.path, kind: fileKind });
+		const tabId = await tabsState.openTab({ sessionPath: session.path, kind: fileKind, ...there });
 		if (tabId !== null) {
 			// Explain the surprise: the user clicked expecting an in-place switch,
 			// but kinds never convert — the file opened in its own tab instead.
@@ -282,7 +290,7 @@ async function switchSession(session: SessionInfo, model?: SessionModelOverride)
 		const tabId = await tabsState.openTab({
 			sessionPath: session.path,
 			kind: fileKind,
-			...(activeTab?.device ? { device: activeTab.device } : {}),
+			...there,
 		});
 		return tabId !== null;
 	}
@@ -316,9 +324,14 @@ async function switchSession(session: SessionInfo, model?: SessionModelOverride)
 				const data = response.data as { ownerTabId?: unknown; ownerWinId?: unknown; hosted?: unknown } | undefined;
 				const kind = session.kind === "chat" ? "chat" : "agent";
 				if (data?.hosted === true)
-					return await routeToSessionOwner({ tabId: "", winId: 0, hosted: true }, session.path, kind);
+					return await routeToSessionOwner({ tabId: "", winId: 0, hosted: true }, session.path, kind, device);
 				if (typeof data?.ownerTabId === "string" && typeof data.ownerWinId === "number") {
-					return await routeToSessionOwner({ tabId: data.ownerTabId, winId: data.ownerWinId }, session.path);
+					return await routeToSessionOwner(
+						{ tabId: data.ownerTabId, winId: data.ownerWinId },
+						session.path,
+						undefined,
+						device,
+					);
 				}
 			}
 			toastError({ title: translate("sidebar.openFailed"), error: response });

@@ -969,6 +969,60 @@ mod peer_tests {
     }
 
     #[tokio::test]
+    async fn a_paired_computer_makes_merges_and_removes_worktrees_here() {
+        // Worktrees go under Momo's home: this test has its own.
+        const CHILD: &str = "MOMO_TEST_PAIRED_WORKTREE";
+        let home = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "hub::desktop::peer_tests::a_paired_computer_makes_merges_and_removes_worktrees_here",
+                ])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", home.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let profile = home.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let (events, frames, rx) = Events::capture();
+        let mut wire = Loopback::open(&profile, events.clone(), web::peer_request).await;
+        let _fixture = sessions::Fixture::new(&profile, events.clone(), frames, rx, wire.id);
+        let _seen = peer::test_owner(events.clone(), profile.clone()).await;
+        for (method, params) in [
+            (
+                "prefs.bind",
+                json!({"prefsFile":profile.join("prefs.json"),"locale":"en"}),
+            ),
+            // No omp account is signed in, so the index lists no saved session.
+            (
+                "sessions.configure",
+                json!({"index":"desktop","bots":{"root":home.path().join("bots"),"file":profile.join("bots.json")}}),
+            ),
+        ] {
+            crate::server::registry().get(method).unwrap()(Call {
+                params: to_raw_value(&params).unwrap(),
+                scope: Scope::detached(),
+                bin: None,
+                events: events.clone(),
+            })
+            .await
+            .unwrap();
+        }
+        Box::pin(peer_services::tests::worktrees(&mut wire, home.path())).await;
+    }
+
+    #[tokio::test]
     async fn paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab() {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         crate::server::registry();

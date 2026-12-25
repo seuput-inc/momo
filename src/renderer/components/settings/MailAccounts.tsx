@@ -12,7 +12,7 @@ import {
 import { useT } from "../../lib/i18n";
 import { useMailReentryStore } from "../../stores/mail-reentry";
 import { toastError } from "../../stores/toast";
-import { Button, ConfirmDialog, Input, MenuButton, SkeletonRows, Spinner } from "../common";
+import { Button, ConfirmDialog, Input, ListRow, MenuButton, SkeletonRows, Spinner } from "../common";
 import { SettingInfo } from "../common/SettingInfo";
 import { SettingsSection } from "./SettingsLayout";
 import { FormModal, SettingsLoadGate, useAsyncAction, useConfirm } from "./shared";
@@ -140,17 +140,43 @@ function MailAccountDialog(p: {
 }
 
 export function MailAccounts({ device }: { device: string | undefined }) {
+	return device === undefined ? <LocalMailAccounts /> : <HostMailAccounts device={device} key={device} />;
+}
+
+/** A paired host's mailboxes, which its email routines name: listed here, their passwords entered in its own window. */
+function HostMailAccounts({ device }: { device: string }) {
 	const t = useT();
-	if (device !== undefined) {
-		return (
-			<SettingsSection id="settings-mail-accounts" title={t("mail.title")}>
-				<p className="text-sc-md text-(--sc-text-muted)" data-mail-elsewhere>
-					{t("mail.elsewhere")}
-				</p>
-			</SettingsSection>
-		);
-	}
-	return <LocalMailAccounts />;
+	const [accounts, setAccounts] = useState<MailAccount[]>([]);
+	useEffect(() => {
+		let live = true;
+		// An older host does not list them; the line below still says where they are set.
+		void window.omp
+			.accountTarget?.(device)
+			.serviceAccounts?.mail()
+			.then(listed => {
+				if (live) setAccounts(listed.accounts);
+			})
+			.catch(() => {});
+		return () => {
+			live = false;
+		};
+	}, [device]);
+	return (
+		<SettingsSection id="settings-mail-accounts" title={t("mail.title")}>
+			{accounts.map(account => (
+				<ListRow
+					key={account.id}
+					leading={<Mail aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
+					rowProps={{ "data-mail-account": account.id }}
+					secondary={`${account.username} @ ${account.host} · ${account.mailbox}`}
+					title={account.label}
+				/>
+			))}
+			<p className="text-sc-md text-(--sc-text-muted)" data-mail-elsewhere>
+				{t("mail.elsewhere")}
+			</p>
+		</SettingsSection>
+	);
 }
 
 function LocalMailAccounts() {

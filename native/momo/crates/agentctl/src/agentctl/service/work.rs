@@ -20,6 +20,7 @@ mod app;
 mod auto;
 pub(super) use auto::effective_native_handle;
 pub(super) use auto::{Closing, ClosingMark};
+mod bot_across;
 mod bot_delete;
 mod bot_files;
 mod bot_first_run;

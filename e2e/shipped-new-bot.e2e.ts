@@ -185,7 +185,7 @@ if (shots) {
 						await expect(form.getByRole("checkbox", { name: "dependency-upgrade" })).toBeChecked();
 						if (!before) {
 							await expect(computer).toHaveValue(device);
-							const routineNote = strings["bots.new.activateRoutines"].replace("{host}", "Studio");
+							const routineNote = strings["bots.new.activateRoutines"];
 							await expect(form.getByText(routineNote)).toBeVisible();
 							await expect(form.locator("[data-new-bot-folder]")).toContainText("Studio");
 						}

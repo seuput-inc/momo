@@ -1,8 +1,8 @@
 /**
  * Settings › Bots (Orca's `settings/bots/BotsSettingsPane.tsx` and `BotSettingsGroups.tsx:184-277`, FK-B49, FS70):
  * whether this device's sidebar shows the Bots section (the Bots nav row's own "hide", device-local: no second pref),
- * then this computer's bots, each Active or Paused; a bot opens its settings in place (`BotSettings`, the same view as
- * the bot page's Settings tab) with "Back to Bots". Bots live on this computer, whichever tab is focused.
+ * then this computer's bots and its paired hosts', each Active or Paused; a bot opens its settings in place
+ * (`BotSettings`, the same view as the bot page's Settings tab) with "Back to Bots", whichever tab is focused.
  */
 import { ChevronLeft, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -13,8 +13,10 @@ import { useSidebarFolds } from "../../stores/sidebar-folds";
 import { toastError } from "../../stores/toast";
 import { webRuntime } from "../../web/runtime";
 import { BotAvatar } from "../bots/BotAvatar";
+import { BotOwner } from "../bots/BotOwner";
 import { BotSettings } from "../bots/BotSettings";
 import { openBotDialog } from "../bots/bot-launch";
+import { botPageKey } from "../bots/bot-page";
 import { ensureHiddenCards, setCardHidden, useHiddenCards } from "../chat/bots/hidden-cards";
 import { Badge, Button, EmptyState, ListRow, Modal, SectionLabel, SwitchField } from "../common";
 import { SettingsSection } from "./SettingsLayout";
@@ -22,12 +24,12 @@ import { CheckRow, useAsyncAction } from "./shared";
 
 export function BotsSection() {
 	const t = useT();
-	// Settings are this computer's: a paired host's bots are set on their own page, which sends changes to the host.
-	const bots = useBotsStore(s => s.state.bots).filter(bot => !bot.device);
+	// A paired host's bots come after this computer's, with its name; their settings send each change to the host.
+	const bots = useBotsStore(s => s.state.bots);
 	const shown = useSidebarFolds(s => s.navHidden.bots !== true);
 	const [open, setOpen] = useState<string | null>(null);
 	useEffect(() => ensureBots(), []);
-	const bot = bots.find(known => known.id === open);
+	const bot = bots.find(known => botPageKey(known.id, known.device) === open);
 	if (bot)
 		return (
 			<SettingsSection id="settings-bots-bot" scope="app" title={bot.name}>
@@ -66,7 +68,7 @@ export function BotsSection() {
 				label={t("bots.settings.showInSidebar")}
 				onCheckedChange={on => useSidebarFolds.getState().setNavHidden("bots", !on)}
 			/>
-			{!webRuntime() && <LegacyPeerAccess bots={bots} />}
+			{!webRuntime() && <LegacyPeerAccess bots={bots.filter(bot => !bot.device)} />}
 			<HiddenCards />
 			{bots.length === 0 ? (
 				<EmptyState size="row" title={t("bots.empty.title")} />
@@ -76,14 +78,17 @@ export function BotsSection() {
 						<ListRow
 							buttonProps={{ "data-settings-bot": item.id }}
 							secondary={item.specialty}
-							key={item.id}
+							key={botPageKey(item.id, item.device)}
 							leading={<BotAvatar bot={item} size={28} />}
 							meta={
-								<Badge size="xs" variant={item.paused ? "muted" : "success"}>
-									{item.paused ? t("bots.row.paused") : t("bots.settings.activeState")}
-								</Badge>
+								<>
+									<BotOwner device={item.device} />
+									<Badge size="xs" variant={item.paused ? "muted" : "success"}>
+										{item.paused ? t("bots.row.paused") : t("bots.settings.activeState")}
+									</Badge>
+								</>
 							}
-							onClick={() => setOpen(item.id)}
+							onClick={() => setOpen(botPageKey(item.id, item.device))}
 							title={item.name}
 						/>
 					))}

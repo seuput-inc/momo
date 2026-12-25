@@ -338,6 +338,11 @@ enum Held {
     RunNow {
         schedule: String,
     },
+    /// "Send again" from a paired device, charged to it like its run now.
+    Resend {
+        schedule: String,
+        run: String,
+    },
     Delivery {
         schedule: String,
         device: String,
@@ -347,6 +352,8 @@ enum Held {
     Precheck {
         schedule: String,
         trigger: Trigger,
+        /// A paired device's reserved request: given back when the precheck says no.
+        charge: Option<u64>,
         details: Option<Vec<String>>,
         due: Option<i64>,
     },
@@ -396,6 +403,9 @@ pub struct Engine {
     /// The deliveries each webhook routine took, oldest first (FX4): a hash of the delivery and when it came, kept in
     /// the journal so a redelivery after a relaunch starts nothing either.
     delivered: HashMap<String, VecDeque<(String, i64)>>,
+    /// The home chats of this computer's bots (`sync_memory_upkeep`): the only sessions a paired device may name for a
+    /// schedule's wake-up.
+    homes: Vec<String>,
     /// GitHub run waits whose deadline check is out (`Out::Verify`), by schedule id: the ask and when it went.
     verifying: HashMap<String, (u64, i64)>,
     /// The next `changed` is a receipt the host writes before it goes on (`Out::Changed::durable`).
@@ -497,6 +507,8 @@ fn shown(schedule: &Object) -> Object {
     }
     shown
 }
+
+const ROUTINE_OFF: &str = "The bot's owner turns this routine on first, on the bot's page.";
 
 /// `timingSafeEqual` behind its length check: whether two keys are the same, in a time that says nothing of where
 /// they differ.
@@ -621,6 +633,7 @@ impl Engine {
             asking: HashMap::new(),
             threads: HashMap::new(),
             delivered: HashMap::new(),
+            homes: Vec::new(),
             verifying: HashMap::new(),
             durable: false,
             hook_dir: None,
@@ -978,6 +991,9 @@ impl Engine {
             "schedules": schedules,
             "runs": runs,
             "nextRuns": next_runs,
+            // A paired device offers bot schedules, "Send again" and access requests only where the host takes them.
+            "deviceEdits": true,
+            "devicePrechecks": true,
         });
         if let Some(calls) = self.per_schedule(&self.calls) {
             state["calls"] = calls;
@@ -1764,9 +1780,7 @@ impl Engine {
             && self.schedules[at].contains_key("peerBotRequester")
             && !matches!(request["action"].as_str(), Some("get" | "delete"))
         {
-            return Err(fault(
-                "Turn this bot routine on in a window on its host computer first.",
-            ));
+            return Err(fault(ROUTINE_OFF));
         }
         if let Some(at) = id.and_then(Value::as_str).and_then(|id| self.find(id))
             && follow_up(&self.schedules[at]).is_some()
@@ -1835,7 +1849,9 @@ impl Engine {
                     .get("runId")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                self.resend(run, origin)?;
+                if let Some(ask) = self.resend(run, origin, reservation_id)? {
+                    return Ok(Commanded::Asked(ask));
+                }
             }
             Some("stop") => {
                 let run = request.get("runId").and_then(Value::as_str);
@@ -1932,46 +1948,75 @@ impl Engine {
     /// "Send again" for a run that failed before it started (`notStarted`): one new run of its schedule with what it was
     /// told, once, without its precheck (the person asked for it). The original is stamped `resentAs` with the new run's
     /// id in the same step, so a second ask (another device, a call repeated after a lost answer, a click after a
-    /// relaunch) answers the state as it is and starts nothing.
-    fn resend(&mut self, run: &str, origin: Option<&str>) -> Result<(), Fault> {
+    /// relaunch) answers the state as it is and starts nothing. A paired device's is charged to it first: the answer is
+    /// the reservation to wait for.
+    fn resend(
+        &mut self,
+        run: &str,
+        origin: Option<&str>,
+        reservation_id: Option<&str>,
+    ) -> Result<Option<u64>, Fault> {
+        let Some(at) = self.resendable(run)? else {
+            return Ok(None);
+        };
+        if let Some(device) = origin.filter(|_| self.charges) {
+            let token = command_reservation("resend", device, reservation_id)?;
+            let schedule = id_of(&self.schedules[at]).to_owned();
+            let ask = self.reserve(&schedule, device.to_owned(), token);
+            self.held.insert(
+                ask,
+                Held::Resend {
+                    schedule,
+                    run: run.to_owned(),
+                },
+            );
+            return Ok(Some(ask));
+        }
+        self.send_again(at, run, None);
+        Ok(None)
+    }
+
+    /// The schedule whose failed `run` may be sent again; none when it was already.
+    fn resendable(&self, run: &str) -> Result<Option<usize>, Fault> {
         let record = self
             .runs
             .iter()
             .find(|record| id_of(record) == run)
             .ok_or_else(|| fault("Run not found"))?;
         if text(record, "resentAs").is_some() {
-            return Ok(());
+            return Ok(None);
         }
         if text(record, "status") != Some("failed")
             || record.get("notStarted") != Some(&Value::Bool(true))
         {
             return Err(fault("Only a run that could not start can be sent again"));
         }
-        if origin.is_some() {
-            return Err(fault("A run is sent again from the computer that runs it"));
+        let schedule = text(record, "scheduleId").unwrap_or_default();
+        let at = self
+            .find(schedule)
+            .ok_or_else(|| fault("Schedule not found"))?;
+        if self.schedules[at].contains_key("peerBotRequester") {
+            return Err(fault(ROUTINE_OFF));
         }
-        let schedule = text(record, "scheduleId").unwrap_or_default().to_owned();
+        if self.active.contains_key(schedule) {
+            return Err(fault("This schedule is already running"));
+        }
+        Ok(Some(at))
+    }
+
+    fn send_again(&mut self, at: usize, run: &str, charge: Option<u64>) {
+        let Some(record) = self.runs.iter().find(|record| id_of(record) == run) else {
+            return;
+        };
         let detail = text(record, "detail").map(str::to_owned);
         let trigger = match text(record, "trigger") {
             Some("event") => Trigger::Event,
             _ => Trigger::Manual,
         };
-        let at = self
-            .find(&schedule)
-            .ok_or_else(|| fault("Schedule not found"))?;
-        if self.schedules[at].contains_key("peerBotRequester") {
-            return Err(fault(
-                "Turn this bot routine on in a window on its host computer first.",
-            ));
-        }
-        if self.active.contains_key(&schedule) {
-            return Err(fault("This schedule is already running"));
-        }
-        let sent = self.start_run(at, trigger, None, detail.map(|detail| vec![detail]));
+        let sent = self.start_run(at, trigger, charge, detail.map(|detail| vec![detail]));
         if let Some(record) = self.runs.iter_mut().find(|record| id_of(record) == run) {
             record.insert("resentAs".into(), sent.into());
         }
-        Ok(())
     }
 
     /// Saves a new schedule and says which one it is.
@@ -2037,6 +2082,7 @@ impl Engine {
         now: i64,
     ) {
         self.now = now;
+        self.homes = bots.iter().filter_map(|bot| bot.home.clone()).collect();
         const TIME: &str = "03:00";
         let mut pending: BTreeMap<_, _> = bots
             .iter()
@@ -2173,10 +2219,13 @@ impl Engine {
         moved
     }
 
-    /// Provenance is supplied by main, never by a field in a schedule request.
-    pub(super) fn host_window_command(
+    /// A person's request: from this computer's window or its paired page (`origin` None), or from a paired computer.
+    /// Only a person turns a template routine on the first time; who asks is supplied by main and the link.
+    pub(super) fn person_command(
         &mut self,
         request: &Value,
+        origin: Option<&str>,
+        reservation_id: Option<&str>,
         now: i64,
     ) -> Result<Commanded, Fault> {
         if request["action"] == "setEnabled"
@@ -2190,8 +2239,12 @@ impl Engine {
                 return Err(fault("This bot routine has no verified requester or home."));
             }
             self.schedules[at].shift_remove("peerBotRequester");
+            // Its runs count against the device that turned it on, as a schedule that device saves.
+            if let Some(origin) = origin {
+                self.schedules[at].insert("device".into(), origin.into());
+            }
         }
-        self.command(request, None, None, now)
+        self.command(request, origin, reservation_id, now)
     }
 
     fn save(
@@ -2314,25 +2367,25 @@ impl Engine {
         if self.parse(by).is_some_and(|by| by <= self.now) && !unchanged {
             return Err(fault("Invalid schedule: event (the deadline has passed)"));
         }
+        // A device may edit what this computer already set, never add it.
+        let kept =
+            |name: &str| existing.is_some_and(|at| self.schedules[at].get(name) == clean.get(name));
         if let Some(session) = text(&clean, "wakeSession") {
             let drive = matches!(session.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
             if !(session.starts_with('/') || drive || super::rules::native_session_id(session)) {
                 return Err(fault("Invalid schedule: session"));
             }
-            if origin.is_some() {
+            if origin.is_some()
+                && !kept("wakeSession")
+                && !self.homes.iter().any(|home| home == session)
+            {
                 return Err(fault(
                     "Invalid schedule: only this computer's own sessions are woken",
                 ));
             }
         }
         if origin.is_some()
-            && text(&clean, "precheck").is_some_and(|command| !command.trim().is_empty())
-        {
-            return Err(fault(
-                "Invalid schedule: only this computer's own schedules run a precheck",
-            ));
-        }
-        if origin.is_some()
+            && !kept("resultsTo")
             && clean
                 .get("resultsTo")
                 .is_some_and(|to| to.get("kind") == Some(&Value::from("session")))
@@ -2688,8 +2741,8 @@ impl Engine {
         self.begin(at, Trigger::Event, None, Some(details), None);
     }
 
-    /// A start, after the schedule's precheck said yes when it has one (never for a charged start: a paired device's
-    /// schedule has no precheck).
+    /// A start, after the schedule's precheck said yes when it has one. A charged start (a paired device edited the
+    /// schedule, or runs it now) keeps its reservation meanwhile.
     fn begin(
         &mut self,
         at: usize,
@@ -2700,7 +2753,7 @@ impl Engine {
     ) {
         let command = text(&self.schedules[at], "precheck")
             .map(str::trim)
-            .filter(|command| !command.is_empty() && charge.is_none())
+            .filter(|command| !command.is_empty())
             .map(str::to_owned);
         let Some(command) = command else {
             self.start_run(at, trigger, charge, details);
@@ -2730,6 +2783,7 @@ impl Engine {
             Held::Precheck {
                 schedule: id,
                 trigger,
+                charge,
                 details,
                 due,
             },
@@ -2742,13 +2796,14 @@ impl Engine {
     /// to the next one; a one-time start is spent by it.
     pub fn prechecked(&mut self, ask: u64, ok: bool, output: &str, now: i64) {
         self.now = now;
-        let (schedule, trigger, details, due) = match self.held.remove(&ask) {
+        let (schedule, trigger, charge, details, due) = match self.held.remove(&ask) {
             Some(Held::Precheck {
                 schedule,
                 trigger,
+                charge,
                 details,
                 due,
-            }) => (schedule, trigger, details, due),
+            }) => (schedule, trigger, charge, details, due),
             Some(other) => {
                 self.held.insert(ask, other);
                 return;
@@ -2762,11 +2817,15 @@ impl Engine {
         {
             self.active.remove(&schedule);
         }
-        let Some(at) = self.find(&schedule).filter(|_| !self.closed) else {
+        let at = self.find(&schedule).filter(|_| !self.closed);
+        if let Some(charge) = charge.filter(|_| at.is_none() || !ok) {
+            self.outs.push(Out::Refund { charge });
+        }
+        let Some(at) = at else {
             return;
         };
         if ok {
-            self.start_run(at, trigger, None, details);
+            self.start_run(at, trigger, charge, details);
             return;
         }
         let said: String = rules::one_line(output)
@@ -2885,8 +2944,10 @@ impl Engine {
             self.held.insert(ask, held);
             return None;
         }
-        let (Held::Due { schedule, .. } | Held::Event { schedule, .. } | Held::RunNow { schedule }) =
-            &held
+        let (Held::Due { schedule, .. }
+        | Held::Event { schedule, .. }
+        | Held::RunNow { schedule }
+        | Held::Resend { schedule, .. }) = &held
         else {
             unreachable!("a precheck or delivery has its own answer");
         };
@@ -2903,7 +2964,8 @@ impl Engine {
             if refused.is_none() {
                 self.outs.push(Out::Refund { charge: ask });
             }
-            return matches!(held, Held::RunNow { .. }).then(|| Err(fault("Schedule not found")));
+            return matches!(held, Held::RunNow { .. } | Held::Resend { .. })
+                .then(|| Err(fault("Schedule not found")));
         };
         let charge = refused.is_none().then_some(ask);
         match held {
@@ -2915,22 +2977,33 @@ impl Engine {
                 self.changed();
                 return Some(Ok(()));
             }
+            Held::Resend { run, .. } => {
+                if let Some(reason) = refused {
+                    return Some(Err(Fault::new("remote_limit_reached", reason)));
+                }
+                // Asked twice at once: the first answer sent it.
+                match self.resendable(&run) {
+                    Ok(Some(at)) => self.send_again(at, &run, charge),
+                    other => {
+                        self.outs.push(Out::Refund { charge: ask });
+                        return Some(other.map(|_| ()));
+                    }
+                }
+                self.changed();
+                return Some(Ok(()));
+            }
             Held::Due { due, details, .. } => match refused {
                 Some(reason) => {
                     self.skipped(at, Trigger::Schedule, reason, None);
                     self.skip_to(at, due);
                 }
-                None => {
-                    self.start_run(at, Trigger::Schedule, charge, details);
-                }
+                None => self.begin(at, Trigger::Schedule, charge, details, Some(due)),
             },
             Held::Event { details, .. } => match refused {
                 Some(reason) => {
                     self.skipped(at, Trigger::Event, reason, Some(details.join("\n")));
                 }
-                None => {
-                    self.start_run(at, Trigger::Event, charge, Some(details));
-                }
+                None => self.begin(at, Trigger::Event, charge, Some(details), None),
             },
             Held::Precheck { .. } | Held::Delivery { .. } => {}
         }

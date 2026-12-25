@@ -148,6 +148,9 @@ fn layout_change(value: &Value) -> Checked {
     let object = Object::of(value)?.required("op", |op| Some(op.clone()))?;
     let object = match op {
         "set-group-pinned" => object.required("cwd", path)?.required("pinned", boolean)?,
+        "set-group-alias" => object
+            .required("cwd", path)?
+            .required("alias", entry_value)?,
         "set-session-pinned" => object.required("path", path)?.required("pinned", boolean)?,
         "set-group-order" => object.required("order", paths)?,
         "set-session-order" => object
@@ -219,7 +222,8 @@ fn layout(value: &Value) -> Checked {
         .required("archivedSessions", paths)?
         .required("groupOrder", paths)?
         .required("sessionOrder", |order| record(order, paths))?;
-    for field in ENTRY_FIELDS {
+    // A host that renames no project for a device sends no names.
+    for field in ENTRY_FIELDS.into_iter().chain(["groupAliases"]) {
         object = object.optional(field, entries)?;
     }
     Some(object.done())
@@ -273,7 +277,13 @@ mod tests {
                 .unwrap()["change"]["value"],
             Value::Null
         );
+        let renamed = json!({"op":"set-group-alias","cwd":"/p","alias":"Shop"});
+        assert_eq!(
+            request(&json!({"action":"layout","change":renamed})).unwrap()["change"],
+            renamed
+        );
         for bad in [
+            json!({"action":"layout","change":{"op":"set-group-alias","cwd":"/p"}}),
             json!({"action":"add","path":""}),
             json!({"action":"add","path":"x".repeat(PATH_MAX + 1)}),
             json!({"action":"remove"}),
@@ -294,7 +304,7 @@ mod tests {
             "removed":["/r"],
             "worktreeKinds":{"/w":"agent"},
             "layout":{"pinnedGroups":[],"pinnedSessions":[],"archivedSessions":[],"groupOrder":["/p"],
-                "sessionOrder":{"/p":["s"]},"projectEmoji":{"/p":"x"}},
+                "sessionOrder":{"/p":["s"]},"projectEmoji":{"/p":"x"},"groupAliases":{"/p":"Shop"}},
             "unknown":true
         });
         let checked = state(&reply).unwrap();
@@ -305,6 +315,7 @@ mod tests {
         assert_eq!(checked["worktrees"], json!({}));
         assert!(checked.get("unknown").is_none());
         assert_eq!(checked["layout"]["projectEmoji"], json!({"/p":"x"}));
+        assert_eq!(checked["layout"]["groupAliases"], json!({"/p":"Shop"}));
         for bad in [
             json!({"projects":[],"removed":[],"worktreeKinds":{"/w":42}}),
             json!({"projects":[],"removed":[],"worktreeKinds":{"":"agent"}}),

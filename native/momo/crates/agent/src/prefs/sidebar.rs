@@ -580,11 +580,7 @@ impl Applied {
     pub(super) fn page_effects(self) -> Value {
         let refresh = !matches!(
             self.change,
-            None | Some(
-                Change::TouchWorkspace { .. }
-                    | Change::SetRailPin { .. }
-                    | Change::SetGroupAlias { .. }
-            )
+            None | Some(Change::TouchWorkspace { .. } | Change::SetRailPin { .. })
         );
         json!({"key": KEY, "refreshProjects": refresh, "log": self.log})
     }

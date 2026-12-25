@@ -1654,6 +1654,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				// An item's files: none kept, no worker on another computer (the item page's Files section stays empty).
 				if (action === "artifacts") return { artifacts: [], holder: null };
 				if (action === "export") return { file: "" };
+				if (action === "access") return { undecided: false, skillProjects: [], hostMcp: null, peers: [] };
 				if (action === "roomWatch") {
 					if (quietScenario === "bot-group" && (payload as { id: string | null }).id) emit(ROOM_LIVE, groupLive());
 					return {};

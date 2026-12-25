@@ -103,11 +103,11 @@ describe("NewBotDialog", () => {
 		await send("form", "submit");
 		expect(create).not.toHaveBeenCalled();
 	});
-	it("names the computer where template routines can first be turned on", async () => {
+	it("says where template routines are first turned on", async () => {
 		const template = BOT_TEMPLATES.find(item => item.routines.length > 0);
 		if (!template) throw new Error("No template with a routine");
 		await mount({ device: "studio", template: { template, line: "Watch changes" } });
-		expect(document.body.textContent).toContain("Routines start off. Turn them on at Studio.");
+		expect(document.body.textContent).toContain("Routines start off. Turn them on in the bot’s settings.");
 	});
 	it("creates on the selected computer without choosing or fetching a model", async () => {
 		await mount({ name: "Courier" });

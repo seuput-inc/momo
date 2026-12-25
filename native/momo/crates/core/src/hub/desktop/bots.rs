@@ -113,7 +113,8 @@ pub(super) async fn request(
                     .then(|| json!({}))
                     .ok_or_else(invalid);
             }
-            command(
+            let access = !compact && request["action"] == "access";
+            let mut answer = command(
                 &control,
                 &svc.profile,
                 &peer,
@@ -122,7 +123,12 @@ pub(super) async fn request(
                 request,
                 compact,
             )
-            .await
+            .await?;
+            if access {
+                // The devices paired with this computer, whom `reach` names.
+                answer["peers"] = links.paired_peers();
+            }
+            Ok(answer)
         }
         _ => Err(invalid()),
     }
@@ -187,6 +193,8 @@ fn reservation(request: &Value, wire: &str, asks: u64) -> Option<(String, bool)>
         {
             None
         }
+        // Each starts a turn in the bot's home chat.
+        "kickoff" | "handTo" => None,
         _ => return None,
     };
     Some(if let Some(id) = logical_id {
@@ -264,7 +272,10 @@ async fn command(
     if absent && let Err(error) = &mut result {
         error.message.insert_str(0, "[bot_create_refused] ");
     }
-    if (absent || (refused && create_key.is_none()))
+    let idle = result
+        .as_ref()
+        .is_ok_and(|reply| reply["kickoffSent"] == false);
+    if (absent || idle || (refused && create_key.is_none()))
         && let Some(id) = refund
     {
         quota::refund(profile, Which::Peers, peer, id)?;

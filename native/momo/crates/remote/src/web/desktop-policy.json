@@ -320,6 +320,11 @@
 			"permission": "workspace",
 			"mode": "pass"
 		},
+		"tab:worktree-on": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
 		"tab:open-bot-chat": {
 			"dir": "invoke",
 			"permission": "workspace",

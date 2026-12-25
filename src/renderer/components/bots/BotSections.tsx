@@ -34,12 +34,9 @@ import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
-import { useRemoteStore } from "../../stores/remote";
+import { openSettingsOf } from "../../lib/settings-device";
 import { toast, toastError } from "../../stores/toast";
-import { useUiStore } from "../../stores/ui";
-import { webRuntime } from "../../web/runtime";
 import { Badge, Banner, Button, ConfirmDialog, IconButton, ListRow, Modal, SectionLabel, Spinner } from "../common";
-import { useBotHostName } from "./BotOwner";
 import { automationName, type BotAutomation, botAutomations, useSchedulesOf } from "./bot-automations";
 import { toastFailure, useBusy, useShowMore } from "./bot-kit";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
@@ -128,7 +125,7 @@ export function BotFirstScreen({ bot }: { bot: Bot }) {
 			</ol>
 			{launch?.error && <p className="text-sc-md text-(--sc-danger)">{launch.error}</p>}
 			{silent && <p className="text-sc-md text-(--sc-text-muted)">{t("bots.first.silent")}</p>}
-			{silent && !bot.device && (
+			{silent && (
 				<Button
 					className="self-start"
 					data-bot-kickoff-retry
@@ -197,7 +194,10 @@ function AccessAsk({ row }: { row: Extract<QuestionRow, { source: "access" }> })
 	const service = t(`bots.connectors.service.${row.service}`);
 	const answer = (allow: boolean) =>
 		void run(async () => {
-			await window.omp.schedules.command({ action: "answerAsker", id: scheduleId, person: asker.person, allow });
+			await window.omp.schedules.command(
+				{ action: "answerAsker", id: scheduleId, person: asker.person, allow },
+				row.device,
+			);
 			if (allow) toast({ variant: "success", message: t("bots.needs.accessAllowed", { name: asker.name }) });
 		}, t("bots.needs.accessFailed"));
 	return (
@@ -268,11 +268,6 @@ export function Workers({ bot }: { bot: Bot }) {
 export function Automations({ bot }: { bot: Bot }) {
 	const t = useT();
 	const schedules = useSchedulesOf(bot.device);
-	const remoteName = useBotHostName(bot.device);
-	const localName = useRemoteStore(s => s.state?.host.name);
-	const hostWindow = !bot.device && !webRuntime();
-	const hostName = remoteName || localName || t("bots.new.local");
-	const activateAtHost = t("bots.new.activateRoutines", { host: hostName });
 	const [all, setAll] = useState(false);
 	const [deleting, setDeleting] = useState<BotAutomation | null>(null);
 	const rows = botAutomations(bot, schedules);
@@ -289,13 +284,14 @@ export function Automations({ bot }: { bot: Bot }) {
 	return (
 		<Section action={add} count={rows.length} hook="bot-automations" label={t("bots.automations.title")}>
 			{shown.map(row => {
-				const needsHost = !hostWindow && row.schedule.needsHostActivation;
+				// A template's routine waits to be turned on once; until then its computer refuses a run.
+				const waiting = row.schedule.needsHostActivation;
 				return (
 					<ListRow
 						actionsAtRest
 						actions={
 							<>
-								{!needsHost && (
+								{!waiting && (
 									<IconButton
 										icon={<Play />}
 										label={t("bots.automations.runNow")}
@@ -305,15 +301,12 @@ export function Automations({ bot }: { bot: Bot }) {
 										size="sm"
 									/>
 								)}
-								{/* Settings › Schedules is this computer's: a paired host's bot's schedules are listed here only. */}
-								{!bot.device && (
-									<IconButton
-										icon={<ExternalLink />}
-										label={t("bots.automations.open")}
-										onClick={() => useUiStore.getState().openSettings("schedules")}
-										size="sm"
-									/>
-								)}
+								<IconButton
+									icon={<ExternalLink />}
+									label={t("bots.automations.open")}
+									onClick={() => void openSettingsOf(bot.device, "schedules").catch(() => {})}
+									size="sm"
+								/>
 								<IconButton
 									icon={<Trash2 />}
 									label={t("bots.automations.delete")}
@@ -324,18 +317,12 @@ export function Automations({ bot }: { bot: Bot }) {
 						}
 						rowProps={{ "data-bot-automation": row.state }}
 						description={
-							needsHost ? (
-								<>
-									<span aria-hidden>{t("bots.automations.turnOnAt", { host: hostName })}</span>
-									<span className="sr-only">{activateAtHost}</span>
-								</>
-							) : row.state === "failed" ? (
-								(row.last?.error ?? t("bots.automations.lastFailed"))
-							) : row.next ? (
-								t("bots.automations.next", { when: formatClock(row.next) })
-							) : undefined
+							row.state === "failed"
+								? (row.last?.error ?? t("bots.automations.lastFailed"))
+								: row.next
+									? t("bots.automations.next", { when: formatClock(row.next) })
+									: undefined
 						}
-						descriptionLines={needsHost ? 2 : 1}
 						key={row.schedule.id}
 						leading={
 							row.state === "failed" ? (
@@ -354,20 +341,10 @@ export function Automations({ bot }: { bot: Bot }) {
 								{t(`bots.automations.state.${row.state}`)}
 							</Badge>
 						}
-						onClick={
-							needsHost
-								? undefined
-								: () => run({ action: "setEnabled", id: row.schedule.id, enabled: !row.schedule.enabled })
-						}
+						onClick={() => run({ action: "setEnabled", id: row.schedule.id, enabled: !row.schedule.enabled })}
 						size="sm"
 						title={label(row)}
-						tooltip={
-							needsHost
-								? activateAtHost
-								: row.schedule.enabled
-									? t("bots.automations.pause")
-									: t("bots.automations.resume")
-						}
+						tooltip={row.schedule.enabled ? t("bots.automations.pause") : t("bots.automations.resume")}
 					/>
 				);
 			})}

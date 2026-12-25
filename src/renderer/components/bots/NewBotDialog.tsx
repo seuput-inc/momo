@@ -369,7 +369,7 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 				</p>
 			)}
 			{device && host && !!template?.template.routines.length && (
-				<p className="text-sc-md text-(--sc-text-muted)">{t("bots.new.activateRoutines", { host: host.name })}</p>
+				<p className="text-sc-md text-(--sc-text-muted)">{t("bots.new.activateRoutines")}</p>
 			)}
 			{template && template.template.skills.length > 0 && (
 				<fieldset className="flex flex-col gap-1.5">

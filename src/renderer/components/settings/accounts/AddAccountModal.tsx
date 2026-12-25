@@ -21,6 +21,7 @@ import {
 } from "../../../../shared/accounts";
 import type { BackendId } from "../../../../shared/agent-backends";
 import { cliToolForBackend } from "../../../../shared/cli-tools";
+import { errorDetail } from "../../../lib/error-detail";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useAccountsStore as localAccountsStore } from "../../../stores/accounts";
@@ -255,7 +256,7 @@ export function AddAccountModal({
 				}
 			} catch (cause) {
 				// Item 16: Keep `pendingLogin` (`loginId`) intact on error so user can retry!
-				setError(cause instanceof Error ? cause.message : String(cause));
+				setError(errorDetail(cause));
 			} finally {
 				setCancellingLogin(false);
 			}
@@ -287,7 +288,7 @@ export function AddAccountModal({
 		try {
 			await body();
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			setError(errorDetail(cause));
 		} finally {
 			setSubmitting(false);
 		}

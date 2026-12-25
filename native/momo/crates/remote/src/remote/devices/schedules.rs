@@ -1,5 +1,5 @@
 //! The schedule shapes accepted on a paired link. Object projection drops unknown fields at every
-//! depth (including a local draft's wakeSession). The service still applies its own save rules.
+//! depth (a local draft's resultsTo: an edit leaves one the host set as it is). The service still applies its own save rules.
 
 use super::super::codec::scan;
 use super::shape::{ANY, STRING, Shape, object};
@@ -110,15 +110,21 @@ const DRAFT: Shape = object! {
     name: SHORT, prompt: Text(0, 200_000), cwd: PATH, frequency: FREQUENCY,
     model: Nullable(&SHORT), autoApprove: Bool, enabled: Bool,
     thinking: Optional(&Nullable(&THINKING)), worktree: Optional(&Bool),
+    precheck: Optional(&Nullable(&Text(0, 200_000))),
 };
+/// A person's edit in Settings names the bot chat it wakes; an agent's `host.schedules.create` never does.
+const EDIT: Shape = Shape::Extend(&DRAFT, &object! { wakeSession: Optional(&PATH) });
 const WITH_ID: Shape = object! { id: ID };
 const REQUEST: Shape = Tagged(
     "action",
     &[
         ("get", object! {}),
-        ("save", object! { id: Optional(&ID), draft: DRAFT }),
+        ("save", object! { id: Optional(&ID), draft: EDIT }),
         ("delete", WITH_ID),
-        ("setEnabled", object! { id: ID, enabled: Bool }),
+        (
+            "setEnabled",
+            object! { id: ID, enabled: Bool, person: Optional(&Bool) },
+        ),
         ("setPaused", object! { paused: Bool }),
         ("runNow", WITH_ID),
         ("stop", object! { runId: ID }),
@@ -128,10 +134,12 @@ const REQUEST: Shape = Tagged(
             object! { id: ID, sender: Nullable(&SENDER), secret: Optional(&Text(1, 500)) },
         ),
         ("sampleCall", WITH_ID),
+        ("resend", object! { runId: ID }),
+        ("answerAsker", object! { id: ID, person: ID, allow: Bool }),
     ],
 );
 const SCHEDULE: Shape = Shape::Extend(
-    &DRAFT,
+    &EDIT,
     &object! {
         id: STRING, createdAt: STRING, device: Optional(&STRING), needsHostActivation: Optional(&Bool),
         fired: Optional(&object! { run: STRING, at: STRING, outcome: OUTCOME }),
@@ -152,9 +160,14 @@ const CALL: Shape = object! {
     id: STRING, at: STRING, verdict: Choice(&["started", "queued", "ignored", "duplicate", "refused", "off"]),
     reason: Optional(&STRING), run: Optional(&STRING), sample: Optional(&Shape::True), count: Optional(&Number),
 };
+const ASKER: Shape = object! {
+    person: STRING, name: STRING, place: STRING, link: Optional(&STRING), at: STRING, declined: Optional(&Bool),
+};
 const STATE: Shape = object! {
     paused: Bool, schedules: Array(&SCHEDULE, ANY), runs: Array(&RUN, ANY),
     nextRuns: Dictionary(&Nullable(&STRING)), calls: Optional(&Dictionary(&Array(&CALL, ANY))),
+    asking: Optional(&Dictionary(&Array(&ASKER, ANY))), deviceEdits: Optional(&Bool),
+    devicePrechecks: Optional(&Bool),
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]

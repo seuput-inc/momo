@@ -24,7 +24,7 @@ import {
 	Plus,
 	Settings2,
 } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { reviewUnmerged } from "../../../../shared/agent-control";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
@@ -71,7 +71,7 @@ import {
 import { deviceGroupKey, LOCAL_DEVICE } from "../../../lib/sidebar-memory";
 import { tabSignalPresentation } from "../../../lib/tab-signal";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
-import { useBotsStore } from "../../../stores/bots";
+import { botOfFolder, useBotsStore } from "../../../stores/bots";
 import { useBotChatsView, useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
@@ -79,6 +79,7 @@ import { pickRemoteDirectory, useTailscaleHint } from "../../../stores/remote";
 import type { SessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
 import { sessionListFeed } from "../../../stores/session-list";
+import { sessionPortsWords, useSessionPortsStore } from "../../../stores/session-ports";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
 import { requestSessionTargets, useSessionTargetsOn } from "../../../stores/session-targets";
 import { setSidebarEntry } from "../../../stores/sidebar-entries";
@@ -91,6 +92,7 @@ import { type SessionTab, tabChipLabel, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { webPwa } from "../../../web/pwa";
+import { openBotDialog } from "../../bots/bot-launch";
 import { sidebarBotProjection, sidebarListedBots } from "../../bots/bot-projection";
 import { botTreeFacts } from "../../bots/bot-view";
 import {
@@ -127,8 +129,11 @@ import { useHostWorkspace } from "./host-workspace";
 import { NewTaskRows } from "./NewTaskRows";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
 import { ProjectGlyph } from "./ProjectGlyph";
+import { ProjectNameField } from "./ProjectNameField";
+import { portMenuActions } from "./port-menu";
 import { deleteProject, isStoredRow } from "./project-delete";
 import { projectMenuItems } from "./project-menu";
+import { clearPicks, pickRow, usePickedRows } from "./row-picks";
 import { logSelection, type RowSelectionOf } from "./row-selection";
 import { SessionStatusLane } from "./SessionStatusLane";
 import { SidebarChats } from "./SidebarChats";
@@ -142,7 +147,7 @@ import { SessionLinksDialog, sessionLinksWords } from "./SidebarSessionLinks";
 import { SidebarGroupRows } from "./SidebarSleeping";
 import { type FamilyOpened, SidebarLooseChildren, SidebarSubagents, SidebarSubagentsToggle } from "./SidebarSubagents";
 import { SortableProject } from "./SortableProject";
-import { sessionMenuItems } from "./session-menu";
+import { pickedMenuItems, sessionMenuItems } from "./session-menu";
 import { canDropOn, canMoveWithin, type SessionList, useSessionReorder } from "./session-reorder";
 import {
 	branchPrWords,
@@ -515,10 +520,7 @@ export function SidebarDeviceSection({
 	);
 }
 
-const deviceRowLabels = {
-	titleOf: (session: RowSession) => sessionDisplayTitle(session, ""),
-	nameOf: (cwd: string) => basename(cwd) || cwd,
-};
+const rowTitle = (session: RowSession) => sessionDisplayTitle(session, "");
 
 /** The host's list. Read only while the link is up (`read`), so an unlinked host is never asked: before that its last
  * known rows show. */
@@ -566,6 +568,10 @@ function DeviceSessions({
 		read,
 	});
 	const [pendingDelete, setPendingDelete] = useState<DeviceSession | null>(null);
+	// The rows ⌘/Shift-click picked in this host's list, whose menu acts on them all (as Sidebar.tsx).
+	const picked = usePickedRows(host.deviceId);
+	const [pendingPicked, setPendingPicked] = useState<readonly DeviceSession[] | null>(null);
+	const portsByTab = useSessionPortsStore(state => state.byTab);
 	const [pendingProject, setPendingProject] = useState<RowGroup | null>(null);
 	const [deleting, setDeleting] = useState(false);
 	// A finger has no hover, so Close and Delete would sit on every row for good: one ⋯ opens them as an action sheet
@@ -583,6 +589,7 @@ function DeviceSessions({
 	const [moveMenu, setMoveMenu] = useState<{ session: DeviceSession; x: number; y: number } | null>(null);
 	const [renaming, setRenaming] = useState<{ path: string; initialName: string } | null>(null);
 	const [renameDraft, setRenameDraft] = useState("");
+	const [renamingProject, setRenamingProject] = useState<string | null>(null);
 	const allTabs = useTabsStore(state => state.tabs);
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const split = useTabsStore(state => state.split);
@@ -598,6 +605,8 @@ function DeviceSessions({
 	// The host's active local profile's sessions: another profile's projects leave with theirs, as on the host.
 	const sessions = useMemo(() => profileScopedSessions(hostSessions, projectList), [hostSessions, projectList]);
 	const layout = projectList.layout;
+	const aliases = layout?.groupAliases;
+	const nameOf = useCallback((cwd: string) => aliases?.[cwd] ?? (basename(cwd) || cwd), [aliases]);
 	const liveLayout = useSidebarProjects(s => s.liveLayouts[host.deviceId]);
 	const editable = read && layout !== undefined && layout === liveLayout;
 	const hostPins = layout?.pinnedSessions ?? NO_KEYS;
@@ -696,7 +705,8 @@ function DeviceSessions({
 					};
 				},
 				workspace: hostWorkspace,
-				...deviceRowLabels,
+				titleOf: rowTitle,
+				nameOf,
 				hasContent: sessionHasContent,
 				archived: hostArchived,
 				nested: NO_PATHS,
@@ -735,6 +745,7 @@ function DeviceSessions({
 		ownerCatalog,
 		hostSummaries,
 		projectList,
+		nameOf,
 		hostWorkspace,
 		layout,
 		hostPins,
@@ -764,7 +775,10 @@ function DeviceSessions({
 		() => JSON.stringify([layout, query, sessionSort, hideSleeping]),
 		[layout, query, sessionSort, hideSleeping],
 	);
-	const filtered = useMemo(() => filterSidebarRows(tree.rows, query, deviceRowLabels), [tree, query]);
+	const filtered = useMemo(
+		() => filterSidebarRows(tree.rows, query, { titleOf: rowTitle, nameOf }),
+		[tree, query, nameOf],
+	);
 	const rows = useHeld(filtered, holdRows, ownOrder);
 	const {
 		chats,
@@ -1019,6 +1033,38 @@ function DeviceSessions({
 		}
 	};
 
+	/** Deletes the picked sessions on the host one after another; one with a turn running there stays. */
+	const confirmDeletePicked = async (rows: readonly DeviceSession[]) => {
+		setDeleting(true);
+		let running = false;
+		try {
+			for (const session of rows) {
+				const tab = tabFor(session);
+				if (tab?.status === "running") {
+					running = true;
+					continue;
+				}
+				const nativeOwner = nativeDeleteTargetOf(session.path, tab);
+				// eslint-disable-next-line no-await-in-loop -- sequential, as this computer's picked rows
+				if (!(await useTabsStore.getState().closeDeletedSession(session.path, tab?.id))) continue;
+				try {
+					// eslint-disable-next-line no-await-in-loop -- sequential, as this computer's picked rows
+					await deleteSession(session.path, nativeOwner);
+				} catch (error) {
+					if (ipcErrorCode(error) !== "session_running") throw error;
+					running = true;
+				}
+			}
+			clearPicks();
+			if (running) toast({ variant: "warning", message: t("sidebar.menu.taskRunning") });
+		} catch (error) {
+			toastError({ title: t("sidebar.deleteFailed"), error });
+		} finally {
+			setPendingPicked(null);
+			setDeleting(false);
+		}
+	};
+
 	/** A turn running on the host in a tab here (a host window's or another device's is refused by the host). */
 	const isHostBusy = (session: DeviceSession) => {
 		const tab = tabFor(session);
@@ -1081,7 +1127,7 @@ function DeviceSessions({
 		setMoveMenu(null);
 		try {
 			await window.omp.sessions.move(session.path, target, host.deviceId);
-			toast({ variant: "success", message: t("sidebar.moved", { name: basename(target) || target }) });
+			toast({ variant: "success", message: t("sidebar.moved", { name: nameOf(target) }) });
 			refresh();
 		} catch (error) {
 			toastError({ title: t("sidebar.moveFailed"), error });
@@ -1124,6 +1170,7 @@ function DeviceSessions({
 				agentHidden: false,
 				canMoveUp: canMoveWithin(list, session.path, -1),
 				canMoveDown: canMoveWithin(list, session.path, 1),
+				...(tab ? { ports: portsByTab[tab.id] ?? [] } : {}),
 				idOnly: isNonFileSessionKey(session.path),
 				native: isNativeSessionId(session.path),
 			},
@@ -1173,6 +1220,20 @@ function DeviceSessions({
 						}
 					: {}),
 				moveToProject: () => setMoveMenu({ session, ...menuAnchor.current }),
+				// A bot of that computer takes it there; a bot's own chat is not handed to a bot.
+				...(!session.path.startsWith("tab:") &&
+				allBots.some(bot => bot.device === host.deviceId) &&
+				!botOfFolder(allBots, session.cwd, host.deviceId)
+					? {
+							handToBot: () =>
+								openBotDialog({
+									kind: "hand",
+									tabId: session.path,
+									title: sessionDisplayTitle(session, ""),
+									device: host.deviceId,
+								}),
+						}
+					: {}),
 				toggleArchive: editable
 					? () =>
 							void changeLayout({
@@ -1222,15 +1283,50 @@ function DeviceSessions({
 						void saveDiagnosticBundle({ tabId: tab.id, title: sessionDisplayTitle(session, "") }, anonymized);
 				},
 				remove: () => setPendingDelete(session),
+				...(tab ? portMenuActions(tab.id, t) : {}),
 			},
 			t,
 			altHint: !touchInput,
 		});
 	};
 
-	/** Opens a row's menu at `anchor`. */
-	const openRowMenu = (session: DeviceSession, anchor: { x: number; y: number }, label: string) =>
-		setRowMenu({ ...anchor, session, label });
+	/** Opens a row's menu at `anchor`; on one of several picked rows it acts on them all. */
+	const openRowMenu = (session: DeviceSession, anchor: { x: number; y: number }, label: string) => {
+		const rows = picked.has(session.path)
+			? [...tree.rows.code, ...tree.rows.chats, ...tree.rows.archived].filter(row => picked.has(row.path))
+			: [];
+		if (rows.length < 2) {
+			setRowMenu({ ...anchor, session, label });
+			return;
+		}
+		const archived = rows.every(row => hostArchived.has(row.id));
+		const archivable = archived ? rows : rows.filter(row => tabFor(row) === undefined);
+		setRowMenu({
+			...anchor,
+			label: t("sidebar.pickedMenu", { count: rows.length }),
+			items: pickedMenuItems({
+				count: rows.length,
+				archivable: archivable.length,
+				archived,
+				actions: {
+					...(editable
+						? {
+								toggleArchive: () => {
+									clearPicks();
+									void changeLayout({
+										op: "set-sessions-archived",
+										ids: archivable.map(row => row.id),
+										archived: !archived,
+									});
+								},
+							}
+						: {}),
+					remove: () => setPendingPicked(rows),
+				},
+				t,
+			}),
+		});
+	};
 
 	/**
 	 * The sessions a row's agent opened, as family rows: the host's own, then the tabs the host's windows hold on paired
@@ -1321,7 +1417,7 @@ function DeviceSessions({
 			session.kind === "chat"
 				? null
 				: resolveRowTarget(sessionTargets, host.deviceId, session.path, {
-						name: basename(projectList.worktrees[session.cwd] ?? session.cwd) || session.cwd,
+						name: nameOf(projectList.worktrees[session.cwd] ?? session.cwd),
 						artwork: null,
 						head: null,
 					});
@@ -1337,6 +1433,7 @@ function DeviceSessions({
 		const pr = branchPrOf(branchPrs, branchRow);
 		const prWords = pr ? branchPrWords(t, pr) : null;
 		const linkWords = indexed ? sessionLinksWords(t, sessionLinks[session.path] ?? []) : null;
+		const portWords = tab ? sessionPortsWords(t, portsByTab[tab.id] ?? []) : null;
 		// Its family, as a local row's (Sidebar.tsx): the tab's subagents and the sessions its agent opened. The ones
 		// running light the row as on the host, though no tab here holds it.
 		const opened = openedOf(session);
@@ -1372,6 +1469,7 @@ function DeviceSessions({
 			openElsewhere && !working ? t("sidebar.row.open") : null,
 			folderMissing ? t("sidebar.folderMissingTip", { folder: session.cwd }) : null,
 			reason ?? null,
+			portWords,
 			indexed ? formatClock(session.modified) : null,
 		]
 			.filter(Boolean)
@@ -1460,12 +1558,30 @@ function DeviceSessions({
 							/>
 						</SessionRowEnd>
 					}
-					onClick={() => openSession(session)}
+					onClick={event => {
+						if (
+							pickRow({
+								list: host.deviceId,
+								path: session.path,
+								pickable: indexed,
+								event,
+								rows: () =>
+									[...(motionRef.current?.querySelectorAll<HTMLElement>("[data-pickable-there]") ?? [])].map(
+										row => row.dataset.deviceSession ?? "",
+									),
+								shown: deviceTabs.find(entry => entry.id === activeTabId)?.sessionPath,
+							})
+						)
+							return;
+						openSession(session);
+					}}
 					rowProps={{
 						// Dragged onto a session pane, the open tab joins the split there (SplitWorkspace takes `omp:tab-drag`);
 						// dropped on a row of its own list it moves there.
 						...reorder.rowDrag(session.path, list, tab ? { id: tab.id, shown: current } : undefined),
 						"data-device-session": session.path,
+						"data-pickable-there": indexed || undefined,
+						"data-picked": (indexed && picked.has(session.path)) || undefined,
 						"data-flip-key": `session:${session.path}`,
 						onContextMenu: event => openRowMenu(session, anchorFromEvent(event), title),
 						"data-active": active,
@@ -1496,6 +1612,7 @@ function DeviceSessions({
 							{openElsewhere && !working && <span className="sr-only">, {t("sidebar.row.open")}</span>}
 							{prWords && <span className="sr-only">, {prWords}</span>}
 							{linkWords && <span className="sr-only">, {linkWords}</span>}
+							{portWords && <span className="sr-only">, {portWords}</span>}
 						</>
 					}
 					titleText={rowTip}
@@ -1568,6 +1685,18 @@ function DeviceSessions({
 				open={pendingDelete !== null}
 				title={t("sidebar.deleteConfirm")}
 			/>
+			<ConfirmDialog
+				busy={deleting}
+				consequence={t("sidebar.deleteGroupWarning")}
+				onCancel={() => setPendingPicked(null)}
+				onConfirm={() => {
+					if (pendingPicked) void confirmDeletePicked(pendingPicked);
+				}}
+				open={pendingPicked !== null}
+				title={t("sidebar.deletePickedConfirm", { count: pendingPicked?.length ?? 0 })}
+			>
+				{t("remote.sidebar.deletePickedMessage", { count: pendingPicked?.length ?? 0, device: host.name })}
+			</ConfirmDialog>
 			<ProjectDeleteDialog
 				busy={deleting}
 				onCancel={() => setPendingProject(null)}
@@ -1577,7 +1706,7 @@ function DeviceSessions({
 				project={
 					pendingProject
 						? {
-								name: basename(pendingProject.cwd) || pendingProject.cwd,
+								name: nameOf(pendingProject.cwd),
 								saved: pendingProject.sessions.filter(isStoredRow).length,
 								open: pendingProject.sessions.filter(session => tabFor(session) !== undefined).length,
 							}
@@ -1608,7 +1737,7 @@ function DeviceSessions({
 							.filter(group => group.cwd !== moveMenu.session.cwd)
 							.map(group => ({
 								id: `move-${group.cwd}`,
-								label: basename(group.cwd) || group.cwd,
+								label: nameOf(group.cwd),
 								icon: Folder,
 								onSelect: () => void moveStoredSession(moveMenu.session, group.cwd),
 							})),
@@ -1654,7 +1783,7 @@ function DeviceSessions({
 							sectionFolds[projectSectionFold(host.deviceId, group.section)] === true
 						)
 							return <Fragment key={group.cwd}>{section}</Fragment>;
-						const name = basename(group.cwd) || group.cwd;
+						const name = nameOf(group.cwd);
 						const pinned = layout?.pinnedGroups.includes(group.cwd) === true;
 						const archivable = group.sessions.filter(
 							row => !row.departed && isStoredRow(row) && !rows.held.has(row.path),
@@ -1669,12 +1798,24 @@ function DeviceSessions({
 							actions: {
 								// The row's + in the menu too: a session in a folder that is there, on a host that answers.
 								...(!group.missing && read
-									? { newAgent: () => void onOpen({ cwd: group.cwd, kind: "agent" }) }
+									? {
+											newAgent: () => void onOpen({ cwd: group.cwd, kind: "agent" }),
+											newWorktree: () =>
+												useUiStore
+													.getState()
+													.openWorktreeDialog({ baseCwd: group.cwd, device: host.deviceId }),
+										}
 									: {}),
 								// The folder is on the host: its path copies, but no file manager here can open it.
 								copyPath: () => void copyText(group.cwd),
 								...(editable
 									? {
+											// A host older than project names on the link sends none, and takes no rename.
+											...(aliases
+												? {
+														rename: () => setRenamingProject(group.cwd),
+													}
+												: {}),
 											togglePin: () =>
 												void changeLayout({ op: "set-group-pinned", cwd: group.cwd, pinned: !pinned }),
 											archiveAll: () =>
@@ -1711,7 +1852,11 @@ function DeviceSessions({
 						return (
 							<Fragment key={group.cwd}>
 								{section}
-								<SortableProject className="" disabled={!editable || query.length > 0} id={group.cwd}>
+								<SortableProject
+									className=""
+									disabled={!editable || query.length > 0 || renamingProject !== null}
+									id={group.cwd}
+								>
 									{dragHandle => (
 										<div data-device-group={group.cwd} data-project-missing={group.missing ? "" : undefined}>
 											<div
@@ -1723,47 +1868,65 @@ function DeviceSessions({
 												}
 												{...dragHandle}
 											>
-												<SidebarFoldButton
-													className={group.missing ? "text-(--sc-text-subtle)" : "text-(--sc-text-muted)"}
-													data-roving-item={`device-group:${host.deviceId}:${group.cwd}`}
-													onClick={() =>
-														useSidebarFolds
-															.getState()
-															.setDeviceGroupFolded(host.deviceId, group.cwd, !groupCollapsed)
-													}
-													tabIndex={-1}
-													title={
-														group.missing ? `${group.cwd}\n${t("sidebar.project.missing")}` : group.cwd
-													}
-													folded={groupCollapsed}
-													icon={
-														<ProjectGlyph
-															color={layout?.projectColors?.[group.cwd]}
-															emoji={layout?.projectEmoji?.[group.cwd]}
-															open={!groupCollapsed}
-														/>
-													}
-												>
-													<span className="min-w-0 flex-1 truncate">{name}</span>
-													{pinned && (
-														<Pin
-															aria-label={t("sidebar.pinned")}
-															className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)"
-															data-sidebar-group-pin
-														/>
-													)}
-													{group.missing && (
-														<span className="sr-only">, {t("sidebar.project.missing")}</span>
-													)}
-													{groupCollapsed && (
-														<SidebarFoldSummary
-															summary={foldSummary([
-																...group.sessions.flatMap(hostFoldSignals),
-																...group.folded.map(child => childFoldSignal(familyChildFor(child))),
-															])}
-														/>
-													)}
-												</SidebarFoldButton>
+												{renamingProject === group.cwd ? (
+													<ProjectNameField
+														name={name}
+														onClose={() => setRenamingProject(null)}
+														onSave={value => {
+															const alias = value.trim();
+															if (alias !== name)
+																void changeLayout({
+																	op: "set-group-alias",
+																	cwd: group.cwd,
+																	alias: alias || null,
+																});
+														}}
+													/>
+												) : (
+													<SidebarFoldButton
+														className={
+															group.missing ? "text-(--sc-text-subtle)" : "text-(--sc-text-muted)"
+														}
+														data-roving-item={`device-group:${host.deviceId}:${group.cwd}`}
+														onClick={() =>
+															useSidebarFolds
+																.getState()
+																.setDeviceGroupFolded(host.deviceId, group.cwd, !groupCollapsed)
+														}
+														tabIndex={-1}
+														title={
+															group.missing ? `${group.cwd}\n${t("sidebar.project.missing")}` : group.cwd
+														}
+														folded={groupCollapsed}
+														icon={
+															<ProjectGlyph
+																color={layout?.projectColors?.[group.cwd]}
+																emoji={layout?.projectEmoji?.[group.cwd]}
+																open={!groupCollapsed}
+															/>
+														}
+													>
+														<span className="min-w-0 flex-1 truncate">{name}</span>
+														{pinned && (
+															<Pin
+																aria-label={t("sidebar.pinned")}
+																className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)"
+																data-sidebar-group-pin
+															/>
+														)}
+														{group.missing && (
+															<span className="sr-only">, {t("sidebar.project.missing")}</span>
+														)}
+														{groupCollapsed && (
+															<SidebarFoldSummary
+																summary={foldSummary([
+																	...group.sessions.flatMap(hostFoldSignals),
+																	...group.folded.map(child => childFoldSignal(familyChildFor(child))),
+																])}
+															/>
+														)}
+													</SidebarFoldButton>
+												)}
 												<IconButton
 													className="omp-sidebar-project-menu pointer-events-none text-(--sc-text-subtle) opacity-0 transition-opacity duration-(--sc-duration-fast) ease-(--sc-ease-standard) group-focus-within/head:pointer-events-auto group-focus-within/head:opacity-100 group-hover/head:pointer-events-auto group-hover/head:opacity-100 hover:text-(--sc-text) [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
 													icon={<MoreHorizontal />}

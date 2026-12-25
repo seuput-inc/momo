@@ -7,6 +7,7 @@ import {
 	type TranscriptionTargetState,
 	transcriptionUrlProblem,
 } from "../../../shared/transcription-target";
+import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { toastError } from "../../stores/toast";
 import { Button, Input, Select } from "../common";
@@ -52,7 +53,7 @@ export function TranscriptionTargetRow() {
 			try {
 				adopt(await window.omp.transcriptionTarget.command(request));
 			} catch (cause) {
-				setError(cause instanceof Error ? cause.message : String(cause));
+				setError(errorDetail(cause));
 				if (request.action !== "save")
 					toastError({ title: t("settings.dictation.serviceSaveFailed"), error: cause });
 			}

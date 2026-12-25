@@ -17,6 +17,7 @@ import { useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { measureFirstCommit } from "../../../test-support/interaction-latency";
 import ComposerOrchestrationSection from "../../layout/composer/ComposerOrchestrationSection";
+import { type SettingsData, SettingsDataProvider } from "../settings-data";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { OrchestrationSection } from "./OrchestrationSection";
 
@@ -187,12 +188,18 @@ describe("OrchestrationSection", () => {
 				activeTabId: "focused",
 			});
 		focus("other");
-		await mount(<OrchestrationSection device="studio" />);
+		await mount(
+			<SettingsDataProvider value={{ schema: null, values: {}, sidecarReady: false } as unknown as SettingsData}>
+				<OrchestrationSection device="studio" />
+			</SettingsDataProvider>,
+		);
 		const advanced = () => container?.querySelector("[data-settings-advanced]");
 		expect(advanced()).toBeNull();
 		await act(async () => focus("studio"));
 		expect(advanced()?.querySelector("[data-model-setup-open]")).toBeTruthy();
 		expect(advanced()?.querySelector("#settings-models-roles")).toBeTruthy();
+		// Model comparison reads the focused tab's omp, so the host's page has it as this computer's does.
+		expect(advanced()?.querySelector("#settings-orchestration-compare")).toBeTruthy();
 	});
 
 	it.each(["local", "paired", "phone"])("shows saved roles before a live catalog refresh on %s", async view => {

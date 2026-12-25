@@ -7,6 +7,7 @@
  * exists nowhere else (`NEEDS_FORCE_APPROVAL`: uncommitted, unpushed, ignored files) only after a second confirm that
  * names that work. Nothing here runs by itself.
  */
+
 import { EyeOff, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { BLOCKS_MANUAL_REMOVAL, NEEDS_FORCE_APPROVAL } from "../../../shared/cleanup-blocker-sets";
@@ -18,6 +19,7 @@ import type {
 	RemovalWork,
 	SpaceWorktree,
 } from "../../../shared/ipc-types";
+import { errorDetail } from "../../lib/error-detail";
 import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { toast } from "../../stores/toast";
@@ -121,7 +123,7 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 					: {}),
 				...windowFacts(),
 			})
-			.catch((error: unknown) => ({ kind: "failed" as const, message: String(error) }));
+			.catch((error: unknown) => ({ kind: "failed" as const, message: errorDetail(error) }));
 		setBusy(false);
 		// Work that exists nowhere else: the second confirm lists exactly what the core read now.
 		if (result.kind === "kept" && result.work) {

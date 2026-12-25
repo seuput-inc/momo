@@ -2,12 +2,18 @@ import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import { translate } from "./i18n";
 
 /**
+ * What wraps a failure's own text on its way to the page, in any order and as often as it was passed on: a paired
+ * host's refusal carries the host's `[code] ` inside this computer's.
+ */
+const MARKERS = /^(?:Error invoking remote method '[^']*':\s*|(?:[A-Z]\w*)?Error:\s*|\[[a-z_]+\]\s+)+/;
+
+/**
  * Raw technical text of a caught failure, for a toast's or banner's quiet
  * secondary line — never its headline. Accepts a thrown value or a failed
  * result object (`{ error: string }`); a result object that names no cause
  * (`{ ok: false }`) has no text, never "[object Object]". Strips the wrappers
  * that only add noise: Electron's "Error invoking remote method '…': ", a
- * leading "Error: " that `String(error)` prepends, and main's `[code] ` marker.
+ * leading "Error: " that `String(error)` prepends, and `[code] ` markers.
  */
 export function errorDetail(error: unknown): string {
 	if (error == null) return "";
@@ -16,11 +22,7 @@ export function errorDetail(error: unknown): string {
 	else if (typeof error === "string") raw = error;
 	else if (typeof error === "object") return "error" in error ? errorDetail(error.error) : "";
 	else raw = String(error);
-	return raw
-		.replace(/^Error invoking remote method '[^']*':\s*/, "")
-		.replace(/^(?:[A-Z]\w*)?Error:\s*/, "")
-		.replace(/^\[[a-z_]+\]\s*/, "")
-		.trim();
+	return raw.replace(MARKERS, "").trim();
 }
 
 /**

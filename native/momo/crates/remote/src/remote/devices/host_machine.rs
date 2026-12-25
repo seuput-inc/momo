@@ -35,6 +35,9 @@ pub enum Input {
     LaunchUpdate,
     Permission,
     Resources,
+    /// What a resources row does (`resources:act`), the confirmed kinds only.
+    ResourcesAct,
+    GiveBack,
     Cli,
     Stats,
     /// Profile-scoped model requests. Omit the device argument on this host.
@@ -65,6 +68,24 @@ const PROVIDER: Shape = object! {
     extraBody: Optional(&Dictionary(&Shape::Json)), models: Array(&MODEL, ANY)
 };
 
+// `ResourcesAction` a paired device may ask for. Removing worktrees has its own checks (`host.git.retire`), and what
+// this computer cleans up by itself is set on this computer.
+const RESOURCES_ACTION: Shape = Shape::Tagged(
+    "kind",
+    &[
+        ("sleep", object! {path: Text(1, ANY)}),
+        (
+            "endSession",
+            object! {tag: Text(1, 200), picked: Bool, ompPid: Optional(&Number)},
+        ),
+        (
+            "closePty",
+            object! {id: Text(1, 200), incarnation: Text(1, 200)},
+        ),
+        ("endAll", object! {}),
+    ],
+);
+
 impl Input {
     fn args(self, params: &Value) -> Option<Vec<Value>> {
         Some(match self {
@@ -93,6 +114,8 @@ impl Input {
                 let view = object! {detail: Optional(&Bool)}.read(params)?;
                 vec![json!({"machine":true,"detail":view["detail"] == true})]
             }
+            Self::ResourcesAct => vec![RESOURCES_ACTION.read(&params["action"])?],
+            Self::GiveBack => vec![Text(1, 200).read(&params["tabId"])?],
             Self::Cli => {
                 let action = params["action"].as_str()?;
                 let mut args = vec![json!(action)];
@@ -245,6 +268,30 @@ mod tests {
             Resources.args(&json!({})),
             Some(vec![json!({"machine":true,"detail":false})])
         );
+        let sleep = json!({"kind":"sleep","path":"/workspace"});
+        assert_eq!(
+            ResourcesAct
+                .args(&json!({"action":{"kind":"sleep","path":"/workspace","device":"outside"}})),
+            Some(vec![sleep])
+        );
+        assert_eq!(
+            ResourcesAct.args(&json!({"action":{"kind":"endAll"}})),
+            Some(vec![json!({"kind":"endAll"})])
+        );
+        for refused in [
+            json!({"kind":"remove","path":"/workspace"}),
+            json!({"kind":"cleanupRunNow"}),
+            json!({"kind":"dismiss","path":"/workspace","dismissed":true}),
+            json!({"kind":"endSession","tag":"t"}),
+            json!(null),
+        ] {
+            assert_eq!(ResourcesAct.args(&json!({"action":refused})), None);
+        }
+        assert_eq!(
+            GiveBack.args(&json!({"tabId":"t1","device":"outside"})),
+            Some(vec![json!("t1")])
+        );
+        assert_eq!(GiveBack.args(&json!({"tabId":""})), None);
         assert_eq!(Launch.args(&json!({"cwd":"relative"})), None);
         assert_eq!(
             LaunchUpdate.args(&json!({"cwd":"/workspace","patch":[]})),

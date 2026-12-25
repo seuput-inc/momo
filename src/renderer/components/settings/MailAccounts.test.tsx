@@ -297,7 +297,26 @@ describe("MailAccounts", () => {
 		expect(row("a2")).not.toBeNull();
 	});
 
-	it("on a paired host's tab only says the accounts are set on that computer", async () => {
+	it("lists a paired host's accounts, which are changed on that computer", async () => {
+		const mail = vi.fn(async () => ({
+			accounts: [
+				{ id: "h1", label: "Host mail", host: "imap.example.com", port: 993, username: "ops", mailbox: "INBOX" },
+			],
+		}));
+		Reflect.set(window.omp, "accountTarget", (device: string) => {
+			expect(device).toBe("host-studio");
+			return { serviceAccounts: { mail } };
+		});
+		await mount("host-studio");
+		const listed = document.body.querySelector('[data-mail-account="h1"]');
+		expect(listed?.textContent).toContain("Host mail");
+		expect(listed?.querySelector("button")).toBeNull();
+		expect(document.body.querySelector("[data-mail-account-new]")).toBeNull();
+		expect(command).not.toHaveBeenCalled();
+		Reflect.deleteProperty(window.omp, "accountTarget");
+	});
+
+	it("on an older paired host's tab only says the accounts are set on that computer", async () => {
 		await mount("host-studio");
 		expect(document.body.querySelector("[data-mail-elsewhere]")?.textContent).toBe(
 			"Email accounts are set on that computer itself.",

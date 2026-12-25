@@ -48,13 +48,14 @@ export type SidebarLayout = Pick<
 	SidebarPrefs,
 	"pinnedGroups" | "pinnedSessions" | "archivedSessions" | "groupOrder" | "sessionOrder"
 > &
-	Partial<Pick<SidebarPrefs, SidebarEntryField>>;
+	Partial<Pick<SidebarPrefs, SidebarEntryField | "groupAliases">>;
 
 export type SidebarLayoutChange = Extract<
 	SidebarChange,
 	{
 		op:
 			| "set-group-pinned"
+			| "set-group-alias"
 			| "set-session-pinned"
 			| "set-sessions-archived"
 			| "set-group-order"
@@ -178,6 +179,8 @@ export function parseSidebarProjects(value: unknown): SidebarProjectsState {
 						archivedSessions: layout.archivedSessions,
 						groupOrder: layout.groupOrder,
 						sessionOrder: layout.sessionOrder,
+						// Absent from a host that renames no project for a device: its menu then offers no Rename.
+						...("groupAliases" in (record.layout as object) ? { groupAliases: layout.groupAliases } : {}),
 						projectGroups: layout.projectGroups,
 						projectColors: layout.projectColors,
 						projectEmoji: layout.projectEmoji,

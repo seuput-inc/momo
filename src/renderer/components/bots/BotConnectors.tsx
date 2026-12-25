@@ -18,6 +18,7 @@ import {
 	ANYONE,
 	BOT_CONNECTOR_SERVICES,
 	type BotConnector,
+	type BotConnectorImport,
 	type BotConnectorService,
 	type BotConnectorsState,
 	connectorOf,
@@ -99,22 +100,26 @@ function useRead<T>(initial: T, load: (() => Promise<T>) | undefined, read = tru
 	return [value, setValue];
 }
 
-/** This computer's bots' Slack apps and Google sign-ins, read once per surface (their tokens never come back). */
-const useSlackApps = () =>
+/** The Slack apps and Google sign-ins of the bot's computer, read once per surface (their tokens never come back). */
+const useSlackApps = (device: string | undefined) =>
 	useRead<BotConnectorsState>(
 		{ slack: [], google: [] },
-		typeof window.omp?.botConnectors?.command === "function"
-			? () => window.omp.botConnectors.command({ action: "list" })
-			: undefined,
+		device
+			? window.omp?.accountTarget?.(device).serviceAccounts?.connectors
+			: typeof window.omp?.botConnectors?.command === "function"
+				? () => window.omp.botConnectors.command({ action: "list" })
+				: undefined,
 	);
 
-/** This computer's Linear accounts and the one chosen, read once `read` is on. */
-const useTrackers = (read = true) =>
+/** The Linear accounts of the bot's computer and the one chosen, read once `read` is on. */
+const useTrackers = (device: string | undefined, read = true) =>
 	useRead<TrackersState | null>(
 		null,
-		typeof window.omp?.trackers?.command === "function"
-			? () => window.omp.trackers.command({ action: "state" })
-			: undefined,
+		device
+			? window.omp?.accountTarget?.(device).serviceAccounts?.trackers
+			: typeof window.omp?.trackers?.command === "function"
+				? () => window.omp.trackers.command({ action: "state" })
+				: undefined,
 		read,
 	);
 
@@ -163,9 +168,9 @@ function whoLabel(t: (key: string, params?: Record<string, number>) => string, c
 
 export function BotConnectorsSection({ bot }: { bot: Bot }) {
 	const t = useT();
-	const schedules = useSchedulesOf(undefined);
-	const [apps, setApps] = useSlackApps();
-	const [trackers, setTrackers] = useTrackers();
+	const schedules = useSchedulesOf(bot.device);
+	const [apps, setApps] = useSlackApps(bot.device);
+	const [trackers, setTrackers] = useTrackers(bot.device);
 	const command = useBotsStore(s => s.command);
 	const [dialog, setDialog] = useState<{ service?: BotConnectorService; connector?: BotConnector } | null>(null);
 	const connectors = schedules.schedules
@@ -264,7 +269,7 @@ export function ConnectorDialog({
 }) {
 	const t = useT();
 	const [step, setStep] = useState<Step>(service ? { kind: "setup", service } : { kind: "pick" });
-	const schedules = useSchedulesOf(undefined);
+	const schedules = useSchedulesOf(bot.device);
 	const done =
 		step.kind === "done"
 			? schedules.schedules.flatMap(schedule =>
@@ -353,7 +358,10 @@ function TryIt({ bot, connector }: { bot: Bot; connector: BotConnector }) {
 				<div className="flex min-w-0 items-center gap-2 text-sc-xs" data-connector-hook>
 					<span className="shrink-0 text-(--sc-text-muted)">{t("bots.connectors.slack.hookPath")}</span>
 					<code className="min-w-0 flex-1 truncate font-mono">/hooks/{connector.schedule.id}</code>
-					<CopyButton label={t("bots.connectors.slack.copyHook")} text={webhookUrl(connector.schedule.id)} />
+					<CopyButton
+						label={t(bot.device ? "bots.connectors.slack.copyHookPath" : "bots.connectors.slack.copyHook")}
+						text={bot.device ? `/hooks/${connector.schedule.id}` : webhookUrl(connector.schedule.id)}
+					/>
 				</div>
 			)}
 		</div>
@@ -413,7 +421,7 @@ function Hint({ children }: { children: ReactNode }) {
 /** Saves the routine (new, or `connector`'s in place) and answers its schedule id. */
 async function connect(bot: Bot, on: ScheduleEvent, connector?: BotConnector): Promise<string | null> {
 	const before = new Set(
-		(await window.omp.schedules.command({ action: "get" })).schedules.map(schedule => schedule.id),
+		(await window.omp.schedules.command({ action: "get" }, bot.device)).schedules.map(schedule => schedule.id),
 	);
 	await useBotsStore.getState().command({
 		action: "connect",
@@ -422,7 +430,7 @@ async function connect(bot: Bot, on: ScheduleEvent, connector?: BotConnector): P
 		...(connector ? { schedule: connector.schedule.id } : {}),
 	});
 	if (connector) return connector.schedule.id;
-	const after = await window.omp.schedules.command({ action: "get" });
+	const after = await window.omp.schedules.command({ action: "get" }, bot.device);
 	return after.schedules.find(schedule => !before.has(schedule.id))?.id ?? null;
 }
 
@@ -467,10 +475,17 @@ function SetupFooter({
 	);
 }
 
+/** A credential file is chosen in a computer's own window, for a paired computer's bot too: a phone is told where. */
+const importsHere = () => chromePlatform() !== "web";
+
+/** Chooses a credential file here for `bot`, kept by the bot's own computer. Null when a paired one's was cancelled. */
+const importFor = (bot: Bot, request: BotConnectorImport): Promise<BotConnectorsState | null> =>
+	bot.device ? window.omp.botConnectors.importOn(bot.device, request) : window.omp.botConnectors.command(request);
+
 function CredentialFileButton({ onImport }: { onImport: () => Promise<void> }) {
 	const t = useT();
 	const [busy, run] = useBusy();
-	if (chromePlatform() === "web") return <Banner variant="neutral">{t("bots.connectors.hostImport")}</Banner>;
+	if (!importsHere()) return <Banner variant="neutral">{t("bots.connectors.hostImport")}</Banner>;
 	return (
 		<Button
 			disabled={busy}
@@ -546,11 +561,12 @@ function SlackSetup({
 				)}
 				<CredentialFileButton
 					onImport={async () => {
-						const state = await window.omp.botConnectors.command({
+						const state = await importFor(bot, {
 							action: "importSlack",
 							mode,
 							...(kept ? { id: kept.id } : {}),
 						});
+						if (!state) return;
 						onApps(state);
 						if (state.importedId) setAccount(state.importedId);
 					}}
@@ -574,9 +590,12 @@ function SlackSetup({
 
 function GithubSetup({ bot, connector, onCancel, onDone }: SetupProps<"github">) {
 	const t = useT();
-	const login = useGithubAuthStore(s => s.state.status?.login ?? null);
+	// The sign-in kept here is this computer's; a paired host's bot answers with that computer's own.
+	const login = useGithubAuthStore(s => (bot.device ? null : (s.state.status?.login ?? null)));
 	const refresh = useGithubAuthStore(s => s.refresh);
-	useEffect(() => void refresh(), [refresh]);
+	useEffect(() => {
+		if (!bot.device) void refresh();
+	}, [bot.device, refresh]);
 	const [repo, setRepo] = useState(connector?.repo ?? "");
 	const who = useWho(connector);
 	const { setPeople } = who;
@@ -596,7 +615,11 @@ function GithubSetup({ bot, connector, onCancel, onDone }: SetupProps<"github">)
 				value={repo}
 			/>
 			<WhoCanAsk hint={t("bots.connectors.who.githubHint")} who={who} />
-			<Hint>{t("bots.connectors.github.asYou", { login: login ?? "—", handle })}</Hint>
+			<Hint>
+				{bot.device
+					? t("bots.connectors.github.asHost", { handle })
+					: t("bots.connectors.github.asYou", { login: login ?? "—", handle })}
+			</Hint>
 			<SetupFooter
 				onCancel={onCancel}
 				onDone={onDone}
@@ -650,10 +673,13 @@ function LinearSetup({
 					<Hint>{t("bots.connectors.linear.keyHint")}</Hint>
 					<CredentialFileButton
 						onImport={async () => {
-							const state = await window.omp.botConnectors.command({ action: "importLinear" });
-							if (!state.importedId) return;
+							const state = await importFor(bot, { action: "importLinear" });
+							if (!state?.importedId) return;
 							setAccount(state.importedId);
-							onTrackers(await window.omp.trackers.command({ action: "state" }));
+							const trackers = bot.device
+								? await window.omp.accountTarget?.(bot.device).serviceAccounts.trackers()
+								: await window.omp.trackers.command({ action: "state" });
+							if (trackers) onTrackers(trackers);
 						}}
 					/>
 				</>
@@ -676,8 +702,8 @@ const cancelGoogleSignIn = () => void window.omp.botConnectors.command({ action:
 
 /**
  * Google (Orca `google-setup.md`, `google-scopes.ts:24-68`, `google-trigger-match.ts:173-199`): the person's own
- * Desktop OAuth client signs in from this computer's browser; the bot is woken before calendar events, by new Gmail,
- * or both (each its own routine). Editing one changes only that one.
+ * Desktop OAuth client signs in from this computer's browser, for a paired computer's bot too; the bot is woken before
+ * calendar events, by new Gmail, or both (each its own routine). Editing one changes only that one.
  */
 function GoogleSetup({
 	bot,
@@ -696,7 +722,7 @@ function GoogleSetup({
 	const [gmailFrom, setGmailFrom] = useState(connector?.service === "gmail" ? (connector.from ?? "") : "");
 	const kept = apps.google.find(known => known.email === account);
 	const minutes = Number.parseInt(lead, 10);
-	const web = chromePlatform() === "web";
+	const elsewhere = !importsHere();
 	const ready =
 		Boolean(bot.home) &&
 		Boolean(kept) &&
@@ -705,7 +731,8 @@ function GoogleSetup({
 		(!calendar || (minutes >= 0 && minutes <= 1440));
 	const signIn = () =>
 		void runSignIn(async () => {
-			const state = await window.omp.botConnectors.command({ action: "signInGoogle" });
+			const state = await importFor(bot, { action: "signInGoogle" });
+			if (!state) return;
 			onApps(state);
 			const signed = state.google.find(item => item.id === state.importedId);
 			if (signed) setAccount(signed.email);
@@ -742,7 +769,7 @@ function GoogleSetup({
 					<SetupStep title={t("bots.connectors.google.step2")}>
 						<Hint>
 							{t(
-								web
+								elsewhere
 									? "bots.connectors.hostImport"
 									: signingIn
 										? "bots.connectors.google.waiting"
@@ -750,7 +777,7 @@ function GoogleSetup({
 							)}
 						</Hint>
 						<div className="flex gap-2">
-							<Button disabled={web} loading={signingIn} onClick={signIn} size="sm" variant="primary">
+							<Button disabled={elsewhere} loading={signingIn} onClick={signIn} size="sm" variant="primary">
 								{t("bots.connectors.google.signIn")}
 							</Button>
 							{signingIn && (
@@ -843,13 +870,13 @@ function GoogleSetup({
 
 /**
  * FM64: the card a bot's `momo_bot {"action":"offer_connector","service":…}` leaves in its chat; its button opens the
- * connector's setup for that bot. Shown only in the bot's own chat on this computer, where the bot is known.
+ * connector's setup for that bot, on this computer or a paired one.
  */
 export function ConnectorOfferCard({ bot, service }: { bot: Bot; service: BotConnectorService }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
-	const [apps, setApps] = useSlackApps();
-	const [trackers, setTrackers] = useTrackers(open);
+	const [apps, setApps] = useSlackApps(bot.device);
+	const [trackers, setTrackers] = useTrackers(bot.device, open);
 	return (
 		<Card className="flex items-center gap-3" data-connector-offer={service} padding="md">
 			<RowIcon icon={ICONS[service]} />

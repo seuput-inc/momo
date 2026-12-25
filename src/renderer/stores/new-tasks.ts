@@ -86,8 +86,10 @@ export const useNewTasksStore = create<NewTasksStore>()(set => ({
 }));
 
 /** The steps a request runs, in order. */
-export function stepsFor(request: NewTaskRequest): NewTaskStepId[] {
+export function stepsFor(request: NewTaskRequest, through: "tab" | "device" = "tab"): NewTaskStepId[] {
 	if (!request.worktree) return ["start"];
+	// With no tab of that computer to ask, one request makes the worktree and prepares it there.
+	if (through === "device") return [...(request.name.trim() ? [] : (["name"] as const)), "create", "start"];
 	return [
 		...(request.baseRef === "default" ? (["fetch"] as const) : []),
 		...(request.name.trim() ? [] : (["name"] as const)),
@@ -183,16 +185,16 @@ async function firstMessage(
 async function runStep(id: string, step: NewTaskStepId): Promise<void> {
 	const rpc = rpcs.get(id);
 	const task = useNewTasksStore.getState().tasks[id];
-	if (!rpc || !task) return;
+	if (!task) return;
 	const { request } = task;
 	switch (step) {
 		case "fetch":
 			// Its answer is only told with the create's; a failed fetch never fails the task (the create says why).
-			await rpc.worktreePrefetch(request.baseCwd).catch(() => undefined);
+			await rpc?.worktreePrefetch(request.baseCwd).catch(() => undefined);
 			return;
 		case "name": {
 			const prompt = request.prompt.trim();
-			const answer = prompt ? await rpc.worktreeNameSuggest(prompt).catch(() => null) : null;
+			const answer = prompt && rpc ? await rpc.worktreeNameSuggest(prompt).catch(() => null) : null;
 			const title = answer?.success ? (answer.data as { title?: string | null } | undefined)?.title : null;
 			const suggested = title ? worktreeSlug(title) : "";
 			patch(id, () => (suggested ? { name: suggested } : { name: `task-${id.slice(0, 4)}`, placeholderName: true }));
@@ -200,6 +202,20 @@ async function runStep(id: string, step: NewTaskStepId): Promise<void> {
 		}
 		case "create": {
 			const name = task.name ?? request.name;
+			if (!rpc) {
+				if (request.device === undefined) return;
+				const made = await window.omp.tabs.worktreeOn(request.device, {
+					baseCwd: request.baseCwd,
+					name,
+					baseRef: request.baseRef,
+					branchPrefix: request.branchPrefix ?? GUI_WORKTREE_BRANCH_PREFIX,
+					...(request.branch ? { branch: { name: request.branch, mode: "reuse" as const } } : {}),
+					requestId: id,
+				});
+				patch(id, () => ({ made }));
+				announced?.(made);
+				return;
+			}
 			const made = answered<RpcWorktreeCreateResult>(
 				await rpc.command({
 					type: "worktree_create",
@@ -219,7 +235,7 @@ async function runStep(id: string, step: NewTaskStepId): Promise<void> {
 		}
 		case "prepare": {
 			const made = task.made;
-			if (!made) return;
+			if (!made || !rpc) return;
 			const prepared = answered<RpcWorktreePrepared>(
 				await rpc.command({ type: "worktree_prepare", baseCwd: made.baseCwd, path: made.path, requestId: id }),
 			);
@@ -352,15 +368,15 @@ async function run(id: string): Promise<void> {
 	}
 }
 
-/** Start a new task on `rpc` (a tab of the computer it runs on); answers its id. */
-export function startNewTask(request: NewTaskRequest, rpc: TabRpc): string {
+/** Start a new task on `rpc` (a tab of the computer it runs on; null: a paired computer with none open here); answers its id. */
+export function startNewTask(request: NewTaskRequest, rpc: TabRpc | null): string {
 	const id = crypto.randomUUID();
-	rpcs.set(id, rpc);
+	if (rpc) rpcs.set(id, rpc);
 	const name = request.name.trim();
 	const task: NewTask = {
 		id,
 		request,
-		steps: stepsFor(request).map(step => ({ id: step, state: "pending" })),
+		steps: stepsFor(request, rpc ? "tab" : "device").map(step => ({ id: step, state: "pending" })),
 		status: "running",
 		startedAt: Date.now(),
 		...(name ? { name } : {}),

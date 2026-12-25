@@ -414,7 +414,11 @@ export function SchedulesSection() {
 										device={device}
 										key={run.id}
 										name={names.get(run.scheduleId) ?? t("schedules.deletedSchedule")}
-										onResend={device ? undefined : () => void send({ action: "resend", runId: run.id })}
+										onResend={
+											device && !state.deviceEdits
+												? undefined
+												: () => void send({ action: "resend", runId: run.id })
+										}
 										onToggleLog={() => toggleLog(run.id)}
 										open={openLog === run.id}
 										run={run}
@@ -441,6 +445,7 @@ export function SchedulesSection() {
 			<ScheduleDialog
 				defaultCwd={cwd ?? ""}
 				device={device}
+				deviceEdits={state.deviceEdits}
 				onClose={() => setEditing(null)}
 				onSave={save}
 				open={editing !== null}

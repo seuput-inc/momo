@@ -72,12 +72,14 @@ let pushState: ((state: Partial<PreviewState>) => void) | null = null;
 /** What the shell answers every command with while set (this computer has no browser Preview can run). */
 let refusal: string | null = null;
 let opened: string[] = [];
+let hostPort = vi.fn(async (_tab: string, port: number) => `http://localhost:${port}/`);
 
 beforeEach(() => {
 	sent = [];
 	refusal = null;
 	opened = [];
 	const preview = {
+		hostPort: (tab: string, port: number) => hostPort(tab, port),
 		command: vi.fn(async (request: PreviewRequest) => {
 			sent.push(request);
 			if (refusal) throw new Error(refusal);
@@ -125,6 +127,28 @@ describe("the Preview as a split pane", () => {
 		// Off the session page (Settings, the work board): hidden.
 		await act(async () => useUiStore.setState({ destination: "settings" }));
 		expect(lastLayout()).toMatchObject({ action: "layout", visible: false });
+	});
+
+	it("opens a paired host tab's localhost through this computer's stand-in for it", async () => {
+		const { useTabsStore } = await import("../../stores/tabs");
+		hostPort = vi.fn(async () => "http://localhost:61001/");
+		useTabsStore.setState({
+			tabs: [{ id: "far", cwd: "/p", status: "ready", kind: "agent", unreadDone: false, device: "studio" }],
+			activeTabId: "far",
+		});
+		useUiStore.setState({ previewUrl: "http://localhost:5173/app" });
+		await render(
+			<ViewPaneShown.Provider value>
+				<PreviewPanel />
+			</ViewPaneShown.Provider>,
+		);
+		await vi.waitFor(() =>
+			expect(sent.filter(request => request.action === "load")).toEqual([
+				{ action: "load", url: "http://localhost:61001/app" },
+			]),
+		);
+		expect(hostPort).toHaveBeenCalledWith("far", 5173);
+		await act(async () => useTabsStore.getState().reset());
 	});
 
 	it("hides its page while the pane's host is kept off screen", async () => {

@@ -19,6 +19,7 @@ import {
 	type WebhookWhereOp,
 } from "../../../shared/schedules";
 import { useBotsAvailable } from "../../lib/bots-source";
+import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { frequencySummary, weekdayNames } from "../../lib/schedule-text";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
@@ -386,6 +387,7 @@ export function ScheduleDialog({
 	template = null,
 	defaultCwd,
 	device,
+	deviceEdits = false,
 	onClose,
 	onSave,
 }: {
@@ -394,6 +396,8 @@ export function ScheduleDialog({
 	template?: ScheduleSeed | null;
 	defaultCwd: string;
 	device?: string;
+	/** Whether that computer takes a bot's chat from here (`SchedulesState.deviceEdits`). */
+	deviceEdits?: boolean;
 	onClose: () => void;
 	onSave: (draft: ScheduleDraft) => Promise<void>;
 }) {
@@ -452,7 +456,7 @@ export function ScheduleDialog({
 	const problem = problemOf(draft);
 	const days = weekdayNames();
 	const botsAvailable = useBotsAvailable();
-	const bots = useBotsStore(state => state.state.bots).filter(bot => bot.home && !bot.device);
+	const bots = useBotsStore(state => state.state.bots).filter(bot => bot.home && bot.device === device);
 	useEffect(() => {
 		if (botsAvailable) ensureBots();
 	}, [botsAvailable]);
@@ -472,7 +476,7 @@ export function ScheduleDialog({
 		try {
 			await onSave(draft);
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			setError(errorDetail(cause));
 		} finally {
 			setSaving(false);
 		}
@@ -505,7 +509,7 @@ export function ScheduleDialog({
 				rows={4}
 				value={form.prompt}
 			/>
-			{botsAvailable && !device && (bots.length > 0 || form.wakeSession) && (
+			{botsAvailable && (!device || deviceEdits) && (bots.length > 0 || form.wakeSession) && (
 				<Select
 					hint={t("schedules.field.runsInHint")}
 					label={t("schedules.field.runsIn")}

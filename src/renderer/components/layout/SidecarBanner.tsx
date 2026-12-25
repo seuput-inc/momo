@@ -69,19 +69,21 @@ export function SidecarBanner() {
 				className="rounded-none border-x-0 border-t-0 border-(--sc-line) bg-(--sc-surface-sidebar) px-3"
 				title={t(hasAccount && local ? "sidecar.chooseAccount" : "sidecar.noAccount")}
 				actions={
-					local && (
-						<Button
-							size="sm"
-							variant="secondary"
-							onClick={() => {
-								const ui = useUiStore.getState();
-								if (hasAccount) ui.openModelPicker();
-								else ui.openAccounts();
-							}}
-						>
-							{t(hasAccount ? "input.chooseModel" : "sidecar.accountSettings")}
-						</Button>
-					)
+					<Button
+						size="sm"
+						variant="secondary"
+						onClick={() => {
+							const ui = useUiStore.getState();
+							if (local && hasAccount) ui.openModelPicker();
+							else if (local) ui.openAccounts();
+							else
+								void import("../../lib/settings-device")
+									.then(({ openSettingsOf }) => openSettingsOf(device, "accounts"))
+									.catch((error: unknown) => toastError({ title: t("tabs.switchFailed"), error }));
+						}}
+					>
+						{t(local && hasAccount ? "input.chooseModel" : "sidecar.accountSettings")}
+					</Button>
 				}
 			>
 				{!local ? t("sidecar.hostAccount") : !hasAccount && t("sidecar.addAccount")}

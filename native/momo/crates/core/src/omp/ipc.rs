@@ -53,6 +53,16 @@ pub(crate) fn register() {
         ("host.bridgeHealth.get", Read, ipc_bridge_health_get),
         ("host.resources.get", Resources, crate::ipc::resources::read),
         (
+            "host.resources.act",
+            ResourcesAct,
+            crate::ipc::resources::act,
+        ),
+        (
+            "host.resources.giveBack",
+            GiveBack,
+            crate::ipc::resources::give_back,
+        ),
+        (
             "launchProfile.get",
             Launch,
             prefs::ipc::ipc_get_launch_profile,

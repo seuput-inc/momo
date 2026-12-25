@@ -94,6 +94,7 @@ import {
 } from "../../lib/terminal-panes";
 import { pollTerminal } from "../../lib/terminal-poll";
 import { chromePlatform } from "../../lib/window-chrome";
+import { useHostView } from "../../stores/remote";
 import { useSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { ensureTerminalCommands, useTerminalCommandsStore } from "../../stores/terminal-commands";
@@ -755,6 +756,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	const touch = useShellInput() === "touch";
 	const tab = useTabsStore(state => state.tabs.find(item => item.id === tabId));
 	const remote = tab?.device !== undefined;
+	const hostPlatform = useHostView(tab?.device)?.platform;
 	const commands = useTerminalCommandsStore(state => state.commands);
 
 	const [keysOpen, setKeysOpen] = useState(() => currentShellMode() === "phone");
@@ -1000,7 +1002,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 		},
 	];
 
-	const sessionPath = !scratch && !remote ? tab?.sessionPath : undefined;
+	const sessionPath = scratch ? undefined : tab?.sessionPath;
 	const moreItems = [
 		...(shells.length > 1
 			? shells.map(shell => ({
@@ -1019,7 +1021,10 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 			onSelect: () =>
 				void add(undefined, undefined, {
 					title: "omp",
-					input: row => commandInput(`omp --resume ${shellQuote(sessionPath, shellKindOf(row.shell, WINDOWS))}`),
+					input: row =>
+						commandInput(
+							`omp --resume ${shellQuote(sessionPath, shellKindOf(row.shell, remote ? hostPlatform === "win32" : WINDOWS))}`,
+						),
 				}),
 		},
 	].filter(Boolean) as ContextMenuItem[];

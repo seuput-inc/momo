@@ -488,6 +488,11 @@ pub(super) fn peer_request(
                     svc.call("ipc.call", account_call(&peer, &params)?).await?["value"].take(),
                 );
             }
+            "host.botConnectors.import" => {
+                return crate::routines::accounts::bot_connectors::accept(&svc.profile, &params)
+                    .await
+                    .map_err(Into::into);
+            }
             "terminal.shells" => return crate::stock::terminal_shells().await.map_err(Into::into),
             name if name.starts_with("tab.")
                 || name.starts_with("host.previewRelay.")
@@ -533,7 +538,7 @@ pub(super) fn peer_request(
                     json!({"service":"desktop","origin":peer,"request":params["request"]});
                 if matches!(
                     params["request"]["action"].as_str(),
-                    Some("runNow" | "sampleCall")
+                    Some("runNow" | "sampleCall" | "resend")
                 ) {
                     let mut bytes = [0u8; 16];
                     crate::sys::random(&mut bytes).map_err(Fault::io)?;
