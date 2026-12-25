@@ -44,6 +44,7 @@ mod review;
 mod room_asked;
 mod room_files;
 mod room_model;
+mod room_reviews;
 pub mod room_runs;
 mod rooms;
 mod rooms_shared;

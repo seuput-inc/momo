@@ -10,6 +10,7 @@
 //! - A member's answer is its turn's last words; `momo_room {"action":"post"}` posts at any other time. A member it
 //!   @mentions is asked next, once per caller after one owner post (`rules::rooms::Chain`), so bots never call each
 //!   other forever.
+//! - A member's question to the owner on one of its items goes to the group's leader first (`room_reviews.rs`).
 //! - Stop (`roomStop {id, bot?}`) ends every ask still open, or that bot's.
 
 use std::path::Path;
@@ -23,6 +24,7 @@ use super::super::types::{ControlTab, RoomArgs};
 use super::bots::new_id;
 use super::bots_share::AskedRoom;
 use super::room_files::file_line;
+use super::room_reviews::review_words;
 use super::room_runs::{Said, asked_by, goes_on};
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{FILES_MAX, MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord};
@@ -178,6 +180,9 @@ pub(super) fn ask_text(
         line_of(post, place),
         roster(room, bot, members)
     );
+    if let Some(told) = review_words(room, post, bot) {
+        text.push_str(&format!("\n\n{told}"));
+    }
     let began: Vec<String> = room
         .question_files(seq, &bot.id)
         .into_iter()
@@ -322,6 +327,7 @@ impl AgentControl {
                     owner_seen: Some(0),
                     ..RoomRecord::default()
                 });
+                self.review_questions();
                 self.bots_changed();
                 return Ok(Some(made));
             }
@@ -370,6 +376,7 @@ impl AgentControl {
                         record.reply_mode = mode;
                     }
                 });
+                self.review_questions();
             }
             "roomDelete" => {
                 let Some(room) = self.rooms().find(&id).cloned() else {

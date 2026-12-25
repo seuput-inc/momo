@@ -30,6 +30,7 @@ use super::super::fail::{R, fail};
 use super::super::host::Deadline;
 use super::super::types::{ControlTab, RunOutcome, TabStatus};
 use super::bots::{WAKING, new_id, session_mail_details};
+use super::room_reviews::ReviewState;
 use super::rooms::{GONE, Member, POST_MAX, ask_text, refuse, room_mail};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
@@ -223,6 +224,8 @@ impl AgentControl {
     pub(super) fn rooms_view(&self) -> Value {
         let mut rooms = self.rooms().all().to_vec();
         for room in &mut rooms {
+            // Only this computer's own look at them, and it grows.
+            room.reviews.clear();
             let now: Vec<(String, String)> = room
                 .threads
                 .keys()
@@ -301,7 +304,7 @@ impl AgentControl {
         Ok(())
     }
 
-    fn room_ask_all(&self, room_id: &str, asked: &[Member]) {
+    pub(super) fn room_ask_all(&self, room_id: &str, asked: &[Member]) {
         for member in asked {
             self.room_pump(room_id, &member.id);
         }
@@ -326,9 +329,18 @@ impl AgentControl {
         let _entry = gate.lock().await;
         while let Some((seq, member)) = self.room_waiting(room_id, bot) {
             let ask = RoomAsk::new(room_id, seq, bot);
-            let asked = match &member.device {
-                Some(device) => self.ask_remote(&ask, &member, device).await.map(|()| true),
-                None => self.ask_chat(&ask, &member).await,
+            if self.review_dropped(&ask) {
+                continue;
+            }
+            let asked = match (
+                self.review_admitted(room_id, seq, &member).await,
+                &member.device,
+            ) {
+                (Err(refused), _) => Err(refused),
+                (Ok(()), Some(device)) => {
+                    self.ask_remote(&ask, &member, device).await.map(|()| true)
+                }
+                (Ok(()), None) => self.ask_chat(&ask, &member).await,
             };
             let went = match asked {
                 Ok(went) => went,
@@ -348,6 +360,22 @@ impl AgentControl {
                 return;
             }
         }
+    }
+
+    /// Drops the question `ask` when it brings a member's question that must not go to the leader now: one that is over
+    /// ends, one whose computer cannot say is taken back until that is heard again.
+    fn review_dropped(&self, ask: &RoomAsk) -> bool {
+        match self.review_state(&ask.room, ask.seq) {
+            ReviewState::Open => return false,
+            ReviewState::Over => self.room_end(ask, "stopped", None),
+            ReviewState::Unheard => {
+                self.rooms()
+                    .change(&ask.room, |room| room.take_back_review(ask.seq));
+                self.room_forget(ask);
+            }
+        }
+        self.bots_changed();
+        true
     }
 
     /// The question `bot` is asked next: the oldest that did not reach it. None while an earlier one is with the bot, on
@@ -857,6 +885,9 @@ impl AgentControl {
             .runs
             .get(ask)
             .is_some_and(|run| run.sent);
+        if !turn.delivered && !sent && self.review_dropped(ask) {
+            return None;
+        }
         let busy = tab.as_ref().is_some_and(|tab| tab.busy);
         (turn.delivered || sent || !busy).then_some((turn, tab))
     }
@@ -1104,8 +1135,7 @@ impl AgentControl {
                     let ask = RoomAsk::new(&room.id, message.seq, &member.id);
                     match &member.device {
                         None => {
-                            self.settle_member(&room, member, &ask, turn.delivered)
-                                .await;
+                            self.settle_member(member, &ask, turn.delivered).await;
                         }
                         // Its host says how it ends, also to a launch after the one that asked.
                         Some(device) if turn.delivered => self.room_watched(&ask, device),
@@ -1122,21 +1152,29 @@ impl AgentControl {
         }
     }
 
-    async fn settle_member(
-        &self,
-        room: &RoomRecord,
-        member: &Member,
-        ask: &RoomAsk,
-        delivered: bool,
-    ) {
+    async fn settle_member(&self, member: &Member, ask: &RoomAsk, delivered: bool) {
         let now = self.now();
-        let chat = self.room_chat(room, &member.id);
-        let tab = chat.as_ref().and_then(|chat| self.chat_tab(chat));
+        // Whether a tab held the chat comes before the chat, and the tab under the runs' lock: a chat or a tab made
+        // meanwhile must not count as closed, nor an outcome from before the question as its own.
+        let held = {
+            let mem = self.mem();
+            mem.room_runs.runs.get(ask).is_some_and(|run| run.held)
+        };
+        let Some(room) = self.rooms().find(&ask.room).cloned() else {
+            return;
+        };
+        let chat = self.room_chat(&room, &member.id);
+        let tab_now = || chat.as_ref().and_then(|chat| self.chat_tab(chat));
         if !delivered {
             let on_its_way = {
                 let mut mem = self.mem();
+                let tab = tab_now();
                 mem.room_runs.runs.get_mut(ask).map(|run| {
-                    let look = look(run, tab.as_ref(), now);
+                    let seen = RoomRun {
+                        held,
+                        ..run.clone()
+                    };
+                    let look = look(&seen, tab.as_ref(), now);
                     run.held |= tab.is_some();
                     (run.sent, look)
                 })
@@ -1144,7 +1182,10 @@ impl AgentControl {
             let Some((sent, look)) = on_its_way else {
                 return;
             };
-            if chat.is_some_and(|chat| self.host.holds(&chat, None)) {
+            if chat
+                .as_ref()
+                .is_some_and(|chat| self.host.holds(chat, None))
+            {
                 let why = format!("{} is paused.", member.name);
                 self.room_end(ask, "failed", Some(why));
                 self.bots_changed();
@@ -1163,11 +1204,9 @@ impl AgentControl {
             }
             return;
         }
-        if let Some(tab) = &tab {
-            room_feeds::bind(&tab.tab_id, &room.id, &member.id);
-        }
-        let look = {
+        let (look, tab) = {
             let mut mem = self.mem();
+            let tab = tab_now();
             let run = mem
                 .room_runs
                 .runs
@@ -1178,10 +1217,17 @@ impl AgentControl {
                     found: true,
                     ..waiting_run(now)
                 });
-            let look = look(run, tab.as_ref(), now);
+            let seen = RoomRun {
+                held,
+                ..run.clone()
+            };
+            let look = look(&seen, tab.as_ref(), now);
             run.held |= tab.is_some();
-            look
+            (look, tab)
         };
+        if let Some(tab) = &tab {
+            room_feeds::bind(&tab.tab_id, &room.id, &member.id);
+        }
         match (look, tab) {
             (Look::Lost(why), _) => {
                 self.room_end(ask, "failed", Some(why));
@@ -1408,7 +1454,7 @@ fn hand_over(
         .collect()
 }
 
-fn turn_of(member: &Member, at: &str) -> RoomTurn {
+pub(super) fn turn_of(member: &Member, at: &str) -> RoomTurn {
     RoomTurn {
         bot: member.id.clone(),
         name: member.name.clone(),

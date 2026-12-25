@@ -137,6 +137,7 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
         "botsShared" | "botsRoomPostTo" | "botsChanged" | "itemsV2Changed" => {
             return Ok(crate::hub::desktop::bots::notify(method, args));
         }
+        "botsReviewCharge" => return crate::hub::desktop::bots::charge_review(args),
         "sessionFatesChanged" => {
             crate::hub::desktop::sessions_changed();
             let wins = ctx.with(|p| {

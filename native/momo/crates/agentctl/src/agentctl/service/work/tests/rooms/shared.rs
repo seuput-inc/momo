@@ -16,7 +16,7 @@ impl Team {
     }
 
     /// Reads the feed of `host`, the paired computer `device`, as `me`.
-    async fn follows(&self, me: &str, device: &str, host: &Team) {
+    pub(super) async fn follows(&self, me: &str, device: &str, host: &Team) {
         let feed = host.feed_for(me).await;
         let told = self.control.bots_remote(&json!({
             "device": device, "name": device, "online": true, "feed": feed,
@@ -24,7 +24,7 @@ impl Team {
         assert_eq!(told["applied"], true);
     }
 
-    fn goes_offline(&self, device: &str) {
+    pub(super) fn goes_offline(&self, device: &str) {
         self.control
             .bots_remote(&json!({ "device": device, "name": device, "online": false }));
     }

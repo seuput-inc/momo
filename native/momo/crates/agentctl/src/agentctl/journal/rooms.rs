@@ -5,6 +5,9 @@
 //! A post records which members it asked to reply (`turns`) and how each one went. A member answers in a chat of its
 //! own for this room (`threads`), never its home chat; `seen` says up to which post that chat has been shown the room.
 //!
+//! A member's question to the owner goes to the group's leader first, as a post of that member (`review`). `reviews` says
+//! which questions the room has dealt with, in the same record as the posts: one write holds both, so none goes twice.
+//!
 //! The files of the owner's posts lie in `<userData>/room-files/<room>/<uuid>/<name>`, out of the upload store, whose
 //! files last a day; each goes with its post.
 
@@ -107,6 +110,42 @@ pub struct RoomMessage {
     /// The `seq` of the post its chain began with (its own for the owner's); 0 on a post from before chains.
     #[serde(skip_serializing_if = "is_none_seq")]
     pub root: u64,
+    /// The member's question to the owner that this post brings to the leader (`work/room_reviews.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<RoomReview>,
+}
+
+/// The question an item of the post's author waits on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RoomReview {
+    /// The item's id.
+    pub item: String,
+    pub number: u32,
+    /// The question's id (`ItemQuestion.id`).
+    pub question: u64,
+}
+
+/// What a room did with the questions of one item.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemReviews {
+    /// The newest question it dealt with, whether or not the leader got it. Only a newer one is new.
+    pub last: u64,
+    /// Those the leader got, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<u64>,
+}
+
+/// What a room did with the questions of one member.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemberReviews {
+    /// The leader (bot id) the member's questions go to since its baseline. Empty: what it asks when it is heard next
+    /// stays with the owner.
+    pub lead: String,
+    /// Per item id.
+    pub items: BTreeMap<String, ItemReviews>,
 }
 
 fn is_none_seq(value: &u64) -> bool {
@@ -135,6 +174,9 @@ pub struct RoomRecord {
     pub owner_seen: Option<u64>,
     /// Per member (bot id): its chat for this room, made on its first question on the computer the bot is on.
     pub threads: BTreeMap<String, String>,
+    /// Per member (bot id): its questions dealt with.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviews: BTreeMap<String, MemberReviews>,
 }
 
 impl RoomRecord {
@@ -218,11 +260,34 @@ impl RoomRecord {
             })
     }
 
+    /// Takes back the post `seq` that brings a member's question to the leader, which it never reached: the question is
+    /// as good as new, unless another bot leads by now.
+    pub fn take_back_review(&mut self, seq: u64) {
+        let at = self.messages.iter().position(|post| {
+            let mut turns = post.turns.iter();
+            post.seq == seq && post.review.is_some() && turns.all(|t| t.open() && !t.delivered)
+        });
+        let Some(at) = at else {
+            return;
+        };
+        let post = self.messages.remove(at);
+        let asked = post.review.unwrap_or_default();
+        if let Some(had) = self.reviews.get_mut(&post.author)
+            && let Some(item) = had.items.get_mut(&asked.item)
+        {
+            item.sent.retain(|sent| *sent != asked.question);
+            if item.last == asked.question && post.turns.iter().any(|turn| turn.bot == had.lead) {
+                item.last -= 1;
+            }
+        }
+    }
+
     /// Forgets what the room kept for a member that left; the group's leader falls to the first member left.
     pub fn drop_member(&mut self, bot: &str) {
         self.members.retain(|member| member != bot);
         self.seen.remove(bot);
         self.threads.remove(bot);
+        self.reviews.remove(bot);
         for turn in self.open_turns_mut(Some(bot)) {
             turn.state = "stopped".to_owned();
         }

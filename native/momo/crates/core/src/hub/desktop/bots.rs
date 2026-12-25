@@ -171,6 +171,22 @@ pub(super) fn reserve_requests(
     ))
 }
 
+/// `botsReviewCharge {device, room, item, question}`: a bot of this computer leads the group `room` and is asked about a
+/// question that `device`'s bot has for the owner. One request of that device's, once for one question.
+pub(crate) fn charge_review(args: &Value) -> R<Value> {
+    let svc = active().ok_or_else(Fault::cancelled)?;
+    let device = args["device"].as_str().unwrap_or_default();
+    let key = json!(["roomReview", args["room"], args["item"], args["question"]]);
+    let id = format!("bot:{}", momo_base::sha256_hex(key.to_string().as_bytes()));
+    match reserve(&svc.profile, device, &id, true) {
+        Ok(_) => Ok(json!({})),
+        Err(fault) if fault.code == "remote_limit_reached" => {
+            Ok(json!({ "refused": fault.message }))
+        }
+        Err(fault) => Err(fault),
+    }
+}
+
 /// The ledger's id for the work `request` starts, and whether the same id may come again. `asks`: how many of this
 /// computer's bots a post in one of its groups asks.
 fn reservation(request: &Value, wire: &str, asks: u64) -> Option<(String, bool)> {
