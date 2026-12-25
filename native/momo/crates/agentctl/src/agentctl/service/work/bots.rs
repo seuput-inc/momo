@@ -2698,7 +2698,8 @@ impl AgentControl {
             }
             // Other apps' bots on this computer an import can bring over: `{sources}`, not the state.
             "importSources" => {
-                let sources = bot_files::home_folder()
+                let sources = momo_base::private_profile::host_home()
+                    .filter(|home| home.is_absolute())
                     .map(|home| bot_files::import_sources(&home, &|name| std::env::var(name).ok()))
                     .unwrap_or_default();
                 return Ok(json!({ "sources": sources }));

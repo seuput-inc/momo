@@ -1850,9 +1850,11 @@ impl AccountRegistry {
             .unwrap_or_else(DiscoveryEnv::from_host)
     }
 
+    /// Where this computer's own sign-ins are looked up: never the person's from a private profile.
     pub(crate) fn effective_host_home(&self) -> Option<PathBuf> {
         self.host_home_override
             .clone()
+            .or_else(crate::private_profile::home)
             .or_else(detect_host_home_dir)
     }
 
@@ -2262,7 +2264,9 @@ impl AccountRegistry {
                     // A redirected app-data folder can even be on another drive. In
                     // that case reserve a per-account config name instead of ~/.omp.
                     let root = self
-                        .effective_host_home()
+                        .host_home_override
+                        .clone()
+                        .or_else(detect_host_home_dir)
                         .and_then(|home| dir.strip_prefix(home).ok())
                         .map(Path::to_path_buf)
                         .unwrap_or_else(|| PathBuf::from(".momo/accounts").join(rel));

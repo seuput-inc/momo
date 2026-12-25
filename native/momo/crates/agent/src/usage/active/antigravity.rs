@@ -377,7 +377,11 @@ pub(super) enum HostSignIn {
 
 /// Whether this computer's own agy has a stored sign-in to read with, without asking agy (which would open its
 /// browser): its token file, else its Keychain item.
-async fn host_signed_in() -> HostSignIn {
+pub(super) async fn host_signed_in() -> HostSignIn {
+    // agy finds both through the OS home and account, which a private profile shares with the person.
+    if crate::private_profile::home().is_some() {
+        return HostSignIn::Missing;
+    }
     let token_file = super::home_dir().is_some_and(|home| {
         home.join(".gemini")
             .join(crate::accounts::store::AGY_TOKEN)

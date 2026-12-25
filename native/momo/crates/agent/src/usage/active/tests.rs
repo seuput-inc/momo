@@ -2223,3 +2223,43 @@ async fn external_sign_in_file_update_auto_recovers_needs_auth_account() {
         .unwrap();
     assert_eq!(entry.state, UsageState::Ok);
 }
+
+/// The environment decides whose sign-ins are read, so the reads run in a child of this test. The host's Keychain items
+/// have one name for every profile: a private profile must not even ask for them.
+#[tokio::test]
+async fn a_private_profile_reads_usage_through_none_of_the_hosts_sign_ins() {
+    const CHILD: &str = "MOMO_TEST_PRIVATE_USAGE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let own = crate::private_profile::home().unwrap();
+        assert_eq!(super::home_dir(), Some(own.clone()));
+        assert_eq!(
+            crate::agent::backends::codex_cli::codex_home(&Default::default()),
+            Some(own.join(".codex"))
+        );
+        assert!(super::claude_oauth::keychain_services(None).is_empty());
+        assert_eq!(
+            antigravity::host_signed_in().await,
+            antigravity::HostSignIn::Missing
+        );
+        return;
+    }
+    let (person, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let token = person
+        .path()
+        .join(".gemini")
+        .join(crate::accounts::store::AGY_TOKEN);
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(&token, "{}").unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(std::thread::current().name().unwrap())
+        .env(CHILD, "1")
+        .env("HOME", person.path())
+        .env("USERPROFILE", person.path())
+        .env(crate::private_profile::HOME_ENV, profile.path())
+        .env_remove("CODEX_HOME")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && out.contains("1 passed"), "{out}");
+}

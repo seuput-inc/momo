@@ -194,6 +194,8 @@ function testEnv(): Record<string, string> {
 		LOCALAPPDATA: join(home, "AppData", "Local"),
 		MOMO_HEADLESS: "1",
 		MOMO_TEST_USER_DATA_DIR: profile,
+		// The seeded conversation is in this home's `.omp`, which a profile without a named home never reads.
+		MOMO_TEST_MOMO_HOME: home,
 		MOMO_OMP: join(home, "no-omp.cmd"),
 		MOMO_TEST_INSTALLER: join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"),
 		OMP_MOVE_LOG: setupLog,

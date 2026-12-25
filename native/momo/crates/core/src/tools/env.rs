@@ -18,9 +18,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use momo_shellenv::LoginShellEnv;
 use serde::Deserialize;
 
 use super::setup::paths::{managed_bin_dirs, managed_git_root};
@@ -420,7 +421,10 @@ fn compute(
     let mut env = with_managed_tools(process, place, registry.as_deref(), windows, |dir| {
         Path::new(dir).exists()
     });
-    let probed = momo_shellenv::login_shell_env();
+    let probed = profile_probe(
+        momo_shellenv::login_shell_env(),
+        momo_base::private_profile::home().is_some(),
+    );
     if detect {
         let path = env.get("PATH").map_or("", String::as_str);
         let path = momo_shellenv::spawn_path_with(path, &probed, windows);
@@ -431,6 +435,18 @@ fn compute(
         env.extend(hidden);
     }
     env
+}
+
+/// What the login shell exports, without the person's sign-ins in a private profile: the spawn overlay fills in every
+/// variable the core lacks, so it would bring back what the shell left out.
+fn profile_probe(probed: Arc<LoginShellEnv>, private: bool) -> Arc<LoginShellEnv> {
+    if !private {
+        return probed;
+    }
+    let mut kept = LoginShellEnv::clone(&probed);
+    kept.env
+        .retain(|key, _| !momo_base::ambient_auth::is_ambient_auth_env_key(key));
+    Arc::new(kept)
 }
 
 /// The real Program Files folders [`HIDE_SYSTEM_GIT`] names, the empty ones left out.
@@ -585,6 +601,47 @@ mod tests {
                 ("GIT_INSTALL_ROOT", "C:\\t\\git"),
                 ("PATH", "/usr/bin")
             ])
+        );
+    }
+
+    #[test]
+    fn a_private_profile_spawns_without_the_login_shells_sign_ins() {
+        let pairs = |list: &[(&str, &str)]| -> BTreeMap<String, String> {
+            list.iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let probed = Arc::new(LoginShellEnv {
+            env: pairs(&[
+                ("ANTHROPIC_API_KEY", "key"),
+                ("CODEX_HOME", "/Users/a/.codex-work"),
+                ("CLAUDE_CONFIG_DIR", "/Users/a/.claude-work"),
+                ("GOPATH", "/Users/a/go"),
+            ]),
+            path: Some("/usr/bin".to_owned()),
+            editor: None,
+        });
+        let process = pairs(&[("PATH", "/usr/bin")]);
+        let spawned = |private| {
+            momo_shellenv::spawn_env_overlay(
+                &process,
+                &profile_probe(Arc::clone(&probed), private),
+                false,
+                false,
+            )
+            .into_keys()
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(spawned(true), ["GOPATH", "PATH"]);
+        assert_eq!(
+            spawned(false),
+            [
+                "ANTHROPIC_API_KEY",
+                "CLAUDE_CONFIG_DIR",
+                "CODEX_HOME",
+                "GOPATH",
+                "PATH"
+            ]
         );
     }
 

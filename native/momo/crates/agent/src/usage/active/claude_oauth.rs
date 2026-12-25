@@ -205,10 +205,14 @@ fn decode_hex_utf8(hex: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Keychain service names Claude Code uses for `config_dir` (raw and canonicalized spellings).
+/// Keychain service names Claude Code uses for `config_dir` (raw and canonicalized spellings). The host's own item has
+/// one name for every profile, so a private profile has none.
 pub fn keychain_services(config_dir: Option<&Path>) -> Vec<String> {
     let Some(dir) = config_dir else {
-        return vec![KEYCHAIN_SERVICE.to_owned()];
+        return match crate::private_profile::home() {
+            Some(_) => Vec::new(),
+            None => vec![KEYCHAIN_SERVICE.to_owned()],
+        };
     };
     let mut spellings = vec![dir.to_path_buf()];
     if let Ok(canonical) = std::fs::canonicalize(dir)
