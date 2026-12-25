@@ -11,13 +11,7 @@ import { useModelStore } from "../stores/model";
 import { useOutputStyleStore } from "../stores/output-style";
 import { refreshPluginUi } from "../stores/plugin-ui";
 import { type SessionStore, useSessionStore } from "../stores/session";
-import {
-	activeTabCommand,
-	focusedSessionRuntime,
-	sessionRuntime,
-	sessionRuntimeStore,
-	withSessionRuntime,
-} from "../stores/session-runtime-context";
+import { activeTabCommand, focusedSessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
 import { useSettingsStore } from "../stores/settings";
 import { askSidebar } from "../stores/sidebar-request";
 import { useTabsStore } from "../stores/tabs";
@@ -45,6 +39,7 @@ import {
 	isPluginActivationOriginActive,
 } from "./plugin-activation";
 import { runInTerminal } from "./run-in-terminal";
+import { focusedRpc, restartSidecarFromGui, retryFailedTurn, runSessionCommand } from "./session-commands";
 import { closeActiveTab, closeOtherTabs } from "./tab-close";
 import { createTabRpc, type TabRpc } from "./tab-rpc";
 import { copyTodosToClipboard, dumpTranscriptToClipboard, exportTodos, importTodosFromFile } from "./transcript-copy";
@@ -206,62 +201,6 @@ const p = (text: string, argUsage?: string): CommandAffordance => ({ kind: "prom
  */
 const keyOf = (name: string): string =>
 	name.replace(/-(\w)/g, (_hyphen, ch: string) => ch.toUpperCase()).replace(/ /g, ".");
-
-/** RPC client bound to the focused tab runtime, falling back to `window.omp.rpc`. */
-const focusedRpc = (): TabRpc => {
-	const runtime = focusedSessionRuntime();
-	return runtime ? createTabRpc(runtime.command) : window.omp.rpc;
-};
-
-/**
- * Runtime toggle applier (mirrors SettingsWindow's apply* pattern): toast on
- * RPC failure, otherwise apply the returned state to the owning store so the
- * UI reflects the server truth immediately instead of waiting for a push.
- */
-export async function runSessionCommand(
-	promise: Promise<RpcResponse>,
-	title: string,
-	apply?: (data: unknown) => void,
-): Promise<void> {
-	const runtime = focusedSessionRuntime();
-	const sessionId = useSessionStore.getState().sessionId;
-	try {
-		const res = await promise;
-		if (!res.success) {
-			toastError({ title, error: res });
-			return;
-		}
-		if (!apply) return;
-		if (runtime) {
-			if (
-				sessionRuntime(runtime.tabId) !== runtime ||
-				sessionRuntimeStore<SessionStore>(runtime.tabId, "session")?.getState().sessionId !== sessionId
-			)
-				return;
-			withSessionRuntime(runtime.tabId, () => apply(res.data));
-		} else if (useSessionStore.getState().sessionId === sessionId) apply(res.data);
-	} catch (cause) {
-		toastError({ title, error: cause });
-	}
-}
-
-/** Restart the focused tab's sidecar without interrupting an active turn. */
-export async function restartSidecarFromGui(): Promise<void> {
-	const runtime = focusedSessionRuntime();
-	const session = runtime
-		? sessionRuntimeStore<SessionStore>(runtime.tabId, "session")?.getState()
-		: useSessionStore.getState();
-	if (session?.isStreaming || session?.isCompacting) {
-		toast({ variant: "warning", message: translate("sessionSwitch.busyBlocked") });
-		return;
-	}
-	try {
-		await window.omp.sidecar.restart({ tabId: runtime?.tabId, sessionPath: session?.sessionFile ?? undefined });
-		toast({ variant: "info", message: translate("settings.launch.restarting") });
-	} catch (cause) {
-		toastError({ title: translate("app.actionFailed"), error: cause });
-	}
-}
 
 type EntryMeta = {
 	label?: string;
@@ -1278,19 +1217,6 @@ async function forgeTtsrRule(complaint?: string): Promise<void> {
 		toast({ variant: "success", message: translate("omfg.saved", { path: data.savedPath ?? "" }) });
 	} else {
 		toast({ variant: "info", message: translate(data?.state === "rejected" ? "omfg.rejected" : "omfg.aborted") });
-	}
-}
-
-export async function retryFailedTurn(rpc: TabRpc): Promise<void> {
-	const response = await rpc.retry();
-	if (!response.success) throw new Error(response.error);
-	const data = response.data as { retried?: boolean } | undefined;
-	if (!data?.retried) {
-		toast({
-			variant: "warning",
-			title: translate("palette.retryNothing"),
-			message: translate("palette.retryNothingDesc"),
-		});
 	}
 }
 

@@ -1,12 +1,17 @@
 import { z } from "zod/mini";
-import { BackendIdSchema } from "./agent-backends";
+import { BackendIdSchema } from "./agent-backends-schema";
 import {
 	BOT_WORKER_ORIGINS,
 	type BotsState,
 	type BotWorker,
+	ITEM_EVENT_ACTORS,
+	ITEM_EVENT_KINDS,
 	ITEM_EVIDENCE_SOURCES,
 	ITEM_EVIDENCE_STATUSES,
+	ITEM_LINK_KINDS,
+	ITEM_LINK_STATES,
 	ITEM_STATUSES,
+	ITEMS_LINKED_MAX,
 	type Item,
 	linkedWorkerIndex,
 	type RemoteBots,
@@ -65,7 +70,6 @@ export const ItemChangeResultSchema = z.union([
 		}),
 	}),
 ]);
-export const ITEMS_LINKED_MAX = 128;
 const sessionKey = boundedKey(32768);
 const protocol = z.literal(2);
 const cursorFields = { at: z.int(), number };
@@ -160,10 +164,10 @@ const fields = {
 	projectDevice: optionalText,
 };
 const link = z.object({
-	kind: z.enum(["session", "pr", "url", "file", "schedule"]),
+	kind: z.enum(ITEM_LINK_KINDS),
 	ref: text,
 	title: optionalText,
-	state: z.optional(z.enum(["working", "waiting", "done", "failed", "stopped", "gone"])),
+	state: z.optional(z.enum(ITEM_LINK_STATES)),
 });
 const evidence = z.object({
 	report: text,
@@ -188,21 +192,8 @@ const details = z.object({
 const event = z.object({
 	id: positive,
 	at: text,
-	actor: z.enum(["bot", "owner"]),
-	kind: z.enum([
-		"made",
-		"edited",
-		"status",
-		"commented",
-		"asked",
-		"answered",
-		"withdrawn",
-		"self_decided",
-		"linked",
-		"snoozed",
-		"unsnoozed",
-		"worker",
-	]),
+	actor: z.enum(ITEM_EVENT_ACTORS),
+	kind: z.enum(ITEM_EVENT_KINDS),
 	text: optionalText,
 	from: optionalText,
 	note: optionalText,

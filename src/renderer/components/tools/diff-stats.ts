@@ -2,7 +2,7 @@ import { resultDetails, resultText } from "../../lib/format";
 import { asNonEmptyString, asRecord, asString } from "../../lib/wire-value";
 import { xdevWriteTarget } from "../../lib/xdev";
 import { editRawInput, editTextPair, hasUriScheme, replacementEdit } from "./edit-args";
-import { parseChangeGroups } from "./renderers/AstEditRenderer";
+import { parseChangeGroups } from "./renderers/ast-change-groups";
 
 export interface DiffStats {
 	added: number;

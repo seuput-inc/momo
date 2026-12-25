@@ -28,7 +28,6 @@ import { useWorkspaceRecency } from "./hooks/use-workspace-recency";
 import { startAgentAppEvents } from "./lib/agent-app";
 import { subscribeBridgeHealth } from "./lib/bridge-health";
 import { lazyChunk, loadChunk } from "./lib/chunk-load";
-import { restartSidecarFromGui, retryFailedTurn, runSessionCommand } from "./lib/command-registry";
 import { loadDeferredChunk } from "./lib/deferred-chunk";
 import { subscribeDiskFull } from "./lib/disk-full";
 import { hydrateDisplayPreferences, readDisplayPreference, setDisplayPreference } from "./lib/display-preferences";
@@ -48,9 +47,9 @@ import { subscribeOmpUpdated } from "./lib/omp-update";
 import { loadOnDemandDialogs } from "./lib/on-demand-dialogs";
 import { installOutboxDelivery } from "./lib/outbox-delivery";
 import { type PaneDirection, paneInDirection, renderedPaneBoxes } from "./lib/pane-focus";
-import { watchPluginActivation } from "./lib/plugin-activation";
 import { useProjectNames } from "./lib/project-origin";
 import { handleRegionKey } from "./lib/region-cycle";
+import { restartSidecarFromGui, retryFailedTurn, runSessionCommand } from "./lib/session-commands";
 import { combinedTitle, sessionTitleParts } from "./lib/session-title";
 import { writeSidebarVisible } from "./lib/sidebar-memory";
 import { focusStripAt, stepStrip } from "./lib/strip-tabs";
@@ -582,8 +581,22 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 	);
 
 	// Restart-required plugin installs queue while a run is in flight; restart
-	// the active sidecar (resuming its session) once the run settles.
-	useEffect(() => watchPluginActivation(), []);
+	// the active sidecar (resuming its session) once the run settles. Only a plugin change queues one, from views that
+	// load later still, so the watch starts in the first idle moment.
+	useEffect(() => {
+		let stop: (() => void) | undefined;
+		const cancel = loadDeferredChunk({
+			load: () => loadChunk(() => import("./lib/plugin-activation")),
+			onLoaded: ({ watchPluginActivation }) => {
+				stop = watchPluginActivation();
+			},
+			start: "idle",
+		});
+		return () => {
+			cancel();
+			stop?.();
+		};
+	}, []);
 
 	// Plugin themes are session-scoped: refresh only when the selected tab is
 	// both routed and ready. Route settlement and sidecar readiness can arrive

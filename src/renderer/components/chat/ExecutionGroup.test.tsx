@@ -1,11 +1,12 @@
 import { parseHTML } from "linkedom";
 import { act, type ReactNode, useState } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { useMessagesStore } from "../../stores/messages";
 import { useSubagentsStore } from "../../stores/subagents";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../stores/tools";
+import { preloadOccasionalRenderers } from "../tools";
 import { resolveWorkGroup } from "./work/WorkStatus";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -17,6 +18,8 @@ Object.assign(globalThis as Record<string, unknown>, {
 	Node,
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
+
+beforeAll(() => preloadOccasionalRenderers());
 
 let frameId = 0;
 const frames = new Map<number, FrameRequestCallback>();

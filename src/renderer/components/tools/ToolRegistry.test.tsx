@@ -2,11 +2,11 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { getToolRenderer, getToolSummary } from "./index";
+import { getToolRenderer, getToolSummary, preloadOccasionalRenderers } from "./index";
 import { GenericRenderer } from "./renderers/GenericRenderer";
 import { ToolCard } from "./ToolCard";
 
@@ -19,6 +19,9 @@ globals.HTMLElement = HTMLElement;
 globals.Element = Element;
 globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
+
+// A card opened in the first moment waits for these (FileChangePlaceholder.test.tsx reads that window).
+beforeAll(() => preloadOccasionalRenderers());
 
 /** Canonical names from the sidecar's `tools/builtin-names.ts`, plus the
  *  CustomTools the same session registers (`generate_image`, `tts`). */

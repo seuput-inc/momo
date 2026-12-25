@@ -8,16 +8,20 @@
  * transcript/context bar reflect the mutation.
  */
 
-import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, type Mock, vi } from "vitest";
 import type { AvailableCommand, RpcResponse } from "../../shared/rpc-types";
 import { useSessionStore } from "../stores/session";
 import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { routeCommands } from "../test-support/route-commands";
+import { loadCommandMenu } from "./command-menu";
 import { withGuiCommands } from "./command-registry";
 import { compactRequest, planComposerSubmit, settleComposerResponse } from "./composer-submit";
 import { translate } from "./i18n";
+
+// The composer loads the registry before it sends a `/` message (use-composer-submit.ts).
+beforeAll(() => loadCommandMenu());
 
 function success(data: unknown): RpcResponse {
 	return { type: "response", command: "test", success: true, data };

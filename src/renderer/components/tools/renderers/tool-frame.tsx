@@ -96,11 +96,14 @@ export function parseCfgUrl(url: string, stripSave = false): { path: string; sav
 	return { path: segments.join("."), save };
 }
 
-/** Keep tool headers eager. Load the body at idle or when an expanded row or live preview needs it. */
+/**
+ * Keep tool headers eager. Load the body at idle or when an expanded row or live preview needs it; `preload` loads it
+ * now (a test that renders one at once).
+ */
 export function idleRenderer<P extends ToolRendererProps>(
 	load: () => Promise<ComponentType<P>>,
 	Placeholder?: ComponentType<P>,
-): ComponentType<P> {
+): ComponentType<P> & { preload: () => Promise<unknown> } {
 	let loaded: ComponentType<P> | undefined;
 	const preload = async () => {
 		loaded = await load();
@@ -109,7 +112,7 @@ export function idleRenderer<P extends ToolRendererProps>(
 	const Lazy = lazyChunk(preload);
 	if (typeof window !== "undefined") whenIdle(() => void preload().catch(() => {}), 2000);
 
-	return function ToolBody(props: P) {
+	function ToolBody(props: P) {
 		// Pick once per mount, as in PanelViewSlot. Switching a cold row to the loaded
 		// component on its next update would remount the list and lose its scroll.
 		const [Body] = useState(() => loaded ?? Lazy);
@@ -118,7 +121,8 @@ export function idleRenderer<P extends ToolRendererProps>(
 				<Body {...props} />
 			</Suspense>
 		);
-	};
+	}
+	return Object.assign(ToolBody, { preload });
 }
 
 /** Standard tool renderer header row: icon, label/target, optional trailing badges. */

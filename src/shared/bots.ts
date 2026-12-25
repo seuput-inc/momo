@@ -240,7 +240,11 @@ export const ITEM_WAIT_MAX = 200;
 /** A comment or an answer, at most. */
 export const ITEM_TEXT_MAX = 8_000;
 
-export type ItemLinkKind = "session" | "pr" | "url" | "file" | "schedule";
+export const ITEM_LINK_KINDS = ["session", "pr", "url", "file", "schedule"] as const;
+export type ItemLinkKind = (typeof ITEM_LINK_KINDS)[number];
+export const ITEM_LINK_STATES = ["working", "waiting", "done", "failed", "stopped", "gone"] as const;
+/** Sessions one `itemsLinked` request may name. */
+export const ITEMS_LINKED_MAX = 128;
 
 export interface ItemLink {
 	kind: ItemLinkKind;
@@ -248,7 +252,7 @@ export interface ItemLink {
 	ref: string;
 	title?: string;
 	/** A linked session's state as read now (sessions only). */
-	state?: "working" | "waiting" | "done" | "failed" | "stopped" | "gone";
+	state?: (typeof ITEM_LINK_STATES)[number];
 }
 
 export const ITEM_EVIDENCE_SOURCES = ["worker", "review", "check"] as const;
@@ -267,24 +271,28 @@ export interface ItemEvidence {
 	run?: string;
 }
 
+export const ITEM_EVENT_ACTORS = ["bot", "owner"] as const;
+export const ITEM_EVENT_KINDS = [
+	"made",
+	"edited",
+	"status",
+	"commented",
+	"asked",
+	"answered",
+	"withdrawn",
+	"self_decided",
+	"linked",
+	"snoozed",
+	"unsnoozed",
+	"worker",
+] as const;
+
 export interface ItemEvent {
 	/** Counted across all items: what an item's question, an answer and a bot's seen mark name. */
 	id: number;
 	at: string;
-	actor: "bot" | "owner";
-	kind:
-		| "made"
-		| "edited"
-		| "status"
-		| "commented"
-		| "asked"
-		| "answered"
-		| "withdrawn"
-		| "self_decided"
-		| "linked"
-		| "snoozed"
-		| "unsnoozed"
-		| "worker";
+	actor: (typeof ITEM_EVENT_ACTORS)[number];
+	kind: (typeof ITEM_EVENT_KINDS)[number];
 	/** A comment's, an ask's or an answer's words; a status's new status; a link's ref; a snooze's time; `made`: its status. */
 	text?: string;
 	/** `status`: the status it left, and why (what it waits on, a close note). */

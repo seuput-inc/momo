@@ -7,9 +7,9 @@
  * stay read-only in Rich view. Nothing interprets HTML or follows links.
  */
 import type { Nodes, PhrasingContent, Root, RootContent } from "mdast";
-import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { remarkGfm } from "../../../lib/remark-parse-syntax";
 
 export type RunKind = "text" | "heading" | "cell" | "code";
 

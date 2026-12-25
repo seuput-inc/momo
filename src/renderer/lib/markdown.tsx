@@ -28,8 +28,6 @@ import {
 } from "react";
 import ReactMarkdown, { type Components, defaultUrlTransform, type ExtraProps, type Options } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import { filesTabDevice } from "../../shared/ipc-types";
 import { CodeBlock as SharedCodeBlock, StreamingCodeBlock } from "../components/chat/CodeBlock";
 import { LinkPeek } from "../components/chat/LinkPeek";
@@ -77,6 +75,7 @@ import { remarkHtmlAsText } from "./remark-html-text";
 import { remarkLatexMath } from "./remark-latex-math";
 import { remarkListItemNumbers } from "./remark-list-item-numbers";
 import { remarkLocalImage } from "./remark-local-image";
+import { remarkGfm, remarkMath } from "./remark-parse-syntax";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
 import { openFenceStart } from "./streaming-markdown";
 import { useTabRpc } from "./tab-rpc";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type BackendId, BackendIdSchema, backendKey, backendMeta, ResumeHandleSchema } from "./agent-backends";
+import { type BackendId, backendKey, backendMeta } from "./agent-backends";
+import { BackendIdSchema, ResumeHandleSchema } from "./agent-backends-schema";
 
 describe("agent-backends shared wire contract", () => {
 	it("round-trips every BackendId variant matching Rust serde adjacent tagging", () => {

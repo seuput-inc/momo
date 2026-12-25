@@ -11,26 +11,12 @@ import { useEffect, useState } from "react";
 import type { CompactionPoint, CompactionPointsResult } from "../../shared/rpc-types";
 import { useSessionStore } from "../stores/session";
 import { formatTokens } from "./format";
-import { z } from "./rpc-schema";
 import { useTabRpc } from "./tab-rpc";
 
 export const MODEL_THRESHOLDS_PATH = "compaction.modelThresholds";
 
 /** A persisted entry: a positive token count, or a percentage string like `"80%"`. */
 export type CompactionLimit = number | string;
-
-export const compactionLimitsSchema = z.object({
-	rows: z.array(z.object({ key: z.string(), value: z.union([z.number(), z.string()]), text: z.string() })),
-});
-
-export const compactionLimitCommitSchema = z.discriminatedUnion("ok", [
-	z.object({ ok: z.literal(true), value: z.union([z.number(), z.string()]) }),
-	z.object({
-		ok: z.literal(false),
-		modelError: z.optional(z.enum(["empty", "star", "shape"])),
-		limitError: z.optional(z.enum(["percent", "invalid"])),
-	}),
-]);
 
 /** "Compacts at" text: `160.0k · 80%`, `90.0k`, or null when auto-compaction is off for the model. */
 export function compactionPointValue(point: CompactionPoint, options?: { trimZero?: boolean }): string | null {
@@ -40,19 +26,26 @@ export function compactionPointValue(point: CompactionPoint, options?: { trimZer
 		: formatTokens(point.tokens, options);
 }
 
-const pointSchema = z.object({
-	tokens: z.optional(z.number()),
-	percent: z.optional(z.number()),
-	source: z.string(),
-	draft: z.optional(z.string()),
-});
-
-const pointsSchema = z.object({
-	models: z.array(z.object({ selector: z.string(), point: pointSchema })),
-	roles: z.array(z.object({ role: z.string(), selector: z.string(), autoSelected: z.boolean(), point: pointSchema })),
-});
-
-const settingsValuesSchema = z.object({ values: z.record(z.string(), z.unknown()) });
+// By hand: the composer's context popover reads this on the first screen, which carries no zod.
+const isPoint = (value: CompactionPoint | undefined): boolean =>
+	typeof value?.source === "string" &&
+	[value.tokens, value.percent].every(part => part === undefined || Number.isFinite(part)) &&
+	(value.draft === undefined || typeof value.draft === "string");
+function pointsOf(data: unknown): CompactionPointsResult | undefined {
+	const result = data as Partial<CompactionPointsResult> | null;
+	const known =
+		Array.isArray(result?.models) &&
+		Array.isArray(result.roles) &&
+		result.models.every(entry => typeof entry?.selector === "string" && isPoint(entry.point)) &&
+		result.roles.every(
+			entry =>
+				typeof entry?.role === "string" &&
+				typeof entry.selector === "string" &&
+				typeof entry.autoSelected === "boolean" &&
+				isPoint(entry.point),
+		);
+	return known ? (result as CompactionPointsResult) : undefined;
+}
 
 export interface CompactionPoints {
 	bySelector: ReadonlyMap<string, CompactionPoint>;
@@ -78,19 +71,19 @@ export function useCompactionPoints(active = true, selector?: string | null): Co
 			const current = ++version;
 			try {
 				const settings = await tabRpc.getSettings([MODEL_THRESHOLDS_PATH]);
-				const values = settings.success ? settingsValuesSchema.safeParse(settings.data) : undefined;
+				const values = settings.success ? (settings.data as { values?: object } | null)?.values : undefined;
 				if (current !== version) return;
-				if (!values?.success || !Object.hasOwn(values.data.values, MODEL_THRESHOLDS_PATH)) {
+				if (!values || !Object.hasOwn(values, MODEL_THRESHOLDS_PATH)) {
 					setPoints(null);
 					return;
 				}
 				const res = await tabRpc.getCompactionPoints(selector);
 				if (current !== version) return;
-				const parsed = res.success ? pointsSchema.safeParse(res.data) : undefined;
-				if (!parsed?.success) return;
+				const known = res.success ? pointsOf(res.data) : undefined;
+				if (!known) return;
 				setPoints({
-					bySelector: new Map(parsed.data.models.map(entry => [entry.selector, entry.point])),
-					byRole: new Map(parsed.data.roles.map(entry => [entry.role, entry])),
+					bySelector: new Map(known.models.map(entry => [entry.selector, entry.point])),
+					byRole: new Map(known.roles.map(entry => [entry.role, entry])),
 				});
 			} catch {
 				// Display-only: the last points (or none) stay; the next config_update retries.

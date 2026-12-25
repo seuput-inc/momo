@@ -13,13 +13,8 @@
 
 import { Plus, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import {
-	type CompactionLimit,
-	compactionLimitCommitSchema,
-	compactionLimitsSchema,
-	MODEL_THRESHOLDS_PATH,
-	useCompactionPoints,
-} from "../../lib/compaction-limits";
+import { type CompactionLimit, MODEL_THRESHOLDS_PATH, useCompactionPoints } from "../../lib/compaction-limits";
+import { compactionLimitCommitSchema, compactionLimitsSchema } from "../../lib/compaction-limits-schema";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { toastError } from "../../stores/toast";
