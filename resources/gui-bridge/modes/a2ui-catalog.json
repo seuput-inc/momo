@@ -3,9 +3,9 @@
 	"$id": "https://github.com/seuput-inc/momo/a2ui/v1",
 	"protocolVersion": "1.0",
 	"title": "Momo A2UI catalog",
-	"description": "The components and functions Momo draws with its own controls. Derived from the A2UI basic catalog v1 (https://github.com/a2ui-project/a2ui, catalogs/basic/v1/catalog.json, Copyright 2025 Google LLC, Apache-2.0). Modified by SeuPut: no Video or AudioPlayer, Image.url is a literal string, TextField has no obscured variant; Chart, Badge, Progress, Stat, Table, Code, Callout, Model3D, Diagram, Media, File and Diff added.",
+	"description": "The components and functions Momo draws with its own controls. Derived from the A2UI basic catalog v1 (https://github.com/a2ui-project/a2ui, catalogs/basic/v1/catalog.json, Copyright 2025 Google LLC, Apache-2.0). Modified by SeuPut: no Video or AudioPlayer, Image.url is a literal string, TextField has no obscured variant; Chart, Badge, Progress, Stat, Table, Code, Callout, Model3D, Diagram, Media, File, Diff, ImageCompare, Gallery, Accordion, KeyValue, Steps and FileTree added.",
 	"catalogId": "https://github.com/seuput-inc/momo/a2ui/v1",
-	"instructions": "Prefer momo_a2ui (a2ui in OMP) for static or structured visuals. Use Chart, Diagram, Media, File, Diff or Model3D. Use gui_visualize for pages, versioned previews or custom interactive HTML.\n\nUse Column, Row or the content component itself as root. Skip the outer Card. Use nested cards to distinguish individual items in a row or list.\n\n## Catalog Guidelines\n\n1. String Concatenation & Formatting: A2UI does not support binary operators like '+' or formatting symbols. To concatenate strings or dynamically inject data bindings into text, you must use the catalog function `formatString(value)` where the value string contains placeholders formatted as `${expression}`:\n   formatString(\"Hello ${/user/name}\")\n\n2. Strict Hierarchy: You must strictly adhere to the requested component nesting and hierarchy. If the prompt specifies that a component is 'inside' or 'contained in' another component, you MUST place it as a child of that specific component, not as a sibling or in a different container.\n\n3. Validation Checks: When components support validation checks, specify any custom error messages directly as the 'message' inside the check. Do NOT create separate text-display components to display validation errors.",
+	"instructions": "Prefer momo_a2ui (a2ui in OMP) for static or structured visuals. Use Chart, Diagram, Media, File, Diff or Model3D. Show before/after screenshots, or any two pictures to compare, in one ImageCompare instead of two Images. Use gui_visualize for pages, versioned previews or custom interactive HTML.\n\nUse Column, Row or the content component itself as root. Skip the outer Card. Use nested cards to distinguish individual items in a row or list.\n\n## Catalog Guidelines\n\n1. String Concatenation & Formatting: A2UI does not support binary operators like '+' or formatting symbols. To concatenate strings or dynamically inject data bindings into text, you must use the catalog function `formatString(value)` where the value string contains placeholders formatted as `${expression}`:\n   formatString(\"Hello ${/user/name}\")\n\n2. Strict Hierarchy: You must strictly adhere to the requested component nesting and hierarchy. If the prompt specifies that a component is 'inside' or 'contained in' another component, you MUST place it as a child of that specific component, not as a sibling or in a different container.\n\n3. Validation Checks: When components support validation checks, specify any custom error messages directly as the 'message' inside the check. Do NOT create separate text-display components to display validation errors.",
 	"components": {
 		"Text": {
 			"type": "object",
@@ -930,6 +930,22 @@
 					],
 					"default": "neutral"
 				},
+				"trend": {
+					"description": "Recent values, oldest first, drawn as a small line beside the figure: a literal array or a path to a number array in the data model.",
+					"oneOf": [
+						{
+							"type": "array",
+							"minItems": 2,
+							"maxItems": 120,
+							"items": {
+								"type": "number"
+							}
+						},
+						{
+							"$ref": "common_types.json#/$defs/DataBinding"
+						}
+					]
+				},
 				"weight": {
 					"$ref": "#/$defs/Weight"
 				}
@@ -1323,6 +1339,343 @@
 					]
 				}
 			}
+		},
+		"ImageCompare": {
+			"type": "object",
+			"description": "Two versions of one picture laid over each other with a divider the person drags: before on the left, after on the right. Use it for before/after screenshots instead of two Images.",
+			"properties": {
+				"component": {
+					"const": "ImageCompare"
+				},
+				"before": {
+					"type": "string",
+					"description": "The earlier picture: a literal local path, as in Image.url. A web address is not loaded."
+				},
+				"after": {
+					"type": "string",
+					"description": "The later picture, best with the same size and framing: a literal local path."
+				},
+				"beforeLabel": {
+					"$ref": "common_types.json#/$defs/DynamicString",
+					"description": "The mark on the left picture; \"Before\" in the person's language when left out."
+				},
+				"afterLabel": {
+					"$ref": "common_types.json#/$defs/DynamicString",
+					"description": "The mark on the right picture; \"After\" in the person's language when left out."
+				},
+				"initialPosition": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 100,
+					"default": 50,
+					"description": "Where the divider starts, in percent from the left."
+				},
+				"fit": {
+					"type": "string",
+					"enum": [
+						"contain",
+						"cover"
+					],
+					"default": "contain",
+					"description": "contain shows both pictures whole; cover fills the later picture's frame."
+				},
+				"caption": {
+					"$ref": "common_types.json#/$defs/DynamicString",
+					"description": "One short line under the pictures: what changed."
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"before",
+				"after"
+			]
+		},
+		"Gallery": {
+			"type": "object",
+			"description": "Several pictures with captions, as a grid of thumbnails or one large picture at a time. Each opens full size.",
+			"properties": {
+				"component": {
+					"const": "Gallery"
+				},
+				"images": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 24,
+					"description": "The pictures, in order.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"url": {
+								"type": "string",
+								"description": "A literal URL or file path, as in Image.url."
+							},
+							"caption": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "A short line under the picture, also its accessible name."
+							}
+						},
+						"required": [
+							"url"
+						],
+						"additionalProperties": false
+					}
+				},
+				"layout": {
+					"type": "string",
+					"enum": [
+						"grid",
+						"carousel"
+					],
+					"default": "grid",
+					"description": "grid shows them side by side; carousel shows one at a time."
+				},
+				"fit": {
+					"type": "string",
+					"enum": [
+						"contain",
+						"cover"
+					],
+					"default": "contain",
+					"description": "contain shows each picture whole; cover fills its tile."
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"images"
+			]
+		},
+		"Accordion": {
+			"type": "object",
+			"description": "Sections folded under their titles, for detail most people skip (logs, long lists, reasoning).",
+			"properties": {
+				"component": {
+					"const": "Accordion"
+				},
+				"items": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 20,
+					"description": "The sections, in order.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"title": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "The section's heading."
+							},
+							"child": {
+								"$ref": "common_types.json#/$defs/Child",
+								"description": "The ID of the component shown when it is open."
+							},
+							"badge": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "A short count or state beside the heading."
+							},
+							"tone": {
+								"type": "string",
+								"enum": [
+									"neutral",
+									"accent",
+									"success",
+									"warning",
+									"danger"
+								],
+								"default": "neutral",
+								"description": "The badge's colour."
+							},
+							"open": {
+								"type": "boolean",
+								"default": false,
+								"description": "Whether the section starts open."
+							}
+						},
+						"required": [
+							"title",
+							"child"
+						],
+						"additionalProperties": false
+					}
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"items"
+			]
+		},
+		"KeyValue": {
+			"type": "object",
+			"description": "Named values in dense rows: a version, a branch, a commit, settings. Use Table for several records.",
+			"properties": {
+				"component": {
+					"const": "KeyValue"
+				},
+				"items": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 60,
+					"description": "The pairs, in order.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"label": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "The name."
+							},
+							"value": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "The value as shown."
+							},
+							"tone": {
+								"type": "string",
+								"enum": [
+									"neutral",
+									"accent",
+									"success",
+									"warning",
+									"danger"
+								],
+								"description": "Draws the value as a badge of this colour, for a state."
+							},
+							"code": {
+								"type": "boolean",
+								"default": false,
+								"description": "Monospace, for a hash, a path or a command."
+							}
+						},
+						"required": [
+							"label",
+							"value"
+						],
+						"additionalProperties": false
+					}
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"items"
+			]
+		},
+		"Steps": {
+			"type": "object",
+			"description": "Steps or events in order down one line: a plan's progress, a deploy, an incident's history.",
+			"properties": {
+				"component": {
+					"const": "Steps"
+				},
+				"items": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 50,
+					"description": "The steps, first to last.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"title": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "What the step is."
+							},
+							"status": {
+								"type": "string",
+								"enum": [
+									"done",
+									"active",
+									"pending",
+									"error",
+									"skipped"
+								],
+								"default": "pending",
+								"description": "Where the step stands."
+							},
+							"detail": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "One or two lines under the title."
+							},
+							"time": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "When it happened or how long it took, as shown."
+							}
+						},
+						"required": [
+							"title"
+						],
+						"additionalProperties": false
+					}
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"items"
+			]
+		},
+		"FileTree": {
+			"type": "object",
+			"description": "Files as a tree of folders that fold, each with its change. The paths are labels; use File to preview one.",
+			"properties": {
+				"component": {
+					"const": "FileTree"
+				},
+				"files": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 300,
+					"description": "The files. Folders come from their paths.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"path": {
+								"type": "string",
+								"description": "The path with / between folders, relative to what the tree shows."
+							},
+							"status": {
+								"type": "string",
+								"enum": [
+									"added",
+									"modified",
+									"deleted",
+									"renamed",
+									"conflicted"
+								],
+								"description": "How the file changed."
+							},
+							"note": {
+								"$ref": "common_types.json#/$defs/DynamicString",
+								"description": "A short remark at the row's end, e.g. \"+12 −3\"."
+							}
+						},
+						"required": [
+							"path"
+						],
+						"additionalProperties": false
+					}
+				},
+				"collapsed": {
+					"type": "boolean",
+					"default": false,
+					"description": "Start with every folder folded."
+				},
+				"weight": {
+					"$ref": "#/$defs/Weight"
+				}
+			},
+			"required": [
+				"component",
+				"files"
+			]
 		}
 	},
 	"functions": {
@@ -1903,6 +2256,24 @@
 				},
 				{
 					"$ref": "#/components/Diff"
+				},
+				{
+					"$ref": "#/components/ImageCompare"
+				},
+				{
+					"$ref": "#/components/Gallery"
+				},
+				{
+					"$ref": "#/components/Accordion"
+				},
+				{
+					"$ref": "#/components/KeyValue"
+				},
+				{
+					"$ref": "#/components/Steps"
+				},
+				{
+					"$ref": "#/components/FileTree"
 				}
 			],
 			"discriminator": {

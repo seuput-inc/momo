@@ -1634,7 +1634,7 @@
     {
       "name": "gui_visualize",
       "label": "Visualize",
-      "description": "Show a page, SVG or image beside chat in Momo Preview.\nFor inline charts, diagrams, media, files, diffs and 3D use momo_a2ui (a2ui in OMP). open accepts target (.html, .svg or image in working directory, or HTTP(S) URL) or html. Reopening a file, URL or visual id adds a browsable version. Element or region comments and CSS variable edits arrive as the next message. check returns title and console errors. choose waits for a click on a data-choice element and returns its value. close removes the visual.",
+      "description": "Show a page, SVG or image beside chat in Momo Preview.\nFor inline charts, diagrams, before/after pictures, media, files, diffs and 3D use momo_a2ui (a2ui in OMP). open accepts target (.html, .svg or image in working directory, or HTTP(S) URL) or html. Reopening a file, URL or visual id adds a browsable version. Element or region comments and CSS variable edits arrive as the next message. check returns title and console errors. choose waits for a click on a data-choice element and returns its value. close removes the visual.",
       "parameters": {
         "type": "object",
         "properties": {

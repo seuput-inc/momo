@@ -28,7 +28,7 @@ import {
 	model3dHeight,
 	model3dRenderMode,
 } from "../../resources/gui-bridge/modes/a2ui-model3d-contracts";
-import { a2uiLocalPath } from "../../resources/gui-bridge/modes/a2ui-rich-contracts";
+import { a2uiLocalPath, IMAGE_COMPARE_MESSAGE } from "../../resources/gui-bridge/modes/a2ui-rich-contracts";
 import { A2UI_SCHEMA_PACKAGE_DIR, a2uiSchemaText, buildA2uiSchema } from "../../scripts/gen-a2ui-schema";
 
 /**
@@ -208,6 +208,28 @@ describe("an a2ui call", () => {
 		expect(check([create("s", [{ id: "root", component: "Diff", before: "", after: "" }])]).errors).toEqual([]);
 	});
 
+	it("compares only pictures it can read, and says why a web address is refused", () => {
+		const compare = (before: string) =>
+			check([create("c", [{ id: "root", component: "ImageCompare", before, after: "b.png" }])]).errors;
+		for (const url of ["/tmp/a b.png", "file:///tmp/a.png", "C:\\shots\\a.png", "./a.png", "../shots/a.png"]) {
+			expect(compare(url), url).toEqual([]);
+		}
+		for (const url of ["", "  ", "https://example.com/a.png", " HTTP://example.com/a.png", "//example.com/a.png"]) {
+			expect(compare(url), url).toEqual([
+				{
+					code: "VALIDATION_FAILED",
+					surfaceId: "c",
+					path: "/messages/0/createSurface/components/0/before",
+					message: IMAGE_COMPARE_MESSAGE,
+				},
+			]);
+		}
+		// A section's child is a reference like a tab's.
+		const accordion = { id: "root", component: "Accordion", items: [{ title: "Log", child: "log" }] };
+		expect(check([create("a", [accordion])]).errors[0].message).toContain('"log"');
+		expect(check([create("a", [accordion, text("log")])]).errors).toEqual([]);
+	});
+
 	it("takes a 3D model only as a model file, named by a literal url", () => {
 		const model = (url: unknown) => check([create("m", [{ id: "root", component: "Model3D", url }])]).errors;
 		for (const url of [
@@ -379,7 +401,7 @@ describe("the tool description", () => {
 		expect(preview.parameters.properties.action.enum).toEqual(["open", "check", "choose", "close"]);
 	});
 
-	it("names every component and keeps the interactive example and safety rules within 3,500 bytes", () => {
+	it("names every component and keeps the interactive example and safety rules within 3,900 bytes", () => {
 		const description = a2uiToolDescription();
 		for (const name of A2UI_COMPONENT_NAMES) expect(description).toContain(`${name}(`);
 		expect(description).toContain("Never request passwords or other secrets");
@@ -387,7 +409,7 @@ describe("the tool description", () => {
 		expect(description).toContain("sendDataModel");
 		const example = JSON.parse(description.split("\nExample: ")[1]);
 		expect(check(example)).toMatchObject({ errors: [], interactive: true });
-		expect(Buffer.byteLength(description)).toBeLessThanOrEqual(3_500);
+		expect(Buffer.byteLength(description)).toBeLessThanOrEqual(3_900);
 	});
 
 	it("says when to draw a surface instead of a markdown table, and keeps owner approvals on momo_item", () => {
@@ -408,11 +430,33 @@ describe("the tool description", () => {
 			"Diff",
 			"Model3D",
 			"ChoicePicker",
+			"ImageCompare",
+			"Gallery",
+			"Accordion",
+			"KeyValue",
+			"Steps",
+			"FileTree",
 		]) {
 			expect(A2UI_USE_HINT).toContain(`(${name}`);
 			expect(A2UI_COMPONENT_NAMES).toContain(name);
 		}
 		expect(A2UI_USE_HINT).toContain("momo_item");
+		expect(A2UI_USE_HINT).toContain(
+			"Compare two images (before/after screenshots) in one (ImageCompare) slider, never two Images.",
+		);
+	});
+
+	it("names an array entry's own fields and spells a repeated option list once", () => {
+		const description = a2uiToolDescription();
+		for (const line of [
+			"ImageCompare(before*,after*,beforeLabel,afterLabel,initialPosition,fit:contain|cover,caption)",
+			"Gallery(images*[url*,caption],layout:grid|carousel,fit:contain|cover)",
+			"Steps(items*[title*,status:done|active|pending|error|skipped,detail,time])",
+			"Tabs(tabs*[title*,child*])",
+			"Badge(label*,tone:neutral|accent|success|warning|danger);Progress(value*,max,label,tone);",
+		]) {
+			expect(description).toContain(line);
+		}
 	});
 
 	it("is the same hint momo_a2ui gives chats on other backends (agentctl service/a2ui.rs)", () => {
@@ -420,8 +464,9 @@ describe("the tool description", () => {
 		expect(rust).toContain(`pub const A2UI_USE_HINT: &str = ${JSON.stringify(A2UI_USE_HINT)};`);
 		// The 3D viewer's props in one line, and the same refusal text for a url that names no model file.
 		expect(a2uiToolDescription()).toContain(
-			"Model3D(url*, description, height, renderMode: pbr|unlit|wireframe|normals, wireframe, showGrid, showAxes, showBounds, showSkeleton, showStats, background: dark|light|checker, autoRotate, animation)",
+			"Model3D(url*,description,height,renderMode:pbr|unlit|wireframe|normals,wireframe,showGrid,showAxes,showBounds,showSkeleton,showStats,background:dark|light|checker,autoRotate,animation)",
 		);
+		expect(rust).toContain(`pub const IMAGE_COMPARE_MESSAGE: &str = ${JSON.stringify(IMAGE_COMPARE_MESSAGE)};`);
 		expect(rust).toContain(`pub const MODEL3D_URL_MESSAGE: &str = ${JSON.stringify(MODEL3D_URL_MESSAGE)};`);
 		expect(rust).toContain(
 			`pub const MODEL3D_FORMATS: [&str; ${MODEL3D_FORMATS.length}] = ${JSON.stringify(MODEL3D_FORMATS).replaceAll(",", ", ")};`,

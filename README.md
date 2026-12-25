@@ -34,7 +34,7 @@ Run **Claude Code**, **Codex**, **Antigravity**, **Direct API** and the optional
 ## Follow the work in chat
 
 - **Work Card** — Follow each step on a Manus-style vertical timeline. A single-line pill pairs the tool with its action. Expand an edit to review the diff in an inline drawer. By default, the collapsed card shows the latest three steps and a faded half-row of the previous step, updating as work progresses.
-- **Inline visuals** — Agents can combine 28 [A2UI components](resources/gui-bridge/modes/a2ui-catalog.json) directly in a reply, including `Diagram` (Mermaid or SVG), `Media`, `File`, `Diff`, `Chart`, `Table`, `Stat` and `Model3D`. Each visual sits in the conversation without an extra frame around the group.
+- **Inline visuals** — Agents can combine 34 [A2UI components](resources/gui-bridge/modes/a2ui-catalog.json) directly in a reply, including `Diagram` (Mermaid or SVG), `Media`, `File`, `Diff`, `Chart`, `Table`, `Stat`, `Model3D` and `ImageCompare`, a before/after slider. Each visual sits in the conversation without an extra frame around the group.
 - **Questions and bot cards** — Pick an option or type an answer in an A2UI prompt. Bot notes, handoffs and automation results share the same layout. Permission requests use a separate approval card.
 - **Attachments** — Pick, paste or drop a file to add a removable filename chip. Long paths stay out of the draft unless you type them. You can send a file on its own.
 

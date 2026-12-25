@@ -131,7 +131,7 @@ import { QrCode } from "../common/QrCode";
 import { SheetSurface } from "../common/Sheet";
 import { ToastCard } from "../common/Toast";
 import { TooltipBubble } from "../common/Tooltip";
-import { A2UI_SHOWCASE } from "./a2ui-showcase";
+import { A2UI_REPORT_SHOWCASE, A2UI_SHOWCASE } from "./a2ui-showcase";
 
 // ── Token inventory ─────────────────────────────────────────────────────────
 
@@ -1926,11 +1926,14 @@ export default function StyleGuide() {
 
 				<Section
 					id="a2ui"
-					intro="What an agent draws with the momo_a2ui tool: Badge, Progress, Stat, Table, Code and Callout beside Card, Tabs and Button, from one catalog."
+					intro="What an agent draws with the momo_a2ui tool: Badge, Progress, Stat, Table, Code and Callout beside Card, Tabs and Button, then a report of ImageCompare, KeyValue, Steps, Gallery, FileTree and Accordion."
 					title="A2UI system components"
 				>
 					<div className="max-w-3xl" data-styleguide-a2ui>
 						<A2uiSurface messages={A2UI_SHOWCASE} onAction={() => {}} />
+					</div>
+					<div className="mt-4 max-w-3xl" data-styleguide-a2ui-report>
+						<A2uiSurface messages={A2UI_REPORT_SHOWCASE} />
 					</div>
 				</Section>
 			</main>

@@ -1025,6 +1025,12 @@ mod tests {
             "Card",
             "Model3D",
             "ChoicePicker",
+            "ImageCompare",
+            "Gallery",
+            "Accordion",
+            "KeyValue",
+            "Steps",
+            "FileTree",
         ] {
             assert!(A2UI_USE_HINT.contains(&format!("({name}")), "{name}");
         }

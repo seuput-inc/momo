@@ -862,8 +862,9 @@ type ImageRead = { src: string; reduced: boolean } | false;
 type ImageReads = ReadonlyMap<string, ImageRead>;
 
 /** A snapshot can paint before the phone reconnects or the host binds the tab on its new link.
- * Keep successful pictures in place across either transition and retry only missing ones. */
-function useImageReads(paths: readonly string[], near: boolean): ImageReads {
+ * Keep successful pictures in place across either transition and retry only missing ones.
+ * A2UI's ImageCompare reads its two through it too. */
+export function useImageReads(paths: readonly string[], near: boolean): ImageReads {
 	const tabId = useRuntimeTabId();
 	const workspace = useWorkspaceAccess();
 	const ofTab = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device);
