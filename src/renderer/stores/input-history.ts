@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
-import { z } from "../lib/rpc-schema";
 import { reportRuntimeError } from "../lib/runtime-errors";
 import { focusedTabRpc, type TabRpc } from "../lib/tab-rpc";
 import { isSessionReplaced } from "./session-runtime-context";
@@ -34,11 +33,20 @@ export function filterHistory(entries: InputHistoryEntry[], query: string, limit
 		.slice(0, Math.max(0, limit));
 }
 
-const historySchema = z.array(z.object({ prompt: z.string(), created_at: z.number(), cwd: z.optional(z.string()) }));
+type Prompt = { prompt: string; cwd?: string };
+// Checked by hand: this store is on the first screen, which carries no zod (scripts/check-main-bundle.ts).
+function isPrompt(value: unknown): value is Prompt {
+	const entry = value as Partial<Prompt> | null;
+	return typeof entry?.prompt === "string" && (entry.cwd === undefined || typeof entry.cwd === "string");
+}
+
 function stockEntries(data: unknown, device?: string): InputHistoryEntry[] {
-	return historySchema
-		.parse(data)
-		.map(entry => ({ prompt: entry.prompt, ts: entry.created_at * 1000, cwd: entry.cwd, device }));
+	if (!Array.isArray(data)) throw new Error("Unexpected input history");
+	return data.map((entry: unknown) => {
+		if (!isPrompt(entry) || !("created_at" in entry) || !Number.isFinite(entry.created_at))
+			throw new Error("Unexpected input history entry");
+		return { prompt: entry.prompt, ts: Number(entry.created_at) * 1000, cwd: entry.cwd, device };
+	});
 }
 
 // Copy of stock's private `normalizePrompt` (pi-coding-agent session/history-storage.ts),
@@ -79,10 +87,8 @@ async function migratePrefs(rpc: TabRpc): Promise<void> {
 		const recent = new Set(stockEntries(recentResponse.data).map(entry => promptKey(entry.prompt)));
 		// Oldest first preserves the legacy newest-first order after stock upserts.
 		for (const item of [...raw].reverse()) {
-			const entry =
-				typeof item === "string"
-					? { prompt: item }
-					: z.object({ prompt: z.string(), cwd: z.optional(z.string()) }).safeParse(item).data;
+			const entry: Prompt | undefined =
+				typeof item === "string" ? { prompt: item } : isPrompt(item) ? item : undefined;
 			if (!entry?.prompt.trim() || (await stockHolds(rpc, entry.prompt, recent))) continue;
 			const result = await rpc.historyRecord(entry.prompt, entry.cwd);
 			if (!result.success) throw refusal(result);
@@ -164,7 +170,8 @@ export const useInputHistoryStore = create<InputHistoryStore>()((set, get) => ({
 				// The prompt was sent; the tab's runtime was replaced before the write's answer came back.
 				if (isSessionReplaced(response)) return;
 				if (!response.success) throw refusal(response);
-				const { skipped } = z.object({ skipped: z.boolean() }).parse(response.data);
+				const { skipped } = (response.data ?? {}) as { skipped?: unknown };
+				if (typeof skipped !== "boolean") throw new Error("Unexpected input history answer");
 				if (!skipped) {
 					set(state => ({
 						entries: state.entries.map(old => (old === entry ? { ...old, transient: false } : old)),

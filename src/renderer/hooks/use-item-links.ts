@@ -6,8 +6,8 @@
  * its title.
  */
 import { useEffect, useMemo, useState } from "react";
-import { type Bot, type BotWorker, linkedWorkerIndex, workerKey } from "../../shared/bots";
-import { ITEMS_LINKED_MAX, type ItemsV2Request } from "../../shared/items-v2";
+import { type Bot, type BotWorker, ITEMS_LINKED_MAX, linkedWorkerIndex, workerKey } from "../../shared/bots";
+import type { ItemsV2Request } from "../../shared/items-v2";
 import type { OpenedChildRow } from "../components/layout/work-board/opened-children";
 import { type ItemLink, linkedItemTitle, newestItemLink } from "../lib/item-links";
 import { botOfFolder, botOfSession, useBotsStore } from "../stores/bots";

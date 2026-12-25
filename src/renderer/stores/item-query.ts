@@ -1,6 +1,7 @@
-import { type ItemsV2Reply, type ItemsV2Request, parseItemsV2Reply } from "../../shared/items-v2";
+import type { ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
 import { snapshotNs, snapshots } from "../lib/snapshot-cache";
 import { itemCounts, itemEpoch, listedItem, listedItemByNumber, useBotsStore } from "./bots";
+import { cachedItemsReply } from "./cached-items";
 
 /** `questionHistory` is read whole by its page (`hooks/use-question-history.ts`). */
 type Query = Exclude<ItemsV2Request, { action: "itemsFeed" | "questionHistory" }>;
@@ -38,12 +39,7 @@ export function cachedItemQuery<R extends Query>(device: string | null, request:
 	if (request.action === "itemReceipt" || request.action === "itemsLive" || request.action === "botHome")
 		return undefined;
 	const saved = snapshots().read<unknown>("panel", snapshotNs(device), cacheKey(device, request))?.value;
-	if (saved === undefined) return;
-	try {
-		return parseItemsV2Reply(request, saved);
-	} catch {
-		return;
-	}
+	return cachedItemsReply(request, saved);
 }
 
 function revision(device: string | null, request: Query) {

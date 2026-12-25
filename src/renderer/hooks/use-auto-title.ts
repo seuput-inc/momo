@@ -9,7 +9,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RpcResponse } from "../../shared/rpc-types";
 import { inlineFailure } from "../lib/error-detail";
 import { translate } from "../lib/i18n";
-import { z } from "../lib/rpc-schema";
 
 export interface AutoTitle {
 	/** A request is running: the button shows a spinner and the editor stays put. */
@@ -21,17 +20,13 @@ export interface AutoTitle {
 	run(): Promise<string | null>;
 }
 
-/** `regenerate_session_title` response data (resources/gui-bridge/modes/auto-title-contracts.ts `TitleRegenerateResult`). */
-const regeneration = z.object({ title: z.nullable(z.string()), reason: z.optional(z.enum(["none", "superseded"])) });
-
 /** What a response holds: the saved title, or the localized sentence for why there is none. */
 export function regenerationOutcome(response: RpcResponse): { title: string } | { failure: string } {
 	if (!response.success) return { failure: inlineFailure(response, translate("titleAuto.failed")).message };
-	const data = regeneration.safeParse(response.data);
-	if (data.success && data.data.title) return { title: data.data.title };
-	return {
-		failure: translate(data.success && data.data.reason === "superseded" ? "titleAuto.superseded" : "titleAuto.none"),
-	};
+	// `TitleRegenerateResult` of resources/gui-bridge/modes/auto-title-contracts.ts, by hand: the first screen has no zod.
+	const { title, reason } = (response.data ?? {}) as { title?: unknown; reason?: unknown };
+	if (typeof title === "string" && title) return { title };
+	return { failure: translate(reason === "superseded" ? "titleAuto.superseded" : "titleAuto.none") };
 }
 
 export function useAutoTitle(regenerate: () => Promise<RpcResponse>): AutoTitle {

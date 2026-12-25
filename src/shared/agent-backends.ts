@@ -1,53 +1,26 @@
 /**
  * Shared contract for the 3-backend multi-agent Rust runtime (`crates/agent/src/agent/{types,registry}.rs`).
  *
- * Uses `zod/mini` so first-screen renderer bundles never pull classic Zod's authoring/JSON-Schema code.
- * Every field name and discriminated-union tag mirrors Rust serde serialization byte for byte.
+ * Every field name and discriminated-union tag mirrors Rust serde serialization byte for byte. The schemas are in
+ * `agent-backends-schema.ts`: this module is on the phone's first screen, which carries no zod.
  */
 
-import { z } from "zod/mini";
+import type { z } from "zod/mini";
+import type { BackendIdSchema, ResumeHandleSchema } from "./agent-backends-schema";
 
 export const BACKEND_KINDS = ["provider_cli", "omp", "direct_api"] as const;
-export const BackendKindSchema = z.enum(BACKEND_KINDS);
-export type BackendKind = z.infer<typeof BackendKindSchema>;
+export type BackendKind = (typeof BACKEND_KINDS)[number];
 
 export const PROVIDER_CLI_KINDS = ["claude_code", "codex", "antigravity", "generic_pty"] as const;
-export const ProviderCliKindSchema = z.enum(PROVIDER_CLI_KINDS);
 
 /**
  * Serde `#[serde(rename_all = "snake_case")]` wire values for Rust `DirectApiProvider`
  * (`Anthropic`, `OpenAi`, `Google`, `OpenRouter`, `OpenAiCompatible`).
  */
 export const DIRECT_API_PROVIDERS = ["anthropic", "open_ai", "google", "open_router", "open_ai_compatible"] as const;
-export const DirectApiProviderSchema = z.enum(DIRECT_API_PROVIDERS);
-export type DirectApiProvider = z.infer<typeof DirectApiProviderSchema>;
+export type DirectApiProvider = (typeof DIRECT_API_PROVIDERS)[number];
 
-/**
- * Mirrors Rust `BackendId` (`#[serde(tag = "kind", content = "provider", rename_all = "snake_case")]`).
- * Note: unit variant `BackendId::Omp` serializes as `{ "kind": "omp" }` with no `provider` key.
- */
-export const BackendIdSchema = z.discriminatedUnion("kind", [
-	z.object({
-		kind: z.literal("provider_cli"),
-		provider: ProviderCliKindSchema,
-	}),
-	z.object({
-		kind: z.literal("omp"),
-	}),
-	z.object({
-		kind: z.literal("direct_api"),
-		provider: DirectApiProviderSchema,
-	}),
-]);
 export type BackendId = z.infer<typeof BackendIdSchema>;
-
-export const ResumeHandleSchema = z.object({
-	backend: BackendIdSchema,
-	nativeId: z.string(),
-	cwd: z.optional(z.string()),
-	checkpointCursor: z.optional(z.string()),
-	metadata: z.optional(z.record(z.string(), z.string())),
-});
 export type ResumeHandle = z.infer<typeof ResumeHandleSchema>;
 
 export type CanonicalBackendName =

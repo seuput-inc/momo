@@ -1,7 +1,7 @@
 import type { Bot, BotsState } from "../../shared/bots";
 import type { ItemSummary, ItemsV2Reply, ItemsV2Request, ListedBotsState } from "../../shared/items-v2";
-import { parseItemsV2Reply } from "../../shared/items-v2";
 import { KIND_LIMITS, snapshotNs, snapshots } from "../lib/snapshot-cache";
+import { cachedItemsReply } from "./cached-items";
 
 type Feed = ItemsV2Reply<Extract<ItemsV2Request, { action: "itemsFeed" }>>;
 type Seed = Extract<Feed, { kind: "seed" }>;
@@ -92,8 +92,8 @@ export class ItemFeed {
 				)?.value;
 				if (count) head.counts[bot.id] = count;
 			}
-			const seed = parseItemsV2Reply({ protocol: 2, action: "itemsFeed" }, { ...head, open });
-			if (seed.kind !== "seed") return;
+			const seed = cachedItemsReply({ protocol: 2, action: "itemsFeed" }, { ...head, open });
+			if (seed?.kind !== "seed") return;
 			this.seed(seed, revision, false);
 			this.version = undefined;
 		} catch {
