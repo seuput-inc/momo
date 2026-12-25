@@ -65,7 +65,7 @@ pub struct HistoryUsage {
 
 static DEFAULT_JOURNALS: OnceLock<fn() -> PathBuf> = OnceLock::new();
 
-/// Installs the core's default journals folder (`agent::registry::default_profile_journal_dir`; `momo-core` does at
+/// Installs the core's default journals folder (the running profile's `agent-journals`; `momo-core` does at
 /// start). Unset (this crate's own tests), a folder of this process under the temp folder, as the core's tests use.
 pub fn set_default_journals(folder: fn() -> PathBuf) {
     let _ = DEFAULT_JOURNALS.set(folder);

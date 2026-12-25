@@ -130,6 +130,7 @@ fn a_private_profile_finds_none_of_the_persons_sign_ins_or_histories() {
     let home = temp.path().join("home");
     signed_in(&home);
     let own = home.join("own-profile");
+    write(&own.join("agent-journals/direct.jsonl"), "{}\n");
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut inherited = vec![
         ("HOME".to_owned(), text(&home)),
@@ -152,5 +153,6 @@ fn a_private_profile_finds_none_of_the_persons_sign_ins_or_histories() {
     assert_eq!(PrivateProfile::of(&own, &own, None), None);
     let shown = found(inherited, &own);
     assert_eq!(shown["signed in"].len(), 3, "{shown:?}");
-    assert_eq!(shown["history"].len(), 3, "{shown:?}");
+    // With the chats of the profile's own API accounts.
+    assert_eq!(shown["history"].len(), 4, "{shown:?}");
 }
