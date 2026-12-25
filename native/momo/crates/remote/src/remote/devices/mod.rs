@@ -263,6 +263,15 @@ pub fn instance(id: u64) -> Option<Arc<Devices>> {
     INSTANCES.relock().get(&id).cloned()
 }
 
+/// Tells the paired device on `link` one notice, whichever instance its link is; false when it is gone.
+pub fn announce_link(link: u64, event: &str, data: &serde_json::Value) -> bool {
+    let instances: Vec<_> = INSTANCES.relock().values().cloned().collect();
+    let to = |_: &str, id: u64| id == link;
+    instances
+        .iter()
+        .any(|devices| devices.announce_links(to, event, data.clone()) > 0)
+}
+
 /// Memory sync needs the local identity and live links of its own profile and connection.
 /// Take a snapshot before locking clients, in the order the links were added to the desktop.
 pub fn online_hosts(events: &Events, user_data: &std::path::Path) -> Option<(String, Vec<String>)> {

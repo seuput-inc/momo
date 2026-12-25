@@ -2,7 +2,7 @@
 //! requests its successor. Dropping the link discards any reply still in flight.
 use super::*;
 use crate::remote::devices::{self, Devices, host_call, notices};
-use crate::routines::item_feeds;
+use crate::routines::{item_feeds, room_feeds};
 use std::time::Duration;
 
 pub(super) struct Source {
@@ -142,6 +142,9 @@ impl Services {
                     svc.follow(&links, id, link, rx).await;
                 });
             }
+            if link.is_none() {
+                room_feeds::host_gone(&device);
+            }
             sources.insert(device.clone(), source);
             item_feeds::changed(Some(&device), true);
         }
@@ -152,7 +155,10 @@ impl Services {
         pending: &mut JoinSet<()>,
         data: &Value,
     ) {
-        if !matches!(data["kind"].as_str(), Some("itemsV2" | "bots" | "botsRoom")) {
+        if !matches!(
+            data["kind"].as_str(),
+            Some("itemsV2" | "bots" | "botsRoom" | "roomLive")
+        ) {
             return;
         }
         let Some(client) = data["client"].as_u64().and_then(devices::client_of) else {
@@ -188,6 +194,14 @@ impl Services {
                     let _ = control.bots_room_post(&post).await;
                 });
             }
+            // No page shows that room any more: its host stops telling.
+            Some("roomLive") if !room_feeds::relay(device, &data["data"]) => {
+                let room = data["data"]["room"].as_str().unwrap_or("");
+                let (ask, device) = (room_feeds::watch_request(room, false), device.clone());
+                pending.spawn(async move {
+                    let _ = control.host.bots_on(&device, &ask).await;
+                });
+            }
             _ => {}
         }
     }
@@ -202,6 +216,11 @@ impl Services {
         let mut since = None;
         let mut failures = 0;
         let mut listed = None;
+        // The host tells what a room's members do per link: the rooms shown here are asked for on this one.
+        for room in room_feeds::watched_on(&device) {
+            let ask = json!({"request": room_feeds::watch_request(&room, true)});
+            let _ = host_call::request_in(links, &device, "host.bots.command", ask, None).await;
+        }
         loop {
             let demand = *refresh.borrow_and_update();
             let mut query = json!({"protocol":2,"action":"itemsFeed"});

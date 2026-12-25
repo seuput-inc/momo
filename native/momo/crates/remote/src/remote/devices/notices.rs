@@ -7,7 +7,7 @@
 //! (`host.sessionsDeleted`), a change of its bots on the version a
 //! legacy reader holds (`host.bots.changed`) and of its item feed (`host.bots.itemsV2Changed`), a managed item's check
 //! (`host.item.check`, was `ItemChallenge`), its bot's post in this computer's group (`host.bots.roomPost`, was
-//! `BotsRoomPostSchema`), its omp updater state (`host.ompUpdate.changed`, matching `OmpUpdateStateSchema`), its
+//! `BotsRoomPostSchema`), what the members of its own group do right now (`host.bots.roomLive`), its omp updater state (`host.ompUpdate.changed`, matching `OmpUpdateStateSchema`), its
 //! scheduled runs (`host.schedules.changed`), its session list change (`sessions.changed`), a tab's browser relay
 //! frame (`host.previewRelay`), a tab's dev-server port tunnel frame (`host.portTunnel`), and its sessions' summaries
 //! (`host.summaries`, read whole as `sessions.summaries` as the link comes up and whenever a change was made on a
@@ -46,6 +46,9 @@ pub const ITEMS_V2_CHANGED: &str = "host.bots.itemsV2Changed";
 pub const ITEM_CHECK_EVENT: &str = "host.item.check";
 /// The host's bot posted in this computer's group (`BOTS_ROOM_EVENT`: `{ room, bot, text, id, mailId?, said? }`).
 pub const BOTS_ROOM_EVENT: &str = "host.bots.roomPost";
+/// What the members of a group on the host do right now, for a computer that asked for that room (`ROOM_LIVE_EVENT`:
+/// `{ room, reset?, live?: [{ bot, tabId, phase, tool?, at, text }], ended?: [bot] }`).
+pub const ROOM_LIVE_EVENT: &str = "host.bots.roomLive";
 /// The host's session list changed (`SESSIONS_CHANGED_EVENT`: a `DeltaEvent` or null from an older host).
 pub const SESSIONS_CHANGED_EVENT: &str = "sessions.changed";
 /// The host's omp updater state changed (`OMP_UPDATE_EVENT`: `OmpUpdateState`).
@@ -62,7 +65,7 @@ pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
 pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
 
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 13] = [
+pub const NOTICES: [&str; 14] = [
     ACCOUNTS_EVENT,
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
@@ -72,6 +75,7 @@ pub const NOTICES: [&str; 13] = [
     ITEMS_V2_CHANGED,
     ITEM_CHECK_EVENT,
     BOTS_ROOM_EVENT,
+    ROOM_LIVE_EVENT,
     SESSIONS_CHANGED_EVENT,
     OMP_UPDATE_EVENT,
     PREVIEW_RELAY_EVENT,
@@ -96,6 +100,7 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
         ITEMS_V2_CHANGED => items_changed(data).then_some(("itemsV2", Value::Null)),
         ITEM_CHECK_EVENT => item_check(data).map(|data| ("itemCheck", data)),
         BOTS_ROOM_EVENT => room_post(data).map(|data| ("botsRoom", data)),
+        ROOM_LIVE_EVENT => room_live(data).map(|data| ("roomLive", data)),
         SESSIONS_CHANGED_EVENT => Some(("sessionsChanged", data.clone())),
         OMP_UPDATE_EVENT => omp_update(data).map(|data| ("ompUpdate", data)),
         PREVIEW_RELAY_EVENT => preview_relay(data).map(|data| ("previewRelay", data)),
@@ -186,6 +191,38 @@ fn room_post(data: &Value) -> Option<Value> {
         post["said"] = (said == "elsewhere" || said == "unasked").then(|| said.clone())?;
     }
     Some(post)
+}
+
+/// `RoomLiveChange` (bots.ts), only those fields: a member's text is a part of one post.
+fn room_live(data: &Value) -> Option<Value> {
+    let named = |value: &Value, max: usize| filled(Some(value), max).then(|| value.clone());
+    let mut told = json!({"room": named(&data["room"], 200)?});
+    if let Some(reset) = data.get("reset") {
+        told["reset"] = json!(reset.as_bool()?);
+    }
+    if let Some(live) = data.get("live") {
+        let row = |row: &Value| {
+            let text = row["text"].as_str().filter(|text| units(text) <= 100_000)?;
+            let phase = row["phase"]
+                .as_str()
+                .filter(|phase| matches!(*phase, "thinking" | "tool" | "writing"))?;
+            let mut shown = json!({
+                "bot": named(&row["bot"], 200)?, "tabId": named(&row["tabId"], 1024)?, "phase": phase,
+                "at": row["at"].as_u64()?, "text": text,
+            });
+            if let Some(tool) = row.get("tool") {
+                shown["tool"] = named(tool, 200)?;
+            }
+            Some(shown)
+        };
+        let rows: Option<Vec<Value>> = live.as_array()?.iter().map(row).collect();
+        told["live"] = Value::Array(rows?);
+    }
+    if let Some(ended) = data.get("ended") {
+        let bots: Option<Vec<Value>> = ended.as_array()?.iter().map(|b| named(b, 200)).collect();
+        told["ended"] = Value::Array(bots?);
+    }
+    Some(told)
 }
 
 /// `OmpUpdateState` (`OmpUpdateStateSchema`), only those fields.
@@ -817,6 +854,37 @@ mod tests {
             json!(null),
         ] {
             assert_eq!(notice(ITEMS_V2_CHANGED, &bad), None);
+        }
+    }
+
+    #[test]
+    fn checks_what_a_groups_members_do_down_to_its_fields() {
+        let row =
+            json!({"bot": "b", "tabId": "t", "phase": "tool", "tool": "read", "at": 3, "text": ""});
+        let mut extra = json!({"room": "r", "reset": true, "live": [row], "device": "other"});
+        extra["live"][0]["cwd"] = json!("/private");
+        assert_eq!(
+            notice(ROOM_LIVE_EVENT, &extra),
+            Some((
+                "roomLive",
+                json!({"room": "r", "reset": true, "live": [row]})
+            ))
+        );
+        let ended = json!({"room": "r", "ended": ["b"]});
+        assert_eq!(
+            notice(ROOM_LIVE_EVENT, &ended),
+            Some(("roomLive", ended.clone()))
+        );
+        for (key, value) in [
+            ("room", json!("")),
+            ("reset", json!(1)),
+            ("live", json!([{"bot": "b"}])),
+            ("live", json!("x")),
+            ("ended", json!([1])),
+        ] {
+            let mut bad = extra.clone();
+            bad[key] = value;
+            assert_eq!(notice(ROOM_LIVE_EVENT, &bad), None, "{bad}");
         }
     }
 

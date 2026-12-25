@@ -2,6 +2,7 @@
 
 mod files;
 mod paired;
+mod shared;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};

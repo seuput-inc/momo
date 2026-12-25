@@ -263,27 +263,13 @@ impl AgentControl {
         Ok(members)
     }
 
-    /// Refuses `members` for the group `id` (empty: a new one) when another group holds one that is new to it.
-    fn free_for(&self, id: &str, members: &[String]) -> R<()> {
-        let held = self.rooms().held_elsewhere(id, members);
-        let Some((bot, other)) = held else {
-            return Ok(());
-        };
-        let mut named = self.room_members_of(&other).into_iter();
-        let name = named
-            .find(|member| member.id == bot)
-            .map_or(bot, |member| member.name);
-        refuse(
-            "room_bot_grouped",
-            format!(
-                "{name} is already in the group \"{}\". A bot is in one group at a time.",
-                other.name
-            ),
-        )
-    }
-
-    /// The owner's group change (`BotsRequest` `roomCreate`, `roomUpdate`, `roomDelete`, `roomPost`, `roomStop`).
-    pub async fn owner_room(&self, request: &Value) -> R<()> {
+    /// The owner's change to a group of this computer (`BotsRequest` `roomCreate`, `roomUpdate`, `roomDelete`,
+    /// `roomPost`, `roomStop`, `roomSeen`); a new group's id. `from`: the paired device it comes from, by id and name.
+    pub(super) async fn owner_room(
+        &self,
+        request: &Value,
+        from: Option<(&str, &str)>,
+    ) -> R<Option<String>> {
         let text = |key: &str| {
             request
                 .get(key)
@@ -322,18 +308,22 @@ impl AgentControl {
                     .cloned()
                     .unwrap_or_default();
                 let members = self.room_members(&keys, &[])?;
-                self.free_for("", &members)?;
+                self.free_for(None, "", &members)?;
                 // The first bot picked leads: it answers what the owner asks nobody by name.
                 let reply_mode = mode_of(text("replyMode"), &members)?
                     .unwrap_or_else(|| format!("bot:{}", members[0]));
+                let made = new_id("room");
                 self.rooms().add(RoomRecord {
-                    id: new_id("room"),
+                    id: made.clone(),
                     name,
                     members,
                     reply_mode,
                     created_at: iso(self.now().max(0.0) as u64),
+                    owner_seen: Some(0),
                     ..RoomRecord::default()
                 });
+                self.bots_changed();
+                return Ok(Some(made));
             }
             "roomUpdate" => {
                 let Some(room) = self.rooms().find(&id).cloned() else {
@@ -352,7 +342,7 @@ impl AgentControl {
                     None => None,
                 };
                 if let Some(members) = &members {
-                    self.free_for(&room.id, members)?;
+                    self.free_for(None, &room.id, members)?;
                 }
                 let mode = mode_of(text("replyMode"), members.as_ref().unwrap_or(&room.members))?;
                 let leaving: Vec<String> = members.as_ref().map_or_else(Vec::new, |members| {
@@ -364,7 +354,7 @@ impl AgentControl {
                 }
                 // Another change may have taken one of them during the stop.
                 if let Some(members) = &members {
-                    self.free_for(&room.id, members)?;
+                    self.free_for(None, &room.id, members)?;
                 }
                 self.rooms().change(&room.id, |record| {
                     if let Some(name) = name {
@@ -390,14 +380,39 @@ impl AgentControl {
             }
             "roomPost" => {
                 let words = text("text").unwrap_or_default();
-                self.room_post(&id, &words, text("messageId"), request)
+                self.room_post(&id, &words, text("messageId"), request, from)
                     .await?;
+            }
+            // The owner read the room up to `seq`, on this device or another: read is read on all of them.
+            "roomSeen" => {
+                let Some(seq) = request["seq"].as_u64() else {
+                    return fail("roomSeen needs seq.");
+                };
+                {
+                    let mut rooms = self.rooms();
+                    match rooms.find(&id).map(|room| room.unread(seq)) {
+                        None => return refuse(GONE, "That group is gone."),
+                        Some(false) => return Ok(None),
+                        Some(true) => rooms.change(&id, |record| record.read_to(seq)),
+                    };
+                }
             }
             "roomStop" => self.room_stop(&id, text("bot").as_deref()).await?,
             other => return fail(format!("bots: no action {other}")),
         }
         self.bots_changed();
-        Ok(())
+        Ok(None)
+    }
+
+    /// The members the owner's words `text` ask in `room`: those they mention, else who the reply mode names.
+    pub(super) fn asked_members(&self, room: &RoomRecord, text: &str) -> Vec<Member> {
+        let members = self.room_members_of(room);
+        let ids: Vec<&str> = members.iter().map(|member| member.id.as_str()).collect();
+        let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
+        repliers(&room.reply_mode, &ids, &mentions(text, &names))
+            .into_iter()
+            .map(|index| members[index].clone())
+            .collect()
     }
 
     /// The owner's post: kept, with its files (`request`), then each member it names, or the reply mode does, is asked.
@@ -407,6 +422,7 @@ impl AgentControl {
         text: &str,
         message_id: Option<String>,
         request: &Value,
+        from: Option<(&str, &str)>,
     ) -> R<()> {
         let files = request["attachments"]
             .as_array()
@@ -429,6 +445,10 @@ impl AgentControl {
         if posted() {
             return Ok(());
         }
+        // Before its files leave the uploads: a refused post can be sent again.
+        if let Some((device, name)) = from {
+            self.takes_all(&self.asked_members(&room, text), device, name)?;
+        }
         let attachments = match self.take_room_files(&room.id, request).await {
             Ok(files) => files,
             // The same post, sent again meanwhile, took them.
@@ -444,13 +464,10 @@ impl AgentControl {
             attachments,
             ..RoomMessage::default()
         };
-        let members = self.room_members_of(&room);
-        let ids: Vec<&str> = members.iter().map(|member| member.id.as_str()).collect();
-        let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
-        let asked = repliers(&room.reply_mode, &ids, &mentions(text, &names))
-            .into_iter()
-            .map(|index| members[index].clone())
-            .collect();
+        let asked = self.asked_members(&room, text);
+        if let Some((device, name)) = from {
+            self.takes_all(&asked, device, name)?;
+        }
         self.room_ask(&room.id, message, asked)
     }
 

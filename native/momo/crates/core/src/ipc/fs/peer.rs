@@ -143,6 +143,11 @@ impl<'a> Transfer<'a> {
             return Ok(None);
         };
         let Self { device, tab, .. } = *self;
+        if tab == super::ROOMS_TAB {
+            // No tab of a window: the host's own check says what is read, and an unpaired one is not asked.
+            let cwd = String::new();
+            return Ok(Some(Peer { device, tab, cwd }));
+        }
         Ok(
             crate::pool::file_peer_cwd(win, device.to_owned(), tab.to_owned())
                 .await?
