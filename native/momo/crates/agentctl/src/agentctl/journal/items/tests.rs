@@ -1129,6 +1129,99 @@ fn every_way_a_bots_question_ends_is_kept_with_the_change_that_ended_it() {
 }
 
 #[test]
+fn what_the_owner_typed_at_a_bots_question_for_a_secret_is_not_kept() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("items.json");
+    let mut items = Items::new(Some(file)).unwrap();
+    let decision =
+        |question: &str, options: &[&str]| crate::agentctl::journal::items::ItemDecision {
+            question: question.into(),
+            options: options.iter().map(|label| (*label).into()).collect(),
+            ..Default::default()
+        };
+    let mut number = 0;
+    let mut kept = |id: &str, question: ItemQuestion, kind: &str, answer: &str| {
+        number += 1;
+        items.add(item(id, "b", number)).unwrap();
+        ask_owner(&mut items, id, "");
+        items
+            .change(id, |row| {
+                let asked = row.question.as_ref().unwrap().id;
+                row.question = Some(ItemQuestion {
+                    id: asked,
+                    ..question
+                });
+            })
+            .unwrap();
+        items
+            .change(id, |row| {
+                let asked = row.question.take().unwrap().id;
+                row.event("2026-12-01T09:01:00.000Z", "owner", kind, Some(answer))
+                    .question = Some(asked);
+            })
+            .unwrap();
+        let rows = history(&mut items);
+        let row = rows.iter().find(|row| row.item.as_deref() == Some(id));
+        row.unwrap().answer.clone()
+    };
+    let one = |text: &str, options: &[&str]| ItemQuestion {
+        text: text.into(),
+        options: options.iter().map(|label| (*label).into()).collect(),
+        ..Default::default()
+    };
+    for (n, text) in [
+        "What is the deploy password?",
+        "Paste the private key",
+        "GitHub 토큰을 알려 주세요",
+        "인증번호가 뭐예요?",
+        "OTP를 입력해 주세요",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("typed-{n}");
+        assert_eq!(kept(&id, one(text, &[]), "answered", "blue horse"), None);
+    }
+    // A choice it offered is no secret; what was written beside it is, however the two were joined.
+    let place = ["Keychain", "Keychain, shared"];
+    for (n, (answer, left)) in [
+        ("Keychain", Some("Keychain")),
+        ("Keychain, shared, blue horse", Some("Keychain, shared")),
+        ("Keychain — blue horse", Some("Keychain")),
+        ("Keychains and a blue horse", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let asked = one("Where does the token go?", &place);
+        let id = format!("picked-{n}");
+        assert_eq!(kept(&id, asked, "answered", answer).as_deref(), left);
+    }
+    // Several at once are one text: a secret among them keeps all of it back.
+    let several = ItemQuestion {
+        decisions: vec![
+            decision("Ship it?", &["Yes", "No"]),
+            decision("Which API key?", &[]),
+        ],
+        ..Default::default()
+    };
+    let said = "Ship it? → Yes\nWhich API key? → blue horse";
+    assert_eq!(kept("several", several, "answered", said), None);
+    // The bot's own reason, and an answer to any other question, stay whole.
+    let asked = one("Which password policy?", &[]);
+    let reason = "The stricter one";
+    assert_eq!(
+        kept("reason", asked, "self_decided", reason).as_deref(),
+        Some(reason)
+    );
+    let asked = one("Which option shipping today?", &[]);
+    assert_eq!(
+        kept("plain", asked, "answered", "blue horse").as_deref(),
+        Some("blue horse")
+    );
+}
+
+#[test]
 fn question_history_pages_newest_first_and_prunes_approvals_apart() {
     let mut items = Items::new(None).unwrap();
     for n in 1..=(HISTORY_PAGE as i64 + 5) {

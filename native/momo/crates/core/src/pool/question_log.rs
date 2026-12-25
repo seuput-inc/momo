@@ -7,32 +7,12 @@ use serde_json::Value;
 
 use super::routes::ESCALATED_PREFIX;
 use super::state::{Ctx, Held, Pool, Routed};
-use crate::agentctl::journal::items::{ItemDecision, ItemQuestion, QuestionEntry};
-
-/// Words that name a secret, in a prompt that asks for one line of text or in a form field's name. Its answer is the
-/// session's alone.
-const SECRET_WORDS: [&str; 12] = [
-    "password",
-    "passphrase",
-    "passcode",
-    "secret",
-    "token",
-    "credential",
-    "api key",
-    "api-key",
-    "api_key",
-    "apikey",
-    "비밀번호",
-    "암호",
-];
+use crate::agentctl::journal::items::{
+    ItemDecision, ItemQuestion, QuestionEntry, names_secret, picked_only,
+};
 
 /// The answer of a tool approval that refuses it, as stock offers it last.
 const APPROVE_DENY: &str = "Deny";
-
-fn names_secret(text: &str) -> bool {
-    let text = text.to_lowercase();
-    SECRET_WORDS.iter().any(|word| text.contains(word))
-}
 
 fn words(value: &Value) -> String {
     value.as_str().unwrap_or_default().trim().to_owned()
@@ -150,7 +130,8 @@ fn form_words(data: &Value) -> String {
     }
 }
 
-/// How `frame` answered `held`, into `entry`.
+/// How `frame` answered `held`, into `entry`. What was typed at a question for a secret is never kept, only the choices
+/// it offered.
 fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
     if frame["cancelled"] == true {
         let outcome = if frame["timedOut"] == true {
@@ -166,9 +147,12 @@ fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
             entry.confirmed = Some(value != APPROVE_DENY);
             return;
         }
-        // What a prompt for a secret took is never kept.
-        let secret = held.request["method"] == "input" && names_secret(&entry.question.text);
-        entry.answer = (!secret).then(|| value.to_owned());
+        let said = if names_secret(&entry.question.text) {
+            picked_only(&entry.question.options, value)
+        } else {
+            value.to_owned()
+        };
+        entry.answer = Some(said).filter(|said| !said.is_empty());
     } else if let Some(confirmed) = frame["confirmed"].as_bool() {
         entry.confirmed = Some(confirmed);
     } else if let Some(answers) = frame["answers"].as_array() {
@@ -177,11 +161,12 @@ fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
             .map_or(&[][..], Vec::as_slice);
         let each: Vec<String> = list
             .iter()
-            .map(|question| {
+            .enumerate()
+            .map(|(at, question)| {
                 let Some(given) = answers.iter().find(|given| given["id"] == question["id"]) else {
                     return String::new();
                 };
-                given["selectedOptions"]
+                let said = given["selectedOptions"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -189,20 +174,27 @@ fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
                     .map(words)
                     .filter(|part| !part.is_empty())
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", ");
+                let named = |field: &str| question[field].as_str().is_some_and(names_secret);
+                if !named("question") && !named("header") {
+                    return said;
+                }
+                let asked = &entry.question;
+                let several = asked.decisions.get(at).map(|one| &one.options);
+                picked_only(several.unwrap_or(&asked.options), &said)
             })
             .collect();
-        entry.answer = Some(
-            each.iter()
-                .filter(|part| !part.is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" · "),
-        );
+        let said = each
+            .iter()
+            .filter(|part| !part.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        entry.answer = Some(said).filter(|said| !said.is_empty());
         if each.len() > 1 {
             entry.answers = each;
         }
-    } else if frame["data"].is_object() {
+    } else if frame["data"].is_object() && !names_secret(&entry.question.text) {
         entry.answer = Some(form_words(&frame["data"]));
     }
 }
@@ -485,6 +477,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_a_person_typed_at_a_question_for_a_secret_is_never_kept() {
+        let (_profile, ctx) = test_desktop();
+        let one = |question: Value| json!({"id":"q1","method":"ask","questions":[question]});
+        let typed = |picks: Value| {
+            json!({"id":"q1","answers":[
+                {"id":"a","selectedOptions":picks,"customInput":"blue horse"}]})
+        };
+        for question in [
+            json!({"id":"a","question":"What is the password?","options":["Skip"]}),
+            json!({"id":"a","header":"API key","question":"Paste it here","options":["Skip"]}),
+            json!({"id":"a","question":"배포 토큰을 알려 주세요","options":["Skip"]}),
+        ] {
+            hold(&ctx, &one(question), false, "");
+            let row = entry(&ctx, Some(&typed(json!([]))), "owner").unwrap();
+            assert_eq!((row.outcome.as_str(), row.answer), ("answered", None));
+            // Its choices are the question's own words; anything else said to be one is typed text.
+            let row = entry(&ctx, Some(&typed(json!(["Skip", "red cow"]))), "agent").unwrap();
+            assert_eq!(row.answer.as_deref(), Some("Skip"));
+        }
+
+        // Beside another question only the secret one's words go.
+        let two = json!({"id":"q1","method":"ask","questions":[
+            {"id":"a","question":"Which token?","options":["Old","New"]},
+            {"id":"b","question":"When?","options":["Now"]}]});
+        hold(&ctx, &two, false, "");
+        let frame = json!({"id":"q1","answers":[
+            {"id":"a","selectedOptions":["New"],"customInput":"blue horse"},
+            {"id":"b","selectedOptions":["Now"],"customInput":"after lunch"}]});
+        let row = entry(&ctx, Some(&frame), "owner").unwrap();
+        assert_eq!(row.answers, ["New", "Now, after lunch"]);
+        assert_eq!(row.answer.as_deref(), Some("New · Now, after lunch"));
+
+        let value = json!({"id":"q1","value":"blue horse"});
+        for method in ["input", "editor", "select"] {
+            let asked =
+                json!({"id":"q1","method":method,"title":"Private key?","options":["Skip"]});
+            hold(&ctx, &asked, false, "");
+            assert_eq!(entry(&ctx, Some(&value), "owner").unwrap().answer, None);
+        }
+        hold(
+            &ctx,
+            &json!({"id":"q1","method":"form"}),
+            false,
+            "Sign-in password",
+        );
+        let frame = json!({"id":"q1","data":{"value":"blue horse"}});
+        assert_eq!(entry(&ctx, Some(&frame), "owner").unwrap().answer, None);
+    }
+
+    #[tokio::test]
     async fn a_question_that_ends_unanswered_says_whether_it_ran_out_of_time() {
         let (_profile, ctx) = test_desktop();
         let outcome = |frame: Option<&Value>| entry(&ctx, frame, "").unwrap().outcome;
@@ -589,5 +631,45 @@ mod tests {
         service::test_unregister(super::super::desktop_control::PORT);
         assert_eq!(kept.len(), 2);
         assert_eq!(kept[0].outcome, "canceled");
+    }
+
+    #[tokio::test]
+    async fn a_closed_tabs_open_question_is_kept_under_its_session() {
+        use crate::agentctl::service;
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (dir, ctx) = test_desktop();
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let control =
+            super::super::selection::tests::bot_control(&events, 98_232, dir.path(), "/s/h.jsonl");
+        service::test_register(super::super::desktop_control::PORT, control.clone());
+        ctx.register_session_file("held", "/s/closed.jsonl")
+            .await
+            .unwrap();
+        hold(
+            &ctx,
+            &json!({"id":"q1","method":"input","title":"Name?"}),
+            false,
+            "",
+        );
+        // This test has no lane to stop; the tab is gone and its question over either way.
+        let _ = ctx.release("held").await;
+        let mut rows = Vec::new();
+        for _ in 0..400 {
+            rows = control
+                .items()
+                .question_history(None, |_| false, |_| true)
+                .unwrap()
+                .0;
+            if !rows.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        service::test_unregister(super::super::desktop_control::PORT);
+        assert!(ctx.with(|pool| pool.request_owners.get(&"q1".to_owned()).is_none()));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "canceled");
+        assert_eq!(rows[0].session.as_deref(), Some("/s/closed.jsonl"));
+        assert_eq!(rows[0].key, "ask:/s/closed.jsonl:q1:1000");
     }
 }

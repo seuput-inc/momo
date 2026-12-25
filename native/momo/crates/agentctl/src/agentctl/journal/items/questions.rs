@@ -74,6 +74,98 @@ pub struct QuestionEntry {
     pub at: i64,
 }
 
+/// Words that name a secret, in a question or a form field's name. What a person types there is the session's alone.
+const SECRET_WORDS: [&str; 33] = [
+    "password",
+    "passphrase",
+    "passcode",
+    "secret",
+    "token",
+    "credential",
+    "api key",
+    "api-key",
+    "api_key",
+    "apikey",
+    "private key",
+    "access key",
+    "verification code",
+    "recovery code",
+    "비밀번호",
+    "비밀 번호",
+    "패스워드",
+    "암호",
+    "시크릿",
+    "토큰",
+    "api 키",
+    "api키",
+    "비밀 키",
+    "비밀키",
+    "개인 키",
+    "개인키",
+    "액세스 키",
+    "인증번호",
+    "인증 번호",
+    "인증코드",
+    "인증 코드",
+    "복구 코드",
+    "복구코드",
+];
+/// The same as words of their own, since longer ones hold them ("footprint", "shipping").
+const SECRET_NAMES: [&str; 2] = ["otp", "pin"];
+
+/// Whether `text` asks for a secret or names one.
+pub fn names_secret(text: &str) -> bool {
+    let text = text.to_lowercase();
+    SECRET_WORDS.iter().any(|word| text.contains(word))
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| SECRET_NAMES.contains(&word))
+}
+
+/// The offered `options` that `said` starts with, without what was typed after them: all that is kept of the answer to
+/// a question for a secret. Picks are joined by `, `, and a pick to its written words by `, ` or ` — `.
+pub fn picked_only(options: &[String], said: &str) -> String {
+    let mut picks: Vec<&str> = Vec::new();
+    let mut rest = said.trim();
+    // The longest label wins: one may hold another and a comma.
+    while let Some((pick, left)) = options
+        .iter()
+        .map(|option| option.trim())
+        .filter(|option| !option.is_empty() && !picks.contains(option))
+        .filter_map(|option| {
+            let left = rest.strip_prefix(option)?;
+            let after = [", ", " — "].iter().find_map(|gap| left.strip_prefix(gap));
+            after
+                .or(left.is_empty().then_some(""))
+                .map(|left| (option, left))
+        })
+        .max_by_key(|(option, _)| option.len())
+    {
+        picks.push(pick);
+        rest = left.trim_start();
+    }
+    picks.join(", ")
+}
+
+/// What is kept of the owner's answer `said` to `question`. Several questions share one text, so a secret among them
+/// keeps all of it back.
+fn kept_answer(question: &ItemQuestion, said: String) -> Option<String> {
+    let secret = names_secret(&question.text)
+        || question
+            .decisions
+            .iter()
+            .any(|decision| names_secret(&decision.question));
+    if !secret {
+        return Some(said);
+    }
+    let options = match question.decisions.as_slice() {
+        [] => &question.options,
+        [one] => &one.options,
+        _ => return None,
+    };
+    Some(picked_only(options, &said)).filter(|picks| !picks.is_empty())
+}
+
 fn clean(text: &str, max: usize) -> String {
     let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
     crate::redact::secret_lines(&lines)
@@ -157,6 +249,13 @@ pub(super) fn close(db: &Connection, old: &ItemRecord, new: &ItemRecord) -> io::
         ) && event.question.is_none_or(|id| id == question.id)
     });
     let (outcome, answer) = match ended {
+        Some(event) if event.kind == "answered" => (
+            "answered",
+            event
+                .text
+                .clone()
+                .and_then(|said| kept_answer(question, said)),
+        ),
         Some(event) => (event.kind.as_str(), event.text.clone()),
         // The bot asked something else in its place.
         None if new.question.is_some() => ("withdrawn", None),

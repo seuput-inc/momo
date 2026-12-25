@@ -139,6 +139,60 @@ async fn a_decided_question_names_its_bot_unless_that_bots_chat_is_hidden_from_t
 }
 
 #[tokio::test]
+async fn a_bot_with_a_hidden_home_is_named_nowhere_in_what_a_paired_computer_reads() {
+    use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+    let root = Scratch::new();
+    let (host, bot) = hiding(&root, &json!([])).await;
+    let prefs = root.0.join("prefs.json");
+    let home = host.bots().all()[0].home.clone().unwrap();
+    // It asked in a chat of its own that is not hidden: once decided by itself, once answered.
+    for (at, outcome) in [(1, "self_decided"), (2, "answered")] {
+        host.record_question(QuestionEntry {
+            bot: Some(bot.clone()),
+            outcome: outcome.into(),
+            ..ended("item", Some("/s/open.jsonl"), at)
+        });
+    }
+    let theirs = peer(&host).await.unwrap();
+    assert_eq!(theirs["history"][0]["botName"], "Ada");
+    hide(&prefs, &json!([home]));
+    let theirs = peer(&host).await.unwrap();
+    assert_eq!(times(&theirs), [2, 1]);
+    assert!(!theirs.to_string().contains("Ada"), "{theirs}");
+    assert_eq!(own(&host).await["history"][0]["botName"], "Ada");
+
+    // A home on another backend, hidden while it still had its first name.
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let native = "0198a1b2-4444-7000-8000-00000000f1a1";
+    let id = cli_journal_id(backend, native);
+    let mut header = JournalHeader::new(&id, backend);
+    for (key, value) in [
+        ("catalogNativeId", native),
+        ("previousPendingId", "momo-pending-0f1a1"),
+    ] {
+        header.metadata.insert(key.into(), value.into());
+    }
+    JournalStore::new(root.0.join("agent-journals"))
+        .create_new(&header)
+        .unwrap();
+    host.bots().change(&bot, |bot| {
+        bot.home = Some(native.into());
+        bot.home_handle = Some(ResumeHandle::new(backend, native));
+    });
+    host.record_question(QuestionEntry {
+        bot: Some(bot.clone()),
+        ..ended("item", Some(native), 3)
+    });
+    hide(&prefs, &json!(["/s/other.jsonl"]));
+    assert_eq!(times(&peer(&host).await.unwrap()), [3, 2, 1]);
+    hide(&prefs, &json!(["momo-pending-0f1a1"]));
+    let theirs = peer(&host).await.unwrap();
+    assert_eq!(times(&theirs), [2, 1], "the home's own question stays here");
+    assert!(!theirs.to_string().contains("Ada"), "{theirs}");
+}
+
+#[tokio::test]
 async fn an_open_tab_the_host_counts_as_hidden_is_left_out_for_a_paired_computer() {
     let root = Scratch::new();
     let (host, _) = hiding(&root, &json!([])).await;

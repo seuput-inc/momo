@@ -15,6 +15,7 @@ use super::super::types::Schedule;
 use super::items::item_store_error;
 use super::items_feed::is_bot_schedule;
 use crate::agent::{BackendId, ResumeHandle};
+use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{
     HistoryCursor, ItemQuestion, QuestionEntry, lists_conversation,
 };
@@ -53,6 +54,16 @@ impl HiddenChats {
                         &ResumeHandle::new(backend, session),
                     )
                 })
+    }
+
+    /// Whether the bot's home chat is hidden, by any name that chat had. One without a home cannot be told.
+    fn has_home(&self, bot: &BotRecord) -> bool {
+        let Some(home) = bot.home.as_deref() else {
+            return true;
+        };
+        let handle = bot.home_handle.as_ref();
+        self.has(home, handle.map(|handle| handle.backend))
+            || handle.is_some_and(|handle| self.has(&handle.native_id, Some(handle.backend)))
     }
 
     /// An item always names its bot's chat, a session's question its session once that is saved.
@@ -144,8 +155,27 @@ impl AgentControl {
                     crate::sessions::deleted::has_of(session, None, entry.backend)
                 })
         };
-        let shows =
-            |entry: &QuestionEntry| hidden.as_ref().is_none_or(|hidden| !hidden.covers(entry));
+        // A paired computer learns no name of a bot whose home chat is hidden, in whatever chat it asked.
+        let bots: Vec<_> = self
+            .bots()
+            .all()
+            .iter()
+            .map(|bot| {
+                let secret = hidden.as_ref().is_some_and(|hidden| hidden.has_home(bot));
+                (bot.id.clone(), bot.name.clone(), bot.home.clone(), secret)
+            })
+            .collect();
+        let shows = |entry: &QuestionEntry| {
+            let Some(hidden) = &hidden else {
+                return true;
+            };
+            // The home's own question names the chat as the bot does now, which may not be the name that hid it.
+            let at_home = entry.session.is_some()
+                && bots.iter().any(|(id, _, home, secret)| {
+                    *secret && entry.bot.as_ref() == Some(id) && entry.session == *home
+                });
+            !at_home && !hidden.covers(entry)
+        };
         let (owner, rows, next) = {
             let mut items = self.items();
             let owner = items.question_owner().map_err(item_store_error)?;
@@ -154,38 +184,28 @@ impl AgentControl {
                 .map_err(item_store_error)?;
             (owner, rows, next)
         };
-        let bots = self.bots();
+        let name = |bot: &Option<String>| {
+            let bot = bot.as_ref()?;
+            let (_, name, _, secret) = bots.iter().find(|(id, ..)| id == bot)?;
+            (!secret).then_some(name)
+        };
         let history: Vec<Value> = rows
             .into_iter()
             .map(|entry| {
                 let mut row = json!(entry);
                 row["key"] = json!(format!("{owner}/{}", entry.key));
-                if let Some(bot) = &entry.bot
-                    && let Some(bot) = bots.all().iter().find(|known| known.id == *bot)
-                {
-                    row["botName"] = json!(bot.name);
-                }
-                // The deciding bot goes out by name, and to a paired computer only while its own chat is not hidden.
-                let decider = entry
-                    .decided_by
-                    .as_ref()
-                    .or(entry
-                        .bot
-                        .as_ref()
-                        .filter(|_| entry.outcome == "self_decided"))
-                    .and_then(|bot| bots.all().iter().find(|known| known.id == *bot))
-                    .filter(|bot| {
-                        let home = bot.home.as_deref();
-                        hidden
-                            .as_ref()
-                            .is_none_or(|hidden| home.is_some_and(|home| !hidden.has(home, None)))
-                    });
                 if let Some(fields) = row.as_object_mut() {
                     fields.remove("backend");
+                    // Stored by id, sent by name.
                     fields.remove("decidedBy");
-                    if let Some(bot) = decider {
-                        fields.insert("decidedBy".into(), json!(bot.name));
-                    }
+                }
+                let asked = name(&entry.bot);
+                if let Some(bot) = asked {
+                    row["botName"] = json!(bot);
+                }
+                let decided = asked.filter(|_| entry.outcome == "self_decided");
+                if let Some(bot) = name(&entry.decided_by).or(decided) {
+                    row["decidedBy"] = json!(bot);
                 }
                 row
             })

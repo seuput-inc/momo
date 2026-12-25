@@ -790,8 +790,15 @@ async fn hide_arriving(ctx: &IpcContext, from: &str, to: &str) -> Result<bool, F
     .await
 }
 
-/// The session arrived at `to` (`planned` unless stock answered another path): what hid it at `from` hides it there.
-async fn hide_moved(ctx: &IpcContext, from: &str, planned: &str, to: &str) -> Result<(), Fault> {
+/// The session arrived at `to` (`planned` unless stock answered another path): what hid it at `from` hides it there,
+/// and no longer hides `from` unless `keep_from`.
+async fn hide_moved(
+    ctx: &IpcContext,
+    from: &str,
+    planned: &str,
+    to: &str,
+    keep_from: bool,
+) -> Result<(), Fault> {
     let [from, planned, to] = [from, planned, to].map(str::to_owned);
     crate::prefs::ipc::sidebar_hidden(ctx, move |hidden| {
         if !hidden_stock(hidden, &from) && !hidden_stock(hidden, &planned) {
@@ -802,7 +809,9 @@ async fn hide_moved(ctx: &IpcContext, from: &str, planned: &str, to: &str) -> Re
         }
         hidden.retain(|path| {
             let left = |old: &str| hidden_stock(std::slice::from_ref(path), old);
-            hidden_stock(std::slice::from_ref(path), &to) || !(left(&from) || left(&planned))
+            hidden_stock(std::slice::from_ref(path), &to)
+                || (keep_from && left(&from))
+                || !(left(&from) || left(&planned))
         });
     })
     .await
@@ -863,14 +872,21 @@ async fn move_file(
         }
     };
     let moved = moved.as_str();
-    // Before its old path stops being hidden: the questions it asked are found under the new one by then.
-    if let Some(port) = index.control_port
-        && let Ok(control) = crate::agentctl::service::instance(port)
-        && let Err(error) = control.items().move_questions(&source, moved)
-    {
-        eprintln!("momo-core: a moved session's ended questions keep its old path: {error}");
+    // Before its old path stops being hidden: the questions it asked are found under the new one by then. While they
+    // still name the old path, that stays hidden too, or a paired computer would read them.
+    let questions = index.control_port.map_or(Ok(()), |port| {
+        crate::agentctl::service::instance(port)?
+            .items()
+            .move_questions(&source, moved)
+            .map_err(Fault::io)
+    });
+    if let Err(error) = &questions {
+        eprintln!(
+            "momo-core: a moved session's ended questions keep its old path: {}",
+            error.message
+        );
     }
-    if let Err(error) = hide_moved(ctx, &source, &planned, moved).await {
+    if let Err(error) = hide_moved(ctx, &source, &planned, moved, questions.is_err()).await {
         // It is where it was hidden above; only the entry of its old path stayed.
         eprintln!(
             "momo-core: a moved session's hidden entry stayed: {}",

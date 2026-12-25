@@ -23,7 +23,10 @@ pub use memory::{MemoryAuthor, MemoryChange, MemoryRow};
 mod queries;
 pub use queries::Holders;
 mod questions;
-pub use questions::{HISTORY_APPROVALS, HISTORY_PAGE, HISTORY_ROWS, HistoryCursor, QuestionEntry};
+pub use questions::{
+    HISTORY_APPROVALS, HISTORY_PAGE, HISTORY_ROWS, HistoryCursor, QuestionEntry, names_secret,
+    picked_only,
+};
 mod storage;
 
 /// `ITEM_STATUSES`.
