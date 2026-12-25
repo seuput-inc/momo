@@ -1260,7 +1260,8 @@ test("daily flow f: settings, model, diagnostics bundle without leaks, theme and
 		await test.step("the composer model picker changes the model: chip and get_state follow", async () => {
 			await page.locator("[data-model-chip]").click();
 			const dialog = page.getByRole("dialog");
-			// #58's Coordinator picker: one group per account, the OMP account's omp models in it.
+			// One tab per provider, opened on the current model's: the fixture's own, so Anthropic's models need theirs.
+			await dialog.locator('[data-model-provider-tab="anthropic"]').click();
 			await dialog.getByRole("option", { name: /Sonnet 4\.5/ }).click();
 			await expect(dialog).toBeHidden();
 			// Desktop shows the OMP mark, so the full model name stays visible. The account is omitted.

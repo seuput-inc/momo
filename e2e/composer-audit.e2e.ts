@@ -11,7 +11,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
-import { capture, exitApp, launchApp, recordsOfType, variants } from "./harness";
+import { capture, exitApp, launchApp, pressShortcutUntilVisible, recordsOfType, variants } from "./harness";
+import { closeSidePanel, dockedPanel } from "./work-rail";
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -119,9 +120,12 @@ for (const language of variants(["en", "ko"] as const))
 				await stop.click();
 				await expect(stop).toHaveCount(0);
 
-				// The remapped chord is what the palette shows, runs and the keyboard fires.
-				await page.keyboard.press("ControlOrMeta+k");
-				await page.keyboard.type(text.search);
+				// The remapped chord is what the palette shows, runs and the keyboard fires. A window this wide opens with the
+				// panel (#47), so close it first.
+				await closeSidePanel(page);
+				const palette = page.locator('[role="dialog"]:has([data-palette-index])');
+				await pressShortcutUntilVisible(page, "ControlOrMeta+k", palette);
+				await palette.getByRole("combobox").fill(text.search);
 				const row = page.getByRole("option", { name: new RegExp(text.toggle) });
 				await expect(row).toBeVisible();
 				await expect(row.locator("kbd").first()).toBeVisible();
@@ -129,7 +133,7 @@ for (const language of variants(["en", "ko"] as const))
 				expect(chord).toMatch(/Y/);
 				expect(chord).not.toMatch(/J/);
 				await capture(page, `${language}-${theme}-palette-remapped`);
-				const aside = page.locator("aside[data-docked]");
+				const aside = dockedPanel(page);
 				await expect(aside).toHaveCount(0);
 				await page.keyboard.press("Enter");
 				await expect(aside).toBeVisible();

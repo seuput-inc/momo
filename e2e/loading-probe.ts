@@ -5,8 +5,8 @@
  * - `fcp`, `lcp`: paint entries (ms since navigation start).
  * - `bootAt`: the first frame that holds the page's own boot skeleton (`.boot-shell`, painted from HTML/CSS before
  *   any script). `shellAt`: the first frame that holds the React layout (`.omp-shell`). `splashUntil`: the frame the
- *   boot skeleton was replaced. `bootShift`: the largest distance (px) between the boot skeleton's sidebar, top bar
- *   and composer box and the React ones that replaced them (`null` when either never showed): the skeleton is the
+ *   boot skeleton was replaced. `bootShift`: the largest distance (px) between the boot skeleton's sidebar, top bar,
+ *   composer box and side panel and the React ones that replaced them (`null` when either never showed): the skeleton is the
  *   real layout when it is 0.
  * - `titleAt`: the first frame the title bar names a tab; `selectedAt`: the first frame the sidebar marks the open
  *   session (both come from the tab snapshot, before the tab list answers).
@@ -59,6 +59,7 @@ export const LOADING_PROBE = `(() => {
 		[".boot-shell .omp-session-sidebar", ".omp-shell .omp-session-sidebar"],
 		[".boot-shell > header, .boot-shell .omp-topbar", "[data-desktop-titlebar], .omp-shell .omp-topbar"],
 		[".boot-shell .omp-composer-box", ".omp-shell .omp-composer-box"],
+		[".boot-shell .boot-panel", ".omp-shell .omp-inspector"],
 	];
 	const rectOf = selector => { const el = document.querySelector(selector); if (!el) return null; const b = el.getBoundingClientRect(); return b.width > 0 || b.height > 0 ? [b.x, b.y, b.width, b.height] : null; };
 	let bootRects = null;
@@ -78,7 +79,7 @@ export const LOADING_PROBE = `(() => {
 		if (shell && nl.selectedAt === null && document.querySelector(".omp-shell .omp-session-sidebar [data-session-path][data-current]")) { nl.selectedAt = t; nl.selectedFrame = nl.frames; }
 		if (shell && nl.bootShift === null && bootRects) {
 			const reactRects = GEOMETRY.map(([, r]) => rectOf(r));
-			// The composer box mounts a frame after the shell: wait for it; the sidebar is absent on a phone (both).
+			// The composer box mounts a frame after the shell: wait for it; the sidebar and the panel are absent on a phone (both).
 			if (reactRects[1] && reactRects[2]) {
 				let worst = 0;
 				GEOMETRY.forEach((_, i) => { const a = bootRects[i], b = reactRects[i]; if (a && b) for (let k = 0; k < 4; k++) worst = Math.max(worst, Math.abs(a[k] - b[k])); else if (!!a !== !!b) worst = Math.max(worst, 999); });

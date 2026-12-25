@@ -52,6 +52,23 @@ export async function ready(page: Page) {
 		.toMatchObject({ status: "ready" });
 }
 
+interface ProviderMessage {
+	role: string;
+	content: string | { text?: string }[];
+}
+
+/**
+ * The test prompt a request's turn answers; none on a continuation, which asks in Momo's own words. Never read it off
+ * the last user message: Momo's hidden companions (the session clock) follow what was asked, as user messages too.
+ */
+export function turnPrompt(messages: readonly ProviderMessage[]): string | undefined {
+	const asked = messages
+		.filter(message => message.role === "user")
+		.map(message => JSON.stringify(message.content))
+		.findLast(text => /test-key-turn-[12]|Continue the interrupted request/.test(text));
+	return /test-key-turn-[12]/.exec(asked ?? "")?.[0];
+}
+
 export async function provider(refuse?: (res: ServerResponse) => void) {
 	const lists: number[] = [];
 	const posts: number[] = [];
@@ -86,12 +103,8 @@ export async function provider(refuse?: (res: ServerResponse) => void) {
 		}
 		let body = "";
 		for await (const chunk of req) body += chunk;
-		const {
-			messages,
-			model,
-		}: { messages: { role: string; content: string | { text?: string }[] }[]; model: string } = JSON.parse(body);
-		const lastUser = messages.findLast(message => message.role === "user");
-		const prompt = /test-key-turn-[12]/.exec(JSON.stringify(lastUser?.content ?? ""))?.[0];
+		const { messages, model }: { messages: ProviderMessage[]; model: string } = JSON.parse(body);
+		const prompt = turnPrompt(messages);
 		if (prompt) turns.push({ prompt, account });
 		if (refuse && prompt === "test-key-turn-1") return refuse(res);
 		const content = messages.length === 1 && messages[0]?.role === "user" ? messages[0].content : "";

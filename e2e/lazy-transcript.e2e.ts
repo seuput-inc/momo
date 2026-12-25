@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { exitApp, launchApp } from "./harness";
+import { closeSidePanel } from "./work-rail";
 
 let app: ElectronApplication;
 let page: Page;
@@ -108,7 +109,9 @@ test("renders only the tail, anchors older pages, reaches the first turn and app
 	expect(bodies.every(call => call.offset === 1300 && call.limit === 200 && call.snapToTurn === true)).toBe(true);
 	await expect(page.getByText("Long session turn 000", { exact: true })).toHaveCount(0);
 	expect(await page.locator("[data-transcript-kind]").count()).toBeLessThan(150);
-	// The rail carries only turns: older ones load when the reader scrolls to the top.
+	// The rail carries only turns: older ones load when the reader scrolls to the top. It hangs in the reading column's
+	// gutter, which the panel a wide window opens with (#47) takes at this width.
+	await closeSidePanel(page);
 	const nav = page.getByRole("navigation", { name: "Turn navigation" });
 	await expect(nav).toBeVisible();
 	await fixture("fixture:hold-history");

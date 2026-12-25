@@ -318,7 +318,13 @@ test("a session's row says the same on this computer, a paired computer and the 
 						{ timeout: 30_000 },
 					)
 					.toBe(2);
-				await b.evaluate(id => window.omp.tabs.close(id), view);
+				// Closed as a person closes it. A close sent past the page leaves the view in the page's own tabs, and the
+				// tab reopened below then closes as a second copy of its session (`tab-strip-sync.ts`).
+				const viewed = () => tabsOf(b).then(tabs => tabs.some(item => item.tabId === view));
+				await expect(async () => {
+					if (await viewed()) await b.keyboard.press("ControlOrMeta+w");
+					await expect.poll(viewed, { timeout: 3_000 }).toBe(false);
+				}).toPass({ timeout: 30_000 });
 				await a.evaluate(id => window.omp.tabs.close(id), tab);
 				await expect
 					.poll(
