@@ -5,6 +5,8 @@
  */
 import type { LucideIcon } from "lucide-react";
 import { type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { ipcErrorCode } from "../../../shared/ipc-error-codes";
+import { errorDetail, errorMessage } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { toastError } from "../../stores/toast";
 import { Button, Modal } from "../common";
@@ -53,8 +55,9 @@ export function RowIcon({
 	return <Icon aria-hidden className={`size-(--sc-icon-md) ${className}`} />;
 }
 
-/** A failure's own words, for a dialog's error line. */
-export const failureText = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
+/** A failure for a dialog's error line: its code's sentence, else its own words without main's `[code]` marker. */
+export const failureText = (failure: unknown) =>
+	(ipcErrorCode(failure) ? "" : errorDetail(failure)) || errorMessage(failure);
 
 /** A dialog form's submit: busy while it runs, its failure in words for the dialog's error line (`fail` words it). */
 export function useFormAction() {

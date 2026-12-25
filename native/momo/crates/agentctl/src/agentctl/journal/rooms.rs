@@ -130,7 +130,7 @@ pub struct RoomRecord {
     pub last_seq: u64,
     /// Per member (bot id): the newest post its chat for this room has been shown.
     pub seen: BTreeMap<String, u64>,
-    /// Per member of this computer (bot id): its chat for this room, made on its first question.
+    /// Per member (bot id): its chat for this room, made on its first question on the computer the bot is on.
     pub threads: BTreeMap<String, String>,
 }
 

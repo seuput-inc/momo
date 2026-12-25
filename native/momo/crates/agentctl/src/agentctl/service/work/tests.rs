@@ -5208,16 +5208,6 @@ async fn a_group_asks_another_computers_bot_on_its_host_and_takes_its_post_once(
         "online": true,
         "change": { "version": "e1.1", "state": { "bots": [rex], "items": [] } },
     }));
-    // A group needs one of this computer's bots; another computer's join beside them.
-    let alone = device
-        .bots_command(json!({ "action": "roomCreate", "name": "Solo", "bots": ["Rex"] }))
-        .await
-        .unwrap_err();
-    assert!(
-        alone.message().contains("this computer's bots"),
-        "{}",
-        alone.message()
-    );
     let state = device
         .bots_command(json!({ "action": "roomCreate", "name": "Team", "bots": [ada_id, "Rex"], "replyMode": "all" }))
         .await

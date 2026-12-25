@@ -23,7 +23,7 @@ import { botPageKey, openBotPage } from "../bot-page";
 import { ItemsPane } from "../items/ItemsPane";
 import { DeleteGroup } from "./DeleteGroup";
 import { memberDoing, useMemberRuns } from "./member-state";
-import { useReplyModes } from "./reply-modes";
+import { shownReplyMode, useReplyModes } from "./reply-modes";
 import { roomAnswering, roomBots } from "./room-faces";
 import { useLiveRoom } from "./room-live";
 
@@ -94,7 +94,7 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 					label={t("bots.groups.replies.label")}
 					onChange={event => setMode(event.target.value as RoomReplyMode)}
 					options={modes}
-					value={room.replyMode}
+					value={shownReplyMode(room.replyMode, members)}
 				/>
 			</PanelSection>
 			<PanelSection headless label={t("bots.groups.menuLabel", { name: room.name })} name="room-manage">

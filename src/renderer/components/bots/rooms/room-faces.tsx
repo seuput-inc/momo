@@ -43,8 +43,9 @@ export function roomBots(room: Room, bots: readonly Bot[]): Bot[] {
 }
 
 /**
- * The chat `bot` answers `room` in: its own for the room, or a paired host's home chat, with the tab here that holds it
- * and what its computer says of it. The same path on another computer is another chat.
+ * The chat `bot` answers `room` in, with the tab here that holds it and what its computer says of it. The same path on
+ * another computer is another chat. A paired host from before the rooms' own chats names none: its bot answers in its
+ * home chat, which is the room's only while a question is with it.
  */
 export function memberChat(
 	room: Room,
@@ -52,7 +53,7 @@ export function memberChat(
 	tabs: readonly SessionTab[],
 	summaries: ReturnType<typeof useHostedSessionsStore.getState>["summaries"],
 ): { path?: string; tab?: SessionTab; summary?: SessionSummary } {
-	const path = bot.device ? bot.home : room.threads[bot.id];
+	const path = room.threads[bot.id] ?? (bot.device && roomAnswering(room).has(bot.id) ? bot.home : undefined);
 	if (!path) return {};
 	const options = sessionPathOptionsForDevice(bot.device);
 	const tab = findSessionTab(tabs, path, bot.device, options);

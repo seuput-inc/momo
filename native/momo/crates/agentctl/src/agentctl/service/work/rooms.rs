@@ -17,7 +17,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
-use super::super::fail::{R, fail};
+use super::super::fail::{Fail, R, fail};
 use super::super::host::Deadline;
 use super::super::types::{ControlTab, RoomArgs};
 use super::bots::new_id;
@@ -27,7 +27,7 @@ use super::room_runs::{Said, asked_by, goes_on};
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
-use crate::agentctl::rules::rooms::{mentions, repliers};
+use crate::agentctl::rules::rooms::{leader, mentions, repliers};
 use crate::aimemory::value::iso;
 
 /// A group's name, at most.
@@ -113,7 +113,9 @@ fn fit(lines: Vec<String>) -> String {
 /// Who is in the group, one line each: the name, who leads, what it is for. The leader is also told how to share work
 /// out, since the owner's words come to it first.
 fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
-    let leads = |member: &Member| room.reply_mode == format!("bot:{}", member.id);
+    let ids: Vec<&str> = members.iter().map(|member| member.id.as_str()).collect();
+    let lead = leader(&room.reply_mode, &ids).map(|at| ids[at]);
+    let leads = |member: &Member| lead == Some(member.id.as_str());
     let mut lines = vec!["Members:".to_owned()];
     for member in members {
         let mut marks = Vec::new();
@@ -147,27 +149,25 @@ fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
 }
 
 /// What a member is told with the question of post `seq`: the post, who is in the group (each time: members, the leader
-/// and roles change), and the room since it last read it. None once the room no longer keeps the post. `chat`: its own
-/// chat for the room, whose first question also brings its own earlier posts, which a chat made anew never saw.
-/// `place`: where its files are for this member.
+/// and roles change), and the room since it last read it. None once the room no longer keeps the post. The first
+/// question also brings the member's own earlier posts, which a chat made anew never saw. `place`: where its files are
+/// for this member.
 pub(super) fn ask_text(
     room: &RoomRecord,
     seq: u64,
     bot: &Member,
     members: &[Member],
-    chat: bool,
     place: Place<'_>,
 ) -> Option<String> {
     let post = room.messages.iter().find(|message| message.seq == seq)?;
     let seen = room.seen.get(&bot.id).copied();
-    let first = chat && seen.is_none();
     let earlier = fit(room
         .messages
         .iter()
         .filter(|message| {
             message.seq > seen.unwrap_or(0)
                 && message.seq < seq
-                && (first || message.author != bot.id)
+                && (seen.is_none() || message.author != bot.id)
         })
         .map(|message| line_of(message, place))
         .collect());
@@ -203,6 +203,17 @@ pub(super) fn room_mail(id: &str, from: &str, text: &str, now: f64) -> Mail {
     Mail::new(id, "momo", from, "", MailKind::Question, text, now)
 }
 
+/// The code of a change to a group that was deleted meanwhile.
+pub(super) const GONE: &str = "room_gone";
+
+/// Refuses the owner's change with a `code` the page has its own words for (`ipcError.<code>`).
+pub(super) fn refuse<T>(code: &str, message: impl Into<String>) -> R<T> {
+    Err(Fail::Other {
+        message: message.into(),
+        code: Some(code.to_owned()),
+    })
+}
+
 /// The reply mode the owner picked, checked against the group's members.
 fn mode_of(mode: Option<String>, members: &[String]) -> R<Option<String>> {
     let Some(mode) = mode else { return Ok(None) };
@@ -219,39 +230,34 @@ fn mode_of(mode: Option<String>, members: &[String]) -> R<Option<String>> {
 }
 
 impl AgentControl {
-    /// The bots `keys` name (ids or names; a paired host's from its copy), each once; refused when one is unknown, there
-    /// are too many, or none is this computer's (Orca's `groupNeedsLocalBot`: the group lives where its bots are).
-    fn room_members(&self, keys: &[Value]) -> R<Vec<String>> {
+    /// The bots `keys` name (ids or names), each once: this computer's, or a paired host's from its copy. The group
+    /// lives here whichever computers its bots are on, also when none is this one. Refused when one is unknown or there
+    /// are too many. One the group `has` that no computer lists any more (unpaired, or deleted there) leaves it.
+    fn room_members(&self, keys: &[Value], has: &[String]) -> R<Vec<String>> {
         let mut members: Vec<String> = Vec::new();
-        let mut local = false;
         for key in keys.iter().filter_map(Value::as_str) {
             let found = self.bots().find(key).map(|bot| bot.id.clone());
-            let id = match found {
-                Some(id) => {
-                    local = true;
-                    id
+            let found = found.or_else(|| {
+                let (_, bot) = self.across().copies.bot(key)?;
+                bot.get("id")?.as_str().map(str::to_owned)
+            });
+            let Some(id) = found else {
+                if has.iter().any(|member| member == key) {
+                    continue;
                 }
-                None => {
-                    let remote = self.across().copies.bot(key);
-                    match remote.and_then(|(_, bot)| bot.get("id")?.as_str().map(str::to_owned)) {
-                        Some(id) => id,
-                        None => return fail(format!("No bot \"{key}\".")),
-                    }
-                }
+                return refuse("room_bot_unknown", format!("No bot \"{key}\"."));
             };
             if !members.contains(&id) {
                 members.push(id);
             }
         }
         if members.is_empty() {
-            return fail("A group needs at least one bot.");
+            return refuse("room_needs_bot", "A group needs at least one bot.");
         }
         if members.len() > MEMBERS_MAX {
-            return fail(format!("A group holds up to {MEMBERS_MAX} bots."));
-        }
-        if !local {
-            return fail(
-                "A group needs one of this computer's bots: another computer's bots join beside them.",
+            return refuse(
+                "room_full",
+                format!("A group holds up to {MEMBERS_MAX} bots."),
             );
         }
         Ok(members)
@@ -267,10 +273,13 @@ impl AgentControl {
         let name = named
             .find(|member| member.id == bot)
             .map_or(bot, |member| member.name);
-        fail(format!(
-            "{name} is already in the group \"{}\". A bot is in one group at a time.",
-            other.name
-        ))
+        refuse(
+            "room_bot_grouped",
+            format!(
+                "{name} is already in the group \"{}\". A bot is in one group at a time.",
+                other.name
+            ),
+        )
     }
 
     /// The owner's group change (`BotsRequest` `roomCreate`, `roomUpdate`, `roomDelete`, `roomPost`, `roomStop`).
@@ -302,14 +311,17 @@ impl AgentControl {
                     return fail("A group needs a name.");
                 };
                 if taken(&name, "") {
-                    return fail(format!("There is already a group named \"{name}\"."));
+                    return refuse(
+                        "room_name_taken",
+                        format!("There is already a group named \"{name}\"."),
+                    );
                 }
                 let keys = request
                     .get("bots")
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                let members = self.room_members(&keys)?;
+                let members = self.room_members(&keys, &[])?;
                 self.free_for("", &members)?;
                 // The first bot picked leads: it answers what the owner asks nobody by name.
                 let reply_mode = mode_of(text("replyMode"), &members)?
@@ -325,15 +337,18 @@ impl AgentControl {
             }
             "roomUpdate" => {
                 let Some(room) = self.rooms().find(&id).cloned() else {
-                    return fail("That group is gone.");
+                    return refuse(GONE, "That group is gone.");
                 };
                 if let Some(name) = &name
                     && taken(name, &room.id)
                 {
-                    return fail(format!("There is already a group named \"{name}\"."));
+                    return refuse(
+                        "room_name_taken",
+                        format!("There is already a group named \"{name}\"."),
+                    );
                 }
                 let members = match request.get("bots").and_then(Value::as_array) {
-                    Some(keys) => Some(self.room_members(keys)?),
+                    Some(keys) => Some(self.room_members(keys, &room.members)?),
                     None => None,
                 };
                 if let Some(members) = &members {
@@ -368,7 +383,7 @@ impl AgentControl {
             }
             "roomDelete" => {
                 let Some(room) = self.rooms().find(&id).cloned() else {
-                    return fail("That group is gone.");
+                    return refuse(GONE, "That group is gone.");
                 };
                 self.stop_turns(&room, None).await;
                 self.rooms().remove(&room.id);
@@ -403,7 +418,7 @@ impl AgentControl {
             return fail(format!("A post is at most {POST_MAX} characters."));
         }
         let Some(room) = self.rooms().find(id).cloned() else {
-            return fail("That group is gone.");
+            return refuse(GONE, "That group is gone.");
         };
         // A post sent again (its answer lost) is posted once.
         let posted = || {
@@ -478,9 +493,10 @@ impl AgentControl {
                 let bot = self.across().copies.bot_in_folder(device, &caller.cwd);
                 bot.and_then(|bot| Member::remote(device, &bot))
             }
-            None => self
-                .bot_of_folder(&caller.cwd)
-                .map(|bot| Member::local(&bot)),
+            None => self.bot_of_folder(&caller.cwd).map(|bot| {
+                self.across().follow(&bot);
+                Member::local(&bot)
+            }),
         };
         let Some(bot) = member else {
             return fail("momo_room works in a bot's chat");
@@ -588,8 +604,8 @@ impl AgentControl {
             "post" => {
                 let text = post_text(args.text.as_deref())?;
                 let said = match (&bot.device, own) {
-                    (Some(device), _) => self.said_by_remote(device, caller),
-                    (None, true) => Said::During,
+                    (_, true) => Said::During,
+                    (Some(device), false) => self.said_by_remote(device, caller),
                     (None, false) if self.speaks_for_a_group(&bot.id, caller) => Said::Elsewhere,
                     (None, false) => Said::Unasked,
                 };
@@ -615,8 +631,9 @@ impl AgentControl {
         }
     }
 
-    /// Where a post of the chat `caller` comes from, a chat of paired host `device`'s bot that this computer holds: only
-    /// its home chat answers this computer's groups. A chat for a group of that host asks nobody here.
+    /// Where a post of the chat `caller` comes from, a chat of paired host `device`'s bot that this computer holds and
+    /// that is not its chat for the room: its home chat answers for a host from before those. A chat for another group
+    /// asks nobody here.
     fn said_by_remote(&self, device: &str, caller: &ControlTab) -> Said {
         let bot = self.across().copies.bot_in_folder(device, &caller.cwd);
         let (Some(bot), Some(path)) = (bot, caller.session_path.as_deref()) else {
@@ -771,31 +788,32 @@ mod tests {
                 ..RoomMessage::default()
             });
         }
-        let ask = |room: &RoomRecord, chat| {
-            ask_text(room, 4, &members[0], &members, chat, &|_| None).unwrap()
-        };
+        let ask = |room: &RoomRecord| ask_text(room, 4, &members[0], &members, &|_| None).unwrap();
         // A chat made for the room starts with who is in it and everything said, its own words too.
-        let first = ask(&room, true);
+        let first = ask(&room);
         assert!(first.starts_with("In the group “Team” (room r), Owner: And now?"));
         assert!(first.contains("Members:\n- Ada (you)\n- Bo: Reviews changes.\n\nEarlier"));
         assert!(first.contains("Owner: Plans?\nAda: Mine.\nBo: His."));
         // Later: only what it has not read, never its own.
         room.seen.insert("b1".into(), 1);
-        let next = ask(&room, true);
+        let next = ask(&room);
         assert!(!next.contains("Plans?") && !next.contains("Mine."));
         assert!(next.ends_with("since you last read it:\nBo: His."));
         room.seen.insert("b1".into(), 3);
-        assert!(!ask(&room, true).contains("Earlier"));
+        assert!(!ask(&room).contains("Earlier"));
         // The leader is told who does what and how to share it out; the others only who leads.
         room.reply_mode = "bot:b1".into();
-        let leader = ask(&room, true);
+        let leader = ask(&room);
         assert!(leader.contains("- Ada (you, leads)\n- Bo: Reviews changes.\nYou lead:"));
         assert!(leader.ends_with("ask it to end with @Ada."), "{leader}");
-        let other = ask_text(&room, 4, &members[1], &members, true, &|_| None).unwrap();
+        let other = ask_text(&room, 4, &members[1], &members, &|_| None).unwrap();
         assert!(
             other.contains("- Ada (leads)\n- Bo (you): Reviews") && !other.contains("You lead")
         );
-        assert!(ask_text(&room, 9, &members[0], &members, true, &|_| None).is_none());
+        assert!(ask_text(&room, 9, &members[0], &members, &|_| None).is_none());
+        // A leader no computer lists any more: the first member that is left leads.
+        room.reply_mode = "bot:gone".into();
+        assert!(ask(&room).contains("- Ada (you, leads)"));
     }
 
     #[test]

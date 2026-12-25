@@ -553,14 +553,17 @@ impl AgentControl {
                 let workers = std::mem::take(&mut bot.workers);
                 let mut pins = std::mem::take(&mut bot.chat_pins);
                 let mut aliases = std::mem::take(&mut bot.superseded_sessions);
-                let room_chats: HashSet<String> =
-                    std::mem::take(&mut bot.room_chats).into_iter().collect();
+                let room_chats = std::mem::take(&mut bot.room_chats);
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;
                 let mut value = serde_json::to_value(&bot).unwrap_or(Value::Null);
                 if let Some(fields) = value.as_object_mut() {
                     fields.insert("itemReceipts".into(), Value::Bool(true));
+                    if !room_chats.is_empty() {
+                        // A device that holds one of them tells it from the bot's own chats (`said_by_remote`).
+                        fields.insert("roomChats".into(), json!(room_chats));
+                    }
                     // Path tombstones already compare canonical keys. Only a pin deleted
                     // by saved id needs its aliases added to that set.
                     let pruned_keys: HashSet<String> = pins
@@ -619,7 +622,7 @@ impl AgentControl {
                     if bot.home.as_deref().is_some_and(deleted) {
                         let replacement = live_pin.map(|pin| pin.path.as_str()).or_else(|| {
                             let mut chats = live_sessions.iter();
-                            let own = chats.find(|path| !room_chats.contains(path.as_str()));
+                            let own = chats.find(|path| !room_chats.contains(path));
                             own.map(|path| path.as_str())
                         });
                         fields.insert("home".into(), json!(replacement));
@@ -2020,11 +2023,12 @@ impl AgentControl {
         Ok(answer)
     }
 
-    pub(super) fn message_home<'a>(
-        bot: &'a BotRecord,
+    /// Refuses for a bot that takes nothing from `device`, or is paused.
+    pub(super) fn takes_messages(
+        bot: &BotRecord,
         device: Option<&str>,
         device_name: Option<&str>,
-    ) -> R<&'a str> {
+    ) -> R<()> {
         if let Some(device) = device
             && bot.all_paired != Some(true)
             && !bot.reach.iter().any(|known| known == device)
@@ -2037,6 +2041,15 @@ impl AgentControl {
         if bot.paused {
             return fail(format!("The bot {} is paused", bot.name));
         }
+        Ok(())
+    }
+
+    pub(super) fn message_home<'a>(
+        bot: &'a BotRecord,
+        device: Option<&str>,
+        device_name: Option<&str>,
+    ) -> R<&'a str> {
+        Self::takes_messages(bot, device, device_name)?;
         match bot.home.as_deref() {
             Some(home) => Ok(home),
             None => fail(format!("The bot {} has no home chat yet.", bot.name)),
@@ -2410,6 +2423,10 @@ impl AgentControl {
         };
         if roster_changed {
             self.items_sources_changed();
+        }
+        if applied && update["feed"]["kind"] != "delta" {
+            // A group's member may be on no computer any more, or its host be back.
+            self.schedule_rooms_settle();
         }
         if applied && self.mem().legacy_bot_audience.0 {
             self.host

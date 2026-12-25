@@ -38,6 +38,7 @@ const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
 const { useBotsStore } = await import("../../../stores/bots");
 const { useTabsStore } = await import("../../../stores/tabs");
 const { useHostedSessionsStore } = await import("../../../stores/hosted-sessions");
+const { useRemoteStore } = await import("../../../stores/remote");
 const { ensureTabRuntime } = await import("../../../stores/tab-runtime");
 const { sessionRuntimeStore } = await import("../../../stores/session-runtime-context");
 const { SidebarBotGroups } = await import("../../layout/sidebar/SidebarBotGroups");
@@ -183,6 +184,7 @@ afterEach(async () => {
 	useUiStore.getState().closeDestination();
 	useTabsStore.setState({ tabs: [], activeTabId: null });
 	useHostedSessionsStore.setState({ summaries: {} });
+	useRemoteStore.setState({ state: null });
 	for (const spy of [command, watchRoom, respondExtensionUi]) spy.mockClear();
 });
 
@@ -534,11 +536,32 @@ describe("a member that asks somewhere else", () => {
 		useTabsStore.setState({
 			tabs: [{ id: "here", sessionPath: "/s/same.jsonl", cwd: "/b/x", title: "" }],
 		} as never);
-		await draw(<BotRoom room={room({ members: ["ada", "far"] })} />);
+		await draw(<BotRoom room={room({ members: ["ada", "far"], threads: { far: "/s/same.jsonl" } })} />);
 		await asks({ "": "/s/same.jsonl" });
 		expect(document.body.textContent).not.toContain("Far wants");
 		await asks({ mini: "/s/same.jsonl" });
 		expect(document.body.textContent).toContain("Far wants your approval");
+	});
+
+	it("opens a paired member's chat for the room, and its home chat only on a host that asks it there", async () => {
+		const far = { ...bot("far", "Far"), device: "mini" };
+		const remote = [{ device: "mini", name: "Mini", online: true, bots: [far], items: [] }];
+		useBotsStore.setState({ state: { ...answer, bots: [far], remote } as never });
+		useRemoteStore.setState({ state: { hosts: [{ deviceId: "mini", name: "Mini", state: "online" }] } } as never);
+		const asked = [post(1, "owner", "go", [turn("far", "asked")])];
+		await draw(<BotRoom room={room({ members: ["far"], messages: asked, threads: { far: "/s/far-room.jsonl" } })} />);
+		// Its home chat asks for something of its own: no word of that in the room.
+		await asks({ mini: "/s/far-home.jsonl" });
+		expect(document.body.textContent).not.toContain("Far wants");
+		await asks({ mini: "/s/far-room.jsonl" });
+		await click(button("Open"));
+		expect(opened.mock.calls.at(-1)?.[0]).toMatchObject({ sessionPath: "/s/far-room.jsonl", device: "mini" });
+		// An older host names no chat: its home chat answers, and is the room's only while a question is with it.
+		await draw(<BotRoom room={room({ members: ["far"], messages: asked, threads: {} })} />);
+		await asks({ mini: "/s/far-home.jsonl" });
+		expect(document.body.textContent).toContain("Far wants your approval");
+		await draw(<BotRoom room={room({ members: ["far"], threads: {} })} />);
+		expect(document.body.textContent).not.toContain("Far wants");
 	});
 });
 
@@ -566,6 +589,11 @@ describe("a room's members", () => {
 		await click($('[data-room-member="rex"] button'));
 		expect(open.mock.calls[0][0]).toMatchObject({ botHome: { id: "rex", rotate: false } });
 		expect(useUiStore.getState().destination).toBe("session");
+	});
+
+	it("show the first one left as leader once the leader is on no computer any more", async () => {
+		await showMembers(room({ members: ["gone", "rex", "mina"], replyMode: "bot:gone" }));
+		expect(Reflect.get(handlers($("[data-room-mode]")), "value")).toBe("bot:rex");
 	});
 
 	it("say what they do while they answer, beside who answers and Edit group", async () => {
@@ -607,6 +635,37 @@ describe("a room's members", () => {
 		expect($('[data-bot-item="1"] [data-bot-item-project]')?.textContent).toBe("shop");
 		expect($('[data-bot-item="2"]')?.textContent).toContain("Task 2");
 		expect($('[data-bot-item="2"] [data-bot-item-project]')).toBeNull();
+	});
+
+	it("have their items in one list also when each is on another paired computer", async () => {
+		const far = (id: string, name: string, device: string) => ({ ...bot(id, name), device });
+		const item = (number: number, owner: string, device?: string) => ({
+			id: `i-${owner}`,
+			bot: owner,
+			number,
+			status: "working",
+			title: `Task of ${owner}`,
+			session: `/s/${owner}-home.jsonl`,
+			sessionLinks: [],
+			version: 1,
+			createdAt: AT,
+			updatedAt: AT,
+			touched: 0,
+			askedAt: null,
+			lastEvent: 0,
+			othersLast: 0,
+			...(device && { device }),
+		});
+		const shown = room({ members: ["sf", "lap"], replyMode: "bot:sf", threads: {} });
+		const bots = [bot("ada", "Ada"), far("sf", "Studio", "desk"), far("lap", "Lap", "book")];
+		const items = [item(1, "ada"), item(2, "sf", "desk"), item(3, "lap", "book")];
+		useBotsStore.setState({ state: { ...answer, bots, items, rooms: [shown] } as never });
+		await act(async () => openPageTab("room", shown.id));
+		await draw(<RoomPanel view="room-items" />);
+		const list = $("[data-room-items]")?.textContent;
+		expect(list).toContain("Task of sf");
+		expect(list).toContain("Task of lap");
+		expect(list).not.toContain("Task of ada");
 	});
 });
 
@@ -654,6 +713,7 @@ describe("making and changing a group", () => {
 		act(async () =>
 			handlers($('[data-bot-group-dialog] input:not([type="checkbox"])')).onChange({ target: { value } }),
 		);
+	const submit = () => act(async () => handlers($("[data-bot-group-dialog]")).onSubmit({ preventDefault() {} }));
 	const lead = (value: string) =>
 		act(async () => handlers($("[data-bot-group-mode]")).onChange({ target: { value } }));
 
@@ -682,6 +742,57 @@ describe("making and changing a group", () => {
 		expect(cell?.parentElement?.className).toMatch(/grid-cols-1.*sm:grid-cols-2/);
 		expect(cell?.className).toContain("min-w-0");
 		expect(cell?.querySelector(".truncate")?.textContent).toBe("Night crew");
+	});
+
+	it("makes a group of paired computers' bots alone", async () => {
+		const far = (id: string, name: string, device: string) => ({ ...bot(id, name), device });
+		const bots = [far("sf", "Studio", "desk"), far("am", "Auto", "desk"), far("lap", "Lap", "book")];
+		const remote = [
+			{ device: "desk", name: "Desktop", online: true, bots: bots.slice(0, 2), items: [] },
+			{ device: "book", name: "Laptop", online: false, bots: bots.slice(2), items: [] },
+		];
+		answer = { ...answer, bots, remote, rooms: [] } as never;
+		useBotsStore.setState({ state: answer });
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group" } }));
+		await rename("Night crew");
+		for (const { id } of bots) await pick(id, true);
+		expect(leader()).toBe("Studio (Desktop) first");
+		answer = { ...answer, rooms: [room({ id: "r2", name: "Night crew", members: ["sf", "am", "lap"] })] };
+		await submit();
+		expect(command.mock.calls).toEqual([
+			[{ action: "roomCreate", name: "Night crew", bots: ["sf", "am", "lap"], replyMode: "bot:sf" }],
+		]);
+		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: pageTabId("room", "r2") });
+	});
+
+	it("says why a change was refused in its own words, never with main's tag", async () => {
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group", room: "r1" } }));
+		const said = async (message: string) => {
+			command.mockRejectedValueOnce(new Error(message));
+			await submit();
+			return $("[data-bot-group-dialog]")?.textContent ?? "";
+		};
+		const grouped = await said('[room_bot_grouped] Rex is already in the group "Other".');
+		expect(grouped).toContain("One of those bots is already in another group.");
+		expect(grouped).not.toMatch(/room_bot_grouped|Rex is already/);
+		const other = await said("Error invoking remote method 'bots:command': Error: [tool_error] The list is full.");
+		expect(other).toContain("The list is full.");
+		expect(other).not.toMatch(/tool_error|invoking/);
+		expect(await said("[tool_error] ")).toContain("Something went wrong");
+	});
+
+	it("counts no member that is on no computer any more", async () => {
+		answer = { ...answer, rooms: [room({ members: ["gone"], replyMode: "bot:gone" })] };
+		useBotsStore.setState({ state: answer });
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group", room: "r1" } }));
+		await submit();
+		expect(command).not.toHaveBeenCalled();
+		await pick("rex", true);
+		await submit();
+		expect(command.mock.calls[0][0]).toMatchObject({ bots: ["gone", "rex"], replyMode: "bot:rex" });
 	});
 
 	it("offers only this group's bots and those in no group", async () => {

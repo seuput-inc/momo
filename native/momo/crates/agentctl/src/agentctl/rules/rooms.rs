@@ -136,8 +136,16 @@ pub fn mentions(text: &str, names: &[&str]) -> Mentions {
     found
 }
 
+/// The member (by place) that leads a group whose mode names one (`bot:<id>`): that one, or the first member while the
+/// group lists it no more (its computer is unpaired, or deleted it).
+pub fn leader(mode: &str, ids: &[&str]) -> Option<usize> {
+    let named = mode.strip_prefix("bot:")?;
+    let at = ids.iter().position(|id| *id == named);
+    at.or((!ids.is_empty()).then_some(0))
+}
+
 /// The members (by place) an owner's post asks: exactly those it mentions, everyone on `@all`; with no mention, who
-/// the group's mode names (`all`, `mentions`: nobody, `bot:<id>`: that one).
+/// the group's mode names (`all`, `mentions`: nobody, `bot:<id>`: its `leader`).
 pub fn repliers(mode: &str, ids: &[&str], called: &Mentions) -> Vec<usize> {
     if called.everyone {
         return (0..ids.len()).collect();
@@ -148,9 +156,7 @@ pub fn repliers(mode: &str, ids: &[&str], called: &Mentions) -> Vec<usize> {
     match mode {
         "all" => (0..ids.len()).collect(),
         "mentions" => Vec::new(),
-        other => (0..ids.len())
-            .filter(|&index| other.strip_prefix("bot:") == Some(ids[index]))
-            .collect(),
+        other => leader(other, ids).into_iter().collect(),
     }
 }
 
@@ -288,7 +294,9 @@ mod tests {
         assert_eq!(asked("all", "hi"), [0, 1, 2]);
         assert_eq!(asked("bot:b2", "hi"), [1]);
         assert!(asked("mentions", "hi").is_empty());
-        assert!(asked("bot:gone", "hi").is_empty());
+        // A leader the group lists no more (its computer is unpaired): the first member answers for it.
+        assert_eq!(asked("bot:gone", "hi"), [0]);
+        assert!(repliers("bot:gone", &[], &Mentions::default()).is_empty());
     }
 
     /// Runs a group of `count` from member 0's first answer: `says` names whom a bot calls on its nth turn. The calls.

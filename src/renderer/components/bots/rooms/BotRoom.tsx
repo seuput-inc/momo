@@ -155,9 +155,9 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 									? t("bots.groups.needsApproval", { name: bot.name })
 									: t("bots.groups.needsAnswer", { name: bot.name })}
 							</span>
-							{/* The chat that asks, whichever window runs it. A paired host's member is asked in its home chat there. */}
+							{/* The chat that asks, whichever window or paired host runs it. */}
 							<Button
-								onClick={() => void openBotChat(bot, bot.device ? null : (path ?? null)).catch(() => {})}
+								onClick={() => void openBotChat(bot, path === bot.home ? null : (path ?? null)).catch(() => {})}
 								size="sm"
 								variant="secondary"
 							>
