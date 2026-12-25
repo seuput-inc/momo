@@ -1,6 +1,6 @@
 /**
- * A long post between bots in a group's room (#1041), on the dev harness (`?quiet=bot-group&groups=talk`): folded, it is
- * three lines high with Show more at the end of the third; opened, Show less stands under its words. A short one has
+ * A long post between bots in a group's room (#1041, #1044), on the dev harness (`?quiet=bot-group&groups=talk`): folded, it is
+ * two lines high with Show more at the end of the second; opened, Show less stands under its words. A short one has
  * neither, and a member that had nothing to add is not told under the post, one that failed is. Chromium and WebKit,
  * 1280×860 and 390×844. MOMO_GROUP_FOLD_SHOTS=<dir> writes captures.
  */
@@ -43,7 +43,7 @@ for (const engine of ["chromium", "webkit"] as const)
 			["ko", "dark"],
 			["en", "light"],
 		] as const)
-			test(`Show more ends the third line (${engine}, ${size}, ${lang}, ${theme})`, async () => {
+			test(`Show more ends the second line (${engine}, ${size}, ${lang}, ${theme})`, async () => {
 				test.setTimeout(180_000);
 				browsers[engine] ??= await launchBrowser(ENGINES[engine]);
 				const mobile = size === "mobile";
@@ -91,9 +91,9 @@ for (const engine of ["chromium", "webkit"] as const)
 							};
 						});
 					const folded = await measure();
-					// The button adds no height: the post is as high as its three lines.
+					// The button adds no height: the post is as high as its two lines.
 					expect(folded.height).toBeCloseTo(folded.words, 0);
-					expect(Math.abs(folded.height - 3 * folded.line)).toBeLessThan(folded.line / 3);
+					expect(Math.abs(folded.height - 2 * folded.line)).toBeLessThan(folded.line / 3);
 					expect(folded.top).toBeGreaterThanOrEqual(folded.height - folded.line - 1);
 					expect(folded.bottom).toBeLessThanOrEqual(folded.height + 1);
 					expect(Math.abs(folded.fromEnd)).toBeLessThan(1);
@@ -124,7 +124,7 @@ for (const engine of ["chromium", "webkit"] as const)
 				}
 			});
 
-/** Third lines with words, a code block or a table up to their very end. */
+/** Second lines with words, a code block or a table up to their very end. A folded code block shows no bar. */
 const FULL = {
 	words: `@미나 ${"멤버 목록의 간격을 고치고 휴대폰 화면에서 이름이 잘리지 않는지 다시 확인했어요. ".repeat(12)}`,
 	unbroken: `@미나 ${"https://example.com/a/very/long/address/that/never/breaks/".repeat(12)}`,
@@ -136,8 +136,15 @@ for (const engine of ["chromium", "webkit"] as const)
 	for (const [size, theme] of [
 		["desktop", "light"],
 		["mobile", "dark"],
+		// The other two only for their captures.
+		...(SHOTS
+			? ([
+					["desktop", "dark"],
+					["mobile", "light"],
+				] as const)
+			: []),
 	] as const)
-		test(`Show more never lies on the words of a full third line (${engine}, ${size}, ${theme})`, async () => {
+		test(`Show more never lies on the words of a full second line (${engine}, ${size}, ${theme})`, async () => {
 			test.setTimeout(180_000);
 			browsers[engine] ??= await launchBrowser(ENGINES[engine]);
 			const mobile = size === "mobile";
@@ -168,6 +175,22 @@ for (const engine of ["chromium", "webkit"] as const)
 						await page.locator("[data-bot-room-messages]").screenshot({
 							path: path.join(SHOTS, `full-${name}-${size}-${theme}-${engine}.png`),
 						});
+					// Two lines of the same height whatever stands on them, and words on the second.
+					const second = await long.locator(".omp-room-fold").evaluate(fold => {
+						const { top, height } = fold.getBoundingClientRect();
+						const line = Number.parseFloat(
+							getComputedStyle(fold.querySelector("p, .omp-md-p") ?? fold).lineHeight,
+						);
+						const range = document.createRange();
+						range.selectNodeContents(fold);
+						const words = [...range.getClientRects()].some(rect => {
+							const middle = rect.top + rect.height / 2 - top;
+							return rect.width > 0 && rect.height > 8 && rect.height < 30 && middle > line && middle < 2 * line;
+						});
+						return { height, line, words };
+					});
+					expect(Math.abs(second.height - 2 * second.line), name).toBeLessThan(1.5);
+					expect(second.words, name).toBe(true);
 					// Without its own letters, what stands where they were is the page alone.
 					await long.locator("[data-bot-room-fold]").evaluate(button => {
 						button.style.color = "transparent";
