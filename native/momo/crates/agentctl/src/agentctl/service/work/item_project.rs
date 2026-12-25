@@ -1,7 +1,10 @@
 //! The project an item's work runs in, as the lists label it (`project` of an item row): the item's own worker, else
 //! the newest session it links that runs in one. Its folder is the open tab's, whether or not the bot keeps a worker
-//! record of it, else the one that record kept. Named as the sidebar names it (the person's name for the project first), else by the repository the folder is
-//! a checkout of, else by the folder. A bot's own folder and a project-less chat are no project: the row has no label.
+//! record of it, else the one that record kept. Named as the sidebar names it (the person's name for the project
+//! first), else by the repository the folder is a checkout of, else by the folder. With the name go the project's
+//! folder and, when it is not this one, the computer that has it (`projectFolder`, `projectDevice`), by which a list
+//! draws the picture the sidebar has for it. A bot's own folder and a project-less chat are no project: the row has no
+//! label.
 
 use std::path::Path;
 
@@ -11,14 +14,22 @@ use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::ItemRecord;
 use crate::agentctl::service::host::HostState;
 use crate::remote::devices::tab::is_momo_worktree_folder;
-use crate::routines::sidebar_projects::Listed;
+use crate::routines::sidebar_projects::{Listed, Shown};
 
-/// Where a session works: its folder, the repository's main checkout when it is a worktree of one, and whether the
-/// folder is on this computer's disk.
+/// Where a session works: its folder, the repository's main checkout when it is a worktree of one, and the paired
+/// computer whose disk has them (none: this one).
 struct Place<'a> {
     cwd: &'a str,
     base: Option<&'a str>,
-    here: bool,
+    device: Option<&'a str>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct ItemProject {
+    pub name: String,
+    /// None: only the name is left of it (a removed worktree's repository).
+    pub folder: Option<String>,
+    pub device: Option<String>,
 }
 
 pub(super) fn item_project(
@@ -26,19 +37,19 @@ pub(super) fn item_project(
     bot: Option<&BotRecord>,
     state: &HostState,
     listed: &Listed,
-) -> Option<String> {
+) -> Option<ItemProject> {
     let of_tab = |tab: &'_ crate::agentctl::service::types::ControlTab| {
         let place = Place {
             cwd: &tab.cwd,
             base: tab.worktree.as_ref().map(|tree| tree.base_cwd.as_str()),
-            here: tab.device.is_none(),
+            device: tab.device.as_deref(),
         };
-        project_name(&place, bot, listed)
+        project_at(&place, bot, listed)
     };
     if let Some(tab) = item.work.as_ref().and_then(|work| work_tab(state, work))
-        && let Some(name) = of_tab(tab)
+        && let Some(project) = of_tab(tab)
     {
-        return Some(name);
+        return Some(project);
     }
     let workers = bot.map_or(&[][..], |bot| &bot.workers);
     let sessions = item
@@ -63,13 +74,13 @@ pub(super) fn item_project(
             let place = Place {
                 cwd: &worker.cwd,
                 base: None,
-                here: worker.device.is_none(),
+                device: worker.device.as_deref(),
             };
-            project_name(&place, bot, listed)
+            project_at(&place, bot, listed)
         })
 }
 
-fn project_name(place: &Place, bot: Option<&BotRecord>, listed: &Listed) -> Option<String> {
+fn project_at(place: &Place, bot: Option<&BotRecord>, listed: &Listed) -> Option<ItemProject> {
     let cwd = place.cwd.trim();
     if cwd.is_empty()
         || listed.is_home_ground(cwd)
@@ -77,24 +88,34 @@ fn project_name(place: &Place, bot: Option<&BotRecord>, listed: &Listed) -> Opti
     {
         return None;
     }
+    let here = place.device.is_none();
+    let project = |name: String, folder: Option<String>| ItemProject {
+        name,
+        folder,
+        device: place.device.map(str::to_owned),
+    };
+    let shown = |Shown { name, folder }: Shown| project(name, Some(folder));
     let base = place.base.filter(|base| !base.is_empty());
-    if place.here
-        && let Some(name) = base
-            .and_then(|base| listed.name(base))
-            .or_else(|| listed.name(cwd))
+    if here
+        && let Some(found) = base
+            .and_then(|base| listed.project(base))
+            .or_else(|| listed.project(cwd))
     {
-        return Some(name);
+        return Some(shown(found));
     }
     let root = match base {
         Some(base) => Some(base.to_owned()),
-        None if place.here => repository(Path::new(cwd)),
+        None if here => repository(Path::new(cwd)),
         None => None,
     };
     if let Some(root) = root {
-        let named = place.here.then(|| listed.name(&root)).flatten();
-        return named.or_else(|| folder_name(&root));
+        if let Some(found) = here.then(|| listed.project(&root)).flatten() {
+            return Some(shown(found));
+        }
+        return Some(project(folder_name(&root)?, Some(root)));
     }
-    // A worktree Momo made and has since removed still says its repository: `…/momo/workspaces/<repo>/<name>`.
+    // A worktree Momo made and has since removed still says its repository: `…/momo/workspaces/<repo>/<name>`. On
+    // another computer it may well be there, so its folder goes along for that computer to look.
     if is_momo_worktree_folder(cwd)
         && let Some(repo) = cwd
             .split(['/', '\\'])
@@ -104,9 +125,10 @@ fn project_name(place: &Place, bot: Option<&BotRecord>, listed: &Listed) -> Opti
         && repo != "workspaces"
         && cwd.contains("workspaces")
     {
-        return Some(without_hash(repo).to_owned());
+        let folder = (!here).then(|| cwd.to_owned());
+        return Some(project(without_hash(repo).to_owned(), folder));
     }
-    folder_name(cwd)
+    Some(project(folder_name(cwd)?, Some(cwd.to_owned())))
 }
 
 /// The main checkout of the repository `cwd` is in, read from the nearest `.git` above it (no git process).
@@ -143,12 +165,23 @@ fn folder_name(path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn name(cwd: &str, base: Option<&str>, here: bool, listed: &Listed) -> Option<String> {
+    fn found(cwd: &str, base: Option<&str>, here: bool, listed: &Listed) -> Option<ItemProject> {
         let bot = BotRecord {
             folder: "/bots/ada".into(),
             ..BotRecord::default()
         };
-        project_name(&Place { cwd, base, here }, Some(&bot), listed)
+        let device = (!here).then_some("desk");
+        project_at(&Place { cwd, base, device }, Some(&bot), listed)
+    }
+
+    fn name(cwd: &str, base: Option<&str>, here: bool, listed: &Listed) -> Option<String> {
+        Some(found(cwd, base, here, listed)?.name)
+    }
+
+    /// The folder and the computer a row's picture is looked up by.
+    fn at(cwd: &str, base: Option<&str>, here: bool, listed: &Listed) -> (String, Option<String>) {
+        let project = found(cwd, base, here, listed).unwrap();
+        (project.folder.unwrap_or_default(), project.device)
     }
 
     #[test]
@@ -179,6 +212,26 @@ mod tests {
             name("/code/shop", None, false, &listed).as_deref(),
             Some("shop")
         );
+        // The picture's folder is the project's own as the sidebar keys it, a worktree's its main checkout.
+        let here = |folder: &str| (folder.to_owned(), None);
+        let desk = |folder: &str| (folder.to_owned(), Some("desk".to_owned()));
+        for (cwd, base, folder) in [
+            ("/code/shop/web", None, "/code/shop"),
+            ("/code/shop/api/src", None, "/code/shop/api"),
+            ("/trees/fix", None, "/code/shop"),
+            ("/gone/tree", Some("/code/shop"), "/code/shop"),
+            ("/code/shopping", None, "/code/shopping"),
+        ] {
+            assert_eq!(at(cwd, base, true, &listed), here(folder), "{cwd}");
+        }
+        assert_eq!(
+            at("/trees/fix", Some("/code/shop"), false, &listed),
+            desk("/code/shop")
+        );
+        assert_eq!(
+            at("/code/shop/web", None, false, &listed),
+            desk("/code/shop/web")
+        );
     }
 
     #[test]
@@ -205,7 +258,7 @@ mod tests {
                 ..ItemRecord::default()
             };
             item.work = work.map(|work| serde_json::from_value(work).unwrap());
-            item_project(&item, Some(&bot), &state, &listed)
+            Some(item_project(&item, Some(&bot), &state, &listed)?.name)
         };
         // By its session file or its tab, the newest that runs in a project first.
         assert_eq!(
@@ -244,6 +297,10 @@ mod tests {
             Some("shop")
         );
         assert_eq!(gone(r"C:\code\Shop").as_deref(), Some("Shop"));
+        // A removed worktree of this computer has a name and no folder; another computer can look for its own.
+        let tree = "/u/momo/workspaces/shop/agent-1";
+        assert_eq!(found(tree, None, true, &listed).unwrap().folder, None);
+        assert_eq!(at(tree, None, false, &listed).0, tree);
         let dir = crate::fs::disk::make_temp_dir("momo-item-project-").unwrap();
         let (main, tree) = (dir.join("shop"), dir.join("agent-9"));
         std::fs::create_dir_all(main.join(".git/worktrees/agent-9")).unwrap();
@@ -254,6 +311,8 @@ mod tests {
         for at in [main.join("web"), tree] {
             let named = name(at.to_str().unwrap(), None, true, &listed);
             assert_eq!(named.as_deref(), Some("shop"), "{}", at.display());
+            let folder = found(at.to_str().unwrap(), None, true, &listed).and_then(|p| p.folder);
+            assert!(folder.is_some_and(|folder| folder.ends_with("shop")));
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -466,7 +466,13 @@ fn decorate(
     detail: bool,
 ) -> f64 {
     if let Some(project) = item_project(item, bot, state, &listed()) {
-        row["project"] = Value::String(project);
+        row["project"] = Value::String(project.name);
+        if let Some(folder) = project.folder {
+            row["projectFolder"] = Value::String(folder);
+            if let Some(device) = project.device {
+                row["projectDevice"] = Value::String(device);
+            }
+        }
     }
     let total = saved_tokens(item);
     if total > 0 {

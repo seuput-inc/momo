@@ -671,7 +671,9 @@ describe("a room's members", () => {
 		expect(row("i9")?.querySelector("[data-bot-face]")?.getAttribute("data-bot-face")).toBe("mina");
 		expect(row("i9")?.querySelector("[data-inspector-item-project]")?.textContent).toBe("site");
 		expect(row("i7")?.textContent).toMatch(/#7 Task 7.*shop.*Planned/);
-		expect(row("i4")?.querySelector("[data-inspector-item-project]")).toBeNull();
+		expect(row("i9")?.querySelectorAll("[data-item-project-mark]")).toHaveLength(1);
+		expect(row("i2")?.querySelectorAll("[data-item-project-mark]")).toHaveLength(1);
+		expect(row("i4")?.querySelector("[data-inspector-item-project], [data-item-project-mark]")).toBeNull();
 		expect(numbers("data-inspector-done-items")).toEqual(["#2", "#5", "#3"]);
 		expect(row("i2")?.textContent).toMatch(/shop.*1\.2K/i);
 		await click($("[data-inspector-done-more]"));
