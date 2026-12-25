@@ -80,7 +80,7 @@ import { hideNativeDragImage } from "../../../lib/drag-image";
 import { copyText, cx, formatClock } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
-import { actionKbd, onEscape } from "../../../lib/keymap";
+import { actionKbd } from "../../../lib/keymap";
 import { useMinuteTick } from "../../../lib/now-tick";
 import { reorderProjects, withLocalProjectOrder } from "../../../lib/project-order";
 import { useProjectNames } from "../../../lib/project-origin";
@@ -163,7 +163,6 @@ import {
 	EmptyState,
 	ErrorDetail,
 	IconButton,
-	Input,
 	Kbd,
 	ListRow,
 	MenuButton,
@@ -197,6 +196,7 @@ import {
 import { NewTaskRows } from "./NewTaskRows";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
 import { ProjectGlyph } from "./ProjectGlyph";
+import { ProjectNameField } from "./ProjectNameField";
 import { portMenuActions } from "./port-menu";
 import { deleteProject, isStoredRow } from "./project-delete";
 import { projectMenuItems } from "./project-menu";
@@ -555,7 +555,6 @@ export function Sidebar({
 	const [archivedMenu, setArchivedMenu] = useState<ContextMenuAnchor | null>(null);
 	// Project display alias rename (group header inline input).
 	const [renamingGroupCwd, setRenamingGroupCwd] = useState<string | null>(null);
-	const [groupRenameDraft, setGroupRenameDraft] = useState("");
 	// Roving focus: the session list is one tab stop; arrows move inside it.
 	const [focusKey, setFocusKey] = useState<string | null>(null);
 	const listRef = useRef<HTMLDivElement>(null);
@@ -2791,33 +2790,14 @@ export function Sidebar({
 							{...dragHandle}
 						>
 							{renamingGroupCwd === group.cwd ? (
-								<div className="min-w-0 flex-1 pl-1">
-									<Input
-										aria-label={t("sidebar.menu.rename")}
-										autoFocus
-										controlSize="sm"
-										onBlur={() => {
-											useSidebarPrefs.getState().setGroupAlias(group.cwd, groupRenameDraft);
-											setRenamingGroupCwd(null);
-										}}
-										onChange={event => setGroupRenameDraft(event.target.value)}
-										onFocus={event => event.currentTarget.select()}
-										onKeyDown={event => {
-											if (isImeKeyEvent(event)) return;
-											if (event.key === "Enter") {
-												event.preventDefault();
-												refocusRow.current = { key };
-												useSidebarPrefs.getState().setGroupAlias(group.cwd, groupRenameDraft);
-												setRenamingGroupCwd(null);
-											}
-											onEscape(event, () => {
-												refocusRow.current = { key };
-												setRenamingGroupCwd(null);
-											});
-										}}
-										value={groupRenameDraft}
-									/>
-								</div>
+								<ProjectNameField
+									name={group.name}
+									onClose={via => {
+										if (via === "key") refocusRow.current = { key };
+										setRenamingGroupCwd(null);
+									}}
+									onSave={name => void useSidebarPrefs.getState().setGroupAlias(group.cwd, name)}
+								/>
 							) : (
 								<SidebarFoldButton
 									className={cx(
@@ -3444,7 +3424,6 @@ export function Sidebar({
 										: {}),
 									copyPath: then(() => void copyText(group.cwd)),
 									rename: then(() => {
-										setGroupRenameDraft(group.name);
 										setRenamingGroupCwd(group.cwd);
 									}),
 									...(canChooseHost

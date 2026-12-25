@@ -21,8 +21,8 @@ import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useProjectNames } from "../../lib/project-origin";
 import { combinedTitle, type TitleParts } from "../../lib/session-title";
+import { useProjectAliases } from "../../stores/project-aliases";
 import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
-import { useSidebarPrefs } from "../../stores/sidebar-prefs";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import {
 	focusedPaneKey,
@@ -183,7 +183,7 @@ function DragChip({ title }: { title: string }) {
 export function SplitPaneHeader({ tab, parts }: { tab: SessionTab; parts: TitleParts }) {
 	const t = useT();
 	const removePane = useTabsStore(state => state.removePane);
-	const groupAliases = useSidebarPrefs(state => state.groupAliases);
+	const groupAliases = useProjectAliases(tab.device);
 	// A paired host's folders are not on this computer: git here cannot tell about them.
 	const projectNameOf = useProjectNames(
 		useMemo(

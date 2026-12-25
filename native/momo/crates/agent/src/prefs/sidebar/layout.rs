@@ -176,6 +176,7 @@ impl Scope {
             "archivedSessions": kept("archivedSessions", &id),
             "groupOrder": kept("groupOrder", &group),
             "sessionOrder": session_order,
+            "groupAliases": entries(prefs, "groupAliases", group),
             "projectGroups": entries(prefs, "projectGroups", group),
             "projectColors": entries(prefs, "projectColors", group),
             "projectEmoji": entries(prefs, "projectEmoji", group),
@@ -188,7 +189,9 @@ impl Scope {
     /// the scope does not show, or is no layout change.
     pub fn change(&self, change: &Change, prefs: &Map<String, Value>) -> Option<Change> {
         let kept = match change {
-            Change::SetGroupPinned { cwd, .. } => self.group(cwd),
+            Change::SetGroupPinned { cwd, .. } | Change::SetGroupAlias { cwd, .. } => {
+                self.group(cwd)
+            }
             Change::SetSessionPinned { path, .. } => self.session(path),
             Change::SetSessionsArchived { ids, .. } => ids.iter().all(|id| self.ids.contains(id)),
             Change::SetGroupOrder { order } => {
@@ -397,6 +400,7 @@ mod tests {
                 "/x": ["/a"],
                 "/q": ["/gone.jsonl"],
             },
+            "groupAliases": { "/p": "Shop", "/x": "Elsewhere" },
             "projectColors": { "/p": "red", "/x": "blue" },
             "sessionEmoji": { "/a": "🙂", "/hidden": "🙈" },
             "sessionParents": { "/b": "/a" },
@@ -410,6 +414,7 @@ mod tests {
                 "archivedSessions": ["id-/a"],
                 "groupOrder": ["/q", "/p"],
                 "sessionOrder": { "/p": ["/a", "/b"], "\u{0}chats": ["/chat"] },
+                "groupAliases": { "/p": "Shop" },
                 "projectGroups": {},
                 "projectColors": { "/p": "red" },
                 "projectEmoji": {},
@@ -549,6 +554,14 @@ mod tests {
             ),
             (
                 json!({ "op": "set-entry", "field": "sessionParents", "key": "/b", "value": "/hidden" }),
+                false,
+            ),
+            (
+                json!({ "op": "set-group-alias", "cwd": "/p", "alias": "Shop" }),
+                true,
+            ),
+            (
+                json!({ "op": "set-group-alias", "cwd": "/x", "alias": "Shop" }),
                 false,
             ),
             (

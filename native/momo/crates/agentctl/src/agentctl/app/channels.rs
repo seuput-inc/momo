@@ -271,6 +271,8 @@ pub static CHANNELS: &[(&str, Risk)] = &[
                 "sidebar.pin_project",
                 "sidebar.order_projects",
                 "sidebar.rename_project",
+                "sidebar.pin_session",
+                "sidebar.archive_sessions",
             ],
         ),
     ),

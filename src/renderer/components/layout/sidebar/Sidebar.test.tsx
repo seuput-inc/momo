@@ -7211,6 +7211,38 @@ describe("Sidebar device sections", () => {
 		expect(omp.sidebarProjects.lists["dev-studio"]?.layout?.groupOrder).toEqual(groups());
 	});
 
+	it("renames a host's project on the host", async () => {
+		const omp = await mountHost(mock => {
+			mock.sidebarProjects.lists["dev-studio"] = {
+				projects: [],
+				removed: [],
+				worktrees: {},
+				layout: { ...emptyLayout, groupAliases: {} },
+			};
+		});
+		const header = () =>
+			container.querySelector('[data-sidebar-device="dev-studio"] [data-device-group="/code/app"] > div');
+		await fire(header(), "onContextMenu");
+		await fire(menuItem("Rename"), "onClick");
+		await commitRenameInput("app", " Shop ");
+		expect(header()?.textContent).toContain("Shop");
+		expect(omp.sidebarProjects.command).toHaveBeenCalledWith(
+			{ action: "layout", change: { op: "set-group-alias", cwd: "/code/app", alias: "Shop" } },
+			"dev-studio",
+		);
+		expect(omp.prefs.updateSidebar).not.toHaveBeenCalled();
+	});
+
+	it("offers no project rename on a host older than it", async () => {
+		await mountHost();
+		await fire(
+			container.querySelector('[data-sidebar-device="dev-studio"] [data-device-group="/code/app"] > div'),
+			"onContextMenu",
+		);
+		expect(menuItemLabels()).toContain("Pin to top");
+		expect(menuItemLabels()).not.toContain("Rename");
+	});
+
 	describe("a paired host's session menu", () => {
 		const hostRow = (path: string) => container.querySelector(`[data-device-session="${path}"]`);
 		const hostRows = () =>

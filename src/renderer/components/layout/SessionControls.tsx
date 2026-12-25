@@ -19,10 +19,10 @@ import { onEscape } from "../../lib/keymap";
 import { useProjectNames } from "../../lib/project-origin";
 import { sessionForkOrigin } from "../../lib/session-fork";
 import { useTabRpc } from "../../lib/tab-rpc";
+import { useProjectAliases } from "../../stores/project-aliases";
 import { useHostView } from "../../stores/remote";
 import { type SessionStore, useSessionStore } from "../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../stores/session-runtime-context";
-import { useSidebarPrefs } from "../../stores/sidebar-prefs";
 import { useActiveTabKind, useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -212,7 +212,7 @@ export function SessionIdentity({
 	const tab = useTabsStore(s => s.tabs.find(entry => entry.id === (tabId ?? s.activeTabId)));
 	const device = tab?.device;
 	const host = useHostView(device);
-	const groupAliases = useSidebarPrefs(s => s.groupAliases);
+	const groupAliases = useProjectAliases(device);
 	const { sessions } = useSessionList("global", device, { read: !device || host?.state === "online" });
 	// A paired host's folders are not on this computer: git here cannot tell about them.
 	const projectNameOf = useProjectNames(

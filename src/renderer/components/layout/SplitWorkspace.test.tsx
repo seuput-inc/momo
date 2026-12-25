@@ -8,6 +8,7 @@ import type { TitleParts } from "../../lib/session-title";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useProjectOrigins } from "../../stores/project-origins";
 import { useSidebarPrefs } from "../../stores/sidebar-prefs";
+import { useSidebarProjects } from "../../stores/sidebar-projects";
 import { type SessionTab, tabDisplayParts, useTabsStore } from "../../stores/tabs";
 import { PaneSwitcher, SplitPaneHeader } from "./SplitWorkspace";
 
@@ -79,6 +80,24 @@ describe("split pane breadcrumb", () => {
 		useSidebarPrefs.setState({ groupAliases: { [tab.cwd]: "My project" } });
 		await mount();
 		expect(container.querySelector(`[title="${tab.cwd}"]`)?.textContent).toBe("My project");
+	});
+
+	it("names a paired host's project as the host does, never by this computer's alias for the same path", async () => {
+		useSidebarPrefs.setState({ groupAliases: { [tab.cwd]: "My project" } });
+		const layout = { pinnedGroups: [], pinnedSessions: [], archivedSessions: [], groupOrder: [], sessionOrder: {} };
+		useSidebarProjects.setState({
+			lists: {
+				"dev-1": {
+					projects: [],
+					removed: [],
+					worktrees: {},
+					layout: { ...layout, groupAliases: { [tab.cwd]: "Host shop" } },
+				},
+			},
+		});
+		await mount({ ...tab, device: "dev-1" });
+		expect(container.querySelector(`[title="${tab.cwd}"]`)?.textContent).toBe("Host shop");
+		useSidebarProjects.setState({ lists: {} });
 	});
 });
 

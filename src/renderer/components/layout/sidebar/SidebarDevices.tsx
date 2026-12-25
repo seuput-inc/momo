@@ -24,7 +24,7 @@ import {
 	Plus,
 	Settings2,
 } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { reviewUnmerged } from "../../../../shared/agent-control";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
@@ -129,6 +129,7 @@ import { useHostWorkspace } from "./host-workspace";
 import { NewTaskRows } from "./NewTaskRows";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
 import { ProjectGlyph } from "./ProjectGlyph";
+import { ProjectNameField } from "./ProjectNameField";
 import { portMenuActions } from "./port-menu";
 import { deleteProject, isStoredRow } from "./project-delete";
 import { projectMenuItems } from "./project-menu";
@@ -519,10 +520,7 @@ export function SidebarDeviceSection({
 	);
 }
 
-const deviceRowLabels = {
-	titleOf: (session: RowSession) => sessionDisplayTitle(session, ""),
-	nameOf: (cwd: string) => basename(cwd) || cwd,
-};
+const rowTitle = (session: RowSession) => sessionDisplayTitle(session, "");
 
 /** The host's list. Read only while the link is up (`read`), so an unlinked host is never asked: before that its last
  * known rows show. */
@@ -591,6 +589,7 @@ function DeviceSessions({
 	const [moveMenu, setMoveMenu] = useState<{ session: DeviceSession; x: number; y: number } | null>(null);
 	const [renaming, setRenaming] = useState<{ path: string; initialName: string } | null>(null);
 	const [renameDraft, setRenameDraft] = useState("");
+	const [renamingProject, setRenamingProject] = useState<string | null>(null);
 	const allTabs = useTabsStore(state => state.tabs);
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const split = useTabsStore(state => state.split);
@@ -606,6 +605,8 @@ function DeviceSessions({
 	// The host's active local profile's sessions: another profile's projects leave with theirs, as on the host.
 	const sessions = useMemo(() => profileScopedSessions(hostSessions, projectList), [hostSessions, projectList]);
 	const layout = projectList.layout;
+	const aliases = layout?.groupAliases;
+	const nameOf = useCallback((cwd: string) => aliases?.[cwd] ?? (basename(cwd) || cwd), [aliases]);
 	const liveLayout = useSidebarProjects(s => s.liveLayouts[host.deviceId]);
 	const editable = read && layout !== undefined && layout === liveLayout;
 	const hostPins = layout?.pinnedSessions ?? NO_KEYS;
@@ -704,7 +705,8 @@ function DeviceSessions({
 					};
 				},
 				workspace: hostWorkspace,
-				...deviceRowLabels,
+				titleOf: rowTitle,
+				nameOf,
 				hasContent: sessionHasContent,
 				archived: hostArchived,
 				nested: NO_PATHS,
@@ -743,6 +745,7 @@ function DeviceSessions({
 		ownerCatalog,
 		hostSummaries,
 		projectList,
+		nameOf,
 		hostWorkspace,
 		layout,
 		hostPins,
@@ -772,7 +775,10 @@ function DeviceSessions({
 		() => JSON.stringify([layout, query, sessionSort, hideSleeping]),
 		[layout, query, sessionSort, hideSleeping],
 	);
-	const filtered = useMemo(() => filterSidebarRows(tree.rows, query, deviceRowLabels), [tree, query]);
+	const filtered = useMemo(
+		() => filterSidebarRows(tree.rows, query, { titleOf: rowTitle, nameOf }),
+		[tree, query, nameOf],
+	);
 	const rows = useHeld(filtered, holdRows, ownOrder);
 	const {
 		chats,
@@ -1121,7 +1127,7 @@ function DeviceSessions({
 		setMoveMenu(null);
 		try {
 			await window.omp.sessions.move(session.path, target, host.deviceId);
-			toast({ variant: "success", message: t("sidebar.moved", { name: basename(target) || target }) });
+			toast({ variant: "success", message: t("sidebar.moved", { name: nameOf(target) }) });
 			refresh();
 		} catch (error) {
 			toastError({ title: t("sidebar.moveFailed"), error });
@@ -1411,7 +1417,7 @@ function DeviceSessions({
 			session.kind === "chat"
 				? null
 				: resolveRowTarget(sessionTargets, host.deviceId, session.path, {
-						name: basename(projectList.worktrees[session.cwd] ?? session.cwd) || session.cwd,
+						name: nameOf(projectList.worktrees[session.cwd] ?? session.cwd),
 						artwork: null,
 						head: null,
 					});
@@ -1700,7 +1706,7 @@ function DeviceSessions({
 				project={
 					pendingProject
 						? {
-								name: basename(pendingProject.cwd) || pendingProject.cwd,
+								name: nameOf(pendingProject.cwd),
 								saved: pendingProject.sessions.filter(isStoredRow).length,
 								open: pendingProject.sessions.filter(session => tabFor(session) !== undefined).length,
 							}
@@ -1731,7 +1737,7 @@ function DeviceSessions({
 							.filter(group => group.cwd !== moveMenu.session.cwd)
 							.map(group => ({
 								id: `move-${group.cwd}`,
-								label: basename(group.cwd) || group.cwd,
+								label: nameOf(group.cwd),
 								icon: Folder,
 								onSelect: () => void moveStoredSession(moveMenu.session, group.cwd),
 							})),
@@ -1777,7 +1783,7 @@ function DeviceSessions({
 							sectionFolds[projectSectionFold(host.deviceId, group.section)] === true
 						)
 							return <Fragment key={group.cwd}>{section}</Fragment>;
-						const name = basename(group.cwd) || group.cwd;
+						const name = nameOf(group.cwd);
 						const pinned = layout?.pinnedGroups.includes(group.cwd) === true;
 						const archivable = group.sessions.filter(
 							row => !row.departed && isStoredRow(row) && !rows.held.has(row.path),
@@ -1804,6 +1810,12 @@ function DeviceSessions({
 								copyPath: () => void copyText(group.cwd),
 								...(editable
 									? {
+											// A host older than project names on the link sends none, and takes no rename.
+											...(aliases
+												? {
+														rename: () => setRenamingProject(group.cwd),
+													}
+												: {}),
 											togglePin: () =>
 												void changeLayout({ op: "set-group-pinned", cwd: group.cwd, pinned: !pinned }),
 											archiveAll: () =>
@@ -1840,7 +1852,11 @@ function DeviceSessions({
 						return (
 							<Fragment key={group.cwd}>
 								{section}
-								<SortableProject className="" disabled={!editable || query.length > 0} id={group.cwd}>
+								<SortableProject
+									className=""
+									disabled={!editable || query.length > 0 || renamingProject !== null}
+									id={group.cwd}
+								>
 									{dragHandle => (
 										<div data-device-group={group.cwd} data-project-missing={group.missing ? "" : undefined}>
 											<div
@@ -1852,47 +1868,65 @@ function DeviceSessions({
 												}
 												{...dragHandle}
 											>
-												<SidebarFoldButton
-													className={group.missing ? "text-(--sc-text-subtle)" : "text-(--sc-text-muted)"}
-													data-roving-item={`device-group:${host.deviceId}:${group.cwd}`}
-													onClick={() =>
-														useSidebarFolds
-															.getState()
-															.setDeviceGroupFolded(host.deviceId, group.cwd, !groupCollapsed)
-													}
-													tabIndex={-1}
-													title={
-														group.missing ? `${group.cwd}\n${t("sidebar.project.missing")}` : group.cwd
-													}
-													folded={groupCollapsed}
-													icon={
-														<ProjectGlyph
-															color={layout?.projectColors?.[group.cwd]}
-															emoji={layout?.projectEmoji?.[group.cwd]}
-															open={!groupCollapsed}
-														/>
-													}
-												>
-													<span className="min-w-0 flex-1 truncate">{name}</span>
-													{pinned && (
-														<Pin
-															aria-label={t("sidebar.pinned")}
-															className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)"
-															data-sidebar-group-pin
-														/>
-													)}
-													{group.missing && (
-														<span className="sr-only">, {t("sidebar.project.missing")}</span>
-													)}
-													{groupCollapsed && (
-														<SidebarFoldSummary
-															summary={foldSummary([
-																...group.sessions.flatMap(hostFoldSignals),
-																...group.folded.map(child => childFoldSignal(familyChildFor(child))),
-															])}
-														/>
-													)}
-												</SidebarFoldButton>
+												{renamingProject === group.cwd ? (
+													<ProjectNameField
+														name={name}
+														onClose={() => setRenamingProject(null)}
+														onSave={value => {
+															const alias = value.trim();
+															if (alias !== name)
+																void changeLayout({
+																	op: "set-group-alias",
+																	cwd: group.cwd,
+																	alias: alias || null,
+																});
+														}}
+													/>
+												) : (
+													<SidebarFoldButton
+														className={
+															group.missing ? "text-(--sc-text-subtle)" : "text-(--sc-text-muted)"
+														}
+														data-roving-item={`device-group:${host.deviceId}:${group.cwd}`}
+														onClick={() =>
+															useSidebarFolds
+																.getState()
+																.setDeviceGroupFolded(host.deviceId, group.cwd, !groupCollapsed)
+														}
+														tabIndex={-1}
+														title={
+															group.missing ? `${group.cwd}\n${t("sidebar.project.missing")}` : group.cwd
+														}
+														folded={groupCollapsed}
+														icon={
+															<ProjectGlyph
+																color={layout?.projectColors?.[group.cwd]}
+																emoji={layout?.projectEmoji?.[group.cwd]}
+																open={!groupCollapsed}
+															/>
+														}
+													>
+														<span className="min-w-0 flex-1 truncate">{name}</span>
+														{pinned && (
+															<Pin
+																aria-label={t("sidebar.pinned")}
+																className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)"
+																data-sidebar-group-pin
+															/>
+														)}
+														{group.missing && (
+															<span className="sr-only">, {t("sidebar.project.missing")}</span>
+														)}
+														{groupCollapsed && (
+															<SidebarFoldSummary
+																summary={foldSummary([
+																	...group.sessions.flatMap(hostFoldSignals),
+																	...group.folded.map(child => childFoldSignal(familyChildFor(child))),
+																])}
+															/>
+														)}
+													</SidebarFoldButton>
+												)}
 												<IconButton
 													className="omp-sidebar-project-menu pointer-events-none text-(--sc-text-subtle) opacity-0 transition-opacity duration-(--sc-duration-fast) ease-(--sc-ease-standard) group-focus-within/head:pointer-events-auto group-focus-within/head:opacity-100 group-hover/head:pointer-events-auto group-hover/head:opacity-100 hover:text-(--sc-text) [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
 													icon={<MoreHorizontal />}
