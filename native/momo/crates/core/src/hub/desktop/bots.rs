@@ -176,11 +176,16 @@ fn reservation(request: &Value, wire: &str) -> Option<(String, bool)> {
         _ => return None,
     };
     Some(if let Some(id) = logical_id {
-        let hash = momo_base::sha256_hex(
-            json!([request["action"], request["id"], id])
-                .to_string()
-                .as_bytes(),
-        );
+        let mut key = json!([request["action"], request["id"], id]);
+        // A group's question refused with `fromStart` comes again under its mail id with the whole room. The ledger
+        // never takes a refunded id again, so that one has a receipt of its own.
+        if request["action"] == "roomAsk"
+            && request["whole"] == true
+            && let Some(key) = key.as_array_mut()
+        {
+            key.push(json!("whole"));
+        }
+        let hash = momo_base::sha256_hex(key.to_string().as_bytes());
         (format!("bot:{hash}"), request["action"] == "item")
     } else {
         (wire.to_owned(), false)

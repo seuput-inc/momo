@@ -708,6 +708,8 @@ pub struct AskedTurn {
     /// The question's mail, by which the device knows it.
     pub mail: String,
     pub chat: String,
+    /// `chat` is the bot's own for that group, not its home chat (`AwayAsk`).
+    pub room_chat: bool,
     /// The chat's last outcome when it was handed over, or as `look` last saw it.
     pub last: Option<RunOutcome>,
     /// How many of its turns can still be the one that answers: one handed over while a turn ran reads it in that
@@ -903,8 +905,9 @@ impl Across {
     }
 
     /// Remembers that `asked.device`'s group asked `asked.bot` (its name and the device's as they are now) the question
-    /// `mail`, which goes to `chat`. The same question asked again is the one known.
-    pub fn remember(&mut self, asked: AskedRoom, mail: &str, chat: &str) {
+    /// `mail`, which goes to `chat`, its home chat or one for that group (`room_chat`). The same question asked again is
+    /// the one known.
+    pub fn remember(&mut self, asked: AskedRoom, mail: &str, chat: &str, room_chat: bool) {
         let at = self
             .asked
             .iter()
@@ -915,6 +918,7 @@ impl Across {
             asked.turns.push(AskedTurn {
                 mail: mail.to_owned(),
                 chat: chat.to_owned(),
+                room_chat,
                 ..AskedTurn::default()
             });
             let old = asked.turns.len().saturating_sub(ASKED_KEPT);
@@ -953,7 +957,7 @@ mod tests {
                 device_name: "MacBook".into(),
                 turns: Vec::new(),
             };
-            across.remember(asked, mail, "/home");
+            across.remember(asked, mail, "/home", false);
             assert!(!across.hands_off("ada", "/none", None));
             let was = across.hand("ada", "room-b", mail, Some(&outcome(last)), busy);
             assert_eq!(was, Some(false));

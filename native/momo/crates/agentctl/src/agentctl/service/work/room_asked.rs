@@ -29,6 +29,10 @@ const AWAY_FIELD: &str = "roomAway";
 pub struct AwayAsk {
     room: String,
     bot: String,
+    /// It went to a chat of the bot's for that group. Kept here, as nothing tells that chat from any other home chat
+    /// once the owner made it one.
+    #[serde(default)]
+    room_chat: bool,
 }
 
 impl AwayAsk {
@@ -83,6 +87,7 @@ impl AgentControl {
             },
             text("mailId"),
             chat,
+            own,
         );
         let tab = match self.reach_chat(chat, handle.as_ref()).await {
             Ok(tab) => tab,
@@ -104,6 +109,7 @@ impl AgentControl {
         let asked = AwayAsk {
             room: room.to_owned(),
             bot: bot.id.clone(),
+            room_chat: own,
         };
         let mut details = session_mail_details(&mail, chat);
         details[AWAY_FIELD] = json!(asked);
@@ -174,8 +180,20 @@ impl AgentControl {
         self.new_room_chat(bot).await.map(Some)
     }
 
+    /// Whether a device's question to `bot` may still go into `chat`, and its stop may end a turn there. One that went to
+    /// a chat of the group's (`room_chat`) may not once that is the home chat or gone; an older device's went to the
+    /// home chat to begin with.
+    fn still_asked_in(&self, bot: &str, chat: &str, room_chat: bool) -> bool {
+        let bots = self.bots();
+        !room_chat
+            || bots
+                .find(bot)
+                .is_some_and(|bot| bot.room_chat(chat).is_some())
+    }
+
     /// Hands a device's kept question to the tab `tab_id` of its chat. None: it waits on, for a chat that sleeps or for
-    /// the end of a turn the device stopped (its gate is held), or it was stopped.
+    /// the end of a turn the device stopped (its gate is held), or it was stopped, or its chat is the group's no more
+    /// and it is withdrawn (`room_ask_state` tells the device).
     pub(super) async fn away_redeliver(
         &self,
         asked: &AwayAsk,
@@ -185,6 +203,16 @@ impl AgentControl {
         let gate = self.room_gate(&asked.room, &asked.bot);
         let _entry = gate.try_lock().ok()?;
         let chat = &mail.session_path;
+        let still = |control: &AgentControl| {
+            let ours = control.still_asked_in(&asked.bot, chat, asked.room_chat);
+            if !ours && let Some(outbox) = control.host.outbox() {
+                outbox.discard(&mail.id);
+            }
+            ours
+        };
+        if !still(self) {
+            return None;
+        }
         if self.host.holds(chat, None) || self.host.start_for_mail(tab_id, mail.delivery) {
             return None;
         }
@@ -197,6 +225,10 @@ impl AgentControl {
                 return None;
             }
         };
+        // Its pictures took time to read: the chat may have become the home meanwhile.
+        if !still(self) {
+            return None;
+        }
         let tab = self.chat_tab(chat);
         let busy = tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab));
         let before = tab.and_then(|tab| tab.last_run);
@@ -230,7 +262,8 @@ impl AgentControl {
         };
         if stop {
             // Stopped while it was on its way (`room_ask_stop`).
-            self.stop_asked(chat, before).await;
+            self.stop_asked(&asked.bot, chat, asked.room_chat, before)
+                .await;
             return None;
         }
         answer
@@ -246,10 +279,13 @@ impl AgentControl {
     }
 
     /// Stops the turn a device's question runs in `chat`, waiting for it to start and then to end: what the device asks
-    /// next must not go into a turn that is ending. Under the member's gate.
-    async fn stop_asked(&self, chat: &str, before: Option<RunOutcome>) {
-        self.stop_chat_run(chat, before, |_| true).await;
-        self.when_idle(chat).await;
+    /// next must not go into a turn that is ending. Under the member's gate. A chat that is the home by then goes on.
+    async fn stop_asked(&self, bot: &str, chat: &str, room_chat: bool, before: Option<RunOutcome>) {
+        let still = |control: &AgentControl| control.still_asked_in(bot, chat, room_chat);
+        self.stop_chat_run(chat, before, still).await;
+        if still(self) {
+            self.when_idle(chat).await;
+        }
     }
 
     async fn when_idle(&self, chat: &str) {
@@ -277,8 +313,8 @@ impl AgentControl {
         let known = self
             .across()
             .turn(&bot.id, room, mail)
-            .map(|turn| (turn.chat.clone(), turn.taken));
-        let Some((chat, taken)) = known else {
+            .map(|turn| (turn.chat.clone(), turn.taken, turn.room_chat));
+        let Some((chat, taken, room_chat)) = known else {
             return ended("failed", Some(INTERRUPTED));
         };
         let withdraw = || {
@@ -302,6 +338,11 @@ impl AgentControl {
             .turn(&bot.id, room, mail)
             .map_or(Fate::Lost, |turn| turn.fate(last.as_ref(), idle, now));
         match fate {
+            // The owner made its chat the home, or deleted it: whatever runs there is not the group's to wait for.
+            Fate::Open if !self.still_asked_in(&bot.id, &chat, room_chat) => {
+                withdraw();
+                ended("failed", Some("Its chat was closed."))
+            }
             Fate::Open => Ok(json!({ "over": false })),
             Fate::Lost => {
                 withdraw();
@@ -324,7 +365,7 @@ impl AgentControl {
 
     /// A paired device stopped its group (`roomAskStop {id, room, mailId}`): a question still waiting here is withdrawn.
     /// The outbox keeps a mail until the chat's journal has it, so one that is still there can be at work already: the
-    /// turn stops whether or not it was, but only while it is the one that question started.
+    /// turn stops whether or not it was, but only while it is the one that question started and its chat is the group's.
     pub async fn room_ask_stop(&self, request: &Value) -> R<Value> {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
@@ -338,8 +379,8 @@ impl AgentControl {
         let chat = self
             .across()
             .turn(&bot.id, room, mail)
-            .map(|turn| turn.chat.clone());
-        let Some(chat) = chat else {
+            .map(|turn| (turn.chat.clone(), turn.room_chat));
+        let Some((chat, room_chat)) = chat else {
             return stopped;
         };
         let last = self.chat_tab(&chat).and_then(|tab| tab.last_run);
@@ -352,7 +393,7 @@ impl AgentControl {
                 turn.sent && turn.own
             })
         };
-        if !running {
+        if !running || !self.still_asked_in(&bot.id, &chat, room_chat) {
             return stopped;
         }
         // Held until the turn is over: what the device asks next waits for that. One being handed over this moment is
@@ -365,7 +406,7 @@ impl AgentControl {
                 if at_once {
                     control.when_idle(&chat).await;
                 } else {
-                    control.stop_asked(&chat, last).await;
+                    control.stop_asked(&bot.id, &chat, room_chat, last).await;
                 }
                 drop(entry);
                 control.redeliver_mail_now().await;

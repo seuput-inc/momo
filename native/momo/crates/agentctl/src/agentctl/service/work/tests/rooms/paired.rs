@@ -613,3 +613,113 @@ async fn a_paired_members_own_chat_held_here_speaks_for_its_group_alone() {
     // Its host says when the turn is over.
     assert!(team.turn_of(1).open() && team.turn_of(1).posted);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_members_chat_that_became_the_home_is_never_stopped() {
+    let mut three = Three::new().await;
+    three.mac.group(&["Rex"]).await;
+    let (mac, mini) = (&three.mac, &three.mini);
+    let rex = &mini.ids["Rex"];
+    let stop = || mac.command(json!({ "action": "roomStop", "id": mac.room }));
+    let told = |chat: &str| mini.control.bot_named("Rex").unwrap().is_room_chat(chat);
+    // Its turn runs, the owner there makes its chat the home, and the group stops.
+    mac.post("One?").await;
+    let (first, _) = three.asked("Rex").await;
+    mac.until("taken", |mac| mac.turns_delivered()).await;
+    mini.change_chat(&first, |chat| chat.busy = true);
+    assert!(told(&first));
+    mini.control.set_home_chat(rex, &first).await.unwrap();
+    stop().await;
+    mini.settles().await;
+    assert_eq!(mac.last().turns[0].state, "stopped");
+    assert!(mini.aborted().is_empty(), "the home chat goes on");
+    // Stopped before its turn shows: the stop waits for it, and by then the chat is the home.
+    mac.post("Two?").await;
+    mac.until("another chat", |mac| {
+        mac.chat_of(rex).is_some_and(|chat| chat != first)
+    })
+    .await;
+    let (second, _) = three.asked("Rex").await;
+    mac.until("taken", |mac| mac.turns_delivered()).await;
+    stop().await;
+    mini.control.set_home_chat(rex, &second).await.unwrap();
+    mini.change_chat(&second, |chat| chat.busy = true);
+    mini.settles().await;
+    assert!(mini.aborted().is_empty(), "nor this one");
+    // Stopped while it is on its way, and the chat is the home when it arrives.
+    let (there, go) = hold("(far homeward)");
+    mac.post("(far homeward) three?").await;
+    left(there).await;
+    let share = mini.control.bots_share();
+    let third = share["state"]["bots"][0]["roomChats"][0].as_str().unwrap();
+    stop().await;
+    mini.control.set_home_chat(rex, third).await.unwrap();
+    go.send(()).unwrap();
+    mini.until("arrived", |mini| !mini.mailed(&tab_id(third)).is_empty())
+        .await;
+    mini.change_chat(third, |chat| chat.busy = true);
+    mini.settles().await;
+    assert!(mini.aborted().is_empty(), "nor the last one");
+    // A chat that is still the group's stops as ever.
+    mac.post("Four?").await;
+    mac.until("a fourth chat", |mac| {
+        mac.chat_of(rex).is_some_and(|chat| told(&chat))
+    })
+    .await;
+    let (fourth, _) = three.asked("Rex").await;
+    mac.until("taken", |mac| mac.turns_delivered()).await;
+    mini.change_chat(&fourth, |chat| chat.busy = true);
+    stop().await;
+    mini.until("stopped", |mini| mini.aborted() == [tab_id(&fourth)])
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_groups_waiting_question_never_reaches_a_chat_that_became_the_home() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let ada = &team.ids["Ada"];
+    let ask = |mail: &str, chat: Value| {
+        let request = json!({
+            "action": "roomAsk", "id": ada, "room": "room-far", "roomName": "Far", "mailId": mail,
+            "text": format!("Q {mail}"), "chat": chat, "whole": chat.is_null(),
+        });
+        team.far(request)
+    };
+    let told = ask("far-1", Value::Null).await;
+    let chat = told["chat"].as_str().unwrap().to_owned();
+    team.until("asked", |team| team.mailed(&tab_id(&chat)).len() == 1)
+        .await;
+    team.change_chat(&chat, |chat| {
+        chat.last = json!({ "id": 1, "stopReason": "stop" })
+    });
+    assert_eq!(team.far_state("far-1").await["state"], "passed");
+    // The next one waits for its sleeping chat, which the owner makes the home meanwhile.
+    team.change_chat(&chat, |chat| chat.asleep = true);
+    assert_eq!(ask("far-2", json!(chat)).await["asked"], true);
+    assert!(team.kept("far-2"));
+    assert_eq!(team.far_state("far-2").await["over"], false);
+    team.control.set_home_chat(ada, &chat).await.unwrap();
+    team.change_chat(&chat, |chat| chat.asleep = false);
+    team.settles().await;
+    assert_eq!(team.mailed(&tab_id(&chat)).len(), 1, "not the home chat");
+    assert!(!team.kept("far-2"), "it is withdrawn");
+    // Its device hears why, and its next question asks for the room's start.
+    let state = team.far_state("far-2").await;
+    assert_eq!(
+        (&state["over"], &state["state"], &state["error"]),
+        (
+            &json!(true),
+            &json!("failed"),
+            &json!("Its chat was closed.")
+        )
+    );
+    assert_eq!(ask("far-3", json!(chat)).await["fromStart"], true);
+    // An older device names no chat: its questions go to the home chat, and its stop reaches their turns there.
+    team.far_asks("far-4", "Older?").await;
+    team.until("asked", |team| team.mailed(&tab_id(&chat)).len() == 2)
+        .await;
+    team.change_chat(&chat, |chat| chat.busy = true);
+    team.far_stops("far-4").await;
+    assert_eq!(team.aborted(), [tab_id(&chat)]);
+}
