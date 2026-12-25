@@ -767,12 +767,9 @@ pub async fn get_json(
     send_json(user_data, url, headers, None).await
 }
 
-/// The user's home folder as this process knows it (never changed here).
+/// The home folder this computer's own sign-ins are read from: a private profile's is its own.
 pub fn home_dir() -> Option<PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    crate::private_profile::host_home()
 }
 
 /// An epoch ms from an ISO time or a seconds/ms number; `None` for none or the epoch itself (agy's "no reset").

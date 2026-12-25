@@ -550,7 +550,11 @@ pub fn codex_home(env: &std::collections::BTreeMap<String, String>) -> Option<Pa
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
         })
-        .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
+        .or_else(|| {
+            crate::private_profile::home()
+                .or_else(std::env::home_dir)
+                .map(|home| home.join(".codex"))
+        })
 }
 
 /// Codex gates MCP separately from its shell sandbox. Only the lease-backed Momo

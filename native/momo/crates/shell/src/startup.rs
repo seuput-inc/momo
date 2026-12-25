@@ -8,6 +8,18 @@ use sha2::{Digest, Sha256};
 /// Test seam: a dry run keeps a relaunched app off the person's real profile with this.
 pub const USER_DATA_ENV: &str = "MOMO_TEST_USER_DATA_DIR";
 
+/// The profile folder for a launch that cannot pass `--user-data-dir`.
+pub const DATA_DIR_ENV: &str = "MOMO_DATA_DIR";
+
+/// The profile folder the environment names: the test seam's, else `MOMO_DATA_DIR`'s. `get` reads one variable.
+pub fn user_data_env(
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    [USER_DATA_ENV, DATA_DIR_ENV]
+        .into_iter()
+        .find_map(|name| get(name).filter(|dir| !dir.is_empty()))
+}
+
 /// The running instance checks directories in its own cwd. Keep the spelling:
 /// main refuses relative paths rather than opening them against either launch's cwd.
 /// A launch with `--updated` is the Windows setup's start of the app after an update while the app it started first
@@ -396,6 +408,23 @@ mod tests {
             resolve_user_data(&args(&["--user-data-dir="]), None, default.clone()),
             default
         );
+    }
+
+    #[test]
+    fn momo_data_dir_names_the_profile_unless_a_test_does() {
+        let named = |test: &str, data: &str| {
+            user_data_env(|name| {
+                Some(match name {
+                    USER_DATA_ENV => test.into(),
+                    DATA_DIR_ENV => data.into(),
+                    _ => return None,
+                })
+            })
+        };
+        assert_eq!(named("", "/tmp/p"), Some("/tmp/p".into()));
+        assert_eq!(named("/seam", "/tmp/p"), Some("/seam".into()));
+        assert_eq!(named("", ""), None);
+        assert_eq!(user_data_env(|_| None), None);
     }
 
     #[test]

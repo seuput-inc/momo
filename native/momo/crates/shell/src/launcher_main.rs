@@ -103,7 +103,9 @@ mod unix {
         );
         startup::resolve_user_data(
             &args,
-            std::env::var(startup::USER_DATA_ENV).ok().as_deref(),
+            startup::user_data_env(|name| std::env::var_os(name))
+                .and_then(|dir| dir.into_string().ok())
+                .as_deref(),
             default,
         )
     }

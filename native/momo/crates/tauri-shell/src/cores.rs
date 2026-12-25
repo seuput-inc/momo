@@ -1,4 +1,5 @@
 //! The shell owns the cores and their stdio, page pushes and private clients endpoints.
+use crate::private_profile::{HOME_ENV, PrivateProfile};
 use crate::relock::Relock;
 use crate::system_info::{node_arch, node_platform};
 use crate::{core_ipc, core_pages, core_stderr, log, wire::WireError};
@@ -76,7 +77,7 @@ static NEXT_OWN: AtomicU64 = AtomicU64::new(OWN_GENERATIONS);
 /// What no core inherits from the shell's environment: a Momo session's control endpoints the app may have been launched
 /// from and the endpoints and profile each start names afresh.
 /// The comparison ignores case, as Windows' variables do.
-const NOT_INHERITED: [&str; 12] = [
+const NOT_INHERITED: [&str; 13] = [
     "MOMO_SOCKET",
     "MOMO_CONTROL_DIR",
     "MOMO_CONTROL_OFF",
@@ -89,6 +90,7 @@ const NOT_INHERITED: [&str; 12] = [
     "MOMO_CLIENTS_TOKEN",
     "MOMO_SHELL_TOKEN",
     "MOMO_LEFT_BEHIND",
+    HOME_ENV,
 ];
 
 /// A private socket directory (0700) or a random Windows pipe. Clients also authenticate with the token.
@@ -142,16 +144,17 @@ fn forget_place(generation: u64) {
 
 /// `core.start`'s params for a core the shell starts: the shell's own environment less `NOT_INHERITED`, then the
 /// clients endpoint (`core_ipc` connects there once the core is ready), `MOMO_LEFT_BEHIND` and `MOMO_USER_DATA` under
-/// `user_data`.
+/// `user_data`. A `private` profile's core gets none of the person's sign-ins (`private_profile.rs`).
 fn own_start_params(
     generation: u64,
     binary: &Path,
     cwd: &Path,
     user_data: &Path,
+    private: Option<&PrivateProfile>,
     inherited: impl IntoIterator<Item = (String, String)>,
     clients: &Place,
 ) -> Value {
-    let mut env: Map<String, Value> = inherited
+    let inherited: Vec<_> = inherited
         .into_iter()
         .filter(|(key, _)| {
             !NOT_INHERITED
@@ -159,8 +162,14 @@ fn own_start_params(
                 .any(|name| name.eq_ignore_ascii_case(key))
                 && !key.eq_ignore_ascii_case("MOMO_USER_DATA")
         })
-        .map(|(key, value)| (key, Value::String(value)))
         .collect();
+    let mut env: Map<String, Value> = match private {
+        Some(private) => private.environment(inherited),
+        None => inherited,
+    }
+    .into_iter()
+    .map(|(key, value)| (key, Value::String(value)))
+    .collect();
     let path = |path: &Path| Value::String(path.to_string_lossy().into_owned());
     env.insert("MOMO_CLIENTS".into(), clients.address.clone().into());
     env.insert("MOMO_CLIENTS_TOKEN".into(), clients.token.clone().into());
@@ -306,6 +315,7 @@ pub(crate) fn start_own(
     binary: &Path,
     cwd: &Path,
     user_data: &Path,
+    private: Option<&PrivateProfile>,
     reply: owner::Reply,
 ) -> io::Result<u64> {
     own_restarts()
@@ -319,6 +329,7 @@ pub(crate) fn start_own(
         binary,
         cwd,
         user_data,
+        private,
         std::env::vars_os()
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))),
         &clients,
@@ -356,6 +367,8 @@ pub(crate) struct Desktop {
     pub binary: PathBuf,
     pub cwd: PathBuf,
     pub user_data: PathBuf,
+    /// Set for a profile other than the person's own.
+    pub private: Option<PrivateProfile>,
     pub bridge: PathBuf,
     pub argv: Vec<String>,
     pub locale: String,
@@ -371,8 +384,7 @@ impl Desktop {
         home: Option<&Path>,
     ) -> PathBuf {
         if windows
-            && shell_core::startup::user_data_switch(&self.argv).is_none()
-            && get(shell_core::startup::USER_DATA_ENV).is_none_or(|dir| dir.is_empty())
+            && self.private.is_none()
             && let Some(local) = get("LOCALAPPDATA")
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from)
@@ -395,6 +407,12 @@ pub(crate) fn managed_tools_dir() -> Option<PathBuf> {
 }
 
 static DESKTOP: OnceLock<Desktop> = OnceLock::new();
+
+/// This launch's profile when it is not the person's own.
+#[cfg(target_os = "macos")]
+pub(crate) fn private_profile() -> Option<&'static PrivateProfile> {
+    DESKTOP.get()?.private.as_ref()
+}
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static BOUND: AtomicU64 = AtomicU64::new(0);
 // Only entry workers take this lock. The owner, UI and socket reader must remain free to answer.
@@ -450,10 +468,12 @@ fn service_options(
     let enabled = |key: &str| env(key).as_deref() == Some("1");
     let installer = env("MOMO_TEST_INSTALLER");
     let unattended = packaged && !enabled("MOMO_HEADLESS");
-    let isolated = d
-        .argv
-        .iter()
-        .any(|arg| arg == "--user-data-dir" || arg.starts_with("--user-data-dir="));
+    let isolated = d.private.is_some();
+    // The computer runs one memory service, the person's. Only a launcher that keeps the app apart may set it up.
+    let memory = d
+        .private
+        .as_ref()
+        .is_none_or(PrivateProfile::launcher_isolates);
     let scheduled = |flag: &str| {
         if installer.is_some() {
             enabled(flag)
@@ -491,7 +511,11 @@ fn service_options(
         "testOmpCompat":if packaged {None} else {env("MOMO_TEST_OMP_COMPAT")},
         "agentDesktopBundle":if packaged {None} else {env("MOMO_TEST_AGENT_DESKTOP_BUNDLE").map(PathBuf::from)}.unwrap_or_else(||bundle("agent-desktop-bin")),
         "bunInstall":env("BUN_INSTALL").map(PathBuf::from).unwrap_or_else(||std::env::home_dir().unwrap_or_default().join(".bun")),
-        "agentDir":crate::node_path::omp_agent_dir(),"memoryBundle":bundle("ai-memory-bin"),"memoryAutomatic":!safe && (unattended || binary.is_some()),
+        "agentDir":match &d.private {
+            Some(private) => private.agent_dir(env("PI_CODING_AGENT_DIR").map(Into::into)),
+            None => crate::node_path::omp_agent_dir(),
+        },
+        "memoryBundle":bundle("ai-memory-bin"),"memoryAutomatic":memory && !safe && (unattended || binary.is_some()),
         "memoryBinary":binary,"diskAutomatic":unattended,
         "isolated":isolated,
         // The lid setting is the machine's: a headless or test launch (a private profile) never changes it, since a
@@ -628,6 +652,7 @@ pub(crate) fn ensure_desktop() -> Result<Arc<Value>, WireError> {
         &d.binary,
         &d.cwd,
         &d.user_data,
+        d.private.as_ref(),
         Box::new(move |answer| {
             let _ = tx.send(answer);
         }),
@@ -685,10 +710,16 @@ mod tests {
             binary: "momo-core".into(),
             cwd: "project".into(),
             user_data: "profile".into(),
+            private: None,
             bridge: "resources/gui-bridge".into(),
             argv: vec![],
             locale: "en".into(),
         }
+    }
+
+    /// `desktop()`'s profile selected beside the person's own; `home` is the one its launcher names.
+    fn private(home: Option<&str>) -> Option<PrivateProfile> {
+        PrivateProfile::of(Path::new("profile"), Path::new("own"), home.map(Into::into))
     }
 
     #[test]
@@ -707,34 +738,49 @@ mod tests {
                 .join("tools")
         );
         assert_eq!(d.tools_dir(false, local, Some(home)), profile);
-        assert_eq!(
-            d.tools_dir(
-                true,
-                |key| match key {
-                    shell_core::startup::USER_DATA_ENV => Some("profile".into()),
-                    _ => local(key),
-                },
-                Some(home)
-            ),
-            profile
-        );
         let opts = service_options(&d, true, false, "1.2.3", local);
         assert_eq!(
             opts["toolsDir"],
             json!(if cfg!(windows) { &machine } else { &profile })
         );
         assert_eq!(opts["userData"], json!(&d.user_data));
-        for argv in [
-            vec!["--user-data-dir=profile".into()],
-            vec!["--user-data-dir".into(), "profile".into()],
-        ] {
-            d.argv = argv;
-            assert_eq!(d.tools_dir(true, local, Some(home)), profile);
-            assert_eq!(
-                service_options(&d, true, false, "1.2.3", local)["toolsDir"],
-                json!(&profile)
-            );
-        }
+        d.private = private(None);
+        assert_eq!(d.tools_dir(true, local, Some(home)), profile);
+        assert_eq!(
+            service_options(&d, true, false, "1.2.3", local)["toolsDir"],
+            json!(&profile)
+        );
+    }
+
+    #[test]
+    fn a_private_profile_gets_its_own_omp_folder_and_leaves_the_persons_memory_alone() {
+        let mut d = desktop();
+        let options = |d: &Desktop| {
+            service_options(d, true, false, "1.2.3", |key| match key {
+                "PI_CODING_AGENT_DIR" => Some("given-agent".into()),
+                "MOMO_AI_MEMORY_BIN" => Some("ai-memory".into()),
+                _ => None,
+            })
+        };
+        let facts = |opts: &Value| {
+            (
+                opts["isolated"] == true,
+                opts["memoryAutomatic"] == true,
+                PathBuf::from(opts["agentDir"].as_str().unwrap()),
+            )
+        };
+        let (isolated, memory, _) = facts(&options(&d));
+        assert!(!isolated && memory);
+        // However it was selected: `argv` says nothing here.
+        d.private = private(None);
+        let own = std::path::absolute("profile").unwrap();
+        assert_eq!(
+            facts(&options(&d)),
+            (true, false, own.join(".omp").join("agent"))
+        );
+        // A launcher that keeps the app apart itself also picks its omp folder and memory binary.
+        d.private = private(Some("test-home"));
+        assert_eq!(facts(&options(&d)), (true, true, "given-agent".into()));
     }
 
     #[test]
@@ -792,9 +838,9 @@ mod tests {
             opts(false, false, &["MOMO_TEST_USER_DATA_DIR"])["lid"],
             false
         );
-        let mut private = desktop();
-        private.argv.push("--user-data-dir=profile".into());
-        let isolated = service_options(&private, true, false, "1.2.3", |_| None);
+        let mut other = desktop();
+        other.private = private(None);
+        let isolated = service_options(&other, true, false, "1.2.3", |_| None);
         assert_eq!(
             (isolated["isolated"].clone(), isolated["lid"].clone()),
             (json!(true), json!(false))
@@ -832,6 +878,7 @@ mod tests {
             ("MOMO_CLIENTS", "/tmp/old-clients"),
             ("MOMO_USER_DATA", "/elsewhere"),
             ("MOMO_SHELL_TOKEN", "shell"),
+            ("MOMO_PRIVATE_HOME", "/another/profile"),
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned()));
         let params = own_start_params(
@@ -839,6 +886,7 @@ mod tests {
             Path::new("/app/momo-bin/momo-core"),
             Path::new("/"),
             Path::new("/profile"),
+            None,
             inherited,
             &clients(),
         );
@@ -861,6 +909,46 @@ mod tests {
         // The same fields `start` reads to hand the endpoint to core_ipc and the owner reads to spawn.
         assert_eq!(params["env"]["MOMO_CLIENTS"], "/tmp/momo-clients-x/s");
         assert_eq!(params["env"]["MOMO_CLIENTS_TOKEN"], "t0k");
+    }
+
+    #[test]
+    fn a_private_profiles_core_gets_none_of_the_persons_sign_ins() {
+        let start = |private: Option<&PrivateProfile>| {
+            let inherited = [
+                ("HOME", "/Users/a"),
+                ("USERPROFILE", "/Users/a"),
+                ("CLAUDE_CONFIG_DIR", "/real/accounts/claude_code/a"),
+                ("PI_CODING_AGENT_DIR", "/real/accounts/omp/a"),
+                ("ANTHROPIC_API_KEY", "key"),
+                ("MOMO_PRIVATE_HOME", "/another/profile"),
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()));
+            own_start_params(
+                OWN_GENERATIONS,
+                Path::new("/app/momo-bin/momo-core"),
+                Path::new("/"),
+                Path::new("profile"),
+                private,
+                inherited,
+                &clients(),
+            )["env"]
+                .clone()
+        };
+        let own = std::path::absolute("profile").unwrap();
+        let env = start(private(None).as_ref());
+        assert_eq!(env["MOMO_PRIVATE_HOME"], json!(own));
+        assert_eq!(
+            env["PI_CODING_AGENT_DIR"],
+            json!(own.join(".omp").join("agent"))
+        );
+        assert_eq!(env["HOME"], "/Users/a");
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], Value::Null);
+        assert_eq!(env["ANTHROPIC_API_KEY"], Value::Null);
+        // The person's own profile keeps what it was launched with.
+        let env = start(None);
+        assert_eq!(env["MOMO_PRIVATE_HOME"], Value::Null);
+        assert_eq!(env["PI_CODING_AGENT_DIR"], "/real/accounts/omp/a");
+        assert_eq!(env["ANTHROPIC_API_KEY"], "key");
     }
 
     #[test]

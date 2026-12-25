@@ -5,6 +5,7 @@
 //! installs what they ask of the layer above (`run::set_spawn_env`, `disk::history_usage::set_default_journals`,
 //! `hub::set_kinds`; its `server::serve_as` sets `server::Registry::set_ending` and `set_owner`).
 
+pub mod ambient_auth;
 pub mod clock;
 pub mod control;
 pub mod disk;
@@ -23,6 +24,7 @@ pub mod launch;
 pub mod notebook;
 pub mod paths;
 pub mod ports;
+pub mod private_profile;
 pub mod procs;
 pub mod profiles;
 pub mod proxy;

@@ -264,6 +264,8 @@ describe("resources/installer.nsh and the test seams", () => {
 			/\$\{if\} \$R9 == ""\n\s+\$\{orIf\} \$R7 == ""\n\s+FileWrite \$R8 "@echo off\$\\r\$\\nexit \/b 1/,
 		);
 		expect(seams).toContain("MOMO_TEST_USER_DATA_DIR");
+		// Without it the selected profile is private, and the moved app would not list the seeded conversation.
+		expect(seams).toContain("MOMO_TEST_MOMO_HOME=$R7");
 		expect(seams).toContain("MOMO_HEADLESS");
 	});
 });

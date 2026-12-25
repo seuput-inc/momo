@@ -7,7 +7,9 @@ import { MCP_AUTH_ENV, MCP_HUB_ENV, MEMORY_HUB_ENTRY } from "../mcp-hub-contract
 import { AGENT_DESKTOP_ENV, AGENT_DESKTOP_SERVER, COMPUTER_USE_ENV } from "../modes/computer-use-contracts";
 import { botMcpScope, MOMO_OWN_MCP_SERVERS, scopeAllows } from "./mcp-bot-scope";
 
-export const momoRoot = () => join(process.env.MOMO_TEST_MOMO_HOME || homedir(), ".momo");
+/** As the core's `momo_home` (base/src/paths/roots.rs): a test's home, a private profile's, else the person's. */
+export const momoRoot = () =>
+	join(process.env.MOMO_TEST_MOMO_HOME || process.env.MOMO_PRIVATE_HOME || homedir(), ".momo");
 
 function record(value: unknown): Record<string, unknown> {
 	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};

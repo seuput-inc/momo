@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::private_profile;
+
 /// The bots folder below the home folder.
 pub(crate) const BOTS: [&str; 2] = [".momo", "bots"];
 /// The worktrees folder below the home folder.
@@ -16,13 +18,10 @@ pub(crate) fn below(base: &Path, parts: &[&str]) -> PathBuf {
 }
 
 /// The home folder Momo's own folders go under: the person's, or an end-to-end run's own (`MOMO_TEST_MOMO_HOME`,
-/// e2e/harness.ts), so a test app never makes or changes the person's `~/momo` or `~/.momo`.
+/// e2e/harness.ts) or a private profile's, so neither makes or changes the person's `~/momo` or `~/.momo`.
 pub fn momo_home() -> PathBuf {
-    momo_home_from(std::env::var_os("MOMO_TEST_MOMO_HOME"), || {
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
-            .or_else(std::env::home_dir)
+    momo_home_from(std::env::var_os(private_profile::TEST_HOME_ENV), || {
+        private_profile::host_home().or_else(std::env::home_dir)
     })
 }
 

@@ -96,7 +96,7 @@ pub(super) fn section(browser: &AgentBrowser) -> String {
 
 /// The same selection for the stock bridge and the PATH of an omp spawn.
 pub fn launch_browser(pref: Option<&Value>) -> (String, Vec<String>) {
-    let ego = crate::browsers::ego_installed_now(crate::usage::active::home_dir());
+    let ego = crate::browsers::ego_installed_now(momo_base::private_profile::os_home());
     let folders = ego
         .as_deref()
         .and_then(Path::parent)
@@ -114,7 +114,7 @@ pub fn launch_browser(pref: Option<&Value>) -> (String, Vec<String>) {
 /// The pref met with this computer, as the bridge's `default_browser_set` takes it (`launch_browser` writes the same
 /// choice as the spawn's env text).
 pub fn agent_browser(pref: Option<&Value>) -> Value {
-    let ego = crate::browsers::ego_installed_now(crate::usage::active::home_dir());
+    let ego = crate::browsers::ego_installed_now(momo_base::private_profile::os_home());
     resolve(pref, ego.as_deref()).wire()
 }
 
@@ -127,7 +127,7 @@ pub(super) fn current_section(prefs_file: &Path) -> String {
     // Only a choice that could be ego-browser looks for it.
     let ego = match resolve(pref.as_ref(), Some(Path::new("ego-browser"))) {
         AgentBrowser::Ego(_) => {
-            crate::browsers::ego_installed_now(crate::usage::active::home_dir())
+            crate::browsers::ego_installed_now(momo_base::private_profile::os_home())
         }
         _ => None,
     };

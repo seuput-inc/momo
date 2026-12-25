@@ -101,6 +101,7 @@ impl Services {
         };
         let deps = json!({"desktop":{"prefsFile":prefs,"agentDir":agent,"isolatedLauncher":launcher["launcher"]},
             "platform":opts["platform"],"arch":opts["arch"],"automatic":opts["memoryAutomatic"] == true,
+            "private":momo_base::private_profile::home().is_some(),
             "toolsDir":opts["toolsDir"],"bundledDir":opts["memoryBundle"],"binaryOverride":opts["memoryBinary"],
             "noService":std::env::var("MOMO_AI_MEMORY_NO_SERVICE").as_deref()==Ok("1"),
             "home":std::env::home_dir().unwrap_or_default(),"rootDir":root.join("omp-ext"),"recallFile":root.join("recall.json"),
