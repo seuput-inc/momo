@@ -34,6 +34,11 @@ These are the baseline declarations in `AgentCapabilities`. Read the live adapte
 
 All five rows declare streaming text and thinking, structured calls, approvals, interruption, resume, idle hibernation and MCP support. Direct API owns its tool loop and needs no agent executable. Its provider IDs are `anthropic`, `open_ai`, `google`, `open_router` and `open_ai_compatible`. The `generic_pty` wire value and fallback position are reserved. The default registry installs no generic PTY adapter.
 
+`agy acp` and `codex app-server` run in a [shared server pool](../../native/momo/crates/agent/src/agent/backends/shared_server.rs), one process per session. Until `initialize` is answered no session reads its queue, so the pool's stdout reader never waits on it and never ends at a line that is no UTF-8.
+
+- **A silent `agy acp` is started once more.** agy answers `initialize` without its sign-in, MCP servers or the network, so silence means the process is stuck or still loading. After 60 s Momo ends its process tree and starts one more with 120 s. Nothing was sent by then, so nothing runs twice. Everyone waiting on that process shares the restart.
+- **The failure comes last.** The turn hears of it once the process is gone and out of the pool, so the next message starts a new one. The core's log says how much the silent process had printed, never what.
+
 ### Context use and compaction
 
 Three figures are easy to confuse. *Occupancy* is what one model call held (`TokenUsage.context_tokens`), the only one the context ring shows. *Billing* adds up every call, each of which resends the conversation. The *point* is the occupancy at which the backend compacts by itself (`TokenUsage.compact_at`, `0` when it does not). [ContextReading](../../native/momo/crates/agent/src/agent/journal.rs) keeps occupancy, window and point in the journal, so a reopened tab says the same.
