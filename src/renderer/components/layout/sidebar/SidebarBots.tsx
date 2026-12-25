@@ -62,7 +62,7 @@ import { BotLineText, botLineText } from "../../bots/BotLineText";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { openBotDialog, openBotHome, toastFailure } from "../../bots/bot-launch";
 import { botPageKey, openBotPage } from "../../bots/bot-page";
-import { botChatsPlace, groupedBots, memberChatsKey } from "../../bots/bot-projection";
+import { botChatsPlace, memberChatsKey } from "../../bots/bot-projection";
 import {
 	type BotFacts,
 	botOrderKey,
@@ -200,13 +200,10 @@ export function SidebarBots({
 	entries,
 	filtering,
 	query = "",
-	only,
 }: {
 	entries: readonly SidebarBotEntry[];
 	filtering: boolean;
 	query?: string;
-	/** The one group to show, its members and their chats (the drawer narrowed to it), without Bots. */
-	only?: string;
 }) {
 	const t = useT();
 	const view = useBotsView();
@@ -224,18 +221,16 @@ export function SidebarBots({
 	const [menu, setMenu] = useState<{ x: number; y: number; bot: Bot; room?: Room } | null>(null);
 	const facts = new Map(entries.map(entry => [botPageKey(entry.bot.id, entry.bot.device), entry.facts]));
 	const byBot = new Map(entries.map(entry => [entry.bot, entry]));
-	const grouped = groupedBots(filtering ? [] : rooms);
+	const grouped = new Set(filtering ? [] : rooms.flatMap(room => room.members));
 	const solo = entries.filter(entry => !grouped.has(entry.bot.id));
 	const words = query.toLocaleLowerCase();
-	const shownRooms = only
-		? rooms.filter(room => room.id === only)
-		: filtering
-			? rooms.filter(
-					room =>
-						room.name.toLocaleLowerCase().includes(words) ||
-						entries.some(entry => room.members.includes(entry.bot.id)),
-				)
-			: rooms;
+	const shownRooms = filtering
+		? rooms.filter(
+				room =>
+					room.name.toLocaleLowerCase().includes(words) ||
+					entries.some(entry => room.members.includes(entry.bot.id)),
+			)
+		: rooms;
 	const sorted = sortBots(
 		solo.map(entry => entry.bot),
 		filtering ? "smart" : view.sort,
@@ -504,11 +499,10 @@ export function SidebarBots({
 	const row = (bot: Bot, room?: Room) => {
 		const entry = byBot.get(bot);
 		if (!entry) return null;
-		// One place holds its chats and their workers: a filter lists the bot under Bots too, and draws them there
-		// (under the group where the list shows that group alone).
-		const open = filtering ? !room || only !== undefined : place(bot) === (room ? memberChatsKey(room, bot) : bot.id);
+		// One place holds its chats and their workers: a filter lists the bot under Bots too, and draws them there.
+		const open = filtering ? !room : place(bot) === (room ? memberChatsKey(room, bot) : bot.id);
 		const setOpen = (next: boolean) => (room ? view.setMemberOpen(room, bot, next) : view.setOpen(bot.id, next));
-		const holds = entry.chatCount > 0 && !(filtering && room && !only);
+		const holds = entry.chatCount > 0 && !(filtering && room);
 		const fact = entry.facts;
 		const own = bot.device ? `bot:${bot.device}:${bot.id}` : `bot:${bot.id}`;
 		const key = room ? `${room.id}:${own}` : own;
@@ -614,32 +608,9 @@ export function SidebarBots({
 		);
 	};
 
-	const rowMenu = menu && (
-		<ContextMenu
-			ariaLabel={t("bots.menu.label", { name: menu.bot.name })}
-			items={menuItems(menu.bot, menu.room).map(item => ({
-				...item,
-				onSelect: modifiers => {
-					setMenu(null);
-					item.onSelect(modifiers);
-				},
-			}))}
-			onClose={() => setMenu(null)}
-			x={menu.x}
-			y={menu.y}
-		/>
-	);
-	const groups = shownRooms.length > 0 && <SidebarBotGroups entries={entries} member={row} rooms={shownRooms} />;
-	if (only)
-		return (
-			<>
-				{groups}
-				{rowMenu}
-			</>
-		);
 	return (
 		<>
-			{groups}
+			{shownRooms.length > 0 && <SidebarBotGroups entries={entries} member={row} rooms={shownRooms} />}
 			<section aria-label={t("bots.section.region")} data-sidebar-bots>
 				{header}
 				<Collapse open={!folded}>
@@ -676,7 +647,21 @@ export function SidebarBots({
 						)}
 					</div>
 				</Collapse>
-				{rowMenu}
+				{menu && (
+					<ContextMenu
+						ariaLabel={t("bots.menu.label", { name: menu.bot.name })}
+						items={menuItems(menu.bot, menu.room).map(item => ({
+							...item,
+							onSelect: modifiers => {
+								setMenu(null);
+								item.onSelect(modifiers);
+							},
+						}))}
+						onClose={() => setMenu(null)}
+						x={menu.x}
+						y={menu.y}
+					/>
+				)}
 			</section>
 		</>
 	);

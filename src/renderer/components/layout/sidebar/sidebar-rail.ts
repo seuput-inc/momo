@@ -11,11 +11,8 @@ import type { SidebarNavRow } from "./SidebarNav";
 /** The list's element id: Sessions names it in `aria-controls` while the list shows. */
 export const SESSION_LIST_ID = "omp-session-list";
 
-/** What an open drawer's rail narrows the list to: a computer, a bot group, or a bot in no group. */
-export type DrawerScope = `device:${string}` | `room:${string}` | `bot:${string}`;
-
-/** What the rail holds, top to bottom: Sessions, the pages, a drawer's scopes, then Settings and Help pinned to its foot. */
-export type RailItemId = DrawerScope | "sessions" | SidebarNavRow | "more" | "settings" | "help";
+/** What the rail holds, top to bottom: Sessions, the pages, then Settings and Help pinned to its foot. */
+export type RailItemId = "sessions" | SidebarNavRow | "more" | "settings" | "help";
 
 type RailState = { destination: string; settingsTab: string };
 
