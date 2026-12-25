@@ -40,6 +40,14 @@ export interface ItemsV2Change {
 export const ITEM_STALE_DAYS = 7;
 /** Days a closed item stays in the state after it closed. */
 export const ITEM_CLOSED_KEPT_DAYS = 7;
+/** What a bot's new chats run on: its own pick or its group's, else its computer's coordinator (core `room_model.rs`). */
+export interface BotRuns {
+	backend?: IpcAgentBackendId;
+	modelId: string;
+	subProvider?: string;
+	effort?: string;
+}
+
 export interface Bot extends Partial<BotAppearance> {
 	id: string;
 	/** Read-time capability of this bot's host: itemBatch records the command and its result. */
@@ -63,6 +71,8 @@ export interface Bot extends Partial<BotAppearance> {
 	paused: boolean;
 	/** `--model` selector its new chats and its routines use; null = omp's default. */
 	model: string | null;
+	/** Absent when its computer has no default, or an older Momo (then `model` alone says). */
+	runs?: BotRuns;
 	/** Its routines run every tool without asking (`--yolo`); a chat still asks as any session does. */
 	autoApprove: boolean;
 	/** The approval mode its chats start in (stock's `--approval-mode`); null starts them as any chat. Owner-only. */
@@ -349,6 +359,8 @@ export interface BotsState {
 	rooms?: Room[];
 	/** `roomCreate`'s reply only: the group made, on whichever computer it was. */
 	madeRoom?: Pick<Room, "id" | "device">;
+	/** `roomModel`'s reply only: the members that did not take the model, and why. */
+	roomModelNotSet?: { bot: string; name: string; reason: "offline" | "old" | "missing" | "failed" }[];
 	/** The owner's answer named a question the bot has since replaced: nothing was written. */
 	refused?: "question_changed";
 	/** Command reply only: the stored outcome, not the items' current versions in this snapshot. */
@@ -602,6 +614,8 @@ export type BotsRequest =
 	/** A group's changes: `device` is the paired computer that keeps it, which makes them. */
 	| ({ action: "roomUpdate"; id: string; device?: string; name?: string; bots?: string[] } & RoomRules)
 	| { action: "roomDelete"; id: string; device?: string }
+	/** Every member runs on `model` from now on, on whichever computer it is; its home chat stays as it is. */
+	| { action: "roomModel"; id: string; device?: string; model: BotRuns & { backend: IpcAgentBackendId } }
 	/** The owner's post; `messageId` makes a resend post once. `attachments`: finished uploads of this page's device. */
 	| {
 			action: "roomPost";

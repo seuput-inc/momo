@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bot } from "../../../../shared/bots";
-import { mentionAt, mentionOptions, withMention } from "./room-mentions";
+import { mentionAt, mentionOptions, mentionsIn, putMention, withMention } from "./room-mentions";
 
 const bots = ["Ada", "Release Rex", "에이다"].map(name => ({ id: name, name }) as Bot);
 const names = (query: string, korean = false) => mentionOptions(query, bots, korean).map(option => option.name);
@@ -37,5 +37,25 @@ describe("a room's @ list", () => {
 			caret: 16,
 		});
 		expect(withMention("@", { start: 0, query: "" }, "all")).toEqual({ text: "@all ", caret: 5 });
+	});
+});
+
+describe("the names in a room's words", () => {
+	const members = ["Ada", "Ada Two", "에이다"];
+	const called = (text: string) => mentionsIn(text, members).map(({ start, end }) => text.slice(start, end));
+
+	it("are the members and the everyone address, the longest name first", () => {
+		expect(called("@Ada Two, @ada and @ALL")).toEqual(["@Ada Two", "@ada", "@ALL"]);
+		expect(called("@에이다가 보고 @전체에게 알려요")).toEqual(["@에이다", "@전체"]);
+		expect(mentionsIn("@ada", members)).toEqual([{ start: 0, end: 4, name: "Ada", everyone: false }]);
+	});
+
+	it("are no address, longer word or stranger", () => {
+		expect(called("me@Ada.dev, @Adam, @allow, @에이다움, @Rex")).toEqual([]);
+	});
+
+	it("go in the box apart from the words around them", () => {
+		expect(putMention("hi", 2, "Ada")).toEqual({ text: "hi @Ada ", caret: 8 });
+		expect(putMention("hi there", 3, "Ada")).toEqual({ text: "hi @Ada there", caret: 8 });
 	});
 });

@@ -1497,6 +1497,29 @@
 	mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
 }
 
+/* A group's room (bots/rooms/): what a bot writes to other bots stands beside a thin rule, folded to its first lines. */
+.omp-room-aside {
+	margin-top: var(--sc-space-0-5);
+	padding-inline-start: 0.75rem;
+	border-inline-start: 2px solid var(--sc-line);
+}
+.omp-room-fold[data-folded] {
+	max-height: calc(5 * var(--sc-chat-font-size, var(--sc-font-lg)) * var(--sc-leading-relaxed));
+	overflow: hidden;
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
+}
+/* An `@name` in a post: a soft wash, on the line of the words around it. */
+.omp-room-mention {
+	padding: 0 0.25em;
+	background: color-mix(in srgb, var(--sc-accent) 12%, transparent);
+	font-weight: 500;
+	box-decoration-break: clone;
+}
+.omp-room-mention:hover {
+	background: color-mix(in srgb, var(--sc-accent) 20%, transparent);
+	text-decoration: none;
+}
+
 /* Find in the conversation (chat/viewport/TranscriptFind.tsx): every match a mounted row shows, the current one stronger.
    CSS highlights paint without touching the DOM React owns; only color and background apply. */
 ::highlight(omp-find) {

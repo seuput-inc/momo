@@ -37,6 +37,8 @@ const { I18nProvider } = await import("../../../lib/i18n");
 const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
 const { useBotsStore } = await import("../../../stores/bots");
 const { useTabsStore } = await import("../../../stores/tabs");
+const { useAccountsStore } = await import("../../../stores/accounts");
+const { useToastStore } = await import("../../../stores/toast");
 const { useHostedSessionsStore } = await import("../../../stores/hosted-sessions");
 const { useRemoteStore } = await import("../../../stores/remote");
 const { ensureTabRuntime } = await import("../../../stores/tab-runtime");
@@ -673,6 +675,132 @@ describe("a room's members", () => {
 		expect(list).toContain("Task of sf");
 		expect(list).toContain("Task of lap");
 		expect(list).not.toContain("Task of ada");
+	});
+});
+
+describe("whom a post is for", () => {
+	const say = (messages: RoomMessage[]) => draw(<BotRoom room={room({ messages, lastSeq: messages.length })} />);
+	const to = (seq: number) => $(`[data-bot-room-post="${seq}"] [data-bot-room-to]`);
+	const chips = (seq: number) => $$(`[data-bot-room-post="${seq}"] [data-room-mention]`).map(chip => chip.textContent);
+
+	it("names the bots a bot asks behind its own name, and nobody behind an answer to the owner", async () => {
+		await say([
+			post(1, "owner", "@Ada go", [turn("ada", "replied")]),
+			post(2, "ada", "@Rex and @Mina, look", [turn("rex", "replied"), turn("mina", "replied")]),
+			post(3, "ada", "@all look", [turn("rex", "replied"), turn("mina", "replied")]),
+			post(4, "ada", "Done, thanks to @Rex"),
+		]);
+		expect(to(1)).toBeNull();
+		expect(to(2)?.textContent).toBe("toRex, Mina");
+		expect(to(3)?.textContent).toBe("toall");
+		expect(to(4)).toBeNull();
+		await click([...(to(2)?.querySelectorAll("button") ?? [])][1] as unknown as HTMLElement);
+		expect(Reflect.get(box() as object, "value")).toBe("@Mina ");
+	});
+
+	it("marks the members and everyone a post calls, never code, an address or a stranger", async () => {
+		await say([
+			post(1, "owner", "@Ada, @all and @Ghost: ada@Rex.dev"),
+			post(2, "ada", "@Rex님 `@Mina`\n\n~~~\n@Mina\n~~~\n\n[@Mina](https://a.dev) **@mina**"),
+		]);
+		expect(chips(1)).toEqual(["@Ada", "@all"]);
+		expect(chips(2)).toEqual(["@Rex", "@mina"]);
+		await type("hey");
+		await click($('[data-bot-room-post="2"] [data-room-mention="Mina"]'));
+		expect(Reflect.get(box() as object, "value")).toBe("hey @Mina ");
+	});
+
+	it("folds only a long post of one bot to another", async () => {
+		const long = ["one", "two", "three", "four", "five", "six"].join("\n");
+		await say([
+			post(1, "owner", long, [turn("ada", "replied")]),
+			post(2, "ada", long, [turn("rex", "replied")]),
+			post(3, "rex", "one\ntwo\nthree\nfour\nfive", [turn("ada", "replied")]),
+			post(4, "ada", long),
+		]);
+		const aside = $$("[data-bot-room-aside]").map(entry =>
+			entry.closest("[data-bot-room-post]")?.getAttribute("data-bot-room-post"),
+		);
+		expect(aside).toEqual(["2", "3"]);
+		expect($$("[data-bot-room-fold]")).toHaveLength(1);
+		const fold = () => $('[data-bot-room-post="2"] [data-folded]');
+		expect(fold()).not.toBeNull();
+		await click(button("Show more"));
+		expect(fold()).toBeNull();
+		await click(button("Show less"));
+		expect(fold()).not.toBeNull();
+	});
+});
+
+describe("the model of a group", () => {
+	const claude = { kind: "provider_cli", provider: "claude_code" } as const;
+	const model = (id: string, name: string, reasoningEfforts: string[]) => ({
+		id,
+		name,
+		provider: "anthropic",
+		reasoningEfforts,
+	});
+	const account = {
+		id: "acc",
+		kind: "cli",
+		label: "Claude",
+		enabled: true,
+		backend: claude,
+		status: { state: "ready" },
+		storage: { kind: "cli_home" },
+		cachedModels: [
+			model("claude-opus-5-6", "Claude Opus 5.6", ["low", "high"]),
+			model("claude-haiku-5-5", "Claude Haiku 5.5", ["low", "medium"]),
+		],
+	};
+	const onModel = (modelId: string, effort?: string) => ({ runs: { backend: claude, modelId, effort } });
+	const chip = () => $("[data-bot-room-box] [data-model-chip]");
+	const show = async (bots: Bot[], over: Partial<Room> = {}) => {
+		answer = { ...answer, bots };
+		useBotsStore.setState({ state: answer as never });
+		Reflect.set(Reflect.get(window, "omp"), "accounts", {
+			list: async () => ({ accounts: [account], revision: 1 }),
+		});
+		useAccountsStore.setState({ accounts: [account] as never, loaded: true });
+		await draw(<BotRoom room={room(over)} />);
+	};
+	afterEach(() => {
+		Reflect.deleteProperty(Reflect.get(window, "omp"), "accounts");
+		useAccountsStore.getState().reset();
+	});
+
+	it("is its leader's", async () => {
+		const [ada, rex, mina] = BOTS;
+		const bots = [
+			{ ...ada, ...onModel("claude-opus-5-6", "high") },
+			{ ...rex, ...onModel("claude-haiku-5-5") },
+			mina,
+		];
+		await show(bots, { replyMode: "bot:rex" });
+		expect(chip()?.textContent).toBe("Haiku 5.5");
+		await draw(<BotRoom room={room()} />);
+		expect(chip()?.textContent).toBe("Opus 5.6· High");
+	});
+
+	it("goes to every member with the level kept, and says who did not take it", async () => {
+		await show(BOTS.map(entry => ({ ...entry, ...onModel("claude-opus-5-6", "low") })));
+		answer = {
+			...answer,
+			roomModelNotSet: [
+				{ bot: "rex", name: "Rex", reason: "offline" },
+				{ bot: "mina", name: "Mina", reason: "failed" },
+			],
+		};
+		await click(chip());
+		await act(async () => void (await import("./RoomModelPicker")));
+		await flush();
+		await click($('[data-model-option][data-model-id="claude-haiku-5-5"]'));
+		await flush();
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ action: "roomModel", id: "r1", model: { backend: claude, modelId: "claude-haiku-5-5", effort: "low" } },
+		]);
+		expect($("[data-bot-room-model-picker]")).toBeNull();
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe("Not changed for Rex (offline), Mina");
 	});
 });
 

@@ -10,7 +10,7 @@ const refreshing = new WeakMap<AccountsStoreState["load"], Promise<void>>();
 export function refreshAccountModels(
 	store = useAccountsStore.getState(),
 	api = window.omp.accounts,
-	picker?: { device?: string; tabId: string },
+	picker?: { device?: string; tabId?: string },
 ): Promise<void> {
 	const pending = refreshing.get(store.load);
 	if (pending) return pending;

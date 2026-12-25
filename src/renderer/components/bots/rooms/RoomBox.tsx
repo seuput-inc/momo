@@ -5,8 +5,20 @@
  * above the field until they are posted. Words and files stay in the room's draft (`room-drafts.ts`) while its view is
  * away.
  */
-import { ArrowUp, AtSign, Paperclip, Square, UsersRound } from "lucide-react";
-import { type ClipboardEvent, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, AtSign, ChevronDown, Cpu, Paperclip, Square, UsersRound } from "lucide-react";
+import {
+	type ClipboardEvent,
+	lazy,
+	type RefObject,
+	Suspense,
+	useCallback,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import type { Bot, Room, RoomMember } from "../../../../shared/bots";
 import { useFileDrop } from "../../../hooks/use-file-drop";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
@@ -18,12 +30,79 @@ import { isImeKeyEvent } from "../../../lib/ime";
 import { textBesideFiles } from "../../../lib/pasted-files";
 import { focusIsAdrift } from "../../../lib/tab-focus";
 import { toast } from "../../../stores/toast";
-import { IconButton, OptionRow, PopoverSurface } from "../../common";
+import { Button, IconButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
+import { ProviderMark } from "../../settings/providers/ProviderMark";
 import { BotAvatar } from "../BotAvatar";
+import { groupRuns, useRunsLabel } from "./bot-runs";
 import { RoomDraftFiles } from "./RoomDraftFiles";
-import { attachRoomFiles, removeRoomFile, setRoomText, useRoomDraft } from "./room-drafts";
-import { type MentionOption, mentionAt, mentionOptions, withMention } from "./room-mentions";
+import { attachRoomFiles, removeRoomFile, setRoomMention, setRoomText, useRoomDraft } from "./room-drafts";
+import { type MentionOption, mentionAt, mentionOptions, putMention, withMention } from "./room-mentions";
+
+const RoomModelPicker = lazy(() => import("./RoomModelPicker"));
+
+/** The model and level every member runs on, as a session's composer shows its own; a pick changes them all. */
+function RoomModel({
+	room,
+	members,
+	box,
+	disabled,
+}: {
+	room: Room;
+	members: readonly { bot?: Bot }[];
+	box: RefObject<HTMLElement | null>;
+	disabled: boolean;
+}) {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	const runs = useMemo(
+		() =>
+			groupRuns(
+				room,
+				members.flatMap(member => member.bot ?? []),
+			),
+		[room, members],
+	);
+	const label = useRunsLabel(runs, t);
+	const name = label?.name ?? t("input.chooseModel");
+	const spoken = label?.effort ? `${name} · ${label.effort}` : name;
+	return (
+		<>
+			<Tooltip content={t("bots.groups.model", { name: room.name })}>
+				<Button
+					aria-haspopup="dialog"
+					aria-label={`${t("bots.groups.model", { name: room.name })}: ${spoken}`}
+					className="omp-composer-chip omp-composer-fold-4 min-w-0 max-w-64 shrink!"
+					data-model-chip
+					disabled={disabled}
+					icon={
+						label?.mark.id ? (
+							<ProviderMark className="size-(--sc-icon-md)" provider={label.mark} />
+						) : (
+							<Cpu aria-hidden />
+						)
+					}
+					onClick={() => setOpen(true)}
+					size="sm"
+					trailingIcon={<ChevronDown aria-hidden className="omp-composer-chevron text-(--sc-text-subtle)" />}
+					variant="ghost"
+				>
+					<span className="omp-composer-model-label truncate">{name}</span>
+					{label?.effort && (
+						<span className="omp-composer-effort shrink-0 font-normal text-(--sc-text-subtle)">
+							· {label.effort}
+						</span>
+					)}
+				</Button>
+			</Tooltip>
+			{open && (
+				<Suspense fallback={null}>
+					<RoomModelPicker box={box} onClose={() => setOpen(false)} room={room} runs={runs} />
+				</Suspense>
+			)}
+		</>
+	);
+}
 
 export function RoomBox({
 	room,
@@ -44,7 +123,7 @@ export function RoomBox({
 	const t = useT();
 	const korean = useCurrentLang() === "ko";
 	const touch = useShellInput() === "touch";
-	const { text, files, posting } = useRoomDraft(room);
+	const { text, files, posting, mention } = useRoomDraft(room);
 	const [caret, setCaret] = useState(text.length);
 	const [index, setIndex] = useState(0);
 	const [closed, setClosed] = useState<number | null>(null);
@@ -95,6 +174,14 @@ export function RoomBox({
 		setCaret(to);
 		setIndex(0);
 	};
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a name goes in once, where the caret is then
+	useEffect(() => {
+		if (mention === undefined) return;
+		const next = putMention(text, caret, mention);
+		place.current = next.caret;
+		setRoomMention(room, undefined);
+		write(next.text, next.caret);
+	}, [mention]);
 	const take = (option: MentionOption) => {
 		if (!query) return;
 		const next = withMention(text, query, option.name);
@@ -251,7 +338,10 @@ export function RoomBox({
 							write(next + text.slice(caret), next.length);
 						}}
 					/>
-					<span className="flex-1" />
+					<span className="omp-composer-spacer flex-1" />
+					<div className="omp-composer-send-cluster flex min-w-0 shrink items-center gap-0.5">
+						<RoomModel box={boxRef} disabled={away !== undefined} members={members} room={room} />
+					</div>
 					<div className="omp-composer-actions flex items-center gap-1.5">
 						{onStop && (
 							<IconButton
