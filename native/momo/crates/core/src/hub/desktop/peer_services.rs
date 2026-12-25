@@ -165,8 +165,9 @@ pub(super) async fn git(method: &str, params: Value) -> R<Value> {
             return crate::pool::worker_worktree("mergeBranch", args).await;
         }
         "host.git.retire" | "host.git.discard" => {
-            // The caller names the folder, so only one Momo made here goes.
-            if !crate::remote::devices::tab::is_momo_worktree_folder(&tree.path) {
+            // The caller names the folder, so only one Momo made here goes: its real path is asked, never its name.
+            let home = momo_base::paths::momo_home();
+            if !crate::git::momo_made_below(&home, Path::new(&tree.path)).await {
                 return Err(invalid());
             }
             if method == "host.git.discard" {

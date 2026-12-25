@@ -1,7 +1,7 @@
 //! The Schedules service as `momo_schedule` sees it. Each request goes to the local open
 //! schedules engine or to the paired host that owns the schedule.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::AgentControl;
 use super::fail::{Fail, R};
@@ -116,6 +116,27 @@ fn row_of(state: &SchedulesState, schedule: &Schedule) -> ScheduleRow {
     }
 }
 
+/// The draft a save sends for `after`. A save that leaves a field out keeps what the schedule has, so one the change
+/// took away goes as null.
+pub(crate) fn edited(before: &ScheduleDraft, after: &ScheduleDraft) -> Value {
+    let mut draft = json!(after);
+    for (name, removed) in [
+        (
+            "precheck",
+            before.precheck.is_some() && after.precheck.is_none(),
+        ),
+        (
+            "thinking",
+            before.thinking.is_some() && after.thinking.is_none(),
+        ),
+    ] {
+        if removed {
+            draft[name] = Value::Null;
+        }
+    }
+    draft
+}
+
 impl ScheduleSource<'_> {
     async fn command(&self, request: serde_json::Value) -> R<SchedulesState> {
         self.host
@@ -199,7 +220,7 @@ impl ScheduleSource<'_> {
         else {
             return Err(Fail::other("The schedule is gone."));
         };
-        let draft = change(before.draft);
+        let draft = edited(&before.draft, &change(before.draft.clone()));
         let state = self
             .command(json!({ "action": "save", "id": id, "draft": draft }))
             .await?;

@@ -677,6 +677,14 @@ pub async fn for_paired(
 /// `host.botConnectors.import`: a credential the owner chose on a paired computer (`for_paired`), checked as this
 /// computer's own import and kept in its vault. The answer names the account, never a secret.
 pub async fn accept(user_data: &Path, params: &Value) -> Result<Value, Fault> {
+    accept_from(user_data, params, google::GOOGLE).await
+}
+
+pub(super) async fn accept_from(
+    user_data: &Path,
+    params: &Value,
+    at: google::Endpoints<'_>,
+) -> Result<Value, Fault> {
     let invalid = || Fault::new("invalid_params", "Invalid bot connectors request");
     let request = &params["request"];
     let action = action_of(request).ok_or_else(invalid)?;
@@ -704,6 +712,13 @@ pub async fn accept(user_data: &Path, params: &Value) -> Result<Value, Fault> {
                 || refresh.len() as u64 > FILE_MAX
             {
                 return Err(invalid());
+            }
+            // Google says whose token it is before one kept here is replaced: the sender's word is not enough.
+            let account = google::account_of(at, client, secret, refresh)
+                .await
+                .map_err(|error| import_failed(Fault::new("google_token", error)))?;
+            if account != email {
+                return Err(import_failed(Fault::new("google_token", "another account")));
             }
             save_google(user_data, (client, secret), (email, refresh)).map_err(import_failed)
         }

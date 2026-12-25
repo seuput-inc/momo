@@ -52,6 +52,21 @@ fn host_projects_create_and_save_before_main_and_preserves_the_envelope() {
     );
 }
 
+/// A precheck or thinking level taken away reaches the host as null; one the save does not name stays unnamed.
+#[test]
+fn a_removed_field_of_a_draft_crosses_as_null() {
+    let save = |draft: &Value| {
+        let request = json!({"request":{"action":"save","id":"s","draft":draft}});
+        Method::Command.params(&request).unwrap()["request"]["draft"].clone()
+    };
+    let mut removed = draft();
+    removed["precheck"] = Value::Null;
+    removed["thinking"] = Value::Null;
+    assert_eq!(save(&removed), removed);
+    removed.as_object_mut().unwrap().remove("precheck");
+    assert!(save(&removed).get("precheck").is_none());
+}
+
 #[test]
 fn bounds_remote_drafts_in_unicode_code_points_without_applying_local_save_rules() {
     let create = |draft: &Value| Method::Create.params(&json!({"draft":draft}));

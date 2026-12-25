@@ -173,18 +173,28 @@ pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path)
         .await;
     assert_eq!(dropped["result"], "removed", "{dropped}");
 
-    // The caller names the folder: a checkout the person made is never its to remove.
-    let own = home.join("own-checkout");
-    sh(
-        &repo,
-        &["worktree", "add", "-qb", "own", own.to_str().unwrap()],
-    );
-    let own_tree = json!({"path":own,"branch":"own","baseCwd":repo});
-    for method in ["host.git.retire", "host.git.discard"] {
-        let refused = wire.request(method, json!({"worktree":own_tree})).await;
-        assert_eq!(refused["error"]["code"], "invalid_params", "{refused}");
+    // The caller names the folder: a checkout the person made is never its to remove, also one named or placed as
+    // Momo's own are.
+    for (branch, folder) in [
+        ("own", "own-checkout"),
+        ("own-gui", "gui-own-1234567"),
+        ("own-far", "elsewhere/momo/workspaces/project/far"),
+    ] {
+        let own = home.join(folder);
+        sh(
+            &repo,
+            &["worktree", "add", "-qb", branch, own.to_str().unwrap()],
+        );
+        let own_tree = json!({"path":own,"branch":branch,"baseCwd":repo});
+        for method in ["host.git.retire", "host.git.discard"] {
+            let refused = wire.request(method, json!({"worktree":own_tree})).await;
+            assert_eq!(
+                refused["error"]["code"], "invalid_params",
+                "{folder}: {refused}"
+            );
+            assert!(own.join(".git").exists(), "{method} took {folder}");
+        }
     }
-    assert!(own.exists());
 }
 
 /// The files of the groups kept here (`~rooms`), which need no tab: a paired computer reads one by the name its post

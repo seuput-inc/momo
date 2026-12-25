@@ -416,7 +416,8 @@ async fn a_credential_for_a_paired_computers_bot_is_read_here_and_kept_only_ther
                 .is_err()
         );
     }
-    let kept = bot_connectors::accept(there.path(), &sign_in(&google))
+    let service = Google::answering("me@example.com").await;
+    let kept = bot_connectors::accept_from(there.path(), &sign_in(&google), service.at())
         .await
         .unwrap();
     assert_eq!(kept["google"][0]["email"], "me@example.com");
@@ -431,6 +432,96 @@ async fn a_credential_for_a_paired_computers_bot_is_read_here_and_kept_only_ther
     assert_eq!(value["refreshToken"], "refresh-token");
     // Nothing of it stayed on the computer it was chosen on.
     assert!(!here.path().join("bot-connectors.json").exists());
+}
+
+/// Google's token and userinfo endpoints on loopback: `refresh-token` and `new-token` sign in to `email`, any other
+/// refresh token is refused.
+struct Google {
+    token: String,
+    userinfo: String,
+}
+
+impl Google {
+    async fn answering(email: &'static str) -> Self {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let asked = crate::http::test_support::read_request(&mut socket).await;
+                let asked = String::from_utf8_lossy(&asked).into_owned();
+                let known = ["refresh-token", "new-token"]
+                    .iter()
+                    .any(|token| asked.contains(&format!("refresh_token={token}&")));
+                let (status, body) = if asked.starts_with("POST /token ") && known {
+                    (
+                        "200 OK",
+                        json!({"access_token": "access", "expires_in": 3600}),
+                    )
+                } else if asked.starts_with("GET /userinfo ") && asked.contains("Bearer access") {
+                    ("200 OK", json!({"sub": "1", "email": email}))
+                } else {
+                    ("400 Bad Request", json!({"error": "invalid_grant"}))
+                };
+                let body = body.to_string();
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        Self {
+            token: format!("{at}/token"),
+            userinfo: format!("{at}/userinfo"),
+        }
+    }
+
+    fn at(&self) -> crate::routines::google::Endpoints<'_> {
+        crate::routines::google::Endpoints {
+            token: &self.token,
+            userinfo: &self.userinfo,
+        }
+    }
+}
+
+/// Another computer names an account and sends a token: only Google's word that they belong together replaces the
+/// sign-in kept here.
+#[tokio::test]
+async fn a_google_token_of_another_account_or_a_dead_one_leaves_the_kept_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = |refresh: &str| {
+        json!({"request": {"action": "signInGoogle"}, "google": {"clientId": "c.apps.googleusercontent.com",
+            "clientSecret": "client-secret", "email": "me@example.com", "refreshToken": refresh}})
+    };
+    let mine = Google::answering("Me@Example.com").await;
+    let other = Google::answering("other@example.com").await;
+    bot_connectors::accept_from(dir.path(), &request("refresh-token"), mine.at())
+        .await
+        .unwrap();
+    let kept = async || {
+        super::routine_value_in(dir.path(), "google", "me@example.com")
+            .await
+            .unwrap()
+            .unwrap()["refreshToken"]
+            .clone()
+    };
+    for (google, refresh) in [(&other, "new-token"), (&mine, "dead-token")] {
+        let fault = bot_connectors::accept_from(dir.path(), &request(refresh), google.at())
+            .await
+            .unwrap_err();
+        assert_eq!(fault.code, "connector_import");
+        assert!(!fault.message.contains(refresh));
+        assert_eq!(kept().await, "refresh-token");
+    }
+    let state = bot_connectors::state(dir.path());
+    assert_eq!(state["google"].as_array().unwrap().len(), 1);
+    bot_connectors::accept_from(dir.path(), &request("new-token"), mine.at())
+        .await
+        .unwrap();
+    assert_eq!(kept().await, "new-token");
 }
 
 #[tokio::test]

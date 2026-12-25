@@ -3212,3 +3212,49 @@ fn a_paired_device_edits_a_hosts_schedule_without_adding_what_only_the_host_sets
     assert_eq!(play.refunds, 1);
     assert!(play.launches.is_empty());
 }
+
+/// Another computer's edit that takes the precheck (or thinking level) away: the save it sends makes this computer
+/// drop it, so the next start runs without asking the old command. An edit of anything else keeps both.
+#[test]
+fn a_paired_devices_removal_of_a_precheck_ends_it_on_the_host() {
+    use crate::agentctl::service::schedules::edited;
+    use crate::agentctl::service::types::ScheduleDraft;
+    use serde_json::json;
+    let mut play = Play::new(0);
+    let mut made = draft(json!({"kind": "interval", "minutes": 60}));
+    made["precheck"] = "test -f /work/ready".into();
+    made["thinking"] = "high".into();
+    let id = play.engine.create(&made, None, 0).unwrap();
+    let save = |play: &mut Play, change: fn(&mut ScheduleDraft)| {
+        let kept = play.engine.state()["schedules"][0].clone();
+        let before: ScheduleDraft = serde_json::from_value(kept).unwrap();
+        let mut after = before.clone();
+        change(&mut after);
+        let request = json!({"action": "save", "id": id, "draft": edited(&before, &after)});
+        assert!(
+            play.engine
+                .command(&request, Some("dev-a"), None, 0)
+                .is_ok()
+        );
+        play.engine.state()["schedules"][0].clone()
+    };
+    let kept = save(&mut play, |draft| draft.prompt = "Changed".into());
+    assert_eq!(kept["precheck"], "test -f /work/ready");
+    assert_eq!(kept["thinking"], "high");
+    let removed = save(&mut play, |draft| {
+        draft.precheck = None;
+        draft.thinking = None;
+    });
+    assert!(removed["precheck"].is_null(), "{removed}");
+    assert!(removed["thinking"].is_null(), "{removed}");
+    play.settle();
+    let run = json!({"action": "runNow", "id": id});
+    assert!(
+        play.engine
+            .command(&run, Some("dev-a"), Some("one"), 0)
+            .is_ok()
+    );
+    play.settle();
+    assert!(play.prechecks.is_empty(), "{:?}", play.prechecks);
+    assert_eq!(play.launches.len(), 1);
+}

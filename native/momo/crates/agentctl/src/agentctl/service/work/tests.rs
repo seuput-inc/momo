@@ -1160,6 +1160,48 @@ async fn a_paired_hosts_precheck_asks_here_and_an_older_host_is_told_to_update()
 }
 
 #[tokio::test]
+async fn an_agent_removes_a_paired_schedules_precheck_by_naming_an_empty_one() {
+    let mut state = family();
+    state["scheduleDevices"] = json!(["studio"]);
+    state["manageEnabled"] = json!(true);
+    state["devices"] = json!([{ "id": "studio", "name": "Studio", "state": "online" }]);
+    let mut row = scheduled(
+        "sch00004",
+        "[agent] standup",
+        json!({ "kind": "interval", "minutes": 60 }),
+    );
+    row["precheck"] = json!("test -f ready");
+    let (control, asked) = rig(
+        state,
+        Caps::default(),
+        main_of(move |method, _| {
+            (method == "schedules.command").then(|| {
+                json!({ "schedules": [row], "runs": [], "nextRuns": {}, "devicePrechecks": true })
+            })
+        }),
+    );
+    for (change, sent) in [
+        (json!({ "precheck": "" }), Value::Null),
+        (json!({ "name": "daily" }), json!("test -f ready")),
+    ] {
+        let mut args = json!({ "action": "update", "id": "sch00004", "device": "Studio" });
+        args.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let (text, is_error) = run(&control, "momo_schedule", args).await;
+        assert!(!is_error, "{text}");
+        let asked = asked.lock().unwrap();
+        let (_, saved) = asked
+            .iter()
+            .rfind(|(method, args)| {
+                method == "schedules.command" && args["request"]["action"] == "save"
+            })
+            .unwrap();
+        assert_eq!(saved["request"]["draft"].get("precheck"), Some(&sent));
+    }
+}
+
+#[tokio::test]
 async fn the_review_board_lists_what_waits_and_what_each_session_cost() {
     let mut state = family();
     state["tabs"][2]["busy"] = json!(true);
@@ -4516,6 +4558,63 @@ async fn a_session_handed_to_a_bot_gets_its_home_chat_as_opener_and_the_text_fro
         Some(crate::agentctl::journal::bots::WorkerOrigin::Handed)
     );
     assert!(!restored.worker_opened_by_bot(&ada, &ada.workers[0]));
+}
+
+/// A tab of another computer may carry the id asked for, or its session file's path: neither is this computer's session.
+#[tokio::test]
+async fn a_hand_over_never_takes_another_computers_tab() {
+    let root = Scratch::new();
+    let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
+    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    let away = json!({ "device": "studio", "sessionPath": "/s/away.jsonl" });
+    world["tabs"][3] = tab("work1", away);
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    for session in ["work1", "/s/away.jsonl"] {
+        let hand = json!({ "action": "handTo", "id": id, "session": session, "text": "Finish" });
+        let refused = control.bots_command(hand).await.unwrap_err();
+        assert!(
+            refused.message().contains("not open in a tab"),
+            "{}",
+            refused.message()
+        );
+    }
+    assert!(control.bot_named("Ada").unwrap().workers.is_empty());
+    let asked = asked.lock().unwrap();
+    assert!(!asked.iter().any(|(method, _)| method == "setOpener"));
+}
+
+/// What refuses the message refuses the hand-over before the bot has the session: one hidden from agents
+/// (`sidebar.agentHidden`), and a paused bot's chat.
+#[tokio::test]
+async fn a_refused_hand_over_leaves_the_session_and_the_bot_as_they_were() {
+    let root = Scratch::new();
+    let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
+    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    world["tabs"][3]["hidden"] = json!(true);
+    let rex = root.0.join("rex").to_string_lossy().into_owned();
+    world["tabs"].as_array_mut().unwrap().push(tab(
+        "rex1",
+        json!({ "cwd": rex, "sessionPath": "/s/rex.jsonl" }),
+    ));
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    control
+        .bots_command(json!({ "action": "create", "name": "Rex" }))
+        .await
+        .unwrap();
+    control.observe_bots();
+    let rex = control.bot_named("Rex").unwrap().id;
+    control
+        .bots_command(json!({ "action": "update", "id": rex, "paused": true }))
+        .await
+        .unwrap();
+    for (session, why) in [("work1", "hid this session"), ("rex1", "is paused")] {
+        let hand = json!({ "action": "handTo", "id": id, "session": session, "text": "Finish" });
+        let refused = control.bots_command(hand).await.unwrap_err();
+        assert!(refused.message().contains(why), "{}", refused.message());
+        assert!(control.bot_named("Ada").unwrap().workers.is_empty());
+        let asked = asked.lock().unwrap();
+        assert!(!asked.iter().any(|(method, _)| method == "setOpener"));
+    }
 }
 
 #[tokio::test]

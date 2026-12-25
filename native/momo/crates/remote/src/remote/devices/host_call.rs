@@ -474,8 +474,9 @@ fn listing(channel: &str) -> Option<&'static str> {
 }
 
 /// The subset used by a paired page's model picker (including usage for automatic
-/// routing) and orchestration editor. Even an accounts-admin page cannot manage
-/// a second computer's logins through the desktop relay.
+/// routing), orchestration editor and a bot's connectors (which accounts are kept
+/// there). Even an accounts-admin page cannot manage a second computer's logins
+/// through the desktop relay.
 pub fn web_account_channel(args: &[Value]) -> Option<&str> {
     let [request] = args else { return None };
     let device = request.get("device")?.as_str()?;
@@ -489,6 +490,11 @@ pub fn web_account_channel(args: &[Value]) -> Option<&str> {
         | ("orchestration:get", [])
         | ("orchestration:update", [Value::Object(_)])
         | ("usage:overview" | "usage:refresh" | "usage:history", [] | [Value::Object(_)]) => {
+            Some(channel)
+        }
+        (_, [request])
+            if listing(channel).is_some_and(|action| *request == json!({"action": action})) =>
+        {
             Some(channel)
         }
         _ => None,

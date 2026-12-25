@@ -1910,6 +1910,9 @@ impl AgentControl {
         }) else {
             return fail("That session is no longer in the selected tab.");
         };
+        // What the message below would be refused for is asked before the session changes hands.
+        self.refuse_hidden(target, &home_tab)?;
+        self.refuse_paused(target)?;
         if target.drafting {
             return fail(format!(
                 "The user is typing in \"{}\": nothing was handed. Try again once they sent or cleared it.",
@@ -2848,9 +2851,9 @@ impl AgentControl {
                     .tabs
                     .iter()
                     .find(|tab| {
-                        tab.tab_id == session
-                            || (tab.device.is_none()
-                                && tab.session_path.as_deref() == Some(session.as_str()))
+                        tab.device.is_none()
+                            && (tab.tab_id == session
+                                || tab.session_path.as_deref() == Some(session.as_str()))
                     })
                     .cloned();
                 let Some(target) = target else {

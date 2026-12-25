@@ -29,11 +29,14 @@ use crate::server::Fault;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const EVENTS_URL: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 /// What a bot's Google connector asks for: who signed in, the calendar's events to read, and Gmail over IMAP.
 pub const SCOPES: &str = "openid email https://www.googleapis.com/auth/calendar.events.readonly https://mail.google.com/";
 /// How long a sign-in waits for the person (Orca's `GOOGLE_SIGN_IN_TTL_MS` is ten minutes).
 const SIGN_IN_WAIT: Duration = Duration::from_secs(600);
+/// How long the check of a sign-in from a paired computer may take, inside that computer's wait for the answer.
+const ACCOUNT_WAIT: Duration = Duration::from_secs(45);
 /// The most of a redirect's request read.
 const REQUEST_MAX: usize = 16 * 1024;
 const CLOSE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Momo</title><p style=\"font:16px system-ui;margin:3em\">You can close this tab and go back to Momo.</p>";
@@ -84,12 +87,12 @@ fn email_of(id_token: &str) -> Option<String> {
 }
 
 /// A POST of a form to Google's token endpoint; its JSON answer, or Google's error code.
-async fn token_request(form: &[(&str, &str)]) -> Result<Value, String> {
+async fn token_request(url: &str, form: &[(&str, &str)]) -> Result<Value, String> {
     let body: String = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(form)
         .finish();
     let answer = http::send(Request {
-        url: TOKEN_URL,
+        url,
         headers: &[("content-type", "application/x-www-form-urlencoded")],
         body: Some(body.as_bytes()),
         proxy: None,
@@ -119,12 +122,24 @@ pub async fn access_token(
     client_secret: &str,
     refresh_token: &str,
 ) -> Result<(String, u64), String> {
-    let reply = token_request(&[
-        ("client_id", client_id),
-        ("client_secret", client_secret),
-        ("refresh_token", refresh_token),
-        ("grant_type", "refresh_token"),
-    ])
+    access_token_at(TOKEN_URL, client_id, client_secret, refresh_token).await
+}
+
+async fn access_token_at(
+    url: &str,
+    client_id: &str,
+    client_secret: &str,
+    refresh_token: &str,
+) -> Result<(String, u64), String> {
+    let reply = token_request(
+        url,
+        &[
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("refresh_token", refresh_token),
+            ("grant_type", "refresh_token"),
+        ],
+    )
     .await?;
     let token = reply
         .get("access_token")
@@ -137,6 +152,52 @@ pub async fn access_token(
             .and_then(Value::as_u64)
             .unwrap_or(3600),
     ))
+}
+
+/// Where a sign-in is checked; tests answer for Google.
+#[derive(Clone, Copy)]
+pub struct Endpoints<'a> {
+    pub token: &'a str,
+    pub userinfo: &'a str,
+}
+
+pub const GOOGLE: Endpoints<'static> = Endpoints {
+    token: TOKEN_URL,
+    userinfo: USERINFO_URL,
+};
+
+/// The e-mail (lower case) of the account a refresh token signs in to, as Google says now: the token still works with
+/// this client, and whose it is comes from Google alone.
+pub async fn account_of(
+    at: Endpoints<'_>,
+    client_id: &str,
+    client_secret: &str,
+    refresh_token: &str,
+) -> Result<String, String> {
+    let asked = async {
+        let (token, _) = access_token_at(at.token, client_id, client_secret, refresh_token).await?;
+        let bearer = format!("Bearer {token}");
+        let answer = http::send(Request {
+            url: at.userinfo,
+            headers: &[("authorization", bearer.as_str())],
+            body: None,
+            proxy: None,
+        })
+        .await
+        .map_err(|failure| format!("Google did not answer ({failure:?})"))?;
+        if !(200..300).contains(&answer.status) {
+            return Err(format!("Google refused it: HTTP {}", answer.status));
+        }
+        let account: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
+        account["email"]
+            .as_str()
+            .map(|email| email.trim().to_lowercase())
+            .filter(|email| !email.is_empty())
+            .ok_or_else(|| "Google named no account".to_owned())
+    };
+    tokio::time::timeout(ACCOUNT_WAIT, asked)
+        .await
+        .map_err(|_| "Google did not answer in time".to_owned())?
 }
 
 /// The primary calendar's events starting between two times (epoch ms), single occurrences in start order.
@@ -343,7 +404,7 @@ pub async fn sign_in(client_id: &str, client_secret: &str) -> Result<(String, St
             _ = stopped => Err("the sign-in was cancelled".to_owned()),
             () = tokio::time::sleep(SIGN_IN_WAIT) => Err("the sign-in took too long".to_owned()),
             code = redirect(listener, &state) => match code {
-                Ok(code) => token_request(&[
+                Ok(code) => token_request(TOKEN_URL, &[
                     ("code", code.as_str()),
                     ("client_id", client.client_id.as_str()),
                     ("client_secret", client.client_secret.as_str()),
