@@ -8,8 +8,9 @@ use super::routes::{ESCALATED_PREFIX, stop_settled};
 use super::state::{Ctx, Entry, R, owner_key};
 use crate::server::Fault;
 
-/// The choice kept in answer logs, with the same field precedence as the page response.
-fn describe_answer(frame: &Value) -> String {
+/// The choice kept in answer logs, with the same field precedence as the page response. `label` is the question's: a
+/// form's fields are named, except where they or the label name a secret.
+fn describe_answer(frame: &Value, label: &str) -> String {
     if frame["cancelled"] == true {
         return "dismissed".into();
     }
@@ -18,6 +19,10 @@ fn describe_answer(frame: &Value) -> String {
     }
     if let Some(confirmed) = frame["confirmed"].as_bool() {
         return if confirmed { "yes" } else { "no" }.into();
+    }
+    if frame["data"].is_object() {
+        let said = super::question_log::form_choice(&frame["data"], label);
+        return said.unwrap_or_else(|| "submitted".into());
     }
     let mut choices = Vec::new();
     for answer in frame["answers"].as_array().into_iter().flatten() {
@@ -379,7 +384,9 @@ impl Ctx {
         if proxy.is_some() {
             frame["id"] = json!(id);
         }
-        let (id, choice) = (id.to_string(), describe_answer(&frame));
+        let id = id.to_string();
+        let label = ctx.with(|p| p.request_bodies.get(&id).map(|held| held.label.clone()));
+        let choice = describe_answer(&frame, label.as_deref().unwrap_or_default());
         // Capture the sender before yielding. A replacement can reuse the same tab and request id.
         let native = ctx.out.id() == super::DESKTOP;
         let peer = native
@@ -822,4 +829,25 @@ async fn late_desktop_answer_requires_the_same_live_tab_and_a_viewer() {
             assert!(!answer.unwrap());
         }
     }
+}
+
+/// #1040: a bot that passed a form on was told "The owner answered …: ." with nothing after the colon.
+#[test]
+fn a_forms_answer_says_what_was_chosen_and_never_a_secret() {
+    let said = |data: Value, label: &str| describe_answer(&json!({"data":data}), label);
+    assert_eq!(said(json!({"color":"blue"}), "Pick"), "color: blue");
+    assert_eq!(
+        said(json!({"name":"Sam","password":"hunter2"}), "Sign in"),
+        "name: Sam"
+    );
+    assert_eq!(said(json!({"password":"hunter2"}), "Sign in"), "submitted");
+    assert_eq!(
+        said(json!({"value":"hunter2"}), "Your password"),
+        "submitted"
+    );
+    assert_eq!(said(json!({}), "Pick"), "submitted");
+    assert_eq!(
+        describe_answer(&json!({"cancelled":true,"data":{"color":"blue"}}), "Pick"),
+        "dismissed"
+    );
 }

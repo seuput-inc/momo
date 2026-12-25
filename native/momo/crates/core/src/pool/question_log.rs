@@ -130,6 +130,11 @@ fn form_words(data: &Value) -> String {
     }
 }
 
+/// What a form's answer says of itself, or nothing where it holds nothing to show or `label` asks for a secret.
+pub(super) fn form_choice(data: &Value, label: &str) -> Option<String> {
+    Some(form_words(data)).filter(|said| !said.is_empty() && !names_secret(label))
+}
+
 /// How `frame` answered `held`, into `entry`. What was typed at a question for a secret is never kept, only the choices
 /// it offered.
 fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
@@ -194,8 +199,8 @@ fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
         if each.len() > 1 {
             entry.answers = each;
         }
-    } else if frame["data"].is_object() && !names_secret(&entry.question.text) {
-        entry.answer = Some(form_words(&frame["data"]));
+    } else if frame["data"].is_object() {
+        entry.answer = form_choice(&frame["data"], &entry.question.text);
     }
 }
 

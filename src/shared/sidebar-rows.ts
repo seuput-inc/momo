@@ -257,21 +257,46 @@ type LookupTab = Pick<FamilyTab, "id" | "sessionPath" | "sessionId"> & {
 };
 type LookupRow = FamilySession & Pick<SessionInfo, "sessionRef" | "device" | "ownerTabId" | "viewPath" | "backendKind">;
 
+/** Last run's picture of a tab, before main's list replaces it: nothing runs behind it, so it holds no row. */
+const isPictured = (tab: LookupTab) => tab.ghost === true && !tab.opening;
+
 /**
  * Resolve every row against one tab list. A local owner, exact provider view or exact ref takes precedence over the
  * live tab, then an aliased path, then a session id (which stock can report late). Keep the first tab for each key
  * even if two windows' stand-ins name the same session.
  */
 export function indexRowTabs<T extends LookupTab>(tabs: readonly T[], options?: SessionPathMatchOptions) {
+	return indexTabs(
+		tabs.filter(tab => !isPictured(tab)),
+		options,
+	);
+}
+
+/**
+ * The tab a row is selected by: the one holding it (`held`, the list's `indexRowTabs`), else last run's picture of it.
+ * The strip shows that picture as the focused tab from the window's first frame, so its row reads as selected in the
+ * same frame instead of when main's list arrives (#1040). Every other question (who holds or uses the session, what its
+ * menu may do) asks `indexRowTabs`.
+ */
+export function indexShownTabs<T extends LookupTab>(
+	tabs: readonly T[],
+	held: (session: LookupRow) => T | undefined,
+	options?: SessionPathMatchOptions,
+): (session: LookupRow) => T | undefined {
+	const pictures = tabs.filter(isPictured);
+	if (!pictures.length) return held;
+	const pictured = indexTabs(pictures, options);
+	return session => held(session) ?? pictured(session);
+}
+
+function indexTabs<T extends LookupTab>(tabs: readonly T[], options?: SessionPathMatchOptions) {
 	const byId = new Map<string, T>();
 	const byRef = new Map<string, T>();
 	const byProvider = new Map<string, Map<string, T>>();
 	const bySessionId = new Map<string, T>();
 	const byOpened = new Map<string, T>();
-	const pictured = (tab: T) => tab.ghost === true && !tab.opening;
-	const byPath = indexBySessionPath(tabs, tab => (pictured(tab) ? undefined : tab.sessionPath), options);
+	const byPath = indexBySessionPath(tabs, tab => tab.sessionPath, options);
 	for (const tab of tabs) {
-		if (pictured(tab)) continue;
 		if (tab.openedAs && !byOpened.has(tab.openedAs)) byOpened.set(tab.openedAs, tab);
 		if (!byId.has(tab.id)) byId.set(tab.id, tab);
 		if (tab.sessionId !== undefined && !bySessionId.has(tab.sessionId)) bySessionId.set(tab.sessionId, tab);

@@ -57,6 +57,7 @@ import {
 	filterSidebarRows,
 	holdRows,
 	indexRowTabs,
+	indexShownTabs,
 	isChatSession,
 	type RowGroup,
 	type RowSession,
@@ -848,6 +849,7 @@ export function Sidebar({
 		return openers;
 	}, [localBots]);
 	const tabForSession = useMemo(() => indexRowTabs(localTabs), [localTabs]);
+	const shownTabFor = useMemo(() => indexShownTabs(localTabs, tabForSession), [localTabs, tabForSession]);
 	// Selection only affects the row projection when keeping the current session awake.
 	const awakeTabId = hideSleeping ? activeTabId : null;
 	const rowFacts = useMemo<SidebarFacts>(
@@ -922,7 +924,7 @@ export function Sidebar({
 							: summaryByPath.get(unsavedSessionKey(session.liveTabId))),
 					session,
 				),
-			current: session => tabForSession(session)?.id === awakeTabId,
+			current: session => shownTabFor(session)?.id === awakeTabId,
 			now: minute,
 		}),
 		[
@@ -948,7 +950,7 @@ export function Sidebar({
 			groupOrder,
 			heldByOtherWindows,
 			sessionOrder,
-			tabForSession,
+			shownTabFor,
 			groupAliases,
 			projectGroups,
 			sessionParents,
@@ -1209,8 +1211,9 @@ export function Sidebar({
 			),
 		);
 	};
-	const isCurrentSession = (session: SidebarSession) => {
-		const tab = tabForSession(session);
+	/** The row the focused tab shows, last run's picture of that tab included. */
+	const isShownSession = (session: SidebarSession) => {
+		const tab = shownTabFor(session);
 		return tab !== undefined && tab.id === activeTabId;
 	};
 	/**
@@ -1264,7 +1267,7 @@ export function Sidebar({
 			return;
 		}
 		useUiStore.getState().closeDestination();
-		if (isCurrentSession(session)) return;
+		if (owner !== undefined && owner.id === activeTabId) return;
 		const how = owner ? "focus" : "open";
 		logSelection(
 			{ list: "local", how, archived: archivedIds.has(session.id), held: rows.held.has(session.path) },
@@ -1577,7 +1580,7 @@ export function Sidebar({
 
 	// Roving focus: items render with tabIndex -1; the effect below makes the
 	// remembered (else current, else first) item the list's single tab stop.
-	const activeSessionKey = allSessions.find(isCurrentSession)?.path;
+	const activeSessionKey = allSessions.find(isShownSession)?.path;
 	const botRowsShown = !botChatsView.folded || !!query || (!!botChatsView.rooms?.length && !botChatsView.groupsFolded);
 	const focused = sessionShown && botsShown && botRowsShown ? activeTab : undefined;
 	const file = focused?.sessionPath ?? (focused && !focused.device ? activeSessionKey : undefined);
@@ -1719,7 +1722,7 @@ export function Sidebar({
 		} else {
 			const group = allGroups.find(candidate => candidate.members.includes(tab.cwd));
 			if (group && isCollapsed(group)) folds.setGroupFolded(group.cwd, false);
-			const current = allSessions.find(isCurrentSession);
+			const current = allSessions.find(isShownSession);
 			if (current && archivedIds.has(current.id)) setArchivedOpen(true);
 		}
 		setRevealAsked(asked => asked + 1);
@@ -1797,7 +1800,7 @@ export function Sidebar({
 	const sessionRowState = (session: SidebarSession) => {
 		const tab = tabForSession(session);
 		// Every pane of the split on screen reads as selected; the focused one adds a cue (data-pane-focus).
-		const { current: isCurrent, inSplit: inVisibleSplit, selected: active } = selectionOf(tab?.id);
+		const { current: isCurrent, inSplit: inVisibleSplit, selected: active } = selectionOf(shownTabFor(session)?.id);
 		const indexed = session.liveTabId === undefined;
 		// What this computer runs of it (its summary: any window's tab, or one it runs for a paired device), the same on
 		// every window and phone page whatever tab events each happened to receive.

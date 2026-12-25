@@ -6405,6 +6405,43 @@ describe("Sidebar device sections", () => {
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});
 
+	// The nightly's `no-loading`: the strip showed last run's tab in the window's first frame while its row read as not
+	// selected until main's list came some frames later (#1040).
+	it.each([undefined, "dev-studio"])(
+		"selects the row of last run's focused tab before main's list replaces it (device=%s)",
+		async device => {
+			const target = session("/work/alpha/last.jsonl", "/work/alpha", { id: "s-last", title: "Last", device });
+			const omp = installMockOmp([]);
+			omp.sessions.list.mockImplementation(async (_scope, host) => (host === device ? [target] : []));
+			seedStores();
+			if (device) pairHost("online");
+			// Hiding asleep sessions keeps the current one, and the picture's row is the current one.
+			useSidebarPrefs.setState({ hideSleeping: true });
+			useTabsStore.setState({
+				tabs: [
+					{
+						id: "t-ghost",
+						cwd: target.cwd,
+						status: "starting",
+						kind: "agent",
+						sessionPath: target.path,
+						sessionId: target.id,
+						ghost: true,
+						unreadDone: false,
+						...(device ? { device } : {}),
+					},
+				],
+				activeTabId: "t-ghost",
+			});
+			await mount(<Sidebar />);
+
+			const attribute = device ? "data-device-session" : "data-session-path";
+			const selected = [...container.querySelectorAll(`[${attribute}][data-current]`)];
+			expect(selected.map(row => row.getAttribute(attribute))).toEqual([target.path]);
+			expect(selected[0]?.getAttribute("data-active")).toBe("true");
+		},
+	);
+
 	it("opens a session backed only by a ghost placeholder tab instead of no-oping on switchTab", async () => {
 		const target = session("/work/alpha/ghosted.jsonl", "/work/alpha", { id: "s-ghosted", title: "Ghosted" });
 		const active = session("/work/alpha/live.jsonl", "/work/alpha", { id: "s-live", title: "Live" });

@@ -16,6 +16,7 @@ import {
 	findSessionTab,
 	holdRows,
 	indexRowTabs,
+	indexShownTabs,
 	openerOfSessions,
 	type RowActivity,
 	type RowOrder,
@@ -918,6 +919,21 @@ describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
 		const owner = { ...ref, viewPath: "view", backendKind: "provider", ownerTabId: "owner" };
 		expect(byRow({ ...owner, device: "remote" })?.id).toBe("view");
 		expect(byRow(owner)?.id).toBe("owner");
+	});
+
+	it("selects a row by last run's picture of its tab only while no tab holds it", () => {
+		const row = { id: "s", path: "/s/one" };
+		const ghost = { id: "ghost", ghost: true, sessionPath: "/s/one", sessionId: "s" };
+		const shown = (tabs: { id: string; ghost?: boolean; sessionPath?: string; sessionId?: string }[]) => {
+			const held = indexRowTabs(tabs);
+			return { held: held(row)?.id, shown: indexShownTabs(tabs, held)(row)?.id };
+		};
+		expect(shown([ghost])).toEqual({ held: undefined, shown: "ghost" });
+		expect(shown([ghost, { id: "live", sessionPath: "/s/one" }])).toEqual({ held: "live", shown: "live" });
+		expect(shown([{ ...ghost, sessionPath: "/s/two", sessionId: "t" }])).toEqual({
+			held: undefined,
+			shown: undefined,
+		});
 	});
 
 	it("matches macOS /private aliases and single-dot segments while keeping POSIX case-sensitive", () => {
