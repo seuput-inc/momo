@@ -1,8 +1,8 @@
 /**
  * What one bot writes to another in a room, under a thin rule down its left. While it is being written it is one line
  * (`RoomWriting`), so the room does not grow and shrink with it; posted, it is folded to its first lines when it is
- * longer than those (`RoomFold`). The lines are counted as they are laid out, so a narrow window folds what a wide one
- * shows whole.
+ * longer than those (`RoomFold`), with Show more at the end of the last. The lines are counted as they are laid out, so
+ * a narrow window folds what a wide one shows whole.
  */
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
@@ -72,7 +72,11 @@ export function RoomFold({ text, startOpen, children }: { text: string; startOpe
 			<div className="omp-room-fold" data-folded={(long && !open) || undefined} id={id} ref={box}>
 				{children}
 			</div>
-			{long && <FoldToggle controls={id} onToggle={() => setOpen(!open)} open={open} />}
+			{long && (
+				<div className={open ? undefined : "omp-room-more omp-room-text"}>
+					<FoldToggle controls={id} onToggle={() => setOpen(!open)} open={open} />
+				</div>
+			)}
 		</div>
 	);
 }

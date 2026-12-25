@@ -286,16 +286,21 @@ describe("a room's live answers", () => {
 		]);
 	});
 
-	it("says why a turn left no post and offers no Stop once nobody answers", async () => {
+	it("says why a turn left no post, never that a bot had nothing to add, and offers no Stop once nobody answers", async () => {
 		const turns = [
 			turn("ada", "stopped"),
 			turn("rex", "failed", { error: "Rex is paused." }),
 			turn("mina", "passed"),
 		];
 		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", turns)] })} />);
-		expect($("[data-bot-room-turns]")?.textContent).toBe("Ada StoppedRex Rex is paused.Mina Nothing to add");
+		expect($("[data-bot-room-turns]")?.textContent).toBe("Ada StoppedRex Rex is paused.");
 		expect($("[data-bot-room-stop]")).toBeNull();
 		expect($("[data-bot-room-live]")).toBeNull();
+		// Nobody had anything to add: the post stands alone.
+		const passed = [turn("ada", "passed"), turn("mina", "passed")];
+		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", passed)] })} />);
+		expect($('[data-bot-room-post="1"]')?.textContent).toContain("go");
+		expect($("[data-bot-room-turns]")).toBeNull();
 	});
 
 	it("leaves nothing listening after many rooms were opened and closed", async () => {
@@ -1035,6 +1040,27 @@ describe("what a bot is still writing", () => {
 		await show([ownerAsks("replied"), by(2, "ada", LONG, 1, [turn("rex", "asked")])]);
 		expect(row("ada")).toBeNull();
 		expect($('[data-bot-room-post="2"] [data-folded]')).not.toBeNull();
+	});
+
+	it("has Show more on its third line, Show less under its words, and neither when it is short", async () => {
+		const posted = (text: string) => [ownerAsks("replied"), by(2, "ada", text, 1, [turn("rex", "asked")])];
+		await show(posted(LONG));
+		const toggle = () => $('[data-bot-room-post="2"] [data-bot-room-fold]');
+		// `.omp-room-more` lays it over the end of the last line (`e2e/bot-group-fold.e2e.ts` measures where).
+		expect(toggle()?.textContent).toBe("Show more");
+		expect(toggle()?.closest(".omp-room-more")).not.toBeNull();
+		expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+		expect(toggle()?.getAttribute("aria-controls")).toBe($('[data-bot-room-post="2"] [data-folded]')?.id);
+		await click(toggle());
+		expect(toggle()?.textContent).toBe("Show less");
+		expect(toggle()?.closest(".omp-room-more")).toBeNull();
+		expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+		await click(toggle());
+		expect(toggle()?.closest(".omp-room-more")).not.toBeNull();
+		await draw(null);
+		await show(posted("@Rex look\n\none\n\ntwo"));
+		expect($('[data-bot-room-post="2"] [data-bot-room-aside]')).not.toBeNull();
+		expect(toggle()).toBeNull();
 	});
 
 	it("stays open through its post when the owner opened it, and only that one", async () => {
