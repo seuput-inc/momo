@@ -32,6 +32,16 @@ import {
 const CAPTURES = process.env.MOMO_SUMMARY_MATRIX;
 const ONLY = process.env.MOMO_SUMMARY_MATRIX_ONLY?.split(",").map(item => item.trim());
 const SETTLE = 15_000;
+/**
+ * A case's own step (a turn starts or ends), not one of its checks. On a runner without a GPU every page of A can stop
+ * answering at once for a while (44 s in run 51807905693) and then go on: the step outlasts that, the rows are still
+ * held to `SETTLE`.
+ */
+const TURN_STEP = 60_000;
+
+// Three app windows and the phone paint running rows at once. Keep the action trace and DOM snapshots without a picture
+// of every frame, as remote-host-family.e2e.ts does.
+if (process.platform === "win32") test.use({ trace: { mode: "retain-on-failure", screenshots: false } });
 
 type Signal = "running" | "waiting" | "error" | "none";
 
@@ -495,11 +505,11 @@ test("a session's row says the same on this computer, a paired computer and the 
 		};
 		const startTurn = async (session: Session) => {
 			if (!(await turnRunning(session))) await say(session, "fixture running");
-			await expect.poll(() => turnRunning(session), { timeout: 20_000 }).toBe(true);
+			await expect.poll(() => turnRunning(session), { timeout: TURN_STEP }).toBe(true);
 		};
 		const endTurn = async (session: Session) => {
 			if ((await tabOf(session))?.status === "running") await shell(session, "fixture:finish");
-			await expectReady(session.page, session.tabId, 20_000);
+			await expectReady(session.page, session.tabId, TURN_STEP);
 		};
 		const startSubagents = (session: Session) => shell(session, "fixture:subagents");
 		const finishSubagent = (session: Session, id: "sa-explore" | "sa-nested") =>

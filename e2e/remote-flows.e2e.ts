@@ -569,7 +569,8 @@ for (const language of variants(["en", "ko"] as const))
 					// The refused prompt stays in the composer, not in the transcript.
 					await expect(a.locator("textarea").first()).toHaveValue("Over the limit");
 					await capture(a, `${language}-${theme}-limit-reached`);
-					await expect(row.locator("[data-peer-usage]")).toContainText(`${limit}/${limit}`);
+					// A spent request reaches B's Settings with its next tailnet poll, 15 s apart (`TAILNET_POLL_MS`).
+					await expect(row.locator("[data-peer-usage]")).toContainText(`${limit}/${limit}`, { timeout: 20_000 });
 					await row.scrollIntoViewIfNeeded();
 					await capture(b, `${language}-${theme}-host-limits`);
 					await b.keyboard.press("Escape");

@@ -175,14 +175,17 @@ test("the bot passes a form on; the owner answers it in the bot's chat and the s
 	await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
 	await expect.poll(() => lastAnswer(worker), { timeout: 60_000 }).toBe('Form answered: {"color":"blue"}');
 
-	// The bot hears the owner's answer once, and its own late answer is refused.
-	await expect
-		.poll(async () =>
-			(await readRecords(record)).filter(
-				frame => frame.type === "agent_control.mail" && String(frame.content ?? "").includes("The owner answered"),
-			),
-		)
-		.toHaveLength(1);
+	// The bot hears once what the owner chose (the same note may be handed over again until its chat holds it), and its
+	// own late answer is refused.
+	const told = async () => {
+		const notes = (await readRecords(record)).filter(
+			frame =>
+				frame.type === "agent_control.item_notice" && String(frame.content ?? "").includes("The owner answered"),
+		);
+		return [...new Map(notes.map(frame => [(frame.details as { id: string }).id, String(frame.content)])).values()];
+	};
+	await expect.poll(told).toHaveLength(1);
+	expect((await told())[0]).toContain("which you passed on: color: blue.");
 	const late = await botCalls("momo_session_answer", {
 		session: worker,
 		request: "bot-form-1",
