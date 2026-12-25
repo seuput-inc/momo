@@ -10,43 +10,43 @@ use momo_remote::web::uploads::LOCAL_DEVICE;
 /// The cores that are paired, by their device id.
 pub(super) type Link = Arc<Mutex<HashMap<&'static str, AgentControl>>>;
 
-/// Runs `work` for the fake main of another computer, which waits for it. None once the test is over: its tasks go, and
-/// with them what this waits for.
-fn there<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Option<T> {
-    let (done, wait) = std::sync::mpsc::channel();
-    tokio::spawn(async move { done.send(work.await) });
-    tokio::task::block_in_place(|| wait.recv().ok())
-}
-
 /// The computer `me` with bots `bots` of its own, paired with every other one of `link`. No group is made.
 pub(super) async fn computer(root: &Scratch, link: &Link, me: &'static str, bots: &[&str]) -> Team {
     accounts(root);
     let chats = Chats::default();
-    let (own, peers) = (fake(&chats), link.clone());
-    let main = move |method: &str, args: &Value| {
-        let peer = args["device"]
-            .as_str()
-            .and_then(|device| peers.lock().unwrap().get(device).cloned());
-        match (method, peer) {
-            ("botsCommand", Some(peer)) => {
+    let peers = link.clone();
+    let away = move |method: &str, args: &Value| -> Option<Away> {
+        let peer = peers
+            .lock()
+            .unwrap()
+            .get(args["device"].as_str()?)
+            .cloned()?;
+        match method {
+            "botsCommand" => {
                 let request = args["request"].clone();
-                let answer = there(async move { peer.bots_from(request, me, me, None).await })?;
-                Some(answer.unwrap_or_else(|error| json!({ "refused": error.message() })))
+                Some(Box::pin(async move {
+                    let answer = peer.bots_from(request, me, me, None).await;
+                    Ok(answer.unwrap_or_else(|error| json!({ "refused": error.message() })))
+                }))
             }
-            ("botsRoomPostTo", Some(peer)) => {
+            "botsRoomPostTo" => {
                 let mut post = args["post"].clone();
                 post["device"] = json!(me);
-                there(async move { peer.bots_room_post(&post).await })?.unwrap();
-                Some(json!({ "sent": true }))
+                Some(Box::pin(async move {
+                    peer.bots_room_post(&post).await.unwrap();
+                    Ok(json!({ "sent": true }))
+                }))
             }
-            _ => own(method, args),
+            _ => None,
         }
     };
-    let (control, asked) = rig_files(
+    let (control, asked) = rig_away(
         world(&chats),
         Caps::default(),
         &kept_files(root),
-        bots_main(Mails::default(), main),
+        system_clock(),
+        bots_main(Mails::default(), fake(&chats)),
+        away,
     );
     link.lock().unwrap().insert(me, control.clone());
     let team = Team::over(control, asked, chats, &[]).await;

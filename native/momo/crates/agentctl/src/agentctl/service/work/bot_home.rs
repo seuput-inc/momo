@@ -740,6 +740,9 @@ impl AgentControl {
                 .change_peer(id, |b| {
                     if room {
                         b.room_chats.push(path.clone());
+                        if b.group_model.is_some() {
+                            b.model_due.push(path.clone());
+                        }
                     }
                     if !b.sessions.contains(&path) {
                         b.sessions.push(path.clone());

@@ -42,6 +42,7 @@ mod retire;
 mod review;
 mod room_asked;
 mod room_files;
+mod room_model;
 pub mod room_runs;
 mod rooms;
 mod rooms_shared;

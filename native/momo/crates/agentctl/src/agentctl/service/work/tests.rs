@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::super::host::{Caps, HostState};
-use super::super::tests::{Asked, play_main, port_for};
+use super::super::tests::{Asked, Away, play_main, play_main_of, port_for};
 use super::super::tuning::Tuning;
 use super::super::{AgentControl, Files};
 use super::command_timeout;
@@ -83,8 +83,20 @@ fn rig_files_at(
     clock: Clock,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
+    rig_away(state, caps, files, clock, reply, |_, _| None)
+}
+
+/// `rig_files_at` with other computers behind `away`.
+fn rig_away(
+    state: Value,
+    caps: Caps,
+    files: &Files,
+    clock: Clock,
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
+    away: impl Fn(&str, &Value) -> Option<Away> + Send + 'static,
+) -> (AgentControl, Asked) {
     let (port, lines) = port_for(state);
-    let asked = play_main(port.clone(), lines, reply);
+    let asked = play_main_of(port.clone(), lines, reply, away);
     let tuning = Tuning {
         close_wait_ms: 50,
         ready_poll_ms: 20,

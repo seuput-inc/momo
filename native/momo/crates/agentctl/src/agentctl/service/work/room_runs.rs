@@ -653,6 +653,9 @@ impl AgentControl {
         let (chat, handle) = self.room_thread(&ask.room, member).await?;
         let tab = self.reach_chat(&chat, handle.as_ref()).await?;
         let _ = self.host.fresh().await;
+        let chat = self
+            .take_group_model(&member.id, chat, tab.as_deref())
+            .await;
         if self.chat_tab(&chat).is_some_and(|tab| tab.busy) {
             return Ok(false);
         }

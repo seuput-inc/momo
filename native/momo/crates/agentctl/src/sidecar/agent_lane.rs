@@ -2813,9 +2813,16 @@ impl AgentBackend {
         {
             self.model = Some(model);
         } else if !self.worker
-            && let Some(model) = crate::agentctl::service::bot_chat_model(cwd, self.backend)
+            && let Some((model, picked)) =
+                crate::agentctl::service::bot_chat_model(cwd, self.backend)
         {
             self.model = Some(model);
+            if picked.sub_provider.is_some() {
+                self.sub_provider = picked.sub_provider;
+            }
+            if picked.effort.is_some() && self.thinking_configured.is_none() {
+                self.set_effort(picked.effort);
+            }
         } else if let Some((model, provider)) =
             account.and_then(|id| self.accounts().default_model_for(id))
         {

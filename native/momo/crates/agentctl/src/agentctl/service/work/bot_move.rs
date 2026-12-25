@@ -613,7 +613,8 @@ impl AgentControl {
             .map(|(old, current)| (map(&old), map(&current)))
             .filter(|(old, current)| old != current)
             .collect();
-        for session in record.sessions.iter_mut().chain(&mut record.room_chats) {
+        let room_chats = record.room_chats.iter_mut().chain(&mut record.model_due);
+        for session in record.sessions.iter_mut().chain(room_chats) {
             *session = map(session.as_str());
         }
         for pin in &mut record.chat_pins {

@@ -75,7 +75,6 @@ impl AgentControl {
             let home = Self::message_home(&bot, Some(device), Some(device_name))?;
             (home.to_owned(), None)
         };
-        let chat = chat.as_str();
         self.across().remember(
             AskedRoom {
                 bot: bot.id.clone(),
@@ -86,10 +85,10 @@ impl AgentControl {
                 turns: Vec::new(),
             },
             text("mailId"),
-            chat,
+            &chat,
             own,
         );
-        let tab = match self.reach_chat(chat, handle.as_ref()).await {
+        let tab = match self.reach_chat(&chat, handle.as_ref()).await {
             Ok(tab) => tab,
             // Only the handle opens a chat made just now, and no later pass has it.
             Err(error) if handle.is_some() => return Err(error),
@@ -98,6 +97,12 @@ impl AgentControl {
                 None
             }
         };
+        let chat = if own {
+            self.take_group_model(&bot.id, chat, tab.as_deref()).await
+        } else {
+            chat
+        };
+        let chat = chat.as_str();
         let media = self.room_media(&files, chat).await;
         let from = format!("the group {name} on {device_name}");
         let words = format!("{}{}", text("text"), media.note);

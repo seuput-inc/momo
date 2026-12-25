@@ -666,9 +666,29 @@ pub(super) fn asked_with(asked: &Asked, method: &str) -> Vec<Value> {
 /// Records asks and tells in order and answers each ask with `reply(method, args)`.
 pub(super) fn play_main(
     port: Arc<Port<HostState>>,
-    mut lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> Asked {
+    play_main_of(port, lines, reply, |_, _| None)
+}
+
+/// An answer that comes from elsewhere.
+pub(super) type Away = std::pin::Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+
+/// `play_main` where what `away` takes is answered when it is: main goes on meanwhile, as a real one does while
+/// another computer works.
+pub(super) fn play_main_of(
+    port: Arc<Port<HostState>>,
+    mut lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
+    away: impl Fn(&str, &Value) -> Option<Away> + Send + 'static,
+) -> Asked {
+    fn answer(port: &Port<HostState>, ask: u64, said: &Result<Value, String>) {
+        match said {
+            Ok(value) => crate::ports::apply_answer(port, ask, Ok(&value.to_string())),
+            Err(message) => crate::ports::apply_answer(port, ask, Err((message, None))),
+        }
+    }
     let asked: Asked = Arc::default();
     let record = asked.clone();
     tokio::spawn(async move {
@@ -677,12 +697,15 @@ pub(super) fn play_main(
             let data = &event["data"];
             let (method, args) = (s(&data["method"]).to_owned(), data["args"].clone());
             record.lock().unwrap().push((method.clone(), args.clone()));
-            if let Some(ask) = data["ask"].as_u64() {
-                match reply(&method, &args) {
-                    Ok(value) => crate::ports::apply_answer(&port, ask, Ok(&value.to_string())),
-                    Err(message) => crate::ports::apply_answer(&port, ask, Err((&message, None))),
-                }
+            let Some(ask) = data["ask"].as_u64() else {
+                continue;
+            };
+            if let Some(later) = away(&method, &args) {
+                let port = port.clone();
+                tokio::spawn(async move { answer(&port, ask, &later.await) });
+                continue;
             }
+            answer(&port, ask, &reply(&method, &args));
         }
     });
     asked
