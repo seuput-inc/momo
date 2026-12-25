@@ -1,6 +1,7 @@
 import { LayoutTemplate } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { BOT_PURPOSE_MAX, type BotImportSource } from "../../../shared/bots";
+import { errorDetail } from "../../lib/error-detail";
 import { useCurrentLang, useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { botTemplateWords } from "../../locales/bot-templates";
@@ -196,7 +197,7 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 				const { kind, detail } = botCreateFailure(failure);
 				const message = t(`bots.new.error.${kind}`, { host: host.name, name: trimmed });
 				if (kind === "name") nameRef.current?.focus();
-				return kind === "refused" || kind === "unconfirmed" ? `${message} ${detail}` : message;
+				return kind === "refused" || kind === "unconfirmed" ? `${message} ${errorDetail(detail)}` : message;
 			},
 		);
 	};

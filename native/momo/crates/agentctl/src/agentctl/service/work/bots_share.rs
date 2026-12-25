@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value, json};
 
 use super::super::types::RunOutcome;
+use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::{read_array, stringify, write_text};
 
 // Between whole seeds, a crash can recover this much of the compact feed. Past it the host
@@ -252,6 +253,8 @@ pub struct HostCopy {
     rows: Rows,
     feed: Option<Feed>,
     feed_dirty: bool,
+    /// Its groups as this computer shows them (`rooms_shared::from_host`); None: it shares none (an older Momo).
+    pub rooms: Option<Vec<Value>>,
 }
 
 /// Paired hosts' last genuine v1 rows and compact feeds, read offline after a relaunch.
@@ -278,6 +281,9 @@ impl Copies {
                 let feed = entry
                     .get_mut("feed")
                     .and_then(|v| serde_json::from_value(v.take()).ok());
+                let rooms = entry
+                    .get_mut("rooms")
+                    .and_then(|v| serde_json::from_value(v.take()).ok());
                 let text = |key: &str| entry.get(key)?.as_str().map(str::to_owned);
                 Some((
                     text("device")?,
@@ -288,6 +294,7 @@ impl Copies {
                         rows: Rows::of(entry.get("state")?),
                         feed,
                         feed_dirty: false,
+                        rooms,
                     },
                 ))
             })
@@ -402,6 +409,9 @@ impl Copies {
                 if let Some(feed) = &copy.feed {
                     entry["feed"] = json!(feed);
                 }
+                if let Some(rooms) = &copy.rooms {
+                    entry["rooms"] = json!(rooms);
+                }
                 entry
             })
             .collect();
@@ -460,6 +470,7 @@ impl Copies {
             copy.rows = Rows::of(state);
             if change["legacyOnly"] == true {
                 copy.feed = None;
+                copy.rooms = None;
             }
             self.save();
             return true;
@@ -512,6 +523,7 @@ impl Copies {
                 copy.name = name.to_owned();
                 copy.online = online;
                 copy.rows.bots = rows_of(reply.get("bots"), Kind::Bots);
+                copy.rooms = super::rooms_shared::from_host(reply.get("rooms"), device);
                 copy.feed = Some(Feed {
                     version: version.to_owned(),
                     open,
@@ -564,10 +576,14 @@ impl Copies {
     pub fn cached(&self, device: &str, legacy: bool) -> Option<Value> {
         let copy = self.host(device)?;
         if !legacy && let Some(feed) = &copy.feed {
-            return Some(json!({"feed": {
+            let mut seed = json!({
                 "protocol": 2, "kind": "seed", "version": feed.version, "counts": feed.counts,
                 "open": feed.open.values().collect::<Vec<_>>(), "bots": values(&copy.rows.bots)
-            }}));
+            });
+            if let Some(rooms) = &copy.rooms {
+                seed["rooms"] = json!(rooms);
+            }
+            return Some(json!({ "feed": seed }));
         }
         (!copy.version.is_empty())
             .then(|| json!({"legacy":{"version":copy.version,"state":copy.rows.state()}}))
@@ -602,6 +618,28 @@ impl Copies {
                     || copy.rows.has(kind, id)
             })
             .map(|(device, _)| device.clone())
+    }
+
+    /// Every host's groups: the host's id, its name and the group.
+    pub fn rooms(&self) -> impl Iterator<Item = (&str, &str, &Value)> {
+        self.hosts.iter().flat_map(|(device, copy)| {
+            let rooms = copy.rooms.iter().flatten();
+            rooms.map(move |room| (device.as_str(), copy.name.as_str(), room))
+        })
+    }
+
+    /// The group `id` of the host `device`.
+    pub fn room(&self, device: &str, id: &str) -> Option<&Value> {
+        let rooms = self.host(device)?.rooms.as_ref()?;
+        rooms.iter().find(|room| room["id"] == id)
+    }
+
+    /// The host of the bot `id` and its name.
+    pub fn named(&self, id: &str) -> Option<(String, String)> {
+        self.hosts.iter().find_map(|(device, copy)| {
+            let (_, bot) = copy.rows.bots.iter().find(|(known, _)| known == id)?;
+            Some((device.clone(), bot["name"].as_str()?.to_owned()))
+        })
     }
 
     /// The copy of paired host `device`.
@@ -707,6 +745,8 @@ pub struct AskedTurn {
     /// The question's mail, by which the device knows it.
     pub mail: String,
     pub chat: String,
+    /// `chat` is the bot's own for that group, not its home chat (`AwayAsk`).
+    pub room_chat: bool,
     /// The chat's last outcome when it was handed over, or as `look` last saw it.
     pub last: Option<RunOutcome>,
     /// How many of its turns can still be the one that answers: one handed over while a turn ran reads it in that
@@ -791,6 +831,16 @@ impl Across {
             share: Share::new(super::bots::new_id("bots")),
             copies: Copies::load(file),
             asked: Vec::new(),
+        }
+    }
+
+    /// The questions to `bot` go by the names their chats have now: a provider confirms a new chat's id late.
+    pub fn follow(&mut self, bot: &BotRecord) {
+        let asked = self.asked.iter_mut().filter(|asked| asked.bot == bot.id);
+        for turn in asked.flat_map(|asked| asked.turns.iter_mut()) {
+            if let Some(now) = bot.superseded_sessions.get(&turn.chat) {
+                turn.chat.clone_from(now);
+            }
         }
     }
 
@@ -892,8 +942,9 @@ impl Across {
     }
 
     /// Remembers that `asked.device`'s group asked `asked.bot` (its name and the device's as they are now) the question
-    /// `mail`, which goes to `chat`. The same question asked again is the one known.
-    pub fn remember(&mut self, asked: AskedRoom, mail: &str, chat: &str) {
+    /// `mail`, which goes to `chat`, its home chat or one for that group (`room_chat`). The same question asked again is
+    /// the one known.
+    pub fn remember(&mut self, asked: AskedRoom, mail: &str, chat: &str, room_chat: bool) {
         let at = self
             .asked
             .iter()
@@ -904,6 +955,7 @@ impl Across {
             asked.turns.push(AskedTurn {
                 mail: mail.to_owned(),
                 chat: chat.to_owned(),
+                room_chat,
                 ..AskedTurn::default()
             });
             let old = asked.turns.len().saturating_sub(ASKED_KEPT);
@@ -942,7 +994,7 @@ mod tests {
                 device_name: "MacBook".into(),
                 turns: Vec::new(),
             };
-            across.remember(asked, mail, "/home");
+            across.remember(asked, mail, "/home", false);
             assert!(!across.hands_off("ada", "/none", None));
             let was = across.hand("ada", "room-b", mail, Some(&outcome(last)), busy);
             assert_eq!(was, Some(false));

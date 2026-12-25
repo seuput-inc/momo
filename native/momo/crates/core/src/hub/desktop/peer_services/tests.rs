@@ -93,6 +93,7 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, root: &Path) {
         std::fs::read(last["result"]["path"].as_str().expect("multipart upload")).unwrap(),
         b"ab"
     );
+    a_groups_files(wire, root).await;
     for (method, want) in [
         ("host.modelSetup.status", json!({"running":false})),
         ("host.modelSetup.abort", json!(false)),
@@ -184,4 +185,79 @@ pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path)
         assert_eq!(refused["error"]["code"], "invalid_params", "{refused}");
     }
     assert!(own.exists());
+}
+
+/// The files of the groups kept here (`~rooms`), which need no tab: a paired computer reads one by the name its post
+/// gives and sends its own, and reaches nothing else through that name.
+async fn a_groups_files(wire: &mut Loopback, profile: &Path) {
+    use crate::web::uploads::{self, Limits};
+    let folder = profile.join("room-files/room/one");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "kept").unwrap();
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let ask = |path: &str| json!({"rtab":"~rooms","path":path,"length":4,"offset":0});
+    let kept = [
+        ("fs.read", "content", json!("kept")),
+        ("fs.stat", "size", json!(4)),
+        ("host.fs.readBinary", "data", json!("a2VwdA==")),
+        ("host.fs.readRange", "data", json!("a2VwdA==")),
+        ("host.fs.filePreview", "size", json!(4)),
+    ];
+    let sent = json!({"rtab":"~rooms","name":"b.txt","dataBase64":"a2VwdA=="});
+    let sent = wire.request("host.files.upload", sent).await;
+    let own = sent["result"]["path"]
+        .as_str()
+        .expect("an upload")
+        .to_owned();
+    for path in ["room/one/a.txt", &own] {
+        for (method, key, want) in &kept {
+            let answer = wire.request(method, ask(path)).await;
+            assert_eq!(answer["result"][key], *want, "{method} {path}: {answer}");
+        }
+    }
+    let store = uploads::open(profile);
+    let other = store.store(
+        crate::clock::now_ms() as i64,
+        Limits::default(),
+        "another",
+        "c.txt",
+        b"kept".to_vec(),
+    );
+    let other = other.await.map_err(|refused| refused.message).unwrap().path;
+    let mut outside = vec![
+        "../note.txt".to_owned(),
+        "room/../../note.txt".to_owned(),
+        text(&profile.join("note.txt")),
+        text(&folder.join("a.txt")),
+        other,
+    ];
+    let link = folder.join("link.txt");
+    if crate::fs::disk::test_symlink(&profile.join("note.txt"), &link) {
+        outside.push("room/one/link.txt".to_owned());
+    }
+    for path in &outside {
+        for (method, ..) in &kept {
+            let answer = wire.request(method, ask(path)).await;
+            let refused = &answer["result"];
+            assert_eq!(
+                (&refused["ok"], &refused["code"]),
+                (&json!(false), &json!("path_escapes_workspace")),
+                "{method} {path}: {answer}"
+            );
+        }
+    }
+    let write = json!({"op":"write","path":"room/one/a.txt","content":"x","overwrite":true});
+    for (method, params) in [
+        ("fs.list", json!({"rtab":"~rooms","path":"room"})),
+        (
+            "fs.search",
+            json!({"rtab":"~rooms","request":{"query":"kept"}}),
+        ),
+        ("fs.mutate", json!({"rtab":"~rooms","mutation":write})),
+        ("tab.start", json!({"rtab":"~rooms"})),
+    ] {
+        let answer = wire.request(method, params).await;
+        assert_eq!(answer["ok"], false, "{method}: {answer}");
+    }
+    assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"kept");
 }

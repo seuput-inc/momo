@@ -52,7 +52,7 @@ export type BotDialog =
 	| { kind: "import" }
 	| { kind: "delete"; bot: Bot; onDeleted?: () => void }
 	| { kind: "hand"; tabId: string; title: string; device?: string }
-	/** New group, or a group's members (`room`: its id). */
+	/** New group, or a group's members (`room`: its `roomKey`). */
 	| { kind: "group"; room?: string };
 
 interface BotDialogsStore {

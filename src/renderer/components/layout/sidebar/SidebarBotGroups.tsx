@@ -2,23 +2,26 @@
  * The sidebar's Bot groups section, above Bots, there while a group exists: its header folds it, "+" makes a group.
  * A row: the members' faces, the group's name and its newest post, or who answers now, or which member waits on the
  * person (in the room or in its own chats). A click opens the room in a tab of the strip; the arrow unfolds the members, each the row it has
- * under Bots (its chats, its menu). A bot in a group is listed here and not under Bots.
+ * under Bots (its chats, its menu). A bot in a group is listed here and not under Bots. A paired computer's group stands
+ * here as its bots do, with whose it is beside its name.
  */
 import { ChevronDown, PanelRight, Pencil, Plus, Square, Trash2, UsersRound } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
+import { roomBots, roomKey, roomUnread, toRoom } from "../../../lib/rooms";
 import { sessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
 import { useTabsStore } from "../../../stores/tabs";
+import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { openBotDialog, toastFailure } from "../../bots/bot-launch";
 import { openRoomPage } from "../../bots/bot-page";
 import { DeleteGroup } from "../../bots/rooms/DeleteGroup";
-import { GroupFaces, memberChat, roomAnswering, roomBots, roomPreview } from "../../bots/rooms/room-faces";
+import { GroupFaces, memberChat, roomAnswering, roomAway, roomPreview } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
 	Collapse,
@@ -59,13 +62,17 @@ function GroupRow({
 	const own = members.flatMap(bot => entries.find(entry => entry.bot === bot) ?? []);
 	const answering = roomAnswering(room);
 	const asking = useAskingMember(room, members) ?? own.find(entry => entry.facts.needsYou > 0)?.bot;
-	const open = useBotsView(s => s.open.includes(room.id));
+	const key = roomKey(room);
+	const open = useBotsView(s => s.open.includes(key));
 	const setOpen = useBotsView(s => s.setOpen);
-	const shown = useShownPageTab() === pageTabId("room", room.id);
+	const shown = useShownPageTab() === pageTabId("room", key);
+	const unread = roomUnread(room);
+	const lost = useOfflineBotHosts();
 	const names = members.filter(bot => answering.has(bot.id)).map(bot => bot.name);
 	return (
-		<div data-bot-group={room.id}>
+		<div data-bot-group={room.id} data-room-device={room.device}>
 			<div
+				className={cx(room.device !== undefined && lost.has(room.device) && "opacity-60")}
 				onContextMenu={event => {
 					event.preventDefault();
 					onMenu(anchorFromEvent(event));
@@ -75,7 +82,7 @@ function GroupRow({
 					className="omp-sidebar-bot-row"
 					buttonProps={{
 						"data-bot-group-row": room.id,
-						"data-roving-item": `group:${room.id}`,
+						"data-roving-item": room.device ? `group:${room.device}:${room.id}` : `group:${room.id}`,
 						tabIndex: -1,
 						onKeyDown: event => {
 							if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
@@ -84,12 +91,12 @@ function GroupRow({
 								onMenu({ x: box.left, y: box.bottom });
 							} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
 								event.preventDefault();
-								setOpen(room.id, event.key === "ArrowRight");
+								setOpen(key, event.key === "ArrowRight");
 							}
 						},
 					}}
 					leading={<GroupFaces bots={members} working={answering} />}
-					onClick={() => openRoomPage(room.id)}
+					onClick={() => openRoomPage(room)}
 					secondary={
 						<span className="flex min-w-0 items-center gap-1">
 							{asking ? (
@@ -109,7 +116,18 @@ function GroupRow({
 					// A member's chat on screen lights its group while the members are folded away.
 					selected={shown || (!open && own.some(entry => entry.current))}
 					size="sm"
-					title={room.name}
+					title={
+						<span className="flex min-w-0 items-baseline gap-1">
+							<span
+								className={cx("truncate", room.device && "max-w-[70%] shrink-0", unread > 0 && "font-semibold")}
+								data-bot-group-unread={unread || undefined}
+							>
+								{room.name}
+							</span>
+							{unread > 0 && <span className="sr-only">{t("bots.groups.unread", { count: unread })}</span>}
+							<BotOwner device={room.device} />
+						</span>
+					}
 					trailing={
 						<IconButton
 							aria-expanded={open}
@@ -117,7 +135,7 @@ function GroupRow({
 							data-bot-group-fold={room.id}
 							icon={<ChevronDown className={cx("transition-transform", !open && "-rotate-90")} />}
 							label={t(open ? "bots.row.fold" : "bots.row.unfold", { name: room.name })}
-							onClick={() => setOpen(room.id, !open)}
+							onClick={() => setOpen(key, !open)}
 							size="inline"
 							tabIndex={-1}
 						/>
@@ -148,34 +166,44 @@ export function SidebarBotGroups({
 	const setFolded = useBotsView(s => s.setGroupsFolded);
 	const [menu, setMenu] = useState<{ x: number; y: number; room: Room } | null>(null);
 	const [deleting, setDeleting] = useState<Room | null>(null);
-	const items = (room: Room): ContextMenuItem[] => [
-		{ id: "open", label: t("bots.groups.open"), icon: PanelRight, onSelect: () => openRoomPage(room.id) },
-		{
-			id: "edit",
-			label: t("bots.groups.edit"),
-			icon: Pencil,
-			onSelect: () => openBotDialog({ kind: "group", room: room.id }),
-		},
-		{
-			id: "stop",
-			label: t("bots.groups.stop"),
-			icon: Square,
-			disabled: roomAnswering(room).size === 0,
-			onSelect: () =>
-				void useBotsStore
-					.getState()
-					.command({ action: "roomStop", id: room.id })
-					.catch(toastFailure(t("bots.groups.stopFailed"))),
-		},
-		{
-			id: "delete",
-			label: t("bots.groups.delete"),
-			icon: Trash2,
-			danger: true,
-			separatorBefore: true,
-			onSelect: () => setDeleting(room),
-		},
-	];
+	const hosts = useBotsStore(s => s.state.remote);
+	const items = (room: Room): ContextMenuItem[] => {
+		const away = roomAway(room, hosts);
+		const reason = away && t("bots.groups.away", { device: away });
+		return [
+			{ id: "open", label: t("bots.groups.open"), icon: PanelRight, onSelect: () => openRoomPage(room) },
+			{
+				id: "edit",
+				label: t("bots.groups.edit"),
+				icon: Pencil,
+				disabled: away !== undefined,
+				disabledReason: reason,
+				onSelect: () => openBotDialog({ kind: "group", room: roomKey(room) }),
+			},
+			{
+				id: "stop",
+				label: t("bots.groups.stop"),
+				icon: Square,
+				disabled: roomAnswering(room).size === 0 || away !== undefined,
+				disabledReason: reason,
+				onSelect: () =>
+					void useBotsStore
+						.getState()
+						.command({ action: "roomStop", ...toRoom(room) })
+						.catch(toastFailure(t("bots.groups.stopFailed"))),
+			},
+			{
+				id: "delete",
+				label: t("bots.groups.delete"),
+				icon: Trash2,
+				disabled: away !== undefined,
+				disabledReason: reason,
+				danger: true,
+				separatorBefore: true,
+				onSelect: () => setDeleting(room),
+			},
+		];
+	};
 	return (
 		<section aria-label={t("bots.groups.section")} data-bot-groups>
 			<div className="omp-sidebar-head group/head flex items-center rounded-(--sc-radius-md) hover:bg-(--sc-hover)">
@@ -204,7 +232,7 @@ export function SidebarBotGroups({
 					{rooms.map(room => (
 						<GroupRow
 							entries={entries}
-							key={room.id}
+							key={roomKey(room)}
 							member={member}
 							onMenu={at => setMenu({ ...at, room })}
 							room={room}

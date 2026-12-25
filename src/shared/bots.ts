@@ -55,6 +55,8 @@ export interface Bot extends Partial<BotAppearance> {
 	sessions: string[];
 	/** Previous chat IDs mapped by the owning host to the currently registered ID after a handoff. */
 	sessionAliases?: Record<string, string>;
+	/** Those of its chats that answer a group's room, here or on a paired device. */
+	roomChats?: string[];
 	/** Verified native titles keyed by the owning host's registered chat IDs. */
 	sessionTitles?: Record<string, string>;
 	/** A paused bot is woken by nothing: its mail is held until it is resumed, sends to it are refused. */
@@ -345,6 +347,8 @@ export interface BotsState {
 	items: Item[];
 	/** The bot groups and their rooms (absent in a state read before groups). */
 	rooms?: Room[];
+	/** `roomCreate`'s reply only: the group made, on whichever computer it was. */
+	madeRoom?: Pick<Room, "id" | "device">;
 	/** The owner's answer named a question the bot has since replaced: nothing was written. */
 	refused?: "question_changed";
 	/** Command reply only: the stored outcome, not the items' current versions in this snapshot. */
@@ -440,9 +444,13 @@ export type RoomReplyMode = "all" | "mentions" | `bot:${string}`;
 /** A bot group and its room (Orca's bot groups): its members answer there, each in a chat of its own for the room. */
 export interface Room {
 	id: string;
+	/** The paired computer that keeps it; absent: this one. Another computer's group can have the same id and name. */
+	device?: string;
 	name: string;
 	/** Its bots' ids. */
 	members: string[];
+	/** The members by name and computer as the reader sees them, also those no list of the reader has. */
+	roster?: RoomMember[];
 	replyMode: RoomReplyMode;
 	createdAt: string;
 	/** The newest posts, oldest first. */
@@ -450,9 +458,14 @@ export interface Room {
 	lastSeq: number;
 	/** Per member, the newest post it was shown. */
 	seen: Record<string, number>;
-	/** Per member of this computer that was asked, the session of its chat for the room. */
+	/** Per member that was asked, the session of its chat for the room, on the computer the bot is on. */
 	threads: Record<string, string>;
+	/** The newest post the owner has read, on whichever device. Absent from an older Momo. */
+	ownerSeen?: number;
 }
+
+/** A member as its group names it: `device` is the computer it is on, absent for this one. */
+export type RoomMember = Pick<Bot, "id" | "name" | "device">;
 
 /** The `@` addresses of every member (core `rules/rooms.rs` `EVERYONE`). */
 export const ROOM_EVERYONE = ["all", "전체"] as const;
@@ -476,6 +489,8 @@ export interface RoomLiveMember {
 /** `bots:roomLive`: what changed of a watched room's working members. */
 export interface RoomLive {
 	room: string;
+	/** The paired computer whose group it is; absent: this one's. */
+	device?: string;
 	/** `live` is every working member, whole. */
 	reset?: true;
 	live?: RoomLiveMember[];
@@ -580,15 +595,26 @@ export type BotsRequest =
 	/** Its page opened (the kickoff's one retry, `asked` false) or the owner's Try again (`asked`): sent again only
 	 *  when its turn ended without a word and the owner wrote nothing there. */
 	| { action: "kickoff"; id: string; asked?: boolean }
+	/** Made on the paired computer every one of `bots` is on, when it is connected and shares its groups; else here. */
 	| ({ action: "roomCreate"; name: string; bots: string[] } & RoomRules)
 	/** A new bot from a package file (`BOT_PACKAGE_SUFFIX`) on `device` (absent: here); its name is made unique. */
 	| { action: "importPackage"; selectionId: string; device?: string }
-	| ({ action: "roomUpdate"; id: string; name?: string; bots?: string[] } & RoomRules)
-	| { action: "roomDelete"; id: string }
+	/** A group's changes: `device` is the paired computer that keeps it, which makes them. */
+	| ({ action: "roomUpdate"; id: string; device?: string; name?: string; bots?: string[] } & RoomRules)
+	| { action: "roomDelete"; id: string; device?: string }
 	/** The owner's post; `messageId` makes a resend post once. `attachments`: finished uploads of this page's device. */
-	| { action: "roomPost"; id: string; text: string; messageId: string; attachments?: { path: string }[] }
+	| {
+			action: "roomPost";
+			id: string;
+			device?: string;
+			text: string;
+			messageId: string;
+			attachments?: { path: string }[];
+	  }
 	/** Ends every ask still open, or `bot`'s; its chat at work is stopped. */
-	| { action: "roomStop"; id: string; bot?: string }
+	| { action: "roomStop"; id: string; device?: string; bot?: string }
+	/** The owner has read the group up to the post `seq`. */
+	| { action: "roomSeen"; id: string; device?: string; seq: number }
 	/** Hand a session to a bot: the bot's home chat becomes its opener and gets `text` as mail. */
 	| { action: "handTo"; id: string; session: string; text: string }
 	/**
@@ -821,7 +847,7 @@ export interface BotsApi {
 	itemChange(device: string | null, request: ItemChangeRequest): Promise<ItemChangeResult>;
 	onItemsV2Changed(callback: (change: ItemsV2Change) => void): () => void;
 	/** Which group's room this view shows (null: none): `onRoomLive` hears its working members, whole at first. */
-	watchRoom(id: string | null): Promise<void>;
+	watchRoom(id: string | null, device?: string): Promise<void>;
 	onRoomLive(callback: (change: RoomLive) => void): () => void;
 	command(request: BotsRequest): Promise<BotsState>;
 	createFolder(name: string, device?: string): Promise<BotFolderPreview>;

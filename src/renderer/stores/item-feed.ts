@@ -54,7 +54,7 @@ export class ItemFeed {
 		this.counts = Object.assign(Object.create(null), seed.counts);
 		const { device } = this;
 		this.bots = device ? seed.bots.map(bot => ({ ...bot, device })) : seed.bots;
-		this.rooms = seed.rooms;
+		this.rooms = device ? seed.rooms?.map(room => ({ ...room, device })) : seed.rooms;
 		this.rows = device ? seed.open.map(row => ({ ...row, device })) : [...seed.open];
 		this.indexRows();
 		this.revisions.clear();

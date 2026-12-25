@@ -1763,6 +1763,13 @@ export const THIS_COMPUTER_PATH_TAB = "~this-computer";
  */
 export const ROOM_FILES_TAB = "~rooms";
 
+/** The same for the groups the paired computer `device` keeps: read from it, and an upload lands in its store. */
+export const roomFilesTab = (device?: string): string => (device ? `${ROOM_FILES_TAB}:${device}` : ROOM_FILES_TAB);
+
+/** Whether `tabId` names files of bot groups, on whichever computer. */
+export const isRoomFilesTab = (tabId: string | null | undefined): boolean =>
+	tabId === ROOM_FILES_TAB || Boolean(tabId?.startsWith(`${ROOM_FILES_TAB}:`));
+
 export interface IpcOpenPathResult {
 	ok: boolean;
 	error?: string;

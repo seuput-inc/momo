@@ -1,6 +1,8 @@
 //! A bot group's room over a fake main: each member answers in a chat of its own, together, and every chain ends.
 
 mod files;
+mod paired;
+mod shared;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -151,15 +153,19 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
                 .get(mail)
                 .map(|told| told.last.clone())
         }
-        // A paired host refuses a question that says so, as often as it is asked it.
+        // A paired host refuses a question that says so, as often as it is asked it. Else it says what the test wrote
+        // for the question, one word per ask (`Team::host_answers`).
         "botsCommand" if args["request"]["action"] == "roomAsk" => {
             let text = args["request"]["text"].as_str().unwrap();
             let refused = text.split("\n\n").next().unwrap().contains("(refuse)");
-            Some(if refused {
-                json!({ "refused": "Rex is busy moving." })
-            } else {
-                json!({ "asked": true })
-            })
+            if refused {
+                return Some(json!({ "refused": "Rex is busy moving." }));
+            }
+            let mail = args["request"]["mailId"].as_str().unwrap();
+            let mut chats = chats.lock().unwrap();
+            let told = chats.get_mut(&format!("answers {mail}"));
+            let next = told.and_then(|told| told.last.as_array_mut()?.pop());
+            Some(next.unwrap_or_else(|| json!({ "asked": true })))
         }
         "command" => match args["command"]["type"].as_str() {
             Some("get_last_assistant_text") => {
@@ -202,19 +208,29 @@ impl Team {
             assert!(!is_error, "{text}");
             ids.insert((*name).to_owned(), control.bot_named(name).unwrap().id);
         }
-        let state = control
-            .bots_command(json!({ "action": "roomCreate", "name": "Team", "bots": bots }))
-            .await
-            .unwrap();
-        Team {
-            room: state["rooms"][0]["id"].as_str().unwrap().to_owned(),
+        let mut team = Team {
+            room: String::new(),
             control,
             asked,
             chats,
             version: AtomicU64::new(1),
             ids,
             turn: AtomicU64::new(0),
+        };
+        if !bots.is_empty() {
+            team.group(bots).await;
         }
+        team
+    }
+
+    /// Makes the group "Team" of `bots`.
+    async fn group(&mut self, bots: &[&str]) {
+        let request = json!({ "action": "roomCreate", "name": "Team", "bots": bots });
+        let state = self.control.bots_command(request).await.unwrap();
+        state["rooms"][0]["id"]
+            .as_str()
+            .unwrap()
+            .clone_into(&mut self.room);
     }
 
     fn show(&self) {
@@ -1239,6 +1255,16 @@ impl Team {
         };
         let mail = self.mail(seq, "bot-rex");
         self.chats.lock().unwrap().insert(mail, chat);
+    }
+
+    /// What Mini answers when it is asked Rex's question on the post `seq`, one of `told` each time.
+    fn host_answers(&self, seq: u64, told: &[Value]) {
+        let chat = Chat {
+            last: told.iter().rev().cloned().collect(),
+            ..Chat::default()
+        };
+        let key = format!("answers {}", self.mail(seq, "bot-rex"));
+        self.chats.lock().unwrap().insert(key, chat);
     }
 
     /// The requests of `action` paired computers got.

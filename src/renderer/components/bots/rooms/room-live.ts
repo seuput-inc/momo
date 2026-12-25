@@ -6,18 +6,21 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { RoomLive, RoomLiveMember } from "../../../../shared/bots";
+import { type RoomRef, roomKey } from "../../../lib/rooms";
 import { webRuntime } from "../../../web/runtime";
 
 export type LiveMember = Omit<RoomLiveMember, "at" | "bot">;
 type Live = Readonly<Record<string, LiveMember>>;
 
+/** `room`: the watched room's `roomKey`. */
 export const useRoomLive = create<{ room: string | null; live: Live }>()(() => ({ room: null, live: {} }));
 
 const NOBODY: Live = {};
 
-/** The live members of the room `id`: none while the feed still holds another room's (one shown a moment before). */
-export function useLiveRoom(id: string): Live {
-	return useRoomLive(s => (s.room === id ? s.live : NOBODY));
+/** The live members of `room`: none while the feed still holds another room's (one shown a moment before). */
+export function useLiveRoom(room: RoomRef): Live {
+	const key = roomKey(room);
+	return useRoomLive(s => (s.room === key ? s.live : NOBODY));
 }
 
 /** The members after `change`; null when a push was missed. */
@@ -32,14 +35,15 @@ export function applyRoomLive(live: Live, change: RoomLive): Live | null {
 	return next;
 }
 
-/** Hears the room `id` while the caller is mounted. */
-export function useWatchedRoom(id: string): void {
+/** Hears `room` while the caller is mounted; a paired computer's is heard through this one. */
+export function useWatchedRoom({ id, device }: RoomRef): void {
 	useEffect(() => {
 		const api = window.omp.bots;
-		useRoomLive.setState({ room: id, live: {} });
-		const watch = () => void api.watchRoom(id).catch(() => {});
+		const key = roomKey({ id, device });
+		useRoomLive.setState({ room: key, live: {} });
+		const watch = () => void api.watchRoom(id, device).catch(() => {});
 		const off = api.onRoomLive(change => {
-			if (change.room !== id || useRoomLive.getState().room !== id) return;
+			if (change.room !== id || change.device !== device || useRoomLive.getState().room !== key) return;
 			const live = applyRoomLive(useRoomLive.getState().live, change);
 			if (live) useRoomLive.setState({ live });
 			else watch();
@@ -52,8 +56,8 @@ export function useWatchedRoom(id: string): void {
 		return () => {
 			off();
 			offLink?.();
-			if (useRoomLive.getState().room === id) useRoomLive.setState({ room: null, live: {} });
+			if (useRoomLive.getState().room === key) useRoomLive.setState({ room: null, live: {} });
 			void api.watchRoom(null).catch(() => {});
 		};
-	}, [id]);
+	}, [id, device]);
 }

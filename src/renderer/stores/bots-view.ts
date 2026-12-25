@@ -6,9 +6,10 @@
  */
 import { useMemo } from "react";
 import { create } from "zustand";
-import type { Bot, Room } from "../../shared/bots";
+import type { Bot } from "../../shared/bots";
 import { type BotChatsView, memberChatsKey } from "../components/bots/bot-projection";
 import { BOT_SORTS, type BotSort } from "../components/bots/bot-view";
+import type { RoomRef } from "../lib/rooms";
 import { useBotsStore } from "./bots";
 
 const STORAGE_KEY = "omp.botsView";
@@ -21,7 +22,7 @@ interface BotsView {
 	folded: boolean;
 	/** The Bot groups section above it, folded. */
 	groupsFolded: boolean;
-	/** Bot ids unfolded to their chats, group ids unfolded to their members, and members' chats (`memberChatsKey`). */
+	/** Bot ids unfolded to their chats, groups (`roomKey`) unfolded to their members, and members' chats (`memberChatsKey`). */
 	open: string[];
 	/** Bot ids in the person's order. */
 	order: string[];
@@ -34,7 +35,7 @@ interface BotsViewStore extends BotsView {
 	setGroupsFolded: (folded: boolean) => void;
 	setOpen: (id: string, open: boolean) => void;
 	/** A member's chats under `room`: unfolded there, they fold under every other group of the bot. */
-	setMemberOpen: (room: Pick<Room, "id">, bot: Pick<Bot, "id">, open: boolean) => void;
+	setMemberOpen: (room: RoomRef, bot: Pick<Bot, "id">, open: boolean) => void;
 	/** All of `ids` unfolded, or folded. */
 	setAllOpen: (ids: readonly string[], open: boolean) => void;
 	setOrder: (ids: readonly string[]) => void;

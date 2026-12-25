@@ -3,10 +3,10 @@
  * leading icon, opening a worker's session, and the dialogs' form shell (Cancel and submit in the footer, the failure
  * line last) with its submit's busy state and a radio or checkbox row with its two lines.
  */
-
 import type { LucideIcon } from "lucide-react";
 import { type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode, useId, useState } from "react";
-import { errorDetail } from "../../lib/error-detail";
+import { ipcErrorCode } from "../../../shared/ipc-error-codes";
+import { errorDetail, errorMessage } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { toastError } from "../../stores/toast";
 import { Button, Modal } from "../common";
@@ -55,8 +55,9 @@ export function RowIcon({
 	return <Icon aria-hidden className={`size-(--sc-icon-md) ${className}`} />;
 }
 
-/** A failure's own words, without its `[code]` markers, for a dialog's error line. */
-export const failureText = (failure: unknown) => errorDetail(failure) || String(failure);
+/** A failure for a dialog's error line: its code's sentence, else its own words without main's `[code]` marker. */
+export const failureText = (failure: unknown) =>
+	(ipcErrorCode(failure) ? "" : errorDetail(failure)) || errorMessage(failure);
 
 /** A dialog form's submit: busy while it runs, its failure in words for the dialog's error line (`fail` words it). */
 export function useFormAction() {

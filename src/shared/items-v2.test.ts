@@ -119,6 +119,41 @@ describe("protocol 2 across host versions", () => {
 		expect(() => parseItemsV2Reply(request, live(-1))).toThrow();
 	});
 
+	it("keeps a group's computer, members by computer, read mark and files, and reads one without them", () => {
+		const plain = {
+			id: "r1",
+			name: "Crew",
+			members: ["one"],
+			replyMode: "bot:one",
+			createdAt: "2026-12-01T00:00:00Z",
+			lastSeq: 1,
+			seen: {},
+			threads: {},
+			messages: [{ id: "m1", seq: 1, at: "now", author: "owner", name: "", text: "", turns: [], hops: 0 }],
+		};
+		const attachments = [{ name: "a.png", path: "r1/u1/a.png", mimeType: "image/png", size: 3 }];
+		const shared = {
+			...plain,
+			device: "mini",
+			roster: [
+				{ id: "one", name: "One" },
+				{ id: "far", name: "Far", device: "mini" },
+			],
+			ownerSeen: 1,
+			messages: [{ ...plain.messages[0], attachments }],
+		};
+		const seed = {
+			protocol: 2,
+			kind: "seed",
+			version: "v.1",
+			open: [],
+			counts: {},
+			bots: [],
+			rooms: [plain, shared],
+		};
+		expect(parseItemsV2Reply(feed, seed)).toEqual(seed);
+	});
+
 	it("strips additions to returned cursors without allowing them in requests", () => {
 		const next = { at: 100, number: 2, extra: "new" };
 		const reply = parseItemsV2Reply(page, { protocol: 2, closed: [], closedTotal: 1, next });

@@ -15,8 +15,9 @@
 //!
 //! A turn is `asked` until its run ends. The run is known by the tab's last outcome (`ControlTab.last_run`) changing
 //! after the question went in, so a relaunch that finds a delivered question without its run waits `LOST_MS` for it to
-//! go on, then says so. A paired host's member is asked on its host (`roomAsk`), one question at a time as well, and
-//! answers with `momo_room` there. Its host says when the turn is over (`room_watch`).
+//! go on, then says so. A paired host's member is asked on its host (`roomAsk`), one question at a time as well, in a
+//! chat of its own for the room there (`threads` names it too), and answers with `momo_room`. Its host says when the
+//! turn is over (`room_watch`). A member no computer lists any more ends its questions as failed.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,7 +30,8 @@ use super::super::fail::{R, fail};
 use super::super::host::Deadline;
 use super::super::types::{ControlTab, RunOutcome, TabStatus};
 use super::bots::{WAKING, new_id, session_mail_details};
-use super::rooms::{Member, POST_MAX, ask_text, room_mail};
+use super::rooms::{GONE, Member, POST_MAX, ask_text, refuse, room_mail};
+use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn};
 use crate::agentctl::rules::mail::mail_text;
@@ -228,23 +230,51 @@ impl AgentControl {
                 .collect();
             room.threads = now.into_iter().collect();
         }
+        let rosters: Vec<Vec<Value>> = rooms.iter().map(|room| self.roster(room)).collect();
         let mut view = serde_json::to_value(rooms).unwrap_or_else(|_| json!([]));
         // A page of an older Momo refuses a group without the limits it could set. What it sends back is not read.
-        for room in view.as_array_mut().into_iter().flatten() {
+        for (room, roster) in view.as_array_mut().into_iter().flatten().zip(rosters) {
+            room["roster"] = Value::Array(roster);
             room["maxHandoffDepth"] = json!(5);
             room["maxHandoffsPerTurn"] = json!(8);
         }
         view
     }
 
-    /// The chat of `room` that `bot` answers in, as it is named now. None when it has none, also when the owner made
-    /// that chat the bot's home chat: a home chat is never asked, read or stopped for a room.
+    /// The chat of `room` that `bot` answers in, as it is named now, on whichever computer the bot is. None when it has
+    /// none, also when the owner made that chat the bot's home chat: a home chat is never asked, read or stopped for a
+    /// room.
     pub(super) fn room_chat(&self, room: &RoomRecord, bot: &str) -> Option<String> {
         let thread = room.threads.get(bot)?;
-        let bots = self.bots();
-        let bot = bots.find(bot)?;
-        let now = bot.superseded_sessions.get(thread).unwrap_or(thread);
-        (bot.is_room_chat(now) && bot.home.as_ref() != Some(now)).then(|| now.clone())
+        let local = self.bots().find(bot).cloned();
+        if let Some(bot) = local {
+            return bot.room_chat(thread);
+        }
+        let (_, row) = self.across().copies.bot(bot)?;
+        let now = row["sessionAliases"][thread].as_str().unwrap_or(thread);
+        (row["home"] != now).then(|| now.to_owned())
+    }
+
+    /// `chat` as it is named now while `bot`, one of this computer's, still has it as a chat for a room. None once it is
+    /// gone (deleted, or given up before its provider named it) or the home chat.
+    pub(super) fn kept_room_chat(&self, bot: &BotRecord, chat: &str) -> Option<String> {
+        let chat = bot.room_chat(chat)?;
+        let gone = !bot.has_session(&chat)
+            || self.host.state().deleted_at_path(&chat, None).is_some()
+            || crate::sessions::deleted::has(&chat, None)
+            || (crate::agent::journal::is_pending_native_id(&chat)
+                && self.chat_tab(&chat).is_none());
+        (!gone).then_some(chat)
+    }
+
+    /// A chat of `bot` made now for a room and, where nothing names it yet, the handle that opens it.
+    pub(super) async fn new_room_chat(&self, bot: &BotRecord) -> R<(String, Option<Value>)> {
+        let made = self.open_room_chat(&bot.id).await?;
+        let Some(chat) = made["path"].as_str().map(str::to_owned) else {
+            return fail(format!("{} could not open a chat.", bot.name));
+        };
+        let handle = Some(made["resumeHandle"].clone()).filter(|handle| !handle.is_null());
+        Ok((chat, handle))
     }
 
     /// Posts `message` and asks each of `asked`, all at once and each in its own task: a slow start holds nobody back.
@@ -407,8 +437,11 @@ impl AgentControl {
         }
     }
 
-    /// A paired host's bot is asked on its host (`roomAsk`), which hands the same words to its home chat there. The room
-    /// is `seen` only once the host said it took them: what a refused question told is told with the next.
+    /// A paired host's bot is asked on its host (`roomAsk`), which hands the same words to the bot's chat for the room
+    /// there: `chat`, the one it named before, or one it makes and names in its answer. `whole` says that the words show
+    /// the room from its start. When they do not and the host must make a chat, it asks for the start (`fromStart`)
+    /// instead of taking them. A host from before those chats reads neither and asks the home chat. The room is `seen`
+    /// only once the host said it took them: what a refused question told is told with the next.
     async fn ask_remote(&self, ask: &RoomAsk, bot: &Member, device: &str) -> R<()> {
         let host = self
             .across()
@@ -437,27 +470,47 @@ impl AgentControl {
             let at = files.iter().position(|sent| sent == file)?;
             landed.get(at).cloned()
         };
-        let members = self.room_members_of(&room);
-        let Some(text) = ask_text(&room, ask.seq, bot, &members, false, &place) else {
-            return fail("Its question is no longer kept.");
+        let question = |room: &RoomRecord| -> R<Value> {
+            let members = self.room_members_of(room);
+            let Some(text) = ask_text(room, ask.seq, bot, &members, &place) else {
+                return fail("Its question is no longer kept.");
+            };
+            let mut question = json!({
+                "action": "roomAsk",
+                "id": bot.id,
+                "room": room.id,
+                "roomName": room.name,
+                "mailId": ask.mail_id(),
+                "text": text,
+                "chat": room.threads.get(&bot.id),
+                "whole": !room.seen.contains_key(&bot.id),
+            });
+            if !landed.is_empty() {
+                question["files"] = json!(landed);
+            }
+            Ok(question)
         };
-        let mut question = json!({
-            "action": "roomAsk",
-            "id": bot.id,
-            "room": room.id,
-            "roomName": room.name,
-            "mailId": ask.mail_id(),
-            "text": text,
-        });
-        if !landed.is_empty() {
-            question["files"] = json!(landed);
-        }
+        let first = question(&room)?;
         // Its answer can be here before the host's word that it took the question.
         self.room_sending(ask, None);
-        let taken = self.host.bots_on(device, &question).await;
-        let taken = taken.and_then(|answer| match answer["refused"].as_str() {
-            Some(why) => fail(why),
-            None => Ok(()),
+        let mut answer = self.host.bots_on(device, &first).await;
+        if answer.as_ref().is_ok_and(|told| told["fromStart"] == true) && wanted() {
+            let anew = self.rooms().change(&room.id, |record| {
+                record.threads.remove(&bot.id);
+                record.seen.remove(&bot.id);
+            });
+            if let Some(room) = anew {
+                answer = self.host.bots_on(device, &question(&room)?).await;
+            }
+        }
+        let taken = answer.and_then(|answer| {
+            if let Some(why) = answer["refused"].as_str() {
+                return fail(why);
+            }
+            if let Some(chat) = answer["chat"].as_str() {
+                self.room_chat_told(&room, &bot.id, chat);
+            }
+            Ok(())
         });
         let wanted = match &taken {
             Ok(()) => self.room_accepted(ask),
@@ -473,6 +526,19 @@ impl AgentControl {
             self.room_watched(ask, device);
         }
         taken
+    }
+
+    /// The chat `bot`'s host asked it in for `room`.
+    fn room_chat_told(&self, room: &RoomRecord, bot: &str, chat: &str) {
+        if room.threads.get(bot).is_some_and(|known| known == chat) {
+            return;
+        }
+        self.rooms().change(&room.id, |record| {
+            // It may have left meanwhile.
+            if record.members.iter().any(|member| member == bot) {
+                record.threads.insert(bot.to_owned(), chat.to_owned());
+            }
+        });
     }
 
     /// Watches the question `ask`, which is with paired host `device`, until it ends. One watch at a time.
@@ -595,7 +661,7 @@ impl AgentControl {
         };
         let members = self.room_members_of(&room);
         let place = |file: &RoomFile| self.room_file_path(file);
-        let Some(mut text) = ask_text(&room, ask.seq, member, &members, true, &place) else {
+        let Some(mut text) = ask_text(&room, ask.seq, member, &members, &place) else {
             return fail("Its question is no longer kept.");
         };
         let files = room.question_files(ask.seq, &member.id);
@@ -771,25 +837,15 @@ impl AgentControl {
         let Some(room) = self.rooms().find(room_id).cloned() else {
             return fail("That group is gone.");
         };
-        if let Some(chat) = self.room_chat(&room, &bot.id) {
-            let gone = !bot.has_session(&chat)
-                || self.host.state().deleted_at_path(&chat, None).is_some()
-                || crate::sessions::deleted::has(&chat, None)
-                || (crate::agent::journal::is_pending_native_id(&chat)
-                    && self.chat_tab(&chat).is_none());
-            if !gone {
-                return Ok((chat, None));
-            }
+        let kept = room.threads.get(&bot.id);
+        if let Some(chat) = kept.and_then(|chat| self.kept_room_chat(&bot, chat)) {
+            return Ok((chat, None));
         }
-        let made = self.open_room_chat(&bot.id).await?;
-        let Some(chat) = made["path"].as_str().map(str::to_owned) else {
-            return fail(format!("{} could not open a chat.", bot.name));
-        };
+        let (chat, handle) = self.new_room_chat(&bot).await?;
         self.rooms().change(room_id, |record| {
             record.threads.insert(bot.id.clone(), chat.clone());
             record.seen.remove(&bot.id);
         });
-        let handle = Some(made["resumeHandle"].clone()).filter(|handle| !handle.is_null());
         Ok((chat, handle))
     }
 
@@ -1000,7 +1056,15 @@ impl AgentControl {
             .cloned()
             .collect();
         for room in rooms {
-            for member in &self.room_members_of(&room) {
+            let members = self.room_members_of(&room);
+            let listed = |bot: &str| members.iter().any(|member| member.id == bot);
+            for (message, turn) in room.open_turns(None).filter(|(_, turn)| !listed(&turn.bot)) {
+                let ask = RoomAsk::new(&room.id, message.seq, &turn.bot);
+                let why = format!("{} is on no computer paired with this one.", turn.name);
+                self.room_end(&ask, "failed", Some(why));
+                self.bots_changed();
+            }
+            for member in &members {
                 let first = room.open_turns(Some(&member.id)).next();
                 if let Some((message, turn)) = first {
                     let ask = RoomAsk::new(&room.id, message.seq, &member.id);
@@ -1181,7 +1245,7 @@ impl AgentControl {
     /// asked, and the chats at work stop, all together.
     pub(super) async fn room_stop(&self, id: &str, bot: Option<&str>) -> R<()> {
         let Some(room) = self.rooms().find(id).cloned() else {
-            return fail("That group is gone.");
+            return refuse(GONE, "That group is gone.");
         };
         if let Some(bot) = bot
             && !room.members.iter().any(|member| member == bot)

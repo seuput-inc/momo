@@ -7,6 +7,7 @@ import type { Bot, Room } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { normalizeSessionPathKey, type SessionPathMatchOptions } from "../../../shared/session-path-match";
 import type { RowGroup } from "../../../shared/sidebar-rows";
+import { holdsBot, type RoomRef, roomKey } from "../../lib/rooms";
 import {
 	availableBotRows,
 	type BotListing,
@@ -18,29 +19,31 @@ import {
 
 /**
  * How the person left the Bots and Bot groups sections on this viewer: each section folded, and what is unfolded (a
- * bot under Bots by its id, a group by its id, a member's chats under its group by `memberChatsKey`).
+ * bot under Bots by its id, a group by its `roomKey`, a member's chats under its group by `memberChatsKey`).
  */
 export interface BotChatsView {
 	folded: boolean;
 	groupsFolded?: boolean;
 	open: readonly string[];
-	rooms?: readonly Pick<Room, "id" | "members">[];
+	rooms?: readonly Pick<Room, "id" | "device" | "members" | "roster">[];
 }
 
 /** What `BotChatsView.open` names a member's chats under one group by. */
-export function memberChatsKey(room: Pick<Room, "id">, bot: Pick<Bot, "id">): string {
-	return `${room.id}/${bot.id}`;
+export function memberChatsKey(room: RoomRef, bot: Pick<Bot, "id">): string {
+	return `${roomKey(room)}/${bot.id}`;
 }
 
 /**
  * The one place the two sections draw `bot`'s chats now, by its key in `BotChatsView.open`: its row under Bots for a
  * bot in no group, else its row under the first unfolded group it is unfolded in. None while they are folded away.
  */
-export function botChatsPlace(bot: Pick<Bot, "id">, view: BotChatsView): string | undefined {
-	const rooms = (view.rooms ?? []).filter(room => room.members.includes(bot.id));
+export function botChatsPlace(bot: Pick<Bot, "id" | "device">, view: BotChatsView): string | undefined {
+	const rooms = (view.rooms ?? []).filter(room => holdsBot(room, bot));
 	if (rooms.length === 0) return !view.folded && view.open.includes(bot.id) ? bot.id : undefined;
 	if (view.groupsFolded) return undefined;
-	const room = rooms.find(entry => view.open.includes(entry.id) && view.open.includes(memberChatsKey(entry, bot)));
+	const room = rooms.find(
+		entry => view.open.includes(roomKey(entry)) && view.open.includes(memberChatsKey(entry, bot)),
+	);
 	return room && memberChatsKey(room, bot);
 }
 
@@ -58,9 +61,7 @@ export function sidebarListedBots(
 	}: { shown: boolean; hidePaused: boolean; query: string; rooms?: BotChatsView["rooms"] },
 ): Bot[] {
 	if (!shown) return [];
-	return bots.filter(
-		bot => !bot.paused || !hidePaused || query.length > 0 || rooms.some(room => room.members.includes(bot.id)),
-	);
+	return bots.filter(bot => !bot.paused || !hidePaused || query.length > 0 || rooms.some(room => holdsBot(room, bot)));
 }
 
 /**

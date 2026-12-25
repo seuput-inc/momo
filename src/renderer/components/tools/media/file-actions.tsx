@@ -10,11 +10,11 @@
  * - The phone's page: preview, save it to the phone (its own button), open or show it on the
  *   computer (the host actions of shim.ts), copy the path. A tab of a computer paired to that computer
  *   (`web-host`) keeps its files there, so the phone saves and copies only.
- * - A file of a bot group's post (`ROOM_FILES_TAB`) is Momo's own copy: no Files panel, no path to copy.
+ * - A file of a bot group's post (`isRoomFilesTab`) is Momo's own copy: no Files panel, no path to copy.
  */
 import { Copy, Download, ExternalLink, Eye, FolderOpen, type LucideIcon, MoreHorizontal } from "lucide-react";
 import { createContext, useContext } from "react";
-import { ROOM_FILES_TAB } from "../../../../shared/ipc-types";
+import { isRoomFilesTab, ROOM_FILES_TAB } from "../../../../shared/ipc-types";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { PLATFORM } from "../../../lib/keymap";
@@ -38,8 +38,9 @@ export function useFileSurface(tabId: string | null): FileSurface {
 		const id = tabId ?? state.activeTabId;
 		return state.tabs.some(tab => tab.id === id && tab.device !== undefined);
 	});
-	if (webPwa()) return remote ? "web-host" : "web";
-	return remote ? "remote" : "local";
+	const away = remote || (isRoomFilesTab(tabId) && tabId !== ROOM_FILES_TAB);
+	if (webPwa()) return away ? "web-host" : "web";
+	return away ? "remote" : "local";
 }
 
 type Translate = ReturnType<typeof useT>;
@@ -131,7 +132,7 @@ export function defaultAppAction({
 export function fileActionItems(context: FileActionContext): ContextMenuItem[] {
 	const { path, line, dir, tabId, surface, t } = context;
 	const tab = tabId ?? undefined;
-	const ofRoom = tabId === ROOM_FILES_TAB;
+	const ofRoom = isRoomFilesTab(tabId);
 	const items: ContextMenuItem[] = [];
 	if (!ofRoom)
 		items.push({

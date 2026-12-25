@@ -219,7 +219,18 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
             // Which group's room the caller shows (none: it left): what its members do is pushed there.
             Some("roomWatch") => {
                 if let Some(viewer) = item_feeds::viewer_of(&ctx) {
-                    room_feeds::watch(viewer, request["id"].as_str().filter(|id| !id.is_empty()));
+                    let text = |key: &str| request[key].as_str().filter(|id| !id.is_empty());
+                    let (device, room) = (text("device"), text("id"));
+                    room_feeds::watch(viewer, device, room);
+                    if let (Some(device), Some(room)) = (device, room) {
+                        // Its host tells what its members do. Asked again as its link comes back, so a failure is no
+                        // answer to the page.
+                        let ask = room_feeds::watch_request(room, true);
+                        let (control, device) = (bot_service(&ctx).await?, device.to_owned());
+                        tokio::spawn(async move {
+                            let _ = control.host.bots_on(&device, &ask).await;
+                        });
+                    }
                 }
                 return Ok(Some(Value::Null));
             }

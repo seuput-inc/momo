@@ -343,8 +343,9 @@ impl View {
 
 // Runtime facts may change without a registry write. Hash only the tab facts these projections
 // read and the external SOUL files' stamps, not the item table or the host's full snapshot.
-fn dynamic_stamp(state: &HostState, bots: &[BotRecord]) -> u64 {
+fn dynamic_stamp(state: &HostState, bots: &[BotRecord], rosters: u64) -> u64 {
     let mut hash = DefaultHasher::new();
+    rosters.hash(&mut hash);
     // What the rows call their projects.
     listed().hash(&mut hash);
     for tab in &state.tabs {
@@ -672,8 +673,9 @@ impl AgentControl {
         }
         let device = text(&device, 256)?;
         let page = matches!(query, Query::Page { .. });
+        let feed = matches!(query, Query::Feed(_));
         let mut answer: Value = if self.host.native_services() {
-            if matches!(query, Query::Feed(_))
+            if feed
                 && let Some(cached) = {
                     let across = self.across();
                     across
@@ -703,6 +705,9 @@ impl AgentControl {
         if answer["protocol"] != 2 {
             return fail("The paired computer did not answer the protocol 2 item query.");
         }
+        if feed {
+            super::rooms_shared::localize(&mut answer, device);
+        }
         if page && let Some(next) = answer.get_mut("next").filter(|v| !v.is_null()) {
             reply_fields(next, CURSOR)?;
         }
@@ -717,6 +722,13 @@ impl AgentControl {
     /// A paired device's read, the live one included (`itemsQueryFrom`).
     pub async fn items_answer_from(&self, request: &Value) -> R<Value> {
         self.answer_items_v2(Query::parse(request)?, true).await
+    }
+
+    /// [`Self::items_answer_from`] for the paired device `peer`, whose own bots the groups' rosters mark.
+    pub async fn items_answer_to(&self, request: &Value, peer: &str) -> R<Value> {
+        let mut answer = self.items_answer_from(request).await?;
+        super::rooms_shared::mark_yours(&mut answer, peer);
+        Ok(answer)
     }
 
     async fn answer_items_v2(&self, query: Query<'_>, peer: bool) -> R<Value> {
@@ -1117,8 +1129,10 @@ impl AgentControl {
         } else {
             &mut views.local
         };
+        // Before the bots' lock: the groups have their own.
+        let rosters = self.rosters_stamp();
         let bots = self.bots();
-        let stamp = dynamic_stamp(state, bots.all());
+        let stamp = dynamic_stamp(state, bots.all(), rosters);
         let mut items = self.items();
         let clock_changed = items.refresh_archive_clock(now);
         let revision = items.feed_revision();
@@ -1200,7 +1214,8 @@ impl AgentControl {
         if views.local.stamp.is_none() && views.peer.stamp.is_none() {
             return;
         }
-        let stamp = dynamic_stamp(state, self.bots().all());
+        let rosters = self.rosters_stamp();
+        let stamp = dynamic_stamp(state, self.bots().all(), rosters);
         let now = self.now();
         let Views { local, peer } = &mut *views;
         let mut changed = self.items().refresh_archive_clock(now);

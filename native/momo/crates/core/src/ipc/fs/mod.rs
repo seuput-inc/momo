@@ -71,7 +71,25 @@ fn tell_changed(
 
 /// The files of the bot groups' posts, whatever tab the window shows (`ROOM_FILES_TAB` in `src/shared/ipc-types.ts`).
 /// Only [`locate`] knows it, so nothing but a read of one file finds them; to everything else it is no workspace.
-const ROOMS_TAB: &str = "~rooms";
+pub(crate) const ROOMS_TAB: &str = "~rooms";
+/// The same of the groups a paired computer keeps, with its device id after it. A name of its own on the page only: to
+/// that computer it is its [`ROOMS_TAB`].
+const HOST_ROOMS_TAB: &str = "~rooms:";
+
+/// Whether `tab` names the groups' files, here or on a paired computer.
+fn rooms_tab(tab: Option<&str>) -> bool {
+    tab.is_some_and(|tab| tab == ROOMS_TAB || tab.starts_with(HOST_ROOMS_TAB))
+}
+
+/// The paired computer whose groups' files `tab` names, for a caller that may read files at all.
+fn rooms_host(ctx: &IpcContext, tab: Option<&str>) -> Option<Workspace> {
+    let device = tab?.strip_prefix(HOST_ROOMS_TAB)?;
+    window_of(ctx).filter(|_| !device.is_empty())?;
+    Some(Workspace::Remote {
+        device: device.to_owned(),
+        tab_id: ROOMS_TAB.to_owned(),
+    })
+}
 
 pub(crate) enum Workspace {
     Local(Option<String>),
@@ -94,10 +112,24 @@ fn window_of(ctx: &IpcContext) -> Option<i64> {
 /// is the answer to a path that is neither.
 async fn locate(ctx: &IpcContext, request: &mut Value) -> Result<Result<Workspace, Fault>, Fault> {
     let tab = request["tabId"].as_str();
+    if let Some(host) = rooms_host(ctx, tab) {
+        return Ok(Ok(host));
+    }
     if tab != Some(ROOMS_TAB) {
         return workspace(ctx, tab).await.map(Ok);
     }
-    let (Some(_), Some(profile)) = (window_of(ctx), &ctx.user_data) else {
+    if window_of(ctx).is_none() {
+        return Ok(Err(workspace::no_workspace()));
+    }
+    room_file(ctx, request).await
+}
+
+/// The file `request.path` of a group of this computer, or the caller's own upload ([`locate`]).
+async fn room_file(
+    ctx: &IpcContext,
+    request: &mut Value,
+) -> Result<Result<Workspace, Fault>, Fault> {
+    let Some(profile) = &ctx.user_data else {
         return Ok(Err(workspace::no_workspace()));
     };
     let root = profile.join(crate::agentctl::journal::rooms::FILES_FOLDER);
@@ -114,6 +146,52 @@ async fn locate(ctx: &IpcContext, request: &mut Value) -> Result<Result<Workspac
         request["path"] = file.into();
         Workspace::Local(Some(root))
     }))
+}
+
+/// A paired computer reads a file of this computer's groups, or sends one for a post in them (its [`ROOMS_TAB`]). The
+/// path goes through the same check as a page's; nothing lists, searches or changes them.
+pub(crate) async fn serve_rooms(
+    method: &str,
+    mut params: Value,
+    link: u64,
+    caller: &IpcContext,
+    events: crate::server::Events,
+) -> Result<Value, Fault> {
+    let reads = [
+        workspace::READ_IMAGE,
+        workspace::FILE_PREVIEW,
+        "host.fs.readBinary",
+        "host.fs.readRange",
+        Read::Stat.method(),
+        Read::Text.method(),
+    ];
+    let root = if method.starts_with("host.files.") {
+        None
+    } else if reads.contains(&method) {
+        match room_file(caller, &mut params).await? {
+            Ok(Workspace::Local(root)) => root,
+            Ok(Workspace::Remote { .. }) => return Err(workspace::no_workspace()),
+            Err(fault) => return Ok(room_refusal(method, fault)),
+        }
+    } else {
+        return Err(workspace::no_workspace());
+    };
+    serve_peer(method, root, params, link, caller, events).await
+}
+
+/// The answer of the read `method` to a path that is no file of a group.
+fn room_refusal(method: &str, fault: Fault) -> Value {
+    match method {
+        workspace::FILE_PREVIEW => workspace::preview_failure(fault),
+        workspace::READ_IMAGE => Read::Image.failure(fault),
+        "host.fs.readBinary" | "host.fs.readRange" => {
+            let mut refused = Read::Binary.failure(fault);
+            refused["data"] = json!("");
+            refused
+        }
+        _ if method == Read::Stat.method() => Read::Stat.failure(fault),
+        _ => Read::Text.failure(fault),
+    }
 }
 
 /// The folder of the upload `path` names, when it is a finished one of the device that asks, which its connection says
@@ -145,7 +223,7 @@ async fn own_upload(ctx: &IpcContext, profile: &Path, path: &Value) -> Option<St
 }
 
 pub(super) async fn workspace(ctx: &IpcContext, tab: Option<&str>) -> Result<Workspace, Fault> {
-    let Some(win) = window_of(ctx).filter(|_| tab != Some(ROOMS_TAB)) else {
+    let Some(win) = window_of(ctx).filter(|_| !rooms_tab(tab)) else {
         return Ok(Workspace::Local(None));
     };
     if tab == Some("~scratch") {
@@ -297,7 +375,7 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
     };
     let located = match locate(&ctx, &mut p).await? {
         // The groups' files are shown one by one with their posts, never listed.
-        Ok(_) if matches!(op, Read::List) && p["tabId"] == ROOMS_TAB => {
+        Ok(_) if matches!(op, Read::List) && rooms_tab(p["tabId"].as_str()) => {
             return refused(workspace::no_workspace());
         }
         Ok(located) => located,
@@ -883,7 +961,12 @@ pub(super) fn upload_to_host(
             }),
         };
         let bytes = bytes.unwrap_or_default();
-        if let Workspace::Remote { device, tab_id } = workspace(&ctx, p["tabId"].as_str()).await? {
+        let tab = p["tabId"].as_str();
+        let to = match rooms_host(&ctx, tab) {
+            Some(host) => host,
+            None => workspace(&ctx, tab).await?,
+        };
+        if let Workspace::Remote { device, tab_id } = to {
             let answer = if let Some(part) = part {
                 peer::upload_part(&ctx, &device, &tab_id, name, part, &bytes).await?
             } else {

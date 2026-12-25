@@ -52,6 +52,7 @@ import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
+import { holdsBot, roomKey, toRoom } from "../../../lib/rooms";
 import { listedBotItems, useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
@@ -73,6 +74,7 @@ import {
 	sortBots,
 } from "../../bots/bot-view";
 import { ItemStatusIcon, reviewName, statusName } from "../../bots/items/ItemStatusIcon";
+import { roomAway } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
 	Button,
@@ -221,14 +223,11 @@ export function SidebarBots({
 	const [menu, setMenu] = useState<{ x: number; y: number; bot: Bot; room?: Room } | null>(null);
 	const facts = new Map(entries.map(entry => [botPageKey(entry.bot.id, entry.bot.device), entry.facts]));
 	const byBot = new Map(entries.map(entry => [entry.bot, entry]));
-	const grouped = new Set(filtering ? [] : rooms.flatMap(room => room.members));
-	const solo = entries.filter(entry => !grouped.has(entry.bot.id));
+	const solo = filtering ? entries : entries.filter(entry => !rooms.some(room => holdsBot(room, entry.bot)));
 	const words = query.toLocaleLowerCase();
 	const shownRooms = filtering
 		? rooms.filter(
-				room =>
-					room.name.toLocaleLowerCase().includes(words) ||
-					entries.some(entry => room.members.includes(entry.bot.id)),
+				room => room.name.toLocaleLowerCase().includes(words) || entries.some(entry => holdsBot(room, entry.bot)),
 			)
 		: rooms;
 	const sorted = sortBots(
@@ -280,17 +279,23 @@ export function SidebarBots({
 		void command({ action: "update", id: bot.id, paused }).catch((error: unknown) =>
 			toastError({ title: t("bots.pause.failed"), error }),
 		);
+	const hosts = useBotsStore(s => s.state.remote);
+	// Two computers can each have a group of the same name.
+	const groupName = ({ name, device }: Room) => {
+		const host = device && hosts?.find(known => known.device === device)?.name;
+		return host ? `${name} (${host})` : name;
+	};
 	const setMembers = (room: Room, bots: string[]) =>
-		void command({ action: "roomUpdate", id: room.id, bots }).catch(toastFailure(t("bots.groups.updateFailed")));
+		void command({ action: "roomUpdate", ...toRoom(room), bots }).catch(toastFailure(t("bots.groups.updateFailed")));
 	const groupItems = (bot: Bot, room?: Room): ContextMenuItem[] =>
 		room
 			? [
 					{
 						id: "leave",
-						label: t("bots.groups.leave", { name: room.name }),
+						label: t("bots.groups.leave", { name: groupName(room) }),
 						icon: UsersRound,
 						separatorBefore: true,
-						disabled: room.members.length === 1,
+						disabled: room.members.length === 1 || roomAway(room, hosts) !== undefined,
 						onSelect: () =>
 							setMembers(
 								room,
@@ -299,10 +304,11 @@ export function SidebarBots({
 					},
 				]
 			: rooms
-					.filter(entry => !entry.members.includes(bot.id))
+					.filter(entry => !holdsBot(entry, bot))
 					.map((entry, index) => ({
-						id: `join-${entry.id}`,
-						label: t("bots.groups.join", { name: entry.name }),
+						id: `join-${roomKey(entry)}`,
+						label: t("bots.groups.join", { name: groupName(entry) }),
+						disabled: roomAway(entry, hosts) !== undefined,
 						icon: UsersRound,
 						separatorBefore: index === 0,
 						onSelect: () => setMembers(entry, [...entry.members, bot.id]),
@@ -505,7 +511,7 @@ export function SidebarBots({
 		const holds = entry.chatCount > 0 && !(filtering && room);
 		const fact = entry.facts;
 		const own = bot.device ? `bot:${bot.device}:${bot.id}` : `bot:${bot.id}`;
-		const key = room ? `${room.id}:${own}` : own;
+		const key = room ? `${roomKey(room)}:${own}` : own;
 		if (renaming === bot.id)
 			return (
 				<div className="px-1 py-0.5" key={key}>

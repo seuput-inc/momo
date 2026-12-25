@@ -1,15 +1,16 @@
 /**
- * What is written and attached in a group's box, by room, for this window's life: another view, a new post meanwhile or
+ * What is written and attached in a group's box, by room (`roomKey`), for this window's life: another view, a new post meanwhile or
  * a post that failed loses neither the words nor the files.
  *
- * A file goes to this computer's upload store as soon as it is attached (from a phone through its page's own upload), as
- * the composer's do; the post waits for it and names it there, and the core keeps it with the post
+ * A file goes to the upload store of the computer that keeps the group as soon as it is attached (from a phone through
+ * its page's own upload), as the composer's do; the post waits for it and names it there, and that core keeps it with it
  * (`service/work/room_files.rs`).
  */
 import { create } from "zustand";
 import { ROOM_FILES_MAX } from "../../../../shared/bots";
-import { ROOM_FILES_TAB, UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
+import { roomFilesTab, UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
 import type { useT } from "../../../lib/i18n";
+import { type RoomRef, roomKey, toRoom } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
 import { toast, toastError } from "../../../stores/toast";
 import { webRuntime } from "../../../web/runtime";
@@ -47,7 +48,10 @@ const uploads = new Map<string, { landed: Promise<boolean>; stop: () => void }>(
 /** The post that came back, by room: sent again unchanged it is the same one, which the core keeps once. */
 const returned = new Map<string, { messageId: string; content: string }>();
 
-export const useRoomDraft = (room: string): RoomDraft => useRoomDrafts(drafts => drafts[room] ?? EMPTY);
+export function useRoomDraft(room: RoomRef): RoomDraft {
+	const key = roomKey(room);
+	return useRoomDrafts(drafts => drafts[key] ?? EMPTY);
+}
 const draftOf = (room: string): RoomDraft => useRoomDrafts.getState()[room] ?? EMPTY;
 
 function change(room: string, part: Partial<RoomDraft>): void {
@@ -57,8 +61,8 @@ function change(room: string, part: Partial<RoomDraft>): void {
 	useRoomDrafts.setState(kept ? { ...others, [room]: draft } : others, true);
 }
 
-export function setRoomText(room: string, text: string): void {
-	change(room, { text });
+export function setRoomText(room: RoomRef, text: string): void {
+	change(roomKey(room), { text });
 }
 
 /** Changes the file `id` where it is, in the box or in the post on its way; null takes it out. */
@@ -73,26 +77,34 @@ function release({ preview }: RoomDraftFile): void {
 }
 
 /** Takes the file out; one on its way stops, and a post that waited for it comes back to the box. */
-export function removeRoomFile(room: string, id: string): void {
+export function removeRoomFile(room: RoomRef, id: string): void {
 	uploads.get(id)?.stop();
-	changeFile(room, id, file => {
+	changeFile(roomKey(room), id, file => {
 		release(file);
 		return null;
 	});
 }
 
 async function upload(
+	{ device }: RoomRef,
 	file: File,
 	t: Translate,
 	signal: AbortSignal,
 	onProgress: (share: number) => void,
 ): Promise<string> {
-	// A web page sends it to its own computer; the app's window has no path to give.
-	const sent = await window.omp.fs.pathForFile(file);
+	// A web page sends it to its own computer; the app's window has no path to give. A paired computer keeps its own.
+	const sent = !device && (await window.omp.fs.pathForFile(file));
 	if (sent) return sent;
-	const answer = await window.omp.fs.uploadToHost(ROOM_FILES_TAB, file, { onProgress, signal });
+	const answer = await window.omp.fs.uploadToHost(roomFilesTab(device), file, { onProgress, signal });
 	if (answer.ok && answer.path) return answer.path;
 	const { name } = file;
+	const host = device && useBotsStore.getState().state.remote?.find(known => known.device === device)?.name;
+	if (host) {
+		const reason = answer.error ?? "";
+		if (answer.code === "disk_full") throw new Error(t("input.files.hostDiskFull", { name, device: host }));
+		if (answer.code === "upload_refused") throw new Error(t("input.files.hostRefused", { name, device: host }));
+		throw new Error(t("input.files.hostFailed", { name, device: host, reason }));
+	}
 	if (answer.code === "disk_full") throw new Error(t("input.files.localDiskFull", { name }));
 	if (answer.code === "upload_refused") throw new Error(t("input.files.localRefused", { name }));
 	throw new Error(t("input.files.localFailed", { name, reason: answer.error ?? "" }));
@@ -100,12 +112,12 @@ async function upload(
 
 /** Attaches picked, dropped or pasted files; one that cannot go says why. Settles once all are here or were given up. */
 export async function attachRoomFiles(
-	room: string,
+	room: RoomRef,
 	picked: readonly File[],
 	t: Translate,
 	directories?: ReadonlySet<File>,
 ): Promise<void> {
-	const held = draftOf(room).files;
+	const held = draftOf(roomKey(room)).files;
 	const keys = new Set(held.map(file => file.key));
 	const added: { entry: RoomDraftFile; file: File }[] = [];
 	let duplicates = 0;
@@ -127,16 +139,17 @@ export async function attachRoomFiles(
 	if (duplicates > 0) toast({ variant: "info", message: t("input.files.duplicates", { count: duplicates }) });
 	if (over) toast({ variant: "warning", message: t("bots.groups.files.max", { max: ROOM_FILES_MAX }) });
 	if (added.length === 0) return;
-	change(room, { files: [...held, ...added.map(({ entry }) => entry)] });
+	change(roomKey(room), { files: [...held, ...added.map(({ entry }) => entry)] });
 	await Promise.all(added.map(({ entry, file }) => send(room, entry, file, t)));
 }
 
-function send(room: string, { id, name }: RoomDraftFile, file: File, t: Translate): Promise<boolean> {
+function send(room: RoomRef, { id, name }: RoomDraftFile, file: File, t: Translate): Promise<boolean> {
 	const stop = new AbortController();
-	const share = (share: number) => changeFile(room, id, held => ({ ...held, share }));
-	const landed = upload(file, t, stop.signal, share).then(
+	const key = roomKey(room);
+	const share = (share: number) => changeFile(key, id, held => ({ ...held, share }));
+	const landed = upload(room, file, t, stop.signal, share).then(
 		path => {
-			changeFile(room, id, held => ({ ...held, path, share: undefined }));
+			changeFile(key, id, held => ({ ...held, path, share: undefined }));
 			return !stop.signal.aborted;
 		},
 		(cause: unknown) => {
@@ -152,7 +165,8 @@ function send(room: string, { id, name }: RoomDraftFile, file: File, t: Translat
 }
 
 /** Posts what is in the box once its files are here. One that fails comes back to the box, with what was added since. */
-export async function postRoomDraft(room: string, t: Translate): Promise<void> {
+export async function postRoomDraft(to: RoomRef, t: Translate): Promise<void> {
+	const room = roomKey(to);
 	const { text: written, files, posting } = draftOf(room);
 	const text = written.trim();
 	if (posting || (!text && files.length === 0)) return;
@@ -164,7 +178,9 @@ export async function postRoomDraft(room: string, t: Translate): Promise<void> {
 	const back = () => {
 		const { text: since, files: added, posting: left } = draftOf(room);
 		returned.set(room, { messageId, content });
-		change(room, { text: since || text, files: [...(left?.files ?? []), ...added], posting: null });
+		// Neither the words that did not go nor those written meanwhile are lost, in the order they were written.
+		const both = since.trim() ? [text, since].filter(Boolean).join("\n\n") : text;
+		change(room, { text: both, files: [...(left?.files ?? []), ...added], posting: null });
 	};
 	const landed = await Promise.all(files.map(file => uploads.get(file.id)?.landed ?? true));
 	if (landed.includes(false)) return back();
@@ -172,7 +188,7 @@ export async function postRoomDraft(room: string, t: Translate): Promise<void> {
 		const attachments = (draftOf(room).posting?.files ?? []).flatMap(({ path }) => (path ? [{ path }] : []));
 		await useBotsStore.getState().command({
 			action: "roomPost",
-			id: room,
+			...toRoom(to),
 			text,
 			messageId,
 			...(attachments.length > 0 && { attachments }),

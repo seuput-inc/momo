@@ -7,9 +7,15 @@
 //! working member first (`reset`), then only what each change added: `at` is where `text` starts, in UTF-16 units of
 //! the text so far, so a page that missed one asks again. Changes go out `FLUSH_MS` apart. Everything is on one lock
 //! and nothing is kept: a relaunch binds the turns still running again.
+//!
+//! A paired computer's group (`roomWatch {id, device}`) runs there. This computer asks its host for the room
+//! ([`watch_request`]), which pushes the same changes over that link (`host.bots.roomLive`, [`watch_link`]), and hands
+//! them on to the pages that show it ([`relay`]). It asks again for each page that opens the room (every `reset` holds
+//! the whole) and as the link comes back, and ends the watch once a change finds no page left. The requests are
+//! numbered, since a link may run two of them out of order.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -17,12 +23,15 @@ use momo_base::relock::Relock;
 use serde_json::{Value, json};
 
 use super::item_feeds::{self, Viewer};
+use momo_remote::remote::devices::{self, notices::ROOM_LIVE_EVENT};
 
 pub const ROOM_LIVE: &str = "bots:roomLive";
 /// Changes of a room are pushed this far apart: the eye reads it as steady, a fast model does not flood a phone.
 const FLUSH_MS: u64 = 80;
 /// The message's text a page is shown while it is written; its end is the post.
 const TEXT_MAX: usize = 20_000;
+/// Rooms one paired computer watches here at once.
+const LINK_ROOMS_MAX: usize = 64;
 
 /// One working member.
 #[derive(Debug, Default)]
@@ -114,8 +123,23 @@ impl Live {
 #[derive(Default)]
 struct Feeds {
     lives: Vec<Live>,
+    /// The room each page shows, a paired computer's by its [`key`].
     watching: HashMap<Viewer, String>,
+    /// The rooms each paired computer's link asked about: the newest request's number, and whether it watches.
+    links: HashMap<(u64, String), (u64, bool)>,
     flushing: bool,
+}
+
+/// A change and who hears it.
+struct Out {
+    pages: Vec<Viewer>,
+    links: Vec<u64>,
+    data: Value,
+}
+
+/// The room `id` of the paired computer `device`: never the id of a room here.
+fn key(device: &str, id: &str) -> String {
+    format!("{device}\0{id}")
 }
 
 static FEEDS: LazyLock<Mutex<Feeds>> = LazyLock::new(Mutex::default);
@@ -128,8 +152,26 @@ impl Feeds {
         watching.map(|(viewer, _)| viewer.clone()).collect()
     }
 
+    fn out(&self, room: &str, data: Value) -> Option<Out> {
+        let links = self.links.iter();
+        let links = links.filter(|((_, watched), (_, on))| *on && watched == room);
+        let out = Out {
+            pages: self.watchers(room),
+            links: links.map(|((link, _), _)| *link).collect(),
+            data,
+        };
+        (!out.pages.is_empty() || !out.links.is_empty()).then_some(out)
+    }
+
+    /// Every working member of `room`, whole. It already holds what the next flush adds: its `at` starts inside it.
+    fn whole(&self, room: &str) -> Value {
+        let of_room = self.lives.iter().filter(|live| live.room == room);
+        let rows: Vec<Value> = of_room.map(|live| live.row(true)).collect();
+        json!({ "room": room, "reset": true, "live": rows })
+    }
+
     /// The changes since the last flush, by room, with who hears them. A room nobody shows is caught up silently.
-    fn take(&mut self) -> Vec<(Vec<Viewer>, Value)> {
+    fn take(&mut self) -> Vec<Out> {
         let mut rooms: Vec<(String, Vec<Value>)> = Vec::new();
         for live in self.lives.iter_mut().filter(|live| live.changed) {
             let row = live.row(false);
@@ -142,8 +184,7 @@ impl Feeds {
         }
         rooms
             .into_iter()
-            .map(|(room, rows)| (self.watchers(&room), json!({ "room": room, "live": rows })))
-            .filter(|(viewers, _)| !viewers.is_empty())
+            .filter_map(|(room, rows)| self.out(&room, json!({ "room": room, "live": rows })))
             .collect()
     }
 
@@ -156,11 +197,21 @@ impl Feeds {
 }
 
 /// Never under `FEEDS` (`item_feeds::send`).
-fn push(out: Vec<(Vec<Viewer>, Value)>) {
-    for (viewers, data) in out {
-        for viewer in viewers {
-            item_feeds::send(&viewer, ROOM_LIVE, &data);
+fn push(out: Vec<Out>) {
+    let mut gone = Vec::new();
+    for Out { pages, links, data } in out {
+        for page in pages {
+            item_feeds::send(&page, ROOM_LIVE, &data);
         }
+        for link in links {
+            if !devices::announce_link(link, ROOM_LIVE_EVENT, &data) {
+                gone.push(link);
+            }
+        }
+    }
+    if !gone.is_empty() {
+        let mut feeds = FEEDS.relock();
+        feeds.links.retain(|(link, _), _| !gone.contains(link));
     }
 }
 
@@ -232,12 +283,7 @@ pub fn release(room: Option<&str>, bot: Option<&str>) {
         });
         BOUND.store(feeds.lives.len(), Ordering::Relaxed);
         gone.into_iter()
-            .map(|(room, bot)| {
-                (
-                    feeds.watchers(&room),
-                    json!({ "room": room, "ended": [bot] }),
-                )
-            })
+            .filter_map(|(room, bot)| feeds.out(&room, json!({ "room": room, "ended": [bot] })))
             .collect()
     };
     push(out);
@@ -262,21 +308,106 @@ pub fn observe(tab: &str, events: &[Value]) {
     }
 }
 
-/// `viewer` shows `room` now (None: none), and hears every working member of it whole.
-pub fn watch(viewer: Viewer, room: Option<&str>) {
+/// `viewer` shows `room` now (None: none), and hears every working member of it whole. A room of the paired computer
+/// `device` is told by its host once it is asked ([`watch_request`]).
+pub fn watch(viewer: Viewer, device: Option<&str>, room: Option<&str>) {
     let whole = {
         let mut feeds = FEEDS.relock();
         let Some(room) = room else {
             feeds.watching.remove(&viewer);
             return;
         };
+        if let Some(device) = device {
+            feeds.watching.insert(viewer, key(device, room));
+            return;
+        }
         feeds.watching.insert(viewer.clone(), room.to_owned());
-        let of_room = feeds.lives.iter().filter(|live| live.room == room);
-        // The whole text already holds what the next flush adds: its `at` starts inside it.
-        let rows: Vec<Value> = of_room.map(|live| live.row(true)).collect();
-        json!({ "room": room, "reset": true, "live": rows })
+        feeds.whole(room)
     };
     item_feeds::send(&viewer, ROOM_LIVE, &whole);
+}
+
+/// What asks a paired host for its room `id` (`host.bots.command`), or ends that.
+pub fn watch_request(id: &str, on: bool) -> Value {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    json!({ "action": "roomWatch", "id": id, "on": on, "number": number })
+}
+
+/// A paired computer's [`watch_request`] on its `link`: the room whole now, then each change. False: not one.
+pub fn watch_link(link: u64, request: &Value) -> bool {
+    let (Some(room), Some(on), Some(number)) = (
+        request["id"]
+            .as_str()
+            .filter(|id| (1..=200).contains(&id.len())),
+        request["on"].as_bool(),
+        request["number"].as_u64(),
+    ) else {
+        return false;
+    };
+    let whole = {
+        let mut feeds = FEEDS.relock();
+        let at = (link, room.to_owned());
+        if feeds
+            .links
+            .get(&at)
+            .is_some_and(|(newest, _)| *newest > number)
+        {
+            return true;
+        }
+        let of_link = feeds.links.keys().filter(|(own, _)| *own == link);
+        if of_link.count() >= LINK_ROOMS_MAX && !feeds.links.contains_key(&at) {
+            // The ones it left are kept only for their number.
+            feeds.links.retain(|(own, _), (_, on)| *own != link || *on);
+        }
+        feeds.links.insert(at, (number, on));
+        on.then(|| feeds.whole(room))
+    };
+    if let Some(data) = whole {
+        push(vec![Out {
+            pages: Vec::new(),
+            links: vec![link],
+            data,
+        }]);
+    }
+    true
+}
+
+/// A change of a room of the paired host `device`, for the pages that show it. False: none does.
+pub fn relay(device: &str, data: &Value) -> bool {
+    let pages = FEEDS
+        .relock()
+        .watchers(&key(device, data["room"].as_str().unwrap_or("")));
+    let mut data = data.clone();
+    data["device"] = json!(device);
+    let shown = !pages.is_empty();
+    push(vec![Out {
+        pages,
+        links: Vec::new(),
+        data,
+    }]);
+    shown
+}
+
+/// The rooms of the paired host `device` that pages show, each once.
+pub fn watched_on(device: &str) -> Vec<String> {
+    let feeds = FEEDS.relock();
+    let prefix = key(device, "");
+    let mut rooms: Vec<String> = feeds
+        .watching
+        .values()
+        .filter_map(|room| Some(room.strip_prefix(&prefix)?.to_owned()))
+        .collect();
+    rooms.sort_unstable();
+    rooms.dedup();
+    rooms
+}
+
+/// The link to the paired host `device` ended: what its members do is not known any more.
+pub fn host_gone(device: &str) {
+    for room in watched_on(device) {
+        relay(device, &json!({ "room": room, "reset": true, "live": [] }));
+    }
 }
 
 /// The viewer's window reloaded or closed, or its page's connection ended.
@@ -344,8 +475,8 @@ mod tests {
             assert!(!feeds.flush_due(), "one flush at a time");
             feeds.flushing = false;
             let out = feeds.take();
-            assert_eq!(out[0].0.as_slice(), std::slice::from_ref(&page));
-            shown = held(&shown, &out[0].1["live"][0]);
+            assert_eq!(out[0].pages.as_slice(), std::slice::from_ref(&page));
+            shown = held(&shown, &out[0].data["live"][0]);
         }
         assert_eq!(shown, "안녕 👋 all");
         assert!(feeds.take().is_empty(), "nothing changed");
@@ -353,7 +484,7 @@ mod tests {
         feeds.lives[0].observe(&delta("!"));
         let whole = held("", &feeds.lives[0].row(true));
         assert_eq!(whole, "안녕 👋 all!");
-        assert_eq!(held(&whole, &feeds.take()[0].1["live"][0]), whole);
+        assert_eq!(held(&whole, &feeds.take()[0].data["live"][0]), whole);
     }
 
     #[test]
@@ -365,5 +496,45 @@ mod tests {
         feeds.lives[0].observe(&delta("unseen"));
         assert!(feeds.take().is_empty());
         assert_eq!(feeds.lives[0].row(true)["text"], "unseen");
+    }
+
+    #[test]
+    fn a_link_hears_the_rooms_it_watches_by_its_newest_request() {
+        let ask = |on: bool| watch_request("link-room", on);
+        let (first, off, again) = (ask(true), ask(false), ask(true));
+        let watches = |link: u64| {
+            let feeds = FEEDS.relock();
+            let out = feeds.out("link-room", Value::Null);
+            out.is_some_and(|out| out.links.contains(&link))
+        };
+        // No such link: the watch is dropped as the push finds none.
+        assert!(watch_link(u64::MAX, &first));
+        assert!(!watches(u64::MAX));
+        let on = |number: &Value| {
+            let at = (7, "link-room".to_owned());
+            let number = number["number"].as_u64().unwrap();
+            FEEDS.relock().links.insert(at, (number, true));
+        };
+        on(&again);
+        // The request to end it, sent before, arrives late.
+        assert!(watch_link(7, &off));
+        assert!(watches(7));
+        assert!(watch_link(7, &ask(false)));
+        assert!(!watches(7));
+        assert!(!watch_link(7, &json!({ "id": "link-room" })));
+    }
+
+    #[test]
+    fn a_paired_hosts_room_is_no_room_of_this_computer() {
+        let page = Viewer::Window(-990_001);
+        watch(page.clone(), Some("mini"), Some("r9"));
+        assert_eq!(watched_on("mini"), ["r9"]);
+        assert!(watched_on("min").is_empty());
+        assert!(FEEDS.relock().watchers("r9").is_empty());
+        let change = json!({ "room": "r9", "live": [] });
+        assert!(relay("mini", &change));
+        assert!(!relay("desk", &change));
+        forget(&page);
+        assert!(!relay("mini", &change), "its host is told to stop");
     }
 }

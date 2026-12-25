@@ -216,6 +216,18 @@ export const IPC_ERROR_CODES = [
 	"artifact_corrupt",
 	"artifact_missing",
 	"artifact_unavailable",
+	// The owner's change to a bot group the core refused (core `agentctl/service/work/rooms.rs`).
+	"room_gone",
+	"room_name_taken",
+	"room_needs_bot",
+	"room_full",
+	"room_bot_unknown",
+	"room_bot_grouped",
+	// A post of a paired computer's owner to a bot that takes no messages from there; a group whose computer is away or
+	// runs a Momo that does not share its groups (core `agentctl/service/work/rooms_shared.rs`).
+	"room_bot_reach",
+	"room_host_offline",
+	"room_host_old",
 ] as const;
 
 export type IpcErrorCode = (typeof IPC_ERROR_CODES)[number];

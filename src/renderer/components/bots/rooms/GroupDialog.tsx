@@ -1,20 +1,23 @@
 /**
  * New group, and a group's members and leader (Orca's `BotGroupMembersDialog.tsx:1-408`, `NewBotDialog`'s group path,
- * MIT, re-implemented; FK-B41): a name, the bots it holds (at least one) and who answers a post that names nobody (the
- * first bot picked until another is chosen). The bots stand two to a row, one on a phone. Those picked are named under
+ * MIT, re-implemented; FK-B41): a name, the bots it holds (at least one, on whichever computers) and who answers a post
+ * that names nobody (the first bot picked until another is chosen). The bots stand two to a row, one on a phone. Those picked are named under
  * the list, which scrolls: the leader can be out of sight in it. A bot is in one group at most, so those of other groups
- * are not offered. A new group opens its room. A chunk of its own, loaded when the dialog is first opened.
+ * are not offered, whichever computer keeps the group. A new group whose bots are all on one paired computer is made
+ * there (the core decides). It opens its room. A chunk of its own, loaded when the dialog is first opened.
  */
 import { useId, useState } from "react";
 import { ROOM_NAME_MAX, type Room, type RoomReplyMode } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
+import { holdsBot, roomKey, roomMembers, toRoom } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
 import { Checkbox, Input, Select } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { BotOwner } from "../BotOwner";
 import { ChoiceLabel, FormDialog, useFormAction } from "../bot-kit";
 import { openRoomPage } from "../bot-page";
-import { useReplyModes } from "./reply-modes";
+import { shownReplyMode, useReplyModes } from "./reply-modes";
+import { useRoomAway } from "./room-faces";
 
 export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => void }) {
 	const t = useT();
@@ -24,28 +27,36 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 	const [name, setName] = useState(room?.name ?? "");
 	const [members, setMembers] = useState<readonly string[]>(room?.members ?? []);
 	const [picked, setPicked] = useState<RoomReplyMode | null>(room?.replyMode ?? null);
+	const away = useRoomAway(room);
 	const legend = useId();
 	const { busy, error, run } = useFormAction();
-	const ready = name.trim().length > 0 && members.length > 0;
-	const elsewhere = new Set(rooms?.flatMap(other => (other.id === room?.id ? [] : other.members)));
-	const offered = bots.filter(bot => room?.members.includes(bot.id) || !elsewhere.has(bot.id));
-	const known = members.flatMap(id => bots.find(bot => bot.id === id) ?? []);
-	// A leader taken out of the group, or one no list names, hands the lead to the first bot left: the choice shown is
-	// the one saved.
-	const replyMode: RoomReplyMode =
-		picked && (!picked.startsWith("bot:") || known.some(bot => bot.id === picked.slice(4)))
-			? picked
-			: `bot:${known[0]?.id ?? members[0] ?? ""}`;
+	const others = rooms?.filter(other => !room || roomKey(other) !== roomKey(room)) ?? [];
+	const own = room ? roomMembers(room, bots) : [];
+	const offered: typeof own = [
+		...bots
+			.filter(bot => own.some(member => member.bot === bot) || !others.some(other => holdsBot(other, bot)))
+			.map(bot => ({ id: bot.id, name: bot.name, device: bot.device, bot })),
+		// A member on a computer this one is not paired with stays, or goes, like any other.
+		...own.filter(member => !member.bot),
+	];
+	const known = members.flatMap(id => offered.find(member => member.id === id) ?? []);
+	// A member no computer lists any more does not count: the core drops it with the next change.
+	const ready = name.trim().length > 0 && known.length > 0;
+	const replyMode = shownReplyMode(picked, known);
 	const modes = useReplyModes(known);
 	const submit = () => {
 		if (!ready) return;
 		void run(async () => {
 			if (room) {
-				await command({ action: "roomUpdate", id: room.id, name: name.trim(), bots: [...members], replyMode });
+				await command({ action: "roomUpdate", ...toRoom(room), name: name.trim(), bots: [...members], replyMode });
 			} else {
-				const state = await command({ action: "roomCreate", name: name.trim(), bots: [...members], replyMode });
-				const made = state.rooms?.find(entry => entry.name === name.trim());
-				if (made) openRoomPage(made.id);
+				const { madeRoom } = await command({
+					action: "roomCreate",
+					name: name.trim(),
+					bots: [...members],
+					replyMode,
+				});
+				if (madeRoom) openRoomPage(madeRoom);
 			}
 			onClose();
 		});
@@ -54,8 +65,14 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 		<FormDialog
 			busy={busy}
 			className="flex flex-col gap-4"
-			disabled={!ready}
-			disabledReason={members.length === 0 ? t("bots.groups.pickOne") : undefined}
+			disabled={!ready || away !== undefined}
+			disabledReason={
+				away !== undefined
+					? t("bots.groups.away", { device: away })
+					: known.length === 0
+						? t("bots.groups.pickOne")
+						: undefined
+			}
 			error={error}
 			formProps={{ "data-bot-group-dialog": true }}
 			onClose={onClose}
@@ -80,29 +97,27 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 							{t("bots.groups.noneFree")}
 						</p>
 					)}
-					{offered.map(bot => (
+					{offered.map(({ id, name, device, bot }) => (
 						<ChoiceLabel
 							className="flex min-w-0 items-center gap-2"
 							control={
 								<Checkbox
-									checked={members.includes(bot.id)}
+									checked={members.includes(id)}
 									onChange={event =>
 										setMembers(
-											event.target.checked
-												? [...members, bot.id]
-												: members.filter(member => member !== bot.id),
+											event.target.checked ? [...members, id] : members.filter(member => member !== id),
 										)
 									}
 								/>
 							}
-							data-bot-group-member={bot.id}
-							detail={bot.specialty || undefined}
-							key={`${bot.device ?? ""}:${bot.id}`}
-							leading={<BotAvatar bot={bot} mark={bot.paused ? "paused" : null} size={28} />}
+							data-bot-group-member={id}
+							detail={bot?.specialty || undefined}
+							key={`${device ?? ""}:${id}`}
+							leading={<BotAvatar bot={bot ?? { id, name }} mark={bot?.paused ? "paused" : null} size={28} />}
 							title={
 								<span className="flex min-w-0 items-baseline gap-1.5">
-									<span className="truncate">{bot.name}</span>
-									<BotOwner device={bot.device} />
+									<span className="truncate">{name}</span>
+									<BotOwner device={device} />
 								</span>
 							}
 						/>
@@ -116,7 +131,7 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 			</fieldset>
 			<Select
 				data-bot-group-mode
-				disabled={members.length === 0}
+				disabled={known.length === 0}
 				hint={t("bots.groups.replies.hint")}
 				label={t("bots.groups.replies.label")}
 				onChange={event => setPicked(event.target.value as RoomReplyMode)}
