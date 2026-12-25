@@ -39,6 +39,7 @@ mod connectors;
 mod item_project;
 mod items;
 pub mod items_feed;
+mod question_history;
 mod retire;
 mod review;
 mod room_asked;

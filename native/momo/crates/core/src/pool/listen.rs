@@ -325,7 +325,10 @@ impl Ctx {
             return Ok(());
         }
         for id in owned_requests {
-            let removed = self.with(|pool| pool.request_owners.remove(&id).is_some());
+            let removed = self.with(|pool| {
+                self.log_question(pool, &id, None, "");
+                pool.request_owners.remove(&id).is_some()
+            });
             if removed {
                 self.announce_ask_closed(tab, &id).await?;
             }
@@ -569,7 +572,10 @@ impl Ctx {
             let target = request["targetId"].as_str().unwrap_or("").to_string();
             let owned = self.with(|pool| pool.request_owners.get(&target) == Some(&seq));
             if owned {
-                self.with(|pool| pool.request_owners.remove(&target));
+                self.with(|pool| {
+                    self.log_question(pool, &target, None, "");
+                    pool.request_owners.remove(&target)
+                });
                 self.announce_ask_closed(tab, &target).await?;
                 self.on_running_change().await?;
             }

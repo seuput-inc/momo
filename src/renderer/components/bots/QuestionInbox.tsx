@@ -28,6 +28,7 @@ import {
 	withRecommendations,
 } from "./items/item-model";
 import { useItemsUi } from "./items/item-store";
+import { QuestionHistory } from "./QuestionHistory";
 
 function QuestionField({
 	row,
@@ -327,6 +328,7 @@ export function QuestionInbox() {
 								</section>
 							);
 						})}
+						<QuestionHistory />
 					</div>
 				</div>
 				{(rows.some(row => row.source === "item") || ready.length > 0) && (

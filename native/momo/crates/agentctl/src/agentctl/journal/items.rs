@@ -22,6 +22,11 @@ mod memory;
 pub use memory::{MemoryAuthor, MemoryChange, MemoryRow};
 mod queries;
 pub use queries::Holders;
+mod questions;
+pub use questions::{
+    HISTORY_APPROVALS, HISTORY_PAGE, HISTORY_ROWS, HistoryCursor, QuestionEntry, names_secret,
+    picked_only,
+};
 mod storage;
 
 /// `ITEM_STATUSES`.
@@ -571,6 +576,7 @@ pub struct Items {
     by_id: HashMap<String, usize>,
     last_event: u64,
     mail_cursor: String,
+    unsaved_questions: Vec<QuestionEntry>,
     feed: queries::Feed,
     #[cfg(any(test, feature = "test-support"))]
     full_reads: std::cell::Cell<usize>,

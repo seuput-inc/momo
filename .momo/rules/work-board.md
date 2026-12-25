@@ -5,6 +5,12 @@ globs:
   - "native/momo/crates/tauri-shell/src/tray.rs"
   - "src/renderer/components/chat/ChatStream.tsx"
   - "src/renderer/lib/turn-meter.ts"
+  - "src/renderer/components/bots/QuestionHistory.tsx"
+  - "src/renderer/hooks/use-question-history.ts"
+  - "src/renderer/lib/question-history.ts"
+  - "native/momo/crates/core/src/pool/question_log.rs"
+  - "native/momo/crates/agentctl/src/agentctl/journal/items/questions.rs"
+  - "native/momo/crates/agentctl/src/agentctl/service/work/question_history.rs"
   - "src/renderer/components/layout/work-board/**"
   - "src/renderer/components/chat/work/**"
   - "src/renderer/components/chat/ExecutionGroup.tsx"
@@ -23,7 +29,15 @@ globs:
 
 ### Question inbox
 
-The Questions destination and its badge use the same live question rows as the scoped bot and session views. This is a projection of shared bot items, session summaries and this host's access requests, not a second journal. Only item answers can be batched. Recommendations fill a review list; they never send an answer or approve a tool or access request. Each submission names the original asking event and reports its own result. A new question gets no selection from its predecessor. Ordinary sessions still use their blocking form. The two-viewer harness scenario is `e2e/question-inbox.e2e.ts`.
+The Questions destination and its badge use the same live question rows as the scoped bot and session views. The open rows are a projection of shared bot items, session summaries and this host's access requests, not a second journal. Only item answers can be batched. Recommendations fill a review list; they never send an answer or approve a tool or access request. Each submission names the original asking event and reports its own result. A new question gets no selection from its predecessor. Ordinary sessions still use their blocking form. The two-viewer harness scenario is `e2e/question-inbox.e2e.ts`.
+
+**Ended questions stay as a history under the open ones** (#1031, `bots/QuestionHistory.tsx`, `hooks/use-question-history.ts`, `lib/question-history.ts`):
+- **Each computer keeps its own**, in the items database (schema v4, `journal/items/questions.rs`): what the inbox listed there, with its source, question, choices, outcome (`answered`, `self_decided`, `withdrawn`, `canceled`, `expired`), answer or reason and both times. An item's row commits with the change that ended its question. A session's question or approval is written as the pool drops the request (`core/src/pool/question_log.rs`), an access request as the owner answers it. Not kept: a question the bot that asked for the work holds, a sign-in, and a paired computer's tab (that computer keeps it). The newest 1,000 stay, approvals counted apart (200). Secrets are masked, a prompt that asks for a secret keeps no answer, and an approval keeps its headline and whether it was allowed, never the command or folder.
+- **The reader merges the computers**: protocol 2's `questionHistory` answers for its host alone, the renderer asks this computer and every paired one and lists each `key` once, newest first. A computer that is away keeps its last rows, an older one that refuses the read has none.
+- **Privacy**: a paired computer never gets a question of a session hidden from agents (`sidebar.agentHidden`) or of one whose saved session is unknown, and nothing at all while the hidden list cannot be read. The owner's own windows and pages of that computer list every row. A deleted session's rows leave the disk, a deleted bot's with it, and a moved session's follow it before its old path stops being hidden (`service/work/question_history.rs`).
+- **Who ended it is said on every row, folded and open** (the owner's rule): a badge reads You answered, Bot decided, Withdrawn, Canceled or Expired. An agent that answers a session's question in the owner's place (`momo_session_answer`) is `self_decided`, never `answered`, also when it answers a paired computer's session (`answeredBy` on the frame, taken off before the session sees it). The deciding bot is stored by id (`decidedBy`) and goes out by name, to a paired computer only while that bot's chat is not hidden.
+- **Dense in both states** (the owner's rule): every row starts folded to one line of at most 36 px (badge, source with the paired computer's name, question, answer, time). A tap turns that line into badge, whole source and both times, and opens the question, its choices as inline chips with the picked one marked, the deciding bot's name, the answer or reason as written and Open in chat under it. No card inside, nothing said twice. 20 rows at first, Show more adds 20. No explaining text.
+- Pinned by `journal/items/tests.rs`, `service/work/tests/question_history.rs`, `pool/question_log.rs`, `QuestionHistory.test.tsx`, `question-history.test.ts` and the `history` cases of `e2e/question-inbox.e2e.ts` (captures with `MOMO_QUESTION_INBOX_SHOTS=<dir>`).
 
 **A bot item's question lives in the side panel, never above the composer** (the owner's decision A, 2 Dec 2026, re-implementing Orca's bot activity panel, item pane, item note row and right sidebar toggle at stablyai/orca be8d95e; it replaces #60's item card in the ask dock):
 - The ask dock (`dialogs/SessionQuestionsCard.tsx`) holds only blocking prompts (AskUserQuestion, `extension_ui_request`, a child's ask through `ChildAsks`, which keeps priority) and connector access requests.

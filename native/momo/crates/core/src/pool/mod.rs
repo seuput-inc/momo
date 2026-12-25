@@ -75,6 +75,7 @@ mod model_wait;
 mod omap;
 mod page;
 mod persist;
+mod question_log;
 mod removing;
 pub(crate) mod rotation;
 mod routes;
@@ -2422,7 +2423,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 p.os("tab").as_deref(),
                 p.oi("responder"),
                 p.oi("claim").and_then(|c| u64::try_from(c).ok()),
-                p.os("answerBot"),
+                p.os("answerBot")
+                    .map(|bot| question_log::agent_actor(Some(&bot))),
                 p.b("submitted"),
             );
             Ok(Value::Null)

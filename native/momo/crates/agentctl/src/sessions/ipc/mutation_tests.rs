@@ -322,6 +322,85 @@ async fn a_hidden_chat_stays_hidden_when_its_bots_folder_moves_and_moves_back() 
     assert_eq!(hidden(), ["/s/other.jsonl"]);
 }
 
+/// Its ended questions still name the old path while the store refused the move: that path stays hidden with the new.
+#[tokio::test]
+async fn a_hidden_chats_old_path_stays_hidden_while_its_ended_questions_keep_it() {
+    use crate::agentctl::journal::items::QuestionEntry;
+    use crate::agentctl::{journal, service};
+    let _guard = crate::TEST_LOCK.lock().await;
+    let world = World::new();
+    let prefs = world.profile.join("prefs.json");
+    let prefs = prefs.to_str().unwrap();
+    let hidden = || peer::hidden_paths(prefs).unwrap();
+    let (events, _tx, _frames) = Events::capture();
+    let port =
+        crate::ports::Port::open(&events, 77_731, service::host::HostState::default()).unwrap();
+    let files = service::Files {
+        bots: Some(world.profile.join("bots.json")),
+        items: Some(world.profile.join("items.json")),
+        ..Default::default()
+    };
+    let control = service::AgentControl::new(
+        port.clone(),
+        Default::default(),
+        &files,
+        Default::default(),
+        journal::system_clock(),
+    )
+    .unwrap();
+    let (one, two) = (world.write("one"), world.file("two"));
+    crate::prefs::set(prefs, "sidebar.agentHidden", json!(["/s/other.jsonl", one])).unwrap();
+    control.record_question(QuestionEntry {
+        key: "ask:1".into(),
+        source: "ask".into(),
+        session: Some(one.clone()),
+        outcome: "answered".into(),
+        at: 1,
+        ..Default::default()
+    });
+    let asked_in = || {
+        let (rows, _) = control
+            .items()
+            .question_history(None, |_| false, |_| true)
+            .unwrap();
+        rows[0].session.clone().unwrap()
+    };
+    let store = rusqlite::Connection::open(world.profile.join("items.sqlite3")).unwrap();
+    store
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON question_history
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+    INDEX.relock().as_mut().unwrap().control_port = Some(port.id());
+
+    // No service answers for the store: whether its rows moved cannot be told.
+    world.move_to(&one, "two").await.unwrap();
+    let unanswered = hidden();
+    world.move_to(&two, "one").await.unwrap();
+    crate::prefs::set(prefs, "sidebar.agentHidden", json!(["/s/other.jsonl", one])).unwrap();
+
+    service::test_register(port.id(), control.clone());
+    let moved = world.move_to(&one, "two").await;
+    let (refused, kept_at) = (hidden(), asked_in());
+    store.execute_batch("DROP TRIGGER refuse").unwrap();
+    let back = world.move_to(&two, "one").await;
+    let again = world.move_to(&one, "two").await;
+    let (followed, moved_to) = (hidden(), asked_in());
+    service::test_unregister(port.id());
+    port.close();
+
+    assert_eq!(moved.unwrap(), Some(json!(two)));
+    assert_eq!(kept_at, one);
+    assert_eq!(refused, ["/s/other.jsonl", &one, &two]);
+    assert_eq!(unanswered, ["/s/other.jsonl", &one, &two]);
+    // Once the store takes the move, the old path is let go as before.
+    back.unwrap();
+    again.unwrap();
+    assert_eq!(moved_to, two);
+    assert_eq!(followed, ["/s/other.jsonl", &two]);
+}
+
 #[tokio::test]
 async fn a_session_moved_back_to_a_path_it_once_left_is_listed_again() {
     let _guard = crate::TEST_LOCK.lock().await;

@@ -992,8 +992,12 @@ async fn apply_command(
         }
         return mirror::action(service, params.request).await;
     }
+    let mut answered = None;
     let waiting = {
         let mut engine = service.engine.relock();
+        if params.request["action"] == "answerAsker" {
+            answered = asker_of(&engine.state(), &params.request);
+        }
         let commanded =
             if params.person || params.origin.is_some() && params.request["person"] == true {
                 engine.person_command(
@@ -1021,7 +1025,28 @@ async fn apply_command(
             .await
             .map_err(|_| Fault::new("schedules_closed", "The schedules closed"))??;
     }
+    if let Some((schedule, asker)) = answered
+        && let Some(control) = crate::agentctl::service::for_items_file(
+            &service.journal.file.with_file_name("items.json"),
+        )
+    {
+        control.record_access(&schedule, &asker, params.request["allow"] == true, now);
+    }
     Ok(service.engine.relock().state())
+}
+
+/// The routine and the person still waiting that an `answerAsker` names, for the question inbox's history.
+fn asker_of(state: &Value, request: &Value) -> Option<(Value, Value)> {
+    let id = request["id"].as_str()?;
+    let named = |rows: &Value, key: &str, value: &Value| {
+        rows.as_array()?
+            .iter()
+            .find(|row| row[key] == *value)
+            .cloned()
+    };
+    let asker = named(&state["asking"][id], "person", &request["person"])
+        .filter(|asker| asker["declined"] != true)?;
+    Some((named(&state["schedules"], "id", &request["id"])?, asker))
 }
 
 fn create(call: &Call) -> Result<Reply, Fault> {

@@ -23,7 +23,7 @@ use super::bots::{BotView, collect_worker_items, new_id, validate_item_batch, wo
 use super::item_project::item_project;
 use super::items::{item_sessions, item_store_error, read_facts, session_state, work_tab};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
-use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
+use crate::agentctl::journal::items::{HistoryCursor, ItemRecord, Items, STATUSES, parse_iso};
 use crate::routines::sidebar_projects::listed;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
@@ -105,6 +105,8 @@ enum Query<'a> {
         request: &'a str,
         question: Option<u64>,
     },
+    /// The questions of this computer's inbox that ended, newest first (`service/work/question_history.rs`).
+    History(Option<HistoryCursor>),
 }
 
 impl<'a> Query<'a> {
@@ -207,6 +209,20 @@ impl<'a> Query<'a> {
                     request: text(&v["requestId"], 200)?,
                     question: optional_int("question", 1)?,
                 })
+            }
+            Some("questionHistory") => {
+                keys(v, &["protocol", "action", "before"])?;
+                let before = v
+                    .get("before")
+                    .map(|c| -> R<_> {
+                        keys(c, CURSOR)?;
+                        Ok((
+                            integer(&c["at"], 0, MAX_SAFE)? as i64,
+                            integer(&c["number"], 1, u32::MAX.into())? as i64,
+                        ))
+                    })
+                    .transpose()?;
+                Ok(Self::History(before))
             }
             _ => Err(invalid()),
         }
@@ -511,7 +527,7 @@ fn decorate_rows(
     Ok(expires)
 }
 
-fn is_bot_schedule(bot: &BotRecord, schedule: &Schedule) -> bool {
+pub(super) fn is_bot_schedule(bot: &BotRecord, schedule: &Schedule) -> bool {
     let wakes = schedule.draft.wake_session.as_deref().is_some_and(|wake| {
         bot.home.as_deref() == Some(wake) || bot.sessions.iter().any(|chat| chat == wake)
     });
@@ -672,7 +688,7 @@ impl AgentControl {
             return self.answer_items_v2(query, false).await;
         }
         let device = text(&device, 256)?;
-        let page = matches!(query, Query::Page { .. });
+        let page = matches!(query, Query::Page { .. } | Query::History(_));
         let feed = matches!(query, Query::Feed(_));
         let mut answer: Value = if self.host.native_services() {
             if feed
@@ -735,6 +751,12 @@ impl AgentControl {
         match query {
             Query::Live { bot } => self.items_live(bot).await,
             Query::BotHome { bot } => self.bot_home_snapshot(bot).await,
+            Query::History(before) => {
+                let control = self.clone();
+                tokio::task::spawn_blocking(move || control.question_history(before, peer))
+                    .await
+                    .map_err(|e| Fail::other(e.to_string()))?
+            }
             Query::Detail {
                 bot,
                 id,
@@ -1113,7 +1135,7 @@ impl AgentControl {
             }
             Query::Feed(_) => unreachable!(),
             // Asynchronous: `answer_items_v2` reads them.
-            Query::Live { .. } | Query::BotHome { .. } => return Err(invalid()),
+            Query::Live { .. } | Query::BotHome { .. } | Query::History(_) => return Err(invalid()),
         };
         answer["protocol"] = json!(2);
         Ok(answer)

@@ -2702,6 +2702,9 @@ impl AgentControl {
                 false
             }
         };
+        if let Err(error) = self.items().move_questions(old, new) {
+            eprintln!("[items] a moved chat's ended questions keep its old address: {error}");
+        }
         // A memory upkeep's hold on the chat moves before the run waking it, so its lookups and its release agree.
         self.promote_turn_scope(old, new);
         if let Ok(runtime) = crate::agentctl::runtime::runtime_of(self.host.port().id()) {

@@ -66,8 +66,10 @@ import {
 	type SessionInfo,
 } from "../../shared/ipc-types";
 import {
+	type EndedQuestion,
 	ItemChangeRequestSchema,
 	ItemsV2DeviceSchema,
+	type ItemsV2Request,
 	ItemsV2RequestSchema,
 	projectLegacyItemsV2,
 } from "../../shared/items-v2";
@@ -408,6 +410,8 @@ export interface Harness {
 	sessions: SessionInfo[];
 	/** A test host shared by several harness pages, for item reads, changes and their pushes. */
 	bots?: (request: BotsRequest) => Promise<BotsState>;
+	/** The ended questions each computer answers with (`""` for this one), newest first; an absent one is too old to. */
+	questionHistory?: Record<string, EndedQuestion[]>;
 	/**
 	 * This computer's session summaries, built by main's own builder over the fixture tabs (./summaries.ts): what a row
 	 * shows of a session's run, ask and subagents. Set a tab's facts, write a stock subagent frame, restart its omp.
@@ -1709,6 +1713,11 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 							: { bots, items };
 				if (channel === BOTS_COMMAND) return fixture;
 				const device = ItemsV2DeviceSchema.parse(payload);
+				if ((args[1] as ItemsV2Request).action === "questionHistory") {
+					const history = harness.questionHistory?.[device ?? ""];
+					if (!history) throw new Error("Invalid protocol 2 item query.");
+					return { protocol: 2, history, next: null };
+				}
 				if (channel === ITEMS_V2_CHANGE) {
 					const change = ItemChangeRequestSchema.parse(args[1]);
 					const result = harness.bots ? await harness.bots({ ...change, device }) : fixture;

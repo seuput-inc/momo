@@ -1,5 +1,6 @@
+import type { Bot, Item } from "../../shared/bots";
 import { findSessionTab, sameSessionPath } from "../../shared/session-path-match";
-import { isUnsavedSession, unsavedSessionKey } from "../../shared/session-summary";
+import { isUnsavedSession, type SessionSummary, unsavedSessionKey } from "../../shared/session-summary";
 import { isOwnedLocalBotTab, openBotChat } from "../components/bots/bot-launch";
 import { botPageKey, openBotPage } from "../components/bots/bot-page";
 import { botChatHome } from "../components/bots/bot-view";
@@ -42,7 +43,19 @@ export function groupQuestions(rows: readonly QuestionRow[]) {
 	return Array.from(projects, ([key, { project, askers }]) => ({ key, project, askers: [...askers.values()] }));
 }
 
-async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "approval" }>): Promise<void> {
+/** What opening a question's chat needs of it: an open row of the inbox, or one of its history. */
+export type QuestionPlace = { device?: string; bot?: Bot } & (
+	| { source: "item"; item: Pick<Item, "id" | "bot" | "session"> }
+	| {
+			source: "ask" | "approval";
+			session: Pick<SessionSummary, "sessionPath" | "cwd" | "kind">;
+			requestId?: string;
+			localTabId?: string;
+	  }
+	| { source: "access"; bot: Bot; key?: string }
+);
+
+async function openSessionAsk(row: Extract<QuestionPlace, { source: "ask" | "approval" }>): Promise<void> {
 	const { session, device } = row;
 	const tabs = useTabsStore.getState();
 	const pathOptions = sessionPathOptionsForDevice(device);
@@ -131,7 +144,7 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
  * that item with its quick replies and reply box (`showBotItemInPanel`); a connector access request is selected in the
  * chat's card above the composer. Falls back to the bot's page only when the question has no chat yet.
  */
-export async function openQuestionInChat(row: QuestionRow): Promise<void> {
+export async function openQuestionInChat(row: QuestionPlace): Promise<void> {
 	if (row.source === "ask" || row.source === "approval") {
 		await openSessionAsk(row);
 		return;
@@ -154,7 +167,7 @@ export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 		showBotItemInPanel({ id: row.item.bot, device: row.device }, row.item.id);
 	}
 	const select = (tabId: string | null | undefined) => {
-		if (tabId && row.source === "access") selectInlineQuestion(tabId, row.key, true);
+		if (tabId && row.source === "access" && row.key) selectInlineQuestion(tabId, row.key, true);
 	};
 	const existing = findSessionTab(tabs.tabs, sessionPath, row.device, pathOptions);
 	const registeredBot = row.bot !== undefined && isRegisteredBotSession(row.bot, sessionPath, pathOptions);
@@ -179,7 +192,7 @@ export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 	);
 }
 
-export async function openInboxRow(row: QuestionRow): Promise<void> {
+export async function openInboxRow(row: QuestionPlace): Promise<void> {
 	if (row.source === "item" || row.source === "access") {
 		if (row.source === "access") {
 			const { openItem } = await import("../components/bots/items/item-store");

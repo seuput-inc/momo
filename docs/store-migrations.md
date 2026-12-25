@@ -17,6 +17,7 @@ The database schema and the client protocol have independent version numbers.
 | [v1](../native/momo/crates/agentctl/src/agentctl/journal/items_v1.sql) | Item rows, ordered events, legacy request index, owner request outcomes, per-bot number counters and pending chat notices |
 | [v2](../native/momo/crates/agentctl/src/agentctl/journal/items_v2.sql) | Session and question-wakeup indexes for pending mail |
 | [v3](../native/momo/crates/agentctl/src/agentctl/journal/items_v3.sql) | [Bot memory change history](../native/momo/crates/agentctl/src/agentctl/journal/items/memory.rs) with authorship, provenance and masked line changes. The database stores no file snapshots. |
+| [v4](../native/momo/crates/agentctl/src/agentctl/journal/items_v4.sql) | [Ended questions](../native/momo/crates/agentctl/src/agentctl/journal/items/questions.rs) of the question inbox and the random store ID their keys start with. Questions that ended before the upgrade are not added. |
 
 ## Durability and recovery
 
@@ -41,6 +42,7 @@ The legacy v1 projection includes closed items for seven days and up to 50 recen
 | `itemDetail` | Up to 50 events in append order. Use one event cursor, either before or after, scoped to the item. |
 | `itemsLinked` | Session links that can include archived items. |
 | `itemReceipt` | Outcome scoped to the bot, item, request and optional question. An unknown result leaves the write unconfirmed. |
+| `questionHistory` | This host's ended questions, up to 50 newest first, without those of hidden sessions when a paired computer asks. An older host refuses the read. |
 | `itemsLive`, `botHome` | Fresh activity or a bot's home snapshot from its host. |
 
 The [paired mirror](../native/momo/crates/core/src/hub/desktop/bots/mirror.rs) follows protocol 2 and requests legacy lists separately when needed. Older projections carry only retained history. A disconnected host cannot accept an item change. A malformed response or missing acknowledgement cannot establish a successful write or an empty archive.

@@ -15,6 +15,7 @@ use crate::agentctl::journal::items::{
 const SCHEMA: &str = include_str!("../items_v1.sql");
 const MAIL_INDEXES: &str = include_str!("../items_v2.sql");
 const MEMORY: &str = include_str!("../items_v3.sql");
+const QUESTIONS: &str = include_str!("../items_v4.sql");
 
 fn regular(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
@@ -57,6 +58,7 @@ fn initialize(db: &mut Connection, original: Option<&str>) -> io::Result<()> {
     tx.execute_batch(SCHEMA).map_err(sql)?;
     tx.execute_batch(MAIL_INDEXES).map_err(sql)?;
     tx.execute_batch(MEMORY).map_err(sql)?;
+    tx.execute_batch(QUESTIONS).map_err(sql)?;
     if let Some(text) = original {
         // Untagged Serde buffers decimal timestamps as maps with serde_json's arbitrary_precision.
         // Decode each original object directly so numeric types and duplicate-field checks survive.
@@ -158,7 +160,7 @@ fn initialize(db: &mut Connection, original: Option<&str>) -> io::Result<()> {
 fn verify(db: &Connection, path: &Path) -> io::Result<i64> {
     let integer = |p| db.query_row(p, [], |r| r.get::<_, i64>(0)).map_err(sql);
     let version = integer("PRAGMA user_version")?;
-    if integer("PRAGMA application_id")? != 0x4f49544d || !matches!(version, 1..=3) {
+    if integer("PRAGMA application_id")? != 0x4f49544d || !matches!(version, 1..=4) {
         return Err(invalid("unrecognized or incomplete items database"));
     }
     // After a crash page_count can include committed pages still in the WAL. Finish recovery
@@ -184,6 +186,7 @@ fn verify(db: &Connection, path: &Path) -> io::Result<i64> {
         SCHEMA,
         if version >= 2 { MAIL_INDEXES } else { "" },
         if version >= 3 { MEMORY } else { "" },
+        if version >= 4 { QUESTIONS } else { "" },
     ];
     let expected: Vec<_> = schemas
         .into_iter()
@@ -294,6 +297,7 @@ fn load(db: Connection, writer: Option<MarkerLock>) -> io::Result<Items> {
         by_id,
         last_event,
         mail_cursor: String::new(),
+        unsaved_questions: Vec::new(),
         #[cfg(any(test, feature = "test-support"))]
         full_reads: Default::default(),
     };
@@ -385,12 +389,15 @@ pub(super) fn open(legacy: Option<&Path>) -> io::Result<Items> {
     writer.0.sync_all()?;
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
-    if version < 3 {
+    if version < 4 {
         let tx = db.transaction().map_err(sql)?;
         if version == 1 {
             tx.execute_batch(MAIL_INDEXES).map_err(sql)?;
         }
-        tx.execute_batch(MEMORY).map_err(sql)?;
+        if version < 3 {
+            tx.execute_batch(MEMORY).map_err(sql)?;
+        }
+        tx.execute_batch(QUESTIONS).map_err(sql)?;
         tx.commit().map_err(sql)?;
     }
     let mut loaded = load(db, Some(writer))?;

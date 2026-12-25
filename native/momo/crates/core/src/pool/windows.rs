@@ -1489,9 +1489,13 @@ impl Ctx {
             )
         });
         let running = self.on_running_change().await;
+        // While the entry still names its session: a row without one is never shared, opened or dropped with it.
+        self.with(|pool| {
+            self.log_questions_of(pool, seq);
+            pool.request_owners.retain(|_, owner| *owner != seq);
+        });
         let unregistered = self.unregister_session_file_of(seq).await;
         self.with(|pool| {
-            pool.request_owners.retain(|_, owner| *owner != seq);
             pool.answered.retain(|_, answered| answered.seq != seq);
         });
         let announced = self

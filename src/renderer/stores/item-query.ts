@@ -2,7 +2,8 @@ import { type ItemsV2Reply, type ItemsV2Request, parseItemsV2Reply } from "../..
 import { snapshotNs, snapshots } from "../lib/snapshot-cache";
 import { itemCounts, itemEpoch, listedItem, listedItemByNumber, useBotsStore } from "./bots";
 
-type Query = Exclude<ItemsV2Request, { action: "itemsFeed" }>;
+/** `questionHistory` is read whole by its page (`hooks/use-question-history.ts`). */
+type Query = Exclude<ItemsV2Request, { action: "itemsFeed" | "questionHistory" }>;
 const pending = new Map<string, Promise<ItemsV2Reply<Query>>>();
 
 function cacheKey(device: string | null, request: Query) {
