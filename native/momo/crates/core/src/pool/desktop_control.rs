@@ -35,6 +35,21 @@ pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
         .collect()
 }
 
+/// A paired computer's merge or removal of a worker's checkout here, by the rules of this computer's own.
+pub(crate) async fn worker_worktree(method: &'static str, args: Value) -> R<Value> {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            callbacks::worker_worktree(&ctx.ok_or_else(no_desktop)?, method, &args).await
+        })
+    })
+    .await?
+}
+
+/// A worktree a paired computer makes of its own project, for the page's new task there.
+pub(crate) async fn worktree_on(device: &str, request: Value) -> R<Value> {
+    callbacks::git_there(device, "host.git.create", request).await
+}
+
 pub(crate) async fn discard_item_tree(tree: Value) -> R<Value> {
     on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move { callbacks::discard(&ctx.ok_or_else(no_desktop)?, &tree).await })

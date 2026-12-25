@@ -21,7 +21,7 @@
  * - Acks: the last event `seq` applied goes back, coalesced; the host resumes only a connection fully acknowledged.
  * - Calls made while the link is down wait for it (up to `connectWaitMs`); calls in flight when it drops fail.
  */
-import { codedError } from "../../shared/ipc-error-codes";
+import { codedError, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import type { OmpTransport } from "../../shared/omp-api";
 import type { WebClientFrame, WebFeatures, WebPermission, WebServerFrame } from "../../shared/web-protocol";
 import { WEB_PROTOCOL_VERSION } from "../../shared/web-protocol";
@@ -132,10 +132,12 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 /**
  * An error the way Electron's `invoke` rejection carries a code: `[code] message`. The host sends a `codedError`'s
- * message as thrown, marker included (`webError`), so the marker is added only when the message lacks it.
+ * message as thrown, marker included (`webError`), so the marker is added only when the message lacks it, and only for
+ * a code the page words (`ipcErrorCode`): any other (`tool_error`) says nothing a person could read, and the desktop
+ * window's transport never shows it either.
  */
 function hostError(error: { message: string; code?: string }): Error {
-	if (!error.code || error.message.startsWith(`[${error.code}]`)) return new Error(error.message);
+	if (!isIpcErrorCode(error.code) || error.message.startsWith(`[${error.code}]`)) return new Error(error.message);
 	return new Error(`[${error.code}] ${error.message}`);
 }
 

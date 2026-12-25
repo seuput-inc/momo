@@ -93,6 +93,7 @@ export function questionRows(
 	now: number,
 	t: Translate,
 	local?: LocalQuestions,
+	hostSchedules: ReadonlyMap<string, Pick<SchedulesState, "schedules" | "asking">> = new Map(),
 ): QuestionRow[] {
 	const rows: QuestionRow[] = [];
 	const localPath = local && (local.tab?.sessionPath ?? unsavedSessionKey(local.tabId));
@@ -227,23 +228,26 @@ export function questionRows(
 			bot,
 		});
 	}
-	for (const { connector, asker } of waitingAskers(schedules.schedules, schedules.asking)) {
-		const bot = state.bots.find(b => !b.device && isBotSchedule(b, connector.schedule));
-		if (!bot) continue;
-		const service = t(`bots.connectors.service.${connector.service}`);
-		rows.push({
-			key: JSON.stringify(["access", connector.schedule.id, asker.person]),
-			source: "access",
-			bot,
-			project: worktreeFolderSlug(bot.folder),
-			asker: bot.name,
-			askedAt: time(asker.at),
-			title: t("bots.needs.access", { name: asker.name, service }),
-			detail: t("bots.needs.accessDetail", { service, name: bot.name }),
-			scheduleId: connector.schedule.id,
-			service: connector.service,
-			person: asker,
-		});
+	for (const [device, held] of [[undefined, schedules] as const, ...hostSchedules]) {
+		for (const { connector, asker } of waitingAskers(held.schedules, held.asking)) {
+			const bot = state.bots.find(b => b.device === device && isBotSchedule(b, connector.schedule));
+			if (!bot) continue;
+			const service = t(`bots.connectors.service.${connector.service}`);
+			rows.push({
+				key: JSON.stringify(["access", ...(device ? [device] : []), connector.schedule.id, asker.person]),
+				source: "access",
+				bot,
+				...(device ? { device, deviceName: computers.find(c => c.device === device)?.name } : {}),
+				project: worktreeFolderSlug(bot.folder),
+				asker: bot.name,
+				askedAt: time(asker.at),
+				title: t("bots.needs.access", { name: asker.name, service }),
+				detail: t("bots.needs.accessDetail", { service, name: bot.name }),
+				scheduleId: connector.schedule.id,
+				service: connector.service,
+				person: asker,
+			});
+		}
 	}
 	return rows.sort(
 		(a, b) =>

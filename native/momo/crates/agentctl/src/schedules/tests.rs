@@ -46,14 +46,15 @@ const CORE_RUN_FIELDS: [&str; 6] = [
 ];
 
 /// A state or a journal (`pretty`) as the TypeScript would have had it: without `CORE_RUN_FIELDS`, and without the
-/// webhook routines' recent calls (`calls`), which the core added too.
+/// webhook routines' recent calls (`calls`) and what paired devices may do (`deviceEdits`, `devicePrechecks`), which the core added too.
 fn ts_view(text: &str, pretty: bool) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(text) else {
         return text.to_owned();
     };
     let mut stripped = value.as_object_mut().is_some_and(|value| {
-        let calls = value.shift_remove("calls").is_some();
-        value.shift_remove("deliveries").is_some() || calls
+        ["calls", "deliveries", "deviceEdits", "devicePrechecks"]
+            .map(|added| value.shift_remove(added).is_some())
+            .contains(&true)
     });
     if let Some(schedules) = value.get_mut("schedules").and_then(Value::as_array_mut) {
         for schedule in schedules.iter_mut().filter_map(Value::as_object_mut) {
@@ -466,6 +467,14 @@ fn does_what_the_typescript_service_did() {
         let steps: Value = serde_json::from_str(&steps.replace("<dir>", DIR)).unwrap();
         let mut journals = 0;
         for (index, step) in steps.as_array().unwrap().iter().enumerate() {
+            // The TypeScript refused a paired device every edit of a wake-up; the core keeps its session
+            // (`a_paired_device_edits_a_hosts_schedule_without_adding_what_only_the_host_sets`).
+            let refused = scenario["records"][index]["error"]
+                .as_str()
+                .unwrap_or_default();
+            if step.get("id").is_some() && refused.ends_with("own sessions are woken") {
+                continue;
+            }
             let at = format!("{name}, step {index} {step}");
             let told: Vec<Value> = scenario["launches"]
                 .as_array()
@@ -539,7 +548,7 @@ fn reads_a_journal_as_the_typescript_service_did() {
         let now = load["now"].as_i64().unwrap();
         engine.load(load["text"].as_str(), now);
         same(
-            &engine.state().to_string(),
+            &ts_view(&engine.state().to_string(), false),
             &load["state"].to_string(),
             name,
         );
@@ -673,7 +682,7 @@ fn an_old_routine_quota_answer_cannot_start_or_release_the_new_generations_run()
 }
 
 #[test]
-fn peer_bot_routines_wait_for_this_hosts_window_and_replay_keeps_the_owners_choice() {
+fn peer_bot_routines_wait_for_a_person_and_replay_keeps_their_choice() {
     use serde_json::json;
     let mut bot: crate::agentctl::journal::bots::BotRecord = serde_json::from_value(json!({
         "id":"bot-ada", "name":"Ada", "folder":"/bots/ada",
@@ -769,7 +778,18 @@ fn peer_bot_routines_wait_for_this_hosts_window_and_replay_keeps_the_owners_choi
             .is_err()
     );
     assert!(play.launches.is_empty());
-    play.engine.host_window_command(&enable, play.now).unwrap();
+    // Only turning it on starts it: a person's other request of a waiting routine is refused as anyone's.
+    let run = json!({"action":"runNow","id":id});
+    assert!(
+        play.engine
+            .person_command(&run, Some("creator"), None, play.now)
+            .is_err()
+    );
+    // A person on a paired computer turns it on, and its runs count against that computer.
+    play.engine
+        .person_command(&enable, Some("creator"), None, play.now)
+        .unwrap();
+    assert_eq!(play.engine.state()["schedules"][0]["device"], "creator");
     play.engine.install_peer_routines(&bot, play.now).unwrap();
     play.settle();
     play.relaunch(0);
@@ -781,7 +801,7 @@ fn peer_bot_routines_wait_for_this_hosts_window_and_replay_keeps_the_owners_choi
     let mut stored: Value = serde_json::from_str(&play.engine.journal()).unwrap();
     stored["schedules"][0]["peerBotRequester"] = json!({});
     play.engine.load(Some(&stored.to_string()), 0);
-    assert!(play.engine.host_window_command(&enable, 0).is_err());
+    assert!(play.engine.person_command(&enable, None, None, 0).is_err());
     assert_eq!(play.engine.state()["schedules"][0]["enabled"], false);
 }
 
@@ -837,6 +857,22 @@ async fn an_interrupted_routine_install_replays_from_both_real_journals() {
     assert_eq!(rows[0]["id"], "bot-routine-0");
     assert_eq!(rows[0]["enabled"], false);
     assert_eq!(read(&registry)[0]["peerCreate"]["routines"], json!([]));
+    // Only a paired request marked as a person's turns it on: an agent's or an older Momo's carries no mark.
+    let service = super::SERVICES.relock().get(&name).unwrap().clone();
+    let enable = |person: Value| {
+        let mut request = json!({"action":"setEnabled","id":"bot-routine-0","enabled":true});
+        if !person.is_null() {
+            request["person"] = person;
+        }
+        let params = json!({"request":request,"origin":"peer"});
+        super::apply_command(&service, 0, serde_json::from_value(params).unwrap())
+    };
+    for unmarked in [Value::Null, json!(false)] {
+        assert!(enable(unmarked).await.is_err());
+    }
+    let state = enable(json!(true)).await.unwrap();
+    assert_eq!(state["schedules"][0]["enabled"], true);
+    drop(service);
     close().close(Some(0.0)).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1076,8 +1112,8 @@ fn a_precheck_decides_the_start_and_a_repeated_no_folds_into_one_row() {
     assert!(play.engine.fire(&id, "c.ts changed", 0));
     play.settle();
     assert_eq!(play.launches.len(), 1);
-    // A paired device never sets a shell command that runs on this computer.
-    assert!(play.engine.create(&routine, Some("dev-a"), 0).is_err());
+    // The person sets one from their paired computer too.
+    assert!(play.engine.create(&routine, Some("dev-a"), 0).is_ok());
 }
 
 #[test]
@@ -1133,12 +1169,25 @@ fn a_run_that_could_not_start_is_sent_again_once_whoever_asks() {
     assert_eq!(failed["notStarted"], true);
     let run = failed["id"].as_str().unwrap().to_owned();
     let resend = serde_json::json!({"action": "resend", "runId": run});
-    // Another computer cannot spend it; this one can, once.
-    assert!(
-        play.engine
-            .command(&resend, Some("dev-a"), None, 0)
-            .is_err()
+    // A paired computer's is charged to it: over its limit nothing is spent, and a second ask sends nothing.
+    play.left = Some(0);
+    let asked = |play: &mut Play, id: &str| {
+        play.answered = None;
+        let commanded = play.engine.command(&resend, Some("dev-a"), Some(id), 0);
+        play.settle();
+        commanded
+    };
+    assert!(matches!(asked(&mut play, "one"), Ok(Commanded::Asked(_))));
+    assert_eq!(
+        play.answered.take().unwrap().unwrap_err().code,
+        "remote_limit_reached"
     );
+    assert_eq!(play.runs().len(), 1);
+    play.left = Some(1);
+    assert!(matches!(asked(&mut play, "two"), Ok(Commanded::Asked(_))));
+    assert!(play.answered.take().unwrap().is_ok());
+    assert_eq!(play.left, Some(0));
+    assert!(matches!(asked(&mut play, "three"), Ok(Commanded::Done)));
     assert!(play.run(resend.clone()).is_ok());
     assert_eq!(play.runs().len(), 2);
     let original = play
@@ -3103,4 +3152,109 @@ fn missed_item_deadlines_do_not_send_an_unguarded_note() {
             .any(|out| matches!(out, Out::Note { .. }))
     );
     assert_eq!(play.engine.state()["runs"][0]["status"], "skipped");
+}
+
+#[test]
+fn a_paired_device_edits_a_hosts_schedule_without_adding_what_only_the_host_sets() {
+    use serde_json::json;
+    let mut play = Play::new(0);
+    let hourly = || draft(json!({"kind": "interval", "minutes": 60}));
+    let mut made = hourly();
+    made["wakeSession"] = "/sessions/mine.jsonl".into();
+    made["precheck"] = "test -f /work/ready".into();
+    let id = play.engine.create(&made, None, 0).unwrap();
+    let save = |play: &mut Play, draft: &Value| {
+        let request = json!({"action": "save", "id": id, "draft": draft});
+        play.engine.command(&request, Some("dev-a"), None, 0)
+    };
+    // Its edit leaves the session it wakes and its precheck as they are, sent back or not.
+    let mut edit = hourly();
+    edit["prompt"] = "Changed".into();
+    assert!(save(&mut play, &edit).is_ok());
+    edit["wakeSession"] = "/sessions/mine.jsonl".into();
+    assert!(save(&mut play, &edit).is_ok());
+    let kept = play.engine.state()["schedules"][0].clone();
+    assert_eq!(kept["prompt"], "Changed");
+    assert_eq!(kept["wakeSession"], "/sessions/mine.jsonl");
+    assert_eq!(kept["precheck"], "test -f /work/ready");
+    // Another session it cannot name, but a bot's home chat it can.
+    let mut other = edit.clone();
+    other["wakeSession"] = "/sessions/other.jsonl".into();
+    assert!(save(&mut play, &other).is_err());
+    // A precheck it adds, changes and takes away, as on this computer.
+    let mut command = edit.clone();
+    command["precheck"] = "test -f /work/other".into();
+    assert!(save(&mut play, &command).is_ok());
+    assert_eq!(
+        play.engine.state()["schedules"][0]["precheck"],
+        "test -f /work/other"
+    );
+    command["precheck"] = "test -f /work/ready".into();
+    assert!(save(&mut play, &command).is_ok());
+    assert_eq!(play.engine.state()["devicePrechecks"], true);
+    let mut home = upkeep_home("a");
+    home.home = Some("/sessions/other.jsonl".into());
+    play.engine.sync_memory_upkeep(&[home], 0);
+    assert!(save(&mut play, &other).is_ok());
+    assert!(play.engine.create(&other, Some("dev-a"), 0).is_ok());
+
+    // Its start is charged to the device, still asks the precheck, and gives the request back on a no.
+    play.settle();
+    play.prechecks.clear();
+    let run = json!({"action": "runNow", "id": id});
+    assert!(
+        play.engine
+            .command(&run, Some("dev-a"), Some("one"), 0)
+            .is_ok()
+    );
+    play.settle();
+    assert_eq!(play.prechecks, ["test -f /work/ready"]);
+    assert_eq!(play.refunds, 1);
+    assert!(play.launches.is_empty());
+}
+
+/// Another computer's edit that takes the precheck (or thinking level) away: the save it sends makes this computer
+/// drop it, so the next start runs without asking the old command. An edit of anything else keeps both.
+#[test]
+fn a_paired_devices_removal_of_a_precheck_ends_it_on_the_host() {
+    use crate::agentctl::service::schedules::edited;
+    use crate::agentctl::service::types::ScheduleDraft;
+    use serde_json::json;
+    let mut play = Play::new(0);
+    let mut made = draft(json!({"kind": "interval", "minutes": 60}));
+    made["precheck"] = "test -f /work/ready".into();
+    made["thinking"] = "high".into();
+    let id = play.engine.create(&made, None, 0).unwrap();
+    let save = |play: &mut Play, change: fn(&mut ScheduleDraft)| {
+        let kept = play.engine.state()["schedules"][0].clone();
+        let before: ScheduleDraft = serde_json::from_value(kept).unwrap();
+        let mut after = before.clone();
+        change(&mut after);
+        let request = json!({"action": "save", "id": id, "draft": edited(&before, &after)});
+        assert!(
+            play.engine
+                .command(&request, Some("dev-a"), None, 0)
+                .is_ok()
+        );
+        play.engine.state()["schedules"][0].clone()
+    };
+    let kept = save(&mut play, |draft| draft.prompt = "Changed".into());
+    assert_eq!(kept["precheck"], "test -f /work/ready");
+    assert_eq!(kept["thinking"], "high");
+    let removed = save(&mut play, |draft| {
+        draft.precheck = None;
+        draft.thinking = None;
+    });
+    assert!(removed["precheck"].is_null(), "{removed}");
+    assert!(removed["thinking"].is_null(), "{removed}");
+    play.settle();
+    let run = json!({"action": "runNow", "id": id});
+    assert!(
+        play.engine
+            .command(&run, Some("dev-a"), Some("one"), 0)
+            .is_ok()
+    );
+    play.settle();
+    assert!(play.prechecks.is_empty(), "{:?}", play.prechecks);
+    assert_eq!(play.launches.len(), 1);
 }

@@ -38,10 +38,10 @@ import type { Bot, BotFile, BotsRequest } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
+import { openSettingsOf } from "../../lib/settings-device";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { type BotDraftFile, setBotFileDraft, unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotsStore } from "../../stores/bots";
-import { useRemoteStore } from "../../stores/remote";
 import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
@@ -67,7 +67,9 @@ import { BotAppearancePicker } from "./BotAppearancePicker";
 import { BotConnectorsSection } from "./BotConnectors";
 import { BotDecisionTrace } from "./BotDecisionTrace";
 import { BotLearning } from "./BotLearning";
+import { useBotHostName } from "./BotOwner";
 import { Automations, TidyUp } from "./BotSections";
+import { useBotAccess } from "./bot-access";
 import { RowIcon, toastFailure } from "./bot-kit";
 import { openBotDialog, openBotHome } from "./bot-launch";
 import { botPageKey, useBotFileRequest } from "./bot-page";
@@ -125,11 +127,14 @@ export function BotSettings({
 	return <BotSettingsRoot bot={bot} onDeleted={onDeleted} onPage={setPage} />;
 }
 
-function useUpdate(bot: Bot) {
+/** `after` runs once the bot's computer kept the change. */
+function useUpdate(bot: Bot, after?: () => Promise<void>) {
 	const t = useT();
 	const command = useBotsStore(s => s.command);
 	return (change: Omit<Extract<BotsRequest, { action: "update" }>, "action" | "id">) =>
-		command({ action: "update", id: bot.id, ...change }).catch(toastFailure(t("bots.settings.saveFailed")));
+		command({ action: "update", id: bot.id, ...change })
+			.then(after)
+			.catch(toastFailure(t("bots.settings.saveFailed")));
 }
 
 /** A group of the settings under its label; `gap` parts its rows (a field group is roomier). */
@@ -165,13 +170,12 @@ function SettingsRow({
 }
 
 /**
- * Which of this computer's MCP servers the bot's chats may use: every one (the default), or only the names listed.
+ * Which of its computer's MCP servers the bot's chats may use: every one (the default), or only the names listed.
  * The core keeps it (`BotRecord.host_mcp`) and every live chat drops the rest before the change is answered.
  */
-function BotHostMcp({ bot, update }: { bot: Bot; update: ReturnType<typeof useUpdate> }) {
+function BotHostMcp({ allowed, update }: { allowed: string[] | null; update: ReturnType<typeof useUpdate> }) {
 	const t = useT();
 	const [draft, setDraft] = useState("");
-	const allowed = bot.hostMcp ?? null;
 	const add = () => {
 		const name = draft.trim();
 		if (!name || allowed === null) return;
@@ -243,12 +247,14 @@ function BotSettingsRoot({
 	onPage: (page: Page) => void;
 }) {
 	const t = useT();
-	const update = useUpdate(bot);
+	const { access, failed, reload } = useBotAccess(bot);
+	const update = useUpdate(bot, reload);
 	const [name, setName] = useState(bot.name);
 	const [appearance, preview] = useOptimistic(bot, (current, patch: Partial<BotAppearance>) => ({
 		...current,
 		...patch,
 	}));
+	const hostName = useBotHostName(bot.device);
 	useEffect(() => setName(bot.name), [bot.name]);
 	return (
 		<div className="@container flex min-w-0 flex-col gap-5 p-4" data-bot-settings={bot.id}>
@@ -305,7 +311,7 @@ function BotSettingsRoot({
 				>
 					<span className="flex items-center gap-2">
 						<Laptop aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
-						{t("bots.settings.thisComputer")}
+						{bot.device ? hostName : t("bots.settings.thisComputer")}
 					</span>
 					<span
 						className="col-span-full row-start-2 min-w-0 truncate font-mono text-sc-xs text-(--sc-text-muted) select-text @md:col-span-1 @md:col-start-2 @md:row-start-1"
@@ -351,7 +357,7 @@ function BotSettingsRoot({
 					title={t("bots.learning.title")}
 					buttonProps={{ "data-bot-learning-open": "" }}
 				/>
-				{!bot.device && <TidyUp bot={bot} />}
+				<TidyUp bot={bot} />
 			</Group>
 
 			<Group label={t("bots.settings.access")}>
@@ -364,8 +370,8 @@ function BotSettingsRoot({
 								? String(bot.reach.length + 1)
 								: t("bots.access.onlyYou")
 					}
-					onClick={bot.device ? undefined : () => onPage("access")}
-					page={!bot.device}
+					onClick={() => onPage("access")}
+					page
 					title={t("bots.access.title")}
 				/>
 				<SettingsRow
@@ -379,64 +385,65 @@ function BotSettingsRoot({
 					}
 					title={t("bots.settings.skills")}
 				/>
-				{!bot.device && (
-					<>
-						<div className="flex flex-col gap-1" data-bot-skill-projects>
-							<FieldLabel>{t("bots.settings.skillProjects")}</FieldLabel>
-							{(bot.skillProjects ?? []).map(project => (
-								<SettingsRow
-									actions={
-										<IconButton
-											icon={<X />}
-											label={t("bots.settings.skillProjectRemove")}
-											onClick={() =>
-												update({
-													skillProjects: (bot.skillProjects ?? []).filter(known => known !== project),
-												})
-											}
-											size="sm"
-										/>
-									}
-									icon={FolderGit2}
-									key={project}
-									title={<PathText path={project} />}
-								/>
-							))}
-							<Button
-								className="self-start"
-								disabled={(bot.skillProjects ?? []).length >= BOT_SKILL_PROJECTS_MAX}
-								icon={<Plus />}
-								onClick={() =>
-									void pickWorkspaceDirectory({ title: t("bots.settings.skillProjectAdd") })
-										.then(folder => {
-											if (folder && !(bot.skillProjects ?? []).includes(folder))
-												update({ skillProjects: [...(bot.skillProjects ?? []), folder] });
-										})
-										.catch(() => {})
+				{access && (
+					<div className="flex flex-col gap-1" data-bot-skill-projects>
+						<FieldLabel>{t("bots.settings.skillProjects")}</FieldLabel>
+						{access.skillProjects.map(project => (
+							<SettingsRow
+								actions={
+									<IconButton
+										icon={<X />}
+										label={t("bots.settings.skillProjectRemove")}
+										onClick={() =>
+											update({
+												skillProjects: access.skillProjects.filter(known => known !== project),
+											})
+										}
+										size="sm"
+									/>
 								}
-								size="sm"
-								variant="ghost"
-							>
-								{t("bots.settings.skillProjectAdd")}
-							</Button>
-						</div>
-						<SettingsRow
-							icon={Plug}
-							onClick={() => useUiStore.getState().openSettings("tools:mcp")}
-							page
-							title={t("bots.settings.mcp")}
-						/>
-						<BotHostMcp bot={bot} update={update} />
-					</>
+								icon={FolderGit2}
+								key={project}
+								title={<PathText path={project} />}
+							/>
+						))}
+						<Button
+							className="self-start"
+							disabled={access.skillProjects.length >= BOT_SKILL_PROJECTS_MAX}
+							icon={<Plus />}
+							onClick={() =>
+								void pickWorkspaceDirectory({ title: t("bots.settings.skillProjectAdd"), device: bot.device })
+									.then(folder => {
+										if (folder && !access.skillProjects.includes(folder))
+											update({ skillProjects: [...access.skillProjects, folder] });
+									})
+									.catch(() => {})
+							}
+							size="sm"
+							variant="ghost"
+						>
+							{t("bots.settings.skillProjectAdd")}
+						</Button>
+					</div>
+				)}
+				<SettingsRow
+					icon={Plug}
+					onClick={() => void openSettingsOf(bot.device, "tools:mcp").catch(() => {})}
+					page
+					title={t("bots.settings.mcp")}
+				/>
+				{access && <BotHostMcp allowed={access.hostMcp} update={update} />}
+				{!access && failed && (
+					<p className="text-sc-md text-(--sc-text-muted)" data-bot-access-unread>
+						{t("bots.access.readFailed", { host: hostName })}
+					</p>
 				)}
 			</Group>
 
-			{!bot.device && (
-				<Group label={t("bots.settings.package")}>
-					<SettingsRow icon={FileDown} onClick={() => void exportBot(bot)} title={t("bots.settings.export")} />
-				</Group>
-			)}
-			{!bot.device && <BotConnectorsSection bot={bot} />}
+			<Group label={t("bots.settings.package")}>
+				<SettingsRow icon={FileDown} onClick={() => void exportBot(bot)} title={t("bots.settings.export")} />
+			</Group>
+			<BotConnectorsSection bot={bot} />
 			{!bot.device && !webRuntime() && <BotDecisionTrace />}
 
 			<Button
@@ -634,11 +641,15 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBa
 	);
 }
 
-/** Who can ask the bot: the owner always, and the devices paired with this computer the owner lets in (`reach`). */
+/** Who can ask the bot: the owner always, and the devices paired with its computer the owner lets in (`reach`). */
 function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 	const t = useT();
-	const update = useUpdate(bot);
-	const peers = useRemoteStore(s => s.state?.host.peers ?? []);
+	const { access, failed, reload } = useBotAccess(bot);
+	const update = useUpdate(bot, reload);
+	const hostName = useBotHostName(bot.device);
+	const peers = access?.peers ?? [];
+	// An older bot nobody chose for yet: its own computer's window makes that first choice.
+	const locked = bot.device !== undefined && access?.undecided !== false;
 	const allowed = bot.allPaired ? peers.map(peer => peer.deviceId) : bot.reach;
 	const names = allowed.map(id => peers.find(peer => peer.deviceId === id)?.name ?? id);
 	const toggle = (deviceId: string, on: boolean) =>
@@ -655,19 +666,35 @@ function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 							: t("bots.access.summary", { bot: bot.name, devices: names.join(", ") })}
 				</p>
 				{(bot.allPaired || names.length > 0) && (
-					<Button className="mt-2" onClick={() => update({ reach: [] })} size="sm" variant="ghost">
+					<Button
+						className="mt-2"
+						disabled={locked}
+						onClick={() => update({ reach: [] })}
+						size="sm"
+						variant="ghost"
+					>
 						{t("bots.access.onlyMe")}
 					</Button>
 				)}
 			</Card>
-			<SectionLabel>{t("bots.access.devices")}</SectionLabel>
-			{peers.length === 0 ? (
+			<SectionLabel>
+				{bot.device ? t("bots.access.devicesOf", { host: hostName }) : t("bots.access.devices")}
+			</SectionLabel>
+			{bot.device && access?.undecided && (
+				<Banner variant="neutral">{t("bots.access.undecided", { host: hostName })}</Banner>
+			)}
+			{!access ? (
+				failed && (
+					<p className="text-sc-sm text-(--sc-text-muted)">{t("bots.access.readFailed", { host: hostName })}</p>
+				)
+			) : peers.length === 0 ? (
 				<p className="text-sc-sm text-(--sc-text-muted)">{t("bots.access.noDevices")}</p>
 			) : (
 				peers.map(peer => (
 					<label data-check-label className="flex items-center gap-2 text-sc-sm" key={peer.deviceId}>
 						<Checkbox
 							checked={allowed.includes(peer.deviceId)}
+							disabled={locked}
 							onChange={event => toggle(peer.deviceId, event.target.checked)}
 						/>
 						<span>{peer.name}</span>

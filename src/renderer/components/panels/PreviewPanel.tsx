@@ -55,7 +55,7 @@ import {
 } from "../../../shared/preview";
 import { previewSearchUrl } from "../../../shared/preview-search";
 import { useCompactShell } from "../../hooks/use-shell-mode";
-import { hostTabCannotOpen } from "../../lib/host-ports";
+import { hostTabCannotOpen, hostTabUrl } from "../../lib/host-ports";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { latestBashPreviewUrl } from "../../lib/preview-browser";
@@ -247,19 +247,16 @@ function PreviewNoticeBanner({
 }
 
 function PreviewSurfaceMessage({
-	remoteBlocked,
 	state,
 	onReload,
 	canInstall,
 }: {
-	remoteBlocked: boolean;
 	state: PreviewState;
 	onReload: () => void;
 	/** The Preview is this computer's own, so a browser installed here is the one it runs. */
 	canInstall: boolean;
 }) {
 	const t = useT();
-	if (remoteBlocked) return <EmptyState icon={<Globe />} size="sm" title={t("panel.preview.remote")} />;
 	if (state.error?.includes(PREVIEW_BROWSER_MISSING))
 		return (
 			<div className="p-4" data-preview-browser-missing role="alert">
@@ -336,8 +333,8 @@ export function PreviewPanel() {
 	const { home, search } = usePreviewNavigationStore();
 	const addressOf = (text: string) => previewAddress(text, q => previewSearchUrl(q, search));
 	const address = addressOf(input);
-	const blocked = (url: string) => remote && hostTabCannotOpen(url);
-	const remoteBlocked = blocked(address ?? "");
+	/** A server on the paired host's own loopback, which opens here only through its stand-in. */
+	const onHost = (url: string) => remote && hostTabCannotOpen(url);
 	const [problemsOpen, setProblemsOpen] = useState(false);
 	const problemsAnchor = useRef<HTMLButtonElement>(null);
 	const [agentStarting, setAgentStarting] = useState(false);
@@ -350,15 +347,33 @@ export function PreviewPanel() {
 	const command = useCallback((request: PreviewRequest) => {
 		void window.omp.preview.command(request).catch(error => dispatch({ loading: false, error: String(error) }));
 	}, []);
+	const hostTab = remote ? (tab?.id ?? null) : null;
+	const shownFor = useLatest(hostTab);
+	const load = useCallback(
+		(url: string) => {
+			if (!hostTab || !hostTabCannotOpen(url)) return command({ action: "load", url });
+			hostTabUrl(hostTab, url).then(
+				here => {
+					if (shownFor.current !== hostTab) return;
+					setInput(here);
+					command({ action: "load", url: here });
+				},
+				(error: unknown) => {
+					if (shownFor.current === hostTab) toastError({ title: t("panel.preview.start.remoteFailed"), error });
+				},
+			);
+		},
+		[command, hostTab, shownFor, t],
+	);
 	const openUrl = (url: string) => {
 		setDevice(null);
 		setInput(url);
 		setTyping(false);
 		setInvalid(false);
-		if (!blocked(url)) command({ action: "load", url });
+		load(url);
 	};
 	const newTab = (profile?: string) =>
-		command({ action: "newTab", ...(home && !blocked(home) ? { url: home } : {}), ...(profile ? { profile } : {}) });
+		command({ action: "newTab", ...(home && !onHost(home) ? { url: home } : {}), ...(profile ? { profile } : {}) });
 
 	const suggestions = useAddressSuggestions(input, typing, openUrl);
 	const agentTab = useLatest(state.agent?.tabId ?? null);
@@ -421,8 +436,8 @@ export function PreviewPanel() {
 		lastRequested.current = requested;
 		setInput(url);
 		setInvalid(false);
-		if (!(remote && hostTabCannotOpen(url))) command({ action: "load", url });
-	}, [requested, latest, remote, tabId, command, agentTab]);
+		load(url);
+	}, [requested, latest, tabId, command, load, agentTab]);
 
 	const startUrl = useLatest(Boolean(requested ?? latest));
 	useEffect(() => {
@@ -458,12 +473,7 @@ export function PreviewPanel() {
 		agentOwner.current = owner;
 	}, [state.agent?.tabId]);
 
-	usePreviewLayout(
-		surface,
-		web,
-		visible && !device && !remoteBlocked && Boolean(state.url) && !state.error && !state.crashed,
-		command,
-	);
+	usePreviewLayout(surface, web, visible && !device && Boolean(state.url) && !state.error && !state.crashed, command);
 	useEffect(
 		() => () => {
 			if (agentTab.current) releaseAgentRelay(agentTab.current);
@@ -480,10 +490,10 @@ export function PreviewPanel() {
 		disabledReason: agentWebOnly ? tp("agent.webOnly") : undefined,
 	};
 	const runAgent = () => (agentHere ? takeOver() : void letAgentIn());
-	const externalProps = { label: tp("external"), disabled: !address || remoteBlocked };
+	const externalProps = { label: tp("external"), disabled: !address || onHost(address) };
 	const runExternal = () => address && openExternal(address);
 	const compact = useCompactShell();
-	const pageReady = Boolean(state.url) && !state.crashed && !remoteBlocked;
+	const pageReady = Boolean(state.url) && !state.crashed;
 	const zoomTo = (zoom: number) => command({ action: "zoom", zoom: clampPreviewZoom(zoom) });
 	const percent = `${Math.round(state.zoom * 100)}%`;
 	const savePdf = async () => {
@@ -516,7 +526,7 @@ export function PreviewPanel() {
 			separatorBefore: true,
 		}),
 		mi("home", "home", House, () => home && openUrl(home), {
-			disabled: !home || blocked(home),
+			disabled: !home,
 			disabledReason: home ? undefined : tp("homeUnset"),
 		}),
 		mi("hard-reload", "hardReload", RefreshCcw, cmd("hardReload"), dis),
@@ -570,13 +580,13 @@ export function PreviewPanel() {
 	];
 
 	const navButtons = [
-		["back", tp("back"), <ArrowLeft key="l" />, !state.canGoBack || remoteBlocked, "back"],
-		["forward", tp("forward"), <ArrowRight key="r" />, !state.canGoForward || remoteBlocked, "forward"],
+		["back", tp("back"), <ArrowLeft key="l" />, !state.canGoBack, "back"],
+		["forward", tp("forward"), <ArrowRight key="r" />, !state.canGoForward, "forward"],
 		[
 			"reload",
 			tp(state.loading ? "stop" : "reload"),
 			state.loading ? <Square key="s" /> : <RotateCw key="c" />,
-			!state.url || remoteBlocked,
+			!state.url,
 			state.loading ? "stop" : "reload",
 		],
 	] as const;
@@ -594,9 +604,9 @@ export function PreviewPanel() {
 					setTyping(false);
 					const url = addressOf(input);
 					setInvalid(!url);
-					if (url && !remoteBlocked) {
+					if (url) {
 						setDevice(null);
-						command({ action: "load", url });
+						load(url);
 					}
 				}}
 			>
@@ -835,13 +845,8 @@ export function PreviewPanel() {
 			<div className="relative min-h-0 flex-1" data-preview-surface ref={surface}>
 				{device ? (
 					<PreviewDeviceScreen active={visible} device={device} onClose={() => setDevice(null)} />
-				) : remoteBlocked || state.crashed || state.error ? (
-					<PreviewSurfaceMessage
-						canInstall={!web && !remote}
-						onReload={() => command({ action: "reload" })}
-						remoteBlocked={remoteBlocked}
-						state={state}
-					/>
+				) : state.crashed || state.error ? (
+					<PreviewSurfaceMessage canInstall={!web} onReload={() => command({ action: "reload" })} state={state} />
 				) : !state.url ? (
 					<PreviewStart
 						home={home}

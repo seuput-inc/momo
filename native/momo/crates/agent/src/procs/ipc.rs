@@ -122,11 +122,6 @@ pub fn ipc_resources_act(ctx: IpcContext, args: Vec<Value>) -> Handled {
     let nothing = || -> Handled { Box::pin(async { Ok(Some(failed("Nothing to do."))) }) };
     match action["kind"].as_str() {
         Some("closePty") => {
-            if page {
-                return Box::pin(async {
-                    Ok(Some(failed("Close this terminal on its host computer.")))
-                });
-            }
             let (Some(id), Some(incarnation)) =
                 (action["id"].as_str(), action["incarnation"].as_str())
             else {

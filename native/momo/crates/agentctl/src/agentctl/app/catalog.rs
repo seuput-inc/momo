@@ -198,14 +198,14 @@ pub fn shipped<P: AppPorts>() -> Registry<P> {
             .manage(Manage::Lifts(r##"the session is not lost: it can be handed back"##)),
         action("sessions.dump_bundle", "sessions", r##"Save a diagnostic bundle as a zip file and return its path: stock's /dump archive of an open session plus Momo's own diagnostics text. Anonymized by default (message contents redacted); pass anonymized:false only when the person asked for the raw transcript. Writes to path, else the Downloads folder. Needs the session open in a tab; defaults to this session."##, json!({"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":4096,"description":"Session file path (.jsonl) of an open session, from sessions.saved. Default: this session. A session the person hid from agents is refused."},"anonymized":{"type":"boolean","description":"Default true: stock's /dump anon. false: /dump all, the raw transcript."},"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Absolute path of the zip to write (.zip is added when missing). Default: the Downloads folder."}},"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sessions_dump_bundle(ctx, args))),
         action("ui.open_system_privacy", "ui", r##"Open a macOS Privacy & Security pane in System Settings (Accessibility, Screen Recording, ...). It only opens the pane: the person toggles the switch, you cannot. macOS only."##, json!({"type":"object","properties":{"pane":{"type":"string","enum":["accessibility","screen_recording","input_monitoring","automation","full_disk_access","files_and_folders","microphone","camera"]}},"required":["pane"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_ui_open_system_privacy(ctx, args))),
-        action("sidebar.projects", "sidebar", r##"The projects listed in the sidebar of the computer this session runs on (a paired host's own when it runs there): folder path, name, and whether the folder is gone; for this computer also its pin and its own name. Use the paths with the other sidebar.* actions."##, json!({"type":"object","properties":{"device":{"type":"string","minLength":1,"maxLength":200},"rows":{"type":"boolean"}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_sidebar_projects(ctx, args))),
+        action("sidebar.projects", "sidebar", r##"The projects listed in the sidebar of the computer this session runs on (a paired host's own when it runs there): folder path, name, and whether the folder is gone, its pin and its own name. Use the paths with the other sidebar.* actions."##, json!({"type":"object","properties":{"device":{"type":"string","minLength":1,"maxLength":200},"rows":{"type":"boolean"}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_sidebar_projects(ctx, args))),
         action("sidebar.add_project", "sidebar", r##"List a folder as a project in the sidebar of the computer this session runs on (the 'Add new project' / open-folder path; a folder removed before comes back). path is absolute. A linked worktree lists its main checkout."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Absolute folder path."}},"required":["path"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_add_project(ctx, args))),
         action("sidebar.remove_project", "sidebar", r##"Remove projects from the sidebar of the computer this session runs on, as the project menu's Delete does without its 'also delete saved sessions' box ticked. No folder and no session is touched; opening the folder again in Momo lists it again. path or paths must be listed by sidebar.projects: any other path is reported and left alone."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"One project folder path."},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"maxItems":50,"description":"Several project folder paths."}},"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_remove_project(ctx, args))),
-        action("sidebar.pin_project", "sidebar", r##"Pin or unpin a project in this computer's sidebar (the project menu's Pin / Unpin; pinned projects stay on top). path must be listed by sidebar.projects."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Project folder path, as sidebar.projects lists it."},"pinned":{"type":"boolean"}},"required":["path","pinned"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_pin_project(ctx, args))),
-        action("sidebar.order_projects", "sidebar", r##"Set the order of projects in this computer's sidebar (what dragging a project does): paths top first, each listed by sidebar.projects. Pinned projects stay above the rest; projects not named keep their place after these."##, json!({"type":"object","properties":{"paths":{"type":"array","items":{"type":"string","maxLength":4096},"maxItems":200}},"required":["paths"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_order_projects(ctx, args))),
-        action("sidebar.rename_project", "sidebar", r##"Give a project its own name in this computer's sidebar (the project menu's Rename; the folder keeps its name). An empty name clears it. path must be listed by sidebar.projects."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Project folder path, as sidebar.projects lists it."},"name":{"type":"string","minLength":0,"maxLength":120}},"required":["path","name"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_rename_project(ctx, args))),
-        action("sidebar.pin_session", "sidebar", r##"Pin or unpin a saved session in this computer's sidebar (the session menu's Pin / Unpin). sessionPath from sessions.saved."##, json!({"type":"object","properties":{"sessionPath":{"type":"string","minLength":1,"maxLength":4096,"description":"Session file path (.jsonl) from sessions.saved."},"pinned":{"type":"boolean"}},"required":["sessionPath","pinned"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_pin_session(ctx, args))),
-        action("sidebar.archive_sessions", "sidebar", r##"Archive or restore saved sessions in this computer's sidebar (the session menu's Archive / Restore: they leave the lists until restored; no file is touched). sessionPaths from sessions.saved."##, json!({"type":"object","properties":{"sessionPaths":{"type":"array","items":{"type":"string","maxLength":4096},"maxItems":50},"archived":{"type":"boolean"}},"required":["sessionPaths","archived"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_archive_sessions(ctx, args))),
+        action("sidebar.pin_project", "sidebar", r##"Pin or unpin a project in the sidebar of the computer this session runs on (the project menu's Pin / Unpin; pinned projects stay on top). path must be listed by sidebar.projects."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Project folder path, as sidebar.projects lists it."},"pinned":{"type":"boolean"}},"required":["path","pinned"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_pin_project(ctx, args))),
+        action("sidebar.order_projects", "sidebar", r##"Set the order of projects in the sidebar of the computer this session runs on (what dragging a project does): paths top first, each listed by sidebar.projects. Pinned projects stay above the rest; projects not named keep their place after these."##, json!({"type":"object","properties":{"paths":{"type":"array","items":{"type":"string","maxLength":4096},"maxItems":200}},"required":["paths"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_order_projects(ctx, args))),
+        action("sidebar.rename_project", "sidebar", r##"Give a project its own name in the sidebar of the computer this session runs on (the project menu's Rename; the folder keeps its name). An empty name clears it. path must be listed by sidebar.projects."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Project folder path, as sidebar.projects lists it."},"name":{"type":"string","minLength":0,"maxLength":120}},"required":["path","name"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_rename_project(ctx, args))),
+        action("sidebar.pin_session", "sidebar", r##"Pin or unpin a saved session in the sidebar of the computer this session runs on (the session menu's Pin / Unpin). sessionPath from sessions.saved."##, json!({"type":"object","properties":{"sessionPath":{"type":"string","minLength":1,"maxLength":4096,"description":"Session file path (.jsonl) from sessions.saved."},"pinned":{"type":"boolean"}},"required":["sessionPath","pinned"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_pin_session(ctx, args))),
+        action("sidebar.archive_sessions", "sidebar", r##"Archive or restore saved sessions in the sidebar of the computer this session runs on (the session menu's Archive / Restore: they leave the lists until restored; no file is touched). sessionPaths from sessions.saved."##, json!({"type":"object","properties":{"sessionPaths":{"type":"array","items":{"type":"string","maxLength":4096},"maxItems":50},"archived":{"type":"boolean"}},"required":["sessionPaths","archived"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_archive_sessions(ctx, args))),
         action("updates.status", "updates", r##"The state of Momo's own update (idle, available, downloaded, ...). host: true reads the paired host this session runs on instead of this computer."##, json!({"type":"object","properties":{"host":{"type":"boolean","description":"true: the paired host this session runs on, not this computer. Refused for a session on this computer."}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_updates_status(ctx, args))),
         action("updates.check", "updates", r##"Check for a new Momo version now (contacts the release server). host: true asks the paired host this session runs on to check its own."##, json!({"type":"object","properties":{"host":{"type":"boolean","description":"true: the paired host this session runs on, not this computer. Refused for a session on this computer."}},"additionalProperties":false}), Tier::Sensitive, |ctx, args| Box::pin(h_updates_check(ctx, args)))
             .manage(Manage::Lifts(r##"only contacts the release server; nothing is downloaded into use or applied (updates.apply asks)"##)),
@@ -1282,49 +1282,72 @@ fn not_listed_text(paths: &[String]) -> String {
     )
 }
 
-/// Pins, names, order and the archive are kept by the sidebar of the computer the window runs on, never a paired host's.
-fn this_computer_only<P: AppPorts>(ctx: &Ctx<P>) -> Result<(), Fault> {
-    if ctx.device().is_some() {
+/// A paired host keeps its own sidebar's pins, names, order and archive. The layout it shares, `None` for a session on
+/// this computer, whose window keeps them.
+async fn layout_there<P: AppPorts>(ctx: &Ctx<P>, field: &str) -> Result<Option<Value>, Fault> {
+    if ctx.device().is_none() {
+        return Ok(None);
+    }
+    let layout = read_sidebar_projects(ctx).await?["layout"].take();
+    if layout.get(field).is_none() {
         return Err(refusal(
-            "Pins, names, order and the archive belong to this computer's own sidebar; this session runs on a paired host, so the person arranges that there.",
+            "That computer's Momo cannot arrange its sidebar from here yet. Update Momo on it, then try again.",
         ));
     }
-    Ok(())
+    Ok(Some(layout))
 }
 
-/// A project of this computer's list, or a refusal naming the path.
+/// One change of the caller's paired host's own sidebar, which that host checks and keeps.
+async fn arrange_there<P: AppPorts>(ctx: &Ctx<P>, change: Value) -> Result<(), Fault> {
+    let request = json!({"action": "layout", "change": change});
+    send_sidebar_projects(ctx, ctx.device(), request)
+        .await
+        .map(drop)
+}
+
+/// A project of the list the caller's computer keeps, or a refusal naming the path.
 async fn own_sidebar_project<P: AppPorts>(ctx: &Ctx<P>, path: &str) -> Result<(), Fault> {
-    this_computer_only(ctx)?;
     if !listed_project_paths(ctx).await?.contains(path) {
         return Err(refusal(not_listed_text(&[path.to_string()])));
     }
     Ok(())
 }
 
-/// Every path is a saved session of this computer (`sessions.saved`'s list).
-async fn require_saved_sessions<P: AppPorts>(ctx: &Ctx<P>, paths: &[String]) -> Result<(), Fault> {
+/// Every path is a saved session of the caller's computer (`sessions.saved`'s list); their ids.
+async fn require_saved_sessions<P: AppPorts>(
+    ctx: &Ctx<P>,
+    paths: &[String],
+) -> Result<Vec<String>, Fault> {
+    let payload = Map::from_iter([("scope".into(), json!("global"))]);
     let saved = ctx
-        .invoke(SESSIONS_LIST, vec![json!({"scope": "global"})])
+        .invoke(SESSIONS_LIST, vec![with_caller_device(ctx, payload)])
         .await?;
-    let known: HashSet<&str> = match &saved {
-        Value::Array(rows) => rows
+    let id_of = |path: &str| {
+        let row = saved
+            .as_array()?
             .iter()
-            .map(|row| row.get("path").and_then(Value::as_str).unwrap_or(""))
-            .collect(),
-        _ => HashSet::new(),
+            .find(|row| row["path"].as_str() == Some(path))?;
+        Some(text_of(row.get("id")).to_string())
     };
-    let unknown: Vec<&str> = paths
+    let found: Vec<(&String, Option<String>)> =
+        paths.iter().map(|path| (path, id_of(path))).collect();
+    let unknown: Vec<&str> = found
         .iter()
-        .map(String::as_str)
-        .filter(|path| !known.contains(path))
+        .filter(|(_, id)| id.is_none())
+        .map(|(path, _)| path.as_str())
         .collect();
     if !unknown.is_empty() {
         return Err(refusal(format!(
-            "Not a saved session of this computer: {}. Read sessions.saved for the paths.",
+            "Not a saved session of {} computer: {}. Read sessions.saved for the paths.",
+            if ctx.device().is_some() {
+                "that"
+            } else {
+                "this"
+            },
             unknown.join(", ")
         )));
     }
-    Ok(())
+    Ok(found.into_iter().filter_map(|(_, id)| id).collect())
 }
 
 /// The rows of a list answer as text lines, `empty` when there are none.
@@ -2032,6 +2055,10 @@ async fn h_sidebar_projects<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
             .collect();
         return Ok(ActionResult::text(json!(rows).to_string()));
     }
+    let pinned = match &view {
+        Some(view) => view.pinned_projects.clone(),
+        None => string_list(state["layout"].get("pinnedGroups")),
+    };
     let rows = &projects[..projects.len().min(SIDEBAR_LIST_MAX)];
     let more = projects.len() - rows.len();
     let listed = if rows.is_empty() {
@@ -2040,19 +2067,18 @@ async fn h_sidebar_projects<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
         rows.iter()
             .map(|project| {
                 let path = text_of(project.get("path"));
-                let alias = view
-                    .as_ref()
-                    .and_then(|view| view.aliases.get(path))
-                    .filter(|alias| !alias.is_empty());
+                let alias = match &view {
+                    Some(view) => view.aliases.get(path).map(String::as_str),
+                    None => state["layout"]["groupAliases"]
+                        .get(path)
+                        .and_then(Value::as_str),
+                }
+                .filter(|alias| !alias.is_empty());
                 format!(
                     "- {path} · {}{}{}{}",
                     path_base_name(path),
                     alias.map_or(String::new(), |alias| format!(" · named \"{alias}\"")),
-                    if view.as_ref().is_some_and(|view| view
-                        .pinned_projects
-                        .iter()
-                        .any(|pinned| pinned == path))
-                    {
+                    if pinned.iter().any(|pinned| pinned == path) {
                         " · pinned"
                     } else {
                         ""
@@ -2176,15 +2202,25 @@ async fn h_sidebar_pin_project<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
     let path = arg(&args, "path");
     let pinned = args.get("pinned") == Some(&Value::Bool(true));
     own_sidebar_project(&ctx, &path).await?;
-    if ctx.sidebar_view().pinned_projects.contains(&path) == pinned {
+    let there = layout_there(&ctx, "pinnedGroups").await?;
+    let shown = match &there {
+        Some(layout) => string_list(layout.get("pinnedGroups")),
+        None => ctx.sidebar_view().pinned_projects,
+    };
+    if shown.contains(&path) == pinned {
         return Ok(ActionResult::text(format!(
             "{path} is already {}.",
             if pinned { "pinned" } else { "not pinned" }
         )));
     }
-    ctx.ui(
-        json!({"kind": "sidebar", "change": {"op": "pin-project", "path": path, "pinned": pinned}}),
-    );
+    if there.is_some() {
+        let change = json!({"op": "set-group-pinned", "cwd": path, "pinned": pinned});
+        arrange_there(&ctx, change).await?;
+    } else {
+        ctx.ui(
+            json!({"kind": "sidebar", "change": {"op": "pin-project", "path": path, "pinned": pinned}}),
+        );
+    }
     Ok(ActionResult::changed(
         format!("{} {path}.", if pinned { "Pinned" } else { "Unpinned" }),
         if pinned {
@@ -2206,7 +2242,6 @@ async fn h_sidebar_order_projects<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
     if paths.is_empty() {
         return Err(refusal("Give at least one path."));
     }
-    this_computer_only(&ctx)?;
     let listed = listed_project_paths(&ctx).await?;
     let unknown: Vec<String> = paths
         .iter()
@@ -2216,7 +2251,18 @@ async fn h_sidebar_order_projects<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
     if !unknown.is_empty() {
         return Err(refusal(not_listed_text(&unknown)));
     }
-    ctx.ui(json!({"kind": "sidebar", "change": {"op": "order-projects", "paths": paths}}));
+    if let Some(layout) = layout_there(&ctx, "groupOrder").await? {
+        // Those not named keep their order after these, as in the window.
+        let mut order = paths.clone();
+        order.extend(string_list(layout.get("groupOrder")));
+        let order: Vec<String> = unique_strings(order)
+            .into_iter()
+            .filter(|path| listed.contains(path))
+            .collect();
+        arrange_there(&ctx, json!({"op": "set-group-order", "order": order})).await?;
+    } else {
+        ctx.ui(json!({"kind": "sidebar", "change": {"op": "order-projects", "paths": paths}}));
+    }
     Ok(ActionResult::changed(
         format!("Project order set: {}.", paths.join(", ")),
         "Project order",
@@ -2229,7 +2275,17 @@ async fn h_sidebar_rename_project<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
     let path = arg(&args, "path");
     let name = arg(&args, "name").trim().to_string();
     own_sidebar_project(&ctx, &path).await?;
-    ctx.ui(json!({"kind": "sidebar", "change": {"op": "rename-project", "path": path, "name": if name.is_empty() { Value::Null } else { json!(name) }}}));
+    let alias = if name.is_empty() {
+        Value::Null
+    } else {
+        json!(name)
+    };
+    if layout_there(&ctx, "groupAliases").await?.is_some() {
+        let change = json!({"op": "set-group-alias", "cwd": path, "alias": alias});
+        arrange_there(&ctx, change).await?;
+    } else {
+        ctx.ui(json!({"kind": "sidebar", "change": {"op": "rename-project", "path": path, "name": alias}}));
+    }
     Ok(ActionResult::changed(
         if name.is_empty() {
             format!("{path} shows its folder name again.")
@@ -2249,17 +2305,26 @@ async fn h_sidebar_rename_project<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
 async fn h_sidebar_pin_session<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
     let session_path = arg(&args, "sessionPath");
     let pinned = args.get("pinned") == Some(&Value::Bool(true));
-    this_computer_only(&ctx)?;
+    let there = layout_there(&ctx, "pinnedSessions").await?;
     if pinned {
         require_saved_sessions(&ctx, std::slice::from_ref(&session_path)).await?;
     }
-    if ctx.sidebar_view().pinned_sessions.contains(&session_path) == pinned {
+    let shown = match &there {
+        Some(layout) => string_list(layout.get("pinnedSessions")),
+        None => ctx.sidebar_view().pinned_sessions,
+    };
+    if shown.contains(&session_path) == pinned {
         return Ok(ActionResult::text(format!(
             "{session_path} is already {}.",
             if pinned { "pinned" } else { "not pinned" }
         )));
     }
-    ctx.ui(json!({"kind": "sidebar", "change": {"op": "pin-session", "sessionPath": session_path, "pinned": pinned}}));
+    if there.is_some() {
+        let change = json!({"op": "set-session-pinned", "path": session_path, "pinned": pinned});
+        arrange_there(&ctx, change).await?;
+    } else {
+        ctx.ui(json!({"kind": "sidebar", "change": {"op": "pin-session", "sessionPath": session_path, "pinned": pinned}}));
+    }
     Ok(ActionResult::changed(
         format!(
             "{} {session_path}.",
@@ -2285,9 +2350,13 @@ async fn h_sidebar_archive_sessions<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Don
     if session_paths.is_empty() {
         return Err(refusal("Give at least one session path."));
     }
-    this_computer_only(&ctx)?;
-    require_saved_sessions(&ctx, &session_paths).await?;
-    ctx.ui(json!({"kind": "sidebar", "change": {"op": "archive-sessions", "sessionPaths": session_paths, "archived": archived}}));
+    let ids = require_saved_sessions(&ctx, &session_paths).await?;
+    if layout_there(&ctx, "archivedSessions").await?.is_some() {
+        let change = json!({"op": "set-sessions-archived", "ids": ids, "archived": archived});
+        arrange_there(&ctx, change).await?;
+    } else {
+        ctx.ui(json!({"kind": "sidebar", "change": {"op": "archive-sessions", "sessionPaths": session_paths, "archived": archived}}));
+    }
     let count = session_paths.len();
     Ok(ActionResult::changed(
         format!(

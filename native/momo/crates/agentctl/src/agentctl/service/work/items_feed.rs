@@ -512,15 +512,11 @@ fn decorate_rows(
 }
 
 fn is_bot_schedule(bot: &BotRecord, schedule: &Schedule) -> bool {
-    if schedule.device.is_some() {
-        return false;
-    }
-    if schedule.draft.cwd == bot.folder {
-        return true;
-    }
-    schedule.draft.wake_session.as_deref().is_some_and(|wake| {
+    let wakes = schedule.draft.wake_session.as_deref().is_some_and(|wake| {
         bot.home.as_deref() == Some(wake) || bot.sessions.iter().any(|chat| chat == wake)
-    })
+    });
+    // A paired device's fresh run in the folder is that device's; one that wakes the bot's chat is the bot's.
+    wakes || (schedule.device.is_none() && schedule.draft.cwd == bot.folder)
 }
 
 fn is_watch_event(event: &ScheduleEvent, has_deadline: bool) -> bool {

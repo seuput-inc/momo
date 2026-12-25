@@ -4,7 +4,7 @@ use serde_json::json;
 
 fn draft() -> Value {
     json!({"name":"task","prompt":"check","cwd":"/work","model":null,"autoApprove":false,"enabled":true,
-        "frequency":{"kind":"daily","time":"09:00","days":[1]}})
+        "frequency":{"kind":"daily","time":"09:00","days":[1]},"precheck":"test -f ready"})
 }
 
 #[test]
@@ -25,7 +25,10 @@ fn host_projects_create_and_save_before_main_and_preserves_the_envelope() {
             "/params/request/draft"
         };
         let raw = frame.pointer_mut(path).unwrap();
-        raw["wakeSession"] = json!("local");
+        raw["resultsTo"] = json!({"kind":"session","session":"local"});
+        if method.ends_with("create") {
+            raw["wakeSession"] = json!("local");
+        }
         raw["frequency"]["extra"] = true.into();
         frame["params"]["extra"] = true.into();
         let mut bytes = serde_json::to_vec(&frame).unwrap();
@@ -47,6 +50,21 @@ fn host_projects_create_and_save_before_main_and_preserves_the_envelope() {
         serde_json::from_slice::<Value>(&invalid).unwrap()["params"],
         Value::Null
     );
+}
+
+/// A precheck or thinking level taken away reaches the host as null; one the save does not name stays unnamed.
+#[test]
+fn a_removed_field_of_a_draft_crosses_as_null() {
+    let save = |draft: &Value| {
+        let request = json!({"request":{"action":"save","id":"s","draft":draft}});
+        Method::Command.params(&request).unwrap()["request"]["draft"].clone()
+    };
+    let mut removed = draft();
+    removed["precheck"] = Value::Null;
+    removed["thinking"] = Value::Null;
+    assert_eq!(save(&removed), removed);
+    removed.as_object_mut().unwrap().remove("precheck");
+    assert!(save(&removed).get("precheck").is_none());
 }
 
 #[test]
@@ -199,11 +217,13 @@ fn state_replies_creations_and_notices_use_the_same_projection() {
     let mut schedule = draft();
     schedule["id"] = "s".into();
     schedule["createdAt"] = "now".into();
+    schedule["wakeSession"] = "/bots/ada/home.jsonl".into();
     schedule["fired"] = json!({"run":"r","at":"now","outcome":"event_matched"});
     let run = json!({"id":"r","scheduleId":"s","startedAt":"now","endedAt":null,"trigger":"event",
         "status":"running","exitCode":null,"error":null,"asked":["why"],"usage":{"input":1,"output":0,"cost":0.1,"cacheRead":0,"cacheWrite":0}});
     let state = json!({"paused":false,"schedules":[schedule],"runs":[run],"nextRuns":{"s":null},
-        "calls":{"s":[{"id":"c","at":"","verdict":"off","sample":true}]}});
+        "calls":{"s":[{"id":"c","at":"","verdict":"off","sample":true}]},
+        "asking":{"s":[{"person":"U1","name":"Kim","place":"C1","at":"now"}]},"deviceEdits":true,"devicePrechecks":true});
     let duplicate = br#"{"data":{"paused":false,"schedules":[],"runs":[],"nextRuns":{"s":1,"\u0073":null,"__proto__":false}}}"#;
     assert_eq!(
         notices::schedules(duplicate).unwrap()["nextRuns"],
@@ -221,7 +241,8 @@ fn state_replies_creations_and_notices_use_the_same_projection() {
         );
     };
     let mut extra = state.clone();
-    extra["schedules"][0]["wakeSession"] = "local".into();
+    extra["schedules"][0]["resultsTo"] = json!({"kind":"session","session":"local"});
+    extra["threads"] = json!({});
     extra["runs"][0]["usage"]["other"] = false.into();
     check(&extra, Some(state.clone()));
     for (path, val) in [

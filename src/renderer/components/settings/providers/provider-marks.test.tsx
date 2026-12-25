@@ -4,12 +4,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { INSTALLED_OMP_ROOT, readStockFacts } from "../../../../../scripts/omp-bump/dictionaries";
 import { ModelLabel } from "../ModelLabel";
+import { loadMoreMarks, markArt } from "./mark-art";
+import { MORE_MARKS } from "./more-marks";
 import { ProviderMark } from "./ProviderMark";
 import {
 	FALLBACK_PROVIDER_IDS,
-	MARK_SOURCES,
+	FIRST_MARKS,
 	type MarkId,
-	markArt,
 	PROVIDER_BRANDS,
 	providerBrand,
 	sortProvidersByName,
@@ -190,14 +191,25 @@ describe("provider marks", () => {
 		]);
 	});
 
-	it("uses every vendored mark at least once and parses each into paths", () => {
+	it("keeps the place of a mark that loads later, then draws it", async () => {
+		const html = () => renderToStaticMarkup(<ProviderMark provider={{ id: "ollama", name: "Ollama" }} />);
+		expect(html()).toContain('data-provider-mark="ollama"');
+		expect(html()).not.toContain("<path");
+		await loadMoreMarks();
+		expect(html()).toContain("<path");
+	});
+
+	it("uses every vendored mark at least once and parses each into paths", async () => {
+		await loadMoreMarks();
+		const sources: Record<string, string> = { ...FIRST_MARKS, ...MORE_MARKS };
 		const used = new Set<MarkId>(Object.values(PROVIDER_BRANDS).map(brand => brand.mark));
-		for (const mark of Object.keys(MARK_SOURCES) as MarkId[]) {
+		for (const mark of Object.keys(sources) as MarkId[]) {
 			expect(used.has(mark), `${mark} is vendored but no provider uses it`).toBe(true);
 			const art = markArt(mark);
+			if (!art) throw new Error(`${mark} has no symbol`);
 			expect(art.viewBox, mark).toBe("0 0 24 24");
 			expect(art.paths.length, mark).toBeGreaterThan(0);
-			expect(MARK_SOURCES[mark], mark).toContain('fill="currentColor"');
+			expect(sources[mark], mark).toContain('fill="currentColor"');
 		}
 	});
 

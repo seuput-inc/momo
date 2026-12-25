@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::OnceCell;
 
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Registry, Scope};
+use crate::server::{Fault, Registry, Scope};
 
 pub(crate) enum PoolRequest {
     MemoryTabs,
@@ -87,7 +87,33 @@ pub(crate) fn read(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-pub(super) fn act(ctx: IpcContext, args: Vec<Value>) -> Handled {
+/// An action on a paired computer's row runs there: its processes, tabs and terminals are its own. Null from it never
+/// reads as done.
+async fn there(host: &str, method: &str, params: Value) -> Result<Value, Fault> {
+    // Ending a session's processes may take 30 seconds on the host.
+    momo_remote::remote::devices::host_call::request(host, method, params, Some(40_000))
+        .await
+        .map_err(|fault| match fault.code.as_ref() {
+            "unsupported" => Fault::new(
+                "remote",
+                "That computer's Momo cannot do this yet. Update Momo on it, then try again.",
+            ),
+            _ => fault,
+        })
+}
+
+pub(crate) fn act(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    if let Some(host) = momo_remote::remote::devices::machine::device(args.get(1)) {
+        let (host, action) = (host.to_owned(), args[0].clone());
+        return Box::pin(async move {
+            let done = there(&host, "host.resources.act", json!({"action":action})).await;
+            Ok(Some(match done {
+                Ok(report) if report["kind"].is_string() => report,
+                Ok(_) => json!({"kind":"failed","message":"The paired computer did not answer."}),
+                Err(err) => json!({"kind":"failed","message":err.message}),
+            }))
+        });
+    }
     if let Some(action) = args.first()
         && action["kind"] == "sleep"
         && let Some(path) = action["path"].as_str().filter(|s| !s.is_empty())
@@ -106,8 +132,14 @@ pub(super) fn act(ctx: IpcContext, args: Vec<Value>) -> Handled {
     crate::procs::ipc::ipc_resources_act(ctx, args)
 }
 
-pub(super) fn give_back(_: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) fn give_back(_: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
+        if let Some(host) = momo_remote::remote::devices::machine::device(args.get(1)) {
+            let params = json!({"tabId":args[0]});
+            return there(host, "host.resources.giveBack", params)
+                .await
+                .map(Some);
+        }
         let Some(tab) = args.first().and_then(Value::as_str) else {
             return Ok(Some(json!("busy")));
         };

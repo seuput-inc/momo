@@ -1,6 +1,6 @@
 /**
  * Import from another app (Orca's `ImportBotDialog.tsx`, `ImportBotSourceList.tsx:59-110`, `bot-import.ts:1-129`):
- * the bots of OpenClaw, Hermes and OpenBot found on this computer, or "Another app…", whose bot first saves itself as
+ * the bots of OpenClaw, Hermes and OpenBot found on this computer or a paired one, or "Another app…", whose bot first saves itself as
  * files (the prompt to paste, copied here) and whose folder the owner then picks. Create makes a new bot whose first
  * turn reads that folder and sets itself up from it: no parser, the bot reads the files. Keys and logins stay behind.
  * "From a bot file" reads an Momo bot package (`sharing/bot-package-archive.ts`, `BOT_PACKAGE_SUFFIX`) and makes
@@ -10,9 +10,11 @@ import { ArrowRight, FileUp, FolderOpen, PackageOpen } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import type { BotImportSource } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
+import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { useBotsStore } from "../../stores/bots";
+import { usePairedHosts } from "../../stores/remote";
 import { toast } from "../../stores/toast";
-import { Button, CopyButton, Input, PathText, Radio, Spinner } from "../common";
+import { Button, CopyButton, Input, PathText, Radio, Select, Spinner } from "../common";
 import { BotAvatar } from "./BotAvatar";
 import { ChoiceLabel, FormDialog, failureText, RowIcon, useFormAction } from "./bot-kit";
 import { type BotImportPick, createBot } from "./bot-launch";
@@ -27,8 +29,11 @@ const IMPORT_EXPORT_PROMPT =
 export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 	const t = useT();
 	const group = useId();
-	const bots = useBotsStore(s => s.state.bots).filter(bot => !bot.device);
+	const hosts = usePairedHosts().filter(host => host.state === "online");
+	const [device, setDevice] = useState<string>();
+	const bots = useBotsStore(s => s.state.bots).filter(bot => bot.device === device);
 	const command = useBotsStore(s => s.command);
+	const hostName = hosts.find(host => host.deviceId === device)?.name;
 	const [sources, setSources] = useState<BotImportSource[] | null>(null);
 	const [picked, setPicked] = useState<string | null>(null);
 	const [otherFolder, setOtherFolder] = useState("");
@@ -36,9 +41,13 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 	const { busy, error, setError, run } = useFormAction();
 
 	useEffect(() => {
+		let live = true;
+		setSources(null);
+		setPicked(null);
 		window.omp.bots
-			.importSources()
+			.importSources(device)
 			.then(found => {
+				if (!live) return;
 				setSources(found.sources);
 				const first = found.sources[0];
 				if (first) {
@@ -46,16 +55,20 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 					setName(
 						freeBotName(
 							first.name,
-							useBotsStore.getState().state.bots.filter(bot => !bot.device),
+							useBotsStore.getState().state.bots.filter(bot => bot.device === device),
 						),
 					);
 				} else setPicked(OTHER);
 			})
 			.catch(() => {
+				if (!live) return;
 				setSources([]);
 				setPicked(OTHER);
 			});
-	}, []);
+		return () => {
+			live = false;
+		};
+	}, [device]);
 
 	const source: BotImportPick | null =
 		picked === OTHER
@@ -67,7 +80,7 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 	const submit = () => {
 		if (!source || !name.trim()) return;
 		void run(async () => {
-			await createBot({ name, importFrom: source });
+			await createBot({ name, importFrom: source, ...(device ? { device } : {}) });
 			onClose();
 		});
 	};
@@ -79,7 +92,7 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 			selectionId => {
 				if (selectionId)
 					void run(async () => {
-						await command({ action: "importPackage", selectionId });
+						await command({ action: "importPackage", selectionId, ...(device ? { device } : {}) });
 						toast({ variant: "success", message: t("bots.import.fileDone") });
 						onClose();
 					});
@@ -105,12 +118,27 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 				<ArrowRight className="size-(--sc-icon-md) text-(--sc-text-muted)" />
 				<BotAvatar bot={{ name: name || "?" }} size={40} />
 			</div>
+			{hosts.length > 0 && (
+				<Select
+					disabled={busy}
+					label={t("bots.import.on")}
+					onChange={event => {
+						setDevice(event.target.value || undefined);
+						setOtherFolder("");
+					}}
+					options={[
+						{ value: "", label: t("bots.settings.thisComputer") },
+						...hosts.map(host => ({ value: host.deviceId, label: host.name })),
+					]}
+					value={device ?? ""}
+				/>
+			)}
 			<fieldset className="flex flex-col gap-1">
 				<legend className="mb-1 text-sc-sm font-medium text-(--sc-text)">
 					{sources === null ? (
 						<span className="inline-flex items-center gap-2">
 							<Spinner size="sm" />
-							{t("bots.import.looking")}
+							{hostName ? t("bots.import.lookingOn", { device: hostName }) : t("bots.import.looking")}
 						</span>
 					) : (
 						t("bots.import.found", { count: sources.length })
@@ -171,11 +199,9 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 						<Button
 							icon={<FolderOpen />}
 							onClick={() => {
-								window.omp.system
-									.showOpenDialog([], { directory: true })
-									.then(paths => {
-										const first = Array.isArray(paths) ? paths[0] : undefined;
-										if (typeof first === "string") setOtherFolder(first);
+								pickWorkspaceDirectory(device ? { device } : undefined)
+									.then(folder => {
+										if (folder) setOtherFolder(folder);
 									})
 									.catch(() => {});
 							}}

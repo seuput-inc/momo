@@ -209,6 +209,11 @@ pub fn read(file: std::fs::File) -> R<Package> {
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         return fail("The selected file is no bot package.");
     };
+    parse(value)
+}
+
+/// A package from a file or a paired computer, every part checked before anything is made of it.
+pub fn parse(value: Value) -> R<Package> {
     if value.get("format").and_then(Value::as_str) != Some(FORMAT) {
         return fail("The selected file is no bot package.");
     }

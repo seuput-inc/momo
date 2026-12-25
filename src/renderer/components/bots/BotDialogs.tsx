@@ -42,7 +42,15 @@ export function BotDialogs() {
 		case "delete":
 			return <DeleteBotDialog dialog={dialog} key={dialog.bot.id} onClose={close} />;
 		case "hand":
-			return <HandToBotDialog key="hand" onClose={close} tabId={dialog.tabId} title={dialog.title} />;
+			return (
+				<HandToBotDialog
+					device={dialog.device}
+					key="hand"
+					onClose={close}
+					tabId={dialog.tabId}
+					title={dialog.title}
+				/>
+			);
 		case "group":
 			return <GroupDialog key={`group:${dialog.room ?? ""}`} onClose={close} room={roomByKey(rooms, dialog.room)} />;
 	}

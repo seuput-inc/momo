@@ -6,6 +6,7 @@
  */
 import { focusedTabDevice } from "../stores/remote";
 import { type SessionTab, useTabsStore } from "../stores/tabs";
+import { useUiStore } from "../stores/ui";
 
 /** The id of this computer's pill; a paired host's is its `deviceId`. */
 export const LOCAL_DEVICE = "local";
@@ -44,4 +45,10 @@ export async function showSettingsOf(device: string | undefined): Promise<void> 
 	} finally {
 		switching = false;
 	}
+}
+
+/** Opens Settings at `section` with `device`'s own settings shown (undefined = this computer). */
+export async function openSettingsOf(device: string | undefined, section: string): Promise<void> {
+	await showSettingsOf(device);
+	useUiStore.getState().openSettings(section);
 }

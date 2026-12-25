@@ -1,6 +1,7 @@
 import { MessageCircleQuestion } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { BtwHistoryRecord, BtwHistoryTurn, RpcBtwFrame } from "../../../shared/rpc-types";
+import { errorDetail } from "../../lib/error-detail";
 import { copyText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { MarkdownRenderer } from "../../lib/markdown";
@@ -78,7 +79,7 @@ export function BtwDialog() {
 			pending.current.clear();
 			setRecord(adopted ?? null);
 		} catch (cause) {
-			if (generation.current === version) setError(String(cause));
+			if (generation.current === version) setError(errorDetail(cause));
 		} finally {
 			if (generation.current === version) setStarting(false);
 		}

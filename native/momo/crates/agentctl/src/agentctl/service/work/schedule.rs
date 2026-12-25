@@ -3,6 +3,7 @@
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::js::len16;
+use super::super::schedules::ScheduleSource;
 use super::super::text::{SESSION_PREFIX_MIN, schedule_runs_text, schedule_state, webhook_line};
 use super::super::types::{
     ControlDevice, ControlTab, ScheduleArgs, ScheduleDraft, ScheduleEvent, ScheduleFrequency,
@@ -21,18 +22,15 @@ pub(super) fn is_absolute(path: &str) -> bool {
 }
 
 /// `precheck`: None when the call names none, `Some(None)` when it names an empty one (an update removing it).
-fn precheck_of(args: &ScheduleArgs, device: Option<&ControlDevice>) -> R<Option<Option<String>>> {
+async fn precheck_of(
+    args: &ScheduleArgs,
+    source: &ScheduleSource<'_>,
+) -> R<Option<Option<String>>> {
     let Some(command) = args.precheck.as_deref().map(str::trim) else {
         return Ok(None);
     };
-    if command.is_empty() {
-        return Ok(Some(None));
-    }
-    // The core refuses a device's precheck too: a command on another computer is that computer's owner's to allow.
-    if device.is_some() {
-        return fail("precheck works only for this computer's own schedules.");
-    }
-    Ok(Some(Some(command.to_owned())))
+    source.takes_precheck().await?;
+    Ok(Some(Some(command.to_owned()).filter(|c| !c.is_empty())))
 }
 
 /// `results_to`: where a fresh run's answer goes (this session as a note).
@@ -229,17 +227,21 @@ impl AgentControl {
                     // Empty removes a thinking level; absent keeps it.
                     let thinking = args.thinking.clone();
                     let worktree = args.worktree;
-                    let precheck = precheck_of(&args, device.as_ref())?;
+                    let precheck = precheck_of(&args, &source).await?;
                     let results_to = results_to_of(caller, &args, device.as_ref())?;
-                    // A precheck is a command this computer runs: the user allows each one, whatever else is allowed.
+                    // A precheck is a command the schedule's computer runs: the user allows each one, whatever else is allowed.
                     if let Some(Some(command)) = &precheck {
                         let shown = row
                             .name
                             .strip_prefix(AGENT_SCHEDULE_PREFIX)
                             .unwrap_or(&row.name);
                         let when = describe_frequency(&row.frequency);
+                        let folder = match &device {
+                            Some(device) => format!("{} ({})", row.cwd, device.name),
+                            None => row.cwd.clone(),
+                        };
                         if !self
-                            .confirm_schedule(caller, shown, &when, &row.cwd, Some(command))
+                            .confirm_schedule(caller, shown, &when, &folder, Some(command))
                             .await?
                         {
                             return Ok(
@@ -363,7 +365,7 @@ impl AgentControl {
             "{AGENT_SCHEDULE_PREFIX}{}",
             args.name.as_deref().unwrap_or("")
         );
-        let precheck = precheck_of(&args, device.as_ref())?.flatten();
+        let precheck = precheck_of(&args, &source).await?.flatten();
         let results_to = results_to_of(caller, &args, device.as_ref())?;
         // A bot's own fresh-run automation answers in its home chat, which draws the answer as a run result card
         // (Orca's `bot-automation-result-note.ts`), unless the bot named where its answer goes.

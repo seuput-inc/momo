@@ -355,6 +355,22 @@ describe("WsTransport", () => {
 		await expect(coded).rejects.toThrow(/^\[invalid_session_path\] Invalid session path$/);
 	});
 
+	it("shows a refusal without a code the page has no words for", async () => {
+		const { transport, last } = setup();
+		transport.start();
+		await settle();
+		last().serve(HELLO());
+		const failed = transport.invoke("bots:command", {});
+		const [frame] = last().framesOf("inv");
+		last().serve({
+			t: "res",
+			id: frame?.id ?? 0,
+			ok: false,
+			e: { message: "No such item", code: "tool_error" as never },
+		});
+		await expect(failed).rejects.toThrow(/^No such item$/);
+	});
+
 	it("two pages of one device do not identify their first invokes by their shared reply counter", async () => {
 		const pages = [setup(), setup()];
 		for (const { transport } of pages) transport.start();

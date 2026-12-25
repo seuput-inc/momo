@@ -1582,8 +1582,8 @@ impl Host {
         session: Option<&str>,
     ) -> R<Option<SafeRemoval>> {
         let mut args = json!({ "worktree": worktree, "device": device });
-        // The desktop's exit receipt is keyed by saved session, not by the now absent tab.
-        if self.native_services() && device.is_none() {
+        // The exit receipt of the computer it ran on is keyed by saved session, not by the now absent tab.
+        if self.native_services() {
             args["session"] = json!(session);
         }
         self.ask("removeSafeWorktree", args).await

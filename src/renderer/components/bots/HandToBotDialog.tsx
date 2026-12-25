@@ -14,11 +14,22 @@ import { openBotDialog } from "./bot-launch";
 
 const NEW = "new";
 
-export function HandToBotDialog({ tabId, title, onClose }: { tabId: string; title: string; onClose: () => void }) {
+export function HandToBotDialog({
+	tabId,
+	title,
+	device,
+	onClose,
+}: {
+	/** The session's tab here; on a paired computer (`device`), its file there. */
+	tabId: string;
+	title: string;
+	device?: string;
+	onClose: () => void;
+}) {
 	const t = useT();
 	const group = useId();
-	// This computer's bots only: handing a session to another computer's bot (R91) waits for cross-device handoff.
-	const bots = useBotsStore(s => s.state.bots).filter(bot => !bot.device);
+	// The session's own computer's bots: a bot opens and reads its sessions where it lives.
+	const bots = useBotsStore(s => s.state.bots).filter(bot => bot.device === device);
 	const command = useBotsStore(s => s.command);
 	const ready = bots.filter(bot => !bot.paused && bot.home);
 	const [picked, setPicked] = useState<string>(ready[0]?.id ?? NEW);
@@ -27,7 +38,11 @@ export function HandToBotDialog({ tabId, title, onClose }: { tabId: string; titl
 	const message = text.trim() || t("bots.hand.defaultText", { title });
 	const submit = () => {
 		if (busy) return;
-		if (picked === NEW) openBotDialog({ kind: "new", draft: { handOver: { tabId, title, text: message } } });
+		if (picked === NEW)
+			openBotDialog({
+				kind: "new",
+				draft: { handOver: { tabId, title, text: message, ...(device ? { device } : {}) } },
+			});
 		else
 			void run(async () => {
 				await command({ action: "handTo", id: picked, session: tabId, text: message });

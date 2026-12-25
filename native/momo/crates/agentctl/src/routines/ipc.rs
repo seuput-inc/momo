@@ -27,8 +27,13 @@ pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .schedule_reservation_id
             .as_ref()
             .filter(|id| !id.is_empty());
+        let person = ctx.caller.desktop_window().is_some() || ctx.caller.conn_id.is_some();
         if let Some(device) = crate::remote::devices::machine::device(args.get(1)) {
             let mut params = json!({"request": request});
+            if request["action"] == "setEnabled" {
+                // Agents never reach this channel. The host turns a template routine on first for a person only.
+                params["request"]["person"] = json!(person);
+            }
             if let Some(id) = reservation {
                 params["requestId"] = json!(id);
             }
@@ -42,21 +47,16 @@ pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .map(Some);
         }
         let dir = profile_dir(&ctx, "Scheduled runs")?;
-        crate::schedules::local_command(
-            dir,
-            request.clone(),
-            ctx.caller.desktop_window().is_some(),
-            reservation.cloned(),
-        )
-        .await
-        .map(Some)
-        .map_err(|f| {
-            if f.code == "remote_limit_reached" {
-                f.marked()
-            } else {
-                f
-            }
-        })
+        crate::schedules::local_command(dir, request.clone(), person, reservation.cloned())
+            .await
+            .map(Some)
+            .map_err(|f| {
+                if f.code == "remote_limit_reached" {
+                    f.marked()
+                } else {
+                    f
+                }
+            })
     })
 }
 
@@ -165,7 +165,12 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
                     .as_str()
                     .filter(|_| request.get("file").is_none())
                     .ok_or_else(again)?;
-                request = json!({"action": "importPackage", "selectionId": selection, "caller": owner.ok_or_else(again)?});
+                let mut import = json!({"action": "importPackage", "selectionId": selection, "caller": owner.ok_or_else(again)?});
+                // The paired computer the bot is made on; absent, this one.
+                if let Some(device) = request.get("device") {
+                    import["device"] = device.clone();
+                }
+                request = import;
             }
             Some("create") if !native && request.get("folder").is_some() => {
                 return Err(Fault::invalid_params(
@@ -298,7 +303,7 @@ fn profile_dir<'a>(ctx: &'a IpcContext, what: &str) -> Result<&'a Path, Fault> {
     })
 }
 
-/// `bot-connectors:command(request)`. `open` opens Google's sign-in page in the person's browser (the shell's, which
+/// `bot-connectors:command(request, device?)`. `open` opens Google's sign-in page in the person's browser (the shell's, which
 /// only `momo-core` reaches: `ipc/bot_connectors.rs`).
 pub fn ipc_bot_connectors_command_with(
     ctx: IpcContext,
@@ -309,11 +314,36 @@ pub fn ipc_bot_connectors_command_with(
     Box::pin(async move {
         let user_data = profile_dir(&ctx, "Bot connectors")?;
         let native = ctx.caller.desktop_window().is_some();
+        let device = crate::remote::devices::machine::device(args.get(1)).map(str::to_owned);
         let request = args.into_iter().next().unwrap_or(Value::Null);
         // Linear imports a text key. Slack and Google import JSON.
         let json_file = request["action"] != "importLinear";
         let wc = ctx.caller.window.unwrap_or_default();
         let pick = move || pick(wc, json_file);
+        if let Some(device) = device {
+            let chosen = accounts::bot_connectors::for_paired(&request, native, pick, open).await?;
+            // Cancelled: the page keeps what it shows.
+            let Some(chosen) = chosen else {
+                return Ok(Some(Value::Null));
+            };
+            // Slack or Linear checks the credential from that computer before it answers.
+            let kept = crate::remote::devices::host_call::request(
+                &device,
+                "host.botConnectors.import",
+                chosen,
+                Some(60_000),
+            );
+            return kept.await.map(Some).map_err(|fault| {
+                if fault.code == "unsupported" {
+                    Fault::new(
+                        "remote",
+                        "That computer's Momo cannot do this yet. Update Momo on it, then try again.",
+                    )
+                } else {
+                    fault
+                }
+            });
+        }
         accounts::bot_connectors::command(user_data, &request, native, pick, open)
             .await
             .map(Some)

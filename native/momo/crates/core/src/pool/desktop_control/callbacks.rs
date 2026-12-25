@@ -534,17 +534,20 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
                 .await?,
             );
         }
-        "mergeBranch" | "removeSafeWorktree" if args["device"].is_null() => {
-            if let Some(path) = args["session"].as_str() {
-                pool::windows_lifecycle::exited(DESKTOP, path, None).await?;
-            }
-            return pool::desktop_gui::repository::worker_worktree(ctx, method, args).await;
+        "mergeBranch" | "removeSafeWorktree" => {
+            return match args["device"].as_str() {
+                Some(device) => worktree_there(device, method, args).await,
+                None => worker_worktree(ctx, method, args).await,
+            };
         }
         "reclaimWorktree" => {
             return pool::desktop_gui::repository::reclaim(ctx, args).await;
         }
-        "discardWorktree" if args["device"].is_null() => {
-            return discard(ctx, &args["worktree"]).await;
+        "discardWorktree" => {
+            return match args["device"].as_str() {
+                Some(device) => worktree_there(device, method, args).await,
+                None => discard(ctx, &args["worktree"]).await,
+            };
         }
         "spawnBackend" => {
             return Ok(json!(
@@ -645,6 +648,16 @@ fn success(mut reply: Value) -> R<Value> {
     Ok(reply["data"].take())
 }
 
+/// A worktree of the project at `base` on the paired computer `host`, for a session this computer opens there.
+async fn tree_there(host: &str, base: &str, tree: &Value, slug: &str) -> R<Value> {
+    let (prefix, name) = split_branch(tree["branch"].as_str(), slug);
+    let input = json!({"baseCwd":base,"name":name,"branchPrefix":prefix,"baseRef":tree["base"]});
+    let made = git_there(host, "host.git.create", input).await?;
+    let binding: crate::git::branches::WorktreeRef =
+        serde_json::from_value(made).map_err(Fault::invalid_params)?;
+    Ok(json!({"name":name,"path":binding.path,"branch":binding.branch,"baseCwd":binding.base_cwd}))
+}
+
 fn backend(ctx: &Ctx, caller: &str) -> R<crate::agent::BackendId> {
     if runtime::is_outside(caller) {
         return Ok(crate::agent::BackendId::Omp);
@@ -730,10 +743,18 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     let opener =
         (!runtime::is_outside(caller) && request["join"] != true).then(|| caller.to_owned());
     if request["sessionPath"].is_string() || device.is_some() && effect.is_none() {
-        if request["itemOpen"].is_object() || request["worktree"].is_object() {
-            return Err(unsupported("a worktree without a new managed worker"));
-        }
         let path = request["sessionPath"].as_str();
+        if request["itemOpen"].is_object() || path.is_some() && request["worktree"].is_object() {
+            return Err(unsupported("a worktree for a saved session"));
+        }
+        // Its computer makes the checkout, seeds it and runs its setup before the session starts in it.
+        let made = match (device, request.get("worktree").filter(|t| t.is_object())) {
+            (Some(host), Some(tree)) => {
+                let base = folder.as_deref().ok_or_else(gone)?;
+                Some(tree_there(host, base, tree, &ctx.with(|p| p.mint_tab_id())).await?)
+            }
+            _ => None,
+        };
         // A paired bot's Home can be absent from the general catalog. Use the
         // same account-bound resume path as opening it from the Bots page.
         let resume_handle = if device.is_some() && request["join"] == true {
@@ -751,7 +772,12 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
             // A stored chat is opened by control even before its parent is bound.
             // Only fresh tabs inherit this as a worker flag on the entry.
             agent_opened: opener.is_some() || path.is_some(),
-            cwd: folder,
+            cwd: made
+                .as_ref()
+                .and_then(|tree| tree["path"].as_str())
+                .map(str::to_owned)
+                .or(folder),
+            worktree: made.clone(),
             session_path: path.map(str::to_owned),
             device: device.map(str::to_owned),
             restore_saved: request["restoreSaved"] == true,
@@ -790,9 +816,23 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
             descriptor.cwd = Some(cwd.into());
             descriptor.chat = row["kind"] == "chat";
         }
-        let reply = pool::spawn_page_tab(Some(DESKTOP), win, descriptor)
-            .await?
-            .ok_or_else(gone)?;
+        let opened = pool::spawn_page_tab(Some(DESKTOP), win, descriptor)
+            .await
+            .and_then(|reply| reply.ok_or_else(gone));
+        let reply = match (opened, made) {
+            (Ok(mut reply), Some(tree)) if reply["tabId"].is_string() => {
+                reply["worktree"] = tree;
+                reply
+            }
+            (Ok(reply), None) => reply,
+            // No tab works in it: its computer takes it back.
+            (opened, made) => {
+                if let (Some(host), Some(tree)) = (device, made) {
+                    let _ = git_there(host, "host.git.discard", json!({"worktree":tree})).await;
+                }
+                opened?
+            }
+        };
         settle(opening, &reply);
         if reply["refusal"] == "folder-missing" {
             return Ok(json!({"folderMissing":reply}));
@@ -953,6 +993,47 @@ fn split_branch(branch: Option<&str>, id: &str) -> (String, String) {
         }
         None => ("momo/agent/".into(), format!("agent-{id}")),
     }
+}
+
+pub(in crate::pool) async fn worker_worktree(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
+    if let Some(path) = args["session"].as_str() {
+        pool::windows_lifecycle::exited(DESKTOP, path, None).await?;
+    }
+    pool::desktop_gui::repository::worker_worktree(ctx, method, args).await
+}
+
+/// The same change on the paired computer that owns the checkout: its git, its hooks and its open tabs decide.
+async fn worktree_there(device: &str, method: &str, args: &Value) -> R<Value> {
+    let route = match method {
+        "mergeBranch" => "host.git.merge",
+        "removeSafeWorktree" => "host.git.retire",
+        "discardWorktree" => "host.git.discard",
+        _ => return Err(unsupported(method)),
+    };
+    let params =
+        json!({"worktree":args["worktree"],"label":args["label"],"session":args["session"]});
+    git_there(device, route, params).await
+}
+
+/// Its project hooks may run for minutes, as for a worktree of a paired item.
+pub(in crate::pool) async fn git_there(device: &str, route: &str, params: Value) -> R<Value> {
+    host_call::page_request(
+        device,
+        route,
+        params,
+        service::work::command_timeout("worktree_create"),
+    )
+    .await
+    .map_err(|error| {
+        if error.code == "unsupported" {
+            Fault::new(
+                "unsupported",
+                "That computer's Momo cannot do this yet. Update Momo on it, then try again.",
+            )
+        } else {
+            error
+        }
+    })
 }
 
 pub(in crate::pool) async fn discard(ctx: &Ctx, worktree: &Value) -> R<Value> {
@@ -1199,22 +1280,23 @@ async fn local_call(ctx: &Ctx, key: &str, args: Value, bin: Option<Vec<u8>>) -> 
 
 pub(super) async fn gui(tab: &str, tool: &str, args: Value) -> R<ToolOutcome> {
     let ctx = pool::ctx_of(DESKTOP).ok_or_else(no_desktop)?;
-    let (win, cwd, profile) = ctx
+    let (win, views, cwd, profile) = ctx
         .with(|pool| {
             let e = pool
                 .entry(tab)
                 .filter(|e| !e.hosted_view && e.device.is_none())?;
             Some((
                 e.win_id,
+                e.device_views.clone(),
                 e.cwd.clone()?,
                 pool.desktop.as_ref()?.profile.clone(),
             ))
         })
         .ok_or_else(gone)?;
     if tool == "gui_terminal_read" {
-        let owner = format!("{win}:{tab}");
         let empty = "The user has no terminal open in this tab's Terminal panel.";
-        let text = if crate::terminal::local().owners().contains(&owner) {
+        let open = crate::terminal::local().owners();
+        let text = if let Some(owner) = shown_terminals(win, tab, &views, &open) {
             let (host, events) = crate::stock::desktop().ok_or_else(no_desktop)?;
             let value=crate::stock::request_in_process(&events,host,"terminal.request",&json!({"owner":owner,"cwd":cwd,"operation":{"action":"list"},"read":{"pick":args["terminal"].as_i64().unwrap_or(1).to_string(),"lines":args["lines"].as_i64().unwrap_or(200).clamp(1,2000)}}),Duration::from_secs(30)).await?;
             value.as_str().unwrap_or(empty).to_string()
@@ -1236,6 +1318,23 @@ pub(super) async fn gui(tab: &str, tool: &str, args: Value) -> R<ToolOutcome> {
         text: data["text"].as_str().ok_or_else(gone)?.into(),
         is_error: data["isError"] == true,
     })
+}
+
+/// The terminals of this computer's window on the tab, else of a paired computer showing it, whose terminals run here.
+fn shown_terminals(win: i64, tab: &str, views: &[u64], open: &[String]) -> Option<String> {
+    std::iter::once(format!("{win}:{tab}"))
+        .chain(views.iter().map(|view| format!("peer:{view}")))
+        .find(|owner| open.contains(owner))
+}
+
+#[test]
+fn a_terminal_read_finds_the_one_a_paired_computer_opened_on_the_tab() {
+    let open = |owners: &[&str]| owners.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let read = |owners: &[&str]| shown_terminals(3, "t1", &[7, 9], &open(owners));
+    assert_eq!(read(&["peer:9", "3:t1"]).as_deref(), Some("3:t1"));
+    assert_eq!(read(&["peer:9", "3:t2"]).as_deref(), Some("peer:9"));
+    // A device that does not show this tab has terminals of its own.
+    assert_eq!(read(&["peer:8", "3:t2"]), None);
 }
 
 #[test]

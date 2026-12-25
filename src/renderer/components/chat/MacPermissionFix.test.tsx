@@ -10,6 +10,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MacPermissionStatus } from "../../../shared/mac-permissions";
 import { I18nProvider } from "../../lib/i18n";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
 import { MacPermissionRows } from "../settings/MacPermissionRows";
 import { AgentDesktopRenderer } from "../tools/renderers/AgentDesktopRenderer";
 import { ComputerRenderer } from "../tools/renderers/ComputerRenderer";
@@ -117,6 +119,31 @@ describe("the fix under a computer-use step that needed a macOS permission", () 
 
 		await mount(<ComputerRenderer args={{ action: "click" }} isError result={stockError("window not found")} />);
 		expect(fix()).toBeUndefined();
+	});
+
+	it("asks the paired Mac the tab runs on, and names its settings when an older one cannot say", async () => {
+		useTabsStore.setState({
+			tabs: [{ id: "far", cwd: "/p", status: "ready", kind: "agent", unreadDone: false, device: "studio" }],
+			activeTabId: "far",
+		});
+		setFocusedSessionRuntime("far");
+		try {
+			const mac = computer({ ...extraPermissions, accessibility: true, screen: false });
+			await mount(<AgentDesktopRenderer args={{ app: "Notes" }} result={permDenied} />);
+			expect(mac.prefs.macPermissionsStatus).toHaveBeenCalledWith("studio");
+			expect(fix()).toBe("missing");
+			await act(async () => button("screen")?.click());
+			expect(mac.prefs.requestMacPermission).toHaveBeenCalledWith("screen", { device: "studio", paneOnly: false });
+			await act(async () => root.unmount());
+
+			const older = computer(null);
+			older.prefs.macPermissionsStatus.mockRejectedValue(new Error("unsupported"));
+			await mount(<AgentDesktopRenderer args={{ app: "Notes" }} result={permDenied} />);
+			expect(fix()).toBe("host");
+		} finally {
+			setFocusedSessionRuntime(null);
+			useTabsStore.getState().reset();
+		}
 	});
 
 	it("is nothing on a computer without macOS permissions", async () => {

@@ -43,7 +43,7 @@ import type {
 	AiMemoryWriteInput,
 } from "./ai-memory";
 import type { AutoCleanupAction, AutoCleanupReport } from "./auto-cleanup";
-import type { BotConnectorsApi } from "./bot-connectors";
+import type { BotConnectorsApi, BotConnectorsState } from "./bot-connectors";
 import type { BotsApi } from "./bots";
 import type { CliToolKind, CliToolsState } from "./cli-tools";
 import type { CliToolId, CliUpdateState } from "./cli-update";
@@ -58,7 +58,7 @@ import type { GithubAuthState, GithubStarState } from "./github-auth";
 import type { IpcErrorCode } from "./ipc-error-codes";
 import type { LaunchProfile } from "./launch-profile";
 import type { MacPermission, MacPermissionStatus } from "./mac-permissions";
-import type { MailAccountsApi } from "./mail-accounts";
+import type { MailAccountsApi, MailAccountsState } from "./mail-accounts";
 import type { MobileWebApi } from "./mobile-web";
 import type { ModelSetupPlan, ModelSetupRequest, ModelSetupResearchPick, ModelSetupStatus } from "./model-setup";
 import type { NotebookApi } from "./notebook-types";
@@ -90,6 +90,7 @@ import type {
 	RpcCommand,
 	RpcLiveFrame,
 	RpcResponse,
+	RpcWorktreeCreateResult,
 	SessionInfoUpdateFrame,
 	SidecarRestartProgress,
 	SidecarStatus,
@@ -109,7 +110,7 @@ import type { SplitLayout } from "./split-layout";
 import type { SshToolsApi } from "./ssh-tools";
 import type { StartupMark } from "./startup-timing";
 import type { TerminalApi } from "./terminal-types";
-import type { TrackersApi } from "./trackers";
+import type { TrackersApi, TrackersState } from "./trackers";
 import type { TranscriptionTargetApi } from "./transcription-target";
 import type { UiLanguage } from "./ui-language";
 import type {
@@ -472,6 +473,7 @@ export const IPC_COMMANDS = {
 	SESSION_CONSUME_PENDING: "session:consume-pending",
 	/** Spawn a tab (own sidecar) bound to the calling window */
 	SPAWN_TAB: "tab:spawn",
+	WORKTREE_ON: "tab:worktree-on",
 	/** A bot's page on this computer requests a new chat or a registered transcript, never a launch identity. */
 	OPEN_BOT_CHAT: "tab:open-bot-chat",
 	/** Close a tab: release its sidecar; last tab leaves the window tab-less */
@@ -3458,12 +3460,12 @@ export interface OmpApi {
 		use(view: ResourcesCleanupView): Promise<CleanupScan | null>;
 		/** Automatic cleanup: its rules, overrides and runs (Settings › This computer). */
 		use(view: { autoCleanup: true }): Promise<AutoCleanupReport | null>;
-		/** One manual action the person confirmed. */
-		act(action: ResourcesAction): Promise<ResourcesActionResult>;
+		/** One manual action the person confirmed, on `device` when given (sleep and the end actions only). */
+		act(action: ResourcesAction, device?: string): Promise<ResourcesActionResult>;
 		/** End one process a session started (never its omp); true when it ended. */
 		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
 		/** Give a quiet tab's omp back now; `busy` when something in it still runs. */
-		giveBack(tabId: string): Promise<"released" | "busy">;
+		giveBack(tabId: string, device?: string): Promise<"released" | "busy">;
 		/** One-shot: the session this window was opened to display, if any. */
 		consumePendingOpen(): Promise<string | null>;
 		/** One computer's session summaries: this computer's, or a paired host's (null while not known). */
@@ -3476,6 +3478,18 @@ export interface OmpApi {
 	tabs: {
 		/** The calling window's tabs in acquisition order (boot reconciliation). */
 		list(): Promise<IpcTabInfo[]>;
+		/** A worktree of a paired computer's project, made and prepared there, for a session to open in. */
+		worktreeOn(
+			device: string,
+			request: {
+				baseCwd: string;
+				name: string;
+				baseRef: string;
+				branchPrefix: string;
+				branch?: { name: string; mode: "reuse" };
+				requestId: string;
+			},
+		): Promise<RpcWorktreeCreateResult>;
 		/** The tabs a person looked at after their last run ended (the core pool's `seenSinceRun`). */
 		seenSinceRun(): Promise<string[]>;
 		/**
@@ -3741,6 +3755,12 @@ export interface OmpApi {
 		usageRefresh(request?: UsageRefreshRequest): Promise<UsageOverview>;
 		/** That computer's usage history (its own book's samples), never this one's. */
 		usageHistory(request?: UsageHistoryRequest): Promise<UsageHistory>;
+		/** The accounts its bots and schedules use, listed only (`botConnectors.importOn` adds one). */
+		serviceAccounts: {
+			connectors(): Promise<BotConnectorsState>;
+			trackers(): Promise<TrackersState>;
+			mail(): Promise<MailAccountsState>;
+		};
 	};
 	accounts: {
 		list(revalidateModels?: boolean): Promise<AccountsListResponse>;

@@ -115,6 +115,13 @@ pub(crate) async fn create_agent(command: &Value) -> Result<Value, Fault> {
     create(&events, command, recorded_folders().await?).await
 }
 
+/// A checkout made for a paired computer's session. No tab here owns its setup hook, so the hook runs before the
+/// answer, which carries its report.
+pub(crate) async fn create_for_peer(command: &Value) -> Result<Value, Fault> {
+    let events = crate::prefs::ipc::profile_events().ok_or_else(super::no_desktop)?;
+    create_page(&events, command, recorded_folders().await?).await
+}
+
 pub(super) async fn recorded_folders() -> Result<Vec<String>, Fault> {
     let profile = crate::ipc::IpcContext {
         caller: crate::ipc::Caller {

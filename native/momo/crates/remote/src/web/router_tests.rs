@@ -218,6 +218,29 @@ fn paired_phone_can_edit_remote_roles_but_never_administer_remote_accounts() {
     };
     invoke("accounts:list", json!([true]), true);
     invoke("orchestration:get", json!([]), true);
+    // Which accounts a second computer's connectors use, with the grant the same list needs on this one.
+    let list = || json!([{"action":"list"}]);
+    invoke("trackers:command", json!([{"action":"state"}]), true);
+    invoke("bot-connectors:command", list(), false);
+    phone.0.relock().push("extensions-admin".into());
+    for channel in ["bot-connectors:command", "mail-accounts:command"] {
+        invoke(channel, list(), true);
+        invoke(channel, json!([]), false);
+    }
+    for (channel, change) in [
+        ("bot-connectors:command", json!([{"action":"importLinear"}])),
+        (
+            "bot-connectors:command",
+            json!([{"action":"removeSlack","id":"slack-0123456789abcdef"}]),
+        ),
+        (
+            "mail-accounts:command",
+            json!([{"action":"remove","id":"a"}]),
+        ),
+        ("trackers:command", json!([{"action":"list"}])),
+    ] {
+        invoke(channel, change, false);
+    }
     for read in ["usage:overview", "usage:history", "usage:refresh"] {
         invoke(read, json!([{}]), true);
     }

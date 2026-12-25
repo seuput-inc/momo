@@ -14,6 +14,7 @@ import type { RpcCommand, RpcResponse, WorktreeWaitFrame } from "../../../shared
 import { WORKTREE_BRANCH_PREFIX_PREF } from "../../../shared/worktree-branch";
 import { translate } from "../../lib/i18n";
 import { retryNewTask, startNewTask, stepsFor, useNewTasksStore } from "../../stores/new-tasks";
+import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
@@ -121,6 +122,36 @@ async function submit(): Promise<void> {
 }
 
 describe("the new task sheet", () => {
+	it("opens on the project's own computer, whichever computer the focused tab runs on", async () => {
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "studio", name: "studio", platform: "darwin", state: "online" }] },
+		} as never);
+		const { commands, openTab } = await mount("", { baseCwd: "/Users/u/there", device: "studio" });
+		const there = { path: "/Users/u/momo/workspaces/there/login", branch: "momo/login", baseCwd: "/Users/u/there" };
+		const worktreeOn = vi.fn(async () => there);
+		Object.assign((window as unknown as { omp: object }).omp, { tabs: { worktreeOn } });
+		expect(document.body.textContent).toContain("/Users/u/there");
+		const device = document.querySelector("[data-new-task-device]");
+		expect(device?.textContent).toContain("studio");
+		// No tab of that computer is open here: it is asked itself, and this computer's session makes nothing.
+		await typeName("Login");
+		await submit();
+		expect(commands.filter(command => command.type === "worktree_create")).toEqual([]);
+		expect(worktreeOn).toHaveBeenCalledWith("studio", {
+			baseCwd: "/Users/u/there",
+			name: "Login",
+			baseRef: "HEAD",
+			branchPrefix: "momo/",
+			requestId: expect.any(String),
+		});
+		expect(openTab).toHaveBeenCalledWith({
+			cwd: there.path,
+			device: "studio",
+			worktree: { name: "login", branch: there.branch, baseCwd: there.baseCwd, path: there.path },
+		});
+		useRemoteStore.getState().reset();
+	});
+
 	it("previews and creates the branch under the prefix set in Settings, then prepares and opens it", async () => {
 		const { commands, openTab } = await mount("alice/");
 		await typeName("Login");

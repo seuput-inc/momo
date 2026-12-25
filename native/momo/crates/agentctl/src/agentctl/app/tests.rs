@@ -1156,3 +1156,94 @@ async fn mcp_catalog_and_sensitive_actions_share_settings_commands() {
         Tier::Never
     );
 }
+
+/// A session on a paired host arranges that host's own sidebar, through the host's list, never this window's.
+#[tokio::test]
+async fn a_session_on_a_paired_host_arranges_that_hosts_sidebar() {
+    let fake = Fake::new();
+    {
+        let mut world = fake.world();
+        world.device = Some("Studio".into());
+        world.answers.insert(
+            "sidebar-projects:command".into(),
+            json!({"projects":[{"path":"/w/a"},{"path":"/w/b"},{"path":"/w/c"}],"layout":{
+                "pinnedGroups":["/w/b"],"pinnedSessions":[],"archivedSessions":[],
+                "groupOrder":["/w/b","/w/a","/w/c"],"groupAliases":{"/w/a":"Shop"}}}),
+        );
+        world.answers.insert(
+            "sessions:list".into(),
+            json!([{"path":"/s/1.jsonl","id":"id-1"}]),
+        );
+    }
+    let control = control(&fake);
+    let run = |action: &'static str, args: Value| {
+        let control = &control;
+        async move {
+            control
+                .run("tab", Some(&json!(action)), Some(&args))
+                .await
+                .unwrap()
+        }
+    };
+    let listed = run("sidebar.projects", json!({})).await;
+    assert!(listed.contains("named \"Shop\""), "{listed}");
+    assert!(listed.contains("/w/b · b · pinned"), "{listed}");
+    for (action, args, change) in [
+        (
+            "sidebar.pin_project",
+            json!({"path":"/w/a","pinned":true}),
+            json!({"op":"set-group-pinned","cwd":"/w/a","pinned":true}),
+        ),
+        (
+            "sidebar.order_projects",
+            json!({"paths":["/w/c"]}),
+            json!({"op":"set-group-order","order":["/w/c","/w/b","/w/a"]}),
+        ),
+        (
+            "sidebar.rename_project",
+            json!({"path":"/w/a","name":""}),
+            json!({"op":"set-group-alias","cwd":"/w/a","alias":null}),
+        ),
+        (
+            "sidebar.pin_session",
+            json!({"sessionPath":"/s/1.jsonl","pinned":true}),
+            json!({"op":"set-session-pinned","path":"/s/1.jsonl","pinned":true}),
+        ),
+        (
+            "sidebar.archive_sessions",
+            json!({"sessionPaths":["/s/1.jsonl"],"archived":true}),
+            json!({"op":"set-sessions-archived","ids":["id-1"],"archived":true}),
+        ),
+    ] {
+        run(action, args).await;
+        assert_eq!(
+            fake.world().invoked.last().unwrap(),
+            &(
+                "sidebar-projects:command".to_owned(),
+                vec![json!({"action":"layout","change":change}), json!("Studio")]
+            ),
+            "{action}"
+        );
+    }
+    // The window's own sidebar never hears of it, and a project that is already pinned changes nothing.
+    assert!(!fake.world().events.iter().any(|e| e["kind"] == "sidebar"));
+    let again = run("sidebar.pin_project", json!({"path":"/w/b","pinned":true})).await;
+    assert!(again.contains("already pinned"), "{again}");
+    // A host older than project names keeps its list and says why.
+    fake.world()
+        .answers
+        .get_mut("sidebar-projects:command")
+        .unwrap()["layout"]
+        .as_object_mut()
+        .unwrap()
+        .remove("groupAliases");
+    let refused = control
+        .run(
+            "tab",
+            Some(&json!("sidebar.rename_project")),
+            Some(&json!({"path":"/w/a","name":"X"})),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.message.contains("Update Momo"), "{refused:?}");
+}

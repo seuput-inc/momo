@@ -528,6 +528,9 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // and their places (`stores/page-tabs.ts`, `lib/strip-tabs.ts`) are read by ⌘W, the tab keys and the history, all on the
 // first screen. What they show (`PageTabArea.tsx`), their keeper and the reorder load later: measured 2,343,516 locally,
 // inside the budget, which stays.
+// A paired computer's bots, sessions and groups set from here (#1024, #1026, #1027, 25 Dec 2026) came to 2,345,453 once
+// merged. The provider symbols few first screens draw (`settings/providers/more-marks.ts`, 58,893 bytes) load in the first
+// idle moment instead: measured 2,287,097 locally. The budget stays.
 const WEB_FIRST_SCREEN_JS_BYTES = 2_344_000;
 
 // out/preload/tauri.js is a classic script the Tauri host injects into every page before its own

@@ -37,12 +37,10 @@ function InlineAccessQuestion(p: {
 
 	const answer = (allow: boolean) =>
 		void run(t("bots.needs.accessFailed"), async () => {
-			await window.omp.schedules.command({
-				action: "answerAsker",
-				id: row.scheduleId,
-				person: row.person.person,
-				allow,
-			});
+			await window.omp.schedules.command(
+				{ action: "answerAsker", id: row.scheduleId, person: row.person.person, allow },
+				row.device,
+			);
 			if (allow) toast({ variant: "success", message: t("bots.needs.accessAllowed", { name: row.person.name }) });
 		});
 	const stepTo = (offset: number) => {

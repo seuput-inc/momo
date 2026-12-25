@@ -35,6 +35,7 @@ import {
 	type WebHostListing,
 	type WebHostSaveResult,
 } from "../../shared/web-host";
+import { errorDetail } from "../lib/error-detail";
 import { translate } from "../lib/i18n";
 import { beginPromptUpload } from "../lib/prompt-images";
 import type { WebChrome } from "./chrome";
@@ -175,7 +176,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			const outcome = await env.save(name, new Blob([base64ToBytes(base64)], { type: mime }));
 			return { saved: outcome !== "cancelled" };
 		} catch (error) {
-			return { saved: false, error: error instanceof Error ? error.message : String(error) };
+			return { saved: false, error: errorDetail(error) };
 		}
 	}
 
@@ -186,7 +187,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		const uploaded = await Promise.all(
 			files.map(file =>
 				pathForFile(file).catch((error: Error) => {
-					env.toastError(error.message);
+					env.toastError(errorDetail(error));
 					return "";
 				}),
 			),
@@ -466,7 +467,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			else if (firstInlineImage(args)) {
 				void withImagesUploaded(args).then(
 					lifted => transport.send(channel, ...lifted),
-					(error: Error) => env.toastError(error.message),
+					(error: Error) => env.toastError(errorDetail(error)),
 				);
 			} else transport.send(channel, ...args);
 		},

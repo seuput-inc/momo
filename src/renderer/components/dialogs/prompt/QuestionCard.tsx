@@ -1,6 +1,7 @@
 import { Check, ChevronLeft, MessageCircleQuestion } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ExtensionAskDialogResult, ExtensionUIRequest } from "../../../../shared/rpc-types";
+import { errorDetail } from "../../../lib/error-detail";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { Button, LinkButton } from "../../common";
@@ -107,7 +108,7 @@ export function QuestionCard(p: {
 				setProblem(result);
 			}
 		} catch (cause) {
-			setProblem({ index: step, problem: cause instanceof Error ? cause.message : String(cause) });
+			setProblem({ index: step, problem: errorDetail(cause) });
 		} finally {
 			setSubmitting(false);
 		}

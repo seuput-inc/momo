@@ -2,6 +2,7 @@
 //! Google sign-ins the owner made for bots, in `<userData>/bot-connectors.json` (no secret in it), each token in the
 //! vault (`connector-<id>-<kind>`). The owner picks a credential file in this computer's native dialog
 //! (`botConnectors.pickFile` on the shell port) and the core reads it; no page supplies a path or receives a secret.
+//! For a paired computer's bot the owner picks it here and that computer keeps it (`for_paired`, `accept`).
 //!
 //! `bot-connectors:command`: `list`, `importSlack {mode, id?}`, `importLinear`, `removeSlack {id}`,
 //! `signInGoogle {id?}`, `cancelGoogle`, `removeGoogle {id}`. Anything but `list` only from this computer's own window.
@@ -436,33 +437,12 @@ async fn save_slack(
     Ok(with_imported(user_data, &id))
 }
 
-async fn sign_in_google(
-    user_data: &Path,
-    client: Option<(String, String)>,
-    id: Option<&str>,
+/// Signs in to Google with a desktop client in this computer's browser: the account's e-mail and refresh token.
+async fn google_consent(
+    client_id: &str,
+    client_secret: &str,
     open: impl FnOnce(String) -> Opened,
-) -> Result<Value, Fault> {
-    let choose = || {
-        Fault::new(
-            "invalid_params",
-            "Choose the Google app's client file (client_secret_….json)",
-        )
-    };
-    let (client_id, client_secret) = match client {
-        Some(client) => client,
-        None => {
-            let file = load(user_data);
-            let kept = file
-                .google
-                .iter()
-                .find(|account| Some(account.id.as_str()) == id)
-                .ok_or_else(choose)?;
-            let secret = read(&secrets(user_data), &kept.id, "client", "Google")?
-                .filter(|secret| !secret.is_empty())
-                .ok_or_else(choose)?;
-            (kept.client_id.clone(), secret)
-        }
-    };
+) -> Result<(String, String), Fault> {
     {
         let mut signing = SIGNING_IN.relock();
         if signing.is_some() {
@@ -474,7 +454,7 @@ async fn sign_in_google(
         // Taken now, so a second sign-in asked meanwhile is refused; the flow's id follows.
         *signing = Some(String::new());
     }
-    let (flow, url) = match google::sign_in(&client_id, &client_secret).await {
+    let (flow, url) = match google::sign_in(client_id, client_secret).await {
         Ok(started) => started,
         Err(fault) => {
             *SIGNING_IN.relock() = None;
@@ -485,42 +465,63 @@ async fn sign_in_google(
     let outcome = async {
         open(url).await?;
         let signed = google::sign_in_wait(&flow, &Scope::detached()).await?;
-        let email = signed["email"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase();
-        let refresh = signed["refreshToken"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let _guard = lock();
-        let mut file = load(user_data);
-        let id = file
-            .google
-            .iter()
-            .find(|account| account.email == email)
-            .map_or_else(
-                || format!("google-{}", super::random_hex(8)),
-                |account| account.id.clone(),
-            );
-        let kept = secrets(user_data);
-        kept.save(&key(&id, "client"), &client_secret)?;
-        kept.save(&key(&id, "refresh"), &refresh)?;
-        file.google.retain(|account| account.id != id);
-        file.google.push(GoogleAccount {
-            id: id.clone(),
-            email,
-            client_id: client_id.clone(),
-        });
-        write(user_data, &file)?;
-        Ok::<_, Fault>(id)
+        let text = |key: &str| signed[key].as_str().unwrap_or_default().to_owned();
+        Ok::<_, Fault>((text("email").trim().to_lowercase(), text("refreshToken")))
     }
     .await;
     // The browser never opened, or the wait gave up: the listener goes too.
     google::sign_in_cancel(&flow);
     *SIGNING_IN.relock() = None;
-    Ok(with_imported(user_data, &outcome?))
+    outcome
+}
+
+/// Keeps a signed-in Google account here, in place of the one with its e-mail.
+fn save_google(
+    user_data: &Path,
+    (client_id, client_secret): (&str, &str),
+    (email, refresh): (&str, &str),
+) -> Result<Value, Fault> {
+    let _guard = lock();
+    let mut file = load(user_data);
+    let id = file
+        .google
+        .iter()
+        .find(|account| account.email == email)
+        .map_or_else(
+            || format!("google-{}", super::random_hex(8)),
+            |account| account.id.clone(),
+        );
+    let kept = secrets(user_data);
+    kept.save(&key(&id, "client"), client_secret)?;
+    kept.save(&key(&id, "refresh"), refresh)?;
+    file.google.retain(|account| account.id != id);
+    file.google.push(GoogleAccount {
+        id: id.clone(),
+        email: email.to_owned(),
+        client_id: client_id.to_owned(),
+    });
+    write(user_data, &file)?;
+    Ok(with_imported(user_data, &id))
+}
+
+/// A kept Google account's client, for signing in to it again.
+fn kept_client(user_data: &Path, id: &str) -> Result<(String, String), Fault> {
+    let choose = || {
+        Fault::new(
+            "invalid_params",
+            "Choose the Google app's client file (client_secret_….json)",
+        )
+    };
+    let file = load(user_data);
+    let kept = file
+        .google
+        .iter()
+        .find(|account| account.id == id)
+        .ok_or_else(choose)?;
+    let secret = read(&secrets(user_data), &kept.id, "client", "Google")?
+        .filter(|secret| !secret.is_empty())
+        .ok_or_else(choose)?;
+    Ok((kept.client_id.clone(), secret))
 }
 
 /// One import action: a picked file, or (for a kept Google account) its kept client.
@@ -531,24 +532,40 @@ async fn import(
     pick: impl FnOnce() -> Picked,
     open: impl FnOnce(String) -> Opened,
 ) -> Result<Value, Fault> {
-    let id = request["id"].as_str();
-    if action == "signInGoogle" && id.is_some() {
-        return sign_in_google(user_data, None, id, open).await;
-    }
-    let Some(path) = pick().await? else {
-        return Ok(state(user_data));
+    let kept = request["id"].as_str().filter(|_| action == "signInGoogle");
+    let text = match kept {
+        Some(_) => String::new(),
+        None => match pick().await? {
+            Some(path) => read_picked(&path)?,
+            None => return Ok(state(user_data)),
+        },
     };
-    let text = read_picked(&path)?;
+    if action != "signInGoogle" {
+        return import_text(user_data, action, request, &text).await;
+    }
+    let (client_id, client_secret) = match kept {
+        Some(id) => kept_client(user_data, id)?,
+        None => google_client_file(&text)?,
+    };
+    let (email, refresh) = google_consent(&client_id, &client_secret, open).await?;
+    save_google(user_data, (&client_id, &client_secret), (&email, &refresh))
+}
+
+/// A Slack or Linear credential file's text, checked with its service and kept here.
+async fn import_text(
+    user_data: &Path,
+    action: &str,
+    request: &Value,
+    text: &str,
+) -> Result<Value, Fault> {
+    let id = request["id"].as_str();
     match action {
-        "signInGoogle" => {
-            sign_in_google(user_data, Some(google_client_file(&text)?), None, open).await
-        }
         "importLinear" => {
-            let id = super::trackers::connect_linear(user_data, &text).await?;
+            let id = super::trackers::connect_linear(user_data, text).await?;
             Ok(with_imported(user_data, &id))
         }
         _ => {
-            let credentials: SlackFile = serde_json::from_str(&text)
+            let credentials: SlackFile = serde_json::from_str(text)
                 .map_err(|_| Fault::new("invalid_params", IMPORT_FAILED))?;
             let too_long = [
                 &credentials.bot_token,
@@ -620,6 +637,95 @@ fn action_of(request: &Value) -> Option<&str> {
     valid.then_some(action)
 }
 
+fn import_failed(_: Fault) -> Fault {
+    // Neither a parser's input excerpt, a local path nor a provider's error body leaves this operation.
+    Fault::new("connector_import", IMPORT_FAILED)
+}
+
+/// An import for a bot of a paired computer: the file is picked and read here, and Google is signed in to in this
+/// computer's browser. What that computer keeps (`accept`'s params), None when the person cancelled. Nothing stays here.
+pub async fn for_paired(
+    request: &Value,
+    native: bool,
+    pick: impl FnOnce() -> Picked,
+    open: impl FnOnce(String) -> Opened,
+) -> Result<Option<Value>, Fault> {
+    let action = action_of(request)
+        .filter(|action| matches!(*action, "importSlack" | "importLinear" | "signInGoogle"))
+        .ok_or_else(|| Fault::new("invalid_params", "Invalid bot connectors request"))?;
+    if !native {
+        return Err(Fault::new("invalid_params", NOT_HERE));
+    }
+    let gathered = async {
+        let Some(path) = pick().await? else {
+            return Ok(None);
+        };
+        let text = read_picked(&path)?;
+        if action != "signInGoogle" {
+            return Ok(Some(json!({ "request": request, "text": text })));
+        }
+        let (client_id, client_secret) = google_client_file(&text)?;
+        let (email, refresh) = google_consent(&client_id, &client_secret, open).await?;
+        Ok(Some(json!({
+            "request": { "action": "signInGoogle" },
+            "google": { "clientId": client_id, "clientSecret": client_secret, "email": email, "refreshToken": refresh },
+        })))
+    };
+    gathered.await.map_err(import_failed)
+}
+
+/// `host.botConnectors.import`: a credential the owner chose on a paired computer (`for_paired`), checked as this
+/// computer's own import and kept in its vault. The answer names the account, never a secret.
+pub async fn accept(user_data: &Path, params: &Value) -> Result<Value, Fault> {
+    accept_from(user_data, params, google::GOOGLE).await
+}
+
+pub(super) async fn accept_from(
+    user_data: &Path,
+    params: &Value,
+    at: google::Endpoints<'_>,
+) -> Result<Value, Fault> {
+    let invalid = || Fault::new("invalid_params", "Invalid bot connectors request");
+    let request = &params["request"];
+    let action = action_of(request).ok_or_else(invalid)?;
+    match action {
+        "importSlack" | "importLinear" => {
+            let text = params["text"]
+                .as_str()
+                .filter(|text| !text.is_empty() && text.len() as u64 <= FILE_MAX)
+                .ok_or_else(invalid)?;
+            import_text(user_data, action, request, text)
+                .await
+                .map_err(import_failed)
+        }
+        "signInGoogle" if request.get("id").is_none() => {
+            let text = |key: &str| params["google"][key].as_str().unwrap_or_default();
+            let (client, secret) = (text("clientId"), text("clientSecret"));
+            let (email, refresh) = (text("email"), text("refreshToken"));
+            if !client.ends_with(".apps.googleusercontent.com")
+                || !token_ok(client)
+                || !token_ok(secret)
+                || !email.contains('@')
+                || email.len() > 320
+                || email != email.trim().to_lowercase()
+                || refresh.is_empty()
+                || refresh.len() as u64 > FILE_MAX
+            {
+                return Err(invalid());
+            }
+            // Google says whose token it is before one kept here is replaced: the sender's word is not enough.
+            let account = google::account_of(at, client, secret, refresh)
+                .await
+                .map_err(|error| import_failed(Fault::new("google_token", error)))?;
+            if account != email {
+                return Err(import_failed(Fault::new("google_token", "another account")));
+            }
+            save_google(user_data, (client, secret), (email, refresh)).map_err(import_failed)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 /// `bot-connectors:command`'s request. `native`: the caller is this computer's own window (no peer, no agent), the
 /// only one that may change a credential or open the picker.
 pub async fn command(
@@ -639,8 +745,7 @@ pub async fn command(
         "importSlack" | "importLinear" | "signInGoogle" => {
             import(user_data, action, request, pick, open)
                 .await
-                // Neither a parser's input excerpt, a local path nor a provider's error body leaves this operation.
-                .map_err(|_| Fault::new("connector_import", IMPORT_FAILED))
+                .map_err(import_failed)
         }
         "cancelGoogle" => {
             let flow = SIGNING_IN.relock().clone();

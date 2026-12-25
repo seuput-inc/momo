@@ -24,6 +24,14 @@ describe("errorDetail", () => {
 		expect(errorDetail(null)).toBe("");
 	});
 
+	it("shows no marker of a failure a paired host passed on, whichever the page words", () => {
+		expect(errorDetail(new Error("[tool_error] No such item"))).toBe("No such item");
+		expect(errorDetail("Error: [port_error] [slow_host] took too long")).toBe("took too long");
+		expect(errorMessage(new Error("[port_error] [remote_offline] gone"))).toBe(translate("ipcError.remote_offline"));
+		// Brackets that are the text's own stay.
+		expect(errorDetail("[1/3] build failed")).toBe("[1/3] build failed");
+	});
+
 	it("has no text for a failed result that names no cause", () => {
 		expect(errorDetail({ ok: false })).toBe("");
 		expect(errorDetail({ ok: false, error: "ENOENT: no such file" })).toBe("ENOENT: no such file");

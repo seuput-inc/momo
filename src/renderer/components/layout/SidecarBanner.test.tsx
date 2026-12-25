@@ -13,6 +13,7 @@ import { en } from "../../locales/en";
 import { ko } from "../../locales/ko";
 import { useAccountsStore } from "../../stores/accounts";
 import { useOrchestrationStore } from "../../stores/orchestration";
+import { useRemoteStore } from "../../stores/remote";
 import { type SessionStore, useSessionStore } from "../../stores/session";
 import {
 	SessionRuntimeProvider,
@@ -163,6 +164,29 @@ describe("SidecarBanner", () => {
 		expect(container.textContent).not.toContain(translate("sidecar.title"));
 		expect(container.textContent).not.toContain(translate("sidecar.failedStart"));
 		expect(container.querySelector("[role='alert']")).toBeNull();
+	});
+
+	it("opens a paired host's accounts from its tab that has none", async () => {
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "studio", name: "studio", platform: "darwin", state: "online" }] },
+		} as never);
+		useTabsStore.setState({
+			tabs: [{ id: "far", cwd: "/project", device: "studio", status: "waiting", needsAccount: true } as never],
+			activeTabId: "far",
+		});
+		const runtime = ensureTabRuntime("far");
+		await mount(
+			<SessionRuntimeProvider runtime={runtime}>
+				<SidecarBanner />
+			</SessionRuntimeProvider>,
+		);
+		expect(container.textContent).toContain(translate("sidecar.hostAccount"));
+		await click(0);
+		await vi.waitFor(() =>
+			expect(useUiStore.getState()).toMatchObject({ destination: "settings", settingsTab: "accounts" }),
+		);
+		expect(useTabsStore.getState().activeTabId).toBe("far");
+		useRemoteStore.getState().reset();
 	});
 
 	it("starts a tab opened before any account on the model its picker shows checked, once an account exists", async () => {

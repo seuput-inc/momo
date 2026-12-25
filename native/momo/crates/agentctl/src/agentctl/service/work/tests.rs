@@ -1114,6 +1114,106 @@ async fn schedule_asks_for_every_precheck_and_sends_the_answer_where_asked() {
 }
 
 #[tokio::test]
+async fn a_paired_hosts_precheck_asks_here_and_an_older_host_is_told_to_update() {
+    for takes in [true, false] {
+        let mut state = family();
+        state["scheduleDevices"] = json!(["studio"]);
+        state["manageEnabled"] = json!(true);
+        state["devices"] = json!([{ "id": "studio", "name": "Studio", "state": "online" }]);
+        state["texts"]["schedulePrecheckMessage"] =
+            json!("{caller} prechecks {name} with {command}");
+        let (control, asked) = rig(
+            state,
+            Caps::default(),
+            main_of(move |method, args| match method {
+                "schedules.create" => {
+                    let draft = args["draft"].clone();
+                    let made = scheduled(
+                        "sch00003",
+                        draft["name"].as_str().unwrap(),
+                        draft["frequency"].clone(),
+                    );
+                    Some(
+                        json!({ "id": "sch00003", "state": { "schedules": [made], "nextRuns": {} } }),
+                    )
+                }
+                "schedules.command" => {
+                    let mut state = json!({ "schedules": [], "runs": [], "nextRuns": {} });
+                    if takes {
+                        state["devicePrechecks"] = json!(true);
+                    }
+                    Some(state)
+                }
+                _ => None,
+            }),
+        );
+        let (text, is_error) = run(
+            &control,
+            "momo_schedule",
+            json!({ "action": "create", "name": "standup", "prompt": "brief me", "folder": "/repo",
+                "every_minutes": 60, "precheck": "test -f ready", "device": "Studio" }),
+        )
+        .await;
+        let asked = asked.lock().unwrap().clone();
+        let carded = asked.iter().any(|(method, _)| method == "confirm");
+        let made = asked
+            .iter()
+            .find(|(method, _)| method == "schedules.create");
+        assert_eq!(
+            (is_error, carded, made.is_some()),
+            (!takes, takes, takes),
+            "{text}"
+        );
+        match made {
+            Some((_, args)) => assert_eq!(args["draft"]["precheck"], "test -f ready"),
+            None => assert!(text.contains("Update Momo on it"), "{text}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_removes_a_paired_schedules_precheck_by_naming_an_empty_one() {
+    let mut state = family();
+    state["scheduleDevices"] = json!(["studio"]);
+    state["manageEnabled"] = json!(true);
+    state["devices"] = json!([{ "id": "studio", "name": "Studio", "state": "online" }]);
+    let mut row = scheduled(
+        "sch00004",
+        "[agent] standup",
+        json!({ "kind": "interval", "minutes": 60 }),
+    );
+    row["precheck"] = json!("test -f ready");
+    let (control, asked) = rig(
+        state,
+        Caps::default(),
+        main_of(move |method, _| {
+            (method == "schedules.command").then(|| {
+                json!({ "schedules": [row], "runs": [], "nextRuns": {}, "devicePrechecks": true })
+            })
+        }),
+    );
+    for (change, sent) in [
+        (json!({ "precheck": "" }), Value::Null),
+        (json!({ "name": "daily" }), json!("test -f ready")),
+    ] {
+        let mut args = json!({ "action": "update", "id": "sch00004", "device": "Studio" });
+        args.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let (text, is_error) = run(&control, "momo_schedule", args).await;
+        assert!(!is_error, "{text}");
+        let asked = asked.lock().unwrap();
+        let (_, saved) = asked
+            .iter()
+            .rfind(|(method, args)| {
+                method == "schedules.command" && args["request"]["action"] == "save"
+            })
+            .unwrap();
+        assert_eq!(saved["request"]["draft"].get("precheck"), Some(&sent));
+    }
+}
+
+#[tokio::test]
 async fn the_review_board_lists_what_waits_and_what_each_session_cost() {
     let mut state = family();
     state["tabs"][2]["busy"] = json!(true);
@@ -4145,30 +4245,30 @@ async fn only_the_owner_narrows_a_bots_host_mcp_and_its_live_chat_has_it_before_
         Some(vec!["linear".to_owned()])
     );
 
-    // A paired device sees neither the list nor a way to change it.
+    // The row a paired device keeps carries no list: its settings page asks for it, and changes it there.
     let peer = control
         .items_query_from(&json!({"protocol":2,"action":"itemsFeed"}))
         .unwrap();
     assert!(peer["bots"][0].get("hostMcp").is_none(), "{peer}");
-    assert!(
-        control
-            .bots_from(
-                json!({"action":"update", "id": id, "hostMcp": null}),
-                "dev-b",
-                "MacBook",
-                None
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        control.bot_named(&id).unwrap().host_mcp,
-        Some(vec!["linear".to_owned()])
-    );
+    let access = control
+        .bots_from(
+            json!({"action":"access", "id": id}),
+            "dev-b",
+            "MacBook",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(access["hostMcp"], json!(["linear"]));
 
     // Back to every server: the chat is told null, and the record carries no list.
     control
-        .bots_command(json!({ "action": "update", "id": id, "hostMcp": null }))
+        .bots_from(
+            json!({"action":"update", "id": id, "hostMcp": null}),
+            "dev-b",
+            "MacBook",
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(last()["hostMcp"], Value::Null);
@@ -4345,11 +4445,7 @@ async fn a_bot_exported_to_a_package_file_comes_back_as_a_new_bot() {
         assert!(control.bots_command(bad).await.is_err());
     }
     let selected = import("phone-A", &selection);
-    for denied in [
-        selected.clone(),
-        json!({"action":"importSources"}),
-        json!({"action":"pickPackage"}),
-    ] {
+    for denied in [selected.clone(), json!({"action":"pickPackage"})] {
         assert!(
             control
                 .bots_from(denied, "peer", "Computer", None)
@@ -4474,6 +4570,63 @@ async fn a_session_handed_to_a_bot_gets_its_home_chat_as_opener_and_the_text_fro
         Some(crate::agentctl::journal::bots::WorkerOrigin::Handed)
     );
     assert!(!restored.worker_opened_by_bot(&ada, &ada.workers[0]));
+}
+
+/// A tab of another computer may carry the id asked for, or its session file's path: neither is this computer's session.
+#[tokio::test]
+async fn a_hand_over_never_takes_another_computers_tab() {
+    let root = Scratch::new();
+    let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
+    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    let away = json!({ "device": "studio", "sessionPath": "/s/away.jsonl" });
+    world["tabs"][3] = tab("work1", away);
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    for session in ["work1", "/s/away.jsonl"] {
+        let hand = json!({ "action": "handTo", "id": id, "session": session, "text": "Finish" });
+        let refused = control.bots_command(hand).await.unwrap_err();
+        assert!(
+            refused.message().contains("not open in a tab"),
+            "{}",
+            refused.message()
+        );
+    }
+    assert!(control.bot_named("Ada").unwrap().workers.is_empty());
+    let asked = asked.lock().unwrap();
+    assert!(!asked.iter().any(|(method, _)| method == "setOpener"));
+}
+
+/// What refuses the message refuses the hand-over before the bot has the session: one hidden from agents
+/// (`sidebar.agentHidden`), and a paused bot's chat.
+#[tokio::test]
+async fn a_refused_hand_over_leaves_the_session_and_the_bot_as_they_were() {
+    let root = Scratch::new();
+    let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
+    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    world["tabs"][3]["hidden"] = json!(true);
+    let rex = root.0.join("rex").to_string_lossy().into_owned();
+    world["tabs"].as_array_mut().unwrap().push(tab(
+        "rex1",
+        json!({ "cwd": rex, "sessionPath": "/s/rex.jsonl" }),
+    ));
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    control
+        .bots_command(json!({ "action": "create", "name": "Rex" }))
+        .await
+        .unwrap();
+    control.observe_bots();
+    let rex = control.bot_named("Rex").unwrap().id;
+    control
+        .bots_command(json!({ "action": "update", "id": rex, "paused": true }))
+        .await
+        .unwrap();
+    for (session, why) in [("work1", "hid this session"), ("rex1", "is paused")] {
+        let hand = json!({ "action": "handTo", "id": id, "session": session, "text": "Finish" });
+        let refused = control.bots_command(hand).await.unwrap_err();
+        assert!(refused.message().contains(why), "{}", refused.message());
+        assert!(control.bot_named("Ada").unwrap().workers.is_empty());
+        let asked = asked.lock().unwrap();
+        assert!(!asked.iter().any(|(method, _)| method == "setOpener"));
+    }
 }
 
 #[tokio::test]
@@ -5142,19 +5295,47 @@ async fn a_paired_device_lists_this_computers_bots_and_its_answer_lands_here_onc
             .iter()
             .all(|change| change["set"]["bots"] == json!([]))
     );
+    let from_device = |request| host.bots_from(request, "dev-b", "MacBook", None);
+    // Whom an older bot first lets in is chosen in this computer's own window, whatever the request says of itself.
+    assert!(
+        from_device(json!({"action":"allowLegacyPeers", "ids":[ada_id]}))
+            .await
+            .is_err()
+    );
+    let decided = host.bot_named(&ada_id).unwrap();
+    host.bots()
+        .change(&ada_id, |bot| {
+            bot.all_paired = None;
+            bot.reach.clear();
+        })
+        .unwrap();
+    let access = from_device(json!({"action":"access", "id":ada_id})).await;
+    assert_eq!(access.unwrap()["undecided"], true);
+    let first = json!({"action":"update", "id":ada_id, "reach":["dev-b"], "pairedWeb":false});
+    assert!(from_device(first).await.is_err());
+    assert!(host.bot_named(&ada_id).unwrap().undecided_reach());
+    host.bots()
+        .change(&ada_id, |bot| {
+            bot.all_paired = Some(true);
+            bot.reach.clone_from(&decided.reach);
+        })
+        .unwrap();
+    // After it, the owner changes who and what reaches the bot from any of their computers.
     for request in [
-        json!({"action":"allowLegacyPeers", "ids":[ada_id]}),
         json!({"action":"update", "id":ada_id, "reach":["dev-b"]}),
         json!({"action":"update", "id":ada_id, "chatApproval":"always-ask"}),
-        json!({"action":"update", "id":ada_id, "skillProjects":[]}),
-        json!({"action":"update", "id":ada_id, "hostMcp":[]}),
+        json!({"action":"update", "id":ada_id, "skillProjects":["/work/app"]}),
+        json!({"action":"update", "id":ada_id, "hostMcp":["linear"]}),
     ] {
-        assert!(
-            host.bots_from(request, "dev-b", "MacBook", None)
-                .await
-                .is_err()
-        );
+        from_device(request).await.unwrap();
     }
+    assert_eq!(host.bot_named(&ada_id).unwrap().reach, ["dev-b"]);
+    assert_eq!(
+        from_device(json!({"action":"access", "id":ada_id}))
+            .await
+            .unwrap(),
+        json!({"undecided":false, "skillProjects":["/work/app"], "hostMcp":["linear"], "chatApproval":"always-ask"})
+    );
 
     // The device: its main carries a change of the host's to it (`botsCommand`) and hands back the host's answer.
     let carried = answer.clone();
@@ -5203,6 +5384,136 @@ async fn a_paired_device_lists_this_computers_bots_and_its_answer_lands_here_onc
     // Unpaired, its copy goes.
     device.bots_remote(&json!({ "device": "dev-a", "forget": true }));
     assert_eq!(device.bots_state().get("remote"), None);
+}
+
+#[tokio::test]
+async fn a_paired_hosts_bot_is_exported_imported_and_retried_like_ones_own() {
+    let root = Scratch::new();
+    let (host, _, ada_id) = ada(&root, Mails::default(), |_, _| None).await;
+    let share = host.bots_share();
+    // The device's main carries each request to that host.
+    let (device, sent) = rig(bot_world("/elsewhere"), Caps::default(), |_, _| {
+        Ok(Value::Null)
+    });
+    device.bots_remote(
+        &json!({ "device": "dev-a", "name": "Mini", "online": true, "change": share }),
+    );
+    let asked = |action: &str| -> Value {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(method, args)| method == "botsCommand" && args["request"]["action"] == action)
+            .map(|(_, args)| args["request"].clone())
+            .unwrap_or_else(|| panic!("{action} never reached the host"))
+    };
+    let file = root.0.join("remote.momo-bot.json");
+    let path = file.to_string_lossy().into_owned();
+    // The export asks the host for the package; an answer that is none writes nothing.
+    assert!(
+        device
+            .bots_command(json!({ "action": "export", "id": ada_id, "file": path }))
+            .await
+            .is_err()
+    );
+    assert!(!file.exists());
+    let request = asked("packageExport");
+    assert!(request.get("file").is_none(), "{request}");
+    let answer = host
+        .bots_from(request, "dev-b", "MacBook", None)
+        .await
+        .unwrap();
+    assert_eq!(answer["package"]["name"], "Ada", "{answer}");
+    std::fs::write(&file, answer["package"].to_string()).unwrap();
+
+    // The import reads the picked file here and sends its package, never the selection or a path.
+    let selection = crate::fs::bot_package_pick::offer("window", &file).unwrap();
+    device
+        .bots_command(json!({ "action": "importPackage", "caller": "window", "selectionId": selection, "device": "dev-a" }))
+        .await
+        .unwrap();
+    let request = asked("packageImport");
+    assert_eq!(request.as_object().unwrap().len(), 2, "{request}");
+    let answer = host
+        .bots_from(request.clone(), "dev-b", "MacBook", None)
+        .await
+        .unwrap();
+    let names: Vec<&str> = answer["state"]["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|bot| bot["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Ada", "Ada 2"]);
+    let mut broken = request;
+    broken["package"]["format"] = json!("other");
+    assert!(
+        host.bots_from(broken, "dev-b", "MacBook", None)
+            .await
+            .is_err()
+    );
+    assert_eq!(host.bots().all().len(), 2);
+
+    // Import sources and the first message's Try again are the host's; one that sends nothing says so.
+    assert!(
+        host.bots_from(
+            json!({ "action": "importSources" }),
+            "dev-b",
+            "MacBook",
+            None
+        )
+        .await
+        .unwrap()["state"]
+            .is_null()
+    );
+    let _ = device
+        .bots_command(json!({ "action": "kickoff", "id": ada_id, "asked": true }))
+        .await;
+    host.change_bot(&ada_id, |bot| bot.first_run = false)
+        .unwrap();
+    let answer = host
+        .bots_from(asked("kickoff"), "dev-b", "MacBook", None)
+        .await
+        .unwrap();
+    assert_eq!(answer["kickoffSent"], false);
+    for action in ["handTo", "connect", "disconnect"] {
+        let _ = device
+            .bots_command(json!({ "action": action, "id": ada_id }))
+            .await;
+        let error = host
+            .bots_from(asked(action), "dev-b", "MacBook", None)
+            .await
+            .unwrap_err();
+        assert!(
+            !error.message().ends_with("the bots of this computer."),
+            "{action}: {}",
+            error.message()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_host_whose_momo_predates_an_action_asks_for_its_update() {
+    let root = Scratch::new();
+    let (host, _, ada_id) = ada(&root, Mails::default(), |_, _| None).await;
+    let (device, _) = rig(bot_world("/elsewhere"), Caps::default(), |method, _| {
+        if method == "botsCommand" {
+            Err("MacBook cannot connect the bots of this computer.".into())
+        } else {
+            Ok(Value::Null)
+        }
+    });
+    device.bots_remote(
+        &json!({ "device": "dev-a", "name": "Mini", "online": true, "change": host.bots_share() }),
+    );
+    let error = device
+        .bots_command(json!({ "action": "connect", "id": ada_id, "on": {} }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message(),
+        "Mini does not allow this yet. Update Momo on it, then try again."
+    );
 }
 
 #[tokio::test]

@@ -41,8 +41,9 @@ export function MacPermissionFix() {
 function LivePermissionFix() {
 	const t = useT();
 	const device = useFocusedTabDevice();
-	const view = useMacPermissions();
-	if (device !== undefined) {
+	const view = useMacPermissions(device);
+	// An older host does not say what it allows: its own settings are the way there.
+	if (device !== undefined && view.status === undefined && view.readFailed) {
 		return (
 			<div className="text-sc-xs text-(--sc-text-muted)" data-mac-permission-fix="host">
 				{t("macPermissions.otherComputer")}

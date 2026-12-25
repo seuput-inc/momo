@@ -140,13 +140,17 @@ export function WorktreeDialog() {
 	const draftAction = useBusyAction();
 
 	const rpc = useDeviceRpc(device);
-	const projects = useProjects(device, device === focusedDevice ? [dialog?.baseCwd ?? "", sessionCwd] : []);
+	const startDevice = dialog?.device === undefined ? focusedDevice : (dialog.device ?? undefined);
+	/** The folder `on` starts with: the one the sheet opened for, else the focused tab's. */
+	const startProject = (on: string | undefined) =>
+		(on === startDevice && dialog?.baseCwd) || (on === focusedDevice ? sessionCwd : "");
+	const projects = useProjects(device, [startProject(device), device === focusedDevice ? sessionCwd : ""]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: an opening sets the start values.
 	useEffect(() => {
 		if (!dialog) return;
-		setDevice(focusedDevice);
-		setProject(dialog.baseCwd ?? sessionCwd);
+		setDevice(startDevice);
+		setProject(startProject(startDevice));
 		setPrompt(dialog.prompt ?? "");
 		setFiles([]);
 		setWorktree(true);
@@ -197,14 +201,16 @@ export function WorktreeDialog() {
 	}, [repoCwd, rpc]);
 
 	const slug = worktreeSlug(name);
+	// A paired computer makes it without a tab of its own open here; this one asks through a tab.
+	const canMake = rpc !== null || device !== undefined;
 	const nameValid = !name.trim() || (/^[a-z0-9 -]+$/i.test(name) && /^[a-z0-9][a-z0-9-]{0,40}$/.test(slug));
 	const baseRef = base === "ref" ? ref.trim() : base;
-	const canStart = Boolean(project) && (!worktree || (rpc !== null && nameValid && baseRef !== ""));
+	const canStart = Boolean(project) && (!worktree || (canMake && nameValid && baseRef !== ""));
 	const deviceName = (id: string | undefined) =>
 		id === undefined ? t("newTask.thisComputer") : (hosts?.find(h => h.deviceId === id)?.name ?? id);
 
 	const submit = () => {
-		if (!canStart || !rpc) return;
+		if (!canStart) return;
 		startNewTask(
 			{
 				baseCwd: project,
@@ -275,7 +281,7 @@ export function WorktreeDialog() {
 						form: formId,
 						disabled: !canStart,
 						disabledReason:
-							worktree && !rpc ? t("newTask.noTabThere", { device: deviceName(device) }) : undefined,
+							worktree && !canMake ? t("newTask.noTabThere", { device: deviceName(device) }) : undefined,
 					}}
 				/>
 			}
@@ -300,7 +306,7 @@ export function WorktreeDialog() {
 						onChange={e => {
 							const next = e.target.value || undefined;
 							setDevice(next);
-							setProject(next === focusedDevice ? (dialog?.baseCwd ?? sessionCwd) : "");
+							setProject(startProject(next));
 						}}
 						options={deviceOptions}
 						value={device ?? LOCAL}

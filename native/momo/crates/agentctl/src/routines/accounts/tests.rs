@@ -341,6 +341,190 @@ async fn a_picked_file_that_is_not_a_credential_file_says_nothing_of_itself() {
 }
 
 #[tokio::test]
+async fn a_credential_for_a_paired_computers_bot_is_read_here_and_kept_only_there() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let linear = json!({"action": "importLinear"});
+    // A phone page has no picker, a request that is no import is none, and a cancelled one sends nothing.
+    assert!(
+        bot_connectors::for_paired(&linear, false, never_pick, never_open)
+            .await
+            .is_err()
+    );
+    for request in [
+        json!({"action": "list"}),
+        json!({"action": "importLinear", "path": "/tmp/x"}),
+    ] {
+        let fault = bot_connectors::for_paired(&request, true, never_pick, never_open)
+            .await
+            .unwrap_err();
+        assert_eq!(fault.message, "Invalid bot connectors request");
+    }
+    let cancelled = || -> Picked { Box::pin(async { Ok(None) }) };
+    assert_eq!(
+        bot_connectors::for_paired(&linear, true, cancelled, never_open)
+            .await
+            .unwrap(),
+        None
+    );
+    let file = here.path().join("linear.txt");
+    std::fs::write(&file, "short").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let chosen = bot_connectors::for_paired(
+        &linear,
+        true,
+        move || -> Picked { Box::pin(async move { Ok(Some(path)) }) },
+        never_open,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chosen, json!({"request": linear, "text": "short"}));
+
+    // The computer it goes to checks it as its own and says nothing of a bad one.
+    let fault = bot_connectors::accept(there.path(), &chosen)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        fault.message,
+        "Could not connect the account. Check the credential file and sign-in, then try again."
+    );
+    let google = json!({"clientId": "c.apps.googleusercontent.com", "clientSecret": "client-secret",
+        "email": "me@example.com", "refreshToken": "refresh-token"});
+    let sign_in = |google: &Value| json!({"request": {"action": "signInGoogle"}, "google": google});
+    for (key, wrong) in [
+        ("clientId", "c.example.com"),
+        ("clientSecret", "two words"),
+        ("email", "Me@Example.com"),
+        ("refreshToken", ""),
+    ] {
+        let mut google = google.clone();
+        google[key] = wrong.into();
+        assert!(
+            bot_connectors::accept(there.path(), &sign_in(&google))
+                .await
+                .is_err(),
+            "{key}"
+        );
+    }
+    for request in [
+        json!({"action": "removeSlack", "id": "slack-0123456789abcdef"}),
+        json!({"action": "list"}),
+    ] {
+        assert!(
+            bot_connectors::accept(there.path(), &json!({"request": request}))
+                .await
+                .is_err()
+        );
+    }
+    let service = Google::answering("me@example.com").await;
+    let kept = bot_connectors::accept_from(there.path(), &sign_in(&google), service.at())
+        .await
+        .unwrap();
+    assert_eq!(kept["google"][0]["email"], "me@example.com");
+    assert_eq!(kept["importedId"], kept["google"][0]["id"]);
+    for secret in ["client-secret", "refresh-token"] {
+        assert!(!kept.to_string().contains(secret));
+    }
+    let value = super::routine_value_in(there.path(), "google", "me@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(value["refreshToken"], "refresh-token");
+    // Nothing of it stayed on the computer it was chosen on.
+    assert!(!here.path().join("bot-connectors.json").exists());
+}
+
+/// Google's token and userinfo endpoints on loopback: `refresh-token` and `new-token` sign in to `email`, any other
+/// refresh token is refused.
+struct Google {
+    token: String,
+    userinfo: String,
+}
+
+impl Google {
+    async fn answering(email: &'static str) -> Self {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let asked = crate::http::test_support::read_request(&mut socket).await;
+                let asked = String::from_utf8_lossy(&asked).into_owned();
+                let known = ["refresh-token", "new-token"]
+                    .iter()
+                    .any(|token| asked.contains(&format!("refresh_token={token}&")));
+                let (status, body) = if asked.starts_with("POST /token ") && known {
+                    (
+                        "200 OK",
+                        json!({"access_token": "access", "expires_in": 3600}),
+                    )
+                } else if asked.starts_with("GET /userinfo ") && asked.contains("Bearer access") {
+                    ("200 OK", json!({"sub": "1", "email": email}))
+                } else {
+                    ("400 Bad Request", json!({"error": "invalid_grant"}))
+                };
+                let body = body.to_string();
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        Self {
+            token: format!("{at}/token"),
+            userinfo: format!("{at}/userinfo"),
+        }
+    }
+
+    fn at(&self) -> crate::routines::google::Endpoints<'_> {
+        crate::routines::google::Endpoints {
+            token: &self.token,
+            userinfo: &self.userinfo,
+        }
+    }
+}
+
+/// Another computer names an account and sends a token: only Google's word that they belong together replaces the
+/// sign-in kept here.
+#[tokio::test]
+async fn a_google_token_of_another_account_or_a_dead_one_leaves_the_kept_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = |refresh: &str| {
+        json!({"request": {"action": "signInGoogle"}, "google": {"clientId": "c.apps.googleusercontent.com",
+            "clientSecret": "client-secret", "email": "me@example.com", "refreshToken": refresh}})
+    };
+    let mine = Google::answering("Me@Example.com").await;
+    let other = Google::answering("other@example.com").await;
+    bot_connectors::accept_from(dir.path(), &request("refresh-token"), mine.at())
+        .await
+        .unwrap();
+    let kept = async || {
+        super::routine_value_in(dir.path(), "google", "me@example.com")
+            .await
+            .unwrap()
+            .unwrap()["refreshToken"]
+            .clone()
+    };
+    for (google, refresh) in [(&other, "new-token"), (&mine, "dead-token")] {
+        let fault = bot_connectors::accept_from(dir.path(), &request(refresh), google.at())
+            .await
+            .unwrap_err();
+        assert_eq!(fault.code, "connector_import");
+        assert!(!fault.message.contains(refresh));
+        assert_eq!(kept().await, "refresh-token");
+    }
+    let state = bot_connectors::state(dir.path());
+    assert_eq!(state["google"].as_array().unwrap().len(), 1);
+    bot_connectors::accept_from(dir.path(), &request("new-token"), mine.at())
+        .await
+        .unwrap();
+    assert_eq!(kept().await, "new-token");
+}
+
+#[tokio::test]
 async fn kept_slack_and_google_secrets_answer_the_routines_and_replies() {
     let dir = tempfile::tempdir().unwrap();
     let app = "slack-0123456789abcdef";
