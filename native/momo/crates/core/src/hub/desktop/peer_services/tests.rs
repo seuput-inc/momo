@@ -37,6 +37,18 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, root: &Path) {
         let answer = wire.request("host.fs.filePreview", refused).await;
         assert_eq!(answer["result"]["code"], code, "{answer}");
     }
+    // The project's formatter runs on the host, on a file of the attached tab's folder.
+    let format =
+        json!({"rtab":"r1","cwd":"/ignored","request":{"action":"inspect","path":"note.txt"}});
+    let inspected = wire.request("host.fs.format", format.clone()).await;
+    assert_eq!(inspected["result"]["ok"], true, "{inspected}");
+    assert_eq!(inspected["result"]["configured"], false);
+    let mut elsewhere = format;
+    elsewhere["rtab"] = json!("wrong-tab");
+    assert_eq!(
+        wire.request("host.fs.format", elsewhere).await["error"]["code"],
+        "unknown_tab"
+    );
     let mut other = preview;
     other["rtab"] = json!("wrong-tab");
     assert_eq!(
@@ -95,6 +107,10 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, root: &Path) {
         "host.git.facts",
         "host.git.evidence",
         "host.git.landing",
+        "host.git.create",
+        "host.git.merge",
+        "host.git.retire",
+        "host.git.discard",
         "host.item.artifact",
         "host.artifacts.read",
     ] {
@@ -106,4 +122,66 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, root: &Path) {
             "{method}"
         );
     }
+}
+
+/// Another computer's session gets a worktree of a project here, lands it and gives it back.
+pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path) {
+    use crate::git::sh;
+    let repo = home.join("project");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let input = json!({"baseCwd":repo,"name":"far","branchPrefix":"momo/agent/","baseRef":null});
+    let made = wire.request("host.git.create", input.clone()).await;
+    assert_eq!(made["ok"], true, "{made}");
+    let tree = made["result"].clone();
+    assert_eq!(tree["branch"], "momo/agent/far");
+    let folder = Path::new(tree["path"].as_str().unwrap()).to_owned();
+    std::fs::write(folder.join("work.txt"), "done").unwrap();
+    sh(&folder, &["add", "work.txt"]);
+    sh(&folder, &["commit", "-qm", "work"]);
+
+    // Unlanded work stays, whoever asks.
+    let kept = wire
+        .request("host.git.retire", json!({"worktree":tree}))
+        .await;
+    assert_eq!(kept["ok"], true, "{kept}");
+    assert!(kept["result"].is_null() && folder.exists(), "{kept}");
+
+    let merged = wire
+        .request(
+            "host.git.merge",
+            json!({"worktree":tree,"label":"Far work"}),
+        )
+        .await;
+    assert_eq!(merged["result"]["merged"], true, "{merged}");
+    assert!(repo.join("work.txt").is_file());
+    let gone = wire
+        .request("host.git.retire", json!({"worktree":tree}))
+        .await;
+    assert_eq!(gone["result"]["removal"], "removed", "{gone}");
+    assert!(!folder.exists());
+
+    // A session that never opened gives its untouched worktree back.
+    let mut unused = input;
+    unused["name"] = json!("unused");
+    let made = wire.request("host.git.create", unused).await;
+    let tree = made["result"].clone();
+    let dropped = wire
+        .request("host.git.discard", json!({"worktree":tree}))
+        .await;
+    assert_eq!(dropped["result"], "removed", "{dropped}");
+
+    // The caller names the folder: a checkout the person made is never its to remove.
+    let own = home.join("own-checkout");
+    sh(
+        &repo,
+        &["worktree", "add", "-qb", "own", own.to_str().unwrap()],
+    );
+    let own_tree = json!({"path":own,"branch":"own","baseCwd":repo});
+    for method in ["host.git.retire", "host.git.discard"] {
+        let refused = wire.request(method, json!({"worktree":own_tree})).await;
+        assert_eq!(refused["error"]["code"], "invalid_params", "{refused}");
+    }
+    assert!(own.exists());
 }

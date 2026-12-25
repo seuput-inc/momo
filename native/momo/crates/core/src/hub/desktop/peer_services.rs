@@ -126,6 +126,29 @@ impl Services {
 pub(super) async fn git(method: &str, params: Value) -> R<Value> {
     use crate::git::{branches, project::default_git_runner, run::Git};
     let invalid = || Fault::invalid_params("Invalid paired worktree request");
+    if method == "host.git.create" {
+        let base = params["baseCwd"]
+            .as_str()
+            .filter(|p| Path::new(p).is_absolute())
+            .ok_or_else(invalid)?;
+        let name = params["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .ok_or_else(invalid)?;
+        let prefix = params["branchPrefix"].as_str().ok_or_else(invalid)?;
+        let reference = &params["baseRef"];
+        if !reference.is_null() && !reference.is_string() {
+            return Err(invalid());
+        }
+        // A new task's sheet may take back a work item's branch, or name folders of `.momo/sparse`.
+        let branch = &params["branch"];
+        if !branch.is_null() && !branch.is_object() {
+            return Err(invalid());
+        }
+        let input = json!({"baseCwd":base,"name":name,"branchPrefix":prefix,"baseRef":reference,
+            "branch":branch,"sparse":params["sparse"],"requestId":params["requestId"]});
+        return crate::pool::create_for_peer(&input).await;
+    }
     let tree: branches::WorktreeRef =
         serde_json::from_value(params["worktree"].clone()).map_err(|_| invalid())?;
     if !Path::new(&tree.path).is_absolute()
@@ -134,6 +157,25 @@ pub(super) async fn git(method: &str, params: Value) -> R<Value> {
         || tree.branch.starts_with('-')
     {
         return Err(invalid());
+    }
+    match method {
+        "host.git.merge" => {
+            let label = params["label"].as_str().unwrap_or_default();
+            let args = json!({"worktree":tree,"label":label});
+            return crate::pool::worker_worktree("mergeBranch", args).await;
+        }
+        "host.git.retire" | "host.git.discard" => {
+            // The caller names the folder, so only one Momo made here goes.
+            if !crate::remote::devices::tab::is_momo_worktree_folder(&tree.path) {
+                return Err(invalid());
+            }
+            if method == "host.git.discard" {
+                return crate::pool::discard_item_tree(json!(tree)).await;
+            }
+            let args = json!({"worktree":tree,"session":params["session"]});
+            return crate::pool::worker_worktree("removeSafeWorktree", args).await;
+        }
+        _ => {}
     }
     let runner = default_git_runner()
         .await

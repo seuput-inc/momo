@@ -337,7 +337,7 @@ describe("Resources popover › Memory", () => {
 		useTabsStore.setState({ tabs: [], activeTabId: null });
 	});
 
-	it("lists every connected computer, opens on the focused tab's, and shows a paired host's work read only", async () => {
+	it("lists every connected computer, opens on the focused tab's, and acts on a paired host's work there", async () => {
 		useRemoteStore.setState({
 			state: {
 				host: { name: "Desk Mac" },
@@ -377,7 +377,7 @@ describe("Resources popover › Memory", () => {
 		expect(all("[data-resources-machine='pc-c']")[0].textContent).toBe("Old laptopOffline");
 		expect(all("[data-resources-machine='pc-c'] button")[0].hasAttribute("disabled")).toBe(true);
 		expect(all("[data-resources-machine='pc-d'] [data-resources-momo]")[0].textContent).toBe("—");
-		// The focused tab's computer is picked: only it is asked for its whole reading, and no row acts on it.
+		// The focused tab's computer is picked: only it is asked for its whole reading.
 		expect(host.querySelector("button")?.getAttribute("aria-pressed")).toBe("true");
 		expect(hostUse.mock.calls).toEqual([
 			["pc-b", true],
@@ -386,7 +386,26 @@ describe("Resources popover › Memory", () => {
 		expect(all("[data-resource-group]")).toHaveLength(2);
 		await click(all("[data-resource-workspace='/work/momo'] button")[0]);
 		expect(all("[data-resource-session]")).toHaveLength(1);
-		expect(all("[data-resource-sleep], [data-resource-go], [data-resource-end-closed]")).toHaveLength(0);
+		// Its actions run on it: the same confirms, then the request names the computer.
+		await click(all("[data-resource-workspace='/work/momo'] [data-resource-sleep]")[0]);
+		await click(all("button").find(el => el.textContent === "Sleep"));
+		expect(sessions.act).toHaveBeenLastCalledWith({ kind: "sleep", path: "/work/momo" }, "pc-b");
+		await click(all("[data-resource-end-closed]")[0]);
+		await click(all("button").find(el => el.textContent === "End processes"));
+		expect(sessions.act).toHaveBeenLastCalledWith({ kind: "endAll" }, "pc-b");
+		// The computer drops off while the confirm is open: the action still names it, never this computer.
+		await click(all("[data-resource-end-closed]")[0]);
+		const paired = useRemoteStore.getState().state;
+		await act(async () =>
+			useRemoteStore.setState({
+				state: { ...paired, hosts: paired?.hosts.map(host => ({ ...host, state: "offline" })) } as never,
+			}),
+		);
+		await click(all("button").find(el => el.textContent === "End processes"));
+		expect(sessions.act).toHaveBeenCalledTimes(3);
+		expect(sessions.act).toHaveBeenLastCalledWith({ kind: "endAll" }, "pc-b");
+		await act(async () => useRemoteStore.setState({ state: paired }));
+		await click(all("[data-resources-machine='pc-b'] button")[0]);
 		// This computer's row brings its own list back, with its actions.
 		await click(all("[data-resources-machine='local'] button")[0]);
 		expect(all("[data-resources-machine='local'] button")[0].getAttribute("aria-pressed")).toBe("true");

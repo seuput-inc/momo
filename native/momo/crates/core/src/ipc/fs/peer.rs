@@ -71,6 +71,7 @@ pub(crate) async fn serve(
             )
             .await
         }
+        "host.fs.format" => super::format_in(cwd, params["request"].clone(), caller).await,
         "fs.search" => super::search_workspace(cwd, &params["request"])
             .await?
             .ok_or_else(invalid),

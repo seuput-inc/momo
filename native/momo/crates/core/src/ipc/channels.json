@@ -221,6 +221,7 @@
 		"tab:set-active",
 		"tab:set-view",
 		"tab:spawn",
+		"tab:worktree-on",
 		"tabs:set-selection",
 		"terminal:request",
 		"terminal:shells",

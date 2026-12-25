@@ -983,6 +983,10 @@ const OWNED: &[Owned] = &[
         handler: tabs::ipc_spawn,
     },
     Owned {
+        channel: "tab:worktree-on",
+        handler: tabs::ipc_worktree_on,
+    },
+    Owned {
         channel: "tabs:set-selection",
         handler: crate::accounts::ipc::ipc_tabs_set_selection,
     },

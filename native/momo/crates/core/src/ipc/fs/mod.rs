@@ -447,26 +447,23 @@ pub(super) fn read_binary(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>)
 pub(super) fn format(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let mut p = payload(args);
-        let Workspace::Local(root) = workspace(&ctx, p["tabId"].as_str()).await? else {
-            return Ok(Some(
-                json!({"ok":false,"code":"remote","error":"Formatting runs only on this computer's tabs"}),
-            ));
-        };
-        let store = ctx
-            .user_data
-            .as_ref()
-            .ok_or_else(workspace::no_workspace)?
-            .join("formatter-trust.json");
-        let env = CONFIG.relock().format_env.clone();
-        Ok(Some(
-            files::workspace_format(
-                root,
-                p.get_mut("request").map(Value::take).unwrap_or_default(),
-                store,
-                env,
-            )
-            .await,
-        ))
+        let ws = workspace(&ctx, p["tabId"].as_str()).await?;
+        let request = p.get_mut("request").map(Value::take).unwrap_or_default();
+        match ws {
+            Workspace::Local(root) => format_in(root, request, &ctx).await.map(Some),
+            Workspace::Remote { device, tab_id } => {
+                let missing = json!({"ok":false,"code":"no_workspace","error":"Tab not found"});
+                let params = json!({"request":request});
+                let call =
+                    peer_file_call(&ctx, &device, &tab_id, "host.fs.format", params, missing);
+                let mut result = call.await?.0;
+                // A host from before this request formats its own tabs only.
+                if result["code"] == "unsupported" {
+                    result["code"] = "remote".into();
+                }
+                Ok(Some(result))
+            }
+        }
     })
 }
 
@@ -498,6 +495,17 @@ pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
         };
         edit(root, mutation, origin).await.map(Some)
     })
+}
+
+/// The project's own formatter on the computer that holds it, once allowed there (`formatter-trust.json`).
+async fn format_in(root: Option<String>, request: Value, ctx: &IpcContext) -> Result<Value, Fault> {
+    let store = ctx
+        .user_data
+        .as_ref()
+        .ok_or_else(workspace::no_workspace)?
+        .join("formatter-trust.json");
+    let env = CONFIG.relock().format_env.clone();
+    Ok(files::workspace_format(root, request, store, env).await)
 }
 
 async fn edit(root: String, mutation: Value, origin: Option<String>) -> Result<Value, Fault> {

@@ -246,6 +246,16 @@ export async function goToTab(tabId: string, terminal?: string): Promise<Jump> {
 	return "shown";
 }
 
+/** Shows a paired computer's session here: its open tab, else a new one on it. */
+async function goToHostSession(session: ResourceSession, device: string): Promise<Jump> {
+	const opened = await useTabsStore.getState().openTab({
+		sessionPath: session.sessionPath,
+		...(session.cwd ? { cwd: session.cwd } : {}),
+		device,
+	});
+	return opened ? "shown" : "superseded";
+}
+
 /**
  * Shows the terminal `id` by its owner key (`<windowId>:<tabId>`, `parseTerminalOwner`): its tab's Terminal panel, or
  * the quick terminal when it is one of this window's. Every window keys its quick terminal `~scratch`, so the window
@@ -339,7 +349,7 @@ export function MemoryPane({
 		.map(host => host.deviceId)
 		.join("\n");
 	const device = picked !== null && online.split("\n").includes(picked) ? picked : null;
-	// A paired host's rows are read only: its sleep, end and jump are its own window's.
+	// A paired host's rows act there: only a terminal's jump is its own window's.
 	const here = device === null;
 	useEffect(() => {
 		if (online === "") return;
@@ -411,13 +421,15 @@ export function MemoryPane({
 			stop();
 		};
 	}, [refresh, revision, here]);
-	const [pending, setPending] = useState<Pending | null>(null);
+	const [pending, ask] = useState<(Pending & { device: string | null }) | null>(null);
+	// The confirm keeps the computer it was asked for: one that drops off meanwhile never turns it into this one's.
+	const setPending = (next: Pending | null) => ask(next && { ...next, device });
 	const [busy, setBusy] = useState(false);
 	useConfirming(pending !== null);
-	const run = async (action: ResourcesAction) => {
+	const run = async ({ action, device: on }: Pending & { device: string | null }) => {
 		setBusy(true);
 		const result = await window.omp.sessions
-			.act(action)
+			.act(action, ...(on === null ? [] : [on]))
 			.catch((error: unknown) => ({ kind: "failed" as const, message: errorDetail(error) }));
 		setBusy(false);
 		setPending(null);
@@ -481,7 +493,7 @@ export function MemoryPane({
 		return (
 			<ResourceRow
 				actions={
-					here && workspace.known && workspace.sessions.length > 0 ? (
+					workspace.known && workspace.sessions.length > 0 ? (
 						<IconButton
 							data-resource-sleep={workspace.path}
 							icon={<Moon />}
@@ -544,12 +556,12 @@ export function MemoryPane({
 						);
 					const session = row;
 					const sessionKey = `s:${session.tag}`;
-					const jump = !here ? null : session.tabId ? (
+					const jump = (here ? session.tabId : session.sessionPath) ? (
 						<IconButton
-							data-resource-go={session.tabId}
+							data-resource-go={session.tabId ?? session.sessionPath}
 							icon={<ArrowUpRight />}
 							label={t("resources.goToTab")}
-							onClick={() => went(goToTab(session.tabId!))}
+							onClick={() => went(here ? goToTab(session.tabId!) : goToHostSession(session, device))}
 							size="sm"
 						/>
 					) : null;
@@ -558,7 +570,7 @@ export function MemoryPane({
 							actions={
 								<>
 									{jump}
-									{!here ? null : !session.rootOnly && session.childCount > 0 ? (
+									{!session.rootOnly && session.childCount > 0 ? (
 										<IconButton
 											data-resource-end-session={session.tag}
 											icon={<Square />}
@@ -589,7 +601,10 @@ export function MemoryPane({
 											label={t("board.resources.giveBack")}
 											onClick={async () => {
 												try {
-													const outcome = await window.omp.sessions.giveBack(session.tabId!);
+													const outcome = await window.omp.sessions.giveBack(
+														session.tabId!,
+														...(device === null ? [] : [device]),
+													);
 													toast({
 														variant: outcome === "released" ? "success" : "warning",
 														message: t(
@@ -683,8 +698,8 @@ export function MemoryPane({
 								bytes={row.bytes}
 								cpuPercent={row.cpuPercent}
 								actions={
-									here && (
-										<>
+									<>
+										{here && (
 											<IconButton
 												size="sm"
 												data-resource-go={row.owner}
@@ -692,24 +707,24 @@ export function MemoryPane({
 												label={t("resources.goToTerminal")}
 												onClick={() => went(goToTerminal(row.owner, row.id))}
 											/>
-											<IconButton
-												size="sm"
-												data-resource-close-pty={row.id}
-												icon={<Square />}
-												disabled={failed}
-												label={t("resources.closePty")}
-												onClick={() =>
-													setPending({
-														title: t("resources.closePty"),
-														message: `${row.title} · ${row.pid}`,
-														kept: t("resources.closePtyMessage"),
-														confirm: t("resources.end.confirm"),
-														action: { kind: "closePty", id: row.id, incarnation: row.incarnation },
-													})
-												}
-											/>
-										</>
-									)
+										)}
+										<IconButton
+											size="sm"
+											data-resource-close-pty={row.id}
+											icon={<Square />}
+											disabled={here && failed}
+											label={t("resources.closePty")}
+											onClick={() =>
+												setPending({
+													title: t("resources.closePty"),
+													message: `${row.title} · ${row.pid}`,
+													kept: t("resources.closePtyMessage"),
+													confirm: t("resources.end.confirm"),
+													action: { kind: "closePty", id: row.id, incarnation: row.incarnation },
+												})
+											}
+										/>
+									</>
 								}
 							/>
 						))}
@@ -770,25 +785,23 @@ export function MemoryPane({
 								usage.closed.processCount > 0 && (
 									<ResourceRow
 										actions={
-											here && (
-												<IconButton
-													data-resource-end-closed
-													icon={<Square />}
-													label={t("resources.end.closed")}
-													onClick={() =>
-														setPending({
-															title: t("resources.end.closedTitle"),
-															message: t("resources.end.closedMessage", {
-																list: names(usage.closed.groups.flatMap(group => group.topProcesses)),
-															}),
-															kept: t("resources.end.closedKept"),
-															confirm: t("resources.end.confirm"),
-															action: { kind: "endAll" },
-														})
-													}
-													size="sm"
-												/>
-											)
+											<IconButton
+												data-resource-end-closed
+												icon={<Square />}
+												label={t("resources.end.closed")}
+												onClick={() =>
+													setPending({
+														title: t("resources.end.closedTitle"),
+														message: t("resources.end.closedMessage", {
+															list: names(usage.closed.groups.flatMap(group => group.topProcesses)),
+														}),
+														kept: t("resources.end.closedKept"),
+														confirm: t("resources.end.confirm"),
+														action: { kind: "endAll" },
+													})
+												}
+												size="sm"
+											/>
 										}
 										key="closed"
 										cpuPercent={usage.closed.cpuPercent ?? null}
@@ -825,7 +838,7 @@ export function MemoryPane({
 					) : null
 				}
 				onCancel={busy ? null : () => setPending(null)}
-				onConfirm={pending ? () => void run(pending.action) : undefined}
+				onConfirm={pending ? () => void run(pending) : undefined}
 				open={pending !== null}
 				title={pending?.title ?? ""}
 			/>

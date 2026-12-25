@@ -29,16 +29,16 @@ pub(crate) use bot_usage::bot_usage;
 pub(crate) mod checkout;
 mod claims;
 mod close_tab;
-pub(crate) use checkout::create_agent;
+pub(crate) use checkout::{create_agent, create_for_peer};
 static LABELS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../tauri-shell/src/native_labels.json"))
         .expect("native labels")
 });
 mod desktop_checkout;
 mod desktop_control;
-pub(crate) use desktop_control::discard_item_tree;
 #[cfg(test)]
 pub(crate) use desktop_control::test_invoke;
+pub(crate) use desktop_control::{discard_item_tree, worker_worktree, worktree_on};
 mod desktop_events;
 mod desktop_gui;
 mod desktop_watch;

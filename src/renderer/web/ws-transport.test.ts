@@ -362,7 +362,12 @@ describe("WsTransport", () => {
 		last().serve(HELLO());
 		const failed = transport.invoke("bots:command", {});
 		const [frame] = last().framesOf("inv");
-		last().serve({ t: "res", id: frame?.id ?? 0, ok: false, e: { message: "No such item", code: "tool_error" as never } });
+		last().serve({
+			t: "res",
+			id: frame?.id ?? 0,
+			ok: false,
+			e: { message: "No such item", code: "tool_error" as never },
+		});
 		await expect(failed).rejects.toThrow(/^No such item$/);
 	});
 

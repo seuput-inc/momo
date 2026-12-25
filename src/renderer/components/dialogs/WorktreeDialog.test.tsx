@@ -127,15 +127,28 @@ describe("the new task sheet", () => {
 			state: { hosts: [{ deviceId: "studio", name: "studio", platform: "darwin", state: "online" }] },
 		} as never);
 		const { commands, openTab } = await mount("", { baseCwd: "/Users/u/there", device: "studio" });
-		const button = () => document.querySelector("button[type=submit]");
-		// The worktree is made by a session there; with none open the sheet says so.
-		expect(button()?.getAttribute("aria-disabled") === "true" || button()?.hasAttribute("disabled")).toBe(true);
+		const there = { path: "/Users/u/momo/workspaces/there/login", branch: "momo/login", baseCwd: "/Users/u/there" };
+		const worktreeOn = vi.fn(async () => there);
+		Object.assign((window as unknown as { omp: object }).omp, { tabs: { worktreeOn } });
 		expect(document.body.textContent).toContain("/Users/u/there");
 		const device = document.querySelector("[data-new-task-device]");
 		expect(device?.textContent).toContain("studio");
+		// No tab of that computer is open here: it is asked itself, and this computer's session makes nothing.
+		await typeName("Login");
 		await submit();
 		expect(commands.filter(command => command.type === "worktree_create")).toEqual([]);
-		expect(openTab).not.toHaveBeenCalled();
+		expect(worktreeOn).toHaveBeenCalledWith("studio", {
+			baseCwd: "/Users/u/there",
+			name: "Login",
+			baseRef: "HEAD",
+			branchPrefix: "momo/",
+			requestId: expect.any(String),
+		});
+		expect(openTab).toHaveBeenCalledWith({
+			cwd: there.path,
+			device: "studio",
+			worktree: { name: "login", branch: there.branch, baseCwd: there.baseCwd, path: there.path },
+		});
 		useRemoteStore.getState().reset();
 	});
 

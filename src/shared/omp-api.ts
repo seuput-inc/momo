@@ -679,6 +679,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			list: call(IPC_COMMANDS.GET_TABS),
 			seenSinceRun: call(IPC_COMMANDS.TABS_SEEN_SINCE_RUN),
 			spawn: call(IPC_COMMANDS.SPAWN_TAB),
+			worktreeOn: call(IPC_COMMANDS.WORKTREE_ON),
 			openBotChat: (botId, sessionPath, home, tabId) =>
 				transport.invoke(IPC_COMMANDS.OPEN_BOT_CHAT, {
 					botId,
