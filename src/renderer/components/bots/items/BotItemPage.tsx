@@ -13,7 +13,7 @@
  *   (made, edited with before and after, status with its note, reopened, linked, snoozed, back early, a linked
  *   session's report), the open question as a card whose quick replies answer several questions at once, and a
  *   Waiting card last while it waits.
- * - The answer box, only while a question waits: it names the question ("Replying to: …"); sent at once with a request
+ * - The answer box, only while a question the host named (`id`) waits: it names the question ("Replying to: …"); sent at once with a request
  *   id, so a resend never posts twice (`item-store.ts`).
  *
  * The bot keeps the item: its owner answers the question and changes nothing else here.
@@ -371,7 +371,9 @@ export function BotItemPage({
 					<Activity bot={bot} item={item} asks={asks} questionRef={questionCardRef} t={t} />
 				</section>
 			</div>
-			{question && <AnswerBox bot={bot} boxRef={boxRef} item={item} question={question} t={t} />}
+			{question?.id !== undefined && (
+				<AnswerBox bot={bot} boxRef={boxRef} item={item} question={question} questionId={question.id} t={t} />
+			)}
 		</div>
 	);
 }
@@ -828,12 +830,14 @@ function AnswerBox({
 	bot,
 	item,
 	question,
+	questionId,
 	boxRef,
 	t,
 }: {
 	bot: Bot;
 	item: ListedItem;
 	question: ItemQuestion;
+	questionId: number;
 	boxRef: React.RefObject<HTMLTextAreaElement | null>;
 	t: T;
 }) {
@@ -842,7 +846,7 @@ function AnswerBox({
 	const send = () => {
 		const text = draft.trim();
 		if (!text) return;
-		sendComment(item, text, question.id);
+		sendComment(item, text, questionId);
 		setDraft(key, "");
 	};
 	const line = questionLine(question.decisions?.[0]?.question ?? question.text);

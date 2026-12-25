@@ -392,6 +392,25 @@ it("keeps the answer box, with the words written in it, only while the bot's que
 	expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ answer: { question: 2, text: "us" } }));
 });
 
+it("takes no answer to a question its host did not name, and never sends one as a comment", async () => {
+	const command = vi.fn(async () => useBotsStore.getState().state);
+	useBotsStore.setState({ command });
+	const asked: Item = { ...item, status: "needs_you", question: { text: "Which region?", options: ["eu", "us"] } };
+	await act(async () => {
+		setDraft(itemUiKey(asked), "ap");
+		root.render(
+			<I18nProvider>
+				<BotItemPage bot={bot} item={asked} onBack={() => {}} onStep={() => {}} order={[]} />
+			</I18nProvider>,
+		);
+	});
+	expect(document.querySelector("[data-bot-item-question]")?.textContent).toContain("Which region?");
+	expect(document.querySelector("[data-bot-item-answer-box]")).toBeNull();
+	expect(document.querySelectorAll("[data-choice]:not([disabled])")).toHaveLength(0);
+	await click('[data-choice="us"]');
+	expect(command).not.toHaveBeenCalled();
+});
+
 it("reports a stalled peer cursor without duplicating the last visible page", async () => {
 	await mount();
 	await click('[data-bot-item-open="i"]');

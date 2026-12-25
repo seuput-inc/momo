@@ -560,6 +560,14 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 		expect(box()?.value).toBe("second item");
 	});
 
+	it("takes no answer to a question an older host did not name", async () => {
+		const host = await mountDock(makeItem("q1", 1, { question: { text: "Question 1?", options: ["A", "B"] } }));
+		expect(card()?.textContent).toContain("Question 1?");
+		expect(card()?.querySelector("[data-bot-question-reply], [data-choice]:not([disabled])")).toBeNull();
+		await click(card()?.querySelector('[data-choice="A"]') ?? null);
+		expect(host.answered).toEqual([]);
+	});
+
 	it("draws no steps for one question that allows several picks, and sends its picks with the words", async () => {
 		const [, checks] = SEVERAL.decisions;
 		const host = await mountDock(makeItem("q1", 1, { question: { ...SEVERAL, decisions: checks ? [checks] : [] } }));

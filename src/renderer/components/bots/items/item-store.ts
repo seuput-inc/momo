@@ -20,8 +20,8 @@ export interface PendingComment {
 	requestId: string;
 	text: string;
 	at: number;
-	/** The question it answers (an answer's), else a plain comment. */
-	question?: number;
+	/** The question it answers. */
+	question: number;
 	failed: boolean;
 }
 
@@ -162,11 +162,7 @@ async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 	const device = item.device ?? null;
 	let replaced = false;
 	try {
-		const state = await (entry.question === undefined
-			? useBotsStore
-					.getState()
-					.command({ action: "item", device, id: item.id, comment: entry.text, requestId: entry.requestId })
-			: postItemAnswer(item, entry.question, entry.text, entry.requestId));
+		const state = await postItemAnswer(item, entry.question, entry.text, entry.requestId);
 		replaced = state.refused === "question_changed";
 	} catch (error) {
 		const receipt = await queryItems(device, {
@@ -188,19 +184,19 @@ async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 	if (replaced) {
 		toast({ variant: "warning", message: translate("bots.items.ask.replaced") });
 		if (!useItemsUi.getState().drafts[key]?.trim()) setDraft(key, entry.text);
-	} else if (entry.question !== undefined) {
+	} else {
 		clearAnsweredInboxDraft(item, entry.question);
 	}
 }
 
-/** Sends a comment (or an answer to `question`): shown at once, posted once whatever is retried. */
-export function sendComment(item: ItemTarget, text: string, question?: number): void {
+/** Sends the answer to `question`: shown at once, posted once whatever is retried. */
+export function sendComment(item: ItemTarget, text: string, question: number): void {
 	const entry: PendingComment = {
 		requestId: crypto.randomUUID(),
 		text,
 		at: Date.now(),
 		failed: false,
-		...(question === undefined ? {} : { question }),
+		question,
 	};
 	setPending(itemUiKey(item), list => [...list, entry]);
 	void post(item, entry);
