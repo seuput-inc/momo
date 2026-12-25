@@ -24,6 +24,12 @@ export function askedBy(message: RoomMessage, members: readonly Member[]): strin
 	return message.turns.map(turn => members.find(member => member.id === turn.bot)?.name ?? turn.name);
 }
 
+/** Whether a post is work among bots. A member's answer to the owner that calls nobody is not, though its leader gets it. */
+export function amongBots(message: RoomMessage, members: readonly Member[]): boolean {
+	if (message.author === "owner" || message.turns.length === 0) return false;
+	return message.hops !== 1 || calledIn(spokenText(message.text), members).length > 0;
+}
+
 /** The words of `text` so far without its code, also code that is not closed yet. */
 function writtenWords(text: string): string {
 	const prose = text.slice(0, openFenceStart(text) ?? text.length);
@@ -34,8 +40,8 @@ function writtenWords(text: string): string {
 
 /**
  * Whom the words `bot` is writing in answer to `ask` are for, by name: the members it called so far that it can still
- * ask (one bot asks another once in a chain). Before it called any, a member only a bot asked answers that bot; one the
- * owner's own post asked answers the owner. The chain's bound by the group's size is the core's alone: a call past it
+ * ask (one bot asks another once in a chain). Before it called any, a member only a bot asked answers the group's leader
+ * `lead`, or that bot in a group without one; the leader, and one the owner's own post asked, answer the owner. The chain's bound by the group's size is the core's alone: a call past it
  * is drawn as one until the post is there.
  */
 export function writingTo(
@@ -44,19 +50,20 @@ export function writingTo(
 	ask: RoomMessage,
 	messages: Room["messages"],
 	members: readonly Member[],
+	lead?: string,
 ): string[] {
 	const chain = messages.filter(message => ask.root !== undefined && message.root === ask.root);
 	const called = new Set(
 		chain.filter(message => message.author === bot).flatMap(message => message.turns.map(turn => turn.bot)),
 	);
 	const open = members.filter(member => member.id !== bot && !called.has(member.id));
-	if (open.length === 0) return [];
 	const calls = calledIn(writtenWords(text), members);
 	const everyone = calls.find(mention => mention.everyone);
-	if (everyone) return [everyone.name];
+	if (everyone && open.length > 0) return [everyone.name];
 	const named = open.filter(member => calls.some(mention => mention.name === member.name.trim()));
 	if (named.length > 0) return named.map(member => member.name);
 	const began = chain.find(message => message.seq === ask.root);
 	if (!began || (began.author === "owner" && began.turns.some(turn => turn.bot === bot))) return [];
-	return open.filter(member => member.id === ask.author).map(member => member.name);
+	if (lead === bot) return [];
+	return (lead ? members : open).filter(member => member.id === (lead ?? ask.author)).map(member => member.name);
 }

@@ -77,7 +77,7 @@ impl Team {
     }
 
     /// The members the newest post asked, by name.
-    fn asked_last(&self) -> Vec<String> {
+    pub(super) fn asked_last(&self) -> Vec<String> {
         let turns = self.last().turns.into_iter();
         turns.map(|turn| turn.name).collect()
     }
@@ -222,6 +222,14 @@ async fn a_group_of_paired_computers_bots_alone_works_as_any_other() {
     let (_, text) = three.asked("Sol").await;
     assert!(text.contains("Rex: @Uma and once more"), "{text}");
     three.answer("Sol", "Me.").await;
+    // Its answer calls nobody: the leader hears it once Sol's turn there is over, and ends the chain.
+    mac.until("reported", |mac| !mac.last().turns.is_empty())
+        .await;
+    assert_eq!(mac.asked_last(), ["Rex"]);
+    three.answer("Rex", "Thanks, Sol.").await;
+    assert!(mac.asked_last().is_empty());
+    mac.until("over", |mac| mac.record().open_turns(None).next().is_none())
+        .await;
     mac.post("@전체 go").await;
     assert_eq!(mac.asked_last(), ["Rex", "Uma", "Sol"]);
     let mut chats = Vec::new();
@@ -722,4 +730,192 @@ async fn a_paired_groups_waiting_question_never_reaches_a_chat_that_became_the_h
     team.change_chat(&chat, |chat| chat.busy = true);
     team.far_stops("far-4").await;
     assert_eq!(team.aborted(), [tab_id(&chat)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_members_report_reaches_the_leader_here_and_on_another_computer() {
+    // Rex on Mini leads, Uma is on Desk, and the group is on Mac.
+    let mut three = Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (mac, desk) = (&three.mac, &three.desk);
+    mac.post("Audit").await;
+    three.answer("Rex", "@Uma audit it").await;
+    let (chat, told) = three.asked("Uma").await;
+    assert!(told.contains("goes to Rex, who leads, by itself"), "{told}");
+    desk.answers(&chat, "A worker is at it.").await;
+    mac.until("reported", |mac| mac.asked_last() == ["Rex"])
+        .await;
+    three.answer("Rex", "It runs.").await;
+    mac.until("over", Team::is_quiet).await;
+    assert!(mac.asked_last().is_empty());
+    // Uma's worker reports to its chat for the group once its turn is over: named or not, Rex hears it.
+    for text in ["The audit is done.", "@Rex the backup too."] {
+        let post = json!({ "action": "post", "room": "Team", "text": text });
+        let said = desk.tool(&chat, post).await;
+        assert!(!said.contains("asks nobody"), "{said}");
+        assert_eq!(mac.last().text, text);
+        assert_eq!(mac.asked_last(), ["Rex"]);
+        let (_, told) = three.asked("Rex").await;
+        assert!(told.contains(&format!("Uma: {text}")), "{told}");
+        three.answer("Rex", "Thanks.").await;
+        mac.until("over", Team::is_quiet).await;
+    }
+}
+
+#[tokio::test]
+async fn a_paired_members_report_runs_a_leader_here_only_if_it_takes_messages_from_there() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.rex(&["Ada", "Bo", "Rex"]).await;
+    let ada = team.ids["Ada"].clone();
+    team.update(json!({ "replyMode": format!("bot:{ada}") }))
+        .await;
+    let unasked = || json!({ "said": "unasked" });
+    team.rex_posts("The audit is done.", "p1", unasked()).await;
+    assert_eq!(team.asked_last(), ["Ada"]);
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "Thanks.").await;
+    assert!(team.asked_last().is_empty());
+    // From another group's chat it is only kept, as ever.
+    team.rex_posts("Elsewhere.", "p2", json!({ "said": "elsewhere" }))
+        .await;
+    assert!(team.asked_last().is_empty());
+    team.control.bots().change(&ada, |bot| {
+        bot.all_paired = Some(false);
+        bot.reach = Vec::new();
+    });
+    team.rex_posts("Another audit.", "p3", unasked()).await;
+    team.until("refused", |team| team.last().turns[0].state == "failed")
+        .await;
+    let why = team.last().turns[0].error.clone().unwrap();
+    assert_eq!(why, "Ada does not take messages from Mini.");
+    assert_eq!(team.questions("Ada").len(), 1);
+}
+
+#[tokio::test]
+async fn a_paired_bots_home_chat_held_here_reports_to_the_leader() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.rex(&["Ada", "Rex"]).await;
+    team.update(json!({ "replyMode": format!("bot:{}", team.ids["Ada"]) }))
+        .await;
+    let rex = json!({ "cwd": "/h/rex", "device": "dev-a", "sessionPath": "/h/rex.jsonl" });
+    let world = json!({
+        "enabled": true, "manageEnabled": true, "scheduleDevices": [""],
+        "tabs": [tab("home", rex)], "windowOf": { "home": "w" },
+    });
+    crate::ports::apply_state(team.control.host.port(), 50, &world.to_string()).unwrap();
+    let args = json!({ "action": "post", "room": "Team", "text": "The audit is done." });
+    let said = team.control.run("home", "momo_room", args, None).await.text;
+    assert_eq!(said, "Posted in Team; asked Ada to answer.");
+}
+
+/// Ada of this computer leads Bo and Rex of the paired computer Mini, whose turn on the owner's question 1 is over.
+async fn led_with_rex(root: &Scratch) -> Team {
+    let team = Team::new(root, &["Ada", "Bo"]).await;
+    team.rex(&["Ada", "Bo", "Rex"]).await;
+    team.update(json!({ "replyMode": format!("bot:{}", team.ids["Ada"]) }))
+        .await;
+    team.host_says(1, json!({ "over": true, "state": "passed" }));
+    team.post("@Rex audit").await;
+    team.until("over", |team| !team.turn_of(1).open()).await;
+    team
+}
+
+impl Team {
+    /// Rex's newest post was not brought to anyone, for the reason `why`.
+    async fn refuses(&self, why: &str) {
+        let failed = |team: &Team| {
+            let turns = team.last().turns;
+            !turns.is_empty() && turns.iter().all(|turn| turn.state == "failed")
+        };
+        self.until("refused", failed).await;
+        for turn in self.last().turns {
+            assert_eq!(turn.error.as_deref(), Some(why), "{}", turn.name);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_paired_bots_post_outside_its_turn_never_passes_a_bots_reach() {
+    let root = Scratch::new();
+    let team = led_with_rex(&root).await;
+    for name in ["Ada", "Bo"] {
+        team.control.bots().change(&team.ids[name], |bot| {
+            bot.all_paired = Some(false);
+            bot.reach = vec!["dev-other".into()];
+        });
+    }
+    let late = json!({ "mailId": team.mail(1, "bot-rex") });
+    // After its turn and from its home chat, with the leader's name, without one, and with another member's.
+    let posts = [
+        ("@Ada done", "Ada", &late),
+        ("Done.", "Ada", &late),
+        ("@Bo look", "Bo", &late),
+        ("@Ada done", "Ada", &json!({ "said": "unasked" })),
+    ];
+    for (n, (text, asked, told)) in posts.into_iter().enumerate() {
+        team.rex_posts(text, &format!("p{n}"), told.clone()).await;
+        assert_eq!(team.asked_last(), [asked]);
+        team.refuses(&format!("{asked} does not take messages from Mini."))
+            .await;
+    }
+    team.settles().await;
+    assert!(team.questions("Ada").is_empty() && team.questions("Bo").is_empty());
+    // Nothing that was refused is one of Mini's requests for today.
+    assert!(team.charged("dev-a").is_empty());
+    // In a turn the room asked it for, it hands on as the room's own.
+    team.host_says(team.record().last_seq + 1, json!({ "over": false }));
+    team.post("@Rex again").await;
+    team.until("asked", |team| team.turns_delivered()).await;
+    let mail = team.mail(team.last().seq, "bot-rex");
+    team.rex_posts("@Bo look", "p9", json!({ "mailId": mail }))
+        .await;
+    team.working(&["Bo"], 1).await;
+}
+
+#[tokio::test]
+async fn a_paired_bots_report_runs_a_leader_here_only_within_its_computers_requests() {
+    let root = Scratch::new();
+    let team = led_with_rex(&root).await;
+    let late = json!({ "mailId": team.mail(1, "bot-rex") });
+    team.used_up("dev-a", true);
+    let posts = [
+        ("Done.", &late),
+        ("@Ada done", &late),
+        ("From home.", &json!({ "said": "unasked" })),
+    ];
+    for (n, (text, told)) in posts.into_iter().enumerate() {
+        team.rex_posts(text, &format!("p{n}"), told.clone()).await;
+        team.refuses("Mini: No request left today.").await;
+    }
+    // So does what it posted in a turn, which goes to the leader once that ends.
+    let seq = team.record().last_seq + 1;
+    team.host_says(seq, json!({ "over": false }));
+    team.post("@Rex again").await;
+    team.until("asked", |team| team.turns_delivered()).await;
+    let mail = team.mail(seq, "bot-rex");
+    team.rex_posts("Again done.", "p8", json!({ "mailId": mail }))
+        .await;
+    assert!(team.asked_last().is_empty());
+    team.host_says(seq, json!({ "over": true, "state": "passed" }));
+    team.refuses("Mini: No request left today.").await;
+    team.settles().await;
+    assert!(team.questions("Ada").is_empty());
+    // With requests left it goes, as one of them.
+    team.used_up("dev-a", false);
+    let before = team.charged("dev-a").len();
+    team.rex_posts("All done.", "p9", late).await;
+    team.working(&["Ada"], 1).await;
+    assert_eq!(team.charged("dev-a").len(), before + 1);
+    // A bot of this computer is charged to nobody.
+    team.says("Ada", "Thanks.").await;
+    let home = team.home("Bo").await;
+    team.tool(
+        &home,
+        json!({ "action": "post", "room": "Team", "text": "Mine too." }),
+    )
+    .await;
+    team.working(&["Ada"], 2).await;
+    assert_eq!(team.charged("dev-a").len(), before + 1);
 }

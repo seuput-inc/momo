@@ -10,7 +10,7 @@
  *   turn that ended without a post says why under the post that asked it.
  * - What a bot writes to other bots says to whom (`Ada → Rex`, `room-recipients.ts`), under a rule: one line while it
  *   writes, then folded when it is long (`RoomFold`). Work among bots stays apart from what the owner is told, which is
- *   always whole. The `@names` in any post are chips (`room-marks.tsx`); a click on
+ *   always whole, also a member's answer to the owner that its leader gets too. The `@names` in any post are chips (`room-marks.tsx`); a click on
  *   one, or on a name behind the arrow, puts it in the box.
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
  * - The box (`RoomBox`) carries Stop for all of them while anyone answers.
@@ -46,12 +46,13 @@ import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
 import { BotFilesScope, RoomDraftFiles, RoomFilesScope } from "./RoomDraftFiles";
 import { RoomFold, RoomWriting } from "./RoomFold";
+import { shownReplyMode } from "./reply-modes";
 import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useRoomDraft } from "./room-drafts";
 import { roomAnswering, useRoomAway } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
 import { type OpenAsk, useOpened } from "./room-opened";
-import { askedBy, type Member, writingTo } from "./room-recipients";
+import { amongBots, askedBy, type Member, writingTo } from "./room-recipients";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -132,11 +133,13 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tab }) => (tab && !bot.device ? [{ bot, tabId: tab.id }] : []));
 	const elsewhere = asking.filter(({ bot, tab }) => !tab || bot.device);
-	// One row for a member, however many posts asked it: it answers the oldest first.
+	// One row for a member, however many posts asked it: the question that is with it, else the oldest.
 	const open = new Map<string, OpenAsk>();
 	for (const message of room.messages)
 		for (const turn of message.turns)
-			if (turn.state === "asked" && !open.has(turn.bot)) open.set(turn.bot, { message, turn });
+			if (turn.state === "asked" && (turn.delivered || !open.has(turn.bot))) open.set(turn.bot, { message, turn });
+	const mode = shownReplyMode(room.replyMode, everyone);
+	const lead = mode.startsWith("bot:") ? mode.slice(4) : undefined;
 	const opened = useOpened(room.messages, open);
 	const written = [...open.keys()].map(bot => live[bot]?.text.length ?? 0).join();
 	const toEnd = useCallback(() => {
@@ -205,7 +208,14 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 										onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
 										open={opened.isOpen(turn.bot)}
 										run={runs.find(({ bot }) => bot.id === turn.bot)?.run ?? null}
-										to={writingTo(live[turn.bot]?.text ?? "", turn.bot, message, room.messages, everyone)}
+										to={writingTo(
+											live[turn.bot]?.text ?? "",
+											turn.bot,
+											message,
+											room.messages,
+											everyone,
+											lead,
+										)}
 										turn={turn}
 									/>
 								))}
@@ -413,7 +423,7 @@ const RoomPost = memo(
 									{formatTimeAgo(message.at)}
 								</span>
 							</p>
-							{asked.length > 0 ? (
+							{amongBots(message, members) ? (
 								<RoomFold startOpen={startOpen} text={message.text}>
 									{words}
 								</RoomFold>

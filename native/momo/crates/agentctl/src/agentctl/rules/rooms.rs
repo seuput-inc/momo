@@ -203,6 +203,15 @@ pub fn handoffs(
         .collect()
 }
 
+/// The member (by place) that hears a post of the one at `author` that calls nobody, or nobody it may still call: the
+/// group's `leader`. Nobody for the leader's own, which is for the owner, nor in a group without one. A report is no
+/// call, so one the leader heard before in the chain holds none back: a member makes one per question it was asked,
+/// and `Chain::left` bounds it with the calls.
+pub fn reports_to(mode: &str, ids: &[&str], author: Option<usize>, chain: &Chain) -> Option<usize> {
+    let lead = leader(mode, ids)?;
+    (author? != lead && chain.left(ids.len()) > 0).then_some(lead)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +377,31 @@ mod tests {
             let calls = run(count, |bot, _| vec![1 - bot]);
             assert_eq!(calls, [(0, 1), (1, 0)], "{count} members");
         }
+    }
+
+    #[test]
+    fn a_member_reports_to_the_leader_and_the_leader_to_nobody() {
+        let ids = ["b1", "b2", "b3"];
+        let to = |mode: &str, author, hops, asks| {
+            let chain = Chain {
+                hops,
+                called: vec![0],
+                asks,
+            };
+            reports_to(mode, &ids, author, &chain)
+        };
+        assert_eq!(to("bot:b1", Some(1), 2, 1), Some(0));
+        assert_eq!(to("bot:b1", Some(0), 2, 1), None);
+        assert_eq!(to("bot:b1", None, 2, 1), None);
+        // The leader the group lists no more: the first member stands in, and hears itself as little.
+        assert_eq!(to("bot:gone", Some(2), 0, 0), Some(0));
+        assert_eq!(to("bot:gone", Some(0), 0, 0), None);
+        for mode in ["all", "mentions"] {
+            assert_eq!(to(mode, Some(1), 0, 0), None, "{mode}");
+        }
+        // The chain's own ends hold.
+        assert_eq!(to("bot:b1", Some(1), 5, 1), None);
+        assert_eq!(to("bot:b1", Some(1), 2, 12), None);
     }
 
     #[test]

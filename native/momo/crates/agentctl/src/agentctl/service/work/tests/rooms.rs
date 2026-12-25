@@ -110,7 +110,7 @@ struct Hold {
     go_on: std::sync::mpsc::Receiver<()>,
 }
 
-/// Holds the next question that says a test's own word for as long as that test wants it on its way.
+/// Holds the next question, or last words read whole, that says a test's own word for as long as that test wants it on its way.
 static SLOW: Mutex<Vec<(&str, Hold)>> = Mutex::new(Vec::new());
 
 /// The next question that says `word` waits on its way: what says that it left, and what lets it arrive.
@@ -118,6 +118,18 @@ fn hold(word: &'static str) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::
     let ((arrived, there), (go, go_on)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
     SLOW.lock().unwrap().push((word, Hold { arrived, go_on }));
     (there, go)
+}
+
+fn wait_if_held(content: &str) {
+    let held = {
+        let mut slow = SLOW.lock().unwrap();
+        let at = slow.iter().position(|(word, _)| content.contains(word));
+        at.map(|at| slow.remove(at).1)
+    };
+    if let Some(hold) = held {
+        hold.arrived.send(()).unwrap();
+        hold.go_on.recv().unwrap();
+    }
 }
 
 async fn left(there: std::sync::mpsc::Receiver<()>) {
@@ -161,16 +173,7 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             })
         }
         "mail" => {
-            let content = words(args);
-            let held = {
-                let mut slow = SLOW.lock().unwrap();
-                let at = slow.iter().position(|(word, _)| content.contains(word));
-                at.map(|at| slow.remove(at).1)
-            };
-            if let Some(hold) = held {
-                hold.arrived.send(()).unwrap();
-                hold.go_on.recv().unwrap();
-            }
+            wait_if_held(words(args));
             None
         }
         "botsRoomPostTo" => Some(json!({ "sent": true })),
@@ -218,6 +221,8 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
                     .iter()
                     .find(|(session, _)| json!(tab_id(session)) == args["tabId"]);
                 let text = held.map_or(Value::Null, |(_, chat)| chat.last["whole"].clone());
+                drop(chats);
+                wait_if_held(text.as_str().unwrap_or(""));
                 Some(json!({ "success": true, "data": { "text": text } }))
             }
             Some("abort" | "set_thinking_level") => Some(json!({ "success": true })),
@@ -457,6 +462,8 @@ async fn members_answer_together_each_in_its_own_chat_for_the_room() {
     assert_ne!(team.home("Ada").await, team.thread("Ada"));
     // Everyone at once: all three are at work before any has answered.
     team.says("Ada", "Mine.").await;
+    // Without a leader nobody hears the answers but the owner.
+    team.update(json!({ "replyMode": "mentions" })).await;
     team.post("@all go").await;
     team.working(&["Ada", "Bo", "Cy"], 1).await;
     assert_eq!(team.turns()[2], ["Ada:asked", "Bo:asked", "Cy:asked"]);
@@ -1657,4 +1664,203 @@ async fn a_paired_group_hears_when_the_turn_for_its_question_is_over() {
         chat.last = json!({ "id": 5, "stopReason": "stop" });
     });
     assert_eq!(team.far_state("far-4").await["over"], true);
+}
+
+impl Team {
+    fn is_quiet(&self) -> bool {
+        self.record().open_turns(None).next().is_none()
+    }
+}
+
+#[tokio::test]
+async fn a_members_post_reaches_the_leader_with_and_without_its_name() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let home = team.home("Bo").await;
+    let post = |text: &str| json!({ "action": "post", "room": "Team", "text": text });
+    for (n, text) in ["The audit is done.", "@Ada the audit is done."]
+        .into_iter()
+        .enumerate()
+    {
+        let said = team.tool(&home, post(text)).await;
+        assert_eq!(said, "Posted in Team; asked Ada to answer.");
+        assert_eq!(team.asked_last(), ["Ada"]);
+        team.working(&["Ada"], n + 1).await;
+        let told = team.questions("Ada")[n].clone();
+        assert!(told.contains(&format!("Bo: {text}")), "{told}");
+        // What the leader says without a name is for the owner: it wakes nobody, itself least.
+        team.says("Ada", "Thanks, noted.").await;
+        assert!(team.asked_last().is_empty() && team.is_quiet());
+        team.settles().await;
+        assert_eq!(team.questions("Ada").len(), n + 1);
+    }
+    // The leader's own post from its home chat too.
+    let ada = team.home("Ada").await;
+    team.tool(&ada, post("Status: fine.")).await;
+    assert!(team.asked_last().is_empty());
+    // A group without a leader stays as it was.
+    team.update(json!({ "replyMode": "mentions" })).await;
+    team.tool(&home, post("Another one.")).await;
+    assert!(team.asked_last().is_empty());
+}
+
+#[tokio::test]
+async fn a_leaders_call_comes_back_to_it_once_and_the_chain_ends() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("Check the backup").await;
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "@Bo check it").await;
+    team.working(&["Bo"], 1).await;
+    assert!(team.questions("Bo")[0].contains("goes to Ada, who leads, by itself"));
+    team.says("Bo", "It is whole.").await;
+    assert_eq!(team.asked_last(), ["Ada"]);
+    team.working(&["Ada"], 2).await;
+    team.says("Ada", "The backup is whole.").await;
+    assert!(team.asked_last().is_empty() && team.is_quiet());
+    assert_eq!((team.last().root, team.last().hops), (1, 3));
+
+    // A member that began by itself still answers the leader's call to it, and the same call ends there.
+    let home = team.home("Bo").await;
+    let args = json!({ "action": "post", "room": "Team", "text": "The disk is full." });
+    team.tool(&home, args).await;
+    team.working(&["Ada"], 3).await;
+    team.says("Ada", "@Bo clear the cache").await;
+    team.working(&["Bo"], 2).await;
+    team.says("Bo", "Cleared.").await;
+    assert_eq!(team.asked_last(), ["Ada"]);
+    team.working(&["Ada"], 4).await;
+    team.says("Ada", "@Bo and again").await;
+    assert!(team.asked_last().is_empty() && team.is_quiet());
+}
+
+#[tokio::test]
+async fn a_turns_last_post_goes_to_the_leader_once_it_ends() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let post = |text: &str| json!({ "action": "post", "room": "Team", "text": text });
+    team.post("@Bo audit").await;
+    team.working(&["Bo"], 1).await;
+    let bo = team.thread("Bo");
+    let said = team.tool(&bo, post("Started.")).await;
+    assert!(said.contains("Ada leads and gets your last post"), "{said}");
+    team.tool(&bo, post("Found two problems.")).await;
+    assert!(team.asked_last().is_empty(), "its turn still runs");
+    // The owner asks the leader something newer meanwhile: one question at a time all the same.
+    team.post("@Ada anything new?").await;
+    team.working(&["Ada"], 1).await;
+    team.says("Bo", "Posted.").await;
+    let asked: Vec<usize> = team.turns().iter().map(Vec::len).collect();
+    assert_eq!(asked, [1, 0, 1, 1], "only the last one");
+    team.settles().await;
+    assert_eq!(team.questions("Ada").len(), 1);
+    team.says("Ada", "Not yet.").await;
+    team.working(&["Ada"], 2).await;
+    assert!(team.questions("Ada")[1].contains("Bo: Found two problems."));
+    team.says("Ada", "NO_REPLY").await;
+    assert!(team.is_quiet());
+    // One that hands on goes to whom it names, and the leader hears that one's answer.
+    team.post("@Bo again").await;
+    team.working(&["Bo"], 2).await;
+    team.says("Bo", "@Cy yours").await;
+    assert_eq!(team.asked_last(), ["Cy"]);
+    team.working(&["Cy"], 1).await;
+    team.says("Cy", "Done.").await;
+    assert_eq!(team.asked_last(), ["Ada"]);
+    // A stopped turn reports nothing.
+    team.command(json!({ "action": "roomStop", "id": team.room }))
+        .await;
+    team.settles().await;
+    team.post("@Bo once more").await;
+    team.working(&["Bo"], 3).await;
+    team.tool(&bo, post("Half done.")).await;
+    team.ends("Bo", json!({ "stopReason": "aborted" })).await;
+    assert!(team.asked_last().is_empty() && team.is_quiet());
+}
+
+#[tokio::test]
+async fn what_a_member_posts_after_its_turn_reaches_the_leader_within_the_chains_end() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("Start the audit").await;
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "@Bo audit").await;
+    team.working(&["Bo"], 1).await;
+    team.says("Bo", "A worker is at it.").await;
+    team.working(&["Ada"], 2).await;
+    team.says("Ada", "It runs.").await;
+    // Its worker reported to its chat for the group: it posts there with no question open.
+    let bo = team.thread("Bo");
+    let mut heard = 0;
+    for n in 0..10 {
+        let text = format!("Result {n}");
+        let args = json!({ "action": "post", "room": "Team", "text": text });
+        team.tool(&bo, args).await;
+        if team.asked_last().is_empty() {
+            break;
+        }
+        heard += 1;
+        team.working(&["Ada"], 2 + heard).await;
+        assert!(team.questions("Ada")[1 + heard].contains(&text));
+        team.says("Ada", "Noted.").await;
+    }
+    // Four asks a member, two of which the owner's question took.
+    assert_eq!(heard, 4 * 2 - 2);
+    assert!(team.is_quiet());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_stopped_while_anothers_last_words_are_read_is_asked_again() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.update(json!({ "replyMode": "mentions" })).await;
+    team.post("@all go").await;
+    team.working(&["Ada", "Bo"], 1).await;
+    team.until("taken", |team| team.turns_delivered()).await;
+    // One look at the room sees both at work, and waits for Ada's words while the owner stops Bo.
+    let (there, go) = hold("(at length)");
+    let bo = team.ids["Bo"].clone();
+    let words = json!({ "stopReason": "stop", "reply": "Mine", "whole": "Mine (at length)." });
+    let stops = async {
+        left(there).await;
+        let stop = team.command(json!({ "action": "roomStop", "id": team.room, "bot": bo }));
+        let goes = async {
+            team.until("stopped", |team| team.turns()[0][1] == "Bo:stopped")
+                .await;
+            go.send(()).unwrap();
+        };
+        tokio::join!(stop, goes);
+    };
+    tokio::join!(team.ends("Ada", words), stops);
+    assert_eq!(team.turns()[0], ["Ada:replied", "Bo:stopped"]);
+    team.ends("Bo", json!({ "stopReason": "aborted" })).await;
+    team.post("@Bo again").await;
+    team.working(&["Bo"], 2).await;
+    team.says("Bo", "Here.").await;
+    team.until("posted", |team| team.last().text == "Here.")
+        .await;
+}
+
+#[tokio::test]
+async fn a_question_the_room_keeps_no_more_holds_no_later_one_back() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("@Bo one").await;
+    team.working(&["Bo"], 1).await;
+    team.until("taken", |team| team.turns_delivered()).await;
+    let mail = team.mail(1, &team.ids["Bo"]);
+    let known = |team: &Team| team.control.mem().room_runs.knows(&mail);
+    assert!(known(&team));
+    team.control.rooms().change(&team.room, |room| {
+        for _ in 0..crate::agentctl::journal::rooms::MESSAGES_KEPT {
+            room.post(RoomMessage::default());
+        }
+    });
+    team.says("Bo", "One.").await;
+    team.post("@Bo two").await;
+    team.working(&["Bo"], 2).await;
+    team.settles().await;
+    assert!(!known(&team) && !team.kept(&mail), "nothing of it is left");
+    team.says("Bo", "Two.").await;
+    assert_eq!(team.last().text, "Two.");
 }

@@ -48,6 +48,10 @@ pub struct RoomTurn {
     /// It posted with `momo_room` in this turn, so its final words are not posted again.
     #[serde(skip_serializing_if = "is_false")]
     pub posted: bool,
+    /// A paired computer's bot asked on its own: by itself (a report to the leader), or by a post outside its turn. It is
+    /// asked only as a post from that computer would be (`asked_admitted`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub admit: bool,
     /// Members this turn handed to, in all its posts.
     #[serde(skip_serializing_if = "is_zero")]
     pub handed: u32,

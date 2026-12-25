@@ -90,7 +90,7 @@ impl Team {
     }
 
     /// The questions the paired computer `device` was charged for, by their items.
-    fn charged(&self, device: &str) -> Vec<String> {
+    pub(super) fn charged(&self, device: &str) -> Vec<String> {
         let asked = self.asked.lock().unwrap();
         let charges = asked
             .iter()
@@ -101,7 +101,7 @@ impl Team {
     }
 
     /// The paired computer `device` has no request left on this one today, or has some again.
-    fn used_up(&self, device: &str, used_up: bool) {
+    pub(super) fn used_up(&self, device: &str, used_up: bool) {
         let (mut chats, key) = (self.chats.lock().unwrap(), format!("used up {device}"));
         if used_up {
             chats.insert(key, Chat::default());
@@ -185,7 +185,11 @@ async fn a_leader_settles_a_members_question_and_the_member_goes_on() {
     team.says("Bo", "Going on the new way.").await;
     team.until("posted", |team| team.last().text == "Going on the new way.")
         .await;
-    assert!(team.last().turns.is_empty());
+    // Ada hears that it went on, and that is the end.
+    assert_eq!(team.last().turns[0].name, "Ada");
+    team.working(&["Ada"], 2).await;
+    team.says("Ada", "NO_REPLY").await;
+    assert!(team.record().open_turns(None).next().is_none());
     team.brings(&["Parser"]).await;
     // Its home chat only sees its own board, as ever.
     assert!(team.mailed(&tab_id(&home)).is_empty());
@@ -362,6 +366,10 @@ async fn a_paired_members_question_goes_to_a_leader_on_another_computer_and_back
     desk.answers(&chat, "Going on.").await;
     assert_eq!(desk.item(&item).status, "working");
     assert!(desk.mailed(&tab_id(&uma)).is_empty());
+    // Rex, who leads, hears that it went on.
+    mac.until("reported", |mac| !mac.last().turns.is_empty())
+        .await;
+    three.answer("Rex", "Good.").await;
     // A copy read anew, whole or by its changes, brings nothing again.
     mac.goes_offline("Desk");
     three.follow().await;

@@ -990,6 +990,26 @@ describe("whom a post is for", () => {
 		await click(button("Show less"));
 		expect(fold()).not.toBeNull();
 	});
+
+	it("shows whole what a member answers the owner, also when its leader gets it", async () => {
+		const long = ["one", "two", "three", "four", "five", "six"].join("\n");
+		const said = (seq: number, text: string, hops: number) => ({
+			...post(seq, "rex", text, [turn("ada", "replied")]),
+			hops,
+		});
+		await say([
+			post(1, "owner", "@Rex report", [turn("rex", "replied")]),
+			said(2, long, 1),
+			said(3, `@Ada ${long}`, 1),
+			said(4, long, 2),
+		]);
+		const aside = $$("[data-bot-room-aside]").map(entry =>
+			entry.closest("[data-bot-room-post]")?.getAttribute("data-bot-room-post"),
+		);
+		expect(aside).toEqual(["3", "4"]);
+		// It still says who gets it.
+		expect($('[data-bot-room-post="2"] [data-bot-room-to]')?.textContent).toContain("Ada");
+	});
 });
 
 describe("what a bot is still writing", () => {
@@ -1044,12 +1064,35 @@ describe("what a bot is still writing", () => {
 		}
 	});
 
+	it("shows a member at the question that is with it, also when an older post came to it later", async () => {
+		const late = by(2, "rex", "Found two.", 1, [turn("ada", "asked")]);
+		await show([
+			by(1, "owner", "@Rex audit", 1, [turn("rex", "replied")]),
+			late,
+			by(3, "owner", "@Ada news?", 3, [turn("ada", "asked", { delivered: true })]),
+		]);
+		await writes("ada", "Not yet");
+		expect(row("ada")?.querySelector(".omp-room-text")).not.toBeNull();
+		// The leader's own words on a member's report are for the owner.
+		await show([by(1, "rex", "Found two.", 1, [turn("ada", "asked")])]);
+		await writes("ada", "Thanks");
+		expect(row("ada")?.querySelector(".omp-room-text")).not.toBeNull();
+		expect(to("ada")).toBeUndefined();
+	});
+
 	it("is one line from its first word when only a bot asked it", async () => {
 		const asked = [ownerAsks("replied"), by(2, "ada", "@Rex look", 1, [turn("rex", "asked")])];
 		await show(asked);
 		await writes("rex", "I looked");
 		expect(line("rex")).toBe("I looked");
 		expect(to("rex")).toBe("toAda");
+		// Asked by another member, it still answers the leader; without one, who asked.
+		const further = [...asked.slice(0, 1), by(2, "mina", "@Rex look", 1, [turn("rex", "asked")])];
+		await show(further);
+		await writes("rex", "I looked");
+		expect(to("rex")).toBe("toAda");
+		await draw(<BotRoom room={room({ messages: further, lastSeq: 2, replyMode: "mentions" })} />);
+		expect(to("rex")).toBe("toMina");
 		// The owner asked Ada, which cannot ask Rex again: what it writes now is the report.
 		await show([
 			ownerAsks("replied"),
