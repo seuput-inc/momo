@@ -512,6 +512,25 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     assert_eq!(refused["error"]["code"], "room_bot_reach", "{refused}");
     assert_eq!(kept(), 0);
     host.bots().change(&rex, |bot| bot.all_paired = Some(true));
+    // What a post cannot hold is refused before it is charged: the day's one request is still there for the next.
+    let with = |key: &str, value: Value| {
+        let mut request = post("m0");
+        request[key] = value;
+        request
+    };
+    for (request, reason) in [
+        (with("text", json!("x".repeat(20_001))), "at most 20000"),
+        (with("text", json!(" ")), "needs text or a file"),
+        (
+            with("attachments", json!(vec![json!({"path":"/x"}); 100])),
+            "files",
+        ),
+    ] {
+        let refused = ask(request).await;
+        let message = refused["error"]["message"].as_str().unwrap_or("");
+        assert!(message.contains(reason), "{refused}");
+    }
+    assert_eq!(kept(), 0);
     for _ in 0..2 {
         let posted = ask(post("m1")).await;
         assert_eq!(posted["result"]["room"], json!(room), "{posted}");

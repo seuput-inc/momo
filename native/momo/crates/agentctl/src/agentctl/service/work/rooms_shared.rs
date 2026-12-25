@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::rooms::{GONE, Member, refuse};
+use super::rooms::{GONE, Member, owner_post, refuse};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::rooms::RoomRecord;
 
@@ -370,6 +370,7 @@ impl AgentControl {
     /// How many bots of this computer the post `request` of the paired device `device` asks, each a request on this
     /// computer's models; none for a post the room has already. Refused as the post itself would be.
     pub fn room_asks_here(&self, request: &Value, device: &str, device_name: &str) -> R<u64> {
+        let text = owner_post(request)?;
         let id = request["id"].as_str().unwrap_or("");
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
@@ -378,7 +379,7 @@ impl AgentControl {
         if posts.any(|post| request["messageId"] == post.id.as_str()) {
             return Ok(0);
         }
-        let asked = self.asked_members(&room, request["text"].as_str().unwrap_or("").trim());
+        let asked = self.asked_members(&room, text);
         self.takes_all(&asked, device, device_name)?;
         Ok(asked
             .iter()

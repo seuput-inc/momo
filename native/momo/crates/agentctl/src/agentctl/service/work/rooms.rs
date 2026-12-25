@@ -25,7 +25,7 @@ use super::bots_share::AskedRoom;
 use super::room_files::file_line;
 use super::room_runs::{Said, asked_by, goes_on};
 use crate::agentctl::journal::bots::{BotRecord, specialty};
-use crate::agentctl::journal::rooms::{MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord};
+use crate::agentctl::journal::rooms::{FILES_MAX, MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::rules::rooms::{leader, mentions, repliers};
 use crate::aimemory::value::iso;
@@ -379,8 +379,7 @@ impl AgentControl {
                 self.rooms().remove(&room.id);
             }
             "roomPost" => {
-                let words = text("text").unwrap_or_default();
-                self.room_post(&id, &words, text("messageId"), request, from)
+                self.room_post(&id, text("messageId"), request, from)
                     .await?;
             }
             // The owner read the room up to `seq`, on this device or another: read is read on all of them.
@@ -419,20 +418,11 @@ impl AgentControl {
     async fn room_post(
         &self,
         id: &str,
-        text: &str,
         message_id: Option<String>,
         request: &Value,
         from: Option<(&str, &str)>,
     ) -> R<()> {
-        let files = request["attachments"]
-            .as_array()
-            .is_some_and(|files| !files.is_empty());
-        if text.is_empty() && !files {
-            return fail("A post needs text or a file.");
-        }
-        if text.chars().count() > POST_MAX {
-            return fail(format!("A post is at most {POST_MAX} characters."));
-        }
+        let text = owner_post(request)?;
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
         };
@@ -760,6 +750,22 @@ impl AgentControl {
         self.member_post(&room.id, &member, body, id, said)?;
         Ok(json!({ "posted": true }))
     }
+}
+
+/// The text of the owner's post `request`, trimmed: refused when it says nothing, or more than a post holds.
+pub(super) fn owner_post(request: &Value) -> R<&str> {
+    let text = request["text"].as_str().unwrap_or("").trim();
+    let files = request["attachments"].as_array().map_or(0, Vec::len);
+    if text.is_empty() && files == 0 {
+        return fail("A post needs text or a file.");
+    }
+    if text.chars().count() > POST_MAX {
+        return fail(format!("A post is at most {POST_MAX} characters."));
+    }
+    if files > FILES_MAX {
+        return fail(format!("A post carries at most {FILES_MAX} files."));
+    }
+    Ok(text)
 }
 
 /// A post's text, trimmed: refused when empty or past `POST_MAX`.

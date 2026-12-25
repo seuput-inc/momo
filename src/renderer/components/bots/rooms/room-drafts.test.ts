@@ -90,6 +90,56 @@ describe("a group's draft", () => {
 		expect(command.mock.calls[2][0].messageId).not.toBe(command.mock.calls[3][0].messageId);
 	});
 
+	it("keeps the words that did not go before those written meanwhile, whichever way the post failed", async () => {
+		// The upload fails while the next words are written.
+		let answer: (answer: unknown) => void = () => {};
+		uploadToHost.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)));
+		setRoomText(R, "first");
+		void attachRoomFiles(R, [file("a.txt")], t);
+		await vi.waitFor(() => expect(uploadToHost).toHaveBeenCalled());
+		let posted = postRoomDraft(R, t);
+		setRoomText(R, "second");
+		answer({ ok: false, code: "disk_full" });
+		await posted;
+		expect(draft()).toMatchObject({ text: "first\n\nsecond", files: [], posting: null });
+
+		// The post itself is refused, with a file of its own and one attached since.
+		let refuse: (cause: Error) => void = () => {};
+		command.mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+		setRoomText(R, "first");
+		await attachRoomFiles(R, [file("a.txt")], t);
+		posted = postRoomDraft(R, t);
+		await vi.waitFor(() => expect(command).toHaveBeenCalled());
+		setRoomText(R, "second");
+		await attachRoomFiles(R, [file("b.txt")], t);
+		refuse(new Error("link lost"));
+		await posted;
+		expect(draft().text).toBe("first\n\nsecond");
+		expect(draft().files.map(({ name }) => name)).toEqual(["a.txt", "b.txt"]);
+		// Both together are another post than the one that failed.
+		await postRoomDraft(R, t);
+		const [failed, again] = command.mock.calls.map(([request]) => request);
+		expect(again).toMatchObject({
+			text: "first\n\nsecond",
+			attachments: [{ path: "/up/a.txt" }, { path: "/up/b.txt" }],
+		});
+		expect(again.messageId).not.toBe(failed.messageId);
+
+		// Only blank space since, or only files before: nothing to put between them.
+		command.mockRejectedValue(new Error("link lost"));
+		setRoomText(R, "first");
+		posted = postRoomDraft(R, t);
+		setRoomText(R, "\n");
+		await posted;
+		expect(draft().text).toBe("first");
+		setRoomText(R, "");
+		await attachRoomFiles(R, [file("c.txt")], t);
+		posted = postRoomDraft(R, t);
+		setRoomText(R, "second");
+		await posted;
+		expect(draft()).toMatchObject({ text: "second", files: [{ name: "c.txt" }] });
+	});
+
 	it("stops a file taken out on its way", async () => {
 		let signal: AbortSignal | undefined;
 		uploadToHost.mockImplementation((_tab, _file, options) => {

@@ -178,7 +178,9 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<void> {
 	const back = () => {
 		const { text: since, files: added, posting: left } = draftOf(room);
 		returned.set(room, { messageId, content });
-		change(room, { text: since || text, files: [...(left?.files ?? []), ...added], posting: null });
+		// Neither the words that did not go nor those written meanwhile are lost, in the order they were written.
+		const both = since.trim() ? [text, since].filter(Boolean).join("\n\n") : text;
+		change(room, { text: both, files: [...(left?.files ?? []), ...added], posting: null });
 	};
 	const landed = await Promise.all(files.map(file => uploads.get(file.id)?.landed ?? true));
 	if (landed.includes(false)) return back();
