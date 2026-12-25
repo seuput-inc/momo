@@ -3,7 +3,7 @@
  */
 import { useEffect, useState } from "react";
 import type { AvailableCommand } from "../../../../shared/rpc-types";
-import { withGuiCommands } from "../../../lib/command-registry";
+import { loadCommandMenu } from "../../../lib/command-menu";
 import type { TabRpc } from "../../../lib/tab-rpc";
 import type { SessionStore } from "../../../stores/session";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
@@ -22,8 +22,16 @@ export function useComposerCommands({
 	const [commands, setCommands] = useState<AvailableCommand[]>([]);
 	useEffect(() => {
 		let cancelled = false;
+		// Without the registry (a chunk that will not load) the agent's own commands still complete.
+		const show = async (stock: AvailableCommand[]) => {
+			const next = await loadCommandMenu().then(
+				({ withGuiCommands }) => withGuiCommands(stock),
+				() => stock,
+			);
+			if (!cancelled) setCommands(next);
+		};
 		const unsubscribe = window.omp.events.onTabCommandsUpdate((next, tabId) => {
-			if (!cancelled && tabId === runtimeTabId) setCommands(withGuiCommands(next));
+			if (!cancelled && tabId === runtimeTabId) void show(next);
 		});
 		const load = () => {
 			if (status !== "ready" || !runtimeTabId) return;
@@ -38,7 +46,7 @@ export function useComposerCommands({
 					)
 						return;
 					const data = res.data as { commands?: AvailableCommand[] } | undefined;
-					setCommands(withGuiCommands(data?.commands ?? []));
+					return show(data?.commands ?? []);
 				})
 				.catch(() => undefined);
 		};

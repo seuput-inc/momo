@@ -60,19 +60,11 @@ import {
 	replacementEdit,
 } from "./edit-args";
 import { AskRenderer } from "./renderers/AskRenderer";
-import { AstEditRenderer } from "./renderers/AstEditRenderer";
 import { BashRenderer } from "./renderers/BashRenderer";
-import { BrowserRenderer } from "./renderers/BrowserRenderer";
-import { ComputerRenderer } from "./renderers/ComputerRenderer";
-import { DeviceNoteRenderer } from "./renderers/DeviceNoteRenderer";
-import { EvalRenderer } from "./renderers/EvalRenderer";
 import { GenericRenderer } from "./renderers/GenericRenderer";
-import { GoalRenderer } from "./renderers/GoalRenderer";
 import { ImageRenderer } from "./renderers/ImageRenderer";
 import { MCP_TOOL_NAME_PREFIX, McpRenderer, parseMcpToolName } from "./renderers/McpRenderer";
-import { MemoryRenderer } from "./renderers/MemoryRenderer";
 import { ReadRenderer } from "./renderers/ReadRenderer";
-import { ResolveRenderer } from "./renderers/ResolveRenderer";
 import { ThinkRenderer } from "./renderers/ThinkRenderer";
 import { TodoRenderer } from "./renderers/TodoRenderer";
 import { ToolSurface } from "./renderers/ToolTextPreview";
@@ -85,8 +77,6 @@ import {
 	idleRenderer,
 	ToolHeader as RendererHeader,
 } from "./renderers/tool-frame";
-import { WebSearchRenderer } from "./renderers/WebSearchRenderer";
-import { YieldRenderer } from "./renderers/YieldRenderer";
 import type { ToolRendererProps } from "./ToolCard";
 
 export type { ToolRendererProps };
@@ -94,6 +84,36 @@ export type { ToolRendererProps };
 /** Clipped by CSS, but a megabyte of pasted text must not enter the DOM. */
 const CARD_TEXT_MAX_CHARS = 160;
 const clipCardText = (text: string) => clipText(text, CARD_TEXT_MAX_CHARS);
+
+// The bodies few first screens show open, as one chunk. A row reads the same without it: its header is built here.
+const loadOccasional = () => import("./renderers/occasional-renderers");
+const AstEditRenderer = idleRenderer(() => loadOccasional().then(m => m.AstEditRenderer));
+const BrowserRenderer = idleRenderer(() => loadOccasional().then(m => m.BrowserRenderer));
+const ComputerRenderer = idleRenderer(() => loadOccasional().then(m => m.ComputerRenderer));
+const DeviceNoteRenderer = idleRenderer(() => loadOccasional().then(m => m.DeviceNoteRenderer));
+const EvalRenderer = idleRenderer(() => loadOccasional().then(m => m.EvalRenderer));
+const GoalRenderer = idleRenderer(() => loadOccasional().then(m => m.GoalRenderer));
+const MemoryRenderer = idleRenderer(() => loadOccasional().then(m => m.MemoryRenderer));
+const ResolveRenderer = idleRenderer(() => loadOccasional().then(m => m.ResolveRenderer));
+const WebSearchRenderer = idleRenderer(() => loadOccasional().then(m => m.WebSearchRenderer));
+const YieldRenderer = idleRenderer(() => loadOccasional().then(m => m.YieldRenderer));
+
+/** Loads them now; also run in the first idle moment after start. */
+export const preloadOccasionalRenderers = (): Promise<unknown> =>
+	Promise.all(
+		[
+			AstEditRenderer,
+			BrowserRenderer,
+			ComputerRenderer,
+			DeviceNoteRenderer,
+			EvalRenderer,
+			GoalRenderer,
+			MemoryRenderer,
+			ResolveRenderer,
+			WebSearchRenderer,
+			YieldRenderer,
+		].map(renderer => renderer.preload()),
+	);
 
 /** Device writes whose payload is prose (a plan, an issue report) rather than JSON arguments. */
 const NOTE_DEVICES: Record<string, ComponentType<ToolRendererProps>> = {

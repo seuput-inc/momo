@@ -4,10 +4,11 @@
  * shorthand, slash-command routing, and the prompt/steer dispatch.
  */
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentMessage, AvailableCommand } from "../../../../shared/rpc-types";
 import { refreshNextPromptAfterBash } from "../../../hooks/use-next-prompt";
 import { hydrateTabSession } from "../../../hooks/use-rpc-events";
+import { commandMenuLoaded, loadCommandMenu } from "../../../lib/command-menu";
 import {
 	isComposerCommand,
 	isGuiOnlyBuiltinCommand,
@@ -96,6 +97,7 @@ export function useComposerSubmit({
 		files: typeof files;
 		failures?: number;
 	} | null>(null);
+	const [menuLoading, setMenuLoading] = useState(false);
 	const send = useCallback(
 		// `overrideText` sends a freshly computed value (voice dictation submit
 		// trigger) instead of the rendered `text` state, which lags a setText.
@@ -112,6 +114,20 @@ export function useComposerSubmit({
 			// held, not dropped, and goes out once that send settles (the effect below).
 			if (sending) {
 				heldSend.current = { message, overrideText, files };
+				return;
+			}
+			// Which commands the app runs itself is not here yet (a `/` sent right after start): held until it is, and
+			// left in the field when it will not load, since the agent would read `/share` as words.
+			if (message.startsWith("/") && !commandMenuLoaded()) {
+				heldSend.current = { message, overrideText, files };
+				if (menuLoading) return;
+				setMenuLoading(true);
+				void loadCommandMenu()
+					.catch(error => {
+						heldSend.current = null;
+						toastError({ title: t("input.sendFailed"), error });
+					})
+					.finally(() => setMenuLoading(false));
 				return;
 			}
 			// An edit that cut into a paste marker left text that names a paste but is not one: sending it would
@@ -503,6 +519,7 @@ export function useComposerSubmit({
 			sending,
 			attaching,
 			attachFailures,
+			menuLoading,
 			status,
 			isStreaming,
 			queuedMessageCount,
@@ -525,14 +542,14 @@ export function useComposerSubmit({
 	latestSend.current = send;
 	useEffect(() => {
 		const held = heldSend.current;
-		if (sending || attaching || !held) return;
+		if (sending || attaching || menuLoading || !held) return;
 		heldSend.current = null;
 		const landed = held.failures !== undefined;
 		if (landed ? held.failures !== attachFailures : held.files !== files) return;
 		const words = landed ? withoutReferences : (value: string) => value.trim();
 		if (held.overrideText === undefined && words(text) !== words(held.message)) return;
 		latestSend.current(held.overrideText);
-	}, [sending, attaching, attachFailures, text, files]);
+	}, [sending, attaching, menuLoading, attachFailures, text, files]);
 
 	return send;
 }

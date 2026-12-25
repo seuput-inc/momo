@@ -531,7 +531,17 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // A paired computer's bots, sessions and groups set from here (#1024, #1026, #1027, 25 Dec 2026) came to 2,345,453 once
 // merged. The provider symbols few first screens draw (`settings/providers/more-marks.ts`, 58,893 bytes) load in the first
 // idle moment instead: measured 2,287,097 locally. The budget stays.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_344_000;
+// The first-screen diet (#1047, 26 Dec 2026), measured 2,287,119 bytes in 46 files before it. Off the first screen: zod
+// (hand checks for what it reads from storage, `stores/cached-items.ts`; schemas beside their types, `*-schema.ts`), the
+// to-Markdown half of remark-gfm and remark-math (`lib/remark-parse-syntax.ts`), the command registry
+// (`lib/command-menu.ts`), ten rarely opened tool bodies (`tools/renderers/occasional-renderers.ts`) and the plugin
+// activation watch. The rest is one `app` chunk with its two bases (electron.vite.config.ts), not 46 files that import
+// and export each other's names: measured 2,097,796 bytes in 15 files locally. The budget is that measure plus about
+// 12,000 bytes for the changes landing beside it.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_110_000;
+
+/** A name only zod's code carries: a schema library the first screen has no use for (see the note above). */
+const ZOD_MARKER = "$ZodType";
 
 // out/preload/tauri.js is a classic script the Tauri host injects into every page before its own
 // scripts: no module syntax (no import, no require, no exports) and wrapped, so none of its names joins the page's
@@ -654,6 +664,49 @@ if (eagerPhoneLazyMatches.length > 0) {
 	);
 	process.exit(1);
 }
+const zodChunks: string[] = [];
+let zodSeen = false;
+for (const name of await fs.readdir(RENDERER_ASSETS)) {
+	if (!name.endsWith(".js") || !(await fs.readFile(RENDERER_ASSETS + name, "utf8")).includes(ZOD_MARKER)) continue;
+	zodSeen = true;
+	if (firstScreen.has(name)) zodChunks.push(name);
+}
+if (zodChunks.length > 0 || !zodSeen) {
+	console.error(
+		zodSeen
+			? `The paired phone's first screen loads zod (${zodChunks.join(", ")}): a module on it imports a schema by value. ` +
+					"Import its type only, and keep the schema in a module of its own (src/shared/accounts-schema.ts)."
+			: `No out/renderer asset carries "${ZOD_MARKER}", so the zod check proves nothing. Update ZOD_MARKER.`,
+	);
+	process.exit(1);
+}
+
+// What the web page loads before the app exists (the pairing screen, the UI language) shares the base chunks with it and
+// loads none of the app itself: the app's modules read `window.omp` as they evaluate, which the boot makes later.
+const beforeApp = new Set<string>();
+const addBeforeApp = async (name: string): Promise<void> => {
+	if (beforeApp.has(name)) return;
+	beforeApp.add(name);
+	for (const { path: specifier, kind } of transpiler.scanImports(await fs.readFile(RENDERER_ASSETS + name, "utf8")))
+		if (kind === "import-statement" && specifier.startsWith("./") && specifier.endsWith(".js"))
+			await addBeforeApp(specifier.slice(2));
+};
+for (const root of ["pair-boot", "en", "ko"]) {
+	const chunk = (await fs.readdir(RENDERER_ASSETS)).find(name => name.startsWith(`${root}-`) && name.endsWith(".js"));
+	if (!chunk) {
+		console.error(`out/renderer has no ${root} chunk, so nothing checked what the web page loads before the app.`);
+		process.exit(1);
+	}
+	await addBeforeApp(chunk);
+	const app = [...beforeApp].find(name => /^(app|main)-(?!base-)/.test(name));
+	if (app) {
+		console.error(
+			`${chunk} loads the app (${app}) before the web page is ready for it: see electron.vite.config.ts.`,
+		);
+		process.exit(1);
+	}
+}
+
 const desktopOnlyChunk = [...firstScreen.keys()].find(name => /^(PanelViews|DesktopChrome)-/.test(name));
 if (desktopOnlyChunk || firstScreenBytes > WEB_FIRST_SCREEN_JS_BYTES) {
 	console.error(

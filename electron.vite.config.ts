@@ -28,9 +28,11 @@ const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 		/[\\/]node_modules[\\/](rehype-raw|hast-util-raw|hast-util-from-parse5|hast-util-to-parse5|parse5|entities)[\\/]/,
 		"markdown-html",
 	],
+	// What only the two lazy passes above and below use of the hast tools, which the eager markdown rule would match.
+	[/[\\/]node_modules[\\/](hastscript|hast-util-parse-selector|vfile-location|web-namespaces)[\\/]/, "hast-build"],
 	// KaTeX + rehype-katex, imported lazily by lib/markdown.tsx only for content with math.
 	[
-		/[\\/]node_modules[\\/](katex|rehype-katex|hast-util-from-html-isomorphic|hast-util-from-dom|hast-util-from-html)[\\/]/,
+		/[\\/]node_modules[\\/](katex|rehype-katex|hast-util-from-html-isomorphic|hast-util-from-dom|hast-util-from-html|hast-util-to-text|hast-util-is-element|unist-util-find-after)[\\/]/,
 		"katex",
 	],
 	// Office previews (lazy-imported by the Files drawer viewers): docx-preview for
@@ -75,11 +77,17 @@ const RUNTIME_HELPER = /^\0(vite\/preload-helper|commonjsHelpers|commonjs-dynami
 
 /** The session list's module (components/layout/sidebar-chunk.ts loads it as a chunk of its own). */
 const SESSION_LIST_MODULE = resolve(__dirname, "src/renderer/components/layout/sidebar/Sidebar.tsx");
-/** What every first screen evaluates: the app, and the paired web page's boot in front of it. */
-const FIRST_SCREEN_MODULES = [
-	resolve(__dirname, "src/renderer/main.tsx"),
-	resolve(__dirname, "src/renderer/web/web-boot.ts"),
-];
+/** The app itself. Its own chunk stays the entry (`main-*`), which the build checks and the service worker follow. */
+const APP_MODULE = resolve(__dirname, "src/renderer/main.tsx");
+/**
+ * What the paired web page loads in front of the app: its boot, and the UI language, which the boot asks for before
+ * `window.omp` exists. Neither may bring the app in, whose modules read `window.omp` as they evaluate.
+ */
+const WEB_BOOT_MODULES = ["web/web-boot.ts", "locales/en.ts", "locales/ko.ts"].map(file =>
+	resolve(__dirname, "src/renderer", file),
+);
+/** The pairing screen, which the boot loads instead of the app: nothing it imports may bring the app in. */
+const PAIR_MODULE = resolve(__dirname, "src/renderer/web/pair-boot.tsx");
 
 type ModuleNode = Rollup.ProgramNode["body"][number];
 type ModuleName = { type: "Identifier"; name: string } | { type: "Literal"; value: unknown };
@@ -194,8 +202,13 @@ function chunkByModule({ getModuleIds, getModuleInfo }: Rollup.ManualChunkMeta):
 		}
 		return seen;
 	};
-	const firstScreen = closure(FIRST_SCREEN_MODULES.map(normalizePath));
-	const sessionList = new Set([...closure([normalizePath(SESSION_LIST_MODULE)])].filter(id => !firstScreen.has(id)));
+	const app = normalizePath(APP_MODULE);
+	const appModules = closure([app]);
+	const boot = closure(WEB_BOOT_MODULES.map(normalizePath));
+	const pairing = closure([normalizePath(PAIR_MODULE)]);
+	const sessionList = new Set(
+		[...closure([normalizePath(SESSION_LIST_MODULE)])].filter(id => !appModules.has(id) && !boot.has(id)),
+	);
 	const chunks = new Map<string, string>();
 	for (const id of getModuleIds()) {
 		const name = namedChunk(id, sessionList);
@@ -209,6 +222,14 @@ function chunkByModule({ getModuleIds, getModuleInfo }: Rollup.ManualChunkMeta):
 			chunks.set(dependency, name);
 			pending.push(...(getModuleInfo(dependency)?.importedIds ?? []));
 		}
+	}
+	for (const id of appModules) {
+		if (id === app || chunks.has(id)) continue;
+		// The shared components' own stylesheets come before global.css, as main.tsx imports them (App first).
+		const sharedStyle =
+			id.endsWith(".css") &&
+			getModuleInfo(id)?.importers.some(by => by.includes("/src/renderer/components/common/"));
+		chunks.set(id, boot.has(id) ? "boot-base" : pairing.has(id) || sharedStyle ? "app-base" : "app");
 	}
 	chunkByModuleByBuild.set(getModuleInfo, chunks);
 	return chunks;
@@ -264,6 +285,10 @@ function woff2OnlyFonts(): Plugin {
 		},
 	};
 }
+
+/** Modules imported for their exports alone (KaTeX, the shared components): unused, they are left out. */
+const NO_IMPORT_EFFECTS =
+	/[\\/]node_modules[\\/]katex[\\/]|[\\/]src[\\/]renderer[\\/]components[\\/]common[\\/][^\\/]+\.tsx?$/;
 
 export default defineConfig({
 	// `window.omp` for the Tauri host's pages: one classic script (`tauri.js`, from src/preload/tauri.ts) the host
@@ -338,7 +363,10 @@ export default defineConfig({
 				// that bare import and loaded KaTeX with the eager markdown chunk.
 				// KaTeX has no import-time effects we rely on; it is included only
 				// where its exports are used (rehype-katex, loaded lazily).
-				treeshake: { moduleSideEffects: id => !/[\\/]node_modules[\\/]katex[\\/]/.test(id) },
+				// Nor does a shared component (components/common): one is included where it is used, with its stylesheet.
+				// Without this, whatever imports one component from the barrel loads all of them and all they import, so
+				// the pairing screen would load the whole app for its Button.
+				treeshake: { moduleSideEffects: id => !NO_IMPORT_EFFECTS.test(id) },
 			},
 		},
 	},

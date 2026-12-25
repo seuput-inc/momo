@@ -12,7 +12,8 @@ import type { AvailableCommand, ImageContent, RpcResponse } from "../../shared/r
 import { hydrateSession } from "../hooks/use-rpc-events";
 import { useModelStore } from "../stores/model";
 import { toast, toastError } from "../stores/toast";
-import { buildCurrentCommandMenu, type CommandAffordance } from "./command-registry";
+import { currentCommandMenu } from "./command-menu";
+import type { CommandAffordance } from "./command-registry";
 import { translate } from "./i18n";
 import { runManualMaintenance } from "./messages";
 import { unavailableSkillTokens } from "./skill-tokens";
@@ -103,7 +104,7 @@ function runGuiOnlyBuiltin(message: string, commands: AvailableCommand[]): boole
 	const parsed = parseSlashCommand(message);
 	const name = parsed?.name ?? wireCommand.name;
 	const args = parsed?.args || undefined;
-	const item = buildCurrentCommandMenu(commands).find(
+	const item = currentCommandMenu(commands).find(
 		candidate => candidate.name === wireCommand.name || candidate.aliases?.includes(name),
 	);
 	if (!item) {
@@ -119,7 +120,7 @@ function runGuiMcpVerb(message: string, commands: AvailableCommand[]): boolean |
 	if (parsed?.name !== "mcp") return undefined;
 	const [verb, ...rest] = parsed.args.split(/\s+/);
 	if (["resources", "prompts", "notifications", "help"].includes(verb ?? "")) return undefined;
-	const submenu = buildCurrentCommandMenu(commands).find(item => item.name === "mcp")?.affordance;
+	const submenu = currentCommandMenu(commands).find(item => item.name === "mcp")?.affordance;
 	if (submenu?.kind !== "submenu") return false;
 	const item =
 		submenu.items.find(candidate => candidate.name === `mcp ${verb?.toLowerCase()}`) ??
@@ -132,7 +133,7 @@ function runGuiMcpVerb(message: string, commands: AvailableCommand[]): boolean |
 /** Every name a typed `/name` may run: stock's catalog, the GUI's own commands and their aliases (R16 B6). */
 function commandNames(commands: AvailableCommand[]): Set<string> {
 	const names = new Set<string>(GUI_CONFIRMATION_COMMANDS);
-	for (const command of [...commands, ...buildCurrentCommandMenu(commands)]) {
+	for (const command of [...commands, ...currentCommandMenu(commands)]) {
 		names.add(command.name);
 		for (const alias of command.aliases ?? []) names.add(alias);
 	}

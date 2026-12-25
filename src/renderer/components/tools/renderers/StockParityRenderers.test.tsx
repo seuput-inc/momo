@@ -3,7 +3,7 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
-import { getToolHeader, getToolRenderer, preloadFileChangeRenderers } from "../index";
+import { getToolHeader, getToolRenderer, preloadFileChangeRenderers, preloadOccasionalRenderers } from "../index";
 import { AstGrepRenderer } from "./AstGrepRenderer";
 import { WaitRenderer } from "./CoordinationRenderer";
 import { EditRenderer } from "./EditRenderer";
@@ -660,6 +660,7 @@ describe("wait job details (stock tools/wait.ts JobSnapshot)", () => {
 
 describe("prose devices (stock tools/resolve.ts, report-tool-issue.ts)", () => {
 	it("renders a pending propose write as the plan, not key/value rows", async () => {
+		await preloadOccasionalRenderers();
 		const Renderer = getToolRenderer("write");
 		const args = { path: "xd://propose", content: "## Plan\n\n- **step** one" };
 		await mount(<Renderer args={args} isPartial result={undefined} />);

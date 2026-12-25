@@ -5,13 +5,16 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AvailableCommand, RpcResponse } from "../../../../shared/rpc-types";
+import { loadCommandMenu } from "../../../lib/command-menu";
 import type { TabRpc } from "../../../lib/tab-rpc";
 import { useComposerCommands } from "./use-composer-commands";
 
 const { document, window, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
+
+beforeAll(() => loadCommandMenu());
 
 let deliver: ((commands: AvailableCommand[], tabId: string) => void) | undefined;
 Object.assign(window, {
