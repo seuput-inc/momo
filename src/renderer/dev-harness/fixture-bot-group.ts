@@ -7,6 +7,7 @@
  */
 import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
+import { PROJECT } from "./fixture";
 import { moveHarnessFile } from "./harness-files";
 
 const ko = () => new URLSearchParams(location.search).get("lang") === "ko";
@@ -230,6 +231,7 @@ function groupItems(): Item[] {
 		updatedAt: at(number),
 		version: 1,
 		project,
+		projectFolder: project && (project === "momo" ? PROJECT : "/Users/dev/projects/storefront"),
 	});
 	const shop = say ? "쇼핑몰" : "storefront";
 	const more = (new URLSearchParams(location.search).get("work") ?? "").split(",").map(Number);

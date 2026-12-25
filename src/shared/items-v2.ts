@@ -155,6 +155,9 @@ const fields = {
 	limitUntil: optionalText,
 	/** The project its work runs in, by the name the sidebar shows. Absent without one, and from older hosts. */
 	project: optionalText,
+	/** That project's folder and the paired computer that has it (absent: the item's own), for its picture. */
+	projectFolder: optionalText,
+	projectDevice: optionalText,
 };
 const link = z.object({
 	kind: z.enum(["session", "pr", "url", "file", "schedule"]),

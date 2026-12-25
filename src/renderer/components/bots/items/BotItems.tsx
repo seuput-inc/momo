@@ -10,7 +10,7 @@
  *   many it holds and how many are new). Each shows five rows, then Show N more; Needs you shows them all.
  * - A row: its status glyph, `#n` and title, the new mark and its age (a snoozed row its wake time), the same under the
  *   pointer. Its question or what it waits on is the row's tooltip. An item whose work runs in a project carries that
- *   project's name (the core's `project`).
+ *   project's name (the core's `project`) after its picture (`ItemProjectMark`).
  * - The new mark: rows changed by anyone but the owner since the tab was last opened. The mark is taken as the tab
  *   opens from the core's live read, and a bot's own tab then moves it (`itemsOpened`), so it is shared by every window
  *   and device; the dots stay while the tab stays open.
@@ -37,6 +37,7 @@ import {
 } from "../../common";
 import { botPageKey } from "../bot-page";
 import { type ItemWorkers, itemWorkerIndex } from "../bot-view";
+import { ItemProjectMark } from "./ItemProjectMark";
 import { ItemReviewBadge, ItemStatusIcon, itemIndicator } from "./ItemStatusIcon";
 import { ArchiveReader, type ArchiveSlice } from "./item-archive";
 import {
@@ -471,7 +472,13 @@ function ItemRow({
 						{(item.project || review) && (
 							<span className="flex min-w-0 max-w-full items-center gap-1.5">
 								{item.project && (
-									<Badge className="max-w-40" data-bot-item-project title={item.project} truncate>
+									<Badge
+										className="max-w-40"
+										data-bot-item-project
+										leading={<ItemProjectMark item={item} name={item.project} />}
+										title={item.project}
+										truncate
+									>
 										{item.project}
 									</Badge>
 								)}
