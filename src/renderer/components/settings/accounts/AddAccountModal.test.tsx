@@ -96,6 +96,8 @@ const loginProviders = [
 	"github-copilot",
 ].map(id => ({ id, name: id, available: true }));
 
+/** An id the page made itself, in the shape the core takes as the tab's. */
+const pageTabId = expect.stringMatching(/^[0-9a-f]{16}$/);
 const signInTab = { tabId: "tab-sign-in", cwd: "/", kind: "chat", status: "ready" } as const;
 
 function fakeHost(installed = loginProviders, available = installed) {
@@ -225,7 +227,7 @@ describe("AddAccountModal › OMP", () => {
 
 		expect(host.accounts.addOmp).toHaveBeenCalledTimes(1);
 		expect(host.accounts.addOmp).toHaveBeenCalledWith({ label: "OMP", mode: "isolated" });
-		expect(host.tabs.spawn).toHaveBeenCalledWith({ kind: "chat", background: true });
+		expect(host.tabs.spawn).toHaveBeenCalledWith({ tabId: pageTabId, kind: "chat", background: true });
 		expect(host.tabs.setSelection).toHaveBeenCalledWith({
 			tabId: "tab-sign-in",
 			accountId: "acct_omp_new",
@@ -354,7 +356,12 @@ describe("AddAccountModal › OMP", () => {
 			expect(commands).toEqual(
 				audit.map(row => ({ type: "login", providerId: device ? row.pairedLogin : row.localLogin })),
 			);
-			expect(host.tabs.spawn).toHaveBeenCalledWith({ kind: "chat", background: true, ...(device && { device }) });
+			expect(host.tabs.spawn).toHaveBeenCalledWith({
+				tabId: pageTabId,
+				kind: "chat",
+				background: true,
+				...(device && { device }),
+			});
 		},
 		45_000,
 	);
@@ -397,6 +404,53 @@ describe("AddAccountModal › OMP", () => {
 		expect(document.querySelector("[data-claude-connect]")?.textContent).toContain("Sign in with your subscription");
 	});
 
+	it("gives focus back to the picked provider when the dialog its pick opened closes", async () => {
+		await restoreProviderConnection();
+		// The browser's rule: a control that goes off or away loses focus to the page.
+		let focused: HTMLElement | null = null;
+		const active = () => {
+			if (!focused?.isConnected || focused.hasAttribute("disabled")) focused = null;
+			return focused ?? document.body;
+		};
+		Object.defineProperty(document, "activeElement", { configurable: true, get: active });
+		const focus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+			if (!this.hasAttribute("disabled")) focused = this;
+		});
+		try {
+			const host = fakeHost();
+			const answer = host.commandForTab.getMockImplementation()!;
+			let release = () => {};
+			host.commandForTab.mockImplementation(async (id, command) => {
+				if (command.type === "get_login_providers") await new Promise<void>(resolve => (release = resolve));
+				return answer(id, command);
+			});
+			host.tabs.spawn.mockImplementation(async () => {
+				useTabsStore.getState().applyTabStatus(signInTab);
+				return { tabId: signInTab.tabId };
+			});
+			await mount(host);
+			await click('[data-wizard-category="omp"]');
+			const provider = () => document.querySelector<HTMLElement>('[data-provider-connect="anthropic"]')!;
+			// The first pick makes the account and its session, the next one finds both.
+			for (const pick of ["first", "second"]) {
+				provider().focus();
+				await click('[data-provider-connect="anthropic"]');
+				expect(active() === document.body, pick).toBe(true);
+				await act(async () => release());
+				await act(async () => {});
+				const chooser = document.querySelector("[data-claude-connect]");
+				expect(chooser?.closest('[role="dialog"]')?.contains(active()), pick).toBe(true);
+				const buttons = chooser!.querySelectorAll("button");
+				await act(async () => buttons[buttons.length - 1]!.click());
+				await act(async () => {});
+				expect(active() === provider(), pick).toBe(true);
+			}
+		} finally {
+			focus.mockRestore();
+			Reflect.deleteProperty(document, "activeElement");
+		}
+	});
+
 	it("runs a paired computer's sign-in in a session on that computer", async () => {
 		const host = fakeHost();
 		useTabsStore.setState({
@@ -411,7 +465,12 @@ describe("AddAccountModal › OMP", () => {
 		await click('[data-wizard-category="omp"]');
 		await click('[data-provider-connect="openai-codex"]');
 
-		expect(host.tabs.spawn).toHaveBeenCalledWith({ kind: "chat", background: true, device: "mini" });
+		expect(host.tabs.spawn).toHaveBeenCalledWith({
+			tabId: pageTabId,
+			kind: "chat",
+			background: true,
+			device: "mini",
+		});
 		expect(host.tabs.setSelection).not.toHaveBeenCalled();
 		expect(host.commandForTab.mock.calls[0]?.[1]).toEqual({
 			type: "set_model",

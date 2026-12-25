@@ -42,6 +42,10 @@ async function open(phone = false, query = ""): Promise<Page> {
 		hasTouch: phone,
 		reducedMotion: "reduce",
 	});
+	// The keymap reads the browser's own platform (lib/keymap.ts), not the harness's `platform` mark: without this a
+	// Windows runner binds ⌃ where the painted Mac window and this spec's keys say ⌘.
+	if (!phone)
+		await context.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }));
 	const page = await context.newPage();
 	await page.goto(
 		`${origin}/harness.html?theme=light&lang=en&quiet=bot-group${phone ? "&web=1" : "&platform=darwin"}${query}`,

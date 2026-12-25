@@ -190,7 +190,21 @@ pub fn start_desktop(
         },
         events,
     );
+    prefs::ipc::on_layout_changed(layout_changed);
     Ok(())
+}
+
+/// A window here (or a page of this computer) moved the layout: the paired computers that show it follow.
+fn layout_changed() {
+    tokio::spawn(async {
+        if let Ok(service) = live() {
+            let _ = run(
+                service.lock_owned().await,
+                json!({"action":"layoutChanged"}),
+            )
+            .await;
+        }
+    });
 }
 
 fn live() -> Result<Shared, Fault> {
@@ -384,6 +398,13 @@ impl Service {
         if changed && let Some(publish) = self.open.publish {
             publish(&self.events, &state);
         }
+        // A paired computer wrote this computer's sidebar preferences: no window here did, so each reads them again.
+        if !applied["change"].is_null() {
+            crate::pages::broadcast("prefs:changed", json!({"key":prefs::sidebar::KEY}));
+        }
+        if let Some(profiles) = &profiles {
+            crate::ipc::pages::broadcast(crate::profiles::ipc::PROFILES_CHANGED, json!(profiles));
+        }
         if changed || !applied["change"].is_null() || profiles.is_some() {
             self.events.send(
                 "sidebarProjects.changed",
@@ -542,6 +563,68 @@ mod tests {
                 .iter()
                 .all(|p| p.projects.is_empty())
         );
+        *LIVE.relock() = None;
+        prefs::flush(std::time::Duration::from_secs(2));
+    }
+
+    /// Each side of a paired sidebar hears of the other's change: the windows here of a restore made from a device,
+    /// and the devices of a row archived here.
+    #[tokio::test]
+    async fn an_archive_reaches_the_windows_here_and_the_devices_whichever_side_made_it() {
+        static TOLD: Mutex<Vec<Value>> = Mutex::new(vec![]);
+        let _serial = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("prefs.json").to_string_lossy().into_owned();
+        prefs::set(&file, "sidebar", json!({"archivedSessions":["s-5"]})).unwrap();
+        let (events, _output, _pushes) = Events::capture();
+        let (shell, _shell, mut windows) = Events::capture();
+        crate::ipc::pages::attach(shell);
+        *LIVE.relock() = None;
+        start_desktop(
+            events,
+            dir.path().to_owned(),
+            file.clone(),
+            vec![],
+            None,
+            |_, state| {
+                TOLD.relock()
+                    .push(state["layout"]["archivedSessions"].clone())
+            },
+        )
+        .unwrap();
+        let archive = |archived: bool| json!({"op":"set-sessions-archived","ids":["s-5"],"archived":archived});
+
+        let mut service = live().unwrap().lock_owned().await;
+        let row = json!({"path":"/s-5.jsonl","id":"s-5","cwd":"/chats","kind":"chat","title":"Five","messageCount":2});
+        service.catalog = serde_json::from_value(json!({"sessions":[row]})).unwrap();
+        run(service, json!({"action":"layout","change":archive(false)}))
+            .await
+            .unwrap();
+        let mut heard = vec![];
+        while let Ok(push) = windows.try_recv() {
+            let frame: Value = serde_json::from_slice(push.parts().0).unwrap();
+            heard.push(frame["data"].clone());
+        }
+        assert_eq!(
+            heard,
+            [json!({"channel":"prefs:changed","data":{"key":"sidebar"}})]
+        );
+        assert_eq!(TOLD.relock().last(), Some(&json!([])));
+
+        let ctx = IpcContext {
+            caller: serde_json::from_value(json!({"key":"w1","window":1})).unwrap(),
+            user_data: Some(dir.path().to_owned()),
+        };
+        prefs::ipc::ipc_update_sidebar(ctx, vec![archive(true)])
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while TOLD.relock().last() != Some(&json!(["s-5"])) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the devices hear of the archive made here");
         *LIVE.relock() = None;
         prefs::flush(std::time::Duration::from_secs(2));
     }

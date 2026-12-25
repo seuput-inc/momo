@@ -45,6 +45,7 @@ import {
 	filterSidebarRows,
 	holdRows,
 	indexRowTabs,
+	indexShownTabs,
 	type RowGroup,
 	type RowSession,
 } from "../../../../shared/sidebar-rows";
@@ -659,6 +660,10 @@ function DeviceSessions({
 		() => indexRowTabs(deviceTabs, sessionPathOptionsForPlatform(host.platform)),
 		[deviceTabs, host.platform],
 	);
+	const shownTabFor = useMemo(
+		() => indexShownTabs(deviceTabs, tabFor, sessionPathOptionsForPlatform(host.platform)),
+		[deviceTabs, host.platform, tabFor],
+	);
 	const awakeTabId = hideSleeping ? activeTabId : null;
 	const tree = useMemo(() => {
 		const gone = new Set(projectList.gone ?? []);
@@ -730,7 +735,7 @@ function DeviceSessions({
 								: hostSummaries.get(unsavedSessionKey(session.liveTabId))),
 						session,
 					),
-				current: session => tabFor(session)?.id === awakeTabId,
+				current: session => shownTabFor(session)?.id === awakeTabId,
 				now: minute,
 				pathOptions: sessionPathOptionsForPlatform(host.platform),
 			},
@@ -750,7 +755,7 @@ function DeviceSessions({
 		layout,
 		hostPins,
 		hostArchived,
-		tabFor,
+		shownTabFor,
 		sessionSort,
 		hideSleeping,
 		awakeTabId,
@@ -934,6 +939,7 @@ function DeviceSessions({
 							: status === "done"
 								? t("tabs.done")
 								: "";
+		const { selected } = selectionOf(shownTabFor(child)?.id);
 		const id = `device:${host.deviceId}:${child.path}`;
 		const key = `session:${id}`;
 		return {
@@ -954,7 +960,7 @@ function DeviceSessions({
 			]
 				.filter(Boolean)
 				.join("\n"),
-			selected: selectionOf(tab?.id).selected,
+			selected,
 			onOpen: () => openSession(child),
 			// The same row menu as the host's own rows: the child is the host's session, with the host's paths and rights.
 			buttonProps: {
@@ -967,7 +973,7 @@ function DeviceSessions({
 			},
 			rowProps: {
 				onContextMenu: event => openRowMenu(child, anchorFromEvent(event), title),
-				"data-active": selectionOf(tab?.id).selected,
+				"data-active": selected,
 				"data-session-path": child.path,
 				"data-folder-missing": missingFolders.has(child.path) || undefined,
 				"data-sidebar-opened-session": true,
@@ -1364,7 +1370,7 @@ function DeviceSessions({
 		const { signal, waiting, running, settling, reason } = rowRun;
 		const working = signal?.running === true || running;
 		// Every pane of the split on screen reads as selected, like the local list (Sidebar.tsx); the focused one adds data-pane-focus.
-		const { current, inSplit: inVisibleSplit, selected: active } = selectionOf(tab?.id);
+		const { current, inSplit: inVisibleSplit, selected: active } = selectionOf(shownTabFor(session)?.id);
 		const indexed = session.liveTabId === undefined;
 		const folderMissing = missingFolders.has(session.path);
 		const titleParts: TitleParts = sessionDisplayParts(

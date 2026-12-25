@@ -211,6 +211,26 @@ it("opens a clicked file as the preview tab and keeps it on a double-click, Keep
 	]);
 });
 
+it("keeps a switch that waits on unsaved edits waiting while the store changes, until the panel goes", async () => {
+	await mount([file("a.ts"), file("b.ts")]);
+	await act(async () => useUiStore.getState().openFilePreview("a.ts"));
+	await act(async () => {
+		useUiStore.getState().setFileEditDirty(true);
+		useUiStore.getState().openFilesSearch();
+	});
+	// The store's own changes re-render the viewer: its dialog is up, and only an answer or the viewer's end closes it.
+	expect(useUiStore.getState()).toMatchObject({
+		filePreviewPath: "a.ts",
+		pendingFileSwitch: { filePreviewPath: null },
+	});
+	await act(async () => useUiStore.getState().keepFileOpen("a.ts"));
+	expect(useUiStore.getState()).toMatchObject({ fileEditDirty: true, pendingFileSwitch: { filePreviewPath: null } });
+
+	await act(async () => root?.unmount());
+	root = null;
+	expect(useUiStore.getState()).toMatchObject({ fileEditDirty: false, pendingFileSwitch: null });
+});
+
 it("moves ⌘-clicked rows into a folder from its menu and undoes exactly what moved (F02)", async () => {
 	const calls: IpcFsMutation[] = [];
 	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {

@@ -642,7 +642,7 @@ pub(super) struct Pool {
     pub quitting: bool,
     pub stop_log: Option<crate::logs::StopLog>,
     pub epoch: u64,
-    /// The clock of the call being served: main's `Date.now()`.
+    /// The clock of the call being served: main's `Date.now()`. Read it through `clock`.
     pub now: i64,
     pub next_seq: u64,
     pub retry_serial: u64,
@@ -691,6 +691,16 @@ pub(super) struct Pool {
 }
 
 impl Pool {
+    /// The time now. No call brings the desktop's pool a clock, so `now` stays at its last page event there: a silent
+    /// turn's elapsed time then read as nothing on a device that joined it.
+    pub fn clock(&self) -> i64 {
+        if self.desktop.is_some() {
+            momo_base::clock::now_ms() as i64
+        } else {
+            self.now
+        }
+    }
+
     /// A fresh id for a tab the core opens itself (a restored layout's): stock's snowflake.
     pub(super) fn mint_tab_id(&mut self) -> String {
         #[cfg(test)]

@@ -1203,7 +1203,12 @@ pub fn register_test_command_lane_shared(
                 Msg::LocalCommand { command, reply, .. }
                     if matches!(
                         command.0["type"].as_str(),
-                        Some("get_transcript_page" | "get_settings_schema" | "queue_clear")
+                        Some(
+                            "get_transcript_page"
+                                | "get_settings_schema"
+                                | "get_session_spend"
+                                | "queue_clear"
+                        )
                     ) =>
                 {
                     let gui = matches!(
@@ -1213,6 +1218,10 @@ pub fn register_test_command_lane_shared(
                             | (
                                 Some(lane::PageGui::Bridge(GuiBridgeCommand::GetSettingsSchema)),
                                 Some("get_settings_schema")
+                            )
+                            | (
+                                Some(lane::PageGui::Bridge(GuiBridgeCommand::GetSessionSpend)),
+                                Some("get_session_spend")
                             )
                     );
                     seen.send(serde_json::json!({"gui":gui,"command":command.0}))

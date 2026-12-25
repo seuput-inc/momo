@@ -16,8 +16,9 @@
 //! - **`preview:command`, `preview:page`** (B3-50, #439). The shell's logical tab table (`tauri-shell/src/preview/tabs`)
 //!   runs them for the asking window (`local_read_window`: an app page's id or a paired viewer's negative window), with
 //!   the core's word on whether its tab is a paired host's (`pool::ipc_workspace`) and a visual's catalog views.
-//! - **`gui_visualize`** (B3-53, #444; main's `runVisualizeTool` and `createTabCheck` until here). Main hands the tab's
-//!   call over (`preview.visualize`) with a port on the tab's omp for the Preview check's judge. The core runs the steps
+//! - **`gui_visualize`** (B3-53, #444; main's `runVisualizeTool` and `createTabCheck` until here). The desktop's tool
+//!   dispatch hands the tab's call over ([`Visualize::run`]) with the tab's omp as the Preview check's judge, while the
+//!   judge-assist setting is on ([`TabJudge`]). The core runs the steps
 //!   (`momo_base::visuals::tool_step`), asks the shell's tab table about the pages that show the visual
 //!   (`previewTabs.visual`: inspect, choose, capture, flag, close), tells the tab's window to reveal it (`preview:visual`)
 //!   and runs the check (`momo_base::visuals::check::run`) with the picture held here between capture and judge.
@@ -215,16 +216,27 @@ fn viewer_state(win: i64, state: &Value) -> Result<bool, Fault> {
     Ok(true)
 }
 
-/// One `gui_visualize` call of a tab on this computer (`preview.visualize`): the tab, its window's page id and its folder,
-/// the visuals' folder, the agent's arguments, and main's port on the tab's omp (`probe`, `judge`) when it has one.
-#[derive(serde::Deserialize)]
-struct Visualize {
-    dir: std::path::PathBuf,
-    tab: String,
-    win: i64,
-    cwd: String,
-    args: Value,
-    judge: Option<u64>,
+/// The Preview check's judge, the tab's own omp: one bridge method (`resources/gui-bridge/modes/judge-assist.ts`) with
+/// its params, answered within the time given.
+pub(crate) type TabJudge = Box<
+    dyn Fn(
+            &'static str,
+            Value,
+            std::time::Duration,
+        ) -> futures_util::future::BoxFuture<'static, Result<Value, Fault>>
+        + Send
+        + Sync,
+>;
+
+/// One `gui_visualize` call of a tab on this computer: the tab, its window's page id and its folder, the visuals'
+/// folder, the agent's arguments, and the tab's judge when it has one.
+pub(crate) struct Visualize {
+    pub(crate) dir: std::path::PathBuf,
+    pub(crate) tab: String,
+    pub(crate) win: i64,
+    pub(crate) cwd: String,
+    pub(crate) args: Value,
+    pub(crate) judge: Option<TabJudge>,
 }
 
 /// What the shell's tab table says of the pages showing a visual (`previewTabs.visual`).
@@ -238,8 +250,8 @@ impl Visualize {
     /// words every answer. A step that asks to look (`inspect`, `choose`) is answered once more with what was seen, and
     /// that answer is the agent's text alone; an open the Preview check found a problem on is worded once more for that
     /// hint, which follows the open's text.
-    async fn run(self, events: &crate::server::Events) -> Value {
-        match self.steps(events).await {
+    pub(crate) async fn run(self) -> Value {
+        match self.steps().await {
             Ok(said) => said,
             Err(fault) => json!({"text": fault.message, "isError": true}),
         }
@@ -261,7 +273,7 @@ impl Visualize {
         Ok(json!({"text": said["text"], "isError": said["isError"] == true}))
     }
 
-    async fn steps(&self, events: &crate::server::Events) -> Result<Value, Fault> {
+    async fn steps(&self) -> Result<Value, Fault> {
         let step = self.step(None).await?;
         if let Some(visual) = step["inspect"].as_str() {
             let page = visual_pages("inspect", json!({ "visual": visual }))
@@ -290,16 +302,10 @@ impl Visualize {
             let _ = visual_pages("close", json!({ "visual": visual })).await;
         }
         let mut text = step["text"].as_str().unwrap_or_default().to_owned();
-        let judge = self
-            .judge
-            .and_then(|port| crate::ports::Port::open(events, port, ()).ok());
-        let problem = match (step.get("check"), &judge) {
+        let problem = match (step.get("check"), &self.judge) {
             (Some(check), Some(judge)) => self.check(judge, check).await,
             _ => None,
         };
-        if let Some(judge) = judge {
-            judge.close();
-        }
         if let Some(problem) = problem {
             // The core words the check's hint too; it goes under the open's text.
             let hint = self.looked(json!({ "check": problem })).await?;
@@ -311,7 +317,7 @@ impl Visualize {
 
     /// The Preview check of the page just opened: what the judge saw on it, `unchecked` when a judge was there but the
     /// page went unjudged, or None (no judge, or nothing seen wrong). Within `CHECK_TOTAL_MS` whatever happens.
-    async fn check(&self, judge: &crate::ports::Port<()>, check: &Value) -> Option<&'static str> {
+    async fn check(&self, judge: &TabJudge, check: &Value) -> Option<&'static str> {
         let visual = check["visual"].as_str()?.to_owned();
         let version = check["version"].as_u64()?;
         let started = momo_base::clock::wall_ms();
@@ -359,9 +365,9 @@ impl Visualize {
     }
 }
 
-/// The check's asks: the tab's judge over main's port, the page's picture from the shell's tab table, kept here.
+/// The check's asks: the tab's judge, the page's picture from the shell's tab table, kept here.
 struct TabCheck<'a> {
-    judge: &'a crate::ports::Port<()>,
+    judge: &'a TabJudge,
     tab: &'a str,
     win: i64,
     visual: &'a str,
@@ -380,8 +386,13 @@ impl momo_base::visuals::check::CheckAsks for TabCheck<'_> {
         let Some(ms) = left_until(until) else {
             return Ok(false);
         };
-        let available: bool = self.judge.ask("probe", &json!({ "ms": ms })).await?;
-        let available = available && momo_base::clock::wall_ms() < until;
+        let answer = (self.judge)(
+            "judge_assist.available",
+            json!({}),
+            std::time::Duration::from_millis(ms),
+        )
+        .await?;
+        let available = answer["available"] == true && momo_base::clock::wall_ms() < until;
         self.available
             .store(available, std::sync::atomic::Ordering::Relaxed);
         Ok(available)
@@ -417,19 +428,17 @@ impl momo_base::visuals::check::CheckAsks for TabCheck<'_> {
             return Ok(Value::Null);
         };
         // Only the tab's judge receives the pixels.
-        Ok(self
-            .judge
-            .ask("judge", &json!({ "image": image, "ms": ms }))
-            .await?)
+        (self.judge)(
+            "judge_assist.preview_check",
+            json!({ "image": image }),
+            std::time::Duration::from_millis(ms),
+        )
+        .await
     }
 }
 
 pub(super) fn register(registry: &mut crate::server::Registry) {
     use crate::server::{Reply, at_once};
-    registry.add("preview.visualize", |call| {
-        let visualize = call.params::<Visualize>();
-        Box::pin(async move { Reply::json(&visualize?.run(&call.events).await) })
-    });
     #[derive(serde::Deserialize)]
     struct ViewerState {
         win: i64,
@@ -882,10 +891,22 @@ mod tests {
             judge: None,
         };
         let (main, _main_out, mut judge_frames) = Events::capture();
+        // The tab's omp, its answers given by the test.
+        let judge_port = crate::ports::Port::open(&main, 9_440_001, ()).unwrap();
+        let judge = || -> TabJudge {
+            let port = std::sync::Arc::clone(&judge_port);
+            Box::new(move |method, params, limit| {
+                let port = std::sync::Arc::clone(&port);
+                Box::pin(async move {
+                    let args = json!({"params": params, "ms": limit.as_millis() as u64});
+                    Ok(port.ask(method, &args).await?)
+                })
+            })
+        };
 
         // An open without a judge asks nothing of the pages.
         let opened = call(json!({"action": "open", "target": "page.html"}))
-            .run(&main)
+            .run()
             .await;
         assert_eq!(opened["isError"], false, "{opened}");
         let text = opened["text"].as_str().unwrap();
@@ -895,8 +916,7 @@ mod tests {
         // A look is the shell's page, worded by the core.
         let looking = {
             let look = call(json!({"action": "check", "visual": visual}));
-            let main = main.clone();
-            tokio::spawn(async move { look.run(&main).await })
+            tokio::spawn(look.run())
         };
         let (ask, args) = asked(&mut frames, "previewTabs.visual").await;
         assert_eq!(args, json!({"visual": visual, "op": "inspect"}));
@@ -908,48 +928,71 @@ mod tests {
         let looked = looking.await.unwrap();
         assert!(looked["text"].as_str().unwrap().starts_with("Title: One"));
 
-        // The check: the tab's judge is there, the shell's picture of version 1 is judged blank, the page is flagged.
-        let judge = crate::ports::Port::open(&main, 9_440_001, ()).unwrap();
-        let visualize = call(Value::Null);
-        let check = json!({"visual": visual, "version": 1, "capture": true});
-        let checking = {
-            let judge = std::sync::Arc::clone(&judge);
-            tokio::spawn(async move { visualize.check(&judge, &check).await })
+        // Opening the page again checks it: the tab's judge is there, the shell's picture of version 1 is judged blank,
+        // the page is flagged and the agent reads the hint.
+        let reopened = |judge| {
+            tokio::spawn(
+                Visualize {
+                    judge: Some(judge),
+                    ..call(json!({"action": "open", "target": "page.html"}))
+                }
+                .run(),
+            )
         };
-        let (ask, probe) = asked(&mut judge_frames, "probe").await;
+        let checking = reopened(judge());
+        let (ask, probe) = asked(&mut judge_frames, "judge_assist.available").await;
         assert!(probe["ms"].as_u64().unwrap() <= 1500);
-        crate::ports::apply_answer(&judge, ask, Ok("true"));
+        crate::ports::apply_answer(&judge_port, ask, Ok(r#"{"available":true}"#));
         let (ask, capture) = asked(&mut frames, "previewTabs.visual").await;
         assert_eq!(capture["op"], "capture");
         assert_eq!(capture["version"], 1);
         // No pool here names the tab in front: a background tab's shorter wait.
         assert_eq!(capture["appearMs"], CHECK_BEHIND_MS);
         crate::ports::apply_answer(&port, ask, Ok(r#"{"data":"cG5n","mimeType":"image/png"}"#));
-        let (ask, judged) = asked(&mut judge_frames, "judge").await;
-        assert_eq!(judged["image"]["data"], "cG5n");
-        crate::ports::apply_answer(&judge, ask, Ok(r#"{"judged":true,"problem":"blank"}"#));
+        let (ask, judged) = asked(&mut judge_frames, "judge_assist.preview_check").await;
+        assert_eq!(
+            judged["params"],
+            json!({"image": {"data": "cG5n", "mimeType": "image/png"}})
+        );
+        crate::ports::apply_answer(&judge_port, ask, Ok(r#"{"judged":true,"problem":"blank"}"#));
         let (ask, flag) = asked(&mut frames, "previewTabs.visual").await;
         assert_eq!(
             flag,
             json!({"visual": visual, "version": 1, "problem": "blank", "op": "flag"})
         );
         crate::ports::apply_answer(&port, ask, Ok("null"));
-        assert_eq!(checking.await.unwrap(), Some("blank"));
+        let said = checking.await.unwrap();
+        let text = said["text"].as_str().unwrap();
+        assert!(text.contains("version 1 (unchanged)"), "{text}");
+        assert!(
+            text.contains("Preview check: the page looks blank"),
+            "{text}"
+        );
 
         // A page the shell could not capture is unchecked, and the judge never sees it.
-        let visualize = call(Value::Null);
-        let check = json!({"visual": visual, "version": 1, "capture": true});
-        let checking = {
-            let judge = std::sync::Arc::clone(&judge);
-            tokio::spawn(async move { visualize.check(&judge, &check).await })
-        };
-        let (ask, _) = asked(&mut judge_frames, "probe").await;
-        crate::ports::apply_answer(&judge, ask, Ok("true"));
+        let checking = reopened(judge());
+        let (ask, _) = asked(&mut judge_frames, "judge_assist.available").await;
+        crate::ports::apply_answer(&judge_port, ask, Ok(r#"{"available":true}"#));
         let (ask, _) = asked(&mut frames, "previewTabs.visual").await;
         crate::ports::apply_answer(&port, ask, Ok("null"));
-        assert_eq!(checking.await.unwrap(), Some("unchecked"));
+        let said = checking.await.unwrap();
+        assert!(
+            said["text"]
+                .as_str()
+                .unwrap()
+                .contains("Preview check: could not check the page in time"),
+            "{said}"
+        );
         assert!(judge_frames.try_recv().is_err());
-        judge.close();
+
+        // No native judge: the open reads as before and the page is not captured.
+        let checking = reopened(judge());
+        let (ask, _) = asked(&mut judge_frames, "judge_assist.available").await;
+        crate::ports::apply_answer(&judge_port, ask, Ok(r#"{"available":false}"#));
+        let said = checking.await.unwrap();
+        assert!(!said["text"].as_str().unwrap().contains("Preview check"));
+        assert!(frames.try_recv().is_err());
+        judge_port.close();
         crate::ipc::windows::SHELL.send_replace(None);
     }
 

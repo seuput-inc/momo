@@ -16,7 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import sharp from "sharp";
-import { RAIL_PX } from "../src/shared/boot-shell-geometry";
+import { PANEL_OPEN_MIN_PX, PANEL_WIDTH, RAIL_PX } from "../src/shared/boot-shell-geometry";
 import windowBackground from "../src/shared/window-background.json" with { type: "json" };
 import { desktopWindowState, exitApp, launchApp, readRecords } from "./harness";
 import { screenshotBitmap } from "./screenshot-bitmap";
@@ -108,6 +108,13 @@ test("a window whose page paints late shows before it, and the late paint is mea
 			// borders stay opaque over the tinted band, as the page draws them (`translucent_columns`).
 			expect(at(RAIL_PX - 1, middle), "the rail's border").toBe(colours.border.toLowerCase());
 			expect(at(mainX - 1, middle), "the sidebar's border").toBe(colours.border.toLowerCase());
+			// A window this wide opens with its side panel, so the shell holds that column too, opaque under Mica as the page's.
+			const windowWidth = (width ?? 0) / scale;
+			if (windowWidth >= PANEL_OPEN_MIN_PX) {
+				const panelX = windowWidth - PANEL_WIDTH.default;
+				expect(at(panelX - 24, middle), "the main pane beside the panel").toBe(colours.bg.toLowerCase());
+				expect(at(panelX + 24, middle), "the side panel").toBe(colours.surface.toLowerCase());
+			}
 			// Under the Mica backdrop the band is its surface colour over the backdrop, as the page draws it.
 			const list = RAIL_PX + SIDEBAR_WIDTH / 2;
 			if (boot?.mica) expect(at(list, middle), "the tinted band").not.toBe(colours.bg.toLowerCase());

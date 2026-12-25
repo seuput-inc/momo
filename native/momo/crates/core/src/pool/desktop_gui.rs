@@ -250,16 +250,18 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         }
         ctx.note_counter(tab, true).await?;
     }
-    // Page-only model controls bypass ipc_command_target. During restart, wait
-    // on the exact same tab/lane fence as a state read before taking the target.
-    if matches!(
+    // Page-only model controls and the session's own commands (a shell line, a session change) bypass
+    // ipc_command_target. A tab still starting is waited for, on the exact same tab/lane fence as a state read, before
+    // the target is taken: a line typed the moment a tab opens runs instead of being refused.
+    if (matches!(
         kind,
         "set_model"
             | "set_fast_mode"
             | "set_ultrafast_mode"
             | "set_slow_mode"
             | "set_thinking_level"
-    ) && let Some(starting) = ctx.with(|pool| pool.entry_mut(tab)?.command_start())
+    ) || (item["win"].is_i64() && session::stock_command(kind, command).is_some()))
+        && let Some(starting) = ctx.with(|pool| pool.entry_mut(tab)?.command_start())
     {
         starting
             .settle(ctx, item["win"].as_i64().ok_or_else(disconnected)?)
@@ -832,6 +834,36 @@ async fn model_roles_use_only_a_supported_bridge_and_review_stays_available() {
         calls.try_recv().unwrap(),
         ("model_roles".into(), json!({"compact":true}))
     );
+    ctx.name_lane("held", None);
+    task.await.unwrap();
+}
+
+/// A shell line typed while its tab starts waits for the start, as every page command did before the cutover.
+#[tokio::test]
+async fn a_shell_line_waits_for_the_tabs_start() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    let name = "shell-line-start";
+    let (task, _calls) = crate::sidecar::register_test_bridge_lane(name);
+    ctx.name_lane("held", Some(name.into()));
+    crate::sidecar::unregister_test_lane(name);
+    ctx.with(|pool| {
+        let entry = pool.entry_mut("held").unwrap();
+        entry.status = "starting".into();
+    });
+    let item = json!({"win":6,"command":{"type":"bash","command":"echo hi"}});
+    let line = page(&ctx, "held", &item);
+    tokio::pin!(line);
+    tokio::time::timeout(Duration::from_millis(50), &mut line)
+        .await
+        .expect_err("the tab is still starting");
+    // The start failed: the line is told so, and never "not now".
+    ctx.with(|pool| {
+        let entry = pool.entry_mut("held").unwrap();
+        entry.status = "error".into();
+        entry.starting = None;
+    });
+    let answer = line.await.unwrap();
+    assert_eq!(answer["code"], "sidecar_not_connected", "{answer}");
     ctx.name_lane("held", None);
     task.await.unwrap();
 }

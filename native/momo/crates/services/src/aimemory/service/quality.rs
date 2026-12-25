@@ -255,10 +255,6 @@ impl Work {
             }
             Self::Repair | Self::Learn => {
                 let repair = matches!(self, Self::Repair);
-                // Main outlives the core. Only the core granted this launch's claim may start the repair.
-                if repair && host.ask("claimRepair", Value::Null).await? != Value::Bool(true) {
-                    return Ok(());
-                }
                 crate::upkeep::scheduled(&settings, server, &service.events, repair).await
             }
         }
@@ -271,6 +267,49 @@ mod tests {
     use crate::aimemory::service::{SERVICE_TEST_LOCK, SERVICES, open};
     use crate::server::{Call, Events};
     use momo_base::relock::Relock;
+
+    /// The desktop's settings come with `open`, so nothing else is there to answer an ask of the repair.
+    #[tokio::test]
+    async fn the_launch_repair_runs_on_the_desktops_own_settings_and_asks_nobody() {
+        let _guard = SERVICE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let name = "launch-repair-test";
+        let (events, _sender, mut frames) = Events::capture();
+        let mut params = crate::aimemory::service::ipc_test_params(name, false, Some(name));
+        params["quality"]["upkeepSettings"] = json!({
+            "service": name, "locale": "en", "stockHost": "",
+            "stateFile": dir.path().join("upkeep.json"), "modelCwd": dir.path(),
+        });
+        open(&Call {
+            params: serde_json::value::to_raw_value(&params).unwrap(),
+            scope: Scope::detached(),
+            bin: None,
+            events,
+        })
+        .unwrap();
+        let service = SERVICES.relock().remove(name).unwrap();
+        {
+            let mut inner = service.inner();
+            inner.state.phase = "ready";
+            // Nothing listens there: the repair reports that it could not read memory.
+            inner.state.server_url = Some("http://127.0.0.1:1".into());
+        }
+        let host = Asker::new(name, service.events.clone());
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            Work::Repair.execute(&service, &Scope::detached(), &host),
+        )
+        .await
+        .expect("the repair waits for nobody");
+        let mut logged = false;
+        while let Ok(frame) = frames.try_recv() {
+            let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_ne!(event["event"], "upkeep.ask", "{event}");
+            logged |= event["event"] == "upkeep.log";
+        }
+        assert!(logged, "the repair reached memory's server");
+        service.close();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_tick_after_publication_survives_the_running_pass() {

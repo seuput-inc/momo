@@ -361,9 +361,11 @@ function FilePreview({
 	const kind = viewerKind(path);
 	const fileName = basename(path);
 
+	// The effects below read the store themselves: `ui` is the state of one render, a new object after every change, and
+	// as a dependency it ran their cleanup on each one (the unsaved-edits dialog closed as it opened).
 	useEffect(() => {
-		if (keptOnOpen) ui.keepFileOpen(path);
-	}, [keptOnOpen, ui, path]);
+		if (keptOnOpen) useUiStore.getState().keepFileOpen(path);
+	}, [keptOnOpen, path]);
 
 	// C18: reload on external disk change; flag vanished files.
 	useEffect(() => {
@@ -391,13 +393,14 @@ function FilePreview({
 		};
 	}, [path, tabId]);
 
-	useEffect(() => ui.setFileEditDirty(editing && dirty), [editing, dirty, ui]);
+	useEffect(() => useUiStore.getState().setFileEditDirty(editing && dirty), [editing, dirty]);
 	useEffect(
 		() => () => {
-			ui.setFileEditDirty(false);
-			ui.resolveFileSwitch(false);
+			const { setFileEditDirty, resolveFileSwitch } = useUiStore.getState();
+			setFileEditDirty(false);
+			resolveFileSwitch(false);
 		},
-		[ui],
+		[],
 	);
 
 	const leaveEditor = (action: () => void) => (editing && dirty ? setPendingLeave(() => action) : action());

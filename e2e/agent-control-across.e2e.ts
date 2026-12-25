@@ -25,7 +25,7 @@ import {
 	type RemoteInstance,
 	type RemoteProfile,
 } from "./remote-harness";
-import { openWorkBoardZone } from "./work-rail";
+import { keepSessionRail, openWorkBoardZone } from "./work-rail";
 
 // Momo control tools beyond the caller's window (src/main/agent-control): another window's sessions, saved
 // sessions read and reopened without a tab, a judged compare of two sessions, and sessions on a paired device: one
@@ -49,13 +49,6 @@ const GIT_ENV = {
 };
 const git = (cwd: string, ...args: string[]) =>
 	execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
-
-// A finished child alone leaves the opener's work rail empty. Give the opener an unfinished task
-// so its board is still available to inspect the child's done row.
-async function keepOpenerRail(page: Page): Promise<void> {
-	const todo = await page.evaluate(() => window.omp.rpc.command({ type: "bash", command: "fixture:todo" }));
-	expect(todo).toMatchObject({ success: true });
-}
 
 test.describe("on this computer", () => {
 	let app: ElectronApplication;
@@ -551,7 +544,7 @@ test.describe("on a paired device", () => {
 		await expect(mail).toContainText("Finished on PC-B");
 		// The board opens from the composer's work rail (#48), the side panel (open by itself on a wide window) closed.
 		await app.page.setViewportSize({ width: 1600, height: 900 });
-		await keepOpenerRail(app.page);
+		await keepSessionRail(app.page);
 		await openWorkBoardZone(app.page, "now");
 		// The opener's work board lists it like a local child: one opened-session row with its status, the device's
 		// name and its last report. Finished, it folds into the "1 done" row (4e95e79e2) once this window has heard its
@@ -658,7 +651,7 @@ test.describe("on a paired device", () => {
 		await expect(row).toHaveAttribute("title", /Halfway on PC-B/);
 
 		// The turn on the host ends: the row stops running and folds into the finished children's "1 done" row.
-		await keepOpenerRail(app.page);
+		await keepSessionRail(app.page);
 		await app.page.evaluate(
 			id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:finish" }),
 			child as string,
@@ -696,7 +689,9 @@ test.describe("on a paired device", () => {
 		const shots = process.env.MOMO_REALTIME_BOARD;
 		if (shots) await app.page.screenshot({ path: path.join(shots, "remote-child-before-blip.png") });
 
-		// The link drops and comes back while the host's omp keeps the turn going.
+		// The link drops and comes back while the host's omp keeps the turn going. Meanwhile no child counts as running,
+		// so the opener's own todo keeps its rail, and with it the open board.
+		await keepSessionRail(app.page);
 		await link.drop();
 		await expect.poll(state, { timeout: 30_000 }).not.toBe("online");
 		await expect
@@ -726,7 +721,6 @@ test.describe("on a paired device", () => {
 		if (shots) await app.page.screenshot({ path: path.join(shots, "remote-child-after-blip.png") });
 
 		// The turn ends on the host: the row stops running and folds into the "1 done" row.
-		await keepOpenerRail(app.page);
 		await app.page.evaluate(
 			id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:finish" }),
 			child as string,
@@ -934,19 +928,21 @@ test.describe("on a paired device", () => {
 		const modelsHere = await action("models.list");
 		expect(modelsThere.isError, modelsThere.text).toBe(false);
 		expect(modelsThere.text).not.toContain("Model roles");
-		const pick = /^- (\S+\/\S+)/m.exec(modelsThere.text)?.[1] ?? "";
-		expect(pick, modelsThere.text).toContain("/");
+		// Both computers' omp lists the fixture's own model; only the host's signed-in account has Anthropic's.
+		const pick = /^- (anthropic\/\S+)/m.exec(modelsThere.text)?.[1] ?? "";
+		expect(pick, modelsThere.text).toContain("anthropic/");
 		expect(modelsHere.text).not.toContain(pick);
 		const usageThere = await action("usage.read", { device: "PC-B" });
 		const usageHere = await action("usage.read");
 		expect(usageThere.isError, usageThere.text).toBe(false);
 		expect(usageThere.text).toContain("anthropic");
 		expect(usageHere.text).not.toContain("anthropic");
-		const rotate = await action("orchestration.set", { rotateOnUsageLimit: true, device: "PC-B" });
-		expect(rotate.isError, rotate.text).toBe(false);
-		const rotation = "Switch to another account on a usage limit: ";
-		expect((await action("orchestration.get", { device: "PC-B" })).text).toContain(`${rotation}on`);
-		expect((await action("orchestration.get")).text).toContain(`${rotation}off`);
+		// Automatic fallback, off by default: account rotation is always on, so it no longer tells the two apart.
+		const changed = await action("orchestration.set", { fallback: true, device: "PC-B" });
+		expect(changed.isError, changed.text).toBe(false);
+		const fallback = "Automatic fallback: ";
+		expect((await action("orchestration.get", { device: "PC-B" })).text).toContain(`${fallback}on;`);
+		expect((await action("orchestration.get")).text).toContain(`${fallback}off;`);
 
 		// 6. No session open on the device: each action opens one there for the call and deletes it after.
 		expect((await call("momo_session_stop", { session: there, close: true })).isError).toBe(false);

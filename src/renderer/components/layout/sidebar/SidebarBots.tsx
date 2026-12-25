@@ -184,6 +184,7 @@ export function SidebarBots({
 	const total = allBots.length;
 	// Before this computer's bots are read, none listed says nothing.
 	const live = useBotsStore(s => s.live);
+	const known = useBotsStore(s => s.known);
 	const rooms = useBotsStore(s => s.state.rooms ?? NO_ROOMS);
 	// A paired host's bot whose host stays offline reads greyed (its owner label says "offline").
 	const lost = useOfflineBotHosts();
@@ -574,7 +575,7 @@ export function SidebarBots({
 				{header}
 				<Collapse open={!folded}>
 					<div className="space-y-px" data-bot-lane ref={lane.laneRef}>
-						{total === 0 && live && !filtering ? (
+						{total === 0 && (live || known) && !filtering ? (
 							<div className="omp-sidebar-empty-line" data-bots-empty>
 								<span>{t("bots.empty.title")}</span>
 								<Button onClick={() => openBotDialog({ kind: "new" })} size="sm" variant="ghost">

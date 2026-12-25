@@ -2,7 +2,8 @@
  * Picking a stored session of another folder from the session picker (⇧⌘F, also `/resume`). Stock's RPC
  * `switch_session` refuses a session recorded in another folder (`{cancelled: true}`, which the fake omp mirrors), so
  * an in-place switch did nothing; the pick opens it as a tab in its own folder, as a sidebar row does. A session of
- * the tab's own folder still switches in place. The rule is unit-tested in hooks/use-session-switch.test.ts.
+ * the tab's own folder still switches in place, except over a blank tab, which it replaces. The rule is unit-tested in
+ * hooks/use-session-switch.test.ts.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -69,17 +70,26 @@ test("a session from another folder picked in the session picker opens as a tab 
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
 	const elsewhere = await seed(agent, "other-1", other, "Work in the other folder");
 	const here = await seed(agent, "here-1", project, "Work in this folder");
+	const hereToo = await seed(agent, "here-2", project, "More of this folder");
 	app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
+
+	// Over the blank tab a launch leaves, a pick opens as a tab at once, without waiting for that tab's agent, and the
+	// blank one goes (#1009).
+	await pick(page, "Work in this folder");
+	const listed = async () => (await tabs(page)).map(tab => tab.sessionPath);
+	await expect.poll(listed, { timeout: 30_000 }).toEqual([here]);
+	await expect(page.getByText("Work in this folder answer", { exact: true })).toBeVisible();
+	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	const [first] = await tabs(page);
 
 	// A session of the focused tab's own folder switches that tab in place: no new tab.
-	await pick(page, "Work in this folder");
+	await pick(page, "More of this folder");
 	await expect
 		.poll(async () => (await tabs(page)).find(tab => tab.tabId === first?.tabId)?.sessionPath, { timeout: 30_000 })
-		.toBe(here);
+		.toBe(hereToo);
 	expect((await tabs(page)).length).toBe(1);
 
 	// One recorded in another folder opens as its own tab there (stock refuses it in place).

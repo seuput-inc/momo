@@ -3,7 +3,9 @@
  * the pref's last answer is kept in, so the first frame (and the placeholder PanelContainer draws while the dock's
  * chunk loads) has the width the panel last had.
  */
-import { lastRead } from "../../lib/last-read";
+import { PANEL_WIDTH } from "../../../shared/boot-shell-geometry";
+import { lastRead, rememberRead } from "../../lib/last-read";
+import { readPanelWidth, writePanelWidth } from "../../lib/panel-memory";
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, SESSION_MIN_WIDTH } from "./side-widths";
 
 export { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH } from "./side-widths";
@@ -11,12 +13,19 @@ export { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH } from "./side-
 export const PANEL_WIDTH_PREF = "gui.panelWidth";
 /** `lib/last-read.ts` key of the width the pref last gave: the next mount paints it at its first frame. */
 export const PANEL_WIDTH_READ = "panel-width";
-const DEFAULT_WIDTH = 280;
+
+/** The width the pref now holds: the next mount and the next start's first frame (the boot shell's too) paint it. */
+export function rememberPanelWidth(width: number): void {
+	rememberRead(undefined, PANEL_WIDTH_READ, width);
+	writePanelWidth(width);
+}
 
 /** The panel opens at the width it last had, not at the default for a moment until the pref's read answers. */
 export function initialPanelWidth(): number {
 	const known = lastRead<number>(undefined, PANEL_WIDTH_READ);
-	return typeof known === "number" && Number.isFinite(known) ? Math.round(known) : DEFAULT_WIDTH;
+	return typeof known === "number" && Number.isFinite(known)
+		? Math.round(known)
+		: (readPanelWidth() ?? PANEL_WIDTH.default);
 }
 
 /**

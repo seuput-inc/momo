@@ -179,6 +179,12 @@ fn unusable_key() -> PublicKey {
 }
 
 impl Device {
+    /// Whether the device no longer signs in: `SLIDING_EXPIRY_MS` without a visit, or `ABSOLUTE_EXPIRY_MS` paired.
+    pub fn expired(&self, now: i64) -> bool {
+        let last_seen = self.last_seen_at.unwrap_or(self.created_at);
+        now - self.created_at > ABSOLUTE_EXPIRY_MS || now - last_seen > SLIDING_EXPIRY_MS
+    }
+
     /// One entry of `web-devices.json` as `StoredDevice` (zod) read it: `None` where it fails. Members the record
     /// does not name are dropped.
     pub fn from_record(raw: &Value) -> Option<Device> {
@@ -398,7 +404,7 @@ impl Book {
             return (AuthResult::Mismatch, Effect::default());
         }
         let last_seen = device.last_seen_at.unwrap_or(device.created_at);
-        if now - device.created_at > ABSOLUTE_EXPIRY_MS || now - last_seen > SLIDING_EXPIRY_MS {
+        if device.expired(now) {
             let id = device.device_id.clone();
             self.remove(&id);
             let effect = Effect {
@@ -857,6 +863,24 @@ mod tests {
             AuthResult::Expired
         );
         assert_eq!(devices.authenticate("d1.sekret", now), AuthResult::Unknown);
+    }
+
+    /// The launch restore asks this without a cookie, so it must end where the cookie does.
+    #[test]
+    fn a_device_expires_by_its_last_visit_or_its_pairing() {
+        let (devices, now) = seeded(1_800_000_000_000);
+        let mut device = devices.get("d1").unwrap();
+        let mut expired = |created: i64, seen: Option<i64>| {
+            device.created_at = now - created;
+            device.last_seen_at = seen.map(|ago| now - ago);
+            device.expired(now)
+        };
+        assert!(!expired(ABSOLUTE_EXPIRY_MS, Some(SLIDING_EXPIRY_MS)));
+        assert!(expired(ABSOLUTE_EXPIRY_MS, Some(SLIDING_EXPIRY_MS + 1)));
+        assert!(expired(ABSOLUTE_EXPIRY_MS + 1, Some(0)));
+        // Never back since pairing: the pairing is its last visit.
+        assert!(!expired(SLIDING_EXPIRY_MS, None));
+        assert!(expired(SLIDING_EXPIRY_MS + 1, None));
     }
 
     #[test]

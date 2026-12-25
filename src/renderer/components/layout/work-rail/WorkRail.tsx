@@ -58,6 +58,7 @@ import { handToTab } from "../../../lib/composer-handoff";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
+import { useReviewOnMount } from "../../../stores/agent-review";
 import { botOfFolder, botOfSession, listedBotItems, useBotsStore } from "../../../stores/bots";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { revealSidebarSubagents } from "../../../stores/sidebar-subagents";
@@ -430,6 +431,9 @@ function SessionRail({ tabId }: { tabId: string | null }) {
 	const jobs = useBackgroundJobs();
 	const port = useMemo(() => devServers(jobs)[0], [jobs]);
 	const opened = useOpenedChildren(tabId);
+	// Asked here, where nothing may be drawn yet: a page that holds no tab of the sessions this one opened (a phone
+	// viewing it) knows them only from this list, and the line and board that also ask mount only once the rail shows.
+	useReviewOnMount(tabId);
 	const subagents = useSubagentsStore(state => {
 		let count = 0;
 		for (const agent of state.subagents.values()) if (LIVE_AGENT[agent.status]) count++;

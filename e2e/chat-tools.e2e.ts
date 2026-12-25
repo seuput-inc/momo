@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { exitApp, launchApp, pressShortcutUntilVisible, readRecords } from "./harness";
+import { closeSidePanel, openSidePanel } from "./work-rail";
 
 // A chat tab is a full agent session whose only difference is the missing
 // project: stock omp with its default tool set, started in Momo's default
@@ -125,11 +126,12 @@ test("a chat tab runs omp with every tool in the default workspace", async () =>
 		chat.tabId,
 	);
 	expect(todo).toMatchObject({ success: true });
-	// The window is wide enough for the work board, which shows the todos (their dock strip steps aside).
-	const board = page.getByRole("complementary", { name: "Work board", exact: true });
-	await expect(board.locator('[data-board-section="plan"]')).toContainText("0/6");
+	// The side panel, open by itself on a window this wide (#47), shows the todos in its Work view.
+	const aside = await openSidePanel(page);
+	await expect(aside.getByRole("region", { name: "Todos", exact: true })).toContainText("0/6");
 
-	const aside = page.locator("aside[data-docked]");
+	// Its shortcut opens it again once closed, on the same views.
+	await closeSidePanel(page);
 	await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
 	await expect(aside.getByRole("button", { name: "View options", exact: true })).toHaveCount(0);
 	// The desktop panel's own buttons are the inspector views; Terminal and Preview come from the command palette.

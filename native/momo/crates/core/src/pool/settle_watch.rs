@@ -44,7 +44,7 @@ impl Ctx {
     /// The pool applied a settle frame to the tab's run.
     pub(super) fn settle_watch_frame(&self, tab: &str, frame: &str, settled: bool) {
         self.with(|pool| {
-            let at = pool.now;
+            let at = pool.clock();
             pool.settle_watch.frames.insert(
                 tab.to_owned(),
                 Frame {

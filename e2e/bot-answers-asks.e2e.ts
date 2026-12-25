@@ -83,7 +83,8 @@ async function handOutForm(item?: string): Promise<string> {
 		...(item ? { item, mode: "goal" } : {}),
 	});
 	expect(opened.isError, opened.text).toBe(false);
-	const [worker] = openedSessions(opened.text);
+	// An item's worker is named in the item's receipt (`(open as <tab>)`), any other in its own opening line.
+	const worker = item ? /\(open as (\w+)\)/.exec(opened.text)?.[1] : openedSessions(opened.text)[0];
 	if (!worker) throw new Error(opened.text);
 	return worker;
 }
@@ -108,8 +109,9 @@ async function lastAnswer(tabId: string): Promise<string> {
 async function ownerSeesNoCard(worker: string): Promise<void> {
 	const open = await page.evaluate(() => window.omp.ui.openRequests());
 	expect(open.filter(item => item.tabId === worker)).toEqual([]);
-	// The worker's session tab in the title bar's strip (a tab, not a button).
-	await page.getByRole("tab", { name: /^Pick the badge color fixture:bot-form/ }).click();
+	// A worker opened in the background stays off the title bar's strip until shown (docs/design/title-bar.md).
+	const shown = await botCalls("momo_tab_focus", { session: worker });
+	expect(shown.isError, shown.text).toBe(false);
 	const pane = page.locator(`.omp-session-pane[data-tab-id="${worker}"][data-active="true"]`);
 	await expect(pane).toBeVisible();
 	await expect(pane.locator("[data-prompt-card]")).toHaveCount(0);
@@ -163,7 +165,7 @@ test("the bot passes a form on; the owner answers it in the bot's chat and the s
 	await ownerSeesNoCard(worker);
 
 	// The card is in the bot's chat, with the session's question and options.
-	await page.getByRole("button", { name: "Ada", exact: true }).click();
+	await page.locator("[data-bot-row]:visible").click();
 	const pane = page.locator(`.omp-session-pane[data-tab-id="${chat}"][data-active="true"]`);
 	await expect(pane).toBeVisible();
 	const card = pane.locator("[data-prompt-card]").filter({ hasText: "Which color should the badge be?" });
@@ -173,14 +175,17 @@ test("the bot passes a form on; the owner answers it in the bot's chat and the s
 	await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
 	await expect.poll(() => lastAnswer(worker), { timeout: 60_000 }).toBe('Form answered: {"color":"blue"}');
 
-	// The bot hears the owner's answer once, and its own late answer is refused.
-	await expect
-		.poll(async () =>
-			(await readRecords(record)).filter(
-				frame => frame.type === "agent_control.mail" && String(frame.content ?? "").includes("The owner answered"),
-			),
-		)
-		.toHaveLength(1);
+	// The bot hears once what the owner chose (the same note may be handed over again until its chat holds it), and its
+	// own late answer is refused.
+	const told = async () => {
+		const notes = (await readRecords(record)).filter(
+			frame =>
+				frame.type === "agent_control.item_notice" && String(frame.content ?? "").includes("The owner answered"),
+		);
+		return [...new Map(notes.map(frame => [(frame.details as { id: string }).id, String(frame.content)])).values()];
+	};
+	await expect.poll(told).toHaveLength(1);
+	expect((await told())[0]).toContain("which you passed on: color: blue.");
 	const late = await botCalls("momo_session_answer", {
 		session: worker,
 		request: "bot-form-1",

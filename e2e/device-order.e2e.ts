@@ -144,8 +144,15 @@ const FRAME_PROBE = `(() => {
 	window.__deviceFrames = frames;
 	const tick = () => {
 		const row = document.querySelector("[data-sidebar-local-device] [data-session-path]");
+		const top = row ? row.getBoundingClientRect().top : null;
+		// The heads and rows drawn over the local row, so a frame that moved it names what came or grew there.
+		const above = top === null ? [] : [...document.querySelectorAll(".omp-session-sidebar [data-flip-key]")]
+			.map(node => ({ key: node.getAttribute("data-flip-key"), box: node.getBoundingClientRect() }))
+			.filter(({ box }) => box.height > 0 && box.top < top)
+			.map(({ key, box }) => key + "@" + Math.round(box.top) + "+" + Math.round(box.height));
 		frames.push({
-			top: row ? row.getBoundingClientRect().top : null,
+			top,
+			above: above.join(" "),
 			pending: document.querySelector("[data-device-pending]") !== null,
 			online: document.querySelector('[data-sidebar-device][data-device-state="online"]') !== null,
 			hostRows: document.querySelectorAll("[data-sidebar-device] [data-device-session]").length,
@@ -158,6 +165,7 @@ const FRAME_PROBE = `(() => {
 
 interface DeviceFrame {
 	top: number | null;
+	above: string;
 	pending: boolean;
 	online: boolean;
 	section: boolean;
@@ -258,7 +266,7 @@ test("the local rows do not move across the first remote read of a relaunch", as
 					before.hostRows !== frame.hostRows;
 				return moved
 					? [
-							`#${index} top=${frame.top} pending=${frame.pending} online=${frame.online} hostRows=${frame.hostRows}`,
+							`#${index} top=${frame.top} pending=${frame.pending} online=${frame.online} hostRows=${frame.hostRows} above=${frame.above}`,
 						]
 					: [];
 			})

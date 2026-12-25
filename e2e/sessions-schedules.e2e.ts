@@ -151,16 +151,10 @@ for (const [language, theme] of variants([
 				.filter(Boolean)
 				.map(line => JSON.parse(line))
 				.filter(frame => frame.type === "print");
-			// The seeded OMP account resolves @default to its Anthropic model for the scheduled run.
+			// The seeded OMP account resolves @default to the first model its omp reported, saved on the account (#856).
 			expect(printed).toEqual([
 				expect.objectContaining({
-					argv: [
-						"-p",
-						"-e",
-						expect.stringMatching(/credit-spend-run\.ts$/),
-						"--model",
-						"anthropic/claude-sonnet-4-6",
-					],
+					argv: ["-p", "-e", expect.stringMatching(/credit-spend-run\.ts$/), "--model", "fixture/local-fixture"],
 					prompt: "fixture hello",
 				}),
 			]);

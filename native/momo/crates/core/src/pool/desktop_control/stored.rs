@@ -61,6 +61,8 @@ pub(super) fn record(ctx: &Ctx, req: &Value) -> R<()> {
         rows.drain(..rows.len().saturating_sub(200));
         Some(json!(rows))
     })?;
+    // The boards read the list again on this event only (`stores/closed-children.ts`).
+    crate::pages::broadcast("prefs:changed", json!({"key": CLOSED}));
     Ok(())
 }
 

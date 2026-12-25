@@ -705,7 +705,7 @@ pub fn register(registry: &mut Registry) {
     });
 }
 
-/// One step of a `gui_visualize` call (the core's `preview.visualize`, and a person's "Open in Preview",
+/// One step of a `gui_visualize` call (the core's `ipc::preview::Visualize`, and a person's "Open in Preview",
 /// `preview:open-file`, as an `open` of the file): `args` as the agent gave them and, once the core looked where a step
 /// asked, what it `seen`. The agent's text and what to do with it, or where to look first.
 pub fn tool_step(
@@ -804,7 +804,7 @@ fn text_of(step: &serde_json::Value) -> String {
 }
 
 /// Direct core IPC `preview:visuals`, the one way to list the visuals ("All visuals"): `PreviewVisualRecord[]` of
-/// `<userData>/visuals`, the folder main hands `preview.visualize`.
+/// `<userData>/visuals`, the folder `ipc::preview::Visualize` is handed.
 pub fn ipc_visuals(ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
     Box::pin(async move {
         let user_data = ctx

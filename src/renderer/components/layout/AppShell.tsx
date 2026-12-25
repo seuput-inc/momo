@@ -28,6 +28,7 @@ import { loadDeferredChunk } from "../../lib/deferred-chunk";
 import { useT } from "../../lib/i18n";
 import { whenIdle } from "../../lib/idle";
 import { actionShortcut } from "../../lib/keymap";
+import { writePanelSide } from "../../lib/panel-memory";
 import { settingsDeviceSwitching } from "../../lib/settings-device";
 import { markChromePlatform, syncWindowControls } from "../../lib/window-chrome";
 import { ensureBots } from "../../stores/bots";
@@ -457,8 +458,10 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	useEffect(syncWindowControls, []);
 
 	usePanelClosedEnteringSheet(panelSheet);
+	// The next start draws its first frame, and the boot shell before it, with the panel on this side.
+	useEffect(() => writePanelSide(panelSide), [panelSide]);
 	// Wide: the panel shows by itself; narrowed, it steps aside and comes back when there is room again.
-	usePanelFollowsWidth(usePanelRoom(shellMode));
+	const panelSinceLaunch = usePanelFollowsWidth(usePanelRoom(shellMode), panelOpen);
 
 	useEffect(leavePageOnSessionSelect, []);
 	const hasPageTabs = usePageTabs(s => s.tabs.length > 0);
@@ -568,7 +571,9 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 					// sessions never move over for it, as the boot shell's rail holds them before the first frame.
 					<div aria-hidden className="omp-app-rail" data-rail-pending="" />
 				)}
-				{panel.mounted && panelSide === "left" && <PanelContainer closing={panel.closing} />}
+				{panel.mounted && panelSide === "left" && (
+					<PanelContainer closing={panel.closing} sinceLaunch={panelSinceLaunch} />
+				)}
 
 				<main
 					inert={solo && panelOpen}
@@ -615,7 +620,9 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 					)}
 				</main>
 
-				{panel.mounted && panelSide === "right" && <PanelContainer closing={panel.closing} />}
+				{panel.mounted && panelSide === "right" && (
+					<PanelContainer closing={panel.closing} sinceLaunch={panelSinceLaunch} />
+				)}
 				<ViewSheetHost />
 				{/* Beside the rail and the drawer alike: an open Customize sidebar survives a switch between them. */}
 				{CustomizeHost && <CustomizeHost />}
