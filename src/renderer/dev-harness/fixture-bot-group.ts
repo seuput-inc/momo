@@ -2,6 +2,7 @@
  * `?quiet=bot-group`: six bots, a group of three of them and its room at work, for `e2e/bot-group-captures.e2e.ts`. A
  * post, two answers side by side, a hand-off, and two members answering now; `groupLive` is what `bots:roomLive` pushes
  * of them. `&groups=many`: five more groups, one per number of members, and the work of all of them at hand.
+ * `&work=<needs_you,working,waiting,planned>`: Mina has that many more items of each, for a row of long counts.
  */
 import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
@@ -175,12 +176,19 @@ function groupItems(): Item[] {
 		project,
 	});
 	const shop = say ? "쇼핑몰" : "storefront";
+	const more = (new URLSearchParams(location.search).get("work") ?? "").split(",").map(Number);
+	const extra = (["needs_you", "working", "waiting", "planned"] as const).flatMap((status, kind) =>
+		Array.from({ length: more[kind] || 0 }, (_, n) =>
+			item(100 + kind * 100 + n, "mina", status, `${say ? "할 일" : "Work"} ${kind + 1}-${n + 1}`, "momo"),
+		),
+	);
 	const done = (number: number, of: string, title: string, tokens: number, project?: string): Item => ({
 		...item(number, of, "done", title, project),
 		closedAt: at(number * 3),
 		usageTotal: tokens,
 	});
 	return [
+		...extra,
 		item(31, "ada", "working", say ? "그룹 채팅 화면 다듬기" : "Polish the group chat", "momo"),
 		item(12, "rex", "working", say ? "결제 흐름 검토" : "Review the checkout flow", shop),
 		item(8, "mina", "waiting", say ? "릴리스 노트 확인 받기" : "Get the release notes checked", "momo"),

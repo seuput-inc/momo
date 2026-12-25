@@ -2,7 +2,8 @@
  * A bot group's and a bot's tab in the real app shell (#1019), on the dev harness (`?quiet=bot-group`): the bot's settings
  * scroll to their last row on a desktop window and a phone, the tab shortcuts work there as on a session, and an unsaved
  * SOUL.md edit outlives another tab and Close other tabs, and is asked about before its tab closes. The rules themselves
- * are covered by `page-tabs.test.ts` and `keymap.test.ts`; layout and key events need a browser.
+ * are covered by `page-tabs.test.ts` and `keymap.test.ts`; layout and key events need a browser. A busy group's sidebar
+ * counts keep to one line at every width of the list, and its tab is as wide as a session's (#1034).
  */
 import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
@@ -34,7 +35,7 @@ test.afterAll(async () => {
 	await server?.close();
 });
 
-async function open(phone = false): Promise<Page> {
+async function open(phone = false, query = ""): Promise<Page> {
 	if (!browser) throw new Error("no browser");
 	const context = await browser.newContext({
 		viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
@@ -43,7 +44,7 @@ async function open(phone = false): Promise<Page> {
 	});
 	const page = await context.newPage();
 	await page.goto(
-		`${origin}/harness.html?theme=light&lang=en&quiet=bot-group${phone ? "&web=1" : "&platform=darwin"}`,
+		`${origin}/harness.html?theme=light&lang=en&quiet=bot-group${phone ? "&web=1" : "&platform=darwin"}${query}`,
 	);
 	await page.locator("#root > *").first().waitFor({ timeout: 60_000 });
 	if (phone) await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
@@ -63,6 +64,36 @@ for (const phone of [false, true])
 		await expect(last).toBeInViewport({ ratio: 1 });
 		// The header and its tabs stay.
 		await expect(bot.locator("[data-bot-pane-tabs]")).toBeInViewport();
+		await page.context().close();
+	});
+
+for (const phone of [false, true])
+	test(`a busy group's counts stand on one line and its tab has only the spinner, faces and name (${phone ? "phone" : "desktop"})`, async () => {
+		// With the fixture's own two in progress, one waiting and two planned: 1, 9, 3 and 4 (the owner's report).
+		const page = await open(phone, "&work=1,7,2,2");
+		const row = page.locator("[data-bot-group-row]");
+		const counts = page.locator("[data-bot-groups] [data-bot-count]");
+		const oneLine = async () => {
+			await expect(counts).toHaveText(["1", "9", "3", "4"]);
+			const boxes = await counts.evaluateAll(all => all.map(count => Math.round(count.getBoundingClientRect().top)));
+			expect(new Set(boxes).size).toBe(1);
+		};
+		await oneLine();
+		await expect(page.locator("[data-bot-groups]")).not.toContainText(/answering/i);
+		if (!phone) {
+			await page.getByRole("separator", { name: "Resize sidebar" }).focus();
+			await page.keyboard.press("Home");
+			await expect.poll(async () => (await row.boundingBox())?.width ?? 999).toBeLessThan(221);
+			await oneLine();
+		}
+		await row.click();
+		const mark = page.locator(phone ? "[data-page-tab-bar]" : '[data-page-tab-chip="room"]');
+		// A phone's bar ends with the side panel's button and its count of what waits on the owner.
+		await expect(mark).toHaveText(phone ? "Release crewWorking1" : "Release crewWorking");
+		await expect(mark.locator('[role="status"] svg')).toBeVisible();
+		await expect(mark.locator("[data-bot-group-faces]")).toBeVisible();
+		await expect(mark.locator("[data-bot-count]")).toHaveCount(0);
+		if (!phone) expect((await mark.boundingBox())?.width).toBeLessThanOrEqual(224);
 		await page.context().close();
 	});
 

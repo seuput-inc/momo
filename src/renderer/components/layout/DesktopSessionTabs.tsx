@@ -1,5 +1,5 @@
 import { Columns2, FolderOpen, Info, MoreHorizontal } from "lucide-react";
-import { type ReactNode, type RefObject, useMemo, useRef, useState } from "react";
+import { type RefObject, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
@@ -18,7 +18,7 @@ import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botPageKey } from "../bots/bot-page";
-import { GroupFaces, GroupWork, useGroupWork } from "../bots/rooms/room-faces";
+import { GroupFaces, roomWorking, useGroupWork } from "../bots/rooms/room-faces";
 import {
 	ContextMenu,
 	type ContextMenuAnchor,
@@ -160,21 +160,11 @@ function ActiveSessionActions({
 	);
 }
 
-/** A group's tab: its face, its name and, as its sidebar row, what its members have at hand and who answers now. */
-function RoomTabLabel({ tab, children }: { tab: PageTab; children: ReactNode }) {
+/** A group's page tab wears its members' faces. */
+function RoomTabFace({ tab }: { tab: PageTab }) {
 	const room = useBotsStore(s => roomByKey(s.state.rooms, tab.key));
-	const { members, answering, work } = useGroupWork(room);
-	return (
-		<>
-			{room && <GroupFaces bots={members} size={16} working={answering} />}
-			{children}
-			{(work.active.length > 0 || answering.size > 0) && (
-				<span className="shrink-0 font-normal text-sc-xs text-(--sc-text-muted)">
-					<GroupWork answering={answering} members={members} work={work} />
-				</span>
-			)}
-		</>
-	);
+	const { members, answering } = useGroupWork(room);
+	return room ? <GroupFaces bots={members} size={16} working={answering} /> : null;
 }
 
 /** A bot's page tab wears its face. */
@@ -196,6 +186,13 @@ export function DesktopSessionTabs() {
 	const pages = usePageTabs();
 	const items = useMemo(() => mergeStrip(stripTabs, pages.tabs, pages.order), [stripTabs, pages]);
 	const pageTitles = usePageTabTitles();
+	const workingRooms = useBotsStore(
+		useShallow(({ state }) =>
+			pages.tabs
+				.filter(tab => tab.kind === "room" && roomWorking(state, roomByKey(state.rooms, tab.key)))
+				.map(tab => tab.id),
+		),
+	);
 	const activeSession = useTabsStore(s => s.activeTabId);
 	// A page tab on screen, or under Settings, is the chosen one; the session below keeps running in its own chip.
 	const page = useUiStore(s => s.pageTab);
@@ -233,28 +230,28 @@ export function DesktopSessionTabs() {
 		const grouped = picked.has(tab.id) ? closeSelected : null;
 		const parts = pageTitles.get(tab.id) ?? { title: "" };
 		const name = combinedTitle(parts);
+		const working = workingRooms.includes(tab.id) ? t("titlebar.status.working") : undefined;
 		return {
 			id: tab.id,
 			onClick: onTabClick,
 			attrs: { ...chipAttrs(tab.id, grouped), "data-page-tab-chip": tab.kind },
-			className: cx(chipClass(tab.id, grouped), tab.kind === "room" && "max-w-80!"),
+			className: chipClass(tab.id, grouped),
 			label: name,
 			labelContent: (
 				<span className="flex min-w-0 items-center gap-1" data-titlebar-session-name={selected ? "" : undefined}>
-					{tab.kind === "room" ? (
-						<RoomTabLabel tab={tab}>
-							<SessionTitle parts={parts} noTooltip />
-						</RoomTabLabel>
-					) : (
-						<>
-							<PageTabFace tab={tab} />
-							<SessionTitle parts={parts} noTooltip />
-						</>
-					)}
+					{tab.kind === "room" ? <RoomTabFace tab={tab} /> : <PageTabFace tab={tab} />}
+					<SessionTitle parts={parts} noTooltip />
 				</span>
 			),
-			tooltip: name,
-			trailing: grouped ? <span className="sr-only">{grouped}</span> : undefined,
+			tooltip: working ? `${name} · ${working}` : name,
+			// A group at work wears a session tab's spinner; at rest it has no mark.
+			leading: working ? <StatusIcon tone="busy" /> : undefined,
+			trailing: (
+				<>
+					{grouped && <span className="sr-only">{grouped}</span>}
+					{working && <span className="sr-only">{working}</span>}
+				</>
+			),
 			keyshortcuts: selected ? "Shift+F10" : undefined,
 			onContextMenu: event => {
 				event.preventDefault();

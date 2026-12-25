@@ -5,16 +5,15 @@ import type { ListedBotsState } from "../../../../shared/items-v2";
 import { findSessionTab } from "../../../../shared/session-path-match";
 import type { SessionSummary } from "../../../../shared/session-summary";
 import { cx } from "../../../lib/format";
-import { useT } from "../../../lib/i18n";
 import { holdsBot, type RoomRef, roomBots } from "../../../lib/rooms";
-import { useBotsStore } from "../../../stores/bots";
+import { listedBotItems, useBotsStore } from "../../../stores/bots";
 import { tabSummary, type useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import type { SessionTab } from "../../../stores/tabs";
-import { WorkingArc } from "../../common";
 import { BotAvatar, type BotMark, BotMarkDot } from "../BotAvatar";
-import { BotWorkCounts, useBotWork } from "../BotWorkCounts";
+import { useBotWork } from "../BotWorkCounts";
 import { botPageKey } from "../bot-page";
+import { botsLive } from "../bot-view";
 
 /** Where each face stands, by how many are drawn, and how much of the square it takes. */
 const GRID = [
@@ -118,31 +117,14 @@ export function useGroupWork(room: Room | undefined) {
 	return { members, answering, work: useBotWork(members) };
 }
 
-/**
- * The work of a group as counts, and who answers in it now: named where no count takes the room. `short`: a phone's bar,
- * whose room is the group's name's: only the arc turns.
- */
-export function GroupWork({
-	members,
-	answering,
-	work,
-	short = false,
-}: ReturnType<typeof useGroupWork> & { short?: boolean }) {
-	const t = useT();
-	const names = members.filter(bot => answering.has(bot.id)).map(bot => bot.name);
-	const who = t("bots.groups.answering", { names: names.join(", ") });
-	return (
-		<span className="flex min-w-0 items-center gap-1.5" data-bot-group-work>
-			{work.active.length > 0 && <BotWorkCounts work={work} />}
-			{answering.size > 0 && (
-				<span className="flex min-w-0 items-center gap-1" data-bot-group-answering title={who}>
-					<WorkingArc state="turn" />
-					<span className={short ? "sr-only" : "truncate"}>
-						{work.active.length > 0 && !short ? t("bots.groups.answeringNow") : who}
-					</span>
-				</span>
-			)}
-		</span>
+/** Whether a group is at work, as its tab says with a session tab's spinner: a member answers in its room, or work of one runs. */
+export function roomWorking(state: ListedBotsState, room: Room | undefined): boolean {
+	if (!room) return false;
+	if (roomAnswering(room).size > 0) return true;
+	const members = roomBots(room, state.bots);
+	return botsLive(
+		members,
+		members.flatMap(bot => listedBotItems(state, bot.device, bot.id)),
 	);
 }
 
