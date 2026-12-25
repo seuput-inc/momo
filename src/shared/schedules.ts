@@ -337,6 +337,9 @@ export interface SchedulesState {
 	asking?: Record<string, ConnectorAsker[]>;
 	/** A bot's Slack connector's thread chats, newest first, by schedule id (the core's `routines/slack_mirror.rs`). */
 	threads?: Record<string, SlackThreadChat[]>;
+	/** This host lets a paired device aim a schedule at a bot's chat, send a run again and answer askers; absent from
+	 *  one whose Momo is older. */
+	deviceEdits?: boolean;
 }
 
 /**
@@ -407,7 +410,7 @@ export type SchedulesRequest =
 	| { action: "setSecret"; id: string; sender: WebhookSender | null; secret?: string }
 	/** Settings' Send test call: the routine's own hook called with a sample body, past the key and signature check. */
 	| { action: "sampleCall"; id: string }
-	/** The owner's answer to someone asking a bot's connector: allowed, they join its `from`. This computer only. */
+	/** The owner's answer to someone asking a bot's connector: allowed, they join its `from`. */
 	| { action: "answerAsker"; id: string; person: string; allow: boolean }
 	/** A bot's Slack thread chat's mirror (main adds the app's token; never from a paired device). This computer only. */
 	| ({ action: "mirror" } & SlackMirrorAction);

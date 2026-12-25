@@ -71,7 +71,7 @@ import {
 import { deviceGroupKey, LOCAL_DEVICE } from "../../../lib/sidebar-memory";
 import { tabSignalPresentation } from "../../../lib/tab-signal";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
-import { useBotsStore } from "../../../stores/bots";
+import { botOfFolder, useBotsStore } from "../../../stores/bots";
 import { useBotChatsView, useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
@@ -91,6 +91,7 @@ import { type SessionTab, tabChipLabel, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { webPwa } from "../../../web/pwa";
+import { openBotDialog } from "../../bots/bot-launch";
 import { sidebarBotProjection, sidebarListedBots } from "../../bots/bot-projection";
 import { botTreeFacts } from "../../bots/bot-view";
 import {
@@ -1173,6 +1174,20 @@ function DeviceSessions({
 						}
 					: {}),
 				moveToProject: () => setMoveMenu({ session, ...menuAnchor.current }),
+				// A bot of that computer takes it there; a bot's own chat is not handed to a bot.
+				...(!session.path.startsWith("tab:") &&
+				allBots.some(bot => bot.device === host.deviceId) &&
+				!botOfFolder(allBots, session.cwd, host.deviceId)
+					? {
+							handToBot: () =>
+								openBotDialog({
+									kind: "hand",
+									tabId: session.path,
+									title: sessionDisplayTitle(session, ""),
+									device: host.deviceId,
+								}),
+						}
+					: {}),
 				toggleArchive: editable
 					? () =>
 							void changeLayout({

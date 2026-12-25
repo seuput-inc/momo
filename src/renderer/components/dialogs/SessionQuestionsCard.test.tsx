@@ -741,12 +741,10 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 			extUi?.getState().removeRequest("blocking-1");
 		});
 		await click(document.querySelector(".omp-ask-dock [data-inline-access-allow]"));
-		expect(schedulesCommand).toHaveBeenCalledWith({
-			action: "answerAsker",
-			id: "sched-slack",
-			person: "u-ada",
-			allow: true,
-		});
+		expect(schedulesCommand).toHaveBeenCalledWith(
+			{ action: "answerAsker", id: "sched-slack", person: "u-ada", allow: true },
+			undefined,
+		);
 		expect(document.querySelector(".omp-ask-dock [data-session-question]")).toBeNull();
 	});
 

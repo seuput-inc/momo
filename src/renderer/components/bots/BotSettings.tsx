@@ -38,6 +38,7 @@ import type { Bot, BotFile, BotsRequest } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
+import { openSettingsOf } from "../../lib/settings-device";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { type BotDraftFile, setBotFileDraft, unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotsStore } from "../../stores/bots";
@@ -67,6 +68,7 @@ import { BotAppearancePicker } from "./BotAppearancePicker";
 import { BotConnectorsSection } from "./BotConnectors";
 import { BotDecisionTrace } from "./BotDecisionTrace";
 import { BotLearning } from "./BotLearning";
+import { useBotHostName } from "./BotOwner";
 import { Automations, TidyUp } from "./BotSections";
 import { RowIcon, toastFailure } from "./bot-kit";
 import { openBotDialog, openBotHome } from "./bot-launch";
@@ -249,6 +251,7 @@ function BotSettingsRoot({
 		...current,
 		...patch,
 	}));
+	const hostName = useBotHostName(bot.device);
 	useEffect(() => setName(bot.name), [bot.name]);
 	return (
 		<div className="@container flex min-w-0 flex-col gap-5 p-4" data-bot-settings={bot.id}>
@@ -305,7 +308,7 @@ function BotSettingsRoot({
 				>
 					<span className="flex items-center gap-2">
 						<Laptop aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
-						{t("bots.settings.thisComputer")}
+						{bot.device ? hostName : t("bots.settings.thisComputer")}
 					</span>
 					<span
 						className="col-span-full row-start-2 min-w-0 truncate font-mono text-sc-xs text-(--sc-text-muted) select-text @md:col-span-1 @md:col-start-2 @md:row-start-1"
@@ -351,7 +354,7 @@ function BotSettingsRoot({
 					title={t("bots.learning.title")}
 					buttonProps={{ "data-bot-learning-open": "" }}
 				/>
-				{!bot.device && <TidyUp bot={bot} />}
+				<TidyUp bot={bot} />
 			</Group>
 
 			<Group label={t("bots.settings.access")}>
@@ -380,63 +383,59 @@ function BotSettingsRoot({
 					title={t("bots.settings.skills")}
 				/>
 				{!bot.device && (
-					<>
-						<div className="flex flex-col gap-1" data-bot-skill-projects>
-							<FieldLabel>{t("bots.settings.skillProjects")}</FieldLabel>
-							{(bot.skillProjects ?? []).map(project => (
-								<SettingsRow
-									actions={
-										<IconButton
-											icon={<X />}
-											label={t("bots.settings.skillProjectRemove")}
-											onClick={() =>
-												update({
-													skillProjects: (bot.skillProjects ?? []).filter(known => known !== project),
-												})
-											}
-											size="sm"
-										/>
-									}
-									icon={FolderGit2}
-									key={project}
-									title={<PathText path={project} />}
-								/>
-							))}
-							<Button
-								className="self-start"
-								disabled={(bot.skillProjects ?? []).length >= BOT_SKILL_PROJECTS_MAX}
-								icon={<Plus />}
-								onClick={() =>
-									void pickWorkspaceDirectory({ title: t("bots.settings.skillProjectAdd") })
-										.then(folder => {
-											if (folder && !(bot.skillProjects ?? []).includes(folder))
-												update({ skillProjects: [...(bot.skillProjects ?? []), folder] });
-										})
-										.catch(() => {})
+					<div className="flex flex-col gap-1" data-bot-skill-projects>
+						<FieldLabel>{t("bots.settings.skillProjects")}</FieldLabel>
+						{(bot.skillProjects ?? []).map(project => (
+							<SettingsRow
+								actions={
+									<IconButton
+										icon={<X />}
+										label={t("bots.settings.skillProjectRemove")}
+										onClick={() =>
+											update({
+												skillProjects: (bot.skillProjects ?? []).filter(known => known !== project),
+											})
+										}
+										size="sm"
+									/>
 								}
-								size="sm"
-								variant="ghost"
-							>
-								{t("bots.settings.skillProjectAdd")}
-							</Button>
-						</div>
-						<SettingsRow
-							icon={Plug}
-							onClick={() => useUiStore.getState().openSettings("tools:mcp")}
-							page
-							title={t("bots.settings.mcp")}
-						/>
-						<BotHostMcp bot={bot} update={update} />
-					</>
+								icon={FolderGit2}
+								key={project}
+								title={<PathText path={project} />}
+							/>
+						))}
+						<Button
+							className="self-start"
+							disabled={(bot.skillProjects ?? []).length >= BOT_SKILL_PROJECTS_MAX}
+							icon={<Plus />}
+							onClick={() =>
+								void pickWorkspaceDirectory({ title: t("bots.settings.skillProjectAdd") })
+									.then(folder => {
+										if (folder && !(bot.skillProjects ?? []).includes(folder))
+											update({ skillProjects: [...(bot.skillProjects ?? []), folder] });
+									})
+									.catch(() => {})
+							}
+							size="sm"
+							variant="ghost"
+						>
+							{t("bots.settings.skillProjectAdd")}
+						</Button>
+					</div>
 				)}
+				<SettingsRow
+					icon={Plug}
+					onClick={() => void openSettingsOf(bot.device, "tools:mcp").catch(() => {})}
+					page
+					title={t("bots.settings.mcp")}
+				/>
+				{!bot.device && <BotHostMcp bot={bot} update={update} />}
 			</Group>
 
-			{!bot.device && (
-				<Group label={t("bots.settings.package")}>
-					<SettingsRow icon={FileDown} onClick={() => void exportBot(bot)} title={t("bots.settings.export")} />
-				</Group>
-			)}
-			{!bot.device && <BotConnectorsSection bot={bot} />}
+			<Group label={t("bots.settings.package")}>
+				<SettingsRow icon={FileDown} onClick={() => void exportBot(bot)} title={t("bots.settings.export")} />
+			</Group>
+			<BotConnectorsSection bot={bot} />
 			{!bot.device && !webRuntime() && <BotDecisionTrace />}
 
 			<Button

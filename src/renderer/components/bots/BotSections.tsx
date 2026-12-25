@@ -34,9 +34,9 @@ import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
+import { openSettingsOf } from "../../lib/settings-device";
 import { useRemoteStore } from "../../stores/remote";
 import { toast, toastError } from "../../stores/toast";
-import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
 import { Badge, Banner, Button, ConfirmDialog, IconButton, ListRow, Modal, SectionLabel, Spinner } from "../common";
 import { useBotHostName } from "./BotOwner";
@@ -128,7 +128,7 @@ export function BotFirstScreen({ bot }: { bot: Bot }) {
 			</ol>
 			{launch?.error && <p className="text-sc-md text-(--sc-danger)">{launch.error}</p>}
 			{silent && <p className="text-sc-md text-(--sc-text-muted)">{t("bots.first.silent")}</p>}
-			{silent && !bot.device && (
+			{silent && (
 				<Button
 					className="self-start"
 					data-bot-kickoff-retry
@@ -197,7 +197,10 @@ function AccessAsk({ row }: { row: Extract<QuestionRow, { source: "access" }> })
 	const service = t(`bots.connectors.service.${row.service}`);
 	const answer = (allow: boolean) =>
 		void run(async () => {
-			await window.omp.schedules.command({ action: "answerAsker", id: scheduleId, person: asker.person, allow });
+			await window.omp.schedules.command(
+				{ action: "answerAsker", id: scheduleId, person: asker.person, allow },
+				row.device,
+			);
 			if (allow) toast({ variant: "success", message: t("bots.needs.accessAllowed", { name: asker.name }) });
 		}, t("bots.needs.accessFailed"));
 	return (
@@ -305,15 +308,12 @@ export function Automations({ bot }: { bot: Bot }) {
 										size="sm"
 									/>
 								)}
-								{/* Settings › Schedules is this computer's: a paired host's bot's schedules are listed here only. */}
-								{!bot.device && (
-									<IconButton
-										icon={<ExternalLink />}
-										label={t("bots.automations.open")}
-										onClick={() => useUiStore.getState().openSettings("schedules")}
-										size="sm"
-									/>
-								)}
+								<IconButton
+									icon={<ExternalLink />}
+									label={t("bots.automations.open")}
+									onClick={() => void openSettingsOf(bot.device, "schedules").catch(() => {})}
+									size="sm"
+								/>
 								<IconButton
 									icon={<Trash2 />}
 									label={t("bots.automations.delete")}

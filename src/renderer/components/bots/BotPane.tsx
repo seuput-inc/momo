@@ -45,7 +45,8 @@ export function BotPane({
 	// A bot may have edited its soul since its page last opened.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the read is per bot shown
 	useEffect(() => refreshBots(), [bot.id]);
-	// At launch the last read may predate the end of the kickoff. The core checks the chat before retrying.
+	// At launch the last read may predate the end of the kickoff. The core checks the chat before retrying. A paired
+	// host's bot waits for its Try again: each kickoff sent from here spends one of this computer's requests there.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: check once per page open, not on every turn
 	useEffect(() => {
 		if (!bot.device && bot.firstRun && !bot.paused && bot.kickoffs?.length === 1)
@@ -154,11 +155,9 @@ export function BotPane({
 							</div>
 						}
 						afterList={
-							!bot.device && (
-								<div className="flex flex-col gap-4 p-4">
-									<Workers bot={bot} />
-								</div>
-							)
+							<div className="flex flex-col gap-4 p-4 empty:hidden">
+								<Workers bot={bot} />
+							</div>
 						}
 					/>
 				)}

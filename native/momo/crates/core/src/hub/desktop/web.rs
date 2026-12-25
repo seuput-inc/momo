@@ -533,7 +533,7 @@ pub(super) fn peer_request(
                     json!({"service":"desktop","origin":peer,"request":params["request"]});
                 if matches!(
                     params["request"]["action"].as_str(),
-                    Some("runNow" | "sampleCall")
+                    Some("runNow" | "sampleCall" | "resend")
                 ) {
                     let mut bytes = [0u8; 16];
                     crate::sys::random(&mut bytes).map_err(Fault::io)?;

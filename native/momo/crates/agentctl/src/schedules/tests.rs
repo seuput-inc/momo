@@ -46,14 +46,15 @@ const CORE_RUN_FIELDS: [&str; 6] = [
 ];
 
 /// A state or a journal (`pretty`) as the TypeScript would have had it: without `CORE_RUN_FIELDS`, and without the
-/// webhook routines' recent calls (`calls`), which the core added too.
+/// webhook routines' recent calls (`calls`) and what paired devices may do (`deviceEdits`), which the core added too.
 fn ts_view(text: &str, pretty: bool) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(text) else {
         return text.to_owned();
     };
     let mut stripped = value.as_object_mut().is_some_and(|value| {
-        let calls = value.shift_remove("calls").is_some();
-        value.shift_remove("deliveries").is_some() || calls
+        ["calls", "deliveries", "deviceEdits"]
+            .map(|added| value.shift_remove(added).is_some())
+            .contains(&true)
     });
     if let Some(schedules) = value.get_mut("schedules").and_then(Value::as_array_mut) {
         for schedule in schedules.iter_mut().filter_map(Value::as_object_mut) {
@@ -466,6 +467,14 @@ fn does_what_the_typescript_service_did() {
         let steps: Value = serde_json::from_str(&steps.replace("<dir>", DIR)).unwrap();
         let mut journals = 0;
         for (index, step) in steps.as_array().unwrap().iter().enumerate() {
+            // The TypeScript refused a paired device every edit of a wake-up; the core keeps its session
+            // (`a_paired_device_edits_a_hosts_schedule_without_adding_what_only_the_host_sets`).
+            let refused = scenario["records"][index]["error"]
+                .as_str()
+                .unwrap_or_default();
+            if step.get("id").is_some() && refused.ends_with("own sessions are woken") {
+                continue;
+            }
             let at = format!("{name}, step {index} {step}");
             let told: Vec<Value> = scenario["launches"]
                 .as_array()
@@ -539,7 +548,7 @@ fn reads_a_journal_as_the_typescript_service_did() {
         let now = load["now"].as_i64().unwrap();
         engine.load(load["text"].as_str(), now);
         same(
-            &engine.state().to_string(),
+            &ts_view(&engine.state().to_string(), false),
             &load["state"].to_string(),
             name,
         );
@@ -1133,12 +1142,25 @@ fn a_run_that_could_not_start_is_sent_again_once_whoever_asks() {
     assert_eq!(failed["notStarted"], true);
     let run = failed["id"].as_str().unwrap().to_owned();
     let resend = serde_json::json!({"action": "resend", "runId": run});
-    // Another computer cannot spend it; this one can, once.
-    assert!(
-        play.engine
-            .command(&resend, Some("dev-a"), None, 0)
-            .is_err()
+    // A paired computer's is charged to it: over its limit nothing is spent, and a second ask sends nothing.
+    play.left = Some(0);
+    let asked = |play: &mut Play, id: &str| {
+        play.answered = None;
+        let commanded = play.engine.command(&resend, Some("dev-a"), Some(id), 0);
+        play.settle();
+        commanded
+    };
+    assert!(matches!(asked(&mut play, "one"), Ok(Commanded::Asked(_))));
+    assert_eq!(
+        play.answered.take().unwrap().unwrap_err().code,
+        "remote_limit_reached"
     );
+    assert_eq!(play.runs().len(), 1);
+    play.left = Some(1);
+    assert!(matches!(asked(&mut play, "two"), Ok(Commanded::Asked(_))));
+    assert!(play.answered.take().unwrap().is_ok());
+    assert_eq!(play.left, Some(0));
+    assert!(matches!(asked(&mut play, "three"), Ok(Commanded::Done)));
     assert!(play.run(resend.clone()).is_ok());
     assert_eq!(play.runs().len(), 2);
     let original = play
@@ -3103,4 +3125,55 @@ fn missed_item_deadlines_do_not_send_an_unguarded_note() {
             .any(|out| matches!(out, Out::Note { .. }))
     );
     assert_eq!(play.engine.state()["runs"][0]["status"], "skipped");
+}
+
+#[test]
+fn a_paired_device_edits_a_hosts_schedule_without_adding_what_only_the_host_sets() {
+    use serde_json::json;
+    let mut play = Play::new(0);
+    let hourly = || draft(json!({"kind": "interval", "minutes": 60}));
+    let mut made = hourly();
+    made["wakeSession"] = "/sessions/mine.jsonl".into();
+    made["precheck"] = "test -f /work/ready".into();
+    let id = play.engine.create(&made, None, 0).unwrap();
+    let save = |play: &mut Play, draft: &Value| {
+        let request = json!({"action": "save", "id": id, "draft": draft});
+        play.engine.command(&request, Some("dev-a"), None, 0)
+    };
+    // Its edit leaves the session it wakes and its precheck as they are, sent back or not.
+    let mut edit = hourly();
+    edit["prompt"] = "Changed".into();
+    assert!(save(&mut play, &edit).is_ok());
+    edit["wakeSession"] = "/sessions/mine.jsonl".into();
+    assert!(save(&mut play, &edit).is_ok());
+    let kept = play.engine.state()["schedules"][0].clone();
+    assert_eq!(kept["prompt"], "Changed");
+    assert_eq!(kept["wakeSession"], "/sessions/mine.jsonl");
+    assert_eq!(kept["precheck"], "test -f /work/ready");
+    // Another session or command it cannot name, but a bot's home chat it can.
+    let mut other = edit.clone();
+    other["wakeSession"] = "/sessions/other.jsonl".into();
+    assert!(save(&mut play, &other).is_err());
+    let mut command = edit.clone();
+    command["precheck"] = "rm -rf /".into();
+    assert!(save(&mut play, &command).is_err());
+    let mut home = upkeep_home("a");
+    home.home = Some("/sessions/other.jsonl".into());
+    play.engine.sync_memory_upkeep(&[home], 0);
+    assert!(save(&mut play, &other).is_ok());
+    assert!(play.engine.create(&other, Some("dev-a"), 0).is_ok());
+
+    // Its start is charged to the device, still asks the precheck, and gives the request back on a no.
+    play.settle();
+    play.prechecks.clear();
+    let run = json!({"action": "runNow", "id": id});
+    assert!(
+        play.engine
+            .command(&run, Some("dev-a"), Some("one"), 0)
+            .is_ok()
+    );
+    play.settle();
+    assert_eq!(play.prechecks, ["test -f /work/ready"]);
+    assert_eq!(play.refunds, 1);
+    assert!(play.launches.is_empty());
 }

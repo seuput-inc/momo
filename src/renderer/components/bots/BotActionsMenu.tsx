@@ -53,16 +53,12 @@ export function BotActionsMenu({ bot }: { bot: Bot }) {
 					label: t(bot.paused ? "bots.menu.resume" : "bots.menu.pause"),
 					onSelect: () => setBotPaused(bot, !bot.paused),
 				},
-				...(!bot.device
-					? [
-							{
-								id: "export",
-								icon: Download,
-								label: t("bots.settings.export"),
-								onSelect: () => void exportBot(bot),
-							},
-						]
-					: []),
+				{
+					id: "export",
+					icon: Download,
+					label: t("bots.settings.export"),
+					onSelect: () => void exportBot(bot),
+				},
 				{
 					id: "copy",
 					icon: Copy,

@@ -56,12 +56,12 @@ import { useT } from "../../lib/i18n";
 import { linkedItemTitle } from "../../lib/item-links";
 import { useNowTick } from "../../lib/now-tick";
 import { itemSessionRefs } from "../../lib/session-work";
+import { openSettingsOf } from "../../lib/settings-device";
 import { openBotQuestion } from "../../stores/bot-questions";
 import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from "../../stores/bots";
 import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
-import { useUiStore } from "../../stores/ui";
 import { Badge, Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, WorkingArc } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
 import { ChatModelLabel } from "../settings/ModelLabel";
@@ -773,8 +773,7 @@ function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHo
 		}));
 	}, [bot, routines, schedules]);
 	const label = (row: BotHomeRoutine) => automationName(row.name, bot.name);
-	// Settings › Schedules is this computer's: a paired host's bot's routines are listed here only.
-	const openSchedules = bot.device ? undefined : () => useUiStore.getState().openSettings("schedules");
+	const openSchedules = () => void openSettingsOf(bot.device, "schedules").catch(() => {});
 	const list = rows.length > 0 && (
 		<ul className="-mx-2 flex flex-col" data-bot-automations>
 			{rows.map(row => (

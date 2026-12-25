@@ -9025,9 +9025,12 @@ export const en: Record<string, string> = {
 		"Choose a local JSON file with botToken (xoxb-) and signingSecret from Slack’s Basic Information page.",
 	"bots.connectors.slack.step3": "3. Who can ask",
 	"bots.connectors.slack.hookPath": "Request URL path",
+	"bots.connectors.slack.copyHookPath": "Copy the path",
 	"bots.connectors.slack.copyHook": "Copy this computer's address",
 	"bots.connectors.github.repo": "Repository",
 	"bots.connectors.github.repoHint": "owner/name, read with your gh every 60 seconds.",
+	"bots.connectors.github.asHost":
+		"It answers with the GitHub account signed in on that computer and asks only when bot:{handle} is written.",
 	"bots.connectors.github.asYou": "It answers as you (@{login}) and asks only when bot:{handle} is written.",
 	"bots.connectors.linear.account": "Linear workspace",
 	"bots.connectors.linear.keyHint":
@@ -9104,6 +9107,8 @@ export const en: Record<string, string> = {
 	"bots.hand.submit": "Hand over",
 	"bots.hand.failed": "Couldn't hand the session over",
 	"bots.import.title": "Import from another app",
+	"bots.import.lookingOn": "Looking on {device}…",
+	"bots.import.on": "Computer",
 	"bots.import.looking": "Looking on this computer…",
 	"bots.import.found": "{count} found",
 	"bots.import.other": "Another app…",

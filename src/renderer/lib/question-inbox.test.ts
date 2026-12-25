@@ -204,6 +204,19 @@ describe("question inbox", () => {
 		expect(rows).toHaveLength(1);
 		expect(rows[0]).toMatchObject({ source: "access", scheduleId: "connector", person, askedAt: 1000 });
 		expect(JSON.stringify(rows)).not.toContain("private");
+		// A paired host's bot of the same id is asked there, and only its own schedules count for it.
+		const held = { schedules: [schedule], asking: { connector: [person] } };
+		const across = questionRows(
+			{ bots: [bot, { ...bot, device: "peer" }], items: [] },
+			[{ device: "peer", name: "Laptop", summaries: [] }],
+			empty,
+			0,
+			t,
+			undefined,
+			new Map([["peer", held]]),
+		);
+		expect(across).toHaveLength(1);
+		expect(across[0]).toMatchObject({ source: "access", device: "peer", deviceName: "Laptop" });
 	});
 });
 

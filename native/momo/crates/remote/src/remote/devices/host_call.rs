@@ -457,7 +457,20 @@ pub const PAIRED_ACCOUNT_CHANNELS: &[&str] = &[
     "accounts:remove",
     "orchestration:get",
     "orchestration:update",
+    "bot-connectors:command",
+    "mail-accounts:command",
+    "trackers:command",
 ];
+
+/// The accounts a host's bots and schedules use (Slack apps, Google sign-ins, mailboxes, Linear) are listed for a paired
+/// computer, never changed by it: their credentials enter in the host's own window.
+fn listing(channel: &str) -> Option<&'static str> {
+    match channel {
+        "bot-connectors:command" | "mail-accounts:command" => Some("list"),
+        "trackers:command" => Some("state"),
+        _ => None,
+    }
+}
 
 /// The subset used by a paired page's model picker (including usage for automatic
 /// routing) and orchestration editor. Even an accounts-admin page cannot manage
@@ -487,6 +500,11 @@ pub fn account_request(raw: &Map<String, Value>) -> Option<Value> {
     let channel = raw.get("channel")?.as_str()?;
     let args = raw.get("args")?.as_array()?;
     if !PAIRED_ACCOUNT_CHANNELS.contains(&channel) || args.len() > 1 {
+        return None;
+    }
+    if let Some(action) = listing(channel)
+        && args.first() != Some(&json!({"action": action}))
+    {
         return None;
     }
     if channel == "accounts:update"
@@ -706,8 +724,19 @@ mod tests {
             json!({"channel": "accounts:list", "args": [1, 2]}),
             json!({"channel": "secrets:read", "args": []}),
             json!({"channel": "accounts:update", "args": [{"id": "a", "customBaseUrl": "http://x"}]}),
+            json!({"channel": "bot-connectors:command", "args": []}),
+            json!({"channel": "bot-connectors:command", "args": [{"action": "importLinear"}]}),
+            json!({"channel": "mail-accounts:command", "args": [{"action": "save", "draft": {}}]}),
+            json!({"channel": "trackers:command", "args": [{"action": "state", "id": "a"}]}),
         ] {
             assert_eq!(ok(raw.clone()), None, "{raw}");
+        }
+        for (channel, action) in [
+            ("bot-connectors:command", "list"),
+            ("mail-accounts:command", "list"),
+            ("trackers:command", "state"),
+        ] {
+            assert!(ok(json!({"channel": channel, "args": [{"action": action}]})).is_some());
         }
         assert!(
             ok(json!({"channel": "accounts:update", "args": [{"id": "a", "apiKey": "k"}]}))

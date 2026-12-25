@@ -43,7 +43,7 @@ import type {
 	AiMemoryWriteInput,
 } from "./ai-memory";
 import type { AutoCleanupAction, AutoCleanupReport } from "./auto-cleanup";
-import type { BotConnectorsApi } from "./bot-connectors";
+import type { BotConnectorsApi, BotConnectorsState } from "./bot-connectors";
 import type { BotsApi } from "./bots";
 import type { CliToolKind, CliToolsState } from "./cli-tools";
 import type { CliToolId, CliUpdateState } from "./cli-update";
@@ -58,7 +58,7 @@ import type { GithubAuthState, GithubStarState } from "./github-auth";
 import type { IpcErrorCode } from "./ipc-error-codes";
 import type { LaunchProfile } from "./launch-profile";
 import type { MacPermission, MacPermissionStatus } from "./mac-permissions";
-import type { MailAccountsApi } from "./mail-accounts";
+import type { MailAccountsApi, MailAccountsState } from "./mail-accounts";
 import type { MobileWebApi } from "./mobile-web";
 import type { ModelSetupPlan, ModelSetupRequest, ModelSetupResearchPick, ModelSetupStatus } from "./model-setup";
 import type { NotebookApi } from "./notebook-types";
@@ -109,7 +109,7 @@ import type { SplitLayout } from "./split-layout";
 import type { SshToolsApi } from "./ssh-tools";
 import type { StartupMark } from "./startup-timing";
 import type { TerminalApi } from "./terminal-types";
-import type { TrackersApi } from "./trackers";
+import type { TrackersApi, TrackersState } from "./trackers";
 import type { TranscriptionTargetApi } from "./transcription-target";
 import type { UiLanguage } from "./ui-language";
 import type {
@@ -3734,6 +3734,12 @@ export interface OmpApi {
 		usageRefresh(request?: UsageRefreshRequest): Promise<UsageOverview>;
 		/** That computer's usage history (its own book's samples), never this one's. */
 		usageHistory(request?: UsageHistoryRequest): Promise<UsageHistory>;
+		/** The accounts its bots and schedules use, listed only: their credentials enter on that computer. */
+		serviceAccounts: {
+			connectors(): Promise<BotConnectorsState>;
+			trackers(): Promise<TrackersState>;
+			mail(): Promise<MailAccountsState>;
+		};
 	};
 	accounts: {
 		list(revalidateModels?: boolean): Promise<AccountsListResponse>;

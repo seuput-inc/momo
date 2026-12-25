@@ -10,7 +10,7 @@ import { summariesOf, useHostedSessionsStore } from "../stores/hosted-sessions";
 import { usePairedHosts } from "../stores/remote";
 import { useRuntimeTabId } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
-import { useSchedulesOf } from "./use-schedules";
+import { useHostSchedules, useSchedulesOf } from "./use-schedules";
 
 export function useQuestionInbox(): QuestionRow[] {
 	const t = useT();
@@ -42,6 +42,11 @@ export function useQuestionInbox(): QuestionRow[] {
 		],
 		[hosts, summaries],
 	);
+	const hostSchedules = useHostSchedules(
+		hosts
+			.filter(host => host.state === "online" && state.bots.some(bot => bot.device === host.deviceId))
+			.map(host => host.deviceId),
+	);
 	const minute = useMinuteTick(
 		state.items.some(
 			item =>
@@ -61,8 +66,9 @@ export function useQuestionInbox(): QuestionRow[] {
 				Math.max(minute, Date.now()),
 				t,
 				tabId ? { tabId, tab, pendingRequests, loginRequestIds, arrivedAt } : undefined,
+				hostSchedules,
 			),
-		[state, computers, schedules, minute, t, tabId, tab, pendingRequests, loginRequestIds, arrivedAt],
+		[state, computers, schedules, hostSchedules, minute, t, tabId, tab, pendingRequests, loginRequestIds, arrivedAt],
 	);
 }
 

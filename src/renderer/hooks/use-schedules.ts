@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
 import type { SchedulesState } from "../../shared/schedules";
 
 const EMPTY: SchedulesState = { paused: false, schedules: [], runs: [], nextRuns: {} };
@@ -60,4 +60,28 @@ function schedulesFeed(device?: string): Feed {
 export function useSchedulesOf(device: string | undefined, enabled = true): SchedulesState {
 	const feed = useMemo(() => (enabled ? schedulesFeed(device) : emptyFeed), [device, enabled]);
 	return useSyncExternalStore(feed.subscribe, feed.read);
+}
+
+/** The schedules of several paired hosts at once, by device id (`useSchedulesOf`'s feeds). */
+export function useHostSchedules(devices: readonly string[]): ReadonlyMap<string, SchedulesState> {
+	const key = JSON.stringify([...devices].sort());
+	const kept = useRef<ReadonlyMap<string, SchedulesState>>(new Map());
+	const joined = useMemo(() => {
+		const ids = JSON.parse(key) as string[];
+		return {
+			subscribe: (changed: () => void) => {
+				const stops = ids.map(id => schedulesFeed(id).subscribe(changed));
+				return () => {
+					for (const stop of stops) stop();
+				};
+			},
+			read: () => {
+				const now = ids.map(id => [id, schedulesFeed(id).read()] as const);
+				if (kept.current.size !== now.length || now.some(([id, state]) => kept.current.get(id) !== state))
+					kept.current = new Map(now);
+				return kept.current;
+			},
+		};
+	}, [key]);
+	return useSyncExternalStore(joined.subscribe, joined.read);
 }

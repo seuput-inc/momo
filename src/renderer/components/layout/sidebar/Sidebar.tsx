@@ -2337,7 +2337,7 @@ export function Sidebar({
 					setMoveMenu({ anchor, session });
 					setSessionMenu(null);
 				},
-				// A bot's own chat is not handed to a bot; a session on a paired host has no opener here (R91).
+				// A bot's own chat is not handed to a bot; a paired host's rows have their own menu (SidebarDevices).
 				...(botsShown && !botFolders.has(session.cwd) && session.device === undefined
 					? {
 							handToBot: then(() =>

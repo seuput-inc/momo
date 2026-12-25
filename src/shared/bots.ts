@@ -581,8 +581,8 @@ export type BotsRequest =
 	 *  when its turn ended without a word and the owner wrote nothing there. */
 	| { action: "kickoff"; id: string; asked?: boolean }
 	| ({ action: "roomCreate"; name: string; bots: string[] } & RoomRules)
-	/** A new bot from a package file (`BOT_PACKAGE_SUFFIX`); its name is made unique. */
-	| { action: "importPackage"; selectionId: string }
+	/** A new bot from a package file (`BOT_PACKAGE_SUFFIX`) on `device` (absent: here); its name is made unique. */
+	| { action: "importPackage"; selectionId: string; device?: string }
 	| ({ action: "roomUpdate"; id: string; name?: string; bots?: string[] } & RoomRules)
 	| { action: "roomDelete"; id: string }
 	/** The owner's post; `messageId` makes a resend post once. `attachments`: finished uploads of this page's device. */
@@ -766,7 +766,7 @@ export type BotsCall =
 	| BotsRequest
 	| { action: "deletePreview"; id: string }
 	| BotFileRequest
-	| { action: "importSources" }
+	| { action: "importSources"; device?: string }
 	| BotExportRequest
 	| { action: "homeChat"; id: string; session?: string; newChat?: boolean; device?: string }
 	| BotCreateFolder
@@ -817,7 +817,8 @@ export interface BotsApi {
 	learning<R extends BotLearningRequest>(id: string, device: string | null, request: R): Promise<LearningAnswer<R>>;
 	/** The bot's memory journal, newest first (90 days, 1,000 rows at most). */
 	memoryHistory(id: string): Promise<{ history: BotMemoryRow[] }>;
-	importSources(): Promise<{ sources: BotImportSource[] }>;
+	/** On paired computer `device`; absent, this one. */
+	importSources(device?: string): Promise<{ sources: BotImportSource[] }>;
 	pickPackage(typeLabel: string): Promise<string | null>;
 	exportPackage(request: Omit<BotExportRequest, "action">): Promise<{ file: string }>;
 	onState(callback: (state: BotsState) => void): () => void;

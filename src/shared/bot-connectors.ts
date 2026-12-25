@@ -14,10 +14,10 @@ import type { ConnectorAsker, Schedule, ScheduleEvent, SchedulesState } from "./
 
 /** A schedule of this bot: runs in its folder or wakes one of its chats. */
 export function isBotSchedule(bot: Bot, schedule: Schedule): boolean {
-	if (schedule.device) return false;
-	if (schedule.cwd === bot.folder) return true;
 	const wake = schedule.wakeSession;
-	return wake !== undefined && (wake === bot.home || bot.sessions.includes(wake));
+	if (wake !== undefined && (wake === bot.home || bot.sessions.includes(wake))) return true;
+	// A paired device's fresh run in the folder is that device's; one that wakes the bot's chat is the bot's.
+	return !schedule.device && schedule.cwd === bot.folder;
 }
 
 export const BOT_CONNECTOR_SERVICES = ["slack", "github", "linear", "google"] as const;

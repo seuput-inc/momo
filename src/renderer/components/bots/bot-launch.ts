@@ -51,7 +51,7 @@ export type BotDialog =
 	| { kind: "templates"; query?: string; selected?: string; draft?: Partial<NewBotDraft> }
 	| { kind: "import" }
 	| { kind: "delete"; bot: Bot; onDeleted?: () => void }
-	| { kind: "hand"; tabId: string; title: string }
+	| { kind: "hand"; tabId: string; title: string; device?: string }
 	/** New group, or a group's members (`room`: its id). */
 	| { kind: "group"; room?: string };
 
