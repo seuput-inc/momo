@@ -118,8 +118,16 @@ export function useGroupWork(room: Room | undefined) {
 	return { members, answering, work: useBotWork(members) };
 }
 
-/** The work of a group as counts, and who answers in it now: named where no count takes the room. */
-export function GroupWork({ members, answering, work }: ReturnType<typeof useGroupWork>) {
+/**
+ * The work of a group as counts, and who answers in it now: named where no count takes the room. `short`: a phone's bar,
+ * whose room is the group's name's: only the arc turns.
+ */
+export function GroupWork({
+	members,
+	answering,
+	work,
+	short = false,
+}: ReturnType<typeof useGroupWork> & { short?: boolean }) {
 	const t = useT();
 	const names = members.filter(bot => answering.has(bot.id)).map(bot => bot.name);
 	const who = t("bots.groups.answering", { names: names.join(", ") });
@@ -129,7 +137,9 @@ export function GroupWork({ members, answering, work }: ReturnType<typeof useGro
 			{answering.size > 0 && (
 				<span className="flex min-w-0 items-center gap-1" data-bot-group-answering title={who}>
 					<WorkingArc state="turn" />
-					<span className="truncate">{work.active.length > 0 ? t("bots.groups.answeringNow") : who}</span>
+					<span className={short ? "sr-only" : "truncate"}>
+						{work.active.length > 0 && !short ? t("bots.groups.answeringNow") : who}
+					</span>
 				</span>
 			)}
 		</span>

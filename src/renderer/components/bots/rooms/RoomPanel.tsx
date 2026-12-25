@@ -63,12 +63,25 @@ function MemberRow({
 	return (
 		<ListRow
 			description={
-				busy || run?.ask ? (
-					<span className="flex min-w-0 items-center gap-1" data-room-member-doing>
-						{run?.ask ? <StatusDot decorative tone="attention" /> : <WorkingArc state="turn" />}
-						<span className="truncate">{doing}</span>
+				(busy || run?.ask || model) && (
+					<span className="flex min-w-0 items-center gap-2">
+						{(busy || run?.ask) && (
+							<span className="flex min-w-0 items-center gap-1" data-room-member-doing>
+								{run?.ask ? <StatusDot decorative tone="attention" /> : <WorkingArc state="turn" />}
+								<span className="truncate">{doing}</span>
+							</span>
+						)}
+						{model && (
+							<span className="flex min-w-0 items-center gap-1 text-sc-xs" data-room-member-model>
+								{model.mark.id && <ProviderMark className="size-3 shrink-0" provider={model.mark} />}
+								<span className="truncate">
+									{model.name}
+									{model.effort && ` · ${model.effort}`}
+								</span>
+							</span>
+						)}
 					</span>
-				) : undefined
+				)
 			}
 			leading={
 				<BotAvatar
@@ -83,30 +96,16 @@ function MemberRow({
 				void openBotHome(bot).catch(() => {});
 			}}
 			rowProps={{ "data-room-member": bot.id }}
-			secondary={
-				work.active.length > 0 || model ? (
-					<span className="flex min-w-0 items-center gap-2">
-						{work.active.length > 0 && <BotWorkCounts work={work} />}
-						{model && (
-							<span className="flex min-w-0 items-center gap-1" data-room-member-model>
-								{model.mark.id && <ProviderMark className="size-3 shrink-0" provider={model.mark} />}
-								<span className="truncate">
-									{model.name}
-									{model.effort && ` · ${model.effort}`}
-								</span>
-							</span>
-						)}
-					</span>
-				) : undefined
-			}
+			secondary={<span className="min-w-0">{work.active.length > 0 && <BotWorkCounts work={work} />}</span>}
 			title={
 				<span className="flex min-w-0 items-baseline gap-1.5">
 					<span className="truncate">{bot.name}</span>
 					<BotOwner device={bot.device} />
 				</span>
 			}
-			trailing={
-				<span className="flex items-center">
+			// Under the name, so a narrow panel keeps it, what the bot does and its model whole.
+			secondaryEnd={
+				<span className="relative z-(--sc-z-raised) -mr-1.5 flex shrink-0 items-center">
 					<IconButton
 						data-room-member-mention
 						icon={<AtSign />}

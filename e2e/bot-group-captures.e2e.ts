@@ -2,7 +2,8 @@
  * Opt-in captures of a bot group (`MOMO_BOT_GROUP_SHOTS=<dir>`, #1013), on the dev harness (`vite.harness.config.ts`,
  * `?quiet=bot-group`, `fixture-bot-group.ts`): the sidebar's groups, New group and Edit group, the room with two members
  * answering at once beside its side panel (the group's items and its members; a phone's sheet), its `@` list, and the
- * group's and a bot's tabs in the strip (#1019); 1440×900 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
+ * group's and a bot's tabs in the strip (#1019); and, among six groups (`&groups=many`, #1028), their faces, work and
+ * order, a long post between bots folded and whole, the group's model, one member's items; 1440×900 and 390×844, light and dark. Writes `bot-group-<view>-<size>-<theme>.png`.
  * Behaviour is covered by `BotRoom.test.tsx` and `service/work/tests/rooms.rs`.
  */
 import * as fs from "node:fs/promises";
@@ -106,7 +107,7 @@ for (const theme of ["light", "dark"] as const)
 				// The panel beside the room: open on a wide window, a sheet from the bar's toggle on a phone.
 				if (mobile) await page.locator("[data-page-tab-bar] [data-panel-toggle] button").click();
 				const views = page.locator(mobile ? "[data-panel-tabbar]" : "[data-room-views]");
-				await expect(page.locator("[data-room-items] [data-bot-item-project]").first()).toBeVisible();
+				await expect(page.locator("[data-room-items] [data-inspector-item-project]").first()).toBeVisible();
 				await shot("items");
 				await views.getByText("멤버", { exact: true }).click();
 				const members = page.locator("[data-room-members]");
@@ -145,6 +146,106 @@ for (const theme of ["light", "dark"] as const)
 					await page.getByRole("menu").waitFor();
 					await shot("tab-menu");
 				}
+			} finally {
+				await context.close();
+			}
+		});
+
+for (const theme of ["light", "dark"] as const)
+	for (const size of ["desktop", "mobile"] as const)
+		test(`bot groups at work ${size} ${theme}`, async () => {
+			test.setTimeout(180_000);
+			if (!browser || !SHOTS) return;
+			const mobile = size === "mobile";
+			const context = await browser.newContext({
+				viewport: SIZES[size],
+				reducedMotion: "reduce",
+				deviceScaleFactor: 2,
+				hasTouch: mobile,
+			});
+			const page = await context.newPage();
+			const shot = async (view: string) => {
+				await page.waitForTimeout(400);
+				await page.screenshot({ path: path.join(SHOTS, `groups-${view}-${size}-${theme}.png`) });
+			};
+			const open = async () => {
+				await page.goto(
+					`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group&groups=many&accounts=claude${mobile ? "&web=1" : "&platform=darwin"}`,
+				);
+				await page.locator("#root > *").first().waitFor({ timeout: 90_000 });
+				await page.evaluate(() => document.documentElement.setAttribute("data-gpu", "software"));
+				if (mobile) await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
+				await expect(rows).toHaveCount(6);
+			};
+			const rows = page.locator("[data-bot-group-row]");
+			const names = () => rows.evaluateAll(list => list.map(row => row.getAttribute("data-bot-group-row")));
+			try {
+				await open();
+				// A group's face is as large as a bot's, whatever its members, so every name starts at one place.
+				const faces = await page
+					.locator("[data-bot-groups] [data-bot-group-faces], [data-bot-entry] [data-bot-avatar]")
+					.evaluateAll(list => list.map(face => face.getBoundingClientRect()).map(box => [box.width, box.height]));
+				expect(new Set(faces.map(([width, height]) => `${width}×${height}`)).size).toBe(1);
+				const before = await names();
+				await rows.nth(1).focus();
+				await page.keyboard.press("Alt+ArrowUp");
+				await expect.poll(names).toEqual([before[1], before[0], ...before.slice(2)]);
+				if (!mobile) {
+					const [from, to] = await Promise.all([rows.nth(1).boundingBox(), rows.nth(0).boundingBox()]);
+					if (!from || !to) throw new Error("no rows");
+					await page.mouse.move(from.x + 60, from.y + from.height / 2);
+					await page.mouse.down();
+					await page.mouse.move(from.x + 60, from.y - 10, { steps: 4 });
+					await page.mouse.move(to.x + 60, to.y + 4, { steps: 8 });
+					await page.mouse.up();
+					await expect.poll(names).toEqual(before);
+					await page.keyboard.press("Escape");
+					await rows.nth(1).focus();
+					await page.keyboard.press("Alt+ArrowDown");
+				} else await rows.nth(0).press("Alt+ArrowDown");
+				const kept = await names();
+				await open();
+				expect(await names()).toEqual(kept);
+				await shot("sidebar");
+
+				await page.locator('[data-bot-group-row="room-release"]').click();
+				const room = page.locator("[data-bot-room]");
+				await expect(room.locator("[data-bot-room-to]")).toHaveText(/미나$/);
+				const fold = room.locator("[data-bot-room-fold]");
+				await expect(fold).toHaveText("더 보기");
+				await fold.scrollIntoViewIfNeeded();
+				await shot("room-folded");
+				await fold.click();
+				await expect(fold).toHaveText("접기");
+				await shot("room-whole");
+				await fold.click();
+				// The code's `@` stays code.
+				await expect(room.locator("code [data-room-mention]")).toHaveCount(0);
+				await room.locator('[data-room-mention="렉스"]').first().click();
+				await room.locator("[data-bot-room-to] button").click();
+				await expect(room.locator("textarea")).toHaveValue("@렉스 @미나 ");
+
+				await room.locator("[data-model-chip]").click();
+				const picker = page.locator("[data-bot-room-model-picker]");
+				await expect(picker.locator("[data-model-option]").first()).toBeVisible();
+				await shot("model");
+				await picker.locator('[data-model-option][data-model-id="claude-sonnet-5-5"]').first().click();
+				await picker.waitFor({ state: "detached" });
+				await expect(room.locator("[data-model-chip]")).toContainText("Sonnet 5.5");
+				await shot("model-set");
+
+				if (mobile) await page.locator("[data-page-tab-bar] [data-panel-toggle] button").click();
+				const views = page.locator(mobile ? "[data-panel-tabbar]" : "[data-room-views]");
+				const list = page.locator("[data-room-item-list]");
+				await expect(list.locator("[data-inspector-item-rate]")).toHaveCount(2);
+				await expect(list.locator("[data-inspector-done-item]")).toHaveCount(3);
+				await shot("items");
+				await views.getByText("멤버", { exact: true }).click();
+				await expect(page.locator("[data-room-member-model]")).toHaveCount(3);
+				await shot("panel-members");
+				await page.locator('[data-room-member="rex"] [data-room-member-items]').click();
+				await expect(list.locator("[data-inspector-open-item]")).toHaveCount(1);
+				await shot("member-items");
 			} finally {
 				await context.close();
 			}

@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { BackendIdSchema } from "./agent-backends";
 import {
 	BOT_WORKER_ORIGINS,
 	type BotsState,
@@ -263,6 +264,18 @@ const sessionMap = (valueSchema: typeof sessionKey | typeof text) =>
 			),
 		);
 	});
+// Nor may a backend this Momo does not know.
+const botRuns = z.catch(
+	z.optional(
+		z.object({
+			backend: z.optional(BackendIdSchema),
+			modelId: text,
+			subProvider: optionalText,
+			effort: optionalText,
+		}),
+	),
+	undefined,
+);
 const bot = z.object({
 	id: key,
 	name: text,
@@ -275,6 +288,7 @@ const bot = z.object({
 	sessionTitles: z.optional(sessionMap(text)),
 	paused: z.boolean(),
 	model: z.nullable(text),
+	runs: botRuns,
 	autoApprove: z.boolean(),
 	reach: texts,
 	staleDays: z.nullable(z.number()),

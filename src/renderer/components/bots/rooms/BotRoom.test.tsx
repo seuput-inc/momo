@@ -662,7 +662,9 @@ describe("a room's members", () => {
 		]);
 		expect(numbers("data-inspector-items")).toEqual(["#9", "#4", "#7"]);
 		expect($("[data-room-items]")?.textContent).not.toMatch(/items|In progress/);
-		expect($$("[data-room-item-list] [aria-expanded]:not([aria-haspopup])").map(entry => entry.textContent)).toEqual(["+1 more"]);
+		expect($$("[data-room-item-list] [aria-expanded]:not([aria-haspopup])").map(entry => entry.textContent)).toEqual([
+			"+1 more",
+		]);
 		// Each with its bot's face and its project; a plain row says its state, a closed one its tokens.
 		expect(row("i9")?.querySelector("[data-bot-face]")?.getAttribute("data-bot-face")).toBe("mina");
 		expect(row("i9")?.querySelector("[data-inspector-item-project]")?.textContent).toBe("site");
@@ -705,7 +707,9 @@ describe("a room's members", () => {
 		await draw(<RoomPanel view="room-members" />);
 		expect($('[data-room-member="ada"] [data-bot-count="waiting"]')?.textContent).toBe("2");
 		expect($('[data-room-member="ada"] [data-room-member-model]')?.textContent).toMatch(/6.*High/);
-		expect($('[data-room-member="rex"] [data-list-row-secondary]')).toBeNull();
+		// Nothing at hand and no model known: its name and its buttons.
+		expect($('[data-room-member="rex"] [data-bot-count]')).toBeNull();
+		expect($('[data-room-member="rex"] [data-list-row-description]')).toBeNull();
 	});
 
 	it("have their items in one list also when each is on another paired computer", async () => {

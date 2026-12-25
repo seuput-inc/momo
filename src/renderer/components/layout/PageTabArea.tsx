@@ -59,7 +59,7 @@ function PageTabBar({ id }: { id: string }) {
 					<BotOwner device={room?.device} />
 					{(work.active.length > 0 || answering.size > 0) && (
 						<span className="ml-auto shrink-0 text-sc-xs text-(--sc-text-muted)">
-							<GroupWork answering={answering} members={members} work={work} />
+							<GroupWork answering={answering} members={members} short={drawer} work={work} />
 						</span>
 					)}
 				</span>

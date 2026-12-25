@@ -518,7 +518,13 @@ function WorkingItemRow({
 					</span>
 				)}
 			</span>
-			<span className="col-start-2 mt-0.5 flex min-w-0 items-center gap-1.5 text-sc-xs text-(--sc-text-muted) @min-[350px]/item:gap-2">
+			{/* A group's row names a project too: in a narrow panel the line runs under the marks, its model without one. */}
+			<span
+				className={cx(
+					"mt-0.5 flex min-w-0 items-center gap-1.5 text-sc-xs text-(--sc-text-muted) @min-[350px]/item:gap-2",
+					group ? "col-span-full @min-[350px]/item:col-start-2" : "col-start-2",
+				)}
+			>
 				{group && <ItemProject item={item} />}
 				<span
 					className="min-w-0 flex-1 truncate"
@@ -532,7 +538,8 @@ function WorkingItemRow({
 					<span
 						className={cx(
 							"truncate text-right text-(--sc-text-secondary) tabular-nums",
-							rate ? "max-w-1/4 @min-[350px]/item:max-w-2/5" : "max-w-2/5 flex-none",
+							rate && !group ? "max-w-1/4 @min-[350px]/item:max-w-2/5" : "max-w-2/5 flex-none",
+							group && "@max-[350px]/item:[&_[data-provider-mark]]:hidden",
 						)}
 						data-inspector-item-side
 					>
