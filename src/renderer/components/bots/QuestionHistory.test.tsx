@@ -132,6 +132,28 @@ describe("QuestionHistory", () => {
 		expect(rows()[1]?.querySelector("[data-history-open]")).not.toBeNull();
 	});
 
+	it("says who ended each question, folded and open, with the bot's name and reason or the owner's own words", async () => {
+		answers.set(null, [
+			ask("mine", 1, { answer: "Yes, but only at noon" }),
+			ask("bot", 2, { outcome: "self_decided", decidedBy: "Cedar", answer: "The deadline came first" }),
+			ask("agent", 3, { outcome: "self_decided", answer: "No" }),
+			ask("back", 4, { outcome: "withdrawn", answer: "Settled elsewhere" }),
+		]);
+		await show();
+		const by = () =>
+			rows().map(entry => [...entry.querySelectorAll("[data-history-by]")].map(badge => badge.textContent));
+		expect(by()).toEqual([["You answered"], ["Bot decided"], ["Bot decided"], ["Withdrawn"]]);
+		for (const entry of rows()) await press(entry.querySelector("button"));
+		expect(by()).toEqual([["You answered"], ["Bot decided"], ["Bot decided"], ["Withdrawn"]]);
+		expect(rows().map(entry => entry.querySelector("[data-history-words]")?.textContent)).toEqual([
+			"but only at noon",
+			"CedarThe deadline came first",
+			undefined,
+			"Settled elsewhere",
+		]);
+		expect(rows()[2]?.querySelector('[data-history-option="picked"]')?.textContent).toBe("No");
+	});
+
 	it("shows nothing at all without history", async () => {
 		answers.set(null, []);
 		await show();

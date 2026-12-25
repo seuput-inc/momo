@@ -56,6 +56,9 @@ pub struct QuestionEntry {
     pub question: ItemQuestion,
     /// `answered`, `self_decided`, `withdrawn`, `canceled` or `expired`.
     pub outcome: String,
+    /// The id of the bot that decided a session's question; an item's is its own `bot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
     /// The answer's words, or why the question ended without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,

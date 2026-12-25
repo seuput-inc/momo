@@ -376,6 +376,8 @@ const historyFields = {
 	title: text,
 	question,
 	outcome: z.enum(QUESTION_OUTCOMES),
+	/** `self_decided`: the deciding bot's name; absent when another session's agent decided. */
+	decidedBy: optionalText,
 	/** The answer's words, or why it ended without one. */
 	answer: optionalText,
 	/** Each answer of a session's several questions, in their order. */

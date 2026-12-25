@@ -207,6 +207,35 @@ fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
     }
 }
 
+/// The actor of an answer another session's agent gave.
+pub(super) const AGENT: &str = "agent";
+
+/// Who answers in a person's place (`momo_session_answer`): a bot by its id, or another session's agent.
+pub(super) fn agent_actor(bot: Option<&str>) -> String {
+    bot.map_or_else(|| AGENT.to_owned(), |bot| format!("bot:{bot}"))
+}
+
+/// The answer `actor` gives on a paired computer: that host keeps the question's row, so it is told when no person
+/// answered. An older host ignores the field.
+pub(super) fn for_host(mut frame: Value, actor: &str) -> Value {
+    if actor == AGENT || actor.starts_with("bot:") {
+        frame["answeredBy"] = AGENT.into();
+    }
+    frame
+}
+
+/// Takes what `for_host` added off a paired computer's answer, before the session sees it.
+pub(super) fn from_device(frame: &mut Value) -> &'static str {
+    let by = frame
+        .as_object_mut()
+        .and_then(|frame| frame.remove("answeredBy"));
+    if by.is_some_and(|by| by == AGENT) {
+        AGENT
+    } else {
+        "unknown"
+    }
+}
+
 /// The history row of the open request `id` as it ends: answered by `frame`, or withdrawn (`None`).
 pub(super) fn entry_of(
     pool: &Pool,
@@ -263,13 +292,14 @@ pub(super) fn entry_of(
     };
     match frame {
         Some(frame) => {
-            // A bot answered for the owner (`momo_session_answer`).
-            entry.outcome = if actor.starts_with("bot:") {
+            let bot = actor.strip_prefix("bot:");
+            entry.outcome = if bot.is_some() || actor == AGENT {
                 "self_decided"
             } else {
                 "answered"
             }
             .to_owned();
+            entry.decided_by = bot.map(str::to_owned);
             answer(&mut entry, held, frame);
         }
         None => {
@@ -375,11 +405,13 @@ mod tests {
         assert_eq!(row.answer.as_deref(), Some("Yes, today"));
         assert!(row.answers.is_empty());
         assert_eq!((row.asked_at, row.at), (Some(1_000), 5_000));
-        // A bot that answered for the owner decided it itself.
-        assert_eq!(
-            entry(&ctx, Some(&frame), "bot:ada").unwrap().outcome,
-            "self_decided"
-        );
+        // An agent that answered in the owner's place decided it itself, a bot by name.
+        assert_eq!(row.decided_by, None);
+        for (bot, decided_by) in [(Some("ada"), Some("ada")), (None, None)] {
+            let row = entry(&ctx, Some(&frame), &agent_actor(bot)).unwrap();
+            assert_eq!(row.outcome, "self_decided");
+            assert_eq!(row.decided_by.as_deref(), decided_by);
+        }
 
         let several = json!({"id":"q1","method":"ask","questions":[
             {"id":"a","question":"Where?","options":["Here","There"]},
@@ -390,6 +422,20 @@ mod tests {
         assert_eq!(row.answers, ["", "One, Two"]);
         assert_eq!(row.answer.as_deref(), Some("One, Two"));
         assert!(row.question.decisions[1].multi);
+    }
+
+    #[test]
+    fn a_paired_computer_learns_that_an_agent_answered_and_the_session_does_not() {
+        let frame = json!({"type":"extension_ui_response","id":"q1","value":"Yes"});
+        for actor in ["agent", "bot:ada"] {
+            let mut sent = for_host(frame.clone(), actor);
+            assert_ne!(sent, frame);
+            assert_eq!(from_device(&mut sent), AGENT);
+            assert_eq!(sent, frame);
+        }
+        let mut sent = for_host(frame.clone(), "person");
+        assert_eq!(sent, frame);
+        assert_eq!(from_device(&mut sent), "unknown");
     }
 
     #[tokio::test]

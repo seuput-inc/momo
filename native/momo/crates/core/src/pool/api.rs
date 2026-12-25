@@ -3017,6 +3017,9 @@ impl Ctx {
     /// `#answerFromDevice`: a device's side-channel frame for a window's tab it views. The first answer to an ask
     /// wins: the windows' cards close as answered elsewhere, and their later answer is refused.
     pub(super) async fn answer_from_device(&self, tab: &str, frame: &Value, from: u64) -> R<()> {
+        let mut frame = frame.clone();
+        let actor = super::question_log::from_device(&mut frame);
+        let frame = &frame;
         let id = (frame["type"] == "extension_ui_response")
             .then(|| frame["id"].as_str().map(str::to_string))
             .flatten();
@@ -3043,7 +3046,7 @@ impl Ctx {
                 self.with(|pool| pool.answering.remove(source));
                 sent?;
                 return self
-                    .route_answered(seq, source, &frame, None, false, "submitted", "unknown")
+                    .route_answered(seq, source, &frame, None, false, "submitted", actor)
                     .await;
             }
             if self.with(|pool| pool.routed.contains_key(id)) {
@@ -3082,7 +3085,7 @@ impl Ctx {
         let Some(id) = id else {
             return Ok(());
         };
-        if !self.take_answer(seq, &id, frame, "unknown") {
+        if !self.take_answer(seq, &id, frame, actor) {
             return Ok(());
         }
         self.announce_ask_closed(tab, &id).await?;

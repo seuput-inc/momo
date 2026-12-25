@@ -165,8 +165,27 @@ impl AgentControl {
                 {
                     row["botName"] = json!(bot.name);
                 }
+                // The deciding bot goes out by name, and to a paired computer only while its own chat is not hidden.
+                let decider = entry
+                    .decided_by
+                    .as_ref()
+                    .or(entry
+                        .bot
+                        .as_ref()
+                        .filter(|_| entry.outcome == "self_decided"))
+                    .and_then(|bot| bots.all().iter().find(|known| known.id == *bot))
+                    .filter(|bot| {
+                        let home = bot.home.as_deref();
+                        hidden
+                            .as_ref()
+                            .is_none_or(|hidden| home.is_some_and(|home| !hidden.has(home, None)))
+                    });
                 if let Some(fields) = row.as_object_mut() {
                     fields.remove("backend");
+                    fields.remove("decidedBy");
+                    if let Some(bot) = decider {
+                        fields.insert("decidedBy".into(), json!(bot.name));
+                    }
                 }
                 row
             })

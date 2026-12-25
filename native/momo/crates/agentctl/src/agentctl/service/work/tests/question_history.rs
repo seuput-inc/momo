@@ -100,6 +100,45 @@ async fn a_paired_computer_never_reads_a_hidden_chats_ended_questions() {
 }
 
 #[tokio::test]
+async fn a_decided_question_names_its_bot_unless_that_bots_chat_is_hidden_from_the_reader() {
+    let root = Scratch::new();
+    let (host, bot) = hiding(&root, &json!([])).await;
+    let home = host.bots().all()[0].home.clone().unwrap();
+    let decided = |source: &str, at: i64| QuestionEntry {
+        outcome: "self_decided".into(),
+        ..ended(source, Some("/s/open.jsonl"), at)
+    };
+    // Another session's agent has no bot to name; an answered item names none either.
+    host.record_question(decided("ask", 1));
+    host.record_question(QuestionEntry {
+        decided_by: Some(bot.clone()),
+        ..decided("ask", 2)
+    });
+    host.record_question(QuestionEntry {
+        bot: Some(bot.clone()),
+        ..decided("item", 3)
+    });
+    host.record_question(QuestionEntry {
+        bot: Some(bot),
+        ..ended("item", Some("/s/open.jsonl"), 4)
+    });
+    let names = |answer: &Value| -> Vec<Value> {
+        let rows = answer["history"].as_array().unwrap();
+        rows.iter().map(|row| row["decidedBy"].clone()).collect()
+    };
+    let named = [Value::Null, json!("Ada"), json!("Ada"), Value::Null];
+    assert_eq!(names(&own(&host).await), named);
+    assert_eq!(names(&peer(&host).await.unwrap()), named);
+    hide(&root.0.join("prefs.json"), &json!([home]));
+    assert_eq!(names(&own(&host).await), named);
+    assert!(
+        names(&peer(&host).await.unwrap())
+            .iter()
+            .all(Value::is_null)
+    );
+}
+
+#[tokio::test]
 async fn an_open_tab_the_host_counts_as_hidden_is_left_out_for_a_paired_computer() {
     let root = Scratch::new();
     let (host, _) = hiding(&root, &json!([])).await;

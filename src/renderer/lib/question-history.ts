@@ -34,7 +34,10 @@ export function mergeHistory(sources: readonly HistorySource[], count: number): 
 	return { rows: all.slice(0, count), more: all.length > count || sources.some(source => source.next !== null) };
 }
 
-/** One question of a row as it reads open: what was offered, what was picked and the words written beside it. */
+/**
+ * One question of a row as it reads open: what was offered, what was picked and the words written beside it. A row's
+ * only question leaves its words to the row's (`readEnded`).
+ */
 export interface EndedDecision {
 	question: string;
 	options: { label: string; picked: boolean }[];
@@ -80,23 +83,20 @@ function yesNo(row: EndedQuestion, t: Translate): [string, string] {
 	return [t("approval.approve"), t("approval.deny")];
 }
 
-export function decisionsOfRow(row: EndedQuestion, t: Translate): EndedDecision[] {
+/** A row's questions, and the words that belong to no single one: the answer written out, a reason, a cause. */
+export function readEnded(row: EndedQuestion, t: Translate): { decisions: EndedDecision[]; words: string } {
 	if (row.confirmed !== undefined) {
 		const [yes, no] = yesNo(row, t);
-		return [
-			{
-				question: "",
-				options: [
-					{ label: yes, picked: row.confirmed },
-					{ label: no, picked: !row.confirmed },
-				],
-				words: "",
-			},
+		const options = [
+			{ label: yes, picked: row.confirmed },
+			{ label: no, picked: !row.confirmed },
 		];
+		return { decisions: [{ question: "", options, words: "" }], words: "" };
 	}
 	const several = row.question.decisions ?? [];
 	const decisions = decisionsOf(row.question);
-	const answer = row.outcome === "answered" || row.outcome === "self_decided" ? (row.answer ?? "") : "";
+	const decided = row.outcome === "answered" || row.outcome === "self_decided";
+	const answer = decided ? (row.answer ?? "") : "";
 	const { each, rest } = row.answers
 		? { each: row.answers, rest: "" }
 		: decisions.length > 1
@@ -110,8 +110,10 @@ export function decisionsOfRow(row: EndedQuestion, t: Translate): EndedDecision[
 			words,
 		};
 	});
-	// Words that answer no question of several (a bot's own reason) stand under them all.
-	return rest ? [...shown, { question: "", options: [], words: rest }] : shown;
+	// Why it ended without an answer is no answer to it.
+	if (!decided) return { decisions: shown, words: row.answer ?? "" };
+	const only = shown.length === 1 ? shown[0] : undefined;
+	return only ? { decisions: [{ ...only, words: "" }], words: only.words } : { decisions: shown, words: rest };
 }
 
 /** The whole question: an item's own words, a session's prompt, an approval's or access request's sentence. */

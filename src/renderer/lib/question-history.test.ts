@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { EndedQuestion } from "../../shared/items-v2";
 import {
-	decisionsOfRow,
 	type HistorySource,
 	historyAnswer,
 	historyLine,
 	mergeHistory,
+	readEnded,
 	splitAnswer,
 } from "./question-history";
 
@@ -62,26 +62,39 @@ describe("question history", () => {
 				{ question: "When?", options: [] },
 			],
 		};
-		const picked = (entry: EndedQuestion) =>
-			decisionsOfRow(entry, t).map(({ options, words }) => [
-				options.filter(option => option.picked).map(option => option.label),
-				words,
+		const picked = (entry: EndedQuestion) => {
+			const { decisions, words } = readEnded(entry, t);
+			const each = decisions.map(decision => [
+				decision.options.filter(option => option.picked).map(option => option.label),
+				decision.words,
 			]);
+			return [each, words];
+		};
 		expect(picked(row("i", 1, { question, answer: "Where? → There\nWhen? → Friday\nafter lunch" }))).toEqual([
-			[["There"], ""],
-			[[], "Friday\nafter lunch"],
+			[
+				[["There"], ""],
+				[[], "Friday\nafter lunch"],
+			],
+			"",
 		]);
 		expect(picked(row("i", 1, { question, answers: ["", "Monday"], answer: "Monday" }))).toEqual([
-			[[], ""],
-			[[], "Monday"],
+			[
+				[[], ""],
+				[[], "Monday"],
+			],
+			"",
 		]);
 		expect(picked(row("i", 1, { question, outcome: "self_decided", answer: "Too late to ask" }))).toEqual([
-			[[], ""],
-			[[], ""],
-			[[], "Too late to ask"],
+			[
+				[[], ""],
+				[[], ""],
+			],
+			"Too late to ask",
 		]);
+		// The words of a row's only question stand on the answer's own line.
+		expect(picked(row("i", 1, { answer: "Yes, at noon" }))).toEqual([[[["Yes"], ""]], "at noon"]);
 		// Why it was canceled is no answer to it.
-		expect(picked(row("i", 1, { outcome: "canceled", answer: "Yes" }))).toEqual([[[], ""]]);
+		expect(picked(row("i", 1, { outcome: "canceled", answer: "Yes" }))).toEqual([[[[], ""]], "Yes"]);
 	});
 
 	it("says a yes or no and an approval in the reader's language", () => {
@@ -93,7 +106,7 @@ describe("question history", () => {
 		} as Partial<EndedQuestion>);
 		expect(historyLine(approval, t)).toBe("workBoard.approve:bash");
 		expect(historyAnswer(approval, t)).toBe("approval.deny");
-		expect(decisionsOfRow(approval, t)[0]?.options).toEqual([
+		expect(readEnded(approval, t).decisions[0]?.options).toEqual([
 			{ label: "approval.approve", picked: false },
 			{ label: "approval.deny", picked: true },
 		]);

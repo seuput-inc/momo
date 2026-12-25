@@ -228,7 +228,7 @@ impl Ctx {
     /// tracked by request id at forward time, not the window's active tab. The response consumes the route once the
     /// sidecar took it. False when the id is unknown. A shared tab's ask takes the first answer: `responder`'s closes
     /// the other windows' cards, and an answer from another window after it is refused (`already_answered`), even
-    /// while the first is still on its way.
+    /// while the first is still on its way. `agent` is the agent that answers in a person's place (`agent_actor`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn route_side_channel(
         &self,
@@ -238,7 +238,7 @@ impl Ctx {
         tab: Option<&str>,
         responder: Option<i64>,
         claim: Option<u64>,
-        answer_bot: Option<String>,
+        agent: Option<String>,
         submitted: bool,
     ) {
         // A paired computer forwards the displayed id unchanged; only its host resolves the proxy.
@@ -398,13 +398,16 @@ impl Ctx {
                 }
             }
             let _ends = EndClaim(ctx.clone(), id.clone(), claim);
-            let actor = match answer_bot {
-                Some(bot) => format!("bot:{bot}"),
+            let actor = match agent {
+                Some(agent) => agent,
                 None if submitted => "person".to_owned(),
                 None => "unknown".to_owned(),
             };
             let delivered = match (peer, local) {
-                (Some(peer), _) => super::desktop_paired::answer(peer, frame.clone()).await,
+                (Some(peer), _) => {
+                    let frame = super::question_log::for_host(frame.clone(), &actor);
+                    super::desktop_paired::answer(peer, frame).await
+                }
                 (_, Some(Ok((lane, spawn)))) => lane.side_channel(frame.clone(), spawn).await,
                 (_, Some(Err(error))) => Err(error),
                 (_, None) => ctx
@@ -444,6 +447,8 @@ impl Ctx {
                 return (false, None);
             }
             self.log_question(pool, id, Some(frame), actor);
+            // The receipt's reader knows a person, a bot or neither.
+            let actor = if actor == super::question_log::AGENT { "unknown" } else { actor };
             pool.request_owners.remove(&key);
             let record = pool.by_seq(seq).filter(|entry| entry.device.is_none() && !entry.hosted_view)
                 .filter(|_| frame["id"] == id && !pool.sign_in_requests.contains(&key)

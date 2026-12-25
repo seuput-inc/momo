@@ -437,6 +437,7 @@ function endedQuestions(ko: boolean): Record<string, EndedQuestion[]> {
 					options: ko ? ["줄이기", "그대로"] : ["Shorten", "Keep it"],
 				},
 				outcome: "withdrawn",
+				answer: say("시안이 바뀌어 더 묻지 않아도 돼요", "The draft changed, so this no longer matters"),
 				askedAt: minutes(150),
 				at: minutes(95),
 			},
@@ -484,6 +485,7 @@ function endedQuestions(ko: boolean): Record<string, EndedQuestion[]> {
 				title: say("다음 검토자", "Next reviewer"),
 				question: { text: say("다음 검토를 누가 맡을까요?", "Who should review next?"), options: [] },
 				outcome: "self_decided",
+				decidedBy: "Cedar",
 				answer: say("기존 검토자가 이어서 맡아요", "The same reviewer carries on"),
 				askedAt: minutes(80),
 				at: minutes(60),
@@ -541,7 +543,7 @@ for (const [name, look] of [
 			await expect(page.locator("[data-history-details]")).toHaveCount(0);
 			for (const row of await rows.all()) {
 				const box = await row.boundingBox();
-				expect(box!.height).toBeLessThanOrEqual(look.width === 390 ? 48 : 36);
+				expect(box!.height).toBeLessThanOrEqual(36);
 			}
 			await expect(rows.nth(1)).toContainText("Studio Mac");
 			const shoot = async (state: string) => {
@@ -556,6 +558,31 @@ for (const [name, look] of [
 			await expect(rows.nth(1).locator("[data-history-open]")).toBeVisible();
 			expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 			await shoot("open");
+			await expect(page.locator("[data-history-row] > button [data-history-by]")).toHaveText([
+				"내가 답함",
+				"내가 답함",
+				"내가 답함",
+				"봇 결정",
+				"철회",
+				"만료",
+			]);
+			// Several open at once stay dense: what a bot decided, an item's list and a withdrawal in a few lines each.
+			for (const at of [0, 3, 4]) await rows.nth(at).getByRole("button").first().click();
+			await expect(page.locator("[data-history-details]")).toHaveCount(4);
+			await expect(rows.nth(3).locator("[data-history-words]")).toHaveText(/Cedar.*기존 검토자가 이어서 맡아요/);
+			for (const [at, most] of look.width === 390
+				? [
+						[1, 150],
+						[3, 110],
+					]
+				: [
+						[1, 90],
+						[3, 60],
+					]) {
+				const details = rows.nth(at!).locator("[data-history-details]");
+				await expect.poll(async () => (await details.boundingBox())!.height).toBeLessThanOrEqual(most!);
+			}
+			await shoot("several");
 		} finally {
 			await page.context().close();
 		}

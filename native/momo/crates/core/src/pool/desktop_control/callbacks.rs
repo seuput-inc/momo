@@ -381,7 +381,7 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
                 Some(tab),
                 None,
                 None,
-                None,
+                Some(pool::question_log::agent_actor(args["answerBot"].as_str())),
                 false,
             );
             if !recv.await.map_err(|_| gone())?? {
