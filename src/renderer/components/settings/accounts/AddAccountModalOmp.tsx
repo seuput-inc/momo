@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RegisteredAccount } from "../../../../shared/accounts";
 import type { ProviderInfo } from "../../../../shared/rpc-types";
+import { errorDetail } from "../../../lib/error-detail";
 import { translate, useT } from "../../../lib/i18n";
 import { createTabRpc } from "../../../lib/tab-rpc";
 import type { useAccountsStore as localAccountsStore } from "../../../stores/accounts";
@@ -256,7 +257,7 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 				setPick(previous => ({ providerId, turn: (previous?.turn ?? 0) + 1 }));
 				return true;
 			} catch (cause) {
-				if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
+				if (mounted.current) setError(errorDetail(cause));
 				else await release();
 				return false;
 			} finally {
@@ -273,7 +274,7 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 		try {
 			await finish(await ensureAccount());
 		} catch (cause) {
-			if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
+			if (mounted.current) setError(errorDetail(cause));
 		} finally {
 			if (mounted.current) setPreparing(null);
 		}

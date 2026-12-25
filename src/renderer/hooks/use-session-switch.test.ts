@@ -256,7 +256,7 @@ describe("switchSessionNow F-OWN owner guard", () => {
 		const result = await switchSessionNow(session("/sessions/x.jsonl"));
 
 		expect(result).toBe(true);
-		expect(omp.tabs.getSessionOwner).toHaveBeenCalledWith("/sessions/x.jsonl");
+		expect(omp.tabs.getSessionOwner).toHaveBeenCalledWith("/sessions/x.jsonl", undefined);
 		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
 		// Routed via switchTab: SET_ACTIVE_TAB fired and the tab is foreground.
 		expect(omp.tabs.setActive).toHaveBeenCalledWith("t1");
@@ -491,6 +491,27 @@ describe("switchSessionNow F-OWN owner guard", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalledWith(
 			expect.objectContaining({ sessionPath: "/sessions/chat.jsonl", kind: "chat" }),
 		);
+	});
+
+	it("keeps a paired computer's session on that computer wherever the pick opens it", async () => {
+		const host = { kind: "agent", cwd: "/alpha", status: "ready", unreadDone: false, device: "studio" } as const;
+		useTabsStore.setState({ tabs: [{ ...host, id: "t0" }], activeTabId: "t0", bundles: new Map() });
+		const there = { ...session("/sessions/chat.jsonl"), device: "studio" };
+
+		// Another kind than the tab's: its own tab, there.
+		expect(await switchSessionNow({ ...there, kind: "chat" })).toBe(true);
+		expect(omp.tabs.getSessionOwner).toHaveBeenCalledWith("/sessions/chat.jsonl", "studio");
+		expect(omp.tabs.spawn).toHaveBeenLastCalledWith(
+			expect.objectContaining({ sessionPath: "/sessions/chat.jsonl", kind: "chat", device: "studio" }),
+		);
+
+		// Held by another window: that window shows the host's session, not a file of the same path here.
+		omp.tabs.getSessionOwner.mockResolvedValue({ tabId: "zz", winId: 9 });
+		expect(await switchSessionNow(there)).toBe(true);
+		expect(omp.sessions.openInNewWindow).toHaveBeenCalledWith({
+			sessionPath: "/sessions/chat.jsonl",
+			device: "studio",
+		});
 	});
 
 	it("opens an agent session in a new agent tab when the active tab is chat", async () => {

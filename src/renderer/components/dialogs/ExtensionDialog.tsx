@@ -36,6 +36,7 @@ import type {
 import { useExtensionUiResponder } from "../../hooks/use-extension-ui";
 import { AnsiText, hasAnsi, parseAnsi } from "../../lib/ansi";
 import { lazyChunk } from "../../lib/chunk-load";
+import { errorDetail } from "../../lib/error-detail";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
@@ -345,7 +346,7 @@ function NativeFormDialog(p: {
 				setView(res.data as { questions: ExtensionAskDialogQuestion[]; context?: string });
 			})
 			.catch(cause => {
-				if (revision.current === current) setError(cause instanceof Error ? cause.message : String(cause));
+				if (revision.current === current) setError(errorDetail(cause));
 			});
 		return () => void revision.current++;
 	}, [command, p.request.html, attempt]);
@@ -396,7 +397,7 @@ function NativeFormDialog(p: {
 			)}
 			{view && (
 				<Button
-					onClick={() => void submit({ kind: "submit", results: [] }).catch(cause => setError(String(cause)))}
+					onClick={() => void submit({ kind: "submit", results: [] }).catch(cause => setError(errorDetail(cause)))}
 				>
 					{t("extDialog.submit")}
 				</Button>

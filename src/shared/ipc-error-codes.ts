@@ -222,7 +222,7 @@ export type IpcErrorCode = (typeof IPC_ERROR_CODES)[number];
 
 const KNOWN_CODES: readonly string[] = IPC_ERROR_CODES;
 /** `[code] ` marker at the start of a message (after Electron's own prefixes). */
-const CODED_MESSAGE = /\[([a-z_]+)\] /;
+const CODED_MESSAGE = /\[([a-z_]+)\] /g;
 
 export function isIpcErrorCode(value: unknown): value is IpcErrorCode {
 	return typeof value === "string" && KNOWN_CODES.includes(value);
@@ -240,6 +240,8 @@ export function ipcErrorCode(error: unknown): IpcErrorCode | undefined {
 		if ("code" in error && isIpcErrorCode(error.code)) return error.code;
 		return "error" in error && typeof error.error === "string" ? ipcErrorCode(error.error) : undefined;
 	}
-	const match = CODED_MESSAGE.exec(error instanceof Error ? error.message : String(error));
-	return match && isIpcErrorCode(match[1]) ? match[1] : undefined;
+	// A paired host's code may follow one this page does not word (`[port_error] [slow_host] …`).
+	for (const [, code] of (error instanceof Error ? error.message : String(error)).matchAll(CODED_MESSAGE))
+		if (isIpcErrorCode(code)) return code;
+	return undefined;
 }

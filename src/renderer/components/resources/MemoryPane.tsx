@@ -20,6 +20,7 @@ import type {
 } from "../../../shared/ipc-types";
 import { machineCpuShare, machineResources, momoCpu } from "../../../shared/machine-resources";
 import { parseTerminalOwner, SCRATCH_TERMINAL_TAB } from "../../../shared/terminal-types";
+import { errorDetail } from "../../lib/error-detail";
 import { basename, cx, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { pollWhileVisible } from "../../lib/visible-poll";
@@ -417,7 +418,7 @@ export function MemoryPane({
 		setBusy(true);
 		const result = await window.omp.sessions
 			.act(action)
-			.catch((error: unknown) => ({ kind: "failed" as const, message: String(error) }));
+			.catch((error: unknown) => ({ kind: "failed" as const, message: errorDetail(error) }));
 		setBusy(false);
 		setPending(null);
 		told(t, result);

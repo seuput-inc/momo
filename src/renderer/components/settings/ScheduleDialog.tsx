@@ -19,6 +19,7 @@ import {
 	type WebhookWhereOp,
 } from "../../../shared/schedules";
 import { useBotsAvailable } from "../../lib/bots-source";
+import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { frequencySummary, weekdayNames } from "../../lib/schedule-text";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
@@ -475,7 +476,7 @@ export function ScheduleDialog({
 		try {
 			await onSave(draft);
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			setError(errorDetail(cause));
 		} finally {
 			setSaving(false);
 		}

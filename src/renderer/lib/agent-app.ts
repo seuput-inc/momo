@@ -4,11 +4,13 @@
  * quiet toast ("Agent changed: Theme → Nord") with one step back. Undo is the person's own click: it writes the
  * previous value through the same `prefs.set` / `set_setting` Settings uses.
  */
+
 import { AGENT_VIEW_SHEETS, type AgentAppEvent, type AppUndo, type SidebarArrange } from "../../shared/agent-control";
 import { useSidebarPrefs } from "../stores/sidebar-prefs";
 import { useTabsStore } from "../stores/tabs";
 import { toast } from "../stores/toast";
 import { migrateDefaultPanelTab, useUiStore } from "../stores/ui";
+import { errorDetail } from "./error-detail";
 import { translate } from "./i18n";
 import { withLocalProjectOrder } from "./project-order";
 import { applyThemeByName, isThemeSelection } from "./themes";
@@ -99,7 +101,7 @@ export function applyAgentAppEvent(event: AgentAppEvent): void {
 			return;
 		case "sidebar":
 			void applySidebarArrange(event.change).catch(error =>
-				toast({ variant: "error", message: error instanceof Error ? error.message : String(error) }),
+				toast({ variant: "error", message: errorDetail(error) }),
 			);
 			return;
 		case "panel":
@@ -118,7 +120,7 @@ export function applyAgentAppEvent(event: AgentAppEvent): void {
 					if (useTabsStore.getState().activeTabId === event.tabId)
 						useUiStore.getState().focusProvider(event.providerId);
 				})
-				.catch(error => toast({ variant: "error", message: String(error) }));
+				.catch(error => toast({ variant: "error", message: errorDetail(error) }));
 			return;
 		case "toast": {
 			const step = event.undo;

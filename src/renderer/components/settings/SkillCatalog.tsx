@@ -1,6 +1,7 @@
 import { Check, Download, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import type { CatalogEntry, SkillHubCall, SkillInventory, SkillReview, SkillSource } from "../../../shared/skills-hub";
+import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { useSkillLabels } from "../../locales/skills-hub";
 import { toast } from "../../stores/toast";
@@ -106,7 +107,7 @@ export function SkillCatalog({
 			toast({ variant: "success", message: existing ? l.updated : l.installedOk });
 			await refresh();
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			setError(errorDetail(cause));
 		} finally {
 			setBusy(false);
 		}

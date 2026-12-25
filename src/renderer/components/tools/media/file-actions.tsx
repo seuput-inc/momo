@@ -8,7 +8,8 @@
  * - A paired host's tab in a desktop window: the file is on the host, so preview, save it to this
  *   computer (the card's own button), copy the path; nothing native here can open it.
  * - The phone's page: preview, save it to the phone (its own button), open or show it on the
- *   computer (the host actions of shim.ts), copy the path.
+ *   computer (the host actions of shim.ts), copy the path. A tab of a computer paired to that computer
+ *   (`web-host`) keeps its files there, so the phone saves and copies only.
  * - A file of a bot group's post (`ROOM_FILES_TAB`) is Momo's own copy: no Files panel, no path to copy.
  */
 import { Copy, Download, ExternalLink, Eye, FolderOpen, type LucideIcon, MoreHorizontal } from "lucide-react";
@@ -25,7 +26,11 @@ import { webPwa } from "../../../web/pwa";
 import { type ContextMenuItem, IconButton, MenuButton } from "../../common";
 
 /** Where the person looking at the file sits, which decides how they reach it. */
-export type FileSurface = "local" | "remote" | "web";
+export type FileSurface = "local" | "remote" | "web" | "web-host";
+
+const onPhone = (surface: FileSurface) => surface === "web" || surface === "web-host";
+/** The computer this page belongs to holds the file, so its own apps and file manager can show it. */
+const nativeHere = (surface: FileSurface) => surface === "local" || surface === "web";
 
 /** The surface for a tab's files in this window. */
 export function useFileSurface(tabId: string | null): FileSurface {
@@ -33,7 +38,7 @@ export function useFileSurface(tabId: string | null): FileSurface {
 		const id = tabId ?? state.activeTabId;
 		return state.tabs.some(tab => tab.id === id && tab.device !== undefined);
 	});
-	if (webPwa()) return "web";
+	if (webPwa()) return remote ? "web-host" : "web";
 	return remote ? "remote" : "local";
 }
 
@@ -70,9 +75,9 @@ export async function saveFileCopy(context: Pick<FileActionContext, "path" | "ta
 		const savedTo = result.savedTo;
 		toast({
 			variant: "success",
-			message: surface === "web" ? t("fileCard.savedPhone") : t("fileCard.saved", { path: savedTo ?? "" }),
+			message: onPhone(surface) ? t("fileCard.savedPhone") : t("fileCard.saved", { path: savedTo ?? "" }),
 			action:
-				savedTo && surface !== "web"
+				savedTo && !onPhone(surface)
 					? {
 							label: t(revealLabel("local")),
 							run: () => void runNative(t, () => window.omp.fs.revealCopy(savedTo)),
@@ -113,7 +118,7 @@ export function defaultAppAction({
 	tabId,
 	t,
 }: Pick<FileActionContext, "path" | "surface" | "tabId" | "t">) {
-	if (surface === "remote") return null;
+	if (!nativeHere(surface)) return null;
 	return {
 		id: "default-app",
 		label: t(surface === "web" ? "fileCard.openOnComputer" : "markdown.path.openDefault"),
@@ -137,7 +142,7 @@ export function fileActionItems(context: FileActionContext): ContextMenuItem[] {
 		});
 	const external = !dir && defaultAppAction(context);
 	if (external) items.push(external);
-	if (surface !== "remote") {
+	if (nativeHere(surface)) {
 		items.push({
 			id: "reveal",
 			label: t(revealLabel(surface)),
@@ -149,7 +154,7 @@ export function fileActionItems(context: FileActionContext): ContextMenuItem[] {
 		items.push({
 			id: "save",
 			label: t(
-				surface === "local" ? "fileCard.saveCopy" : surface === "web" ? "fileCard.savePhone" : "fileCard.saveHere",
+				surface === "local" ? "fileCard.saveCopy" : onPhone(surface) ? "fileCard.savePhone" : "fileCard.saveHere",
 			),
 			icon: Download,
 			onSelect: () => void saveFileCopy({ path, tabId, surface, t }),
@@ -188,7 +193,7 @@ export function primaryFileAction(context: Omit<FileActionContext, "line">): Pri
 	if (dir) return null;
 	return {
 		id: "save",
-		label: t(surface === "web" ? "fileCard.savePhone" : "fileCard.saveHere"),
+		label: t(onPhone(surface) ? "fileCard.savePhone" : "fileCard.saveHere"),
 		icon: Download,
 		run: () => void saveFileCopy({ path, tabId, surface, t }),
 	};
