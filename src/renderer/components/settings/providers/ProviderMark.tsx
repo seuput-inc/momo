@@ -1,13 +1,15 @@
 /**
  * A provider's brand symbol, drawn from the vendored monochrome SVGs in the text color (color is
  * kept for state marks). A provider with no symbol gets the neutral glyph: its first letter in a
- * hairline square, the same footprint. Decorative: the provider's name always sits beside it.
+ * hairline square, the same footprint. A symbol still on its way (`mark-art.ts`) keeps its place empty. Decorative: the
+ * provider's name always sits beside it.
  */
 
 import { cx } from "../../../lib/format";
 import { defaultMarkSize } from "../../agent-backends/mark-size";
 import { OmpMark } from "../../agent-backends/OmpMark";
-import { markArt, providerBrand } from "./provider-marks";
+import { useMarkArt } from "./mark-art";
+import { providerBrand } from "./provider-marks";
 
 export function ProviderMark({
 	provider,
@@ -19,9 +21,10 @@ export function ProviderMark({
 	neutral?: boolean;
 	className?: string;
 }) {
+	const { mark } = providerBrand(provider);
+	const art = useMarkArt(neutral ? null : mark);
 	if (!neutral && provider.id === "omp") return <OmpMark className={className} />;
 	const defaultSize = defaultMarkSize(className);
-	const { mark } = providerBrand(provider);
 	if (neutral || mark === null) {
 		return (
 			<span
@@ -37,7 +40,6 @@ export function ProviderMark({
 			</span>
 		);
 	}
-	const art = markArt(mark);
 	return (
 		<span
 			aria-hidden
@@ -47,10 +49,10 @@ export function ProviderMark({
 			<svg
 				className="size-4 max-h-full max-w-full"
 				fill="currentColor"
-				fillRule={art.evenOdd ? "evenodd" : undefined}
-				viewBox={art.viewBox}
+				fillRule={art?.evenOdd ? "evenodd" : undefined}
+				viewBox={art?.viewBox ?? "0 0 24 24"}
 			>
-				{art.paths.map(d => (
+				{art?.paths.map(d => (
 					<path d={d} key={d} />
 				))}
 			</svg>
