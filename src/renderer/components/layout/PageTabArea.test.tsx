@@ -3,8 +3,10 @@ import { parseHTML } from "linkedom";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Bot, Room } from "../../../shared/bots";
 import { I18nProvider } from "../../lib/i18n";
 import { setBotFileDraft, unsavedBotFiles } from "../../stores/bot-file-drafts";
+import { useBotsStore } from "../../stores/bots";
 import { openPageTab, type PageTab, usePageTabs } from "../../stores/page-tabs";
 import { useUiStore } from "../../stores/ui";
 
@@ -80,6 +82,36 @@ it("asks before ✕ drops a bot's unsaved edits: Cancel keeps them, Discard clos
 	await act(async () => button("Discard").click());
 	expect(usePageTabs.getState().tabs).toEqual([]);
 	expect(unsavedBotFiles("ada")).toEqual([]);
+});
+
+it("marks a group at work in the bar with the strip's spinner, without counts or who answers", async () => {
+	const { state } = useBotsStore.getState();
+	const ada = { id: "ada", name: "Ada", folder: "/b/ada", sessions: [] } as unknown as Bot;
+	const crew = (turn: "asked" | "replied") => {
+		const turns = [{ bot: "ada", name: "Ada", state: turn, at: "" }];
+		const messages = [{ id: "m1", seq: 1, at: "", author: "owner", name: "", text: "go", turns, hops: 0 }];
+		return {
+			id: "r1",
+			name: "Crew",
+			members: ["ada"],
+			messages,
+			lastSeq: 1,
+			seen: {},
+			threads: {},
+		} as unknown as Room;
+	};
+	const show = (turn: "asked" | "replied") =>
+		act(async () => useBotsStore.setState({ state: { ...state, bots: [ada], items: [], rooms: [crew(turn)] } }));
+	const bar = () => $("[data-page-tab-bar]");
+	await show("asked");
+	await draw(false);
+	await act(async () => openPageTab("room", "r1"));
+	expect(bar()?.querySelector('[role="status"] svg')).not.toBeNull();
+	expect(bar()?.textContent).toBe("CrewWorking");
+	await show("replied");
+	expect(bar()?.querySelector('[role="status"] svg')).toBeNull();
+	expect(bar()?.textContent).toBe("Crew");
+	await act(async () => useBotsStore.setState({ state }));
 });
 
 it("gives a page without the strip the list's button and the tab's ✕", async () => {

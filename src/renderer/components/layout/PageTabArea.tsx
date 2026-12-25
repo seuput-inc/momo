@@ -18,11 +18,12 @@ import { pageTabId, usePageTabs, useShownPageTab } from "../../stores/page-tabs"
 import { useUiStore } from "../../stores/ui";
 import { BotOwner } from "../bots/BotOwner";
 import { PageTabView } from "../bots/PageTabView";
-import { GroupFaces, GroupWork, useGroupWork } from "../bots/rooms/room-faces";
+import { GroupFaces, roomWorking, useGroupWork } from "../bots/rooms/room-faces";
 import { ConfirmDialog, IconButton } from "../common";
 import { PanelToggle } from "./PanelToggle";
 import { usePageTabName } from "./page-tab-name";
 import { WebLinkStatus } from "./SessionChrome";
+import { StatusIcon } from "./SessionStatus";
 
 function PageTabBar({ id }: { id: string }) {
 	const t = useT();
@@ -34,7 +35,8 @@ function PageTabBar({ id }: { id: string }) {
 	const rooms = useBotsStore(s => s.state.rooms);
 	const isRoom = usePageTabs(s => s.tabs.find(tab => tab.id === id)?.kind === "room");
 	const room = rooms?.find(known => pageTabId("room", roomKey(known)) === id);
-	const { members, answering, work } = useGroupWork(room);
+	const { members, answering } = useGroupWork(room);
+	const working = useBotsStore(s => roomWorking(s.state, room));
 	return (
 		<div
 			className="omp-topbar drag-region flex h-(--sc-topbar-h) shrink-0 items-center gap-1 border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-3"
@@ -50,18 +52,15 @@ function PageTabBar({ id }: { id: string }) {
 				/>
 			)}
 			{isRoom ? (
-				// A chat's bar, as `WebSessionBar`: who it is, and the side panel's button at its end.
+				// What the group's tab says in a strip, and the side panel's button at the bar's end.
 				<span className="flex min-w-0 flex-1 items-center gap-1.5 px-2">
+					{working && <StatusIcon tone="busy" />}
 					{room && <GroupFaces bots={members} size={20} working={answering} />}
 					<span aria-hidden className="min-w-0 truncate text-sc-md font-semibold">
 						{name}
 					</span>
 					<BotOwner device={room?.device} />
-					{(work.active.length > 0 || answering.size > 0) && (
-						<span className="ml-auto shrink-0 text-sc-xs text-(--sc-text-muted)">
-							<GroupWork answering={answering} members={members} short={drawer} work={work} />
-						</span>
-					)}
+					{working && <span className="sr-only">{t("titlebar.status.working")}</span>}
 				</span>
 			) : (
 				// What this is: the page under it has the name in its own header.

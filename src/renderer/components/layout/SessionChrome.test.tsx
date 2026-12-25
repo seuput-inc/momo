@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { Room } from "../../../shared/bots";
+import type { Bot, BotWorker, Room } from "../../../shared/bots";
 import type { RemoteState } from "../../../shared/ipc-types";
 import type { BotUsageDay, RpcResponse } from "../../../shared/rpc-types";
 import { type SessionSummary, unsavedSessionKey } from "../../../shared/session-summary";
@@ -939,6 +939,62 @@ describe("DesktopSessionTabs", () => {
 		await click(row);
 		expect(tabIds()).toEqual(["a", "b", "c", "d", page]);
 		expect(tabsApi.close).not.toHaveBeenCalled();
+	});
+
+	it("marks a group's tab with a session tab's spinner only while the group is at work, and never with counts", async () => {
+		const state = useBotsStore.getState().state;
+		onTestFinished(() => {
+			useBotsStore.setState({ state });
+			usePageTabs.setState({ tabs: [], order: [] });
+			useUiStore.getState().closeDestination();
+		});
+		const bot = { ...quietBots("/sessions/home.jsonl", true)[0]!, workers: undefined };
+		const worker = { session: "/s/w1", title: "Build", state: "working" } as unknown as BotWorker;
+		const room = (turn?: "asked" | "replied") =>
+			({
+				id: "r1",
+				name: "Launch crew",
+				members: [bot.id],
+				replyMode: "all",
+				createdAt: "2026-12-01T00:00:00Z",
+				messages: turn
+					? [
+							{
+								id: "m1",
+								seq: 1,
+								at: "",
+								author: "owner",
+								name: "",
+								text: "go",
+								turns: [{ bot: bot.id, name: bot.name, state: turn, at: "" }],
+								hops: 0,
+							},
+						]
+					: [],
+				lastSeq: 1,
+				seen: {},
+				threads: {},
+			}) as unknown as Room;
+		const show = (bots: Bot[], rooms: Room[]) =>
+			act(async () => useBotsStore.setState({ state: { ...state, bots, items: [], rooms } }));
+		const spins = () => chip("room:r1").querySelector('[role="status"] svg') !== null;
+		const words = () => chip("room:r1").textContent;
+		await show([bot], [room()]);
+		await strip();
+		await act(async () => openPageTab("room", "r1"));
+		expect([spins(), words()]).toEqual([false, "Launch crew"]);
+		const atWork = `Launch crew${translate("titlebar.status.working")}`;
+		await show([bot], [room("asked")]);
+		expect([spins(), words()]).toEqual([true, atWork]);
+		await show([bot], [room("replied")]);
+		expect([spins(), words()]).toEqual([false, "Launch crew"]);
+		// A member's worker, also while another tab is on screen.
+		await show([{ ...bot, workers: [worker] }], [room("replied")]);
+		await click(chip("b"));
+		expect([spins(), words()]).toEqual([true, atWork]);
+		expect(chip("room:r1").querySelector("[data-bot-count]")).toBeNull();
+		await show([{ ...bot, workers: [{ ...worker, state: "idle" } as BotWorker] }], [room("replied")]);
+		expect([spins(), words()]).toEqual([false, "Launch crew"]);
 	});
 
 	it("does not render the strip again for a tab off the strip, only for one on it", async () => {

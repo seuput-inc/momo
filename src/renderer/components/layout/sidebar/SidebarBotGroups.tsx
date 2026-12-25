@@ -1,7 +1,7 @@
 /**
  * The sidebar's Bot groups section, above Bots, there while a group exists: its header folds it, "+" makes a group.
  * A row: the members' faces in one square, the group's name, and under it what all members have at hand as counts (a bot
- * row's own) with who answers now; with nothing at hand, which member waits on the person (in the room or in its own
+ * row's own); with nothing at hand, which member waits on the person (in the room or in its own
  * chats) or the newest post. A click opens the room in a tab of the strip; the arrow unfolds the members, each the row it has
  * under Bots (its chats, its menu). A row drags to a new place and moves by its menu and Alt+↑/↓, as a bot's does; the
  * person's order is this device's own (`groupOrder`), a new group below it. A bot in a group is listed here and not under Bots. A paired computer's group stands
@@ -23,13 +23,13 @@ import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
 import { useTabsStore } from "../../../stores/tabs";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
+import { BotWorkCounts } from "../../bots/BotWorkCounts";
 import { openBotDialog, toastFailure } from "../../bots/bot-launch";
 import { openRoomPage } from "../../bots/bot-page";
 import { keepUnshownOrder } from "../../bots/bot-view";
 import { DeleteGroup } from "../../bots/rooms/DeleteGroup";
 import {
 	GroupFaces,
-	GroupWork,
 	memberChat,
 	roomAnswering,
 	roomAway,
@@ -129,8 +129,8 @@ function GroupRow({
 						if (!dragging.current) openRoomPage(room);
 					}}
 					secondary={
-						work.active.length > 0 || (answering.size > 0 && !asking) ? (
-							<GroupWork answering={answering} members={members} work={work} />
+						work.active.length > 0 ? (
+							<BotWorkCounts work={work} />
 						) : (
 							<span className="block truncate">
 								{asking ? t("bots.groups.needsYou", { name: asking.name }) : roomPreview(room, bots, t)}

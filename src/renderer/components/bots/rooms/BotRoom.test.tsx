@@ -1202,11 +1202,12 @@ describe("making and changing a group", () => {
 		});
 	});
 
-	it("shows who answers on the group's sidebar row and opens its room", async () => {
+	it("keeps the newest post on the group's sidebar row while a member answers, and opens its room", async () => {
 		const busy = room({ messages: [post(1, "owner", "go", [turn("mina", "asked")])] });
 		await draw(<SidebarBotGroups entries={[]} member={() => null} rooms={[busy]} />);
 		const row = $('[data-bot-group-row="r1"]');
-		expect($("[data-bot-groups]")?.textContent).toContain("Mina answering");
+		expect($("[data-bot-groups]")?.textContent).toContain("You: go");
+		expect($("[data-bot-groups]")?.textContent).not.toContain("answering");
 		await click(row);
 		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: pageTabId("room", "r1") });
 	});

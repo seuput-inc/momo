@@ -125,6 +125,11 @@ export function itemLive(item: ListedItem): boolean {
 	return item.links.some(link => link.kind === "session" && (link.state === "working" || link.state === "waiting"));
 }
 
+/** Whether work of `bots` is being done now, by `items` of theirs or by their workers. */
+export function botsLive(bots: readonly Bot[], items: readonly ListedItem[]): boolean {
+	return items.some(itemLive) || bots.some(bot => bot.workers?.some(worker => worker.state === "working") === true);
+}
+
 /** Whether a working item's linked worker reported `done` and is now idle, awaiting coordinator review/close. */
 export function itemWorkerDone(item: ListedItem): boolean {
 	if (item.status !== "working" || itemLive(item)) return false;
