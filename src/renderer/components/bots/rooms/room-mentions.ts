@@ -21,10 +21,13 @@ export function mentionAt(text: string, caret: number): MentionQuery | null {
 	return /[\n@]/.test(query) ? null : { start, query };
 }
 
-export type MentionOption = { kind: "bot"; bot: Bot; name: string } | { kind: "everyone"; name: string };
+export type MentionOption = { kind: "bot"; bot: Mentioned; name: string } | { kind: "everyone"; name: string };
+
+/** A member as the list shows it: its name alone when this window lists no such bot. */
+type Mentioned = Pick<Bot, "id" | "name"> & Partial<Pick<Bot, "avatarColor" | "avatarShape" | "specialty">>;
 
 /** The options `query` fits: names that start with it first, then those with a word that does. */
-export function mentionOptions(query: string, members: readonly Bot[], korean: boolean): MentionOption[] {
+export function mentionOptions(query: string, members: readonly Mentioned[], korean: boolean): MentionOption[] {
 	const wanted = query.toLowerCase();
 	const everyone = ROOM_EVERYONE[korean ? 1 : 0];
 	const starts = (name: string) => name.toLowerCase().startsWith(wanted);

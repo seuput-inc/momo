@@ -10,13 +10,15 @@ import { useDrawerMode } from "../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { useT } from "../../lib/i18n";
 import { actionShortcut } from "../../lib/keymap";
+import { roomBots, roomKey } from "../../lib/rooms";
 import { closePageTab, discardPageTab } from "../../lib/strip-tabs";
 import { unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotsStore } from "../../stores/bots";
 import { pageTabId, usePageTabs, useShownPageTab } from "../../stores/page-tabs";
 import { useUiStore } from "../../stores/ui";
+import { BotOwner } from "../bots/BotOwner";
 import { PageTabView } from "../bots/PageTabView";
-import { GroupFaces, roomAnswering, roomBots } from "../bots/rooms/room-faces";
+import { GroupFaces, roomAnswering } from "../bots/rooms/room-faces";
 import { ConfirmDialog, IconButton } from "../common";
 import { PanelToggle } from "./PanelToggle";
 import { usePageTabName } from "./page-tab-name";
@@ -32,7 +34,7 @@ function PageTabBar({ id }: { id: string }) {
 	const bots = useBotsStore(s => s.state.bots);
 	const rooms = useBotsStore(s => s.state.rooms);
 	const isRoom = usePageTabs(s => s.tabs.find(tab => tab.id === id)?.kind === "room");
-	const room = rooms?.find(known => pageTabId("room", known.id) === id);
+	const room = rooms?.find(known => pageTabId("room", roomKey(known)) === id);
 	return (
 		<div
 			className="omp-topbar drag-region flex h-(--sc-topbar-h) shrink-0 items-center gap-1 border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-3"
@@ -54,6 +56,7 @@ function PageTabBar({ id }: { id: string }) {
 					<span aria-hidden className="min-w-0 truncate text-sc-md font-semibold">
 						{name}
 					</span>
+					<BotOwner device={room?.device} />
 				</span>
 			) : (
 				// What this is: the page under it has the name in its own header.

@@ -1,8 +1,11 @@
 /** A group's faces, who of it answers and its one-line preview: what the sidebar's group rows draw, kept apart from the room's view. */
 import type { Bot, Room } from "../../../../shared/bots";
+import type { ListedBotsState } from "../../../../shared/items-v2";
 import { findSessionTab } from "../../../../shared/session-path-match";
 import type { SessionSummary } from "../../../../shared/session-summary";
 import { cx } from "../../../lib/format";
+import { holdsBot, type RoomRef } from "../../../lib/rooms";
+import { useBotsStore } from "../../../stores/bots";
 import { tabSummary, type useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import type { SessionTab } from "../../../stores/tabs";
@@ -37,11 +40,6 @@ export function GroupFaces({
 	);
 }
 
-/** A room's members as bots, in member order. */
-export function roomBots(room: Room, bots: readonly Bot[]): Bot[] {
-	return room.members.flatMap(id => bots.find(bot => bot.id === id) ?? []);
-}
-
 /**
  * The chat `bot` answers `room` in, with the tab here that holds it and what its computer says of it. The same path on
  * another computer is another chat. A paired host from before the rooms' own chats names none: its bot answers in its
@@ -61,6 +59,16 @@ export function memberChat(
 	return { path, tab, summary };
 }
 
+/** The name of the paired computer that keeps `room` while it is away; undefined: the group can be changed. */
+export function useRoomAway(room: RoomRef | undefined): string | undefined {
+	return useBotsStore(s => roomAway(room, s.state.remote));
+}
+
+export function roomAway(room: RoomRef | undefined, hosts: ListedBotsState["remote"]): string | undefined {
+	const host = room?.device ? hosts?.find(known => known.device === room.device) : undefined;
+	return host && !host.online ? host.name : undefined;
+}
+
 /** The members with a question still open. */
 export function roomAnswering(room: Room): Set<string> {
 	const answering = new Set<string>();
@@ -76,6 +84,6 @@ export function roomPreview(room: Room, bots: readonly Bot[], t: (key: string) =
 	const who =
 		latest.author === "owner"
 			? t("bots.items.activity.you")
-			: (bots.find(bot => bot.id === latest.author)?.name ?? latest.name);
+			: (bots.find(bot => bot.id === latest.author && holdsBot(room, bot))?.name ?? latest.name);
 	return `${who}: ${latest.text.replace(/\s+/g, " ").slice(0, 120)}`;
 }

@@ -8,6 +8,7 @@ import { entryOf, type PageTab, stripItemsOf, usePageTabs } from "../stores/page
 import { tabSessionKeys, useTabsStore } from "../stores/tabs";
 import { useUiStore } from "../stores/ui";
 import { type PageTabMemory, readPageTabs, windowSlot, writePageTabs } from "./page-tab-memory";
+import { roomByKey } from "./rooms";
 import { discardPageTab } from "./strip-tabs";
 
 /**
@@ -58,10 +59,11 @@ function keepPageTabs(saved: PageTabMemory): () => void {
 
 /** Whether the bot or the group a page tab shows is in the list; null while its computer's list is not read live. */
 function listed(tab: PageTab): boolean | null {
-	const { state, live, hostLive } = useBotsStore.getState();
-	if (tab.kind === "room") return live ? (state.rooms?.some(room => room.id === tab.key) ?? false) : null;
+	const { state, hostLive } = useBotsStore.getState();
 	const [id, device] = tab.key.split("\0").reverse();
-	return hostLive(device) ? state.bots.some(bot => bot.id === id && bot.device === device) : null;
+	if (!hostLive(device)) return null;
+	if (tab.kind === "room") return roomByKey(state.rooms, tab.key) !== undefined;
+	return state.bots.some(bot => bot.id === id && bot.device === device);
 }
 
 /** Keeps the page tabs' places and memory, and closes those whose bot or group was deleted. Returns the unsubscribe. */

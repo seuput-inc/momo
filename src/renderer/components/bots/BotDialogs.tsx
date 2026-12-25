@@ -7,6 +7,7 @@ import { type MouseEvent, useEffect, useRef, useState } from "react";
 import type { BotDeletePreview } from "../../../shared/bots";
 import { lazyChunk } from "../../lib/chunk-load";
 import { translate, useT } from "../../lib/i18n";
+import { roomByKey } from "../../lib/rooms";
 import { useBotsStore } from "../../stores/bots";
 import { toastError } from "../../stores/toast";
 import { ConfirmDialog } from "../common";
@@ -43,13 +44,7 @@ export function BotDialogs() {
 		case "hand":
 			return <HandToBotDialog key="hand" onClose={close} tabId={dialog.tabId} title={dialog.title} />;
 		case "group":
-			return (
-				<GroupDialog
-					key={`group:${dialog.room ?? ""}`}
-					onClose={close}
-					room={rooms?.find(room => room.id === dialog.room)}
-				/>
-			);
+			return <GroupDialog key={`group:${dialog.room ?? ""}`} onClose={close} room={roomByKey(rooms, dialog.room)} />;
 	}
 }
 

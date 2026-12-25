@@ -18,6 +18,7 @@ import type { Bot, Room, RoomFile, RoomMessage, RoomTurn } from "../../../../sha
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
+import { type RoomRef, roomBots, roomKey, roomMembers, roomUnread, toRoom } from "../../../lib/rooms";
 import type { SessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
@@ -31,7 +32,7 @@ import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
 import { RoomDraftFiles, RoomFilesScope } from "./RoomDraftFiles";
 import { postRoomDraft, type RoomDraftFile, removeRoomFile, useRoomDraft } from "./room-drafts";
-import { roomAnswering, roomBots } from "./room-faces";
+import { roomAnswering, useRoomAway } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 
 type Translate = ReturnType<typeof useT>;
@@ -40,11 +41,15 @@ export function BotRoom({ room }: { room: Room }) {
 	const t = useT();
 	const bots = useBotsStore(s => s.state.bots);
 	const members = useMemo(() => roomBots(room, bots), [room, bots]);
-	useWatchedRoom(room.id);
+	useWatchedRoom(room);
 	const answering = roomAnswering(room);
 	const working = members.filter(bot => answering.has(bot.id));
 	return (
-		<div className="omp-transcript-editorial flex h-full min-h-0 min-w-0 flex-col" data-bot-room={room.id}>
+		<div
+			className="omp-transcript-editorial flex h-full min-h-0 min-w-0 flex-col"
+			data-bot-room={room.id}
+			data-room-device={room.device}
+		>
 			<h2 className="sr-only">{room.name}</h2>
 			<p aria-live="polite" className="sr-only" data-bot-room-activity>
 				{working.length > 0 && t("bots.groups.answering", { names: working.map(bot => bot.name).join(", ") })}
@@ -60,8 +65,31 @@ export function BotRoom({ room }: { room: Room }) {
 function stopRoom(room: Room, t: Translate, bot?: string) {
 	void useBotsStore
 		.getState()
-		.command({ action: "roomStop", id: room.id, bot })
+		.command({ action: "roomStop", ...toRoom(room), bot })
 		.catch(toastFailure(t("bots.groups.stopFailed")));
+}
+
+/**
+ * Tells the group's computer what the owner has read: its newest post, once the end of the room is on screen in a
+ * window that has the owner's eyes. Every device then shows it read.
+ */
+function useSeenRoom(room: Room, atEnd: boolean, away: boolean): void {
+	const [watched, setWatched] = useState(() => document.visibilityState !== "hidden");
+	useEffect(() => {
+		const look = () => setWatched(document.visibilityState !== "hidden");
+		document.addEventListener("visibilitychange", look);
+		return () => document.removeEventListener("visibilitychange", look);
+	}, []);
+	const { id, device, lastSeq } = room;
+	const unread = roomUnread(room) > 0;
+	useEffect(() => {
+		if (!watched || !atEnd || away || !unread) return;
+		// Only a mark: one that is lost goes with the next post, or when the room is opened again.
+		void useBotsStore
+			.getState()
+			.command({ action: "roomSeen", ...toRoom({ id, device }), seq: lastSeq })
+			.catch(() => {});
+	}, [id, device, lastSeq, watched, atEnd, away, unread]);
 }
 
 /** How close to its end the room counts as read to the end, and keeps itself there as text grows. */
@@ -69,14 +97,17 @@ const END_PX = 48;
 
 function RoomChat({ room, members, answering }: { room: Room; members: readonly Bot[]; answering: boolean }) {
 	const t = useT();
-	const live = useLiveRoom(room.id);
-	const { posting } = useRoomDraft(room.id);
+	const live = useLiveRoom(room);
+	const { posting } = useRoomDraft(room);
+	const bots = useBotsStore(s => s.state.bots);
+	const everyone = useMemo(() => roomMembers(room, bots), [room, bots]);
+	const away = useRoomAway(room);
 	const scroller = useRef<HTMLDivElement>(null);
 	const [atEnd, setAtEnd] = useState(true);
 	const runs = useMemberRuns(room, members);
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tab }) => (tab && !bot.device ? [{ bot, tabId: tab.id }] : []));
-	const away = asking.filter(({ bot, tab }) => !tab || bot.device);
+	const elsewhere = asking.filter(({ bot, tab }) => !tab || bot.device);
 	// One row for a member, however many posts asked it.
 	const open = new Map<string, RoomTurn>();
 	for (const message of room.messages)
@@ -90,6 +121,7 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	useLayoutEffect(() => {
 		if (atEnd) toEnd();
 	}, [room.lastSeq, open.size, written, posting, asking.length, atEnd, toEnd]);
+	useSeenRoom(room, atEnd, away !== undefined);
 	// A file's card grows once its picture is there.
 	const posts = useRef<HTMLDivElement>(null);
 	const empty = room.messages.length === 0 && !posting;
@@ -118,15 +150,15 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 					) : (
 						<div className="omp-transcript-row flex flex-col gap-5 px-(--sc-column-pad)" ref={posts} role="log">
 							{room.messages.map(message => (
-								<RoomPost key={message.id} members={members} message={message} />
+								<RoomPost device={room.device} key={message.id} members={members} message={message} />
 							))}
-							{pending && <OwnerPost pending={{ room: room.id, files: pending.files }} text={pending.text} />}
+							{pending && <OwnerPost pending={{ room, files: pending.files }} text={pending.text} />}
 							{[...open.values()].map(turn => (
 								<RoomWorking
 									bot={members.find(member => member.id === turn.bot)}
 									key={turn.bot}
 									live={live[turn.bot]}
-									onStop={() => stopRoom(room, t, turn.bot)}
+									onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
 									run={runs.find(({ bot }) => bot.id === turn.bot)?.run ?? null}
 									turn={turn}
 								/>
@@ -145,8 +177,8 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 			</div>
 			<div className="omp-composer-region relative shrink-0 bg-transparent pb-3">
 				<div className="omp-composer-shell relative w-full">
-					<RoomAsks asks={here} roomId={room.id} />
-					{away.map(({ bot, path, run }) => (
+					<RoomAsks asks={here} roomId={roomKey(room)} />
+					{elsewhere.map(({ bot, path, run }) => (
 						<div className="flex items-center gap-2 py-2 text-sc-sm" key={bot.id}>
 							<StatusDot decorative tone="attention" />
 							<BotAvatar bot={bot} size={18} />
@@ -165,13 +197,24 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 							</Button>
 						</div>
 					))}
+					{away !== undefined && (
+						<p
+							className="flex items-center gap-2 py-2 text-sc-sm text-(--sc-text-muted)"
+							data-bot-room-away
+							role="status"
+						>
+							<StatusDot decorative tone="neutral" />
+							{t("bots.groups.away", { device: away })}
+						</p>
+					)}
 					<RoomBox
-						members={members}
+						away={away}
+						members={everyone}
 						onPost={() => {
 							setAtEnd(true);
-							void postRoomDraft(room.id, t);
+							void postRoomDraft(room, t);
 						}}
-						onStop={answering ? () => stopRoom(room, t) : undefined}
+						onStop={answering && away === undefined ? () => stopRoom(room, t) : undefined}
 						room={room}
 					/>
 				</div>
@@ -184,12 +227,15 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 function OwnerPost({
 	text,
 	files = [],
+	device = undefined,
 	pending,
 	at,
 }: {
 	text: string;
 	files?: readonly RoomFile[];
-	pending?: { room: string; files: readonly RoomDraftFile[] };
+	/** The paired computer that keeps the group's files. */
+	device?: string;
+	pending?: { room: RoomRef; files: readonly RoomDraftFile[] };
 	at?: string;
 }) {
 	const t = useT();
@@ -203,6 +249,7 @@ function OwnerPost({
 			{text && <MarkdownRenderer content={text} userText />}
 			{pending && (
 				<RoomDraftFiles
+					device={pending.room.device}
 					files={pending.files}
 					focusField={() => {}}
 					onRemove={id => removeRoomFile(pending.room, id)}
@@ -210,7 +257,7 @@ function OwnerPost({
 				/>
 			)}
 			{files.length > 0 && (
-				<RoomFilesScope>
+				<RoomFilesScope device={device}>
 					<div aria-label={t("chat.promptFiles")} className="omp-prompt-files" data-bot-room-files role="group">
 						{files.map(file => (
 							<FileCard key={file.path} label={file.name} path={file.path} />
@@ -226,7 +273,15 @@ const TURN_KEY = { stopped: "stopped", failed: "failed", passed: "passed" } as c
 
 /** One post. Rooms keep up to 200 and re-render as members write: a post is drawn again only when it changed. */
 const RoomPost = memo(
-	function RoomPost({ message, members }: { message: RoomMessage; members: readonly Bot[] }) {
+	function RoomPost({
+		message,
+		members,
+		device,
+	}: {
+		message: RoomMessage;
+		members: readonly Bot[];
+		device: string | undefined;
+	}) {
 		const t = useT();
 		const bot = members.find(member => member.id === message.author);
 		const name = (turn: RoomTurn) => members.find(member => member.id === turn.bot)?.name ?? turn.name;
@@ -239,7 +294,7 @@ const RoomPost = memo(
 				data-bot-room-post={message.seq}
 			>
 				{owner ? (
-					<OwnerPost at={message.at} files={message.attachments} text={message.text} />
+					<OwnerPost at={message.at} device={device} files={message.attachments} text={message.text} />
 				) : (
 					<div className="flex gap-2.5">
 						{bot ? (
@@ -282,7 +337,9 @@ const RoomPost = memo(
 		);
 	},
 	(before, after) =>
-		before.members === after.members && JSON.stringify(before.message) === JSON.stringify(after.message),
+		before.device === after.device &&
+		before.members === after.members &&
+		JSON.stringify(before.message) === JSON.stringify(after.message),
 );
 
 /** A member still answering: its face, what it does, the words so far and its own Stop. */
@@ -297,7 +354,8 @@ function RoomWorking({
 	bot: Bot | undefined;
 	live: LiveMember | undefined;
 	run: SessionRun | null;
-	onStop: () => void;
+	/** Absent while the computer that keeps the group is away. */
+	onStop?: () => void;
 }) {
 	const t = useT();
 	const name = bot?.name ?? turn.name;
@@ -313,13 +371,15 @@ function RoomWorking({
 					<span className="min-w-0 truncate text-sc-xs text-(--sc-text-muted)" data-bot-room-doing>
 						<LiveText state={live && !run?.ask ? "turn" : null} text={memberDoing(t, live, run)} />
 					</span>
-					<IconButton
-						className="ml-auto"
-						icon={<Square />}
-						label={t("bots.groups.stopOne", { name })}
-						onClick={onStop}
-						size="sm"
-					/>
+					{onStop && (
+						<IconButton
+							className="ml-auto"
+							icon={<Square />}
+							label={t("bots.groups.stopOne", { name })}
+							onClick={onStop}
+							size="sm"
+						/>
+					)}
 				</div>
 				{live?.text && (
 					<div className="omp-room-text">

@@ -6,6 +6,7 @@ import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
+import { roomBots, roomByKey } from "../../lib/rooms";
 import { combinedTitle } from "../../lib/session-title";
 import { closePageTab, focusStripItem } from "../../lib/strip-tabs";
 import { closeTabsInScope, dismissSelectedTabs, dismissStripTab } from "../../lib/tab-close";
@@ -17,7 +18,7 @@ import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botPageKey } from "../bots/bot-page";
-import { GroupFaces, roomAnswering, roomBots } from "../bots/rooms/room-faces";
+import { GroupFaces, roomAnswering } from "../bots/rooms/room-faces";
 import {
 	ContextMenu,
 	type ContextMenuAnchor,
@@ -161,9 +162,7 @@ function ActiveSessionActions({
 
 /** A page tab's face: its bot's, or its group's members', at work or still. */
 function PageTabFace({ tab }: { tab: PageTab }) {
-	const room = useBotsStore(s =>
-		tab.kind === "room" ? s.state.rooms?.find(known => known.id === tab.key) : undefined,
-	);
+	const room = useBotsStore(s => (tab.kind === "room" ? roomByKey(s.state.rooms, tab.key) : undefined));
 	const bots = useBotsStore(s => s.state.bots);
 	if (room) return <GroupFaces bots={roomBots(room, bots)} size={16} working={roomAnswering(room)} />;
 	const bot = bots.find(known => botPageKey(known.id, known.device) === tab.key);

@@ -2,6 +2,7 @@
 import { useShallow } from "zustand/react/shallow";
 import type { ListedBotsState } from "../../../shared/items-v2";
 import { useT } from "../../lib/i18n";
+import { roomByKey } from "../../lib/rooms";
 import type { TitleParts } from "../../lib/session-title";
 import { useBotsStore } from "../../stores/bots";
 import { type PageTab, usePageTabs } from "../../stores/page-tabs";
@@ -13,7 +14,7 @@ const botOf = (tab: PageTab, state: ListedBotsState) => {
 };
 
 const ownName = (tab: PageTab, state: ListedBotsState): string | undefined =>
-	tab.kind === "room" ? state.rooms?.find(room => room.id === tab.key)?.name : botOf(tab, state)?.name;
+	tab.kind === "room" ? roomByKey(state.rooms, tab.key)?.name : botOf(tab, state)?.name;
 
 const VIEW_LABEL: Record<string, string> = { chats: "bots.pane.chats", settings: "bots.pane.settings" };
 
@@ -23,11 +24,20 @@ export function usePageTabTitles(): ReadonlyMap<string, TitleParts> {
 	const tabs = usePageTabs(s => s.tabs);
 	const names = useBotsStore(useShallow(s => tabs.map(tab => ownName(tab, s.state))));
 	const views = useBotsStore(useShallow(s => tabs.map(tab => botPageView(botOf(tab, s.state), tab.view))));
+	// Another computer's group says whose it is, as its bots do: it can be called what one here is.
+	const owners = useBotsStore(
+		useShallow(s =>
+			tabs.map(tab => {
+				const device = tab.kind === "room" ? roomByKey(s.state.rooms, tab.key)?.device : undefined;
+				return device && s.state.remote?.find(host => host.device === device)?.name;
+			}),
+		),
+	);
 	return new Map(
 		tabs.map((tab, index) => [
 			tab.id,
 			tab.kind === "room"
-				? { title: names[index] ?? t("bots.groups.section") }
+				? { title: names[index] ?? t("bots.groups.section"), auto: owners[index] }
 				: { title: names[index] ?? t("destination.bots"), auto: t(VIEW_LABEL[views[index]] ?? "bots.pane.items") },
 		]),
 	);

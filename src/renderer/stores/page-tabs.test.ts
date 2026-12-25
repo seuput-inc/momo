@@ -361,4 +361,31 @@ describe("a deleted group or bot", () => {
 		rooms();
 		expect(strip()).not.toContain("room:r1");
 	});
+
+	it("keeps a paired computer's group apart from the one here, and until that computer says it is gone", () => {
+		const far = pageTabId("room", "mini\0r1");
+		const theirs = { ...room("r1"), device: "mini" };
+		let online = false;
+		const list = (known: Room[]) =>
+			useBotsStore.setState({
+				live: true,
+				hostLive: device => !device || online,
+				state: { ...useBotsStore.getState().state, rooms: known },
+			});
+		const { hostLive } = useBotsStore.getState();
+		stops.push(() => useBotsStore.setState({ hostLive }));
+		list([room("r1"), theirs]);
+		openPageTab("room", "r1");
+		openPageTab("room", "mini\0r1");
+		writePageTabs({ ...usePageTabs.getState(), active: null });
+		stops.push(installPageTabs());
+		list([theirs]);
+		expect(strip()).toEqual(["a", "b", far]);
+		// Away: nobody can say it is gone.
+		list([]);
+		expect(strip()).toContain(far);
+		online = true;
+		list([]);
+		expect(strip()).not.toContain(far);
+	});
 });

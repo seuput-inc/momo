@@ -296,8 +296,11 @@ const bot = z.object({
 });
 const room = z.object({
 	id: key,
+	device: z.optional(key),
 	name: text,
 	members: texts,
+	roster: z.optional(z.array(z.object({ id: key, name: text, device: z.optional(key) }))),
+	ownerSeen: z.optional(nat),
 	replyMode: z.union([z.enum(["all", "mentions"]), z.templateLiteral(["bot:", text])]),
 	createdAt: text,
 	lastSeq: nat,
@@ -322,6 +325,7 @@ const room = z.object({
 				}),
 			),
 			hops: nat,
+			attachments: z.optional(z.array(z.object({ name: text, path: text, mimeType: text, size: nat }))),
 		}),
 	),
 });

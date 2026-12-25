@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { type Bot, itemsNeedingYou, type Room } from "../../shared/bots";
 import { useBotsAvailable } from "../lib/bots-source";
 import { pageTabId } from "../lib/page-tab-memory";
+import { roomBots, roomKey } from "../lib/rooms";
 import { botOfFolder, botOfSession, listedBotItems, useBotsStore } from "../stores/bots";
 import { useTabsStore } from "../stores/tabs";
 import { type PanelView, PROJECT_DEFAULT_VIEW, panelEditorDirty, shownRoom, useUiStore } from "../stores/ui";
@@ -10,7 +11,7 @@ import { type PanelView, PROJECT_DEFAULT_VIEW, panelEditorDirty, shownRoom, useU
 export const useInspectorRoom = (): string | null => useUiStore(s => (panelEditorDirty(s) ? null : shownRoom(s)));
 
 const roomOf = (rooms: readonly Room[] | undefined, tab: string) =>
-	rooms?.find(room => pageTabId("room", room.id) === tab);
+	rooms?.find(room => pageTabId("room", roomKey(room)) === tab);
 
 /** The bot whose chat the panel follows; none beside a group's room or a project's session. */
 export function useInspectorBot() {
@@ -35,8 +36,8 @@ export function useInspectorNeedsYou(): number {
 	const bot = useInspectorBot();
 	const room = useInspectorRoom();
 	return useBotsStore(s => {
-		const members = room && roomOf(s.state.rooms, room)?.members;
-		const bots = members ? s.state.bots.filter(entry => members.includes(entry.id)) : bot ? [bot] : [];
+		const shown = room && roomOf(s.state.rooms, room);
+		const bots = shown ? roomBots(shown, s.state.bots) : bot ? [bot] : [];
 		return bots.reduce(
 			(count, { device, id }) =>
 				count + itemsNeedingYou(listedBotItems(s.state, device, id), null, Date.now()).length,

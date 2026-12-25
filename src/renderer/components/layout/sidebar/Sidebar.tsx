@@ -85,6 +85,7 @@ import { actionKbd, onEscape } from "../../../lib/keymap";
 import { useMinuteTick } from "../../../lib/now-tick";
 import { reorderProjects, withLocalProjectOrder } from "../../../lib/project-order";
 import { useProjectNames } from "../../../lib/project-origin";
+import { holdsBot } from "../../../lib/rooms";
 import { sessionForkOrigin } from "../../../lib/session-fork";
 import { laneState } from "../../../lib/session-lane";
 import type { RunFacts } from "../../../lib/session-run";
@@ -1640,7 +1641,7 @@ export function Sidebar({
 	const remotePlatform = hosts.find(host => host.deviceId === remoteDevice)?.platform;
 	const currentBot = useMemo(() => {
 		if (!owner) return;
-		const grouped = botChatsView.rooms?.some(room => room.members.includes(owner.id));
+		const grouped = botChatsView.rooms?.some(room => holdsBot(room, owner));
 		// Its row is under its groups, which keep a paused member, or under Bots.
 		if (!query && (grouped ? botChatsView.groupsFolded : botChatsView.folded || (hidePausedBots && owner.paused)))
 			return;

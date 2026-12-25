@@ -2,7 +2,7 @@
 // and any recovery seed before checking the published state.
 import { setImmediate as settleFeed } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, ItemsV2Change } from "../../shared/bots";
+import type { Bot, ItemsV2Change, Room } from "../../shared/bots";
 import type { ItemSummary, ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
 
 const at = "2026-11-28T00:00:00Z";
@@ -260,6 +260,57 @@ it("negotiates each device, keeps its rows offline and never routes a colliding 
 	await expect(s.command({ action: "item", id: "row-1", device: "peer", comment: "not here" })).rejects.toThrow();
 	expect(f.itemChange).toHaveBeenCalledTimes(1);
 	expect(f.legacy).not.toHaveBeenCalled();
+});
+
+it("lists every computer's groups and sends a change to the one that keeps the group", async () => {
+	const f = fixture();
+	const group = (device?: string) =>
+		({
+			id: "r1",
+			name: "Crew",
+			members: [],
+			messages: [],
+			lastSeq: 0,
+			seen: {},
+			threads: {},
+			device,
+		}) as unknown as Room;
+	let online = true;
+	f.itemsV2.mockImplementation(async device => {
+		if (device === "peer") return { ...seed([], "peer.1"), rooms: [group()] };
+		// An older Momo sends no groups.
+		if (device) return seed([], "old.1");
+		const remote = [
+			{ device: "old", name: "Old", online: true },
+			{ device: "peer", name: "Desk", online },
+		];
+		return { ...seed([]), rooms: [group()], remote };
+	});
+	const { ensureBots, useBotsStore } = await import("./bots");
+	ensureBots();
+	await settleFeed();
+	const devices = () => useBotsStore.getState().state.rooms?.map(room => room.device);
+	expect(devices()).toEqual([undefined, "peer"]);
+	const { command } = useBotsStore.getState();
+	const reads = () => f.itemsV2.mock.calls.map(([device]) => device);
+	f.legacy.mockImplementation((async () => ({ madeRoom: { id: "r2", device: "peer" } })) as never);
+	f.itemsV2.mockClear();
+	await command({ action: "roomDelete", id: "r1", device: "peer" });
+	await command({ action: "roomDelete", id: "r1" });
+	await command({ action: "roomCreate", name: "New", bots: ["b"] });
+	expect(f.legacy.mock.calls).toEqual([
+		[{ action: "roomDelete", id: "r1", device: "peer" }],
+		[{ action: "roomDelete", id: "r1" }],
+		[{ action: "roomCreate", name: "New", bots: ["b"] }],
+	]);
+	// The follow-up read is of the computer that changed: the reply names it for a new group.
+	expect(reads().at(-1)).toBe("peer");
+	online = false;
+	f.change(null, true);
+	await settleFeed();
+	expect(devices()).toEqual([undefined, "peer"]);
+	await expect(command({ action: "roomDelete", id: "r1", device: "peer" })).rejects.toThrow("bots.groups.away");
+	expect(f.legacy).toHaveBeenCalledTimes(3);
 });
 
 it("pages a previous host, keeps the known page offline, and drops an in-flight page after archive replacement", async () => {
