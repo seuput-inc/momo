@@ -3,6 +3,7 @@
 //! this computer's own tab (a paired host's is that host's), never a sign-in's own traffic, nor one the bot that asked
 //! for the work holds.
 
+use momo_base::control::js::string_of_value;
 use momo_base::web_peek::decode_entities;
 use serde_json::Value;
 
@@ -19,24 +20,33 @@ fn words(value: &Value) -> String {
     value.as_str().unwrap_or_default().trim().to_owned()
 }
 
+/// The labels of the choices a question offers, each a string or an object with its `label`.
+fn labels(options: &Value) -> Vec<String> {
+    options
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|option| {
+            words(if option.is_string() {
+                option
+            } else {
+                &option["label"]
+            })
+        })
+        .filter(|label| !label.is_empty())
+        .collect()
+}
+
+/// The questions of an `ask`, none for any other request.
+fn questions(held: &Held) -> &[Value] {
+    held.request["questions"]
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+
 /// The request's own words and choices. An approval keeps the headline other devices see, never its whole command.
 fn question_of(held: &Held) -> ItemQuestion {
     let request = &held.request;
-    let labels = |options: &Value| -> Vec<String> {
-        options
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|option| {
-                words(if option.is_string() {
-                    option
-                } else {
-                    &option["label"]
-                })
-            })
-            .filter(|label| !label.is_empty())
-            .collect()
-    };
     let asked = |question: &Value| {
         let text = words(&question["question"]);
         if text.is_empty() {
@@ -53,9 +63,7 @@ fn question_of(held: &Held) -> ItemQuestion {
     let mut question = ItemQuestion::default();
     match request["method"].as_str() {
         Some("ask") => {
-            let list = request["questions"]
-                .as_array()
-                .map_or(&[][..], Vec::as_slice);
+            let list = questions(held);
             if let [one] = list
                 && one["multi"] != true
             {
@@ -177,6 +185,66 @@ pub(super) fn form_choice(data: &Value, held: &Held) -> Option<String> {
         .flatten()
 }
 
+/// Whether any of `asked`'s own `fields`, all shown beside the answer, asks for a secret.
+fn names_secret_in(asked: &Value, fields: &[&str]) -> bool {
+    fields
+        .iter()
+        .any(|field| asked[field].as_str().is_some_and(names_secret))
+}
+
+fn question_asks_secret(question: &Value) -> bool {
+    names_secret_in(question, &["question", "header", "context"])
+}
+
+/// Whether the request asks for a secret anywhere, whatever its kind.
+pub(super) fn asks_secret(held: &Held) -> bool {
+    form_asks_secret(held)
+        || names_secret_in(&held.request, &["title", "placeholder", "prefill"])
+        || questions(held).iter().any(question_asks_secret)
+}
+
+/// What may be repeated of the `value` given to an `input`, `editor` or `select`: at a question for a secret only the
+/// choices it offered, never what was typed.
+pub(super) fn value_words(value: &str, held: &Held) -> String {
+    if asks_secret(held) {
+        picked_only(&labels(&held.request["options"]), value)
+    } else {
+        value.to_owned()
+    }
+}
+
+/// What may be repeated of `given`, one answer of an `ask`: its picks, then what was typed. Where its question asks for
+/// a secret only the picks that question offered stay. An answer that names no question of the request is judged by all
+/// of them.
+pub(super) fn given_words(given: &Value, held: &Held) -> Vec<String> {
+    let asked: Vec<&Value> = questions(held)
+        .iter()
+        .filter(|question| question["id"] == given["id"])
+        .collect();
+    let secret = if asked.is_empty() {
+        asks_secret(held)
+    } else {
+        asked.iter().any(|question| question_asks_secret(question))
+    };
+    let picks = given["selectedOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|pick| string_of_value(pick).trim().to_owned());
+    if secret {
+        let offered: Vec<String> = asked
+            .iter()
+            .flat_map(|question| labels(&question["options"]))
+            .collect();
+        picks.filter(|pick| offered.contains(pick)).collect()
+    } else {
+        picks
+            .chain([words(&given["customInput"])])
+            .filter(|said| !said.is_empty())
+            .collect()
+    }
+}
+
 /// How `frame` answered `held`, into `entry`. What was typed at a question for a secret is never kept, only the choices
 /// it offered.
 fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
@@ -194,41 +262,17 @@ fn answer(entry: &mut QuestionEntry, held: &Held, frame: &Value) {
             entry.confirmed = Some(value != APPROVE_DENY);
             return;
         }
-        let said = if names_secret(&entry.question.text) {
-            picked_only(&entry.question.options, value)
-        } else {
-            value.to_owned()
-        };
-        entry.answer = Some(said).filter(|said| !said.is_empty());
+        entry.answer = Some(value_words(value, held)).filter(|said| !said.is_empty());
     } else if let Some(confirmed) = frame["confirmed"].as_bool() {
         entry.confirmed = Some(confirmed);
     } else if let Some(answers) = frame["answers"].as_array() {
-        let list = held.request["questions"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice);
-        let each: Vec<String> = list
+        let each: Vec<String> = questions(held)
             .iter()
-            .enumerate()
-            .map(|(at, question)| {
-                let Some(given) = answers.iter().find(|given| given["id"] == question["id"]) else {
-                    return String::new();
-                };
-                let said = given["selectedOptions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .chain([&given["customInput"]])
-                    .map(words)
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let named = |field: &str| question[field].as_str().is_some_and(names_secret);
-                if !named("question") && !named("header") {
-                    return said;
-                }
-                let asked = &entry.question;
-                let several = asked.decisions.get(at).map(|one| &one.options);
-                picked_only(several.unwrap_or(&asked.options), &said)
+            .map(|question| {
+                answers
+                    .iter()
+                    .find(|given| given["id"] == question["id"])
+                    .map_or_else(String::new, |given| given_words(given, held).join(", "))
             })
             .collect();
         let said = each
@@ -570,6 +614,19 @@ mod tests {
             hold(&ctx, &asked, false, "");
             assert_eq!(entry(&ctx, Some(&value), "owner").unwrap().answer, None);
         }
+        // Only the field's own words may say it, or what stands above the question.
+        for asked in [
+            json!({"id":"q1","method":"input","title":"Value","placeholder":"Your password"}),
+            json!({"id":"q1","method":"editor","title":"Fill it in","prefill":"API key: "}),
+        ] {
+            hold(&ctx, &asked, false, "");
+            assert_eq!(entry(&ctx, Some(&value), "owner").unwrap().answer, None);
+        }
+        let asked =
+            one(json!({"id":"a","context":"인증 코드","question":"Value","options":["Skip"]}));
+        hold(&ctx, &asked, false, "");
+        let row = entry(&ctx, Some(&typed(json!(["Skip"]))), "owner").unwrap();
+        assert_eq!(row.answer.as_deref(), Some("Skip"));
         hold(
             &ctx,
             &json!({"id":"q1","method":"form"}),

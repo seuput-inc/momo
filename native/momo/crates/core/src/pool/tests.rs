@@ -3376,19 +3376,7 @@ async fn a_bot_s_question_waits_off_the_owner_s_windows_and_shows_in_its_chat_on
 /// words that say so are often only in the form's text, its field being called `value`.
 #[tokio::test]
 async fn a_bot_hears_the_answer_of_a_form_it_passed_on_but_never_a_secret() {
-    let mut main = Main::start(opts()).await;
-    main.acquire("work", 1, None, false).await;
-    main.acquire("chat", 2, None, false).await;
-    main.call(
-        "delegatedPrompt",
-        json!({"tab": "work", "text": bot_run()[1]["message"]["text"]}),
-    )
-    .await;
-    main.call(
-        "feed",
-        json!({"tab": "work", "event": "events", "payload": bot_run()}),
-    )
-    .await;
+    let mut main = bot_work().await;
     let typed = || json!({"value": "482913"});
     let cases = [
         (
@@ -3445,30 +3433,198 @@ async fn a_bot_hears_the_answer_of_a_form_it_passed_on_but_never_a_secret() {
             "value: blue",
         ),
     ];
-    for (at, (html, data, heard)) in cases.into_iter().enumerate() {
-        let id = format!("f{at}");
-        let request =
-            json!({"type": "extension_ui_request", "id": id, "method": "form", "html": html});
-        main.call("feed", ask_feed("work", &request)).await;
+    for (html, data, heard) in cases {
+        let request = json!({"method": "form", "html": html});
+        let said = heard_of(&mut main, request, json!({"data": data})).await;
+        assert_eq!(said, heard, "{html}");
+    }
+}
+
+/// #1043: the same for every other question. What it offered is still told, and so is all of an ordinary answer.
+#[tokio::test]
+async fn no_session_hears_what_was_typed_at_a_question_for_a_secret() {
+    let mut main = bot_work().await;
+    let value = |value: &str| json!({"value": value});
+    let one = |question: Value| json!({"method": "ask", "questions": [question]});
+    let given = |picks: Value, typed: &str| json!({"answers": [{"id": "a", "selectedOptions": picks, "customInput": typed}]});
+    let mut cases = Vec::new();
+    for title in [
+        "비밀번호를 입력해 주세요",
+        "인증 코드",
+        "Paste the API key",
+        "access_token",
+    ] {
+        for method in ["input", "editor", "select"] {
+            let request = json!({"method": method, "title": title, "options": ["Skip", "Later"]});
+            cases.push((request.clone(), value("482913"), "submitted"));
+            if method == "select" {
+                cases.push((request, value("Later"), "Later"));
+            }
+        }
+        for asked in [
+            json!({"id": "a", "question": title, "options": [{"label": "Skip"}]}),
+            json!({"id": "a", "header": title, "question": "Paste it here", "options": ["Skip"]}),
+            json!({"id": "a", "context": title, "question": "Value", "options": ["Skip"]}),
+        ] {
+            cases.push((one(asked.clone()), given(json!([]), "482913"), "submitted"));
+            cases.push((
+                one(asked.clone()),
+                given(json!(["482913"]), ""),
+                "submitted",
+            ));
+            cases.push((one(asked), given(json!(["Skip"]), "482913"), "Skip"));
+        }
+    }
+    let two = json!({"method": "ask", "questions": [
+        {"id": "a", "question": "Which token?", "options": ["Old", "New"]},
+        {"id": "b", "question": "When?", "options": ["Now"]}]});
+    cases.extend([
+        // The field's own words, where its title says nothing.
+        (
+            json!({"method": "input", "title": "Value", "placeholder": "Your password"}),
+            value("482913"),
+            "submitted",
+        ),
+        (
+            json!({"method": "editor", "title": "Fill it in", "prefill": "API key: "}),
+            value("482913"),
+            "submitted",
+        ),
+        // Beside another question only the secret one's words go, and an answer to no known question is a secret too.
+        (
+            two.clone(),
+            json!({"answers": [
+                {"id": "b", "selectedOptions": ["Now"], "customInput": "after lunch"},
+                {"id": "a", "selectedOptions": ["New"], "customInput": "482913"}]}),
+            "Now, after lunch, New",
+        ),
+        (
+            two,
+            json!({"answers": [{"id": "z", "selectedOptions": [], "customInput": "482913"}]}),
+            "submitted",
+        ),
+        // A credential given unasked is masked, as the question history masks it.
+        (
+            json!({"method": "input", "title": "Anything else?"}),
+            value("use ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+            "use [redacted-secret]",
+        ),
+        // Ordinary questions.
+        (
+            json!({"method": "input", "title": "Branch name?"}),
+            value("fix/login"),
+            "fix/login",
+        ),
+        (
+            json!({"method": "editor", "title": "Release notes", "prefill": "Draft"}),
+            value("Draft\nMore"),
+            "Draft\nMore",
+        ),
+        (
+            json!({"method": "select", "title": "Which one?", "options": ["A", "B"]}),
+            value("B"),
+            "B",
+        ),
+        (
+            json!({"method": "confirm", "title": "Delete the token?"}),
+            json!({"confirmed": true}),
+            "yes",
+        ),
+        (
+            one(json!({"id": "a", "question": "Ship it?", "options": ["Yes", "No"]})),
+            given(json!(["Yes"]), "today"),
+            "Yes, today",
+        ),
+    ]);
+    let mut wrong = Vec::new();
+    for (request, answer, heard) in cases {
+        let said = heard_of(&mut main, request.clone(), answer.clone()).await;
+        if said != heard {
+            wrong.push(format!("{said}, not {heard}: {request} {answer}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a provider's sign-in asks for need not name a secret (`Paste the redirect URL`); it is one all the same.
+#[tokio::test]
+async fn no_session_hears_what_was_typed_at_a_sign_in() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("work", 1, None, false).await;
+    main.feed("work", "signIn", json!({"active": ["provider"]}))
+        .await;
+    let request = json!({"type": "extension_ui_request", "id": "s1", "method": "input", "title": "Paste the redirect URL"});
+    main.feed(
+        "work",
+        "extensionUi",
+        json!({"request": request, "kinds": {"blocking": true, "signIn": true, "approval": false}}),
+    )
+    .await;
+    main.call(
+        "routeSideChannel",
+        json!({"token": 1, "id": "s1", "tab": "work", "responder": 1,
+            "frame": {"type": "extension_ui_response", "id": "s1", "value": "http://localhost/?code=482913"}}),
+    )
+    .await;
+    for _ in 0..10 {
+        main.call("size", json!({})).await;
+    }
+    let closed = activities(&main, "askClosed");
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0]["answered"]["choice"], "submitted");
+}
+
+/// `work` runs what a bot asked for, whose chat is `chat`.
+async fn bot_work() -> Main {
+    let mut main = Main::start(opts()).await;
+    main.acquire("work", 1, None, false).await;
+    main.acquire("chat", 2, None, false).await;
+    main.call(
+        "delegatedPrompt",
+        json!({"tab": "work", "text": bot_run()[1]["message"]["text"]}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "work", "event": "events", "payload": bot_run()}),
+    )
+    .await;
+    main
+}
+
+/// What the session that asked for the work is told of `answer`, given by the owner to `work`'s `request`: in the bot's
+/// chat where the bot passed it on, else in the work's own tab (only an `ask` and a form go to the bot).
+async fn heard_of(main: &mut Main, mut request: Value, answer: Value) -> Value {
+    let at = activities(main, "askClosed").len();
+    let id = format!("f{at}");
+    request["type"] = json!("extension_ui_request");
+    request["id"] = json!(id);
+    main.call("feed", ask_feed("work", &request)).await;
+    let passed_on = matches!(request["method"].as_str(), Some("ask" | "form"));
+    let (tab, responder, shown) = if passed_on {
         main.call(
             "routeAsk",
             json!({"tab": "work", "id": id, "chat": "chat", "escalate": true}),
         )
         .await;
-        let shown = format!("momo-escalated:{id}");
-        main.call(
-            "routeSideChannel",
-            json!({"token": at + 1, "id": shown, "tab": "chat", "responder": 2,
-                "frame": {"type": "extension_ui_response", "id": shown, "data": data}}),
-        )
-        .await;
-        for _ in 0..10 {
-            main.call("size", json!({})).await;
-        }
-        let closed = activities(&main, "askClosed");
-        assert_eq!(closed.len(), at + 1, "{html}");
-        assert_eq!(closed[at]["answered"]["choice"], heard, "{html}");
+        ("chat", 2, format!("momo-escalated:{id}"))
+    } else {
+        ("work", 1, id)
+    };
+    let mut frame = answer;
+    frame["type"] = json!("extension_ui_response");
+    frame["id"] = json!(shown);
+    main.call(
+        "routeSideChannel",
+        json!({"token": at + 1, "id": shown, "tab": tab, "responder": responder, "frame": frame}),
+    )
+    .await;
+    for _ in 0..10 {
+        main.call("size", json!({})).await;
     }
+    let closed = activities(main, "askClosed");
+    assert_eq!(closed.len(), at + 1, "{request}");
+    closed[at]["answered"]["choice"].clone()
 }
 
 #[tokio::test]
