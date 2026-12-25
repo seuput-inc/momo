@@ -654,8 +654,9 @@ impl AgentControl {
         let tab = self.reach_chat(&chat, handle.as_ref()).await?;
         let _ = self.host.fresh().await;
         let chat = self
-            .take_group_model(&member.id, chat, tab.as_deref())
-            .await;
+            .take_group_model(&member.id, chat.clone(), tab.as_deref())
+            .await
+            .unwrap_or(chat);
         if self.chat_tab(&chat).is_some_and(|tab| tab.busy) {
             return Ok(false);
         }
@@ -730,8 +731,15 @@ impl AgentControl {
         tab_id: &str,
         mail: &OutboxMail,
     ) -> Option<MailAnswer> {
+        let (turn, tab) = self.room_ready(ask, tab_id, mail)?;
+        // One that is with the chat already goes again only to be counted.
+        let mail = if turn.delivered || tab.is_some_and(|tab| tab.busy) {
+            mail.clone()
+        } else {
+            self.room_mail_on_model(ask, tab_id, mail).await?
+        };
+        let mail = &mail;
         let chat = &mail.session_path;
-        let (turn, _) = self.room_ready(ask, tab_id, mail)?;
         let images = match self.host.stored_images_p(mail.attachments.as_ref()).await {
             Ok(images) => images,
             Err(problem) => {
@@ -786,6 +794,29 @@ impl AgentControl {
         // Its turn can have ended before this answer was back.
         self.schedule_rooms_settle();
         Some(answer)
+    }
+
+    /// `mail_on_group_model` for the question `ask`. A switch can rename the chat, and the look at it meanwhile must not
+    /// take that for a chat that was closed: the question has no run to look at until it is over.
+    async fn room_mail_on_model(
+        &self,
+        ask: &RoomAsk,
+        tab_id: &str,
+        mail: &OutboxMail,
+    ) -> Option<OutboxMail> {
+        let owes = |bot: &BotRecord| bot.owes_model(&mail.session_path);
+        if !self.bots().find(&ask.bot).is_some_and(owes) {
+            return Some(mail.clone());
+        }
+        let run = self.mem().room_runs.runs.remove(ask);
+        let on_model = self.mail_on_group_model(&ask.bot, tab_id, mail).await;
+        if let Some(run) = run
+            && self.room_turn(ask).is_some_and(|turn| turn.open())
+        {
+            let run = RoomRun { held: false, ..run };
+            self.mem().room_runs.runs.insert(ask.clone(), run);
+        }
+        on_model
     }
 
     /// The turn a kept question is for and its chat's tab, when it may go in there now: the turn is open, the chat is

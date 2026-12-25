@@ -7,7 +7,8 @@
 //! - A member keeps it as its model for new chats (`BotRecord.model`, `backend`, `group_model`) and for its chats for
 //!   groups. Its home chat goes on as it is: a group never changes one.
 //! - An open group chat that is idle takes it at once. One at work or closed owes it (`BotRecord.model_due`) and takes
-//!   it before its next question. One that cannot take it then answers on the model it has, and owes it still.
+//!   it before its next question, which waits until the chat is up and idle, also in the outbox (`mail_on_group_model`).
+//!   One that cannot take it then answers on the model it has, and owes it still.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use super::rooms::{GONE, Member, refuse};
 use crate::accounts::{AccountModelDescriptor, AccountStatus, RegisteredAccount};
 use crate::agent::BackendId;
 use crate::agentctl::journal::bots::{BotRecord, GroupModel};
+use crate::agentctl::journal::mail_outbox::OutboxMail;
 use crate::sidecar::omp_model_selector;
 
 /// The owner's pick for a group, and the same for one bot on its own computer.
@@ -246,15 +248,11 @@ impl AgentControl {
             BackendId::Omp => selector(&pick),
             _ => Some(pick.model_id.trim().to_owned()),
         };
-        let changed = self.bots().change(&id, |bot| {
-            bot.model = model;
-            bot.backend = Some(backend);
-            bot.group_model = Some(GroupModel {
-                sub_provider: pick.sub_provider.clone(),
-                effort,
-            });
-            bot.model_due.clone_from(&bot.room_chats);
-        });
+        let rest = GroupModel {
+            sub_provider: pick.sub_provider,
+            effort,
+        };
+        let changed = self.bots().pick_group_model(&id, backend, model, rest);
         let Some(bot) = changed else {
             return fail("That bot is gone.");
         };
@@ -273,20 +271,29 @@ impl AgentControl {
     }
 
     /// Puts the room chat `chat` of `bot`, open in `tab`, on the model the owner picked for the group, when it owes it.
-    /// The chat as it is named afterwards: another account may go on with it under a new name.
+    /// The chat as it is named afterwards: another account may go on with it under a new name. None while it owes the
+    /// model and cannot take it yet: it is still starting, or runs a turn.
     pub(super) async fn take_group_model(
         &self,
         bot: &str,
         chat: String,
         tab: Option<&str>,
-    ) -> String {
+    ) -> Option<String> {
         let record = self.bots().find(bot).cloned();
-        let (Some(tab), Some(record)) = (tab, record.filter(|bot| bot.owes_model(&chat))) else {
-            return chat;
+        let Some(record) = record.filter(|bot| bot.owes_model(&chat)) else {
+            return Some(chat);
         };
+        // A tab opened just now may not be listed yet.
+        let ready = || {
+            self.chat_tab(&chat)
+                .is_none_or(|tab| tab.status.is_up() && !tab.busy)
+        };
+        let tab = tab.filter(|_| ready())?;
         if let Err(error) = self.select_group_model(&record, tab).await {
             eprintln!("[rooms] {chat} keeps its model: {}", error.message());
-            return chat;
+            // Unless a turn began meanwhile, or it went down: then it is asked for again.
+            let _ = self.host.fresh().await;
+            return ready().then_some(chat);
         }
         // Another account goes on with the chat under a name its tab says a moment later.
         let current = || {
@@ -314,7 +321,25 @@ impl AgentControl {
                 bot.model_due = due;
             }
         });
-        now
+        Some(now)
+    }
+
+    /// The kept question `mail` to the room chat of `bot` that the tab `tab_id` holds, once that chat is on the model it
+    /// owes: under the name the chat has then. None: it cannot take the model yet, and the question waits on.
+    pub(super) async fn mail_on_group_model(
+        &self,
+        bot: &str,
+        tab_id: &str,
+        mail: &OutboxMail,
+    ) -> Option<OutboxMail> {
+        let chat = mail.session_path.clone();
+        let chat = self.take_group_model(bot, chat, Some(tab_id)).await?;
+        let mut mail = mail.clone();
+        if chat != mail.session_path {
+            mail.details["itemSession"] = json!(chat);
+            mail.session_path = chat;
+        }
+        Some(mail)
     }
 
     async fn select_group_model(&self, bot: &BotRecord, tab: &str) -> R<()> {

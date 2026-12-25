@@ -26,6 +26,8 @@ struct Chat {
     folder: String,
     busy: bool,
     asleep: bool,
+    /// Its tab opened and is not up yet.
+    starting: bool,
     last: Value,
 }
 
@@ -51,6 +53,7 @@ fn accounts(root: &Scratch) {
             "status": { "state": "ready" }, "createdAtMs": 1, "updatedAtMs": 1,
             "cachedModels": [
                 { "id": "opus", "name": "Opus", "provider": "anthropic", "subProvider": "anthropic", "reasoning": true, "reasoningEfforts": ["low", "high"] },
+                { "id": "sonnet", "name": "Sonnet", "provider": "anthropic", "subProvider": "anthropic", "reasoning": true, "reasoningEfforts": ["low", "high"] },
                 { "id": "mini", "name": "Mini", "provider": "openai", "subProvider": "openai" },
             ],
         }] })
@@ -70,9 +73,15 @@ fn world(chats: &Chats) -> Value {
         if chat.folder.is_empty() {
             continue;
         }
+        let status = match chat {
+            Chat { asleep: true, .. } => "asleep",
+            Chat { starting: true, .. } => "starting",
+            Chat { busy: true, .. } => "running",
+            _ => "ready",
+        };
         let row = json!({
             "title": session, "cwd": chat.folder, "sessionPath": session, "busy": chat.busy,
-            "status": if chat.asleep { "asleep" } else if chat.busy { "running" } else { "ready" }, "lastRun": chat.last,
+            "status": status, "lastRun": chat.last,
         });
         let id = tab_id(session);
         tabs.push(tab(&id, row));
@@ -136,7 +145,20 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             chats.lock().unwrap().insert(path.clone(), chat);
             Some(json!({ "path": path, "id": format!("{name}-{n}") }))
         }
-        "reach" => Some(json!(tab_id(args["sessionPath"].as_str().unwrap()))),
+        // Main names the tab it opened only once that is up.
+        "reach" => {
+            let session = args["sessionPath"].as_str().unwrap();
+            let opening = chats
+                .lock()
+                .unwrap()
+                .get(session)
+                .is_some_and(|chat| chat.starting);
+            Some(if opening {
+                Value::Null
+            } else {
+                json!(tab_id(session))
+            })
+        }
         "mail" => {
             let content = words(args);
             let held = {

@@ -76,6 +76,22 @@ function endsName(rest: string): boolean {
 	);
 }
 
+/** `text` with its code (fenced and inline) blanked, as the core blanks it (`spoken`): a quoted `@name` calls nobody. */
+export function spokenText(text: string): string {
+	const runs = [...text.matchAll(/`+/g)];
+	let spoken = "";
+	let from = 0;
+	for (let at = 0; at < runs.length; at++) {
+		const open = runs[at];
+		// A run of the same length closes it; without one the ticks are plain text.
+		const close = runs.findIndex((run, index) => index > at && run[0].length === open[0].length);
+		spoken += `${text.slice(from, open.index)} `;
+		if (close > 0) at = close;
+		from = runs[at].index + runs[at][0].length;
+	}
+	return spoken + text.slice(from);
+}
+
 export interface Mention {
 	start: number;
 	end: number;
@@ -87,7 +103,8 @@ export interface Mention {
 /**
  * The members of `names` and the everyone address that the plain words `text` call, in order, by the core's rules
  * (`mentions` of `agentctl/rules/rooms.rs`): the longest name wins, a member named like the everyone address is that
- * member, and an `@` inside a word (an e-mail address) calls nobody. Code is the caller's to leave out.
+ * member, and an `@` inside a word (an e-mail address) calls nobody. Code is the caller's to leave out
+ * (`spokenText`).
  */
 export function mentionsIn(text: string, names: readonly string[]): Mention[] {
 	const found: Mention[] = [];

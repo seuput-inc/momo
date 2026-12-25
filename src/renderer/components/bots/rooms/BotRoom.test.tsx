@@ -764,6 +764,15 @@ describe("whom a post is for", () => {
 		expect(Reflect.get(box() as object, "value")).toBe("@Mina ");
 	});
 
+	it("names the bots a post really asked when it quotes the everyone address as code", async () => {
+		await say([
+			post(1, "ada", "@Rex, `@all` asks everyone", [turn("rex", "replied")]),
+			post(2, "ada", "@Rex, see\n\n```\n@all\n```", [turn("rex", "replied")]),
+			post(3, "ada", "`x` @all, `y`", [turn("rex", "replied"), turn("mina", "replied")]),
+		]);
+		expect([1, 2, 3].map(seq => to(seq)?.textContent)).toEqual(["toRex", "toRex", "toall"]);
+	});
+
 	it("marks the members and everyone a post calls, never code, an address or a stranger", async () => {
 		await say([
 			post(1, "owner", "@Ada, @all and @Ghost: ada@Rex.dev"),

@@ -238,7 +238,6 @@ impl BotRecord {
 
     fn apply_change(&mut self, change: impl FnOnce(&mut Self)) {
         let previous = self.model.clone();
-        let picked = self.group_model.clone();
         change(self);
         // An explicit clear is valid. Ignore unresolved selectors even in a combined reach update.
         if self
@@ -247,8 +246,8 @@ impl BotRecord {
             .is_some_and(|m| crate::agent::concrete_model(m).is_none())
         {
             self.model = previous;
-        } else if self.model != previous && picked.is_some() && self.group_model == picked {
-            self.group_model = None;
+        } else if self.model != previous && self.group_model.take().is_some() {
+            // Set by something else than a group's pick (`pick_group_model`): that ends the pick.
             self.backend = None;
             self.model_due.clear();
         }
@@ -760,6 +759,25 @@ impl Bots {
     pub fn change(&mut self, id: &str, change: impl FnOnce(&mut BotRecord)) -> Option<BotRecord> {
         let bot = self.bots.iter_mut().find(|bot| bot.id == id)?;
         bot.apply_change(change);
+        let changed = bot.clone();
+        self.save();
+        Some(changed)
+    }
+
+    /// The model `model` of `backend`, with `rest`, as the owner picked it for a whole group: also over an earlier pick
+    /// that differs by the model alone. Each of its chats for groups owes it from now on.
+    pub fn pick_group_model(
+        &mut self,
+        id: &str,
+        backend: crate::agent::BackendId,
+        model: Option<String>,
+        rest: GroupModel,
+    ) -> Option<BotRecord> {
+        let bot = self.bots.iter_mut().find(|bot| bot.id == id)?;
+        bot.model = model;
+        bot.backend = Some(backend);
+        bot.group_model = Some(rest);
+        bot.model_due.clone_from(&bot.room_chats);
         let changed = bot.clone();
         self.save();
         Some(changed)

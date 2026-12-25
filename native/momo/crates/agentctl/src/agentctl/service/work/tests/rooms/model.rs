@@ -7,6 +7,13 @@ fn opus() -> Value {
     json!({ "backend": { "kind": "omp" }, "modelId": "opus", "subProvider": "anthropic", "effort": "high" })
 }
 
+/// Another model of the same provider, at the same level.
+fn sonnet() -> Value {
+    let mut model = opus();
+    model["modelId"] = json!("sonnet");
+    model
+}
+
 fn mini() -> Value {
     json!({ "backend": { "kind": "omp" }, "modelId": "mini", "subProvider": "openai" })
 }
@@ -44,6 +51,25 @@ impl Team {
         let state = self.control.bots_state();
         let mut bots = state["bots"].as_array().unwrap().iter();
         bots.find(|bot| bot["name"] == name).unwrap()["runs"].clone()
+    }
+
+    /// Sees that every question went into its chat on the model picked for the group, and none before it was up: the
+    /// models, levels and questions the tab `tab` got, in order.
+    fn got(&self, tab: &str) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        let mut got: Vec<String> = Vec::new();
+        for (method, args) in asked.iter().filter(|(_, args)| args["tabId"] == tab) {
+            let said = match method.as_str() {
+                "selectModel" => args["modelId"].as_str().unwrap().to_owned(),
+                "mail" => args["details"]["id"].as_str().unwrap().to_owned(),
+                _ => continue,
+            };
+            // A question goes again under its id until the chat's journal has it.
+            if !got.contains(&said) {
+                got.push(said);
+            }
+        }
+        got
     }
 
     fn owes(&self, name: &str) -> bool {
@@ -173,11 +199,9 @@ async fn a_pick_reaches_members_on_other_computers_and_names_those_that_are_away
     assert_eq!(model(&desk, "Uma").as_deref(), Some("anthropic/opus"));
 }
 
-/// A chat another account goes on with has another name by the time the question goes in.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_chat_renamed_by_the_switch_still_gets_its_question() {
-    let root = Scratch::new();
-    accounts(&root);
+/// Ada alone in a group on a computer where a chat put on another model goes on under another name.
+async fn renaming(root: &Scratch) -> Team {
+    accounts(root);
     let chats = Chats::default();
     let control: Arc<Mutex<Option<AgentControl>>> = Arc::default();
     let (own, held, known) = (fake(&chats), control.clone(), chats.clone());
@@ -201,11 +225,18 @@ async fn a_chat_renamed_by_the_switch_still_gets_its_question() {
     let (made, asked) = rig_files(
         world(&chats),
         Caps::default(),
-        &kept_files(&root),
+        &kept_files(root),
         bots_main(Mails::default(), main),
     );
     *control.lock().unwrap() = Some(made.clone());
-    let team = Team::over(made, asked, chats, &["Ada"]).await;
+    Team::over(made, asked, chats, &["Ada"]).await
+}
+
+/// A chat another account goes on with has another name by the time the question goes in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_renamed_by_the_switch_still_gets_its_question() {
+    let root = Scratch::new();
+    let team = renaming(&root).await;
     team.post("Plans?").await;
     team.working(&["Ada"], 1).await;
     assert!(team.picks(opus()).await.is_empty());
@@ -222,4 +253,179 @@ async fn a_chat_renamed_by_the_switch_still_gets_its_question() {
     let chat = bot.room_chat(&team.thread("Ada")).unwrap();
     assert!(chat.ends_with("-b.jsonl"), "{chat}");
     assert!(!bot.owes_model(&chat));
+}
+
+#[tokio::test]
+async fn a_second_pick_of_the_same_provider_and_level_reaches_the_same_chats() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("Plans?").await;
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "Mine.").await;
+    let ada = tab_id(&team.thread("Ada"));
+    for (pick, name) in [(opus(), "opus"), (sonnet(), "sonnet"), (opus(), "opus")] {
+        let before = team.put().len();
+        assert!(team.picks(pick.clone()).await.is_empty());
+        let bot = team.control.bot_named("Ada").unwrap();
+        assert_eq!(bot.model, Some(format!("anthropic/{name}")));
+        assert_eq!(bot.backend, Some(crate::agent::BackendId::Omp));
+        for word in ["backend", "effort"] {
+            assert_eq!(team.runs("Ada")[word], pick[word], "{name}");
+        }
+        team.until("Ada's chat is on it", |team| {
+            !team.owes("Ada") && team.put().len() == before + 2
+        })
+        .await;
+        assert_eq!(
+            team.put()[before..],
+            [format!("{ada} anthropic/{name}"), format!("{ada} at high")]
+        );
+    }
+    // The same of a chat at work, which has not taken the first pick when the second comes.
+    team.post("Again?").await;
+    team.working(&["Ada"], 2).await;
+    let before = team.put().len();
+    assert!(team.picks(sonnet()).await.is_empty());
+    assert!(team.picks(opus()).await.is_empty());
+    assert!(team.picks(sonnet()).await.is_empty());
+    assert!(team.owes("Ada"));
+    team.says("Ada", "Done.").await;
+    team.post("And now?").await;
+    team.working(&["Ada"], 3).await;
+    assert_eq!(
+        team.put()[before..],
+        [format!("{ada} anthropic/sonnet"), format!("{ada} at high")]
+    );
+}
+
+#[tokio::test]
+async fn a_closed_chat_takes_the_pick_before_the_question_that_opens_it() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("Plans?").await;
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "Mine.").await;
+    let ada = tab_id(&team.thread("Ada"));
+    let mail = |team: &Team| format!("room-{}-{}-{}", team.room, team.last().seq, team.ids["Ada"]);
+    let first = team.got(&ada);
+    let starting = |starting: bool| {
+        team.change("Ada", |chat| chat.starting = starting);
+        team.show();
+    };
+    starting(true);
+    assert!(team.picks(opus()).await.is_empty());
+    team.post("And now?").await;
+    let second = mail(&team);
+    team.until("kept", |team| team.kept(&second)).await;
+    // While its tab starts nothing goes in, however often it is tried.
+    team.settles().await;
+    assert_eq!(team.got(&ada), first);
+    assert!(team.owes("Ada"));
+    starting(false);
+    team.settles().await;
+    team.working(&["Ada"], 2).await;
+    assert_eq!(
+        team.got(&ada)[first.len()..],
+        ["anthropic/opus".to_owned(), second]
+    );
+    assert!(!team.owes("Ada") && team.last().turns[0].delivered);
+    team.says("Ada", "Done.").await;
+
+    // The same of a pick made while the question already waits for the tab.
+    starting(true);
+    team.post("Once more?").await;
+    let third = mail(&team);
+    team.until("kept", |team| team.kept(&third)).await;
+    assert!(team.picks(sonnet()).await.is_empty());
+    starting(false);
+    team.settles().await;
+    team.working(&["Ada"], 3).await;
+    let got = team.got(&ada);
+    assert_eq!(got[got.len() - 2..], ["anthropic/sonnet".to_owned(), third]);
+}
+
+/// The switch gives the chat another name while its question waits for it: it goes in under that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_question_follows_the_chat_its_switch_renames() {
+    let root = Scratch::new();
+    let team = renaming(&root).await;
+    team.post("Plans?").await;
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "Mine.").await;
+    let old = team.thread("Ada");
+    team.change_chat(&old, |chat| chat.starting = true);
+    assert!(team.picks(opus()).await.is_empty());
+    team.post("Again?").await;
+    let mail = format!("room-{}-{}-{}", team.room, team.last().seq, team.ids["Ada"]);
+    team.until("kept", |team| team.kept(&mail)).await;
+    team.change_chat(&old, |chat| chat.starting = false);
+    let pass = team.control.clone();
+    let pass = tokio::spawn(async move { pass.redeliver_mail_now().await });
+    team.until("asked", |team| {
+        team.show();
+        team.got(&tab_id(&old)).contains(&mail)
+    })
+    .await;
+    pass.await.unwrap();
+    let bot = team.control.bot_named("Ada").unwrap();
+    let chat = bot.room_chat(&old).unwrap();
+    assert!(
+        chat.ends_with("-b.jsonl") && !bot.owes_model(&chat),
+        "{chat}"
+    );
+    let named = |args: &Value| args["details"]["itemSession"].clone();
+    let asked = team.asked.lock().unwrap();
+    let mut mails = asked.iter().filter(|(method, _)| method == "mail");
+    let (_, sent) = mails
+        .find(|(_, args)| args["details"]["id"] == json!(mail))
+        .unwrap();
+    assert_eq!(named(sent), json!(chat));
+    // What is kept goes to that name too, until its journal has it.
+    let outbox = team.control.host.outbox().unwrap();
+    let kept = outbox.kept_for(&chat);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].details["itemSession"], json!(chat));
+    assert_eq!(team.last().turns[0].state, "asked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_groups_closed_chat_takes_each_pick_before_its_question() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let ada = &team.ids["Ada"];
+    let ask = |mail: &str, chat: Value| {
+        let request = json!({
+            "action": "roomAsk", "id": ada, "room": "room-far", "roomName": "Far", "mailId": mail,
+            "text": format!("Q {mail}"), "chat": chat, "whole": chat.is_null(),
+        });
+        team.far(request)
+    };
+    let pick = |model: Value| team.far(json!({ "action": "botModel", "id": ada, "model": model }));
+    let told = ask("far-1", Value::Null).await;
+    let chat = told["chat"].as_str().unwrap().to_owned();
+    let tab = tab_id(&chat);
+    team.until("asked", |team| team.got(&tab) == ["far-1"])
+        .await;
+    team.change_chat(&chat, |chat| {
+        chat.last = json!({ "id": 1, "stopReason": "stop" })
+    });
+    assert_eq!(team.far_state("far-1").await["state"], "passed");
+    // Open: it takes both, though they differ by the model alone.
+    let mut want = vec!["far-1".to_owned()];
+    for (model, name) in [(opus(), "anthropic/opus"), (sonnet(), "anthropic/sonnet")] {
+        assert_eq!(pick(model).await["set"], true);
+        want.push(name.into());
+        team.until(name, |team| team.got(&tab) == want).await;
+    }
+    // Closed: the question waits for its tab, and goes in on the model.
+    team.change_chat(&chat, |chat| chat.starting = true);
+    assert_eq!(pick(mini()).await["set"], true);
+    assert_eq!(ask("far-2", json!(chat)).await["asked"], true);
+    team.settles().await;
+    assert!(team.kept("far-2"));
+    assert_eq!(team.got(&tab), want);
+    team.change_chat(&chat, |chat| chat.starting = false);
+    team.settles().await;
+    want.extend(["openai/mini".into(), "far-2".into()]);
+    assert_eq!(team.got(&tab), want);
 }

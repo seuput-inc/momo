@@ -48,7 +48,7 @@ import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useR
 import { roomAnswering, useRoomAway } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
-import { mentionsIn } from "./room-mentions";
+import { mentionsIn, spokenText } from "./room-mentions";
 
 type Translate = ReturnType<typeof useT>;
 type Member = ReturnType<typeof roomMembers>[number];
@@ -316,7 +316,7 @@ const TURN_KEY = { stopped: "stopped", failed: "failed", passed: "passed" } as c
 function askedBy(message: RoomMessage, members: readonly Member[]): string[] {
 	if (message.author === "owner" || message.turns.length === 0) return [];
 	const called = mentionsIn(
-		message.text,
+		spokenText(message.text),
 		members.map(member => member.name),
 	);
 	const everyone = called.find(mention => mention.everyone);
