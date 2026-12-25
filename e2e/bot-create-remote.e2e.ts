@@ -7,6 +7,11 @@ import { openBotTab } from "./bot-tab";
 import { exitApp } from "./harness";
 import { connectHost, freePort, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
+// Both windows show the bot's moving faces while the routine is turned on. Runs 51732631011 and 51736211539 stopped
+// answering there: the four-core runner has no GPU and the trace asks it for every frame (v0.18.42 stalls the same way
+// under load). Keep the action trace and DOM snapshots, as remote-host-family.e2e.ts does.
+if (process.platform === "win32") test.use({ trace: { mode: "retain-on-failure", screenshots: false } });
+
 const botState = (page: Page) => page.evaluate(() => window.omp.bots.command({ action: "get" }));
 const name = "Studio courier";
 const label = "Dependency check";
