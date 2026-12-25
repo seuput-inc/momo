@@ -51,6 +51,9 @@ const { useUiStore } = await import("../../../stores/ui");
 const { useItemsUi } = await import("../items/item-store");
 const { BotRoom } = await import("./BotRoom");
 const { RoomPanel } = await import("./RoomPanel");
+const { BotFilesScope } = await import("./RoomDraftFiles");
+const { sessionOf } = await import("../../../lib/a2ui/views/views-test-kit");
+const { SurfaceView } = await import("../../../lib/a2ui/views/SurfaceView");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
 await Promise.all([import("../../dialogs/prompt/PromptSurface"), import("../../dialogs/prompt/QuestionCard")]);
@@ -134,6 +137,8 @@ Reflect.set(window, "omp", {
 	system: { openExternal: async () => {} },
 	fs: {
 		pathForFile: () => "",
+		// Let go once the page has gone, after a test's own files have.
+		releaseMediaStream: () => {},
 		uploadToHost: async (tabId: string, file: File) => ({ ok: tabId.startsWith("~rooms"), path: `/up/${file.name}` }),
 		stat: async (path: string, tabId?: string) =>
 			tabId && statted.push(tabId) && tabId.startsWith("~rooms")
@@ -435,6 +440,182 @@ describe("a room's files", () => {
 		]);
 		// Words there are none of leave no empty line.
 		expect($('[data-bot-room-author="owner"] .markdown-body')).toBeNull();
+	});
+});
+
+describe("the files a bot writes of", () => {
+	const SHOT = "data:image/png;base64,iVBORw0KGgo=";
+	const { fs, system } = window.omp;
+	/** What was read: how, of what path and by which tab. */
+	let reads: string[][];
+	const seen = (method: string, answer: object) => async (path: string, tabId?: string) => {
+		reads.push([method, path, tabId ?? "the active tab"]);
+		return answer;
+	};
+	/** By which tab each path was read, however it was. */
+	const readBy = () => {
+		const tabs = new Map<string, Set<string>>();
+		for (const [, path, tab] of reads) tabs.set(path, (tabs.get(path) ?? new Set()).add(tab));
+		return Object.fromEntries([...tabs].map(([path, by]) => [path, [...by].join()]));
+	};
+	beforeEach(() => {
+		reads = [];
+		const file = { ok: true, size: 9, mtimeMs: 1 };
+		const away = { ok: false, code: "remote_path_native", error: "On another device" };
+		const files = {
+			...fs,
+			readImage: seen("readImage", { ...file, dataUrl: SHOT, mime: "image/png" }),
+			stat: seen("stat", file),
+			filePreview: seen("filePreview", file),
+			mediaStream: seen("mediaStream", { ...file, url: "media://1", mime: "video/mp4" }),
+			read: async (path: string, _maxBytes: number, tabId?: string) =>
+				seen("read", path.endsWith("/") ? { ok: false, code: "not_a_file" } : { ...file, content: "x" })(
+					path,
+					tabId,
+				),
+		};
+		Object.assign(window.omp, {
+			fs: files,
+			system: { ...system, openPath: seen("open", away), revealPath: seen("reveal", away) },
+		});
+	});
+	afterEach(() => void Object.assign(window.omp, { fs, system }));
+
+	/** Win is on a paired Windows computer, Ada here. The window shows a tab of a third computer. */
+	const win = { ...bot("win", "Win"), device: "peer-win" };
+	const mixed = (messages: RoomMessage[], over: Partial<Room> = {}) => {
+		const made = room({
+			members: ["ada", "win"],
+			roster: [
+				{ id: "ada", name: "Ada" },
+				{ id: "win", name: "Win", device: "peer-win" },
+			],
+			messages,
+			lastSeq: messages.length,
+			ownerSeen: messages.length,
+			...over,
+		});
+		answer = { ...answer, bots: [...BOTS, win], rooms: [made] };
+		useBotsStore.setState({ state: answer });
+		const other = { id: "t9", cwd: "/elsewhere", status: "ready", device: "third" };
+		useTabsStore.setState({ tabs: [other], activeTabId: "t9" } as never);
+		return made;
+	};
+	const settle = async () => {
+		await flush();
+		await flush();
+	};
+	const pictures = (seq: number) =>
+		$$(`[data-bot-room-post="${seq}"] img[src="${SHOT}"]`).map(image => image.getAttribute("alt"));
+
+	it("are read on the computer each bot is on, though the group holds bots of two", async () => {
+		const made = mixed([
+			post(1, "win", "![slash](C:/Users/admin/AppData/Local/Temp/shots/shot.png)"),
+			post(2, "win", "Look ![back](C:\\Users\\admin\\.momo\\bots\\win\\shot.png) and ![near](shots/near.png)"),
+			post(3, "ada", "![here](/Users/me/shot.png)\n![near](shots/near.png)"),
+			// What a bot writes to another is folded, its pictures the same.
+			post(4, "win", "@Ada ![asked](C:/Users/admin/asked.png)", [turn("ada", "replied")]),
+		]);
+		await draw(<BotRoom room={made} />);
+		await settle();
+		expect(reads.toSorted()).toEqual(
+			[
+				["readImage", "C:/Users/admin/AppData/Local/Temp/shots/shot.png", "~bots:peer-win:win"],
+				["readImage", "C:\\Users\\admin\\.momo\\bots\\win\\shot.png", "~bots:peer-win:win"],
+				["readImage", "shots/near.png", "~bots:peer-win:win"],
+				["readImage", "/Users/me/shot.png", "~bots::ada"],
+				["readImage", "shots/near.png", "~bots::ada"],
+				["readImage", "C:/Users/admin/asked.png", "~bots:peer-win:win"],
+			].toSorted(),
+		);
+		expect([1, 2, 3, 4].map(pictures)).toEqual([["slash"], ["back", "near"], ["here", "near"], ["asked"]]);
+	});
+
+	it("play, preview and open from that computer, also while it still writes", async () => {
+		const text = [
+			"![clip](C:/v/clip.mp4) ![deck](C:/v/deck.pptx)",
+			"[report](C:\\v\\_out\\report.pdf) and [out](C:/v/out/)",
+		].join("\n\n");
+		const made = mixed([post(1, "win", text), post(2, "owner", "go", [turn("win", "asked")])]);
+		await draw(<BotRoom room={made} />);
+		const writes = { bot: "win", tabId: "a", phase: "writing" as const, at: 0, text: "![now](C:/v/now.png) and" };
+		await live({ room: "r1", reset: true, live: [writes] });
+		await settle();
+		const link = (label: string) => $$("[data-bot-room-post] a").find(entry => entry.textContent === label);
+		await click(link("report"));
+		await settle();
+		expect($("[data-dialog-nofocus] h2")?.textContent).toBe("report.pdf");
+		// The Files panel shows the folder of the tab in front, which is another computer's.
+		expect(button("Open in Files panel")).toBeUndefined();
+		await click(link("out"));
+		await settle();
+		// No Finder here can show a folder there. The toast says so.
+		expect(reads).toContainEqual(["reveal", "C:/v/out/", "~bots:peer-win:win"]);
+		expect(new Set(Object.values(readBy()))).toEqual(new Set(["~bots:peer-win:win"]));
+		expect(Object.keys(readBy())).toEqual(
+			expect.arrayContaining(["C:/v/clip.mp4", "C:/v/deck.pptx", "C:/v/_out/report.pdf", "C:/v/now.png"]),
+		);
+	});
+
+	it("are found in a paired computer's group, and once their bot left it", async () => {
+		const messages = [
+			post(1, "mina", "![own](a.png)"),
+			post(2, "far", "![mini](b.png)"),
+			post(3, "win", "![left](c.png)"),
+			post(4, "nobody", "![gone](d.png)"),
+		];
+		const roster = [
+			{ id: "mina", name: "Mina" },
+			{ id: "far", name: "Far", device: "mini" },
+		];
+		await draw(<BotRoom room={mixed(messages, { device: "mini", members: ["mina", "far"], roster })} />);
+		await settle();
+		expect(readBy()).toEqual({
+			"a.png": "~bots::mina",
+			"b.png": "~bots:mini:far",
+			"c.png": "~bots:peer-win:win",
+			"d.png": "~bots:mini:nobody",
+		});
+	});
+
+	it("wait for a computer that is away, and show once it is back", async () => {
+		const host = (state: string) =>
+			act(async () => useRemoteStore.setState({ state: { hosts: [{ deviceId: "peer-win", state }] } } as never));
+		await host("offline");
+		await draw(<BotRoom room={mixed([post(1, "win", "![shot](C:/a.png)"), post(2, "ada", "![here](/a.png)")])} />);
+		await settle();
+		expect(readBy()).toEqual({ "/a.png": "~bots::ada" });
+		await host("online");
+		await settle();
+		expect(readBy()).toEqual({ "/a.png": "~bots::ada", "C:/a.png": "~bots:peer-win:win" });
+		expect(pictures(1)).toEqual(["shot"]);
+	});
+
+	it("are read the same way by an A2UI surface as by its words", async () => {
+		const parts = [
+			{ component: "Media", url: "C:/Users/admin/shot.png" },
+			{ component: "Media", url: "C:\\Users\\admin\\.momo\\shot.png" },
+			{ component: "Media", url: "file:///C:/Users/admin/clip.mp4" },
+			{ component: "Image", url: "C:\\Users\\admin\\image.png" },
+			{ component: "File", path: "C:/Users/admin/deck.pptx" },
+		].map((part, index) => ({ id: `p${index}`, ...part }));
+		const root = { id: "root", component: "Column", children: parts.map(part => part.id) };
+		const surface = sessionOf([root, ...parts]).surface("s");
+		if (!surface) throw new Error("no surface");
+		await draw(
+			<BotFilesScope bot="win" device="peer-win">
+				<SurfaceView inert={false} surface={surface} />
+			</BotFilesScope>,
+		);
+		await settle();
+		const there = "~bots:peer-win:win";
+		expect(readBy()).toEqual({
+			"C:/Users/admin/shot.png": there,
+			"C:\\Users\\admin\\.momo\\shot.png": there,
+			"C:/Users/admin/clip.mp4": there,
+			"C:\\Users\\admin\\image.png": there,
+			"C:/Users/admin/deck.pptx": there,
+		});
 	});
 });
 

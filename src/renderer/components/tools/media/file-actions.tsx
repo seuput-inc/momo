@@ -11,10 +11,12 @@
  *   computer (the host actions of shim.ts), copy the path. A tab of a computer paired to that computer
  *   (`web-host`) keeps its files there, so the phone saves and copies only.
  * - A file of a bot group's post (`isRoomFilesTab`) is Momo's own copy: no Files panel, no path to copy.
+ * - A file a bot of a group wrote of (`isBotFilesTab`) is where the bot says, on the bot's computer. The Files panel
+ *   shows another tab's folder, so it is not offered.
  */
 import { Copy, Download, ExternalLink, Eye, FolderOpen, type LucideIcon, MoreHorizontal } from "lucide-react";
 import { createContext, useContext } from "react";
-import { isRoomFilesTab, ROOM_FILES_TAB } from "../../../../shared/ipc-types";
+import { filesTabDevice, isBotFilesTab, isRoomFilesTab } from "../../../../shared/ipc-types";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { PLATFORM } from "../../../lib/keymap";
@@ -38,7 +40,7 @@ export function useFileSurface(tabId: string | null): FileSurface {
 		const id = tabId ?? state.activeTabId;
 		return state.tabs.some(tab => tab.id === id && tab.device !== undefined);
 	});
-	const away = remote || (isRoomFilesTab(tabId) && tabId !== ROOM_FILES_TAB);
+	const away = remote || filesTabDevice(tabId) !== undefined;
 	if (webPwa()) return away ? "web-host" : "web";
 	return away ? "remote" : "local";
 }
@@ -100,6 +102,11 @@ export function previewFile(path: string, dir: boolean, line?: number): void {
 	else useUiStore.getState().openFilePreview(path, line ? { line } : undefined);
 }
 
+/** Shows a folder of this computer in Finder/Explorer. One of a paired computer cannot be: the core's refusal says so. */
+export function revealFolder(path: string, tabId: string | null, t: Translate): void {
+	void runNative(t, () => window.omp.system.revealPath(path, tabId ?? undefined));
+}
+
 /** A transcript owns its preview. Explicit menu commands and other surfaces keep the Files panel. */
 export const FileLinkContext = createContext<typeof previewFile | null>(null);
 
@@ -134,7 +141,7 @@ export function fileActionItems(context: FileActionContext): ContextMenuItem[] {
 	const tab = tabId ?? undefined;
 	const ofRoom = isRoomFilesTab(tabId);
 	const items: ContextMenuItem[] = [];
-	if (!ofRoom)
+	if (!ofRoom && !isBotFilesTab(tabId))
 		items.push({
 			id: "open",
 			label: t(dir ? "markdown.path.showInFiles" : "fileCard.preview"),

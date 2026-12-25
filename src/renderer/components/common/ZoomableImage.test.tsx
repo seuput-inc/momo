@@ -531,6 +531,50 @@ describe("ZoomableImage", () => {
 		expect(opened).toEqual(["/tmp/shot.png"]);
 	});
 
+	it("reads, opens and saves each picture of a gallery by its own tab, as a group's bots are on several computers", async () => {
+		const by: string[][] = [];
+		const seen = (method: string, answer: object) => async (path: string, tabId?: string) => {
+			by.push([method, path, tabId ?? "the active tab"]);
+			return answer;
+		};
+		vi.stubGlobal(
+			"Image",
+			class {
+				src = "";
+				decode = async () => {};
+			},
+		);
+		Reflect.set(window, "omp", {
+			fs: {
+				mediaStream: seen("full", { ok: true, url: "momo-media://1", mime: "image/png", size: 1 }),
+				releaseMediaStream: () => {},
+				saveCopy: seen("save", { ok: true, saved: true }),
+			},
+			system: { openPath: seen("open", { ok: true }) },
+		});
+		const picture = (tabId: string) => (
+			<SessionRuntimeProvider runtime={{ tabId, command: vi.fn(), stores: new Map() }}>
+				<ZoomableImage alt={tabId} path="shot.png" reduced src="data:image/png;base64,a" viewport />
+			</SessionRuntimeProvider>
+		);
+		await mount(
+			<div className="omp-transcript-editorial">
+				{picture("~bots::ada")}
+				{picture("~bots:peer-win:win")}
+			</div>,
+		);
+		await click(container.querySelector("[data-zoomable-image]"));
+		await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
+		await click(viewer()?.querySelector('[aria-label="Open in default app"]') ?? null);
+		await click(viewer()?.querySelector('[aria-label="Save image as…"]') ?? null);
+		expect(by).toEqual([
+			["full", "shot.png", "~bots::ada"],
+			["full", "shot.png", "~bots:peer-win:win"],
+			["open", "shot.png", "~bots:peer-win:win"],
+			["save", "shot.png", "~bots:peer-win:win"],
+		]);
+	});
+
 	it("right-click offers open, copy, save and, for an attachment, remove", async () => {
 		const saved: unknown[][] = [];
 		Reflect.set(window, "omp", {

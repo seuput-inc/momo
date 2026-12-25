@@ -37,6 +37,8 @@ export interface GalleryImage {
 	path?: string;
 	/** `src` is a small copy of the file at `path`. */
 	reduced?: boolean;
+	/** The tab the file at `path` is read by: in a bot group's room each picture has its own bot's (`botFilesTab`). */
+	tabId?: string;
 	/** The transcript row the picture sits in, for a gallery opened over the transcript. */
 	rowKey?: string;
 }
@@ -51,11 +53,13 @@ function transcriptGallery(thumb: HTMLButtonElement | null): { items: GalleryIma
 	const items = thumbs.map(button => {
 		const img = button.querySelector("img");
 		const path = button.dataset.galleryPath;
+		const { galleryTab } = button.dataset;
 		const rowKey = button.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
 		return {
 			src: img?.getAttribute("src") ?? "",
 			alt: img?.getAttribute("alt") ?? "",
 			...(path ? { path, reduced: button.dataset.galleryReduced !== undefined } : {}),
+			...(path && galleryTab ? { tabId: galleryTab } : {}),
 			...(rowKey ? { rowKey } : {}),
 		};
 	});
@@ -134,7 +138,7 @@ export function ZoomableImage({
 			const result = await saveImage(image.src, image.alt, {
 				path: workspace ? image.path : undefined,
 				reduced: image.reduced,
-				tabId,
+				tabId: image.tabId ?? tabId,
 				displayed,
 			});
 			if (result.error) toastError({ title: t("image.saveFailed"), error: result.error });
@@ -142,9 +146,9 @@ export function ZoomableImage({
 			toastError({ title: t("image.saveFailed"), error: cause });
 		}
 	};
-	const openInDefaultApp = async (file: string) => {
+	const openInDefaultApp = async (file: string, tab = tabId) => {
 		try {
-			const result = await window.omp.system.openPath(file, tabId ?? undefined);
+			const result = await window.omp.system.openPath(file, tab ?? undefined);
 			if (!result.ok) toastError({ title: t("image.openFailed"), error: result.error });
 		} catch (cause) {
 			toastError({ title: t("image.openFailed"), error: cause });
@@ -202,6 +206,7 @@ export function ZoomableImage({
 				)}
 				data-gallery-path={path}
 				data-gallery-reduced={(path && reduced) || undefined}
+				data-gallery-tab={(path && tabId) || undefined}
 				data-zoomable-image
 				onClick={event => {
 					event.preventDefault();
@@ -239,7 +244,7 @@ export function ZoomableImage({
 					images={images}
 					key={opening.id}
 					onClose={() => setOpen(false)}
-					onOpenDefault={file => void openInDefaultApp(file)}
+					onOpenDefault={image => image.path && void openInDefaultApp(image.path, image.tabId)}
 					onSave={(image, displayed) => void save(image, displayed)}
 					open={open}
 					pane={opening.pane}

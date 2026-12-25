@@ -55,7 +55,7 @@ export interface ImageViewerProps {
 	/** Mouse pan and zoom controls. */
 	viewport: boolean;
 	onSave: (image: GalleryImage, displayed: HTMLImageElement | null | undefined) => void;
-	onOpenDefault: (path: string) => void;
+	onOpenDefault: (image: GalleryImage) => void;
 }
 
 export function ImageViewer({
@@ -87,7 +87,10 @@ export function ImageViewer({
 	);
 	const items = live ?? images;
 	const shown = items[Math.min(index, items.length - 1)] ?? (images[0] as GalleryImage);
-	const full = useFullPicture(open && workspace && shown.reduced ? shown.path : undefined, tabId ?? undefined);
+	const full = useFullPicture(
+		open && workspace && shown.reduced ? shown.path : undefined,
+		shown.tabId ?? tabId ?? undefined,
+	);
 	// The bar names the file when there is one, else the picture's own description.
 	const viewerName = shown.path ? (shown.path.split(/[\\/]/).pop() ?? shown.path) : shown.alt;
 	// Keeps the picture shown when others leave the gallery, and closes the viewer when it is the one that left.
@@ -252,7 +255,7 @@ export function ImageViewer({
 						<IconButton
 							icon={<ExternalLink />}
 							label={t("image.openDefault")}
-							onClick={() => shown.path && onOpenDefault(shown.path)}
+							onClick={() => onOpenDefault(shown)}
 							size="sm"
 						/>
 					)}

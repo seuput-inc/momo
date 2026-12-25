@@ -76,9 +76,28 @@ pub(crate) const ROOMS_TAB: &str = "~rooms";
 /// that computer it is its [`ROOMS_TAB`].
 const HOST_ROOMS_TAB: &str = "~rooms:";
 
-/// Whether `tab` names the groups' files, here or on a paired computer.
-fn rooms_tab(tab: Option<&str>) -> bool {
-    tab.is_some_and(|tab| tab == ROOMS_TAB || tab.starts_with(HOST_ROOMS_TAB))
+/// The files a bot names in what it writes, on the computer the bot is on (`botFilesTab` in `src/shared/ipc-types.ts`):
+/// `~bots:<device>:<bot>`, with no device for a bot of this computer, which is also its name to its own computer. Read
+/// one by one as in a chat in the bot's folder, whatever tab the window shows.
+const BOTS_TAB: &str = "~bots:";
+
+/// The computer (none: this one) and the bot `tab` names, when it names a bot's files.
+fn bots_tab(tab: &str) -> Option<(Option<&str>, &str)> {
+    let (device, bot) = tab.strip_prefix(BOTS_TAB)?.split_once(':')?;
+    (!bot.is_empty()).then(|| (Some(device).filter(|device| !device.is_empty()), bot))
+}
+
+/// The bot of this computer whose files the paired computer's tab `rtab` names. Never one of a third computer.
+pub(crate) fn served_bot(rtab: &str) -> Option<&str> {
+    bots_tab(rtab)
+        .filter(|(device, _)| device.is_none())
+        .map(|(_, bot)| bot)
+}
+
+/// Whether `tab` names files alone, the groups' or a bot's, here or on a paired computer: they are read one by one,
+/// and to everything else it is no workspace.
+fn files_tab(tab: &str) -> bool {
+    tab == ROOMS_TAB || tab.starts_with(HOST_ROOMS_TAB) || tab.starts_with(BOTS_TAB)
 }
 
 /// The paired computer whose groups' files `tab` names, for a caller that may read files at all.
@@ -115,6 +134,9 @@ async fn locate(ctx: &IpcContext, request: &mut Value) -> Result<Result<Workspac
     if let Some(host) = rooms_host(ctx, tab) {
         return Ok(Ok(host));
     }
+    if let Some((device, bot)) = tab.and_then(bots_tab) {
+        return Ok(bot_files(ctx, device, bot));
+    }
     if tab != Some(ROOMS_TAB) {
         return workspace(ctx, tab).await.map(Ok);
     }
@@ -122,6 +144,21 @@ async fn locate(ctx: &IpcContext, request: &mut Value) -> Result<Result<Workspac
         return Ok(Err(workspace::no_workspace()));
     }
     room_file(ctx, request).await
+}
+
+/// Where the files `bot` names are read, for a caller that may read files at all: its folder here, or its computer.
+fn bot_files(ctx: &IpcContext, device: Option<&str>, bot: &str) -> Result<Workspace, Fault> {
+    window_of(ctx).ok_or_else(workspace::no_workspace)?;
+    if let Some(device) = device {
+        return Ok(Workspace::Remote {
+            device: device.to_owned(),
+            tab_id: format!("{BOTS_TAB}:{bot}"),
+        });
+    }
+    let folder = crate::hub::desktop::bots::folder(bot, None);
+    folder
+        .map(|folder| Workspace::Local(Some(folder)))
+        .ok_or_else(workspace::no_workspace)
 }
 
 /// The file `request.path` of a group of this computer, or the caller's own upload ([`locate`]).
@@ -157,17 +194,9 @@ pub(crate) async fn serve_rooms(
     caller: &IpcContext,
     events: crate::server::Events,
 ) -> Result<Value, Fault> {
-    let reads = [
-        workspace::READ_IMAGE,
-        workspace::FILE_PREVIEW,
-        "host.fs.readBinary",
-        "host.fs.readRange",
-        Read::Stat.method(),
-        Read::Text.method(),
-    ];
     let root = if method.starts_with("host.files.") {
         None
-    } else if reads.contains(&method) {
+    } else if reads_one(method) {
         match room_file(caller, &mut params).await? {
             Ok(Workspace::Local(root)) => root,
             Ok(Workspace::Remote { .. }) => return Err(workspace::no_workspace()),
@@ -177,6 +206,37 @@ pub(crate) async fn serve_rooms(
         return Err(workspace::no_workspace());
     };
     serve_peer(method, root, params, link, caller, events).await
+}
+
+/// A paired computer reads a file the bot `bot` of this computer names, as it would in a tab of the bot's chat. Only the
+/// computers the bot takes messages from, and nothing lists, searches, changes or sends a file through it.
+pub(crate) async fn serve_bot(
+    bot: &str,
+    method: &str,
+    params: Value,
+    link: u64,
+    caller: &IpcContext,
+    events: crate::server::Events,
+) -> Result<Value, Fault> {
+    let device = caller.caller.device_id.as_deref();
+    let folder = device
+        .filter(|_| reads_one(method))
+        .and_then(|device| crate::hub::desktop::bots::folder(bot, Some(device)))
+        .ok_or_else(workspace::no_workspace)?;
+    serve_peer(method, Some(folder), params, link, caller, events).await
+}
+
+/// Whether the paired computer's request `method` reads one file.
+fn reads_one(method: &str) -> bool {
+    [
+        workspace::READ_IMAGE,
+        workspace::FILE_PREVIEW,
+        "host.fs.readBinary",
+        "host.fs.readRange",
+        Read::Stat.method(),
+        Read::Text.method(),
+    ]
+    .contains(&method)
 }
 
 /// The answer of the read `method` to a path that is no file of a group.
@@ -223,7 +283,7 @@ async fn own_upload(ctx: &IpcContext, profile: &Path, path: &Value) -> Option<St
 }
 
 pub(super) async fn workspace(ctx: &IpcContext, tab: Option<&str>) -> Result<Workspace, Fault> {
-    let Some(win) = window_of(ctx).filter(|_| !rooms_tab(tab)) else {
+    let Some(win) = window_of(ctx).filter(|_| !tab.is_some_and(files_tab)) else {
         return Ok(Workspace::Local(None));
     };
     if tab == Some("~scratch") {
@@ -374,8 +434,8 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
         Ok((Some(op.failure(fault)), bytes))
     };
     let located = match locate(&ctx, &mut p).await? {
-        // The groups' files are shown one by one with their posts, never listed.
-        Ok(_) if matches!(op, Read::List) && rooms_tab(p["tabId"].as_str()) => {
+        // The groups' and the bots' files are shown one by one with their posts, never listed.
+        Ok(_) if matches!(op, Read::List) && p["tabId"].as_str().is_some_and(files_tab) => {
             return refused(workspace::no_workspace());
         }
         Ok(located) => located,

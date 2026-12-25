@@ -562,6 +562,172 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     assert!(host.rooms().all().is_empty());
 }
 
+/// The files a bot names in a group (`~bots::<id>`) are read on its own computer, by a page there and by a paired
+/// computer it takes messages from, whatever tabs either shows. Nothing is listed or changed through that name.
+#[tokio::test]
+async fn the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_messages_from() {
+    use crate::agentctl::service::desktop::PORT;
+    use crate::fs::workspace::{FILE_PREVIEW, READ_IMAGE};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    // The desktop's pool opens once in a process: this test has its own.
+    const CHILD: &str = "MOMO_TEST_BOT_FILES";
+    let dir = tempfile::tempdir().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "hub::desktop::bots::tests::the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_messages_from",
+            ])
+            .env(CHILD, "1")
+            .env("MOMO_TEST_MOMO_HOME", dir.path())
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && out.contains("1 passed"),
+            "{out}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let _registry = crate::server::registry();
+    let profile = dir.path();
+    let (events, tx, rx) = Events::capture();
+    let mut wire = Loopback::open(profile, events.clone(), web::peer_request).await;
+    let _fixture = sessions::Fixture::new(profile, events.clone(), tx, rx, wire.id);
+    let _tabs = crate::pool::peer::test_owner(events.clone(), profile.to_owned()).await;
+    let files = Files {
+        bots: Some(profile.join("bots.json")),
+        bots_root: Some(profile.join("bots")),
+        items: Some(profile.join("items.json")),
+        ..Default::default()
+    };
+    let port = Port::open(&events, PORT, Default::default()).unwrap();
+    let (caps, tuning) = Default::default();
+    let host = AgentControl::new(port, caps, &files, tuning, system_clock()).unwrap();
+    host.host.port().test_attach(|method, args| {
+        let reply = notify(method, &args);
+        Box::pin(async move { Ok(reply) })
+    });
+    service::test_register(PORT, host.clone());
+    struct Unregister;
+    impl Drop for Unregister {
+        fn drop(&mut self) {
+            if let Ok(c) = service::instance(PORT) {
+                c.host.port().close();
+            }
+            service::test_unregister(PORT);
+        }
+    }
+    let _cleanup = Unregister;
+    let make = json!({"action":"create","name":"Rex"});
+    host.bots_command(make).await.unwrap();
+    let rex = host.bots().all()[0].clone();
+    let reaches = |all: bool| {
+        host.bots()
+            .change(&rex.id, |bot| bot.all_paired = Some(all))
+    };
+    reaches(true);
+
+    // A screenshot the bot took outside its folder, and one in it that a post names by its place there.
+    let shots = profile.join("shots");
+    let folder = Path::new(&rex.folder);
+    fs::create_dir_all(&shots).unwrap();
+    for at in [&shots, folder] {
+        fs::write(at.join("shot.png"), STANDARD.decode(PIXEL).unwrap()).unwrap();
+    }
+    fs::write(folder.join("notes.md"), "kept").unwrap();
+    let whole = shots.join("shot.png").to_string_lossy().into_owned();
+    let paths = [&whole, &whole.replace('\\', "/"), "shot.png"];
+    let tab = format!("~bots::{}", rex.id);
+    let ask = |tab: &str, path: &str| json!({"rtab":tab,"path":path,"offset":0,"length":4});
+    let picture = json!(format!("data:image/png;base64,{PIXEL}"));
+
+    let page = crate::ipc::IpcContext {
+        user_data: Some(profile.to_owned()),
+        caller: serde_json::from_value(json!({"key":"w406","window":406})).unwrap(),
+    };
+    for path in paths {
+        let request = json!({"tabId":tab,"path":path});
+        let here = crate::ipc::test_call(&page, "fs:read-image", request).await;
+        assert_eq!(here["dataUrl"], picture, "{path}: {here}");
+        let there = wire.request(READ_IMAGE, ask(&tab, path)).await;
+        assert_eq!(there["result"]["dataUrl"], picture, "{path}: {there}");
+        for method in [
+            FILE_PREVIEW,
+            "fs.stat",
+            "host.fs.readBinary",
+            "host.fs.readRange",
+        ] {
+            let there = wire.request(method, ask(&tab, path)).await;
+            assert_eq!(there["result"]["ok"], true, "{method} {path}: {there}");
+        }
+    }
+    let text = wire.request("fs.read", ask(&tab, "notes.md")).await;
+    assert_eq!(text["result"]["content"], "kept", "{text}");
+
+    // What a tab of the bot's chat refuses is refused here: out of its folder, and another machine.
+    for (path, code) in [
+        ("../../shots/shot.png", "path_escapes_workspace"),
+        ("//server/share/shot.png", "invalid_path"),
+    ] {
+        for method in [READ_IMAGE, FILE_PREVIEW] {
+            let refused = wire.request(method, ask(&tab, path)).await;
+            assert_eq!(
+                refused["result"]["code"], code,
+                "{method} {path}: {refused}"
+            );
+        }
+    }
+    let write = json!({"op":"write","path":"notes.md","content":"x","overwrite":true});
+    for (method, params) in [
+        ("fs.list", json!({"rtab":tab})),
+        ("fs.search", json!({"rtab":tab,"request":{"query":"kept"}})),
+        ("fs.mutate", json!({"rtab":tab,"mutation":write})),
+        (
+            "host.files.upload",
+            json!({"rtab":tab,"name":"b.txt","dataBase64":"a2VwdA=="}),
+        ),
+        ("tab.start", json!({"rtab":tab})),
+    ] {
+        let refused = wire.request(method, params).await;
+        assert_eq!(
+            refused["error"]["code"], "no_workspace",
+            "{method}: {refused}"
+        );
+    }
+    let listed = crate::ipc::test_call(&page, "fs:list", json!({"tabId":tab})).await;
+    assert_eq!(listed["code"], "no_workspace", "{listed}");
+    let change = json!({"tabId":tab,"mutation":write});
+    let changed = crate::ipc::test_call(&page, "fs:mutate", change).await;
+    assert_eq!(changed["code"], "no_workspace", "{changed}");
+    assert_eq!(fs::read(folder.join("notes.md")).unwrap(), b"kept");
+
+    // Only by the bot's own id, never through this computer to a third one, and only while it takes messages from
+    // the computer that asks. A page here has no such limit.
+    for other in ["~bots::Rex", "~bots::gone", "~bots::", "~bots"] {
+        let refused = wire.request(READ_IMAGE, ask(other, &whole)).await;
+        assert_eq!(refused["ok"], false, "{other}: {refused}");
+    }
+    let third = format!("~bots:third:{}", rex.id);
+    let refused = wire.request(READ_IMAGE, ask(&third, &whole)).await;
+    assert_eq!(refused["error"]["code"], "unknown_tab", "{refused}");
+    reaches(false);
+    let refused = wire.request(READ_IMAGE, ask(&tab, &whole)).await;
+    assert_eq!(refused["error"]["code"], "no_workspace", "{refused}");
+    let peer = wire.peer.clone();
+    host.bots().change(&rex.id, |bot| bot.reach = vec![peer]);
+    let named = wire.request(READ_IMAGE, ask(&tab, &whole)).await;
+    assert_eq!(named["result"]["dataUrl"], picture, "{named}");
+    host.bots().change(&rex.id, |bot| bot.reach.clear());
+    let request = json!({"tabId":tab,"path":whole});
+    let here = crate::ipc::test_call(&page, "fs:read-image", request).await;
+    assert_eq!(here["dataUrl"], picture, "{here}");
+    crate::pool::peer::test_close().await;
+}
+
 #[tokio::test]
 async fn a_leader_here_asked_about_a_paired_bots_question_is_charged_once_and_within_the_limit() {
     let _guard = crate::ipc::TEST_LOCK.lock().await;

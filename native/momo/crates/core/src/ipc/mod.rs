@@ -1440,6 +1440,15 @@ pub(crate) fn test_shell(
     }
 }
 
+/// What the page `ctx` is answered on `channel`.
+#[cfg(test)]
+pub(crate) async fn test_call(ctx: &IpcContext, channel: &str, request: Value) -> Value {
+    let owned = OWNED.iter().find(|owned| owned.channel == channel);
+    let handler = owned.expect("a channel of the core").handler;
+    let answer = handler(ctx.clone(), vec![request]).await;
+    answer.unwrap().unwrap_or_default()
+}
+
 /// Full `IPC_POLICY` map built from `channels.json` for tests that start the core's IPC table via `ipc.start`.
 #[cfg(test)]
 pub(crate) fn test_policy() -> serde_json::Map<String, Value> {

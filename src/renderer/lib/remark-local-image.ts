@@ -1,5 +1,5 @@
 import type { State, Tokenizer } from "micromark-util-types";
-import type { Processor } from "unified";
+import type { Data, Processor } from "unified";
 import { viewerKind } from "../components/panels/viewers/file-kind";
 
 declare module "micromark-util-types" {
@@ -12,6 +12,24 @@ declare module "micromark-util-types" {
 // the unquoted form only for an absolute local image. The inline tokenizer
 // leaves escapes, code, HTML and source offsets to the regular parser.
 const LOCAL_START = /^(?:\/(?![/\\])|[a-z]:[\\/]|file:\/\/\/(?![/\\]))/i;
+
+/**
+ * A Windows path as Windows writes it (`C:\Users\me\.momo\shot.png`). CommonMark reads its `\.`, `\_` or `\-` as an
+ * escape and drops the separator, which names another file. One whose separators are escaped (`C:\\Users`) is read
+ * as Markdown reads it.
+ */
+const WINDOWS_PATH = /^[a-z]:\\(?!\\)/i;
+
+type FromMarkdown = Exclude<NonNullable<Data["fromMarkdownExtensions"]>[number], unknown[]>;
+type Handle = NonNullable<NonNullable<FromMarkdown["exit"]>[string]>;
+
+/** Ends a destination as mdast-util-from-markdown does, but for the separators of a Windows path. */
+const keepSeparators: Handle = function (token) {
+	const written = this.sliceSerialize(token);
+	const url = this.resume();
+	const node = this.stack[this.stack.length - 1];
+	if ("url" in node) node.url = WINDOWS_PATH.test(written) ? written : url;
+};
 
 const tokenize: Tokenizer = (effects, ok, nok) => {
 	let path = "";
@@ -74,6 +92,8 @@ export function remarkLocalImage(this: Processor): void {
 			},
 		},
 		exit: {
+			resourceDestinationString: keepSeparators,
+			definitionDestinationString: keepSeparators,
 			localImageWithSpaces(token) {
 				this.exit(token);
 			},
