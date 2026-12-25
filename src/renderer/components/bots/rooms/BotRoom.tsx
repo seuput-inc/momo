@@ -36,6 +36,10 @@ import { roomAnswering, useRoomAway } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 
 type Translate = ReturnType<typeof useT>;
+type Member = ReturnType<typeof roomMembers>[number];
+
+/** What a member's face is drawn from: its bot, else its id and name when this window lists no such bot. */
+const faceOf = (member: Member | undefined) => member?.bot ?? member;
 
 export function BotRoom({ room }: { room: Room }) {
 	const t = useT();
@@ -150,12 +154,12 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 					) : (
 						<div className="omp-transcript-row flex flex-col gap-5 px-(--sc-column-pad)" ref={posts} role="log">
 							{room.messages.map(message => (
-								<RoomPost device={room.device} key={message.id} members={members} message={message} />
+								<RoomPost device={room.device} key={message.id} members={everyone} message={message} />
 							))}
 							{pending && <OwnerPost pending={{ room, files: pending.files }} text={pending.text} />}
 							{[...open.values()].map(turn => (
 								<RoomWorking
-									bot={members.find(member => member.id === turn.bot)}
+									bot={faceOf(everyone.find(member => member.id === turn.bot))}
 									key={turn.bot}
 									live={live[turn.bot]}
 									onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
@@ -279,11 +283,11 @@ const RoomPost = memo(
 		device,
 	}: {
 		message: RoomMessage;
-		members: readonly Bot[];
+		members: readonly Member[];
 		device: string | undefined;
 	}) {
 		const t = useT();
-		const bot = members.find(member => member.id === message.author);
+		const bot = faceOf(members.find(member => member.id === message.author));
 		const name = (turn: RoomTurn) => members.find(member => member.id === turn.bot)?.name ?? turn.name;
 		const quiet = message.turns.filter(turn => turn.state in TURN_KEY);
 		const owner = message.author === "owner";
@@ -351,7 +355,7 @@ function RoomWorking({
 	onStop,
 }: {
 	turn: RoomTurn;
-	bot: Bot | undefined;
+	bot: ReturnType<typeof faceOf>;
 	live: LiveMember | undefined;
 	run: SessionRun | null;
 	/** Absent while the computer that keeps the group is away. */

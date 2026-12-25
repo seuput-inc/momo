@@ -730,9 +730,12 @@ describe("a paired computer's group", () => {
 	});
 
 	it("is marked read there once its end is on screen, and never by a group that does not say", async () => {
-		const unread = theirs({ messages: [post(1, "far", "Done")], lastSeq: 1, ownerSeen: 0 });
+		const unread = theirs({ messages: [post(1, "ghost", "Done")], lastSeq: 1, ownerSeen: 0 });
 		list(true, [unread]);
 		await draw(<BotRoom room={unread} />);
+		// Its author, a bot no list here has, is named and has its face.
+		expect($('[data-bot-room-post="1"]')?.textContent).toContain("Ghost");
+		expect($('[data-bot-room-post="1"] [data-bot-avatar]')).not.toBeNull();
 		expect(requests()).toEqual([{ action: "roomSeen", id: "r1", device: "mini", seq: 1 }]);
 		command.mockClear();
 		await draw(<BotRoom key="old" room={theirs({ messages: [post(1, "far", "Done")], lastSeq: 1 })} />);
