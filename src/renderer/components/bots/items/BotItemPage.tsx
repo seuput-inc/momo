@@ -6,16 +6,17 @@
  *
  * - Top: Back to the list, "i / n" and the previous and next item in the list's order (keys `botItem.back`,
  *   `botItem.previous`, `botItem.next`, rebindable in Settings › Keyboard, only while focus is in the page).
- * - Header: `#n` and title, its status menu (Waiting asks what it waits on; again on a Waiting item it edits that;
- *   the snooze presets while it is open), its links (sessions with their state, PRs with the newer of this page's read
+ * - Header: `#n` and title, its status, its links (sessions with their state, PRs with the newer of this page's read
  *   and the PR center's, CI only on open or draft ones, addresses, files) and, while the question is off screen,
- *   Reply ↑/↓. A snoozed item says until when, with Unsnooze. Then its description, close note, chat and Done means.
+ *   Reply ↑/↓. A snoozed item says until when. Then its description, close note, chat and Done means.
  * - Activity: comments as cards (the bot's as Markdown, the owner's as typed), one muted line for everything else
  *   (made, edited with before and after, status with its note, reopened, linked, snoozed, back early, a linked
  *   session's report), the open question as a card whose quick replies answer several questions at once, and a
  *   Waiting card last while it waits.
- * - The comment box: a reply to the open question names it ("Replying to: …", hideable); sent at once with a
- *   request id, so a resend never posts twice (`item-store.ts`).
+ * - The answer box, only while a question waits: it names the question ("Replying to: …"); sent at once with a request
+ *   id, so a resend never posts twice (`item-store.ts`).
+ *
+ * The bot keeps the item: its owner answers the question and changes nothing else here.
  */
 import {
 	AlarmClock,
@@ -39,7 +40,6 @@ import {
 	Play,
 	Plus,
 	Send,
-	X,
 } from "lucide-react";
 import {
 	type KeyboardEvent,
@@ -52,7 +52,14 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { Bot, Item, ItemEvent, ItemLink, ItemQuestion } from "../../../../shared/bots";
+import {
+	type Bot,
+	ITEM_STATUSES,
+	type Item,
+	type ItemEvent,
+	type ItemLink,
+	type ItemQuestion,
+} from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { sameSessionPath } from "../../../../shared/session-path-match";
 import { cx, formatClock, formatTimeAgo } from "../../../lib/format";
@@ -64,11 +71,9 @@ import { openExternal } from "../../../lib/open-external";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
-import { Button, Card, IconButton, LinkButton, MenuButton, PathText, StatusDot, TextArea } from "../../common";
+import { Button, Card, IconButton, LinkButton, PathText, StatusDot, TextArea } from "../../common";
 import { openBotChat } from "../bot-launch";
 import { botChatHome, itemWorkerIndex } from "../bot-view";
-import { formatSnooze } from "./BotItemDialogs";
-import { moveMenu, useItemMoves } from "./BotItems";
 import { heldAnswers, holdAnswers } from "./held-answers";
 import { AnswerSendButton, ItemAnswerEditor } from "./ItemAnswerEditor";
 import { ItemReviewBadge, ItemStatusIcon, itemIndicator, statusName } from "./ItemStatusIcon";
@@ -76,11 +81,11 @@ import {
 	answersText,
 	type DecisionAnswer,
 	decisionsOf,
+	formatSnooze,
 	isClosed,
 	isCommentEvent,
 	isReopen,
 	isSnoozed,
-	PICKER_STATUSES,
 	questionLine,
 } from "./item-model";
 import { itemPlace } from "./item-place";
@@ -154,7 +159,6 @@ export function BotItemPage({
 }) {
 	const t = useT();
 	const overrides = useUiStore(s => s.keymapOverrides);
-	const moves = useItemMoves();
 	const root = useRef<HTMLDivElement>(null);
 	const questionRef = useRef<HTMLDivElement | null>(null);
 	// The card the open question draws in: watched as mounted, since it moves (and remounts) from the listed row's place
@@ -259,23 +263,15 @@ export function BotItemPage({
 				})}
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto" ref={viewport}>
-				<div className="flex flex-col gap-3 px-4 pt-3">
+				<div className="flex flex-col gap-2 px-4 pt-2">
 					<h2 className="text-sc-md font-semibold" title={item.title}>
 						<span className="tabular-nums text-(--sc-text-subtle)">#{item.number}</span> {item.title}
 					</h2>
 					<div className="flex min-w-0 flex-wrap items-center gap-1">
-						<MenuButton
-							items={moveMenu([item], moves, t, item.status)}
-							aria-description={indicator.label}
-							label={t("bots.items.view.statusLabel")}
-							size="sm"
-							variant="ghost"
-						>
-							<span className="flex items-center gap-1.5" data-bot-item-status={item.status}>
-								<ItemStatusIcon live={indicator.live} status={indicator.status} />
-								{indicator.badge ? <ItemReviewBadge label={indicator.badge} /> : indicator.label}
-							</span>
-						</MenuButton>
+						<span className="mr-1 flex items-center gap-1.5 text-sc-sm" data-bot-item-status={item.status}>
+							<ItemStatusIcon live={indicator.live} status={indicator.status} />
+							{indicator.badge ? <ItemReviewBadge label={indicator.badge} /> : indicator.label}
+						</span>
 						{"events" in item &&
 							item.links.map(link => (
 								<LinkChip key={`${link.kind}:${link.ref}`} link={link} device={item.device} />
@@ -294,15 +290,7 @@ export function BotItemPage({
 						)}
 					</div>
 					{item.snoozedUntil && isSnoozed(item, now) && (
-						<Notice
-							action={
-								<Button onClick={() => moves.snooze([item], null)} size="sm" variant="secondary">
-									{t("bots.items.snooze.unsnooze")}
-								</Button>
-							}
-							alarm
-							hook="snoozed"
-						>
+						<Notice alarm hook="snoozed">
 							{t("bots.items.snooze.until", { when: formatSnooze(Date.parse(item.snoozedUntil), now) })}
 						</Notice>
 					)}
@@ -359,8 +347,8 @@ export function BotItemPage({
 						<ItemArtifacts item={item} />
 					</Suspense>
 				)}
-				<section aria-label={t("bots.items.view.activity")} className="mt-4 px-4 pb-4" data-bot-item-activity>
-					<h3 className="mb-2 text-sc-sm font-medium text-(--sc-text-muted)">{t("bots.items.view.activity")}</h3>
+				<section aria-label={t("bots.items.view.activity")} className="mt-3 px-4 pb-3" data-bot-item-activity>
+					<h3 className="mb-1 text-sc-sm font-medium text-(--sc-text-muted)">{t("bots.items.view.activity")}</h3>
 					{failure}
 					{earlier && (
 						<Button
@@ -380,11 +368,10 @@ export function BotItemPage({
 							{t("fileViewer.loadMore")}
 						</Button>
 					)}
-					<Activity bot={bot} item={item} asks={asks} hasEarlier={!!earlier} questionRef={questionCardRef} t={t} />
+					<Activity bot={bot} item={item} asks={asks} questionRef={questionCardRef} t={t} />
 				</section>
 			</div>
-			<CommentBox bot={bot} boxRef={boxRef} item={item} question={question} t={t} />
-			{moves.dialog}
+			{question && <AnswerBox bot={bot} boxRef={boxRef} item={item} question={question} t={t} />}
 		</div>
 	);
 }
@@ -423,17 +410,7 @@ function ItemChecks({ item, current }: { item: Item; current: boolean }) {
 }
 
 /** A line under the header saying when the item comes back or what it waits for (`alarm`: a clock before it). */
-function Notice({
-	hook,
-	alarm = false,
-	action,
-	children,
-}: {
-	hook: string;
-	alarm?: boolean;
-	action?: ReactNode;
-	children: ReactNode;
-}) {
+function Notice({ hook, alarm = false, children }: { hook: string; alarm?: boolean; children: ReactNode }) {
 	return (
 		<div
 			className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)"
@@ -441,7 +418,6 @@ function Notice({
 		>
 			{alarm && <AlarmClock aria-hidden className="size-(--sc-icon-sm)" />}
 			<span className="flex-1">{children}</span>
-			{action}
 		</div>
 	);
 }
@@ -559,21 +535,18 @@ function Activity({
 	bot,
 	item,
 	asks,
-	hasEarlier,
 	questionRef,
 	t,
 }: {
 	bot: Bot;
 	item: ListedItem;
 	asks?: ReadonlyMap<number, ItemEvent>;
-	hasEarlier: boolean;
 	questionRef: React.Ref<HTMLDivElement>;
 	t: T;
 }) {
 	const pending = useItemsUi(s => s.pending[itemUiKey(item)]);
 	const question = item.status === "needs_you" ? item.question : undefined;
 	const events = "events" in item ? item.events : undefined;
-	const comments = events?.some(isCommentEvent) || (pending?.length ?? 0) > 0;
 	return (
 		<div className="flex flex-col gap-1.5" data-item-events>
 			{events?.map(event =>
@@ -627,9 +600,6 @@ function Activity({
 			{pending?.map(entry => (
 				<PendingCard entry={entry} item={item} key={entry.requestId} t={t} />
 			))}
-			{events && !hasEarlier && !comments && !question && (
-				<p className="text-sc-md text-(--sc-text-muted)">{t("bots.items.activity.noComments")}</p>
-			)}
 		</div>
 	);
 }
@@ -724,9 +694,7 @@ function EventLine({ event, device, t }: { event: ItemEvent; device?: string; t:
 		}
 		case "status": {
 			const to = event.text ?? "";
-			icon = PICKER_STATUSES.includes(to as Item["status"]) ? (
-				<ItemStatusIcon status={to as Item["status"]} />
-			) : null;
+			icon = ITEM_STATUSES.includes(to as Item["status"]) ? <ItemStatusIcon status={to as Item["status"]} /> : null;
 			const said =
 				to === "done"
 					? t("bots.items.activity.closed", { by })
@@ -855,8 +823,8 @@ function QuestionCard({
 	);
 }
 
-/** The comment box: words for the bot, or the answer to its open question, which it names above the text. */
-function CommentBox({
+/** The owner's own words as the answer to the open question, which it names above the text. */
+function AnswerBox({
 	bot,
 	item,
 	question,
@@ -865,25 +833,22 @@ function CommentBox({
 }: {
 	bot: Bot;
 	item: ListedItem;
-	question: ItemQuestion | undefined;
+	question: ItemQuestion;
 	boxRef: React.RefObject<HTMLTextAreaElement | null>;
 	t: T;
 }) {
 	const key = itemUiKey(item);
 	const draft = useItemsUi(s => s.drafts[key] ?? "");
-	const [hidden, setHidden] = useState<number | null>(null);
-	const replying = question && hidden !== question.id ? question : undefined;
 	const send = () => {
 		const text = draft.trim();
 		if (!text) return;
-		// Words typed while a question waits answer it; with the mark hidden they are a comment of their own.
-		sendComment(item, text, replying ? replying.id : undefined);
+		sendComment(item, text, question.id);
 		setDraft(key, "");
 	};
-	const line = replying ? questionLine(replying.decisions?.[0]?.question ?? replying.text) : "";
+	const line = questionLine(question.decisions?.[0]?.question ?? question.text);
 	return (
-		<div className="border-t border-(--sc-line) px-3 py-2" data-bot-item-comment-box>
-			{replying && line && (
+		<div className="border-t border-(--sc-line) px-3 py-2" data-bot-item-answer-box>
+			{line && (
 				<div
 					className="mb-1 flex min-w-0 items-center gap-1 text-sc-xs text-(--sc-text-muted)"
 					data-bot-item-replying
@@ -892,18 +857,12 @@ function CommentBox({
 					<span className="min-w-0 flex-1 truncate">
 						{t("bots.items.comment.replyingTo")} <span className="text-(--sc-text)">{line}</span>
 					</span>
-					<IconButton
-						icon={<X />}
-						label={t("bots.items.comment.hideReplyingTo")}
-						onClick={() => setHidden(replying.id ?? 0)}
-						size="sm"
-					/>
 				</div>
 			)}
 			<div className="flex items-end gap-2">
 				<div className="min-w-0 flex-1">
 					<TextArea
-						aria-label={t("bots.items.comment.label")}
+						aria-label={t("inbox.writeAnswer")}
 						autoGrow
 						className="w-full"
 						maxLength={8000}
@@ -916,11 +875,9 @@ function CommentBox({
 							}
 						}}
 						placeholder={
-							replying
-								? replying.options.length > 0 || replying.decisions?.length
-									? t("bots.items.comment.replyOrPick")
-									: t("bots.items.comment.replyTo", { name: bot.name })
-								: t("bots.items.comment.add")
+							question.options.length > 0 || question.decisions?.length
+								? t("bots.items.comment.replyOrPick")
+								: t("bots.items.comment.replyTo", { name: bot.name })
 						}
 						ref={boxRef}
 						rows={1}

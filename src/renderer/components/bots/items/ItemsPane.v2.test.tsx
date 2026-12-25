@@ -264,9 +264,7 @@ it("requests no history for the list, and only newer events while the inspector 
 	]);
 	expect(document.querySelector('[data-bot-item-comment="52"]')?.textContent).toContain("Original question");
 	expect(document.querySelector('[data-bot-item-comment="1"]')).toBeNull();
-	const box = document.querySelector("[data-bot-item-comment-box] textarea");
 	await act(async () => {
-		setDraft(itemUiKey({ ...item, device: "desk" }), "Still writing");
 		item.events.push({ id: 53, actor: "bot", kind: "commented", text: "New event", at });
 		item.version++;
 		publish();
@@ -280,8 +278,6 @@ it("requests no history for the list, and only newer events while the inspector 
 		afterEvent: 52,
 	});
 	expect(document.querySelector('[data-bot-item-comment="53"]')?.textContent).toContain("New event");
-	expect(document.querySelector("[data-bot-item-comment-box] textarea")).toBe(box);
-	expect((box as HTMLTextAreaElement).value).toBe("Still writing");
 	await click("[data-bot-item-activity] button");
 	expect(itemsV2).toHaveBeenLastCalledWith("desk", {
 		protocol: 2,
@@ -300,6 +296,100 @@ it("requests no history for the list, and only newer events while the inspector 
 		publish();
 	});
 	expect(itemsV2).not.toHaveBeenCalled();
+});
+
+/** What a control says of itself, for finding one that would change an item. */
+const controls = () => [
+	...document.querySelectorAll("button, input, textarea, select, [role=checkbox], [role=menuitem], [draggable=true]"),
+];
+const named = (node: Element) => node.getAttribute("aria-label") ?? node.textContent ?? "";
+
+it("lists every group with nothing to check, move, close, snooze or add: a row only opens its item", async () => {
+	const statuses = ["needs_you", "working", "waiting", "planned", "planned", "planned"] as const;
+	const items: Item[] = statuses.map((status, index) => ({
+		...item,
+		id: `row-${index}`,
+		number: index + 1,
+		status,
+		...(index === 4 && { snoozedUntil: "2999-01-01T00:00:00Z" }),
+		...(index === 5 && { stale: true }),
+	}));
+	useBotsStore.setState({ live: false, state: { bots: [bot], items } });
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<ItemsPane bots={[bot]} owner={bot.id} group={false} />
+			</I18nProvider>,
+		),
+	);
+	for (const folded of document.querySelectorAll<HTMLElement>('[data-bot-items-group] [aria-expanded="false"]'))
+		await act(async () => folded.click());
+	expect(document.querySelectorAll("[data-bot-item]")).toHaveLength(items.length);
+	for (const row of document.querySelectorAll("[data-bot-item]")) {
+		expect(row.querySelectorAll("button, input, [role=checkbox], [draggable=true]")).toHaveLength(1);
+		expect(row.querySelector("[data-item-glyph]")?.closest('[class*="hover"][class*="hidden"]')).toBeNull();
+	}
+	// Beside the rows: the filter and each group's fold.
+	const others = controls().filter(node => !node.closest("[data-bot-item]"));
+	expect(others.map(named).filter(name => name !== "Filter")).toEqual([
+		"Needs you1",
+		"Working1",
+		"Waiting1",
+		"Planned1",
+		"Snoozed1",
+		"Stale1",
+	]);
+});
+
+it("shows an item without a control that edits it, in any status and with no question to answer", async () => {
+	for (const patch of [
+		{ status: "needs_you" },
+		{ status: "working" },
+		{ status: "waiting", wait: { text: "Vendor", at } },
+		{ status: "planned", snoozedUntil: "2999-01-01T00:00:00Z", after: "x", afterNumber: 3 },
+		{ status: "done", closedAt: at },
+		{ status: "canceled", closedAt: at },
+	] satisfies Partial<Item>[]) {
+		const shown = { ...item, description: "Words", doneMeans: "Checks pass", ...patch };
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotItemPage bot={bot} item={shown} onBack={() => {}} onStep={() => {}} order={["b\0i"]} />
+				</I18nProvider>,
+			),
+		);
+		expect(document.querySelector("[data-bot-item-status]")?.closest("button")).toBeNull();
+		expect(controls().map(named)).toEqual(["Items", "Previous item", "Next item", "Courier Home chat"]);
+	}
+});
+
+it("keeps the answer box, with the words written in it, only while the bot's question waits", async () => {
+	const command = vi.fn(async () => useBotsStore.getState().state);
+	useBotsStore.setState({ command });
+	const question = { id: 1, text: "Which region?", options: ["eu", "us"] };
+	const show = (patch: Partial<Item>) =>
+		act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotItemPage bot={bot} item={{ ...item, ...patch }} onBack={() => {}} onStep={() => {}} order={[]} />
+				</I18nProvider>,
+			),
+		);
+	await show({ status: "needs_you", question });
+	const box = document.querySelector<HTMLTextAreaElement>("[data-bot-item-answer-box] textarea");
+	await act(async () => setDraft(itemUiKey(item), "ap, near the vendor"));
+	await show({ status: "needs_you", question, version: 2 });
+	expect(document.querySelector("[data-bot-item-answer-box] textarea")).toBe(box);
+	expect(box?.value).toBe("ap, near the vendor");
+	await click("[data-bot-item-answer-box] button");
+	expect(command).toHaveBeenLastCalledWith(
+		expect.objectContaining({ action: "item", id: "i", answer: { question: 1, text: "ap, near the vendor" } }),
+	);
+	await show({ status: "working" });
+	expect(document.querySelector("[data-bot-item-answer-box]")).toBeNull();
+	await show({ status: "needs_you", question: { ...question, id: 2 } });
+	await click('[data-bot-item-question="2"] [data-choice="us"]');
+	expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ answer: { question: 2, text: "us" } }));
 });
 
 it("reports a stalled peer cursor without duplicating the last visible page", async () => {

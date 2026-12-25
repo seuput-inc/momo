@@ -2888,7 +2888,7 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "bot-item",
 		area: "B",
-		title: "A bot's item page: back and step, status and links, its description, Done means, activity and the comment box",
+		title: "A bot's item page: back and step, status and links, its description, Done means and activity",
 		open: async (page, look) => {
 			await openParityItems(page, look);
 			await page.locator("[data-bot-item-open]:visible").first().click();

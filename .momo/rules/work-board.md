@@ -15,6 +15,8 @@ globs:
   - "src/renderer/lib/question-inbox.ts"
   - "src/renderer/hooks/use-question-inbox.ts"
   - "src/renderer/components/bots/QuestionInbox.tsx"
+  - "src/renderer/components/bots/items/**"
+  - "src/renderer/components/bots/rooms/RoomItems.tsx"
   - "src/renderer/web/chrome.ts"
 ---
 ## Panels, sidebar and work views
@@ -33,6 +35,14 @@ The Questions destination and its badge use the same live question rows as the s
 - Pinned by `BotInspectorHome.test.tsx`, `SessionQuestionsCard.test.tsx`, `WorkBoard.test.tsx` and `e2e/question-inbox.e2e.ts`; the harness's `?quiet=bot-ask` draws a bot chat with one question.
 
 A blocking request appears on its tab's board and folded strip without waiting for the host to report it. The inbox counts the same request once. When the host reports the same request ID for that device and session, the local card supplies the label and receives focus. Sign-in prompts stay out of these views.
+
+### The board is the bot's
+
+**A bot keeps its board; a person reads it** (the owner's rule, 25 Dec 2026, #1032: "보드는 봇이 알아서 완벽하게 관리하는 것이고, 사람은 보드 항목을 직접 수정·선택·삭제할 수 없어야 한다"). A bot's Items list (`bots/items/BotItems.tsx`), its Home, a group's list (`rooms/RoomItems.tsx`) and the item page (`BotItemPage.tsx`), on every width and for a paired computer's bot, have no control that adds, checks, edits, moves, drags, snoozes, closes, cancels, reopens or comments on an item. A row's status mark stays a mark under the pointer. No line explains this in the interface.
+- **What a person does there**: reads, filters and steps through items, opens what one links (session, PR, address, file, chat), opens or stops its worker's session, fetches or revokes a paired worker's result file (remote-devices), and **answers the bot's question**: its quick replies, each question's own box and the answer box under the page (`data-bot-item-answer-box`), which is there only while a question waits. An answer that did not arrive keeps Retry and Discard.
+- The interface sends only that answer and `itemsOpened`. The core's `item` and `itemBatch` commands (control-tools › Items) keep the whole contract, since `momo_item` shares its store and an older paired computer may still send a move.
+- The board of all sessions (All sessions, below) lists sessions, not items: its cards open and close tabs, and nothing there drags between lanes.
+- Pinned by `ItemsPane.v2.test.tsx` ("nothing to check, move, close, snooze or add", "without a control that edits it", "keeps the answer box") and `e2e/bot-board-read-only.e2e.ts` (desktop and phone, under the pointer; `MOMO_BOT_BOARD_SHOTS=<dir>` keeps the pictures).
 
 ### Work board and work card
 

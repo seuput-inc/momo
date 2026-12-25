@@ -7,13 +7,12 @@
  *   time has not come; Stale is the core's read (`Item.stale`). Rows changed by anyone but the owner since the tab was
  *   last opened come first (the unseen mark), then the latest activity; Snoozed soonest back first.
  * - The walk is the list's order, group by group: the item page's previous and next.
- * - Snooze presets resolve in this device's own time zone: Later today (6 PM, or three hours out after 5 PM),
- *   Tomorrow and Monday at 9 AM, and the picker's In a week.
  * - Several questions asked at once are answered in one comment, a line `Question → answer` each.
  */
 import type { Item, ItemDecision, ItemEvent, ItemQuestion, ItemStatus } from "../../../../shared/bots";
 import { activityAt, othersLast } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
+import { uiLocale } from "../../../lib/format";
 
 export const ITEM_GROUPS = ["needs_you", "working", "waiting", "planned", "snoozed", "stale", "closed"] as const;
 export type ItemGroupId = (typeof ITEM_GROUPS)[number];
@@ -30,16 +29,6 @@ export const GROUP_FOLDED: Record<ItemGroupId, boolean> = {
 };
 /** Rows a group shows before "Show N more". */
 export const GROUP_ROWS = 5;
-
-/** What the status menus offer, in order. */
-export const PICKER_STATUSES: readonly ItemStatus[] = [
-	"planned",
-	"working",
-	"waiting",
-	"needs_you",
-	"done",
-	"canceled",
-];
 
 export function isClosed(status: ItemStatus): boolean {
 	return status === "done" || status === "canceled";
@@ -113,80 +102,16 @@ export function stepFrom(order: readonly string[], id: string, direction: 1 | -1
 
 // ---- Snooze ------------------------------------------------------------------------------------------------------
 
-export type SnoozePresetId = "later" | "tomorrow" | "monday" | "week";
-export interface SnoozePreset {
-	id: SnoozePresetId;
-	at: number;
-	/** Later today in the evening reads "In 3 hours". */
-	inHours?: number;
-}
-
-/** The latest a snooze may reach, so a slip of the hand cannot hide an item for years. */
-export const SNOOZE_MAX_MS = 366 * 24 * 60 * 60_000;
-export const SNOOZE_SLOT_MINUTES = 15;
-const MORNING = 9;
-const EVENING = 18;
-const LATER_CUTOFF = 17;
-const LATER_HOURS = 3;
-
-function atHour(day: Date, hour: number): number {
-	const time = new Date(day);
-	time.setHours(hour, 0, 0, 0);
-	return time.getTime();
-}
-
-/** Later today, Tomorrow 9 AM and Monday 9 AM (next Monday on a Monday); `picker` adds In a week. */
-export function snoozePresets(now: number, picker = false): SnoozePreset[] {
-	const today = new Date(now);
-	const later: SnoozePreset =
-		today.getHours() < LATER_CUTOFF
-			? { id: "later", at: atHour(today, EVENING) }
-			: {
-					id: "later",
-					at: atHour(today, today.getHours() + LATER_HOURS + (today.getMinutes() > 0 ? 1 : 0)),
-					inHours: LATER_HOURS,
-				};
-	const tomorrow = new Date(today);
-	tomorrow.setDate(today.getDate() + 1);
-	const monday = new Date(today);
-	monday.setDate(today.getDate() + ((8 - today.getDay()) % 7 || 7));
-	const presets: SnoozePreset[] = [
-		later,
-		{ id: "tomorrow", at: atHour(tomorrow, MORNING) },
-		{ id: "monday", at: atHour(monday, MORNING) },
-	];
-	if (!picker) return presets;
-	const week = new Date(today);
-	week.setDate(today.getDate() + 7);
-	const inAWeek = atHour(week, MORNING);
-	// On a Monday both land on next Monday: only In a week stays.
-	return [...presets.filter(preset => preset.at !== inAWeek), { id: "week", at: inAWeek }];
-}
-
-/** `minutes` past local midnight of `day`. */
-export function snoozeAt(day: Date, minutes: number): number {
-	return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, minutes).getTime();
-}
-
-/** The quarter hours of `day` still ahead of `now` and within the cap; a DST gap's hour has none. */
-export function snoozeSlots(day: Date, now: number): number[] {
-	const slots: number[] = [];
-	for (let minutes = 0; minutes < 24 * 60; minutes += SNOOZE_SLOT_MINUTES) {
-		const until = snoozeAt(day, minutes);
-		const wall = new Date(until);
-		if (until > now && until <= now + SNOOZE_MAX_MS && wall.getHours() * 60 + wall.getMinutes() === minutes)
-			slots.push(minutes);
-	}
-	return slots;
-}
-
-/** How a wake time reads: the time today, the weekday within the week, else the date. */
-export function snoozeTimeFormat(until: number, now: number): Intl.DateTimeFormatOptions {
+/** How a wake time reads: "6:00 PM" today, "Thu 9:00 AM" within the week, else "Nov 30, 9:00 AM". */
+export function formatSnooze(until: number, now: number): string {
 	const time = { hour: "numeric", minute: "2-digit" } as const;
-	if (new Date(until).toDateString() === new Date(now).toDateString()) return time;
-	return until - now < 6 * 24 * 60 * 60_000
-		? { weekday: "short", ...time }
-		: { month: "short", day: "numeric", ...time };
+	const today = new Date(until).toDateString() === new Date(now).toDateString();
+	const format: Intl.DateTimeFormatOptions = today
+		? time
+		: until - now < 6 * 24 * 60 * 60_000
+			? { weekday: "short", ...time }
+			: { month: "short", day: "numeric", ...time };
+	return new Intl.DateTimeFormat(uiLocale(), format).format(until);
 }
 
 // ---- Questions ---------------------------------------------------------------------------------------------------

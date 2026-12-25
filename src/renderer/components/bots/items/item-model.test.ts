@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { Item, ItemEvent } from "../../../../shared/bots";
 import {
 	answersText,
+	formatSnooze,
 	groupItems,
 	isUnseen,
-	snoozePresets,
 	stepFrom,
 	togglePick,
 	walkOrder,
@@ -125,25 +125,11 @@ describe("togglePick and writeAnswer", () => {
 	});
 });
 
-describe("snoozePresets", () => {
-	it("reads this device's clock: this evening, tomorrow 9 AM, next Monday 9 AM, and In a week in the picker", () => {
-		const [later, tomorrow, monday, week] = snoozePresets(NOW, true);
-		expect(new Date(later.at).getHours()).toBe(18);
-		expect(new Date(tomorrow.at).getDate()).toBe(26);
-		expect(new Date(monday.at).getDay()).toBe(1);
-		expect(new Date(monday.at).getDate()).toBe(30);
-		expect(new Date(week.at).getDate()).toBe(2);
-	});
-
-	it("after 5 PM, Later today is three hours out, rounded up to the hour", () => {
-		const evening = new Date(2026, 10, 25, 17, 20).getTime();
-		const [later] = snoozePresets(evening);
-		expect(later.inHours).toBe(3);
-		expect(new Date(later.at).getHours()).toBe(21);
-	});
-
-	it("on a Monday, next Monday and In a week are one preset", () => {
-		const monday = new Date(2026, 10, 30, 10).getTime();
-		expect(snoozePresets(monday, true).map(preset => preset.id)).toEqual(["later", "tomorrow", "week"]);
+describe("formatSnooze", () => {
+	it("says the time today, the weekday within the week, else the date", () => {
+		const at = (day: number) => new Date(2026, 10, day, 18).getTime();
+		expect(formatSnooze(at(25), NOW)).toMatch(/^6:00\sPM$/);
+		expect(formatSnooze(at(27), NOW)).toMatch(/^Fri 6:00\sPM$/);
+		expect(formatSnooze(new Date(2026, 11, 20, 18).getTime(), NOW)).toMatch(/^Dec 20, 6:00\sPM$/);
 	});
 });
