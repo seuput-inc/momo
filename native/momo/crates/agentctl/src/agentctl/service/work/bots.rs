@@ -64,8 +64,10 @@ pub const BOT_HOST_MCP_ENV: &str = "MOMO_BOT_HOST_MCP";
 /// core checks and writes (`bot_memory.rs`: the topic files and the archive first, then MEMORY.md; the history row the
 /// bot page reviews and undoes), never the files edited by the model. It asks for no copy of anything.
 pub(crate) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing and keep one of them word for word ({\"op\":\"merge\",\"lines\":[...],\"keep\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Your owner's rules and undated lines stay as they are, and no change writes new words. Momo writes every file and lists the changes for your owner. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
+/// How `bots_from` ends its refusal of an action it does not know or allow. Released hosts say it: never change it.
+const REFUSED_HERE: &str = " the bots of this computer.";
 /// What a paired device may ask of this computer's bots (`bots_from`).
-const FROM_DEVICE: [&str; 14] = [
+const FROM_DEVICE: [&str; 18] = [
     "get",
     "create",
     "createFolder",
@@ -80,13 +82,24 @@ const FROM_DEVICE: [&str; 14] = [
     "memoryHistory",
     "learning",
     "stopWorker",
+    "handTo",
+    "connect",
+    "disconnect",
+    "importSources",
 ];
 
 /// A paired bot command that returns its own payload instead of a new roster.
 fn direct_bot_answer(action: &str) -> bool {
     matches!(
         action,
-        "file" | "memoryHistory" | "learning" | "deletePreview" | "createFolder" | "homeChat"
+        "file"
+            | "memoryHistory"
+            | "learning"
+            | "deletePreview"
+            | "createFolder"
+            | "homeChat"
+            | "importSources"
+            | "packageExport"
     )
 }
 
@@ -2228,18 +2241,23 @@ impl AgentControl {
                 _ => fail("Select a connected computer."),
             };
         }
+        if let Some(answer) = self.package_command_across(&mut request).await? {
+            return Ok(answer);
+        }
         match self.bots_owner(&request) {
             Some(device) => self.bots_command_on(&device, request).await,
             None => self.own_bots_command(request, None).await,
         }
     }
 
-    /// The paired host whose bot (`update`, `delete`, `itemsOpened`, `file`, `stopWorker`) or item (`item`) the request names, when
-    /// it is not this computer's.
-    fn bots_owner(&self, request: &Value) -> Option<String> {
+    /// The paired host whose bot (`update`, `delete`, `itemsOpened`, `file`, `connect`, …) or item (`item`) the request
+    /// names, when it is not this computer's.
+    pub(super) fn bots_owner(&self, request: &Value) -> Option<String> {
         let kind = match request.get("action").and_then(Value::as_str)? {
             "update" | "deletePreview" | "delete" | "itemsOpened" | "file" | "memoryHistory"
-            | "stopWorker" => Kind::Bots,
+            | "stopWorker" | "kickoff" | "handTo" | "connect" | "disconnect" | "export" => {
+                Kind::Bots
+            }
             "item" => Kind::Items,
             _ => return None,
         };
@@ -2262,7 +2280,7 @@ impl AgentControl {
 
     /// The owner's change to a bot of paired host `device`: that host makes it (`host.bots.command`) and answers its
     /// copy after it, which replaces the one held here. Refused at once while the host is offline.
-    async fn bots_command_on(&self, device: &str, request: Value) -> R<Value> {
+    pub(super) async fn bots_command_on(&self, device: &str, request: Value) -> R<Value> {
         let (name, online) = self.across().copies.host(device).map_or_else(
             || (device.to_owned(), false),
             |copy| (copy.name.clone(), copy.online),
@@ -2273,7 +2291,15 @@ impl AgentControl {
             ));
         }
         let direct = direct_bot_answer(request["action"].as_str().unwrap_or_default());
-        let answer = self.host.bots_on(device, &request).await?;
+        let answer = match self.host.bots_on(device, &request).await {
+            // How a host whose Momo predates the action words it (`bots_from`).
+            Err(error) if error.message().ends_with(REFUSED_HERE) => {
+                return fail(format!(
+                    "{name} does not allow this yet. Update Momo on it, then try again."
+                ));
+            }
+            answer => answer?,
+        };
         if direct {
             return Ok(answer);
         }
@@ -2318,8 +2344,9 @@ impl AgentControl {
     }
 
     /// A paired device's change to one of this computer's bots (`host.bots.command`): what the owner does on the bot
-    /// page, apart from importing, handing over a session (R91) and this computer's groups; and its own group's question
-    /// to one of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this computer's copy, a file, the delete preview or the proposed folder.
+    /// page, apart from who may reach the bot, diagnostics and this computer's groups; and its own group's question to one
+    /// of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this computer's copy, or the payload asked for
+    /// (`direct_bot_answer`). A session handed over (`handTo`) is one of this computer's.
     pub async fn bots_from(
         &self,
         request: Value,
@@ -2337,6 +2364,9 @@ impl AgentControl {
             "roomFile" => return self.room_file_here(&request, device, device_name).await,
             "roomAskState" => return self.room_ask_state(&request).await,
             "roomAskStop" => return self.room_ask_stop(&request).await,
+            "kickoff" | "packageExport" | "packageImport" => {
+                return self.bot_across(&action, &request).await;
+            }
             _ => {}
         }
         if !FROM_DEVICE.contains(&action.as_str())
@@ -2347,9 +2377,7 @@ impl AgentControl {
                     .iter()
                     .any(|key| request.get(*key).is_some()))
         {
-            return fail(format!(
-                "{device_name} cannot {action} the bots of this computer."
-            ));
+            return fail(format!("{device_name} cannot {action}{REFUSED_HERE}"));
         }
         if action == "itemBatch" {
             validate_item_batch(&request)?;
@@ -2632,32 +2660,8 @@ impl AgentControl {
             }
             // A new bot from a package file: its name made unique, its parts checked before anything is written.
             "importPackage" => {
-                let selected = request["caller"]
-                    .as_str()
-                    .zip(request["selectionId"].as_str());
-                let Some(file) =
-                    selected.and_then(|(caller, id)| crate::fs::bot_package_pick::take(caller, id))
-                else {
-                    return fail("Choose the bot package again.");
-                };
-                let package = bot_package::read(file)?;
-                let base = package.name.trim().to_owned();
-                let mut name = base.clone();
-                let mut n = 2;
-                while self.bots().find(&name).is_some() {
-                    name = format!("{base} {n}");
-                    n += 1;
-                }
-                let bot = self.create_bot(&name, None, None)?;
-                if let Err(error) = bot_package::seed(Path::new(&bot.folder), &bot.name, &package) {
-                    self.bots().remove(&bot.id).map_err(Fail::Tool)?;
-                    let _ = std::fs::remove_dir_all(&bot.folder);
-                    self.bots_changed();
-                    return Err(error);
-                }
-                self.change_bot(&bot.id, |record| {
-                    record.stale_days = package.stale_days.filter(|days| *days > 0.0);
-                })?;
+                let package = super::bot_across::picked_package(&request)?;
+                self.import_package(&package)?;
             }
             "update" => {
                 let avatar = Avatar::parse(&request).map_err(Fail::Tool)?;

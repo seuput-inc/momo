@@ -165,7 +165,12 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
                     .as_str()
                     .filter(|_| request.get("file").is_none())
                     .ok_or_else(again)?;
-                request = json!({"action": "importPackage", "selectionId": selection, "caller": owner.ok_or_else(again)?});
+                let mut import = json!({"action": "importPackage", "selectionId": selection, "caller": owner.ok_or_else(again)?});
+                // The paired computer the bot is made on; absent, this one.
+                if let Some(device) = request.get("device") {
+                    import["device"] = device.clone();
+                }
+                request = import;
             }
             Some("create") if !native && request.get("folder").is_some() => {
                 return Err(Fault::invalid_params(

@@ -4333,11 +4333,7 @@ async fn a_bot_exported_to_a_package_file_comes_back_as_a_new_bot() {
         assert!(control.bots_command(bad).await.is_err());
     }
     let selected = import("phone-A", &selection);
-    for denied in [
-        selected.clone(),
-        json!({"action":"importSources"}),
-        json!({"action":"pickPackage"}),
-    ] {
+    for denied in [selected.clone(), json!({"action":"pickPackage"})] {
         assert!(
             control
                 .bots_from(denied, "peer", "Computer", None)
@@ -5191,6 +5187,136 @@ async fn a_paired_device_lists_this_computers_bots_and_its_answer_lands_here_onc
     // Unpaired, its copy goes.
     device.bots_remote(&json!({ "device": "dev-a", "forget": true }));
     assert_eq!(device.bots_state().get("remote"), None);
+}
+
+#[tokio::test]
+async fn a_paired_hosts_bot_is_exported_imported_and_retried_like_ones_own() {
+    let root = Scratch::new();
+    let (host, _, ada_id) = ada(&root, Mails::default(), |_, _| None).await;
+    let share = host.bots_share();
+    // The device's main carries each request to that host.
+    let (device, sent) = rig(bot_world("/elsewhere"), Caps::default(), |_, _| {
+        Ok(Value::Null)
+    });
+    device.bots_remote(
+        &json!({ "device": "dev-a", "name": "Mini", "online": true, "change": share }),
+    );
+    let asked = |action: &str| -> Value {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(method, args)| method == "botsCommand" && args["request"]["action"] == action)
+            .map(|(_, args)| args["request"].clone())
+            .unwrap_or_else(|| panic!("{action} never reached the host"))
+    };
+    let file = root.0.join("remote.momo-bot.json");
+    let path = file.to_string_lossy().into_owned();
+    // The export asks the host for the package; an answer that is none writes nothing.
+    assert!(
+        device
+            .bots_command(json!({ "action": "export", "id": ada_id, "file": path }))
+            .await
+            .is_err()
+    );
+    assert!(!file.exists());
+    let request = asked("packageExport");
+    assert!(request.get("file").is_none(), "{request}");
+    let answer = host
+        .bots_from(request, "dev-b", "MacBook", None)
+        .await
+        .unwrap();
+    assert_eq!(answer["package"]["name"], "Ada", "{answer}");
+    std::fs::write(&file, answer["package"].to_string()).unwrap();
+
+    // The import reads the picked file here and sends its package, never the selection or a path.
+    let selection = crate::fs::bot_package_pick::offer("window", &file).unwrap();
+    device
+        .bots_command(json!({ "action": "importPackage", "caller": "window", "selectionId": selection, "device": "dev-a" }))
+        .await
+        .unwrap();
+    let request = asked("packageImport");
+    assert_eq!(request.as_object().unwrap().len(), 2, "{request}");
+    let answer = host
+        .bots_from(request.clone(), "dev-b", "MacBook", None)
+        .await
+        .unwrap();
+    let names: Vec<&str> = answer["state"]["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|bot| bot["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Ada", "Ada 2"]);
+    let mut broken = request;
+    broken["package"]["format"] = json!("other");
+    assert!(
+        host.bots_from(broken, "dev-b", "MacBook", None)
+            .await
+            .is_err()
+    );
+    assert_eq!(host.bots().all().len(), 2);
+
+    // Import sources and the first message's Try again are the host's; one that sends nothing says so.
+    assert!(
+        host.bots_from(
+            json!({ "action": "importSources" }),
+            "dev-b",
+            "MacBook",
+            None
+        )
+        .await
+        .unwrap()["state"]
+            .is_null()
+    );
+    let _ = device
+        .bots_command(json!({ "action": "kickoff", "id": ada_id, "asked": true }))
+        .await;
+    host.change_bot(&ada_id, |bot| bot.first_run = false)
+        .unwrap();
+    let answer = host
+        .bots_from(asked("kickoff"), "dev-b", "MacBook", None)
+        .await
+        .unwrap();
+    assert_eq!(answer["kickoffSent"], false);
+    for action in ["handTo", "connect", "disconnect"] {
+        let _ = device
+            .bots_command(json!({ "action": action, "id": ada_id }))
+            .await;
+        let error = host
+            .bots_from(asked(action), "dev-b", "MacBook", None)
+            .await
+            .unwrap_err();
+        assert!(
+            !error.message().ends_with("the bots of this computer."),
+            "{action}: {}",
+            error.message()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_host_whose_momo_predates_an_action_asks_for_its_update() {
+    let root = Scratch::new();
+    let (host, _, ada_id) = ada(&root, Mails::default(), |_, _| None).await;
+    let (device, _) = rig(bot_world("/elsewhere"), Caps::default(), |method, _| {
+        if method == "botsCommand" {
+            Err("MacBook cannot connect the bots of this computer.".into())
+        } else {
+            Ok(Value::Null)
+        }
+    });
+    device.bots_remote(
+        &json!({ "device": "dev-a", "name": "Mini", "online": true, "change": host.bots_share() }),
+    );
+    let error = device
+        .bots_command(json!({ "action": "connect", "id": ada_id, "on": {} }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message(),
+        "Mini does not allow this yet. Update Momo on it, then try again."
+    );
 }
 
 #[tokio::test]
