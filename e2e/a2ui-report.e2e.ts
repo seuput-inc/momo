@@ -211,10 +211,14 @@ async function openReport(page: Page, theme: string, web: boolean): Promise<void
 		},
 		{ files: pictures, components: REPORT },
 	);
-	// The chat opens at its end; a comparison reads its pictures once it is near the screen.
+	// The chat holds its end until the person scrolls away: a wheel does, a script's scroll is taken back. The
+	// comparison reads its pictures once it is near the screen.
 	await page.locator("[data-a2ui-compare]").waitFor({ state: "attached", timeout: 60_000 });
-	await page.locator("[data-a2ui-compare]").scrollIntoViewIfNeeded();
-	await page.locator("[data-a2ui-compare-stage]").waitFor({ timeout: 60_000 });
+	await page.locator(".omp-transcript-scroll").hover();
+	await expect(async () => {
+		await page.mouse.wheel(0, -4_000);
+		await expect(page.locator("[data-a2ui-compare-stage]")).toBeInViewport({ timeout: 1_000 });
+	}).toPass({ timeout: 60_000 });
 }
 
 /** The page's own scale of a stage: where `share` of its width is, in the middle of its height. */
