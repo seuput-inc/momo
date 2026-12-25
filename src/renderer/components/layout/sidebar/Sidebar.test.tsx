@@ -5998,24 +5998,16 @@ describe("Sidebar device sections", () => {
 			expect(useTabsStore.getState().tabs.map(tab => tab.sessionPath)).toContain(a);
 		});
 
-		it("lists a group and not its members in the drawer's rail, and narrows the list to that group (#1019)", async () => {
-			const chat = session("/s/ada.jsonl", "/bots/ada", { title: "Ada chat" });
-			installMockOmp([chat]);
+		it("keeps devices, bot groups and bots in the drawer's list, never on its rail (#1025)", async () => {
+			installMockOmp([]);
 			seedStores();
-			const bots = ["ada", "rex", "solo"].map(id =>
-				botOf({
-					id,
-					name: id,
-					folder: `/bots/${id}`,
-					...(id === "ada" && { home: chat.path, sessions: [chat.path] }),
-				}),
-			);
+			const bots = ["ada", "solo"].map(id => botOf({ id, name: id, folder: `/bots/${id}` }));
 			const room: Room = {
 				id: "crew",
 				name: "Crew",
-				members: ["ada", "rex"],
+				members: ["ada"],
 				replyMode: "all",
-				createdAt: chat.created,
+				createdAt: "2026-12-25T00:00:00.000Z",
 				messages: [],
 				lastSeq: 0,
 				seen: {},
@@ -6025,59 +6017,53 @@ describe("Sidebar device sections", () => {
 			onTestFinished(() => {
 				useBotsFeature.setState({ available });
 				useBotsView.getState().reset();
+				useUiStore.setState({ destination: "session", sidebarVisible: true });
 			});
 			useBotsFeature.setState({ available: true });
 			useBotsStore.setState({ state: { bots, items: [], rooms: [room] } });
-			useBotsView.getState().setGroupsFolded(true);
-			await mount(<Sidebar drawer />);
+			applyHosts([{ deviceId: "dev-studio", name: "studio", state: "online" }]);
+			useUiStore.setState({ sidebarVisible: true });
+			await mount(<Sidebar drawer rail />);
 			// linkedom has no scrolling.
-			Object.assign(container.querySelector(".omp-sidebar-list")!, { scrollTo: vi.fn() });
-			const scopes = () => [
-				...container.querySelectorAll(
-					'.omp-drawer-scopes [data-app-rail-item]:not([data-app-rail-item^="device:"])',
+			const scrollTo = vi.fn();
+			Object.assign(container.querySelector(".omp-sidebar-list")!, { scrollTo });
+			const rail = container.querySelector("[data-app-rail]")!;
+			expect(
+				[...rail.querySelectorAll(".omp-app-rail-slot > button")].map(
+					button => button.getAttribute("data-app-rail-item") ?? "help",
 				),
-			];
-			expect(scopes().map(item => item.getAttribute("data-app-rail-item"))).toEqual(["room:crew", "bot:solo"]);
-			expect(scopes()[0].getAttribute("aria-label")).toBe("Crew");
-			expect(scopes()[0].querySelectorAll("[data-bot-group-faces] > span")).toHaveLength(2);
+			).toEqual(["sessions", "board", "questions", "stats", "more", "settings", "help"]);
+			const listed = () =>
+				[
+					'[data-bot-group-row="crew"]',
+					'[data-sidebar-bots] [data-bot-row="solo"]',
+					"[data-sidebar-local-device]",
+					'[data-sidebar-device="dev-studio"]',
+				].map(selector => container.querySelector(selector) !== null);
+			expect(listed()).toEqual([true, true, true, true]);
 
-			// The group alone, unfolded to its members and their chats: no Bots, no projects.
-			await fire(scopes()[0], "onClick");
-			expect(scopes()[0].getAttribute("aria-current")).toBe("page");
-			const rows = () =>
-				[...container.querySelectorAll('[data-bot-group-members="crew"] [data-bot-row]')].map(row =>
-					row.getAttribute("data-bot-row"),
-				);
-			expect(rows()).toEqual(["ada", "rex"]);
-			expect(useBotsView.getState()).toMatchObject({ groupsFolded: false, open: ["crew"] });
-			expect(container.querySelector("[data-sidebar-bots], [data-sidebar-local-device]")).toBeNull();
-			await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
-			expect(container.querySelector('[data-bot-chats="ada"]')?.textContent).toContain(translate("bots.chats.home"));
-			// A search stays inside the group and shows what it finds there.
-			const search = (value: string) =>
-				act(async () =>
-					reactProps<{ onChange: (e: unknown) => void }>(
-						container.querySelector("[data-sidebar-filter]")!,
-					).onChange({ target: { value }, currentTarget: { value } }),
-				);
-			await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
-			await search("ada");
-			expect(rows()).toEqual(["ada"]);
-			expect(container.querySelector('[data-bot-chats="ada"]')?.textContent).toContain(translate("bots.chats.home"));
-			expect(container.querySelector("[data-sidebar-bots]")).toBeNull();
-			await search("");
+			// Sessions shows the whole list again from its top and leaves the drawer open.
+			const sessions = rail.querySelector('[data-app-rail-item="sessions"]');
+			const search = container.querySelector("[data-sidebar-filter]")!;
+			await act(async () =>
+				reactProps<{ onChange: (e: unknown) => void }>(search).onChange({
+					target: { value: "solo" },
+					currentTarget: { value: "solo" },
+				}),
+			);
+			expect(listed()[0]).toBe(false);
+			await fire(sessions, "onClick");
+			expect(listed()).toEqual([true, true, true, true]);
+			expect(scrollTo).toHaveBeenLastCalledWith(0, 0);
+			expect(useUiStore.getState()).toMatchObject({ destination: "session", sidebarVisible: true });
 
-			// The group gone, its bots are back on the rail, in the list's order, and the whole list shows.
-			act(() => {
-				useBotsView.getState().setOrder(["solo", "rex", "ada"]);
-				useBotsStore.setState({ state: { bots, items: [], rooms: [] } });
-			});
-			expect(scopes().map(item => item.getAttribute("data-app-rail-item"))).toEqual([
-				"bot:solo",
-				"bot:rex",
-				"bot:ada",
-			]);
-			expect(container.querySelector("[data-sidebar-bots]")).not.toBeNull();
+			// Over a page the rail names the page, and Sessions goes back to the sessions.
+			await act(async () => useUiStore.setState({ destination: "insights" }));
+			expect(sessions?.getAttribute("aria-current")).toBeNull();
+			expect(rail.querySelector('[data-app-rail-item="stats"]')?.getAttribute("aria-current")).toBe("page");
+			await fire(sessions, "onClick");
+			expect(useUiStore.getState()).toMatchObject({ destination: "session", sidebarVisible: true });
+			expect(sessions?.getAttribute("aria-current")).toBe("page");
 		});
 
 		async function nativeBotList() {

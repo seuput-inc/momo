@@ -692,14 +692,6 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-head] {
 	--hit-gap-y: 0px;
 }
 
-.omp-drawer-scopes {
-	flex: 1;
-	min-height: 44px;
-	width: 100%;
-	overflow-y: auto;
-	scrollbar-width: none;
-}
-
 .omp-drawer .omp-session-sidebar {
 	flex: 1;
 	min-width: 0;

@@ -27,14 +27,7 @@ import { anchorFromEvent, IconButton, MenuButton } from "../../common";
 import { useListFocusHandoff } from "./list-focus-handoff";
 import { SIDEBAR_NAV_ROWS, type SidebarNavRow, useOfferedNavRows, useSidebarNavMenu } from "./SidebarNav";
 import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
-import {
-	activateSessions,
-	type DrawerScope,
-	nextRailFocusIndex,
-	type RailItemId,
-	railActiveItem,
-	SESSION_LIST_ID,
-} from "./sidebar-rail";
+import { activateSessions, nextRailFocusIndex, type RailItemId, railActiveItem, SESSION_LIST_ID } from "./sidebar-rail";
 
 // The figures are their own chunk, as in the list's nav cells: the rail's first frame never waits for them.
 const BoardRailCount = lazyChunk(() =>
@@ -48,18 +41,16 @@ const BUTTONS = ".omp-app-rail-slot > button";
 const itemOf = (element: Element): RailItemId => (element.getAttribute(ITEM) ?? "help") as RailItemId;
 
 export function SidebarRail({
-	drawer,
+	onDrawerSessions,
 }: {
-	drawer?: {
-		items: { id: DrawerScope; label: string; icon: ReactNode }[];
-		selected: DrawerScope | null;
-		select: (scope: DrawerScope | null) => void;
-	};
+	/** In an open drawer, whose list always shows: what Sessions does there instead of showing and hiding the list. */
+	onDrawerSessions?: () => void;
 } = {}) {
+	const drawer = onDrawerSessions !== undefined;
 	const t = useT();
 	const destination = useUiStore(s => s.destination);
 	const settingsTab = useUiStore(s => s.settingsTab);
-	const listShown = useUiStore(s => s.sidebarVisible && (drawer !== undefined || showsStripTab(s)));
+	const listShown = useUiStore(s => s.sidebarVisible && (drawer || showsStripTab(s)));
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const hidden = useSidebarFolds(s => s.navHidden);
 	const offered = useOfferedNavRows();
@@ -68,7 +59,7 @@ export function SidebarRail({
 	const overflow = offered.filter(row => !pages.includes(row));
 	const customize = useCustomizeSidebarItem();
 	const helpItems = useHelpItems();
-	const active = drawer ? (drawer.selected ?? "sessions") : railActiveItem({ destination, settingsTab });
+	const active = railActiveItem({ destination, settingsTab });
 	const toolbar = useRef<HTMLDivElement>(null);
 	// A 28 px button and 10 px gap per slot. Reserve Sessions, More, Settings and Help.
 	useLayoutEffect(() => {
@@ -86,14 +77,7 @@ export function SidebarRail({
 	const badgeId = useId();
 
 	const moreActive = overflow.some(row => row === active);
-	const rendered: RailItemId[] = [
-		"sessions",
-		...pages,
-		"more",
-		...(drawer?.items.map(item => item.id) ?? []),
-		"settings",
-		"help",
-	];
+	const rendered: RailItemId[] = ["sessions", ...pages, "more", "settings", "help"];
 	const tabStop: RailItemId =
 		lastFocused && rendered.includes(lastFocused)
 			? lastFocused
@@ -131,14 +115,13 @@ export function SidebarRail({
 					: id === "sessions" && !drawer
 						? actionKbd("sidebar.toggle", keymapOverrides)
 						: undefined;
-		const controlsList = id === "sessions" || /^(?:device|room|bot):/.test(id);
 		const counted = id === "board" || id === "questions";
 		return (
 			<span className="omp-app-rail-slot" key={id}>
 				<IconButton
 					{...{ [ITEM]: id }}
 					aria-current={active === id ? "page" : undefined}
-					aria-controls={controlsList && listShown ? SESSION_LIST_ID : undefined}
+					aria-controls={id === "sessions" && listShown ? SESSION_LIST_ID : undefined}
 					aria-describedby={counted ? `${badgeId}-${id}` : undefined}
 					aria-expanded={id === "sessions" && !drawer ? listShown : undefined}
 					aria-keyshortcuts={shortcut ? ariaKeyShortcut(shortcut) : undefined}
@@ -176,12 +159,7 @@ export function SidebarRail({
 				role="toolbar"
 			>
 				<div className="omp-app-rail-group" data-sidebar-nav="">
-					{item(
-						"sessions",
-						t("sidebar.rail.sessions"),
-						<Layers />,
-						drawer ? () => drawer.select(null) : activateSessions,
-					)}
+					{item("sessions", t("sidebar.rail.sessions"), <Layers />, onDrawerSessions ?? activateSessions)}
 					{pages.map(row => {
 						const { labelKey, icon: Icon, open } = SIDEBAR_NAV_ROWS[row];
 						const badge =
@@ -216,11 +194,6 @@ export function SidebarRail({
 						/>
 					</span>
 				</div>
-				{drawer && (
-					<div className="omp-app-rail-group omp-drawer-scopes">
-						{drawer.items.map(scope => item(scope.id, scope.label, scope.icon, () => drawer.select(scope.id)))}
-					</div>
-				)}
 				<div className="omp-app-rail-group" data-sidebar-destinations="">
 					{item("settings", t("destination.settings"), <Settings />, () => useUiStore.getState().openSettings())}
 					<span className="omp-app-rail-slot">

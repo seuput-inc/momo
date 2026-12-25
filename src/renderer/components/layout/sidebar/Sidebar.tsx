@@ -11,7 +11,6 @@ import {
 	FolderOpen,
 	FolderPlus,
 	GitFork,
-	Monitor,
 	MoreHorizontal,
 	PanelLeftClose,
 	Pin,
@@ -137,19 +136,11 @@ import { openProjectDialog, useSidebarRequest } from "../../../stores/sidebar-re
 import { toggleSidebarSubagents, useSidebarSubagentsStore } from "../../../stores/sidebar-subagents";
 import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
-import { type PanelTab, useUiStore } from "../../../stores/ui";
+import { type PanelTab, showsStripTab, useUiStore } from "../../../stores/ui";
 import { webRuntime } from "../../../web/runtime";
-import { BotAvatar } from "../../bots/BotAvatar";
 import { BotHomeIcon, BotHomeRow } from "../../bots/BotHomeRow";
 import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
-import { botPageKey } from "../../bots/bot-page";
-import {
-	botChatsDrawn,
-	botChatsPlace,
-	groupedBots,
-	sidebarBotProjection,
-	sidebarListedBots,
-} from "../../bots/bot-projection";
+import { botChatsDrawn, botChatsPlace, sidebarBotProjection, sidebarListedBots } from "../../bots/bot-projection";
 import {
 	type BotChatFacts,
 	type BotTreeFacts,
@@ -158,9 +149,7 @@ import {
 	botTree,
 	botTreeFacts,
 	botWorkRuns,
-	sortBots,
 } from "../../bots/bot-view";
-import { GroupFaces, roomBots } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
 	anchorFromMenuKey,
@@ -254,7 +243,7 @@ import { openSidebarCustomize } from "./sidebar-customize";
 import { CHILD_TOKEN, hasFamilyChip, isShownOpened, openedChildStatus, reviewKey } from "./sidebar-family";
 import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
 import { SidebarHoldContext, useHeld, usePointingAt } from "./sidebar-hold";
-import { type DrawerScope, SESSION_LIST_ID } from "./sidebar-rail";
+import { activateSessions, SESSION_LIST_ID } from "./sidebar-rail";
 import { useSidebarReviews } from "./sidebar-review";
 import { anchorBelow, canRenameBotChat, SessionRowMenuButton, useBotChatMenu } from "./use-bot-chat-menu";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
@@ -434,7 +423,7 @@ function focusRovingItem(item: HTMLElement) {
  * Sessions-first sidebar and the app's only session navigator: the left side's second level, beside the rail
  * (SidebarRail.tsx) where it docks: one search, sessions grouped by project and then the Chats section (oldest first, a
  * new session at the bottom; status as icon + text; every open tab keeps a row), and a footer with the pinned shortcuts.
- * An open drawer includes the rail and lets a device or bot narrow the list.
+ * An open drawer includes the rail.
  */
 export function Sidebar({
 	desktopChrome = false,
@@ -459,8 +448,6 @@ export function Sidebar({
 	const botsState = useBotsStore(state => state.state);
 	const bots = botsState.bots;
 	const hidePausedBots = useBotsView(state => state.hidePaused);
-	const botSort = useBotsView(state => state.sort);
-	const botOrder = useBotsView(state => state.order);
 	const botChatsView = useBotChatsView();
 	useEffect(() => {
 		if (botsShown) ensureBots();
@@ -479,7 +466,6 @@ export function Sidebar({
 	const [defaultWorkspace, setDefaultWorkspace] = useState<string | null>(
 		() => snapshots().read<string>("panel", snapshotNs(), "workspace")?.value ?? null,
 	);
-	const [drawerScope, setDrawerScope] = useState<DrawerScope | null>(null);
 	const [filter, setFilter] = useState("");
 	const switchPendingTo = useSessionStore(s => s.switchPending?.toId ?? null);
 	// Resizable docked column; the width persists like every other chrome pref. What is drawn is that width fitted beside
@@ -3231,78 +3217,15 @@ export function Sidebar({
 			size="sm"
 		/>
 	);
-	const deviceItem = (id: string, label: string) => ({
-		id: `device:${id}` as const,
-		label,
-		icon: (
-			<span className="flex min-w-0 flex-col items-center">
-				<Monitor className="size-4" />
-				<span className="text-sc-2xs">
-					{label
-						.trim()
-						.split(/\s+/u)
-						.slice(0, 2)
-						.map(word => Array.from(word)[0])
-						.join("")
-						.toLocaleUpperCase()}
-				</span>
-			</span>
-		),
-	});
-	const railRooms = botsState.rooms ?? [];
-	const railGrouped = groupedBots(railRooms);
-	const railBots =
-		drawer && botsShown
-			? sortBots(
-					bots.filter(bot => !railGrouped.has(bot.id)),
-					botSort,
-					botOrder,
-					new Map(botEntries.map(({ bot, facts }) => [botPageKey(bot.id, bot.device), facts])),
-					hidePausedBots,
-				)
-			: [];
-	const scopeItems: { id: DrawerScope; label: string; icon: ReactNode }[] = drawer
-		? [
-				deviceItem(LOCAL_DEVICE, selfName || t("remote.sidebar.thisDevice")),
-				...sectionHosts.map(host => deviceItem(host.deviceId, host.name)),
-				// As the list has them: each group, then the bots in none.
-				...(botsShown
-					? [
-							...railRooms.map(room => ({
-								id: `room:${room.id}` as const,
-								label: room.name,
-								icon: <GroupFaces bots={roomBots(room, bots)} count={false} size={16} />,
-							})),
-							...railBots.map(bot => ({
-								id: `bot:${botPageKey(bot.id, bot.device)}` as const,
-								label: bot.name,
-								icon: <BotAvatar bot={bot} size={22} />,
-							})),
-						]
-					: []),
-			]
-		: [];
-	const selected = scopeItems.find(item => item.id === drawerScope);
-	const botScope = selected?.id.startsWith("bot:");
-	const roomScope = selected?.id.startsWith("room:") ? selected.id.slice(5) : undefined;
 	return (
 		<>
 			{drawer && (
 				<SidebarRail
-					drawer={{
-						items: scopeItems,
-						selected: selected?.id ?? null,
-						select: scope => {
-							setDrawerScope(scope);
-							setFilter("");
-							if (scope?.startsWith("device:"))
-								useSidebarFolds.getState().setDeviceFolded(scope.slice(7), false);
-							if (scope?.startsWith("room:")) {
-								useBotsView.getState().setGroupsFolded(false);
-								useBotsView.getState().setOpen(scope.slice(5), true);
-							}
-							listRef.current?.scrollTo(0, 0);
-						},
+					onDrawerSessions={() => {
+						// Over a page it goes back to the sessions, the drawer staying open.
+						if (!showsStripTab(useUiStore.getState())) activateSessions();
+						setFilter("");
+						listRef.current?.scrollTo(0, 0);
 					}}
 				/>
 			)}
@@ -3317,7 +3240,7 @@ export function Sidebar({
 					<div className="omp-sidebar-header flex h-(--sc-topbar-h) shrink-0 items-center gap-1 px-3">
 						<span className="omp-sidebar-brand flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-sc-md font-semibold text-(--sc-text)">
 							<BrandMark size={18} />
-							<span className="truncate">{selected?.label ?? "Momo"}</span>
+							<span className="truncate">Momo</span>
 						</span>
 						{palette}
 						<IconButton
@@ -3404,54 +3327,48 @@ export function Sidebar({
 					data-sidebar-held-back={rowsHeldBack}
 				>
 					<SidebarHoldContext.Provider value={pointing}>
-						{botScope &&
-							botEntries.find(({ bot }) => `bot:${botPageKey(bot.id, bot.device)}` === selected?.id)?.chats}
-						{(!selected || roomScope !== undefined) && botsShown && (
-							<SidebarBots entries={botEntries} filtering={query.length > 0} only={roomScope} query={query} />
-						)}
+						{botsShown && <SidebarBots entries={botEntries} filtering={query.length > 0} query={query} />}
 						{/* One tree whether or not a host is paired, so pairing (or the host list's first read at launch)
 					    never remounts this device's list. */}
-						{!botScope && roomScope === undefined && (
-							<SidebarDeviceSections
-								sections={[
-									{
-										id: LOCAL_DEVICE,
-										label: t("remote.sidebar.thisDevice"),
-										node: (
-											<div
-												aria-label={sectionHosts.length > 0 ? t("remote.sidebar.thisDevice") : undefined}
-												data-sidebar-local-device
-												ref={localMotionRef}
-												role={sectionHosts.length > 0 ? "region" : undefined}
-											>
-												{sectionHosts.length > 0 && (
-													<SidebarLocalHeader
-														foldAll={localFoldAll}
-														onAddProject={() => void openProjectFolder()}
-														summary={localFoldSummary}
-													/>
-												)}
-												{localList}
-											</div>
-										),
-									},
-									...sectionHosts.map(host => ({
-										id: host.deviceId,
-										label: host.name,
-										node: (
-											<SidebarDeviceSection
-												host={host}
-												selectionOf={selectionOf}
-												childForTab={remoteFamilyChildFor}
-												onNewChat={startChat}
-												pending={host.pending === true}
-												query={query}
-											/>
-										),
-									})),
-								].filter(section => !selected || selected.id === `device:${section.id}`)}
-							/>
-						)}
+						<SidebarDeviceSections
+							sections={[
+								{
+									id: LOCAL_DEVICE,
+									label: t("remote.sidebar.thisDevice"),
+									node: (
+										<div
+											aria-label={sectionHosts.length > 0 ? t("remote.sidebar.thisDevice") : undefined}
+											data-sidebar-local-device
+											ref={localMotionRef}
+											role={sectionHosts.length > 0 ? "region" : undefined}
+										>
+											{sectionHosts.length > 0 && (
+												<SidebarLocalHeader
+													foldAll={localFoldAll}
+													onAddProject={() => void openProjectFolder()}
+													summary={localFoldSummary}
+												/>
+											)}
+											{localList}
+										</div>
+									),
+								},
+								...sectionHosts.map(host => ({
+									id: host.deviceId,
+									label: host.name,
+									node: (
+										<SidebarDeviceSection
+											host={host}
+											selectionOf={selectionOf}
+											childForTab={remoteFamilyChildFor}
+											onNewChat={startChat}
+											pending={host.pending === true}
+											query={query}
+										/>
+									),
+								})),
+							]}
+						/>
 					</SidebarHoldContext.Provider>
 				</div>
 

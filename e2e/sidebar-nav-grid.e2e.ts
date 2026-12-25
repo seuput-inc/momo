@@ -118,7 +118,7 @@ test("Korean sidebar defaults before and after on desktop and at 390 px", async 
 			{
 				// A window: the rail's icons, named as the cells were.
 				const named = (await railItems(page)).filter(
-					item => !item.id.includes(":") && !["sessions", "more", "settings", "help"].includes(item.id),
+					item => !["sessions", "more", "settings", "help"].includes(item.id),
 				);
 				expect(named.map(item => item.label)).toEqual(labels.map(label => expect.stringMatching(label)));
 			}
@@ -177,31 +177,50 @@ for (const lang of ["en", "ko"] as const)
 	});
 
 for (const phone of [false, true])
-	test(`the open ${phone ? "phone" : "tablet"} drawer scopes its list with a compact rail`, async () => {
+	test(`the open ${phone ? "phone" : "tablet"} drawer's rail holds navigation alone beside the whole list`, async () => {
 		const page = await openHarness("ko", { phone, drawer: true });
 		const panel = page.locator("[data-drawer-panel]");
 		const rail = panel.locator("[data-app-rail]");
 		const list = panel.locator(".omp-session-sidebar");
 		await expect(rail).toHaveCSS("width", "48px");
 		await expect(list.locator("[data-sidebar-nav]")).toHaveCount(0);
-		const buttons = rail.locator("[data-app-rail-item]");
-		for (const { visual } of await hitSizes(buttons))
+		const items = await railItems(page);
+		// The phone's own page has no Phone entry; the devices, groups and bots are the list's (#1025).
+		expect(items.map(item => item.id).filter(id => id !== "phone")).toEqual([
+			"sessions",
+			"board",
+			"questions",
+			"agents",
+			"schedules",
+			"stats",
+			"more",
+			"settings",
+			"help",
+		]);
+		for (const { visual } of await hitSizes(rail.locator(".omp-app-rail-slot > button")))
 			expect(Math.min(visual.width, visual.height)).toBeGreaterThanOrEqual(44);
-		const device = rail.locator('[data-app-rail-item^="device:"]').first();
-		await device.click();
-		await expect(device).toHaveAttribute("aria-current", "page");
-		await expect(list.locator("[data-sidebar-local-device]")).toBeVisible();
-		await expect(list.locator("[data-sidebar-bots]")).toHaveCount(0);
+		// Settings and Help stay at the rail's foot.
+		const [foot, bar] = [await rail.locator("[data-sidebar-destinations]").boundingBox(), await rail.boundingBox()];
+		expect(bar!.y + bar!.height - (foot!.y + foot!.height)).toBeLessThanOrEqual(8);
+		await expect(list.locator("[data-sidebar-bots]")).toBeVisible();
+		await expect(list.locator("[data-sidebar-local-device]")).toHaveCount(1);
+		await expect(list.locator("[data-sidebar-device]")).not.toHaveCount(0);
 		expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
 		await shoot(page, phone ? "phone-ko" : "tablet-ko");
-		await rail.locator('[data-app-rail-item^="device:"]').nth(1).click();
-		await expect(list.locator("[data-sidebar-device]")).toHaveCount(1);
-		await expect(list.locator("[data-sidebar-local-device]")).toHaveCount(0);
-		await rail.getByRole("button", { name: "Synthetic bot" }).click();
-		await expect(list.locator('[data-bot-chat="home"]')).toBeVisible();
-		await expect(list.locator("[data-sidebar-device]")).toHaveCount(0);
+		// Sessions brings the whole list back from a search, the drawer staying open.
+		await list.locator("[data-sidebar-filter]").fill("zzzz");
+		await expect(list.locator("[data-sidebar-bots] [data-bot-row]")).toHaveCount(0);
 		await rail.locator('[data-app-rail-item="sessions"]').click();
-		await expect(list.locator("[data-sidebar-bots]")).toBeVisible();
+		await expect(list.locator("[data-sidebar-filter]")).toHaveValue("");
+		await expect(list.locator("[data-sidebar-bots] [data-bot-row]")).not.toHaveCount(0);
+		// Over a page the rail names the page; Sessions goes back to the sessions, the drawer still open.
+		await page.evaluate(() => window.__stores?.ui?.setState({ destination: "insights" }));
+		await expect(panel).toHaveCount(0);
+		await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
+		await expect(rail.locator('[data-app-rail-item="stats"]')).toHaveAttribute("aria-current", "page");
+		await rail.locator('[data-app-rail-item="sessions"]').click();
+		await expect(rail.locator('[data-app-rail-item="sessions"]')).toHaveAttribute("aria-current", "page");
+		await expect(panel).toBeVisible();
 		await page.context().close();
 	});
 

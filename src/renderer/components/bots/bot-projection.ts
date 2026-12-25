@@ -32,11 +32,6 @@ export function memberChatsKey(room: Pick<Room, "id">, bot: Pick<Bot, "id">): st
 	return `${room.id}/${bot.id}`;
 }
 
-/** The bots a group lists: each shows under its group, in the sidebar and in the drawer's rail, and not on its own. */
-export function groupedBots(rooms: readonly Pick<Room, "members">[]): Set<string> {
-	return new Set(rooms.flatMap(room => room.members));
-}
-
 /**
  * The one place the two sections draw `bot`'s chats now, by its key in `BotChatsView.open`: its row under Bots for a
  * bot in no group, else its row under the first unfolded group it is unfolded in. None while they are folded away.

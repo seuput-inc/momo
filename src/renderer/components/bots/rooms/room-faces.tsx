@@ -13,13 +13,10 @@ export function GroupFaces({
 	bots,
 	size = 20,
 	working,
-	count = true,
 }: {
 	bots: readonly Bot[];
 	size?: number;
 	working?: ReadonlySet<string>;
-	/** How many more than the three there are; off where only the faces fit (the drawer's rail). */
-	count?: boolean;
 }) {
 	const shown = [...bots]
 		.sort((a, b) => Number(working?.has(b.id) ?? false) - Number(working?.has(a.id) ?? false))
@@ -31,7 +28,7 @@ export function GroupFaces({
 					<BotAvatar bot={bot} size={size} working={working?.has(bot.id)} />
 				</span>
 			))}
-			{count && bots.length > shown.length && (
+			{bots.length > shown.length && (
 				<span className="ml-0.5 text-sc-2xs text-(--sc-text-muted) tabular-nums">
 					+{bots.length - shown.length}
 				</span>
