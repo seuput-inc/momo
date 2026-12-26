@@ -1,5 +1,5 @@
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useMemoryPageStore } from "../../../stores/memory-page";
 import { MemoryPages } from "./MemoryPages";
 import {
@@ -13,7 +13,6 @@ import {
 	q,
 	qa,
 	ref,
-	settle,
 	text,
 	type,
 } from "./memory-test-harness";
@@ -50,6 +49,7 @@ describe("Memory › Pages", () => {
 		await mount(<MemoryPages project={PROJECT} />);
 		await click(q('[data-memory-page="notes/n.md"] button'));
 		expect(api.readPage).toHaveBeenCalledWith({ ...PROJECT, path: "notes/n.md" });
+		await act(() => vi.dynamicImportSettled());
 		expect(text("[data-memory-body]")).toContain("Body of Note N.");
 		expect(q("[data-memory-body] strong")?.textContent).toBe("Note N");
 		// The open page's row is the current item of the list, not a toggle button a screen reader reads as "pressed".
@@ -134,9 +134,9 @@ describe("Memory › Pages", () => {
 		api.readPage.mockResolvedValue(pageOf("decisions/d.md", "Decision D", { kind: "decision" }));
 		await mount(<MemoryPages project={PROJECT} />);
 		await act(async () => useMemoryPageStore.getState().openPage({ ...PROJECT, path: "decisions/d.md" }));
-		await settle();
+		await act(() => vi.dynamicImportSettled());
 		expect(api.readPage).toHaveBeenCalledWith({ ...PROJECT, path: "decisions/d.md" });
-		expect(text("[data-memory-reader]")).toContain("Decision D");
+		expect(text("[data-memory-body] h1")).toBe("Decision D");
 		expect(text("[data-memory-reader]")).toContain("decisions/d.md");
 		expect(useMemoryPageStore.getState().pending).toBeNull();
 	});
