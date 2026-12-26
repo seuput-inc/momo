@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.48] - 2026-12-27
+
+Momo가 더 빨리 열리고, 봇 그룹 채팅에서 다른 탭에 다녀와도 읽던 곳부터 이어 볼 수 있습니다.
+
+- **그룹 채팅에서 읽던 위치** — 이전 메시지를 읽는 동안 봇이 답변을 이어 써도 화면이 아래로 끌려가지 않습니다. 다른 탭을 열었다 돌아오면 읽던 위치를 복원합니다.
+- **대화 기록과 첨부파일** — 그룹 대화 기록의 일부를 읽을 수 없어도 원문과 첨부파일을 보존합니다. 같은 메시지를 동시에 여러 번 다시 보내도 작업은 한 번만 실행합니다. 대규모 그룹 테스트에서는 대화 상태를 불러오고 연결된 기기와 동기화하는 속도가 99.5% 빨라졌습니다.
+- **첫 화면과 파일 뷰어** — 첫 화면에 필요한 JavaScript가 2.11 MB에서 1.87 MB로 약 238 KB 줄어 앱과 모바일 웹이 더 빨리 열립니다. 파일 뷰어에서 문서가 늦게 열려도 목차가 본문 제목과 일치합니다.
+- **여러 대화가 열려 있을 때** — 그룹 답변이 한 줄씩 들어올 때마다 사이드바, 대화 목록, 할일 패널까지 다시 그리던 문제를 고쳤습니다. 세션이 많아도 각 영역에서 바뀐 내용만 갱신합니다.
+- **봇과 워커의 토큰 사용량** — 역할별 도구 설명은 해당 도구가 필요할 때만 불러옵니다. 봇과 워커가 함께 쓰는 지침도 짧게 다듬어 매번 답변을 시작할 때 쓰는 토큰을 크게 줄였습니다.
+- **그룹 명단과 메모리** — 봇이 이미 받은 멤버 명단을 재사용하고 메모리는 최신 내용을 중심으로 전달합니다. 테스트에서 명단을 반복해서 보내는 양은 99.4%, 메모리를 중복 전송하는 양은 70.4% 줄었습니다.
+
+<!-- en -->
+
+Momo opens faster and saves your place when you switch away from a bot group chat and come back.
+
+- **Reading group chats** — You can scroll up to read earlier messages without getting pulled back down as a bot writes its reply. When you return to the tab, Momo restores your reading position.
+- **Chat history and attachments** — Momo preserves the original messages and files even if part of a group’s history is unreadable. Retrying the same message several times at once starts the work only once. In large-group tests, loading a snapshot of the conversation and syncing it with paired devices was 99.5% faster.
+- **Startup and file viewer** — The app and mobile web load faster with about 238 KB less JavaScript on the first screen (2.11 MB → 1.87 MB). The file viewer’s outline updates as headings appear in the document.
+- **Busy chats** — As group replies stream in, Momo updates only the parts of the chat, sidebar, conversation list and task panel that changed. This keeps the interface responsive even with many sessions open.
+- **Token use** — Bots and workers load tool descriptions as needed for their roles and share shorter instructions. This substantially reduces the number of tokens used at the start of each turn.
+- **Group members and memory** — Bots reuse member lists they’ve already received and work from the latest memory entries. In tests, Momo sent 99.4% less repeated member list data and 70.4% less duplicate memory data.
+
 ## [0.18.47] - 2026-12-26
 
 채팅에서 봇에게 그룹을 만들거나 다른 봇을 초대해 달라고 할 수 있습니다.
