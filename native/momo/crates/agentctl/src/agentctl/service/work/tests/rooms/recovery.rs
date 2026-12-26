@@ -1,7 +1,7 @@
 //! A fresh service over the same journals. No tab activity or owner post is needed to recover.
 
 use super::*;
-use crate::agentctl::journal::rooms::RoomTurn;
+use crate::agentctl::journal::rooms::{FILES_FOLDER, RoomTurn, Rooms};
 use crate::clock::iso;
 
 const NOW: u64 = 1_790_000_000_000;
@@ -114,6 +114,144 @@ impl Team {
             });
         });
     }
+}
+
+#[tokio::test]
+async fn reading_a_good_room_never_loses_a_damaged_neighbor_or_its_files() {
+    let launch = Launch::new();
+    let root = &launch.root.0;
+    let journal = root.join("rooms.json");
+    let folder = root.join(FILES_FOLDER).join("lost/upload");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("plan.txt");
+    std::fs::write(&file, b"original").unwrap();
+    // Keep the original spelling, even for unknown fields and a row with no usable id.
+    let damaged = r#"{ "id":"lost", "name":"Lost", "lastSeq":"?", "new":1.00,
+        "messages":[{"attachments":[{"path":"lost/upload/plan.txt"}]}] }"#;
+    let nameless = r#"{ "id":"", "name":"\u0058" }"#;
+    let good = json!({"id":"good","name":"Good","ownerSeen":0,"lastSeq":1,
+        "messages":[{"seq":1,"text":"news","author":"bot"}]});
+    std::fs::write(&journal, format!("[{damaged},{good},{nameless}]")).unwrap();
+    let team = launch.open(&[], Chats::default()).await;
+    assert_eq!(team.control.rooms().all().len(), 1);
+    team.command(json!({"action":"roomSeen","id":"good","seq":1}))
+        .await;
+    let team = launch.restart(team, Chats::default()).await;
+    assert_eq!(
+        team.control.rooms().find("good").unwrap().owner_seen,
+        Some(1)
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"original");
+    let stored = std::fs::read_to_string(&journal).unwrap();
+    assert!(
+        stored.contains(damaged) && stored.contains(nameless),
+        "{stored}"
+    );
+    // Once the rows have been repaired the post is usable, and normal collection resumes.
+    Launch::retire(team).await;
+    std::fs::write(
+        &journal,
+        stored
+            .replace(r#""lastSeq":"?""#, r#""lastSeq":1"#)
+            .replace(nameless, r#"{"id":"x","name":"X"}"#),
+    )
+    .unwrap();
+    let mut rooms = Rooms::new(Some(journal));
+    assert_eq!(rooms.all().len(), 3);
+    let attachment = &rooms.find("lost").unwrap().messages[0].attachments[0];
+    assert_eq!(attachment.at(&root.join(FILES_FOLDER)).unwrap(), file);
+    assert!(file.exists());
+    rooms.remove("lost");
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn an_unreadable_room_list_cannot_be_replaced_by_a_new_group() {
+    let launch = Launch::new();
+    let team = launch.open(&["Ada"], Chats::default()).await;
+    Launch::retire(team).await;
+    let file = launch.root.0.join("rooms.json");
+    for broken in [b"[{".as_slice(), b"{}", b"[\xff]"] {
+        std::fs::write(&file, broken).unwrap();
+        let team = launch.open(&[], Chats::default()).await;
+        let create = json!({"action":"roomCreate","name":"New","bots":["Ada"]});
+        assert!(team.control.bots_command(create).await.is_err());
+        assert!(team.control.rooms().all().is_empty());
+        Launch::retire(team).await;
+        assert_eq!(std::fs::read(&file).unwrap(), broken);
+    }
+}
+
+#[test]
+fn a_rejected_thread_move_cannot_reappear_in_the_next_snapshot_or_save() {
+    let root = Scratch::new();
+    let file = root.0.join("rooms.json");
+    let saved = root.0.join("before.json");
+    let before = json!([
+        {"id":"a","name":"A","threads":{"bot":"before"}},
+        {"id":"b","name":"B","lastSeq":1,"ownerSeen":0}
+    ]);
+    std::fs::write(&file, before.to_string()).unwrap();
+    let mut rooms = Rooms::new(Some(file.clone()));
+    let initial = rooms.snapshots();
+    // The atomic replacement cannot commit if the destination is a directory.
+    std::fs::rename(&file, &saved).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let moved = std::collections::HashMap::from([("before".into(), "after".into())]);
+    assert!(rooms.move_threads("bot", &moved).is_err());
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(saved, &file).unwrap();
+    assert_eq!(rooms.snapshots()[0].fields, initial[0].fields);
+    rooms.change("b", |room| room.read_to(1));
+    let rooms = Rooms::new(Some(file));
+    assert_eq!(rooms.find("a").unwrap().threads["bot"], "before");
+    assert_eq!(rooms.find("b").unwrap().owner_seen, Some(1));
+}
+
+#[test]
+fn a_partial_journal_keeps_unreadable_rows_through_all_writers_and_defers_file_removal() {
+    use std::collections::HashMap;
+
+    let root = Scratch::new();
+    let journal = root.0.join("rooms.json");
+    let folder = root.0.join(FILES_FOLDER).join("good/u");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("kept");
+    std::fs::write(&file, b"kept").unwrap();
+    let damaged = r#"{"id":"broken","name":"Also","members":false, "messages":[
+        {"attachments":[{"path":"good/u/kept"}]}]}"#;
+    let good = json!({"id":"good","name":"Good","members":["a","b"],"threads":{"a":"old"},
+        "messages":[{"attachments":[{"path":"good/u/kept"}]}]});
+    std::fs::write(&journal, format!("[{good},{damaged}]")).unwrap();
+    let check = || {
+        assert!(std::fs::read_to_string(&journal).unwrap().contains(damaged));
+        assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+    };
+    let mut rooms = Rooms::new(Some(journal.clone()));
+    rooms
+        .move_threads("a", &HashMap::from([("old".into(), "new".into())]))
+        .unwrap();
+    check();
+    rooms.remove_bot("b");
+    check();
+    rooms.add(RoomRecord {
+        id: "added".into(),
+        name: "Added".into(),
+        ..Default::default()
+    });
+    check();
+    let mut rooms = Rooms::new(Some(journal.clone()));
+    let good = rooms.find("good").unwrap();
+    assert_eq!(good.threads["a"], "new");
+    assert_eq!(good.members, ["a"]);
+    rooms.change("good", |room| room.messages.clear());
+    check();
+    rooms.remove("good");
+    check();
+    let rooms = Rooms::new(Some(journal.clone()));
+    assert_eq!(rooms.all().len(), 1);
+    assert!(rooms.find("added").is_some());
+    check();
 }
 
 #[tokio::test]

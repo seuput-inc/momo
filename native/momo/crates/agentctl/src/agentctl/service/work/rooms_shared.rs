@@ -12,6 +12,7 @@
 //!
 //! [`room_home`]: AgentControl::room_home
 
+use std::collections::{BinaryHeap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::MutexGuard;
 
@@ -23,7 +24,7 @@ use super::room_model::{NOT_SET, ROOM_MODEL};
 use super::room_ui::RoomUi;
 use super::rooms::{GONE, Member, owner_post, refuse};
 use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::rooms::{RoomRecord, Rooms};
+use crate::agentctl::journal::rooms::{Post, RoomRecord, Rooms};
 
 /// The owner's changes to a group (`BotsRequest`), on this computer or on the one that owns it.
 const ACTIONS: [&str; 7] = [
@@ -45,35 +46,20 @@ pub(super) fn is_room_action(action: &str) -> bool {
     ACTIONS.contains(&action)
 }
 
-/// The groups for a paired device, small enough for its link.
-pub(super) fn fit_for_link(rooms: &mut Value) {
-    drop_oldest(rooms, SHARED_MAX);
-}
-
-/// `rooms` with its oldest posts left out until those kept are at most `max` bytes.
-fn drop_oldest(rooms: &mut Value, max: usize) {
-    let mut sizes: Vec<(usize, std::collections::VecDeque<usize>)> = Vec::new();
-    for room in rooms.as_array().into_iter().flatten() {
-        let posts = room["messages"].as_array().into_iter().flatten();
-        let posts: std::collections::VecDeque<usize> =
-            posts.map(|post| post.to_string().len()).collect();
-        sizes.push((posts.iter().sum(), posts));
-    }
+/// Trim references before copying the public posts. On equal byte counts the last
+/// group loses its oldest post first, as in the original max_by_key traversal.
+fn fit_for_link(rooms: &mut [VecDeque<&Post>], max: usize) {
+    let mut sizes: BinaryHeap<(usize, usize)> = rooms
+        .iter()
+        .enumerate()
+        .map(|(i, posts)| (posts.iter().map(|post| post.public_bytes()).sum(), i))
+        .collect();
     let mut total: usize = sizes.iter().map(|(size, _)| size).sum();
     while total > max {
-        let Some((size, posts)) = sizes.iter_mut().max_by_key(|(size, _)| *size) else {
-            return;
-        };
-        let Some(gone) = posts.pop_front() else {
-            return;
-        };
-        *size -= gone;
+        let (size, i) = sizes.pop().expect("nonempty groups");
+        let gone = rooms[i].pop_front().expect("nonempty group").public_bytes();
         total -= gone;
-    }
-    for (room, (_, kept)) in rooms.as_array_mut().into_iter().flatten().zip(&sizes) {
-        if let Some(posts) = room["messages"].as_array_mut() {
-            posts.drain(..posts.len() - kept.len());
-        }
+        sizes.push((size - gone, i));
     }
 }
 
@@ -135,7 +121,7 @@ pub(super) fn from_host(rooms: Option<&Value>, device: &str) -> Option<Vec<Value
             }
         }
         let mut record: RoomRecord = serde_json::from_value(copy).ok()?;
-        record.messages.retain(RoomUi::show_post);
+        record.messages.retain(|post| RoomUi::show_post(post));
         if !plain_id(&record.id) || record.name.is_empty() {
             return None;
         }
@@ -193,6 +179,55 @@ pub(super) fn takes_from(bot: &BotRecord, device: &str) -> bool {
 }
 
 impl AgentControl {
+    #[cfg(test)]
+    pub(super) fn rooms_view(&self) -> Value {
+        self.rooms_view_for(false)
+    }
+
+    /// Always answer with a complete snapshot. Only the paired view has a link budget.
+    /// A provider can rename a chat or its owner can make it the home between two reads.
+    pub(super) fn rooms_view_for(&self, peer: bool) -> Value {
+        let rooms = self.rooms().snapshots();
+        let mut messages: Vec<VecDeque<_>> = rooms
+            .iter()
+            .map(|room| {
+                room.messages
+                    .posts()
+                    .iter()
+                    .filter(|post| post.visible(RoomUi::show_post))
+                    .collect()
+            })
+            .collect();
+        if peer {
+            fit_for_link(&mut messages, SHARED_MAX);
+        }
+        let mut view = Vec::with_capacity(rooms.len());
+        for (snapshot, posts) in rooms.iter().zip(messages) {
+            let room = &snapshot.header;
+            let mut fields = snapshot.fields.clone();
+            fields["threads"] = Value::Object(
+                room.threads
+                    .keys()
+                    .filter_map(|bot| {
+                        Some((bot.clone(), Value::String(self.room_chat(room, bot)?)))
+                    })
+                    .collect(),
+            );
+            fields["messages"] = Value::Array(
+                posts
+                    .into_iter()
+                    .map(|post| post.public().clone())
+                    .collect(),
+            );
+            fields["roster"] = Value::Array(self.roster(room));
+            // A page of an older Momo refuses a group without the limits it could set.
+            fields["maxHandoffDepth"] = json!(5);
+            fields["maxHandoffsPerTurn"] = json!(8);
+            view.push(fields);
+        }
+        Value::Array(view)
+    }
+
     /// Who is in `room` now, in member order; a member no computer lists any more is left out.
     pub(super) fn roster(&self, room: &RoomRecord) -> Vec<Value> {
         let member = |id: &String| {
@@ -445,8 +480,11 @@ impl AgentControl {
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
         };
-        let mut posts = room.messages.iter();
-        if posts.any(|post| request["messageId"] == post.id.as_str()) {
+        if request["messageId"]
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|id| !id.is_empty() && room.has_post(id))
+        {
             return Ok(0);
         }
         let asked = self.asked_members(&room, text);

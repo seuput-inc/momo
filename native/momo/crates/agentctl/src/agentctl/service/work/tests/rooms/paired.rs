@@ -384,8 +384,8 @@ async fn a_paired_only_group_lives_on_while_a_computer_is_offline() {
     three.answer("Uma", "Fine.").await;
     let (rex, uma) = (&three.mini.ids["Rex"], &three.desk.ids["Uma"]);
     let state = |of: &str| {
-        let post = mac.record().messages[0].clone();
-        post.turns.into_iter().find(|turn| turn.bot == *of).unwrap()
+        let turns = mac.record().messages[0].turns.clone();
+        turns.into_iter().find(|turn| turn.bot == *of).unwrap()
     };
     mac.until("both over", |_| !state(rex).open() && !state(uma).open())
         .await;
