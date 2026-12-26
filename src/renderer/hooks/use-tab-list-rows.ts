@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/vanilla/shallow";
 import { useBotsStore } from "../stores/bots";
 import { sessionListFeed } from "../stores/session-list";
 import { type TabRowOf, useTabsStore } from "../stores/tabs";
@@ -10,7 +12,7 @@ import { botHomeName } from "./use-bot-home-name";
  * reported it yet, and the first prompt an untitled tab is named by (as the sidebar and the focused tab name it). Reads the feeds as they are (the sidebar holds them live); nothing here asks the host.
  */
 export function useTabListRows(): TabRowOf {
-	const bots = useBotsStore(s => s.state.bots);
+	const bots = useBotsStore(useShallow(s => s.state.bots));
 	const devices = useTabsStore(state =>
 		[...new Set(state.tabs.flatMap(tab => (tab.device ? [tab.device] : [])))].sort().join("\n"),
 	);
@@ -28,9 +30,16 @@ export function useTabListRows(): TabRowOf {
 		() => new Map(feeds.map(({ device, feed }) => [device, feed.store.getState().sessions])),
 	);
 	useEffect(() => {
-		const update = () => setLists(new Map(feeds.map(({ device, feed }) => [device, feed.store.getState().sessions])));
+		const update = () => {
+			const next = new Map(feeds.map(({ device, feed }) => [device, feed.store.getState().sessions]));
+			setLists(held => (shallow(held, next) ? held : next));
+		};
 		update();
-		const stops = feeds.map(({ feed }) => feed.store.subscribe(update));
+		const stops = feeds.map(({ feed }) =>
+			feed.store.subscribe((next, previous) => {
+				if (next.sessions !== previous.sessions) update();
+			}),
+		);
 		return () => {
 			for (const stop of stops) stop();
 		};

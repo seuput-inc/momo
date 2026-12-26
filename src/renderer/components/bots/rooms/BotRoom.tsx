@@ -19,12 +19,12 @@
  */
 import { Square, UsersRound } from "lucide-react";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { Bot, Room, RoomFile, RoomMessage, RoomTurn } from "../../../../shared/bots";
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { type MarkdownMarks, MarkdownRenderer } from "../../../lib/markdown";
 import { authorDevice, type RoomRef, roomBots, roomKey, roomMembers, roomUnread, toRoom } from "../../../lib/rooms";
-import type { SessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
 import {
@@ -42,16 +42,16 @@ import { FileCard } from "../../tools/media/FileCard";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
 import { openBotChat } from "../bot-launch";
-import { memberDoing, useMemberRuns } from "./member-state";
+import { type MemberRun, memberDoing, useMemberRuns } from "./member-state";
 import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
 import { BotFilesScope, RoomDraftFiles, RoomFilesScope } from "./RoomDraftFiles";
 import { RoomFold, RoomWriting } from "./RoomFold";
 import { HEAD_NAME, RoomTo } from "./RoomTo";
 import { shownReplyMode } from "./reply-modes";
-import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useRoomDraft } from "./room-drafts";
+import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useRoomDrafts } from "./room-drafts";
 import { roomAnswering, useRoomAway } from "./room-faces";
-import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
+import { useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
 import { type OpenAsk, useOpened } from "./room-opened";
 import { roomParts } from "./room-parts";
@@ -64,10 +64,10 @@ const faceOf = (member: Member | undefined) => member?.bot ?? member;
 
 export function BotRoom({ room }: { room: Room }) {
 	const t = useT();
-	const bots = useBotsStore(s => s.state.bots);
+	const bots = useBotsStore(useShallow(s => s.state.bots));
 	const members = useMemo(() => roomBots(room, bots), [room, bots]);
 	useWatchedRoom(room);
-	const answering = roomAnswering(room);
+	const answering = useMemo(() => roomAnswering(room), [room]);
 	const working = members.filter(bot => answering.has(bot.id));
 	return (
 		<div
@@ -80,7 +80,7 @@ export function BotRoom({ room }: { room: Room }) {
 				{working.length > 0 && t("bots.groups.answering", { names: working.map(bot => bot.name).join(", ") })}
 			</p>
 			<ChatFilePreview>
-				<RoomChat answering={answering.size > 0} members={members} room={room} />
+				<RoomChat answering={answering} bots={bots} members={members} room={room} />
 			</ChatFilePreview>
 		</div>
 	);
@@ -120,11 +120,20 @@ function useSeenRoom(room: Room, atEnd: boolean, away: boolean): void {
 /** How close to its end the room counts as read to the end, and keeps itself there as text grows. */
 const END_PX = 48;
 
-function RoomChat({ room, members, answering }: { room: Room; members: readonly Bot[]; answering: boolean }) {
+function RoomChat({
+	room,
+	bots,
+	members,
+	answering,
+}: {
+	room: Room;
+	bots: readonly Bot[];
+	members: readonly Bot[];
+	answering: ReadonlySet<string>;
+}) {
 	const t = useT();
-	const live = useLiveRoom(room);
-	const { posting } = useRoomDraft(room);
-	const bots = useBotsStore(s => s.state.bots);
+	const key = roomKey(room);
+	const posting = useRoomDrafts(drafts => drafts[key]?.posting ?? null);
 	const everyone = useMemo(() => roomMembers(room, bots), [room, bots]);
 	const marks = useMentionMarks(everyone.map(member => member.name));
 	const { id, device } = room;
@@ -132,10 +141,10 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	const away = useRoomAway(room);
 	const scroller = useRef<HTMLDivElement>(null);
 	const [atEnd, setAtEnd] = useState(true);
-	const runs = useMemberRuns(room, members);
+	const runs = useMemberRuns(room, members, answering);
 	const asking = runs.filter(({ run }) => run?.ask);
-	const here = asking.flatMap(({ bot, tab }) => (tab && !bot.device ? [{ bot, tabId: tab.id }] : []));
-	const elsewhere = asking.filter(({ bot, tab }) => !tab || bot.device);
+	const here = asking.flatMap(({ bot, tabId }) => (tabId !== undefined && !bot.device ? [{ bot, tabId }] : []));
+	const elsewhere = asking.filter(({ bot, tabId }) => tabId === undefined || bot.device);
 	// One row for a member, however many posts asked it: the question that is with it, else the oldest.
 	const open = new Map<string, OpenAsk>();
 	for (const message of room.messages)
@@ -144,7 +153,6 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	const mode = shownReplyMode(room.replyMode, everyone);
 	const lead = mode.startsWith("bot:") ? mode.slice(4) : undefined;
 	const opened = useOpened(room.messages, open);
-	const written = [...open.keys()].map(bot => live[bot]?.text.length ?? 0).join();
 	const toEnd = useCallback(() => {
 		const box = scroller.current;
 		if (box) box.scrollTop = box.scrollHeight;
@@ -152,7 +160,7 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each of these grows the room
 	useLayoutEffect(() => {
 		if (atEnd) toEnd();
-	}, [room.lastSeq, open.size, written, posting, asking.length, atEnd, toEnd]);
+	}, [room.lastSeq, open.size, posting, asking.length, atEnd, toEnd]);
 	useSeenRoom(room, atEnd, away !== undefined);
 	// A file's card grows once its picture is there.
 	const posts = useRef<HTMLDivElement>(null);
@@ -205,20 +213,14 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 										bot={faceOf(everyone.find(member => member.id === turn.bot))}
 										device={authorDevice(room, everyone, bots, turn.bot)}
 										key={turn.bot}
-										live={live[turn.bot]}
 										marks={marks}
+										onGrow={atEnd ? toEnd : undefined}
 										onOpen={next => opened.setOpen(turn.bot, next)}
 										onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
 										open={opened.isOpen(turn.bot)}
+										recipients={writingTo(turn.bot, message, room.messages, everyone, lead)}
+										room={room}
 										run={runs.find(({ bot }) => bot.id === turn.bot)?.run ?? null}
-										to={writingTo(
-											live[turn.bot]?.text ?? "",
-											turn.bot,
-											message,
-											room.messages,
-											everyone,
-											lead,
-										)}
 										turn={turn}
 									/>
 								))}
@@ -236,7 +238,7 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 				</div>
 				<div className="omp-composer-region relative shrink-0 bg-transparent pb-3">
 					<div className="omp-composer-shell relative w-full">
-						<RoomAsks asks={here} roomId={roomKey(room)} />
+						<RoomAsks asks={here} roomId={key} />
 						{elsewhere.map(({ bot, path, run }) => (
 							<div className="flex items-center gap-2 py-2 text-sc-sm" key={bot.id}>
 								<StatusDot decorative tone="attention" />
@@ -275,7 +277,7 @@ function RoomChat({ room, members, answering }: { room: Room; members: readonly 
 								setAtEnd(true);
 								void postRoomDraft(room, t);
 							}}
-							onStop={answering && away === undefined ? () => stopRoom(room, t) : undefined}
+							onStop={answering.size > 0 && away === undefined ? () => stopRoom(room, t) : undefined}
 							room={room}
 						/>
 					</div>
@@ -336,7 +338,7 @@ function OwnerPost({
 /** The ends of a turn a post names. One that had nothing to add (`passed`) is not told (owner, #1041). */
 const TURN_KEY = { stopped: "stopped", failed: "failed" } as const;
 
-/** One post. Rooms keep up to 200 and re-render as members write: a post is drawn again only when it changed. */
+/** One of up to 200 posts. A room update draws only the posts that changed. */
 const RoomPost = memo(
 	function RoomPost({
 		message,
@@ -458,11 +460,12 @@ function RoomWorking({
 	turn,
 	bot,
 	device,
-	live,
+	room,
 	marks,
 	run,
-	to,
+	recipients,
 	open,
+	onGrow,
 	onOpen,
 	onStop,
 }: {
@@ -470,18 +473,28 @@ function RoomWorking({
 	bot: ReturnType<typeof faceOf>;
 	/** The paired computer the bot is on. */
 	device: string | undefined;
-	live: LiveMember | undefined;
+	room: RoomRef;
 	marks: MarkdownMarks;
-	run: SessionRun | null;
+	run: MemberRun["run"];
 	/** The bots its words are for; none: they are for the owner. */
-	to: Recipients;
+	recipients: (text: string) => Recipients;
 	/** Its words to other bots are shown whole. */
 	open: boolean;
+	/** Follow this answer while the reader is at the end. */
+	onGrow?: () => void;
 	onOpen: (open: boolean) => void;
 	/** Absent while the computer that keeps the group is away. */
 	onStop?: () => void;
 }) {
 	const t = useT();
+	const live = useLiveRoom(room, rows => rows[turn.bot]);
+	const length = live?.text.length ?? 0;
+	const previous = useRef(0);
+	useLayoutEffect(() => {
+		if (length !== previous.current) onGrow?.();
+		previous.current = length;
+	}, [length, onGrow]);
+	const to = recipients(live?.text ?? "");
 	const name = bot?.name ?? turn.name;
 	const words = live?.text ? (
 		<BotFilesScope bot={turn.bot} device={device}>

@@ -1,5 +1,6 @@
 /** A group's faces, who of it answers, what all of it has at hand and its one-line preview: what the sidebar's group rows and the group's tab draw, kept apart from the room's view. */
 import { useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { Bot, Room } from "../../../../shared/bots";
 import type { ListedBotsState } from "../../../../shared/items-v2";
 import { findSessionTab } from "../../../../shared/session-path-match";
@@ -82,8 +83,10 @@ export function memberChat(
 	bot: Bot,
 	tabs: readonly SessionTab[],
 	summaries: ReturnType<typeof useHostedSessionsStore.getState>["summaries"],
+	answering?: ReadonlySet<string>,
 ): { path?: string; tab?: SessionTab; summary?: SessionSummary } {
-	const path = room.threads[bot.id] ?? (bot.device && roomAnswering(room).has(bot.id) ? bot.home : undefined);
+	const path =
+		room.threads[bot.id] ?? (bot.device && (answering ?? roomAnswering(room)).has(bot.id) ? bot.home : undefined);
 	if (!path) return {};
 	const options = sessionPathOptionsForDevice(bot.device);
 	const tab = findSessionTab(tabs, path, bot.device, options);
@@ -111,7 +114,7 @@ export function roomAnswering(room: Room): Set<string> {
 
 /** What a group's members have at hand together, and who of them answers in its room now. */
 export function useGroupWork(room: Room | undefined) {
-	const all = useBotsStore(s => s.state.bots);
+	const all = useBotsStore(useShallow(s => s.state.bots));
 	const members = useMemo(() => (room ? roomBots(room, all) : []), [room, all]);
 	const answering = useMemo(() => (room ? roomAnswering(room) : new Set<string>()), [room]);
 	return { members, answering, work: useBotWork(members) };

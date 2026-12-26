@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bot, Item, ItemEvent } from "../../../../shared/bots";
@@ -8,11 +8,13 @@ import { type ItemsV2Request, type ListedItem, projectLegacyItemsV2 } from "../.
 import { I18nProvider } from "../../../lib/i18n";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../../stores/bots";
 import * as itemQueries from "../../../stores/item-query";
+import * as homeOrder from "../bot-home-order";
 import { botPageKey } from "../bot-page";
 import { BotItemPage } from "./BotItemPage";
 import { ItemsPane } from "./ItemsPane";
+import * as itemModel from "./item-model";
 import { itemPlace } from "./item-place";
-import { itemUiKey, openItem, setDraft, useItemsUi } from "./item-store";
+import { itemUiKey, openItem, setDraft, setOrder, useItemsUi } from "./item-store";
 
 const at = "2026-11-28T00:00:00Z";
 const bot: Bot = {
@@ -52,14 +54,15 @@ function publish() {
 		},
 	});
 }
-function mount() {
-	return act(async () =>
-		root.render(
-			<I18nProvider>
-				<ItemsPane bots={[remote]} owner={owner} group={false} />
-			</I18nProvider>,
-		),
+function pane() {
+	return (
+		<I18nProvider>
+			<ItemsPane bots={[remote]} owner={owner} group={false} />
+		</I18nProvider>
 	);
+}
+function mount() {
+	return act(async () => root.render(pane()));
 }
 function click(selector: string) {
 	const button = document.querySelector<HTMLElement>(selector);
@@ -105,6 +108,163 @@ afterEach(async () => {
 	resetBotsForTest();
 	useItemsUi.setState({ open: {}, order: {}, drafts: {} });
 	vi.unstubAllGlobals();
+});
+
+it("skips another host's updates and the list's own walk while showing the list", async () => {
+	let renders = 0;
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<Profiler id="items" onRender={() => renders++}>
+					<ItemsPane bots={[remote]} owner={owner} group={false} />
+				</Profiler>
+			</I18nProvider>,
+		),
+	);
+	const order = useItemsUi.getState().order[owner];
+	expect(order).toEqual([itemPlace(remote.id, remote.device, item.id)]);
+	const mounted = renders;
+	await act(async () => setOrder(owner, [...order]));
+	expect.soft(renders - mounted).toBe(0);
+
+	const before = renders;
+	// Same bot and item IDs on both hosts. Only this computer's row changes.
+	for (let i = 1; i <= 100; i++) {
+		await act(async () => {
+			useBotsStore.setState(({ state }) => ({
+				state: {
+					...state,
+					items: [{ ...item, title: `Local ${i}` }, state.items[1]],
+					remote: state.remote?.map(host => ({ ...host })),
+				},
+			}));
+		});
+	}
+	expect.soft(renders - before).toBe(0);
+	await act(async () => {
+		item.title = "New title";
+		publish();
+	});
+	expect(renders).toBeGreaterThan(before);
+	expect(document.querySelector("[data-bot-items]")?.textContent).toContain("New title");
+
+	// A v2 delta can replace a slot without replacing either array or the outer state.
+	const { state } = useBotsStore.getState();
+	await act(async () => {
+		state.items[1] = { ...state.items[1], project: "Shop" };
+		useBotsStore.setState({ state });
+	});
+	expect(document.querySelector("[data-bot-item-project]")?.textContent).toContain("Shop");
+});
+
+it("skips new arrays of the same workers and members but lists a newly added member", async ({ onTestFinished }) => {
+	const show = (group: boolean, bots: Bot[]) =>
+		act(async () =>
+			root.render(
+				<I18nProvider>
+					<ItemsPane bots={bots} group={group} owner={group ? "room" : owner} />
+				</I18nProvider>,
+			),
+		);
+	const worker = { session: "/w", title: "Build", cwd: "/w", branch: null, since: at, state: "working" } as const;
+	await show(false, [{ ...remote, workers: [worker] }]);
+	const regroup = vi.spyOn(itemModel, "groupItems");
+	onTestFinished(() => regroup.mockRestore());
+	await show(false, [{ ...remote, workers: [worker] }]);
+	expect.soft(regroup).toHaveBeenCalledTimes(0);
+
+	await show(true, [remote]);
+	const sort = vi.spyOn(homeOrder, "homeItemOrder");
+	onTestFinished(() => sort.mockRestore());
+	await show(true, [remote]);
+	expect.soft(sort).toHaveBeenCalledTimes(0);
+	await show(true, [remote, bot]);
+	expect(sort).toHaveBeenCalled();
+	expect(document.querySelector("[data-room-item-list]")?.textContent).toContain("Other host");
+});
+
+it("keeps a group's combined list in place while inspecting a member's item", async ({ onTestFinished }) => {
+	const sort = vi.spyOn(homeOrder, "homeItemOrder");
+	onTestFinished(() => sort.mockRestore());
+	// Each member has one item. Only the group's combined ordering reads both.
+	const combined = () => sort.mock.calls.filter(([rows]) => rows.length === 2).length;
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<ItemsPane bots={[remote, bot]} owner="crew" group />
+			</I18nProvider>,
+		),
+	);
+	const list = document.querySelector("[data-room-item-list]");
+	const scroller = list?.parentElement;
+	if (!scroller) throw new Error("Missing group list");
+	expect(combined()).toBeGreaterThan(0);
+	scroller.scrollTop = 84;
+	await act(async () => openItem("crew", itemPlace(remote.id, remote.device, item.id)));
+	expect(scroller.hidden).toBe(true);
+	sort.mockClear();
+	for (let i = 1; i <= 100; i++) {
+		await act(async () => {
+			item.title = `Updated ${i}`;
+			publish();
+		});
+	}
+	expect.soft(combined()).toBe(0);
+	await click("[data-bot-item-back]");
+	expect(document.querySelector("[data-room-item-list]")).toBe(list);
+	expect(scroller.hidden).toBe(false);
+	expect(scroller.scrollTop).toBe(84);
+	expect(list?.textContent).toContain("Updated 100");
+});
+
+it("updates the open item without regrouping the visited list and catches up in place on Back", async ({
+	onTestFinished,
+}) => {
+	const planned: Item = { ...item, device: remote.device, id: "later", number: 8, status: "planned" };
+	const asked: Item = {
+		...item,
+		device: remote.device,
+		status: "needs_you",
+		events: [],
+		question: { id: 1, text: "Which region?", options: ["eu", "us"] },
+	};
+	const update = (version: number) => {
+		useBotsStore.setState(({ state }) => ({
+			state: { ...state, items: [planned, { ...asked, title: `Question ${version}`, version }] },
+		}));
+	};
+	update(1);
+	await mount();
+	await click('[data-bot-items-group="planned"] [aria-expanded]');
+	const later = document.querySelector('[data-bot-item-open="later"]');
+	const scroller = document.querySelector("[data-bot-items]")?.parentElement;
+	if (!scroller || !later) throw new Error("Missing visited list");
+	scroller.scrollTop = 72;
+	await click('[data-bot-item-open="i"]');
+	expect(scroller.hidden).toBe(true);
+	const box = document.querySelector<HTMLTextAreaElement>("[data-bot-item-answer-box] textarea");
+	await act(async () => setDraft(itemUiKey(asked), "eu"));
+	const group = vi.spyOn(itemModel, "groupItems");
+	onTestFinished(() => group.mockRestore());
+	for (let version = 2; version <= 101; version++) {
+		await act(async () => {
+			update(version);
+			// BotPageItems supplies a new [bot] when its surrounding page updates.
+			root.render(pane());
+		});
+	}
+	expect.soft(group).toHaveBeenCalledTimes(0);
+	expect(document.querySelector("[data-bot-item-page] h2")?.textContent).toContain("Question 101");
+	expect(document.querySelector("[data-bot-item-answer-box] textarea")).toBe(box);
+	expect(box?.value).toBe("eu");
+	await click('[data-bot-item-step="next"]');
+	expect(document.querySelector("[data-bot-item-page]")?.getAttribute("data-bot-item-page")).toBe("later");
+	expect(group).toHaveBeenCalledTimes(0);
+	await click("[data-bot-item-back]");
+	expect(scroller.hidden).toBe(false);
+	expect(scroller.scrollTop).toBe(72);
+	expect(document.querySelector('[data-bot-item-open="later"]')).toBe(later);
+	expect(scroller.textContent).toContain("Question 101");
 });
 
 it("shows the condition with each check and never treats an earlier pass as current after a change", async () => {

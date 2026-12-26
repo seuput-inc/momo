@@ -12,6 +12,7 @@ import { I18nProvider } from "../../lib/i18n";
 import { createMessagesStore, useMessagesStore } from "../../stores/messages";
 import { createSessionStore, useSessionStore } from "../../stores/session";
 import { addRuntimeStore, type SessionRuntime, SessionRuntimeContext } from "../../stores/session-runtime-context";
+import { useUiStore } from "../../stores/ui";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const frames = new Map<number, FrameRequestCallback>();
@@ -173,9 +174,12 @@ afterEach(async () => {
 	height = 5000;
 	viewport = 600;
 	command.mockClear();
+	vi.restoreAllMocks();
+	vi.useRealTimers();
 	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
 	useTabsStore.setState({ tabs: [] });
+	useUiStore.setState({ transcriptDetail: "compact" });
 });
 
 describe("older history at the top of a transcript", () => {
@@ -220,6 +224,131 @@ const historyRows: AgentMessage[] = Array.from({ length: 80 }, (_, i) => ({
 	entryId: `row-${i}`,
 	timestamp: i + 1,
 }));
+
+describe("transcript subscriptions", () => {
+	// Called once per virtualized transcript render, never by the independently updating live rows.
+	const countRenders = async () =>
+		vi.spyOn(await import("./viewport/ConversationNavigator"), "useConversationRailWake");
+
+	it("scrolls without looking up every row's estimate again until the transcript changes", async () => {
+		const { FrozenEstimates } = await import("./viewport/row-measurements");
+		const estimates = vi.spyOn(FrozenEstimates.prototype, "get");
+		const scroller = await mountTranscript(historyRows);
+		expect(estimates).toHaveBeenCalled();
+		estimates.mockClear();
+		await fire(scroller, "wheel", { deltaY: -120 });
+		await scrollTo(scroller, 1600);
+		expect(estimates.mock.calls.length).toBe(0);
+		await act(async () => useMessagesStore.setState({ messages: [...historyRows, ...TAIL] }));
+		expect(estimates).toHaveBeenCalled();
+		expect(scroller.scrollTop).toBe(1600);
+	});
+
+	it("keeps the reader in place without rendering the window for snapshots of the same reply", async () => {
+		const renders = await countRenders();
+		const update = (timestamp: number, text: string) => {
+			const partial: AgentMessage = { role: "assistant", timestamp, content: [{ type: "text", text }] };
+			useMessagesStore.getState().applyEvents([
+				{
+					type: "message_update",
+					message: partial,
+					assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x", partial },
+				},
+			]);
+		};
+		useSessionStore.setState({ isStreaming: true });
+		update(101, "reply");
+		const scroller = await mountTranscript(historyRows);
+		await fire(scroller, "wheel", { deltaY: -120 });
+		// Settle the virtualizer's scroll-end debounce before counting store updates.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		await scrollTo(scroller, 1600);
+		await act(async () => {
+			await vi.runOnlyPendingTimersAsync();
+		});
+		vi.useRealTimers();
+		await paint();
+		const reading = scroller.querySelector("[data-row-key]");
+		const reply = scroller.querySelector('[data-transcript-kind="streaming"]');
+		expect(reply?.textContent).toContain("reply");
+		renders.mockClear();
+		const text = "x".repeat(100);
+		for (let i = 1; i <= text.length; i++) await act(async () => update(101, `reply${text.slice(0, i)}`));
+		await paint();
+		expect(reply?.textContent).toContain(`reply${text}`);
+		expect(scroller.scrollTop).toBe(1600);
+		expect(reading?.isConnected).toBe(true);
+		expect(renders.mock.calls.length).toBe(0);
+		await act(async () => update(102, "next reply"));
+		expect(renders).toHaveBeenCalled();
+		expect(reply?.isConnected).toBe(false);
+		expect(scroller.querySelector('[data-transcript-kind="streaming"]')?.textContent).toContain("next reply");
+	});
+
+	it("keeps compact history out of read metadata updates and applies them in full detail", async () => {
+		const renders = await countRenders();
+		const scroller = await mountTranscript([
+			{
+				role: "assistant",
+				timestamp: 1,
+				content: [{ type: "toolCall", name: "read", id: "read-0", arguments: { path: "a.ts" } }],
+			},
+		]);
+		expect(scroller.querySelector('[data-transcript-kind="process"]')).not.toBeNull();
+		renders.mockClear();
+		for (let i = 0; i < 100; i++)
+			await act(async () =>
+				useMessagesStore
+					.getState()
+					.applyEvents([{ type: "read_group_metadata", toolCallId: `read-${i}`, target: { path: "a.ts" } }]),
+			);
+		expect(useMessagesStore.getState().readTargets.size).toBe(100);
+		expect(renders.mock.calls.length).toBe(0);
+		await act(async () => useUiStore.setState({ transcriptDetail: "full" }));
+		expect(renders).toHaveBeenCalled();
+		expect(scroller.querySelector('[data-transcript-kind="readGroup"]')).not.toBeNull();
+		await act(async () =>
+			useMessagesStore.getState().applyEvents([{ type: "read_group_metadata", toolCallId: "read-0", target: null }]),
+		);
+		expect(scroller.querySelector('[data-transcript-kind="readGroup"]')).toBeNull();
+	});
+
+	it("skips tab title changes but still shows when the tab is resuming", async () => {
+		const renders = await countRenders();
+		const runtime: SessionRuntime = { tabId: "a", command, stores: new Map() };
+		const tab = { id: "a", cwd: "/work", kind: "agent", status: "ready", unreadDone: false } as const;
+		useTabsStore.setState({ tabs: [tab] });
+		const scroller = await mountTranscript(TAIL, runtime);
+		renders.mockClear();
+		for (let i = 0; i < 100; i++)
+			await act(async () => useTabsStore.setState({ tabs: [{ ...tab, title: `title ${i}` }] }));
+		expect(renders.mock.calls.length).toBe(0);
+		await act(async () => useTabsStore.setState({ tabs: [{ ...tab, resuming: true }] }));
+		expect(renders).toHaveBeenCalled();
+		expect(scroller.querySelector("[data-resuming]")).not.toBeNull();
+	});
+
+	it("lets the pending row switch from retry to compaction without rendering the list", async () => {
+		const renders = await countRenders();
+		useSessionStore.setState({
+			retryInfo: { attempt: 1, maxAttempts: 2, delayMs: 0, errorMessage: "offline", startedAt: 0 },
+		});
+		const scroller = await mountTranscript();
+		const row = scroller.querySelector('[data-transcript-kind="pending"]');
+		expect(row?.textContent).toContain("offline");
+		renders.mockClear();
+		await act(async () =>
+			useSessionStore.setState({
+				retryInfo: null,
+				compactionInfo: { reason: "manual", action: "compact", startedAt: Date.now() },
+			}),
+		);
+		expect(row?.querySelector("[data-compaction-status]")).toBeTruthy();
+		expect(renders).not.toHaveBeenCalled();
+		await act(async () => useSessionStore.setState({ compactionInfo: null }));
+		expect(row?.isConnected).toBe(false);
+	});
+});
 
 async function grow(scroller: HTMLElement) {
 	height += 420;

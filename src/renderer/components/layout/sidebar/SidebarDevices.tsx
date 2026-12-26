@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { reviewUnmerged } from "../../../../shared/agent-control";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
@@ -637,8 +638,7 @@ function DeviceSessions({
 	// A device cannot ask the host's git or records. A row made from a tab before the host lists its session keeps the
 	// time this section first saw the tab, as on the host.
 	const liveSince = useRef(new Map<string, string>());
-	const allBots = useBotsStore(s => s.state.bots);
-	const hostBots = useMemo(() => allBots.filter(bot => bot.device === host.deviceId), [allBots, host.deviceId]);
+	const hostBots = useBotsStore(useShallow(s => s.state.bots.filter(bot => bot.device === host.deviceId)));
 	const botsAvailable = useBotsAvailable();
 	const botsNavHidden = useSidebarFolds(s => s.navHidden.bots === true);
 	const hidePausedBots = useBotsView(s => s.hidePaused);
@@ -1228,8 +1228,8 @@ function DeviceSessions({
 				moveToProject: () => setMoveMenu({ session, ...menuAnchor.current }),
 				// A bot of that computer takes it there; a bot's own chat is not handed to a bot.
 				...(!session.path.startsWith("tab:") &&
-				allBots.some(bot => bot.device === host.deviceId) &&
-				!botOfFolder(allBots, session.cwd, host.deviceId)
+				hostBots.length > 0 &&
+				!botOfFolder(hostBots, session.cwd, host.deviceId)
 					? {
 							handToBot: () =>
 								openBotDialog({

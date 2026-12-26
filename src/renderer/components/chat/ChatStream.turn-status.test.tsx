@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { act, type ReactNode } from "react";
+import { act, Profiler, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteState } from "../../../shared/ipc-types";
@@ -28,7 +28,9 @@ Object.assign(window, {
 });
 
 const { createRoot } = await import("react-dom/client");
-const { ProcessGroup, STREAMING_WORK_ROW, TranscriptHistoryStatus, TurnStatusRow } = await import("./ChatStream");
+const { ProcessGroup, STREAMING_WORK_ROW, StreamingRows, TranscriptHistoryStatus, TurnStatusRow } = await import(
+	"./ChatStream"
+);
 
 let container: HTMLElement;
 let root: Root;
@@ -58,7 +60,25 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	container?.remove();
 	useSessionStore.getState().reset();
-	useMessagesStore.setState({ streamingMessage: null, streamingThinking: "" });
+	useMessagesStore.getState().reset();
+});
+
+it("keeps the compact reply out of reasoning deltas and mounts it when the text arrives", async () => {
+	useUiStore.setState({ transcriptDetail: "compact" });
+	useMessagesStore.setState({ streamingMessage: { role: "assistant", timestamp: 1, content: [] } });
+	const renders = vi.fn();
+	await mount(
+		<Profiler id="reply" onRender={renders}>
+			<StreamingRows />
+		</Profiler>,
+	);
+	renders.mockClear();
+	for (let i = 1; i <= 100; i++)
+		await act(async () => useMessagesStore.setState({ streamingThinking: "x".repeat(i) }));
+	expect(renders.mock.calls.length).toBe(0);
+	await act(async () => useMessagesStore.setState({ streamingText: "Visible reply" }));
+	expect(renders).toHaveBeenCalled();
+	expect(container.textContent).toContain("Visible reply");
 });
 
 describe("TurnStatusRow", () => {

@@ -11,6 +11,7 @@ import { useT } from "../../../lib/i18n";
 import { sessionDisplayTitle } from "../../../lib/session-title";
 import { performTabClose } from "../../../lib/tab-close";
 import { botChatReplaced, botChatSwitched, useBotsStore } from "../../../stores/bots";
+import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { useTabsStore } from "../../../stores/tabs";
 import { toast } from "../../../stores/toast";
@@ -60,6 +61,8 @@ export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => 
 	const [menu, setMenu] = useState<(ChatMenu & { tabPath?: string; tabId?: string }) | null>(null);
 	const previous = usePreviousChats();
 	const { askDelete, deleteDialog } = useBotChatDelete();
+	const menuPath = menu?.session?.path ?? menu?.bot.home;
+	const busy = useHostedSessionsStore(() => !!menuPath && isChatBusy(menuPath, menu?.bot.device));
 
 	const open = (row: ChatMenu) => {
 		const { bot, session } = row;
@@ -103,7 +106,7 @@ export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => 
 			facts: {
 				stored: editable,
 				hasTab: !!tab,
-				busy: tab?.status === "running" || !!tab?.compacting || (!!path && isChatBusy(path, device)),
+				busy: tab?.status === "running" || !!tab?.compacting || busy,
 				canCloseTab: tabs.filter(entry => !entry.ghost).length > 1,
 				tabFocused: false,
 				tabInSplit: false,

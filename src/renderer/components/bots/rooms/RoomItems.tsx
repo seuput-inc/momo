@@ -32,7 +32,11 @@ const MemberItems = memo(function MemberItems({
 }) {
 	const list = useHomeItems(bot, { active, earlier });
 	const key = botPageKey(bot.id, bot.device);
-	useLayoutEffect(() => publish(key, list));
+	// Keep each member's archive and worker state mounted behind the inspector. Publish the
+	// latest rows together before the list is visible again, without re-sorting it in the meantime.
+	useLayoutEffect(() => {
+		if (active) publish(key, list);
+	});
 	useLayoutEffect(() => () => publish(key, null), [key, publish]);
 	return null;
 });
@@ -94,7 +98,9 @@ export function RoomItems({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the order is told when it changes, not at every reading
 	useEffect(() => onOrder?.(JSON.parse(places), walk), [places, onOrder !== undefined]);
 
-	const counts = useBotsStore(useShallow(() => bots.map(bot => itemCounts(bot.device, bot.id)?.openCount)));
+	const counts = useBotsStore(
+		useShallow(() => (active ? bots.map(bot => itemCounts(bot.device, bot.id)?.openCount) : [])),
+	);
 	const filter = useMemo(
 		() =>
 			bots.map((bot, index): ContextMenuItem => {

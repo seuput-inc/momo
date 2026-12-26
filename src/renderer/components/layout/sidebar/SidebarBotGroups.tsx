@@ -16,12 +16,9 @@ import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { roomKey, roomUnread } from "../../../lib/rooms";
-import { sessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
-import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
-import { useTabsStore } from "../../../stores/tabs";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { BotWorkCounts } from "../../bots/BotWorkCounts";
 import { openBotDialog } from "../../bots/bot-launch";
@@ -29,22 +26,13 @@ import { openRoomPage } from "../../bots/bot-page";
 import { keepUnshownOrder } from "../../bots/bot-view";
 import { DeleteGroup } from "../../bots/rooms/DeleteGroup";
 import { groupCommands } from "../../bots/rooms/group-commands";
-import { GroupFaces, memberChat, roomAway, roomPreview, useGroupWork } from "../../bots/rooms/room-faces";
+import { useMemberRuns } from "../../bots/rooms/member-state";
+import { GroupFaces, roomAway, roomPreview, useGroupWork } from "../../bots/rooms/room-faces";
 import { anchorFromEvent, Collapse, ContextMenu, type ContextMenuItem, IconButton, ListRow } from "../../common";
 import type { SidebarBotEntry } from "./SidebarBots";
 import { SidebarFoldButton } from "./SidebarFoldButton";
 import { SortableProject } from "./SortableProject";
 import { useLaneSort } from "./use-lane-sort";
-
-/** The first member whose chat for the room waits on the person. */
-function useAskingMember(room: Room, members: readonly Bot[]): Bot | undefined {
-	const tabs = useTabsStore(s => s.tabs);
-	const summaries = useHostedSessionsStore(s => s.summaries);
-	return members.find(bot => {
-		const { path, summary } = memberChat(room, bot, tabs, summaries);
-		return path !== undefined && sessionRun(summary).ask !== undefined;
-	});
-}
 
 function GroupRow({
 	room,
@@ -66,10 +54,11 @@ function GroupRow({
 	dragging: RefObject<boolean>;
 }) {
 	const t = useT();
-	const bots = useBotsStore(s => s.state.bots);
 	const { members, answering, work } = useGroupWork(room);
 	const own = members.flatMap(bot => entries.find(entry => entry.bot === bot) ?? []);
-	const asking = useAskingMember(room, members) ?? own.find(entry => entry.facts.needsYou > 0)?.bot;
+	const asking =
+		useMemberRuns(room, members, answering).find(({ run }) => run?.ask)?.bot ??
+		own.find(entry => entry.facts.needsYou > 0)?.bot;
 	const key = roomKey(room);
 	const open = useBotsView(s => s.open.includes(key));
 	const setOpen = useBotsView(s => s.setOpen);
@@ -127,7 +116,7 @@ function GroupRow({
 							<BotWorkCounts work={work} />
 						) : (
 							<span className="block truncate">
-								{asking ? t("bots.groups.needsYou", { name: asking.name }) : roomPreview(room, bots, t)}
+								{asking ? t("bots.groups.needsYou", { name: asking.name }) : roomPreview(room, members, t)}
 							</span>
 						)
 					}

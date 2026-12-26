@@ -23,6 +23,7 @@ import {
 	type SessionInfo,
 	THIS_COMPUTER_PATH_TAB,
 } from "../../../../shared/ipc-types";
+import type { ItemSummary } from "../../../../shared/items-v2";
 import { TAILSCALE_HINT_AFTER_MS } from "../../../../shared/link-notice";
 import { type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import { type RailPin, readSidebarPrefs, sidebarPatch } from "../../../../shared/sidebar-prefs";
@@ -35,6 +36,7 @@ import type {
 import { CHATS_ORDER_KEY } from "../../../../shared/sidebar-rows";
 import { PHONE_QUERY, TOUCH_QUERY } from "../../../hooks/shell-queries";
 import { resetShellModeForTests } from "../../../hooks/use-shell-mode";
+import { useTabListRows } from "../../../hooks/use-tab-list-rows";
 import { useWorkspaceRecency } from "../../../hooks/use-workspace-recency";
 import { useBotsFeature } from "../../../lib/bots-source";
 import { DEVICE_COLORS } from "../../../lib/device-color";
@@ -74,10 +76,12 @@ import * as web from "../../../web/runtime";
 import type { WsConnectionState } from "../../../web/ws-transport";
 import { BotChats } from "../../bots/BotChats";
 import { openBotPage } from "../../bots/bot-page";
+import * as botView from "../../bots/bot-view";
 import { botHandoffs, handoff } from "../../bots/test-bot-handoffs";
 import { shouldSuppressTranscriptContextMenu } from "../../chat/ChatStream";
 import { loadSidebar } from "../sidebar-chunk";
 import { TabHousekeeping } from "../TabHousekeeping";
+import * as handoffHooks from "./list-focus-handoff";
 import { Sidebar } from "./Sidebar";
 import { SidebarProjectSection } from "./SidebarProjectSection";
 import { resetSidebarCustomizeForTests, SidebarCustomizeHost } from "./sidebar-customize";
@@ -4545,6 +4549,32 @@ describe("Sidebar device sections", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalledWith(expect.objectContaining({ cwd: stray.cwd, sessionPath: stray.path }));
 	});
 
+	it("ignores feed metadata while following the tab's own host and title (#1082)", async () => {
+		installMockOmp(LIST);
+		seedStores();
+		const tab = { ...useTabsStore.getState().tabs[0], sessionPath: LIST[0].path, device: "mini" };
+		useTabsStore.setState({ tabs: [tab] });
+		sessionListFeed("global").store.setState({ sessions: [{ ...LIST[0], title: "Local" }] });
+		const { store } = sessionListFeed("global", tab.device);
+		store.setState({ sessions: [{ ...LIST[0], title: "Paired" }] });
+		const renders = vi.fn();
+		function TabTitle() {
+			renders();
+			const rowOf = useTabListRows();
+			return rowOf(tab)?.title;
+		}
+		await mount(<TabTitle />);
+		expect(container.textContent).toBe("Paired");
+		renders.mockClear();
+		for (let i = 0; i < 100; i++) act(() => store.setState({ live: i % 2 === 0 }));
+		expect(renders).not.toHaveBeenCalled();
+		act(() => store.setState({ sessions: [{ ...LIST[0], title: "Renamed" }] }));
+		expect(container.textContent).toBe("Renamed");
+		renders.mockClear();
+		act(() => store.setState({ isLoading: false }));
+		expect(renders).not.toHaveBeenCalled();
+	});
+
 	// The owner's report (2 Dec 2026, from Orca): a bot's chats list under the bot only, never in its computer's projects
 	// or Chats, on that computer and on a paired one, whatever the host's OS spells its paths like.
 	describe("keeps every bot's chats out of its computer's own list", () => {
@@ -4558,6 +4588,135 @@ describe("Sidebar device sections", () => {
 			staleDays: 7,
 			createdAt: "2026-01-01T00:00:00Z",
 			...over,
+		});
+		it("keeps unrelated streams, group posts and item changes out of the project list (#1082)", async () => {
+			installMockOmp(LIST);
+			seedStores();
+			const { available } = useBotsFeature.getState();
+			onTestFinished(() => useBotsFeature.setState({ available }));
+			useBotsFeature.setState({ available: true });
+			const bots = ["a", "b", "c"].map(id => botOf({ id, name: id, folder: `/bots/${id}` }));
+			const crew: Room = {
+				id: "crew",
+				name: "Crew",
+				members: ["c"],
+				replyMode: "all",
+				createdAt: bots[0].createdAt,
+				messages: [],
+				lastSeq: 0,
+				seen: {},
+				threads: {},
+			};
+			const item: ItemSummary = {
+				id: "item-1",
+				bot: "b",
+				number: 1,
+				status: "planned",
+				title: "Task",
+				session: "/s/home",
+				sessionLinks: [],
+				version: 1,
+				createdAt: "",
+				updatedAt: "",
+				touched: 0,
+				askedAt: null,
+				lastEvent: 0,
+				othersLast: 0,
+			};
+			useBotsStore.setState({ state: { bots, items: [item], rooms: [crew] } });
+			useBotsView.getState().setSort("smart");
+			// Called once per Sidebar render. Child commits (counts, latest post) are expected.
+			const renders = vi.spyOn(handoffHooks, "useListFocusHandoff");
+			onTestFinished(() => renders.mockRestore());
+			const sorts = vi.spyOn(botView, "sortBots");
+			onTestFinished(() => sorts.mockRestore());
+			await mount(<Sidebar rail />);
+			const order = () =>
+				[...container.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(row =>
+					row.getAttribute("data-bot-row"),
+				);
+			expect(order()).toEqual(["a", "b"]);
+			expect(renders).toHaveBeenCalled();
+			const filter = container.querySelector("[data-sidebar-filter]");
+			expect(filter).not.toBeNull();
+			const focus = vi.spyOn(HTMLElement.prototype, "focus");
+			onTestFinished(() => focus.mockRestore());
+			renders.mockClear();
+			expect(sorts).toHaveBeenCalled();
+			sorts.mockClear();
+			for (let i = 0; i < 100; i++) {
+				act(() => {
+					useSessionStore.setState({ isStreaming: i % 2 === 0 });
+					setSummaries([summary("/elsewhere", { status: i % 2 ? "running" : "ready" })], "dev-studio");
+				});
+			}
+			expect.soft(renders, "unrelated session updates").toHaveBeenCalledTimes(0);
+			renders.mockClear();
+			for (let i = 0; i < 100; i++) {
+				act(() => setSummaries([summary("/unlisted", { status: i % 2 ? "running" : "ready" })]));
+			}
+			expect.soft(renders, "sessions outside the local list").toHaveBeenCalledTimes(0);
+			renders.mockClear();
+			for (let i = 0; i < 100; i++) {
+				act(() => {
+					const other = { ...item, device: "elsewhere", version: i + 1 };
+					useBotsStore.setState({ state: { bots: [...bots], items: [item, other], rooms: [crew] } });
+				});
+			}
+			expect.soft(renders, "unrelated item updates").toHaveBeenCalledTimes(0);
+			expect.soft(sorts, "unchanged bot activity").toHaveBeenCalledTimes(0);
+			renders.mockClear();
+			const arc = () => container.querySelector('[data-bot-entry="a"] [data-working-arc="turn"]');
+			expect(arc()).toBeNull();
+			// An unindexed chat in a bot's folder still counts as work, even before it has a row.
+			act(() => setSummaries([summary("/chats/new", { cwd: bots[0].folder, status: "running" })]));
+			expect(arc()).not.toBeNull();
+			act(() => setSummaries([]));
+			expect(arc()).toBeNull();
+			const posted: Room = {
+				...crew,
+				members: [...crew.members],
+				messages: [
+					{
+						id: "post",
+						seq: 1,
+						at: crew.createdAt,
+						author: "owner",
+						name: "",
+						text: "Latest",
+						turns: [],
+						hops: 0,
+					},
+				],
+				lastSeq: 1,
+			};
+			act(() => useBotsStore.setState({ state: { bots, items: [item], rooms: [posted] } }));
+			expect(container.querySelector('[data-bot-group="crew"]')?.textContent).toContain("Latest");
+			// Feed deltas can replace a row in place, so the old array itself cannot be the snapshot.
+			act(() => {
+				const { state } = useBotsStore.getState();
+				state.items[0] = { ...item, status: "needs_you" };
+				useBotsStore.setState({ state });
+			});
+			expect.soft(order()).toEqual(["b", "a"]);
+			expect(container.querySelector('[data-bot-entry="b"] [data-bot-count="needs_you"]')?.textContent).toBe("1");
+			expect.soft(renders, "visible bot and room updates").toHaveBeenCalledTimes(0);
+			expect(container.querySelector("[data-sidebar-filter]")).toBe(filter);
+			expect(focus).not.toHaveBeenCalled();
+			// Moving a member to another computer puts the local bot back under Bots. An equivalent
+			// roster arriving with the next group snapshot leaves the projection alone.
+			const reassigned = { ...posted, roster: [{ id: "c", name: "c", device: "elsewhere" }] };
+			const replaceRoom = (room: Room) =>
+				act(() => useBotsStore.setState(({ state }) => ({ state: { ...state, rooms: [room] } })));
+			replaceRoom(reassigned);
+			expect(renders).toHaveBeenCalled();
+			expect(order()).toEqual(["b", "a", "c"]);
+			renders.mockClear();
+			replaceRoom({ ...reassigned, roster: reassigned.roster.map(member => ({ ...member })) });
+			expect(renders).not.toHaveBeenCalled();
+			act(() => setSummaries([summary(LIST[0].path, { status: "running" })]));
+			expect(renders).toHaveBeenCalled();
+			expect(slotOf(rowFor(LIST[0].path))).toBe("turn");
 		});
 		const SPELLINGS = {
 			// A Windows computer viewing a Mac (the owner's 모모 맥북).
