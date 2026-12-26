@@ -10,7 +10,7 @@ Momo is an unofficial desktop app for the [omp agent](https://github.com/can1357
 
 ## Run from source
 
-Read [AGENTS.md](AGENTS.md) and the relevant [area rules](.momo/rules) before editing. Use Git, Bun (CI pins 1.4.4), Node.js for tooling, rustup and an installed copy of stock omp. CI uses the [tested version](src/shared/omp-tested.json). On macOS use macOS 14 or newer with Xcode Command Line Tools. On Windows follow [Windows setup](docs/windows-dev.md#setup) before cloning.
+Read [AGENTS.md](AGENTS.md) and the relevant [area rules](.momo/rules) before editing. Use Git, Bun (CI pins 1.4.5), Node.js for tooling, rustup and an installed copy of stock omp. CI uses the [tested version](src/shared/omp-tested.json). On macOS use macOS 14 or newer with Xcode Command Line Tools. On Windows follow [Windows setup](docs/windows-dev.md#setup) before cloning.
 
 From the root of a fresh clone on macOS, run
 
