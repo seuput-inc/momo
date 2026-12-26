@@ -1048,6 +1048,10 @@ describe("a room's members", () => {
 describe("whom a post is for", () => {
 	const say = (messages: RoomMessage[]) => draw(<BotRoom room={room({ messages, lastSeq: messages.length })} />);
 	const to = (seq: number) => $(`[data-bot-room-post="${seq}"] [data-bot-room-to]`);
+	const faces = (seq: number) =>
+		$$(`[data-bot-room-post="${seq}"] [data-bot-room-to] [data-bot-face]`).map(face =>
+			face.getAttribute("data-bot-face"),
+		);
 	const chips = (seq: number) => $$(`[data-bot-room-post="${seq}"] [data-room-mention]`).map(chip => chip.textContent);
 
 	it("names the bots a bot asks behind its own name, and nobody behind an answer to the owner", async () => {
@@ -1058,11 +1062,51 @@ describe("whom a post is for", () => {
 			post(4, "ada", "Done, thanks to @Rex"),
 		]);
 		expect(to(1)).toBeNull();
-		expect(to(2)?.textContent).toBe("toRex, Mina");
-		expect(to(3)?.textContent).toBe("toall");
+		expect(to(2)?.textContent).toBe("Rex+1");
+		expect(to(2)?.getAttribute("aria-label")).toBe("to: Rex, Mina");
+		expect(to(2)?.getAttribute("title")).toBe("Rex, Mina");
+		expect(to(3)?.textContent).toBe("all");
+		expect(to(3)?.getAttribute("aria-label")).toBe("to: Rex, Mina");
+		expect(faces(2)).toEqual(["rex", "mina"]);
+		expect(faces(3)).toEqual(["rex", "mina"]);
 		expect(to(4)).toBeNull();
-		await click([...(to(2)?.querySelectorAll("button") ?? [])][1] as unknown as HTMLElement);
-		expect(Reflect.get(box() as object, "value")).toBe("@Mina ");
+		await click(to(2)?.querySelector<HTMLElement>("button"));
+		expect(Reflect.get(box() as object, "value")).toBe("@Rex ");
+		// The count lists every bot asked, each to be called.
+		await click(to(2)?.querySelector<HTMLElement>("[data-bot-room-to-rest]"));
+		const listed = $$("[data-menu-item]");
+		expect(listed.map(entry => entry.textContent)).toEqual(["Rex", "Mina"]);
+		await click(listed[1]);
+		expect(Reflect.get(box() as object, "value")).toBe("@Rex @Mina ");
+	});
+
+	it("shows the face each bot asked has: its own, a paired computer's, its seed's, and none once it left", async () => {
+		const looks: Bot[] = [
+			{ ...BOTS[0], avatarColor: "mint", avatarShape: "cloud" },
+			BOTS[1],
+			{ ...bot("lap", "Ada of the laptop"), device: "laptop", avatarShape: "cat" },
+		];
+		useBotsStore.setState({ state: { ...answer, bots: looks } });
+		const roster = [
+			{ id: "ada", name: "Ada" },
+			{ id: "rex", name: "Rex" },
+			{ id: "lap", name: "Ada of the laptop", device: "laptop" },
+			{ id: "far", name: "Far", device: "elsewhere" },
+		];
+		const members = roster.map(({ id }) => id);
+		const asked = (id: string) => turn(id, "replied", { name: id === "gone" ? "Gone" : id });
+		const messages = [
+			post(1, "rex", "@Ada look", [asked("ada")]),
+			post(2, "rex", "look", [asked("lap"), asked("far")]),
+			post(3, "rex", "look", [asked("gone")]),
+			post(4, "rex", "look", [asked("gone"), asked("ada"), asked("lap"), asked("far")]),
+		];
+		await draw(<BotRoom room={room({ members, roster, messages, lastSeq: 4 })} />);
+		const shape = (seq: number) => to(seq)?.querySelector("[data-bot-face]")?.getAttribute("data-face-shape");
+		expect([shape(1), shape(2)]).toEqual(["cloud", "cat"]);
+		expect([1, 2, 3, 4].map(faces)).toEqual([["ada"], ["lap", "far"], [], ["ada", "lap", "far"]]);
+		expect(to(3)?.textContent).toBe("Gone");
+		expect(to(4)?.textContent).toBe("Gone+3");
 	});
 
 	it("names the bots a post really asked when it quotes the everyone address as code", async () => {
@@ -1071,7 +1115,7 @@ describe("whom a post is for", () => {
 			post(2, "ada", "@Rex, see\n\n```\n@all\n```", [turn("rex", "replied")]),
 			post(3, "ada", "`x` @all, `y`", [turn("rex", "replied"), turn("mina", "replied")]),
 		]);
-		expect([1, 2, 3].map(seq => to(seq)?.textContent)).toEqual(["toRex", "toRex", "toall"]);
+		expect([1, 2, 3].map(seq => to(seq)?.textContent)).toEqual(["Rex", "Rex", "all"]);
 	});
 
 	it("marks the members and everyone a post calls, never code, an address or a stranger", async () => {
@@ -1146,7 +1190,7 @@ describe("what a bot is still writing", () => {
 		await show([ownerAsks("asked")]);
 		await writes("ada", LONG);
 		expect(line("ada")).toBe("@Rex look one two three four");
-		expect(to("ada")).toBe("toRex");
+		expect(to("ada")).toBe("Rex");
 		expect(row("ada")?.querySelector("[data-bot-room-doing]")?.textContent).toContain("Writing");
 		await show([ownerAsks("replied"), by(2, "ada", LONG, 1, [turn("rex", "asked")])]);
 		expect(row("ada")).toBeNull();
@@ -1222,14 +1266,14 @@ describe("what a bot is still writing", () => {
 		await show(asked);
 		await writes("rex", "I looked");
 		expect(line("rex")).toBe("I looked");
-		expect(to("rex")).toBe("toAda");
+		expect(to("rex")).toBe("Ada");
 		// Asked by another member, it still answers the leader; without one, who asked.
 		const further = [...asked.slice(0, 1), by(2, "mina", "@Rex look", 1, [turn("rex", "asked")])];
 		await show(further);
 		await writes("rex", "I looked");
-		expect(to("rex")).toBe("toAda");
+		expect(to("rex")).toBe("Ada");
 		await draw(<BotRoom room={room({ messages: further, lastSeq: 2, replyMode: "mentions" })} />);
-		expect(to("rex")).toBe("toMina");
+		expect(to("rex")).toBe("Mina");
 		// The owner asked Ada, which cannot ask Rex again: what it writes now is the report.
 		await show([
 			ownerAsks("replied"),
