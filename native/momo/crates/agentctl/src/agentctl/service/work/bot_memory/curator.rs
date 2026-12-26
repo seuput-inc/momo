@@ -3,6 +3,7 @@
 use super::super::bot_files::{FILE_MAX, real_bot_folder};
 use super::*;
 use crate::agentctl::service::text::utc_date;
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -14,7 +15,7 @@ pub(crate) enum MemoryAction {
     Curate,
 }
 
-fn valid_date(date: &str) -> bool {
+pub(super) fn valid_date(date: &str) -> bool {
     is_date(date) && utc_date(date).is_some()
 }
 
@@ -44,6 +45,20 @@ pub(super) fn editable_lines(memory: &str, all: &[Fact<'_>]) -> BTreeSet<usize> 
         .collect()
 }
 
+/// With A then B still on disk, a decision to return to A is a new value,
+/// not an idempotent add. Only consider versions the tool may actually edit.
+fn superseded_value(memory: &str, all: &[Fact<'_>], text: &str) -> bool {
+    let Some(key) = fact_key(text) else {
+        return false;
+    };
+    let editable = editable_lines(memory, all);
+    let versions = all.iter().filter(|f| fact_key(&f.text) == Some(key));
+    versions.clone().all(|f| editable.contains(&f.index))
+        && versions
+            .max_by_key(|f| (f.date, f.index))
+            .is_some_and(|f| f.text != text)
+}
+
 fn edit(memory: &str, action: &MemoryAction, today: &str) -> R<String> {
     use MemoryAction::*;
     let all = facts(memory);
@@ -71,10 +86,11 @@ fn edit(memory: &str, action: &MemoryAction, today: &str) -> R<String> {
             {
                 return fail("Supply one non-secret fact without its date.");
             }
-            let key = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            let normalized = words.split_whitespace().collect::<Vec<_>>().join(" ");
             if all
                 .iter()
-                .any(|fact| Some(fact.index) != target && fact.text == key)
+                .any(|fact| Some(fact.index) != target && fact.text == normalized)
+                && !superseded_value(memory, &all, &normalized)
             {
                 if target.is_some() {
                     return fail("That fact already exists.");
@@ -124,20 +140,13 @@ pub(super) fn expired(text: &str, today: &str) -> bool {
         .is_some_and(|(_, date)| valid_date(date) && date <= today)
 }
 
-fn curate(memory: &str, stamp: &str, today: &str, budget: usize) -> Option<TidyPlan> {
-    let mut all = facts(memory);
-    let editable = editable_lines(memory, &all);
-    let cap = loss_cap(all.len()).min(TIDY_CHANGES_MAX);
-    all.retain(|f| editable.contains(&f.index));
+/// Order dated facts oldest first and identify stale lines by their file index.
+/// Display has no loss cap. Only the writer restricts this to editable lines.
+pub(super) fn stale_facts(all: &mut [Fact<'_>], today: &str) -> BTreeMap<usize, &'static str> {
     all.sort_by_key(|f| (f.date, f.index));
     let mut seen = BTreeSet::new();
     let mut keys = BTreeSet::new();
-    let mut gone = BTreeSet::new();
-    let mut archived = Vec::new();
-    let mut notes = Vec::new();
-    let mut remaining = memory.lines().count();
-    let mut bytes = memory.len();
-    let mut candidates = Vec::new();
+    let mut stale = BTreeMap::new();
     for fact in all.iter().rev() {
         // Remember the newest value even after it expires. An older, superseded
         // value must not become current again just because its successor expired.
@@ -151,15 +160,28 @@ fn curate(memory: &str, stamp: &str, today: &str, budget: usize) -> Option<TidyP
         } else {
             continue;
         };
-        candidates.push((fact, why));
+        stale.insert(fact.index, why);
     }
+    stale
+}
+
+fn curate(memory: &str, stamp: &str, today: &str, budget: usize) -> Option<TidyPlan> {
+    let mut all = facts(memory);
+    let editable = editable_lines(memory, &all);
+    let cap = loss_cap(all.len()).min(TIDY_CHANGES_MAX);
+    all.retain(|f| editable.contains(&f.index));
+    let mut gone = BTreeSet::new();
+    let mut archived = Vec::new();
+    let mut notes = Vec::new();
+    let mut remaining = memory.lines().count();
+    let mut bytes = memory.len();
     // Remove older values before expiring their successors if the loss cap splits a group.
-    candidates.reverse();
+    let stale = stale_facts(&mut all, today);
+    let candidates = all
+        .iter()
+        .filter_map(|f| stale.get(&f.index).map(|&why| (f, why)));
     // First recover space from known stale entries, then displace the oldest.
-    for (fact, reason) in candidates
-        .into_iter()
-        .chain(all.iter().map(|f| (f, "Overflow")))
-    {
+    for (fact, reason) in candidates.chain(all.iter().map(|f| (f, "Overflow"))) {
         if gone.len() == cap || (reason == "Overflow" && remaining <= budget && bytes <= FILE_MAX) {
             break;
         }
@@ -285,10 +307,12 @@ impl AgentControl {
                         .insert(bot.id.clone(), after.to_owned());
                 }
             }
-            return Ok(
-                json!({"changed":memory != after,"lines":after.lines().count(),
-                "lineBudget":budget,"archived":plan.map_or(0, |p|p.change.removed.len())}),
-            );
+            let mut result = json!({"changed":memory != after,"lines":after.lines().count(),
+                "lineBudget":budget,"archived":plan.as_ref().map_or(0, |p|p.change.removed.len())});
+            if let MemoryAction::Add { text } = &action {
+                add_related_hint(&mut result, after, text, &change.added);
+            }
+            return Ok(result);
         }
         fail("MEMORY.md changed while editing. Read it again.")
     }

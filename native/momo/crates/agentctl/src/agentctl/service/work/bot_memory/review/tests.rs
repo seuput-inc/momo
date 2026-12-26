@@ -124,6 +124,22 @@ fn facts_and_preferences_with_the_same_key_accumulate_and_change_independently()
 }
 
 #[test]
+fn an_idle_review_does_not_revive_a_fact_after_its_replacement_expired() {
+    let plan = Review::default().plan(
+        "Owner note\n",
+        vec![
+            evidence("Fact(mode): team [expires=1970-01-02]", 3),
+            evidence("Fact(mode): solo", 1),
+            evidence("Fact(host): active", 2),
+        ],
+        DAY,
+        &[],
+    );
+    assert_eq!(plan.after, "Owner note\n- 1970-01-02 Fact(host): active\n");
+    assert!(plan.archived.is_empty());
+}
+
+#[test]
 fn only_owned_dated_facts_can_be_retired_and_duplicate_evidence_refreshes_them() {
     let mut review = Review::default();
     let memory = "Fact(db): manual\r\n- 2026-01-01 Fact(repo): typed\r\n- 2026-01-01 Fact(mode): owner rule\r\n- 2026-01-01 Prefers(lang): en\r\n";

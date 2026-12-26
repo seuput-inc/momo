@@ -12,6 +12,37 @@ impl AgentControl {
         read_text(Path::new(folder), MEMORY_FILE)
     }
 
+    /// Preserve manual lines and Markdown. Consider current dated notes next,
+    /// newest first, then blank separators if there is still room.
+    pub(crate) fn memory_order(masked: &str) -> (Vec<usize>, usize) {
+        let date = crate::clock::iso(crate::clock::wall_ms());
+        let mut dated = facts(masked);
+        dated.retain(|f| f.date.is_some_and(curator::valid_date));
+        let mut order = Vec::new();
+        let mut blanks = Vec::new();
+        let mut dates = dated.iter().map(|f| f.index).peekable();
+        for (index, line) in masked.lines().enumerate() {
+            if dates.next_if_eq(&index).is_none() {
+                if line.trim().is_empty() {
+                    blanks.push(index);
+                } else {
+                    order.push(index);
+                }
+            }
+        }
+        let pinned = order.len();
+        let stale = curator::stale_facts(&mut dated, &date[..10]);
+        order.extend(
+            dated
+                .iter()
+                .rev()
+                .map(|f| f.index)
+                .filter(|i| !stale.contains_key(i)),
+        );
+        order.extend(blanks);
+        (order, pinned)
+    }
+
     /// A cursor names positions in the masked, visible snapshot, never raw
     /// lines. The model gets positions, not hashes it cannot interpret.
     pub fn memory_delta(
@@ -108,6 +139,51 @@ impl AgentControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_current_dated_notes_reach_the_snapshot_and_delta_cursor() {
+        let base = "owner note ".repeat(50);
+        let first = format!("{base}\n- 2025-02-01 Fact(mode): solo\n- 2025-02-02 release");
+        let previous = AgentControl::memory_delta("a", "s", &first, None);
+        let memory = format!(
+            "{first}\n- 2025-02-03 Fact(mode): team\n- 2025-02-03 Fact(mode): duo\n\
+             - 2025-02-02 Fact(mode): older at the end\n- 2025-02-04 release\n\
+             - 2025-02-03 demo [expires=2025-02-10]\n- 2025-01-01 Fact(host): old\n\
+             - 2025-02-04 Fact(host): temp [expires=2025-03-01]"
+        );
+        let snapshot = AgentControl::memory_delta("a", "s", &memory, None);
+        let current = json!([
+            {"index":1,"text":"- 2025-02-03 Fact(mode): duo"},
+            {"index":2,"text":"- 2025-02-04 release"}
+        ]);
+        assert_eq!(snapshot["cursor"]["lines"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            &snapshot["added"].as_array().unwrap()[1..],
+            current.as_array().unwrap()
+        );
+        let delta = AgentControl::memory_delta("a", "s", &memory, Some(&previous["cursor"]));
+        assert_eq!(delta["snapshot"], false);
+        assert_eq!(delta["cursor"], snapshot["cursor"]);
+        assert_eq!(delta["added"], current);
+        assert!(
+            delta["note"]
+                .as_str()
+                .unwrap()
+                .contains("\"removed\":[1,2]")
+        );
+        for stale in ["solo", "team", "older at the end", "demo", "Fact(host)"] {
+            for result in [&snapshot, &delta] {
+                assert!(!result.to_string().contains(stale), "{stale}");
+            }
+        }
+        let again = AgentControl::memory_delta(
+            "a",
+            "s",
+            &memory.replace("solo", "unused"),
+            Some(&delta["cursor"]),
+        );
+        assert_eq!(again["note"], Value::Null);
+    }
 
     #[test]
     fn only_new_or_changed_lines_until_a_reset_or_new_session() {

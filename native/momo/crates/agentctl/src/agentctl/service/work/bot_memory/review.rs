@@ -178,10 +178,13 @@ impl Review {
         let mut active = BTreeMap::new();
         evidence.sort_by_key(|c| c.at);
         for c in evidence {
-            if !curator::expired(&c.text, today) && now.saturating_sub(c.at) < RETENTION {
+            if now.saturating_sub(c.at) < RETENTION {
                 active.insert(topic(&c.text), c);
             }
         }
+        // As in curation, an expired successor still supersedes earlier
+        // evidence. Never restore the old decision from the same review.
+        active.retain(|_, c| !curator::expired(&c.text, today));
         let editable = editable_lines(memory, &all);
         let mut count = HashMap::new();
         for fact in &all {

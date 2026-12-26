@@ -1428,7 +1428,7 @@
     {
       "name": "momo_memory",
       "label": "Long-term memory",
-      "description": "Read this folder's shared MEMORY.md first. Add one fact as text without a date. For update/delete pass the exact dated line, plus text for update. Writes and curate archive duplicates, expired [expires=YYYY-MM-DD], superseded Fact(key) values and oldest overflow. Protect owner rules and undated lines. Never store credentials. Use momo_recall for chat history.",
+      "description": "Read this folder's shared MEMORY.md first.\nFor changed or withdrawn decisions, read then update or delete the exact dated line. Never just add a correction. Keep undated lines, Decided:, Rule:, Prefers: and other owner rules intact. If they conflict, answer using the owner's latest statement and tell the owner which line is stale. For add/update pass one fact as text without a date. Reuse Fact(key): value for a changing policy. Review related_existing on add. Writes and curate archive duplicates, expired [expires=YYYY-MM-DD], superseded values and oldest overflow. Never store secrets. Use momo_recall for chat history.",
       "parameters": {
         "type": "object",
         "properties": {

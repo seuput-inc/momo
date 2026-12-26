@@ -107,6 +107,20 @@ it("keeps the bot section in sync with the native sidecar fixtures", () => {
 	expect(other.startsWith(`${common}\n\nYou are the bot "Ben"`)).toBe(true);
 });
 
+it("guides owner corrections and protects manual memory in both the bot prompt and tool help", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+	const help = desktop.hostTools.find(tool => tool.name === "momo_memory")?.description;
+	for (const text of [bot, help]) {
+		expect(text).toMatch(/read [^\n]*update or delete [^\n]*exact/i);
+		expect(text).toContain("Never just add");
+		expect(text).toContain("Fact(key):");
+		expect(text).toContain("related_existing");
+		for (const kind of ["undated", "Decided:", "Rule:", "Prefers:"]) expect(text).toContain(kind);
+		expect(text).toContain("owner's latest");
+		expect(text).toContain("tell the owner");
+	}
+});
+
 it("shows the same planned item states in live and restored turn notes as the native sidecar", () => {
 	const { context, digest } = cases.planned;
 	const live = parseBotContext(context);

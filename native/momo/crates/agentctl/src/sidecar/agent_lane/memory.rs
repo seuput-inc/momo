@@ -49,7 +49,13 @@ impl Request {
         let (folder, mut update) = self.recovery.read_memory(&self.bot, cursor)?;
         if self.replays && update["snapshot"] == false {
             let bytes = update["note"].as_str().map_or(0, |note| note.len() + 2);
-            if self.previous.as_ref()?.replay.len() + bytes > context_compiler::BUDGETS.memory {
+            // Replaying the old snapshot alongside a removal would put the
+            // withdrawn or expired text back into a fresh request.
+            if update["removed"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+                || self.previous.as_ref()?.replay.len() + bytes > context_compiler::BUDGETS.memory
+            {
                 let (current, full) = self.recovery.read_memory(&self.bot, None)?;
                 if current != folder {
                     return None;
@@ -260,25 +266,31 @@ mod tests {
             });
             let cursor = ctl.decision_trace_since(0).last().map_or(0, |r| r.sequence);
             let base = "private 메모 🚀 ".repeat(32);
-            std::fs::write(&path, format!("{base}\nold\ntoken=hidden_key")).unwrap();
+            let old = "- 2026-01-01 Fact(mode): solo";
+            let new = "- 2026-01-02 Fact(mode): team";
+            std::fs::write(&path, format!("{base}\n{old}\ntoken=hidden_key")).unwrap();
             let first = turn(&mut lane, true, true).await;
             let (system, end) = context_compiler::direct_system(&first).unwrap();
-            assert!(system.contains(&base) && !system.contains("hidden_key"));
-            std::fs::write(&path, format!("{base}\nnew\ntoken=hidden_key")).unwrap();
+            assert!(
+                system.contains(&base) && system.contains(old) && !system.contains("hidden_key")
+            );
+            std::fs::write(&path, format!("{base}\n{old}\n{new}\ntoken=hidden_key")).unwrap();
             let second = turn(&mut lane, false, true).await;
             let delta = second.system_prompt.as_deref().unwrap();
-            assert!(
-                delta.contains("\"removed\":[1]")
-                    && delta.contains("\"text\":\"new\"")
-                    && !delta.contains(&base)
-                    && !delta.contains("hidden_key"),
-                "{delta}"
-            );
             let (wire, boundary) = context_compiler::direct_system(&second).unwrap();
             assert_eq!(&system[..end], &wire[..boundary]);
-            if matches!(backend, BackendId::DirectApi(_)) {
+            assert!(wire.contains(new) && !wire.contains(old) && !wire.contains("hidden_key"));
+            if matches!(
+                backend,
+                BackendId::DirectApi(_) | BackendId::ProviderCli(Antigravity)
+            ) {
                 assert_eq!(wire.matches(&base).count(), 1);
-                assert!(!json!(second).to_string().contains(&base));
+                assert!(second.prior_memory.is_none());
+            } else {
+                assert!(
+                    delta.contains("\"removed\":[1]") && !delta.contains(&base),
+                    "{delta}"
+                );
             }
             let trace = ctl.decision_trace_since(cursor);
             let common = bot_rules::instructions(lane.bot.as_ref().unwrap(), backend).0;
@@ -292,7 +304,29 @@ mod tests {
                 );
                 assert!(!json!(record).to_string().contains("private"));
             }
+            std::fs::write(
+                &path,
+                format!("{base}\n{old}\n{new}\ntoken=hidden_key\nextra"),
+            )
+            .unwrap();
+            let addition = turn(&mut lane, false, true).await;
+            assert!(
+                addition
+                    .system_prompt
+                    .as_deref()
+                    .unwrap()
+                    .contains("\"text\":\"extra\"")
+            );
+            assert!(!json!(addition).to_string().contains(&base));
             let same = turn(&mut lane, false, true).await;
+            let (wire, _) = context_compiler::direct_system(&same).unwrap();
+            assert!(!wire.contains(old));
+            if matches!(
+                backend,
+                BackendId::DirectApi(_) | BackendId::ProviderCli(Antigravity)
+            ) {
+                assert!(wire.contains(new) && wire.contains("extra"));
+            }
             assert!(!same.system_prompt.unwrap().contains("MEMORY.md, as notes"));
             lane.begin_turn(None);
             lane.translate_current(
