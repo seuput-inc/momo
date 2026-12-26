@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { unsavedSessionKey } from "../../shared/session-summary";
-import { botChatHome } from "../components/bots/bot-view";
+import { botChatHome } from "../lib/bot-session";
 import { useT } from "../lib/i18n";
 import { useMinuteTick } from "../lib/now-tick";
 import { type QuestionRow, questionRows } from "../lib/question-inbox";

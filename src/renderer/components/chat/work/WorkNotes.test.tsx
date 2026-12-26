@@ -1,12 +1,15 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeAll, expect, it } from "vitest";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
+import { preloadMarkdownPipeline } from "../../../lib/markdown";
 import { buildHistoryRowKeys, buildHistoryRows } from "../chat-stream-utils";
 import { ExecutionGroup } from "../ExecutionGroup";
 import { WorkNotes } from "./WorkNotes";
+
+beforeAll(() => preloadMarkdownPipeline());
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });

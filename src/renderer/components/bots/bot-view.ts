@@ -20,7 +20,7 @@ import {
 import type { SessionSummary } from "../../../shared/session-summary";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
 import type { RowSession } from "../../../shared/sidebar-rows";
-import { botTabPath, indexBotChatTabs } from "../../lib/bot-session";
+import { botChatHome, botTabPath, indexBotChatTabs } from "../../lib/bot-session";
 import { reorderProjects } from "../../lib/project-order";
 import { sessionHasContent } from "../../lib/session-title";
 import { itemSessionRefs, sessionWork, type WorkRow } from "../../lib/session-work";
@@ -29,10 +29,7 @@ import type { HomeWork } from "./bot-home-order";
 import { botPageKey } from "./bot-page";
 import { botWorkersOf } from "./bot-workers";
 
-/** The owning host resolves one Home for every viewer. */
-export function botChatHome(bot: Bot): string | null {
-	return bot.home;
-}
+export { botChatHome };
 
 /** One chat of a bot as its sidebar row reads it. */
 export interface BotChatFacts {

@@ -15,9 +15,7 @@
  * has that tier (`fastModeSupported` / `ultrafastSupported`, from get_state — stock's own preconditions on OMP, Rust
  * `agent::speed` on agent lanes). The tier that is on is pressed, and pressing it again is Standard. A model with no
  * faster tier shows no toggle: no fake modes.
- * Selection goes through the model store's `setSpeedMode`, whose receipt is authoritative. Both fields live in this
- * first-screen module because the model picker and the lazily loaded account picker share them: a module only the
- * pickers import would make the dialogs' chunk export it and lose its facade (`scripts/pwa-plugin.ts`).
+ * Selection goes through the model store's `setSpeedMode`, whose receipt is authoritative.
  */
 
 import { Gauge, Zap } from "lucide-react";
@@ -37,15 +35,9 @@ import {
 	queueTurnSelection,
 } from "../../../stores/turn-selection";
 import { IconButton, SegmentedChoice, StepSlider } from "../../common";
+import { type ThinkingSelector, useThinkingSelector } from "./use-model-label";
 
-export type ThinkingSelector = ThinkingLevel | "auto";
-
-/** The selector the composer shows: what the user configured, else the effective level. */
-export function useThinkingSelector(): ThinkingSelector {
-	const picked = useModelStore(pickerEffort);
-	const adjustable = useModelStore(s => pickerNative(s) && pickerLevels(s).length >= 2);
-	return picked ?? (adjustable ? "auto" : "off");
-}
+export { type ThinkingSelector, useSpeedState, useThinkingLabel, useThinkingSelector } from "./use-model-label";
 
 /**
  * The model picker's effort row: its label, the held level's name and `end` (the speed toggles) on one line over the
@@ -210,27 +202,4 @@ export function SpeedModeField() {
 			/>
 		</span>
 	);
-}
-
-/** The composer names the selection. The completed reply reports the effort the model used. */
-export function useThinkingLabel() {
-	const t = useT();
-	const thinking = useThinkingSelector();
-	const picked = useModelStore(pickerEffort);
-	const available = useModelStore(pickerLevels);
-	const nativeBackend = useModelStore(pickerNative);
-	if (available.length === 0) return { name: t("input.thinking.name.off"), auto: false };
-	// A provider CLI's lane with no level picked runs at its CLI's default, never "off" (see ThinkingLevelField).
-	if (nativeBackend && available.length < 2 && !(picked && (available as readonly string[]).includes(picked)))
-		return { name: t("input.thinking.name.default"), auto: false };
-	return { name: effortLabel(t, thinking), auto: thinking === "auto" };
-}
-
-/** The speed tiers that are on: what the Run chip shows as a glyph and spells in its name. */
-export function useSpeedState() {
-	return {
-		fast: useModelStore(s => s.fastModeEnabled),
-		ultrafast: useModelStore(s => s.ultrafastEnabled),
-		slow: useModelStore(s => s.slowModeEnabled),
-	};
 }

@@ -6,11 +6,11 @@
  * remembered per path (stores/ui).
  */
 import { ListTree } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnsiText } from "../../../lib/ansi";
 import { languageFromPath } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { MarkdownRenderer } from "../../../lib/markdown";
+import { MarkdownRenderer, useMarkdownReady } from "../../../lib/markdown";
 import { useUiStore } from "../../../stores/ui";
 import { CodeBlock } from "../../chat/CodeBlock";
 import { FigureModeToggle } from "../../chat/Figure";
@@ -149,20 +149,36 @@ function useDocumentMode(path: string, line: number | undefined): [DocumentMode,
 function MarkdownBody({ content, outline }: { content: string; outline: boolean }) {
 	const t = useT();
 	const ref = useRef<HTMLDivElement>(null);
+	const ready = useMarkdownReady();
 	const [headings, setHeadings] = useState<Array<{ id: string; text: string; level: number }>>([]);
-	useEffect(() => {
-		if (!outline || !ref.current || !content) return;
-		setHeadings(
-			Array.from(ref.current.querySelectorAll<HTMLElement>("h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]"), h => ({
+	useLayoutEffect(() => {
+		const body = ref.current;
+		if (!outline || !ready || !body) return;
+		const readHeadings = () => {
+			const nodes = body.querySelectorAll<HTMLElement>("h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]");
+			const next = Array.from(nodes, h => ({
 				id: h.id,
 				text: h.textContent ?? "",
 				level: Number(h.tagName.slice(1)),
-			})),
-		);
-	}, [outline, content]);
+			}));
+			// Skip a render when only a code block or diagram changed.
+			setHeadings(current =>
+				current.length === next.length &&
+				current.every((h, i) => h.id === next[i]?.id && h.text === next[i]?.text && h.level === next[i]?.level)
+					? current
+					: next,
+			);
+		};
+		readHeadings();
+		// The optional HTML pass can add headings after the initial Markdown commit. Keep the outline
+		// in sync with the rendered ids and titles, including when the file is re-read or emptied.
+		const observer = new MutationObserver(readHeadings);
+		observer.observe(body, { subtree: true, childList: true, characterData: true, attributeFilter: ["id"] });
+		return () => observer.disconnect();
+	}, [outline, ready]);
 	return (
 		<>
-			{outline && (
+			{outline && ready && (
 				<nav
 					aria-label={t("fileViewer.outline")}
 					className="max-h-48 overflow-y-auto border-b border-(--sc-line) px-2 py-1.5"

@@ -1,13 +1,16 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { BOTS_COMMAND, type BotLearningRequest, type BotSkill } from "../../../shared/bots";
 import { createOmpApi } from "../../../shared/omp-api";
 import { type HubSkill, SkillLearningSchema } from "../../../shared/skills-hub";
 import { I18nProvider } from "../../lib/i18n";
+import { preloadMarkdownPipeline } from "../../lib/markdown";
 import { useToastStore } from "../../stores/toast";
 import { BotLearning } from "./BotLearning";
+
+beforeAll(() => preloadMarkdownPipeline());
 
 let root: Root;
 let skills: BotSkill[];

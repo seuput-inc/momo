@@ -538,10 +538,15 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // activation watch. The rest is one `app` chunk with its two bases (electron.vite.config.ts), not 46 files that import
 // and export each other's names: measured 2,097,796 bytes in 15 files locally. The budget is that measure plus about
 // 12,000 bytes for the changes landing beside it.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_110_000;
+// #1081: a blank chat leaves Markdown to the first message. The bot list's projection, model picker controls and
+// the ask, image and todo tool bodies join their lazy views. Measured 2,105,669 → ~1,867,000 bytes in 14 files.
+// Leave about 8 KB of room while retaining at least 230,000 bytes of the saving.
+const WEB_FIRST_SCREEN_JS_BYTES = 1_875_000;
 
 /** A name only zod's code carries: a schema library the first screen has no use for (see the note above). */
 const ZOD_MARKER = "$ZodType";
+/** A micromark token type kept verbatim by the minifier, independent of Rollup's chunk names. */
+const MARKDOWN_MARKER = "codeFencedFenceSequence";
 
 // out/preload/tauri.js is a classic script the Tauri host injects into every page before its own
 // scripts: no module syntax (no import, no require, no exports) and wrapped, so none of its names joins the page's
@@ -577,6 +582,7 @@ const deferredLibraries = [
 	["web_core", A2UI_ENGINE_MARKER],
 	["Chart.js", "Failed to create chart"],
 	["JSZip", ZIP_READER_MARKER],
+	["Markdown", MARKDOWN_MARKER],
 	["mdast-util-to-markdown", "Cannot handle unknown node `"],
 ] as const;
 const deferredChunks = new Map<string, string[]>();
@@ -659,6 +665,10 @@ for (const match of webHtml.matchAll(/<script\b[^>]*\bsrc="\.\/([^"]+)"[^>]*>/g)
 	}
 }
 await addChunk(webEntry, true);
+// A modulepreload can fetch and parse a lazy chunk even if the entry never imports it on a blank page.
+for (const match of webHtml.matchAll(/<link\b(?=[^>]*\brel="modulepreload")[^>]*\bhref="\.\/assets\/([^"]+\.js)"/g)) {
+	await addChunk(match[1], false);
+}
 const firstScreenBytes = [...firstScreen.values()].reduce((total, size) => total + size, 0);
 // R8 P2-16: Also verify that `App.tsx` does NOT mount lazy chunks unconditionally inside `<Suspense>`
 // on the phone's first render (which would bypass the static import scan and still load on first paint!).
@@ -687,6 +697,10 @@ if (eagerPhoneLazyMatches.length > 0) {
 }
 if (!deferredChunks.has("zod")) {
 	console.error(`No out/renderer asset carries "${ZOD_MARKER}", so the zod check proves nothing. Update ZOD_MARKER.`);
+	process.exit(1);
+}
+if (!deferredChunks.has("Markdown")) {
+	console.error(`No out/renderer asset carries "${MARKDOWN_MARKER}". Check the Markdown chunk and MARKDOWN_MARKER.`);
 	process.exit(1);
 }
 for (const [library, chunks] of deferredChunks) {

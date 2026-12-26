@@ -1,13 +1,16 @@
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
+import { preloadMarkdownPipeline } from "../../../lib/markdown";
 import { useMessagesStore } from "../../../stores/messages";
 import { useSettingsStore } from "../../../stores/settings";
 import { useUiStore } from "../../../stores/ui";
 import { resetDisclosures } from "../disclosure-store";
 import { ReasoningRow, reasoningDisclosureKey } from "./ReasoningRow";
+
+beforeAll(() => preloadMarkdownPipeline());
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 

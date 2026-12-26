@@ -5,8 +5,8 @@
  *
  * The precache is the files `web.html` loads at once (its entry chunk, the chunks and styles it preloads) plus
  * what the entry imports dynamically one level down (the app itself, `../main`), then the session list's chunk
- * (`sessionList`, which a phone loads once the page idles and a docked list needs at the first frame), in that
- * order, cut by `PRECACHE_LIMITS` (bytes and count). Other lazy chunks (mermaid, CodeMirror, Settings…) stay on the
+ * (`sessionList`, which a phone loads once the page idles and a docked list needs at the first frame), then what a
+ * restored transcript needs offline, cut by `PRECACHE_LIMITS` (bytes and count). Other lazy chunks stay on the
  * network. The build id hashes the list and the page, so a new build makes a new cache and the old one is deleted
  * when the new worker activates. This file is a `BUILD_SCRIPTS` input of scripts/build-cache.ts.
  */
@@ -52,29 +52,44 @@ function firstScreenFiles(bundle: Record<string, BundleEntry>, html: string): Se
 	return loaded;
 }
 
+function chunkForModule(bundle: Record<string, BundleEntry>, file: string): string {
+	const id = file.replaceAll("\\", "/");
+	// An entry with only re-exports (occasional-renderers) may have no rendered code of its own.
+	const chunk = Object.values(bundle).find(
+		entry =>
+			entry.type === "chunk" &&
+			(entry.facadeModuleId?.replaceAll("\\", "/") === id ||
+				entry.moduleIds.some(moduleId => moduleId.replaceAll("\\", "/") === id)),
+	);
+	if (!chunk) throw new Error(`No chunk holds ${file}`);
+	return chunk.fileName;
+}
+
 /**
  * `html` with a `<meta>` naming the files of the chunk that holds the module `sessionList` that the first screen does
  * not load already (src/renderer/web/session-list-preload.ts preloads them where the page waits for the list).
  */
 export function withSessionListMeta(bundle: Record<string, BundleEntry>, html: string, sessionList: string): string {
-	const id = sessionList.replaceAll("\\", "/");
-	const chunk = Object.values(bundle).find(
-		entry => entry.type === "chunk" && entry.moduleIds.some(moduleId => moduleId.replaceAll("\\", "/") === id),
-	);
-	if (!chunk) throw new Error(`No chunk holds ${sessionList}`);
 	const firstScreen = firstScreenFiles(bundle, html);
 	const closure = new Set<string>();
-	staticClosure(bundle, chunk.fileName, closure);
+	staticClosure(bundle, chunkForModule(bundle, sessionList), closure);
 	const files = [...closure].filter(fileName => !firstScreen.has(fileName)).map(fileName => `./${fileName}`);
 	return html.replace("</head>", `  <meta name="${SESSION_LIST_META}" content="${files.join(" ")}" />\n  </head>`);
 }
 
 /** The shell's precache candidates in priority order, before the limits. Exported for the unit test. */
-export function precacheCandidates(bundle: Record<string, BundleEntry>, html: string): PrecacheEntry[] {
+export function precacheCandidates(
+	bundle: Record<string, BundleEntry>,
+	html: string,
+	offlineTranscript: readonly string[] = [],
+): PrecacheEntry[] {
 	const loaded = firstScreenFiles(bundle, html);
 	for (const url of SESSION_LIST_FILES.exec(html)?.[1]?.split(" ") ?? []) {
 		if (url) loaded.add(url.replace(/^\.\//, ""));
 	}
+	// Keep saved messages and tool bodies available offline without importing the parser on a blank page.
+	// Do not follow optional steps such as math or raw HTML.
+	for (const file of offlineTranscript) staticClosure(bundle, chunkForModule(bundle, file), loaded);
 	return [...loaded].flatMap(fileName => {
 		const entry = bundle[fileName];
 		return entry ? [{ url: `/${fileName}`, size: sizeOf(entry) }] : [];
@@ -94,6 +109,8 @@ export interface PwaPluginOptions {
 	page?: string;
 	/** Absolute path of the session list's module (components/layout/sidebar/Sidebar.tsx), a chunk of its own. */
 	sessionList?: string;
+	/** Modules a saved transcript had available offline before they left the first screen. */
+	offlineTranscript?: readonly string[];
 	/** Absolute path of the dialogs' dynamic entry, named in both pages for same-build retries. */
 	dialogs?: string;
 }
@@ -129,7 +146,10 @@ export function pwaPlugin(options: PwaPluginOptions): Plugin {
 			if (html?.type !== "asset") return;
 			const built = typeof html.source === "string" ? html.source : Buffer.from(html.source).toString("utf8");
 			const source = options.sessionList ? withSessionListMeta(bundle, built, options.sessionList) : built;
-			const precache = selectPrecache(precacheCandidates(bundle, source), PRECACHE_LIMITS);
+			const precache = selectPrecache(
+				precacheCandidates(bundle, source, options.offlineTranscript),
+				PRECACHE_LIMITS,
+			);
 			const id = buildIdOf(precache, source);
 			// The page and the host read the build from here (shared/web-protocol.ts `WEB_BUILD_META`).
 			html.source = source.replace("</head>", `  <meta name="${WEB_BUILD_META}" content="${id}" />\n  </head>`);

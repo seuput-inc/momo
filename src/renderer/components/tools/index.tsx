@@ -59,14 +59,11 @@ import {
 	projectPath,
 	replacementEdit,
 } from "./edit-args";
-import { AskRenderer } from "./renderers/AskRenderer";
 import { BashRenderer } from "./renderers/BashRenderer";
 import { GenericRenderer } from "./renderers/GenericRenderer";
-import { ImageRenderer } from "./renderers/ImageRenderer";
 import { MCP_TOOL_NAME_PREFIX, McpRenderer, parseMcpToolName } from "./renderers/McpRenderer";
 import { ReadRenderer } from "./renderers/ReadRenderer";
 import { ThinkRenderer } from "./renderers/ThinkRenderer";
-import { TodoRenderer } from "./renderers/TodoRenderer";
 import { ToolSurface } from "./renderers/ToolTextPreview";
 import {
 	asArray,
@@ -87,14 +84,17 @@ const clipCardText = (text: string) => clipText(text, CARD_TEXT_MAX_CHARS);
 
 // The bodies few first screens show open, as one chunk. A row reads the same without it: its header is built here.
 const loadOccasional = () => import("./renderers/occasional-renderers");
+const AskRenderer = idleRenderer(() => loadOccasional().then(m => m.AskRenderer));
 const AstEditRenderer = idleRenderer(() => loadOccasional().then(m => m.AstEditRenderer));
 const BrowserRenderer = idleRenderer(() => loadOccasional().then(m => m.BrowserRenderer));
 const ComputerRenderer = idleRenderer(() => loadOccasional().then(m => m.ComputerRenderer));
 const DeviceNoteRenderer = idleRenderer(() => loadOccasional().then(m => m.DeviceNoteRenderer));
 const EvalRenderer = idleRenderer(() => loadOccasional().then(m => m.EvalRenderer));
 const GoalRenderer = idleRenderer(() => loadOccasional().then(m => m.GoalRenderer));
+const ImageRenderer = idleRenderer(() => loadOccasional().then(m => m.ImageRenderer));
 const MemoryRenderer = idleRenderer(() => loadOccasional().then(m => m.MemoryRenderer));
 const ResolveRenderer = idleRenderer(() => loadOccasional().then(m => m.ResolveRenderer));
+const TodoRenderer = idleRenderer(() => loadOccasional().then(m => m.TodoRenderer));
 const WebSearchRenderer = idleRenderer(() => loadOccasional().then(m => m.WebSearchRenderer));
 const YieldRenderer = idleRenderer(() => loadOccasional().then(m => m.YieldRenderer));
 
@@ -102,14 +102,17 @@ const YieldRenderer = idleRenderer(() => loadOccasional().then(m => m.YieldRende
 export const preloadOccasionalRenderers = (): Promise<unknown> =>
 	Promise.all(
 		[
+			AskRenderer,
 			AstEditRenderer,
 			BrowserRenderer,
 			ComputerRenderer,
 			DeviceNoteRenderer,
 			EvalRenderer,
 			GoalRenderer,
+			ImageRenderer,
 			MemoryRenderer,
 			ResolveRenderer,
+			TodoRenderer,
 			WebSearchRenderer,
 			YieldRenderer,
 		].map(renderer => renderer.preload()),

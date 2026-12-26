@@ -19,7 +19,9 @@ import type {
 	OmpApi,
 	RemoteState,
 } from "../../../../shared/ipc-types";
+import * as chunks from "../../../lib/chunk-load";
 import { loadHljs } from "../../../lib/highlight";
+import { preloadMarkdownPipeline } from "../../../lib/markdown";
 import { useRemoteStore } from "../../../stores/remote";
 import {
 	activeTabCommand,
@@ -351,7 +353,36 @@ describe("document modes", () => {
 		expect(modes.has("doc5.md")).toBe(true);
 	});
 
+	it("populates an outline opened before the first Markdown render finishes", async () => {
+		const ready = Promise.withResolvers<void>();
+		const load = vi.spyOn(chunks, "loadChunk").mockImplementationOnce(async importChunk => {
+			await ready.promise;
+			return importChunk();
+		});
+		try {
+			installFs({ read: async () => textResult("# First\n\n## Second\n\n<h3>Third</h3>\n") });
+			await mount(view("first.md"));
+			expect(load).toHaveBeenCalledTimes(1);
+			const outline = container.querySelector('button[aria-label="Outline"]') as unknown as HTMLElement;
+			await act(async () => outline.click());
+			expect(container.querySelector("[data-markdown-rendered]")?.textContent).toContain("# First");
+			expect(container.querySelector("[data-markdown-outline] button")).toBeNull();
+		} finally {
+			load.mockRestore();
+			await act(async () => {
+				ready.resolve();
+				await vi.dynamicImportSettled();
+			});
+		}
+		// The raw-HTML step starts after the Markdown parser has mounted.
+		await act(async () => vi.dynamicImportSettled());
+		expect(container.querySelector("[data-markdown-rendered] h3")?.textContent).toBe("Third");
+		const items = container.querySelectorAll("[data-markdown-outline] button");
+		expect(items.map(item => item.textContent)).toEqual(["First", "Second", "Third"]);
+	});
+
 	it("lists rendered headings as an outline", async () => {
+		await preloadMarkdownPipeline();
 		installFs({ read: async () => textResult("# Intro\n\n## Setup steps\n\ntext\n") });
 		await mount(view("guide.md"));
 		const outline = container.querySelector('button[aria-label="Outline"]') as unknown as HTMLElement;
@@ -359,6 +390,20 @@ describe("document modes", () => {
 		await flush();
 		const items = container.querySelectorAll("[data-markdown-outline] button");
 		expect(items.map(item => item.textContent)).toEqual(["Intro", "Setup steps"]);
+	});
+
+	it("clears the open outline if the file was emptied before loading the rest", async () => {
+		await preloadMarkdownPipeline();
+		const fs = installFs({});
+		fs.read.mockResolvedValueOnce(textResult("# Old", { truncated: true, size: 500_000 }));
+		await mount(view("updated.md"));
+		const outline = container.querySelector('button[aria-label="Outline"]') as unknown as HTMLElement;
+		await act(async () => outline.click());
+		expect(container.querySelector("[data-markdown-outline] button")?.textContent).toBe("Old");
+		const more = container.querySelector("[data-truncated-note] button") as unknown as HTMLElement;
+		await act(async () => more.click());
+		expect(container.querySelector("[data-markdown-rendered]")?.textContent).toBe("");
+		expect(container.querySelector("[data-markdown-outline] button")).toBeNull();
 	});
 });
 
@@ -406,6 +451,7 @@ describe("json view", () => {
 
 describe("notebook view", () => {
 	it("renders markdown cells, highlighted code cells and their outputs", async () => {
+		await preloadMarkdownPipeline();
 		const notebook = {
 			cells: [
 				{ cell_type: "markdown", source: ["# Analysis\n", "Some *notes*."] },

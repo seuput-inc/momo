@@ -73,7 +73,7 @@ import { type InspectorTab, useUiStore } from "../../../stores/ui";
 import { useWorkBoardStore } from "../../../stores/work-board";
 import { botAutomations, useSchedulesOf } from "../../bots/bot-automations";
 import { workerDisplayTitle } from "../../bots/bot-workers";
-import { ItemStatusIcon } from "../../bots/items/ItemStatusIcon";
+import { ItemStatusIcon } from "../../bots/items/ItemStatusGlyph";
 import { isClosed } from "../../bots/items/item-model";
 import { showBotItemInPanel } from "../../bots/items/item-place";
 import { PanelErrorBoundary, StatusDot, WorkingArc } from "../../common";
