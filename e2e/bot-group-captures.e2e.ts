@@ -7,6 +7,8 @@
  * `MOMO_BOT_GROUP_SHOTS` also gets the busy group's one line of counts and its tab beside a session's and an idle
  * group's (#1034, `busy-*`), and what bots write to each other (`&groups=talk`, #1037, `talk-*`): one line while it is
  * written, two once posted, and opened.
+ * A phone's group at rest, at work, with a draft and with its work sheet open (#1049, `phone-*`) shows its header, its
+ * rail and its one action button.
  * Behaviour is covered by `BotRoom.test.tsx` and `service/work/tests/rooms.rs`.
  */
 import * as fs from "node:fs/promises";
@@ -389,3 +391,48 @@ for (const theme of ["light", "dark"] as const)
 				await context.close();
 			}
 		});
+
+for (const theme of ["light", "dark"] as const)
+	test(`a phone's group header, rail and action button ${theme}`, async () => {
+		test.setTimeout(180_000);
+		if (!browser || !SHOTS) return;
+		const context = await browser.newContext({
+			viewport: SIZES.mobile,
+			reducedMotion: "reduce",
+			deviceScaleFactor: 2,
+			hasTouch: true,
+		});
+		const page = await context.newPage();
+		const room = page.locator("[data-bot-room]");
+		const shot = async (view: string) => {
+			await page.waitForTimeout(600);
+			await page.screenshot({ path: path.join(SHOTS, `phone-${view}-${theme}.png`) });
+		};
+		const open = async (query: string) => {
+			await page.goto(`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group&web=1${query}`);
+			await page.locator("#root > *").first().waitFor({ timeout: 90_000 });
+			await page.evaluate(() => document.documentElement.setAttribute("data-gpu", "software"));
+			await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
+			await page.locator("[data-bot-group-row]").click();
+			await expect(room.locator("textarea")).toBeVisible();
+		};
+		try {
+			await open("&groups=idle");
+			await shot("group-idle");
+			await open("&workers=1&work=1,0,0,0");
+			await expect(room.locator('[data-bot-room-live="ada"]')).toBeVisible();
+			await shot("group-working");
+			await room.locator("textarea").fill("릴리스 노트도 확인해 줘");
+			await shot("group-working-draft");
+			await room.locator("textarea").fill("");
+			// Before #1049 a group had no rail.
+			const rail = room.locator("[data-rail-open-sheet]");
+			if (await rail.count()) {
+				await rail.tap();
+				await expect(page.locator('[data-sheet-kind="work-rail"] [data-room-item-list]')).toBeVisible();
+				await shot("group-sheet");
+			}
+		} finally {
+			await context.close();
+		}
+	});

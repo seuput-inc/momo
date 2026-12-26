@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bot, Room } from "../../../shared/bots";
 import { I18nProvider } from "../../lib/i18n";
+import { closePageTab } from "../../lib/strip-tabs";
 import { setBotFileDraft, unsavedBotFiles } from "../../stores/bot-file-drafts";
 import { useBotsStore } from "../../stores/bots";
 import { openPageTab, type PageTab, usePageTabs } from "../../stores/page-tabs";
@@ -108,13 +109,18 @@ it("marks a group at work in the bar with the strip's spinner, without counts or
 	await act(async () => openPageTab("room", "r1"));
 	expect(bar()?.querySelector('[role="status"] svg')).not.toBeNull();
 	expect(bar()?.textContent).toBe("CrewWorking");
+	expect(bar()?.querySelector(".omp-titlebar-status")?.getAttribute("data-tone")).toBe("busy");
 	await show("replied");
-	expect(bar()?.querySelector('[role="status"] svg')).toBeNull();
-	expect(bar()?.textContent).toBe("Crew");
+	expect(bar()?.querySelector(".omp-titlebar-status")?.getAttribute("data-tone")).toBe("ready");
+	expect(bar()?.textContent).toBe("CrewReady");
+	// The bar ends as a bot chat's does: the group's menu, then the side panel's button, and no ✕ (#1049).
+	const buttons = [...(bar()?.querySelectorAll("[data-titlebar-actions] button") ?? [])];
+	expect(buttons.map(button => button.getAttribute("aria-label"))).toEqual(["Crew menu", "Side panel"]);
+	expect($("[data-page-tab-close]")).toBeNull();
 	await act(async () => useBotsStore.setState({ state }));
 });
 
-it("gives a page without the strip the list's button and the tab's ✕", async () => {
+it("gives a page without the strip the list's button, and a bot's page its ✕", async () => {
 	await draw(false);
 	await act(async () => openPageTab("room", "r1"));
 	expect($("[data-page-tab-bar]")?.textContent).toContain("Bot groups");
@@ -124,7 +130,8 @@ it("gives a page without the strip the list's button and the tab's ✕", async (
 	useUiStore.setState({ panelVisible: false });
 	await act(async () => $("[data-page-tab-bar] [data-panel-toggle] button")?.click());
 	expect(useUiStore.getState().panelVisible).toBe(true);
-	await act(async () => $("[data-page-tab-close]")?.click());
+	expect($("[data-page-tab-close]")).toBeNull();
+	await act(async () => closePageTab("room:r1"));
 	await act(async () => openPageTab("bot", "ada"));
 	expect($("[data-page-tab-bar] [data-panel-toggle]")).toBeNull();
 	await act(async () => $("[data-page-tab-close]")?.click());

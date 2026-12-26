@@ -3,7 +3,8 @@
  * scroll to their last row on a desktop window and a phone, the tab shortcuts work there as on a session, and an unsaved
  * SOUL.md edit outlives another tab and Close other tabs, and is asked about before its tab closes. The rules themselves
  * are covered by `page-tabs.test.ts` and `keymap.test.ts`; layout and key events need a browser. A busy group's sidebar
- * counts keep to one line at every width of the list, and its tab is as wide as a session's (#1034).
+ * counts keep to one line at every width of the list, and its tab is as wide as a session's (#1034). A phone's group has
+ * a bot chat's bar, work rail and one action button (#1049).
  */
 import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
@@ -100,6 +101,48 @@ for (const phone of [false, true])
 		if (!phone) expect((await mark.boundingBox())?.width).toBeLessThanOrEqual(224);
 		await page.context().close();
 	});
+
+test("a phone's group has no ✕, one line of work that opens a sheet, and one button that sends or stops", async () => {
+	const page = await open(true, "&workers=1&work=1,0,0,0");
+	await page.locator("[data-bot-group-row]").click();
+	const room = page.locator("[data-bot-room]");
+	const bar = page.locator("[data-page-tab-bar]");
+	await expect(room.locator("textarea")).toBeVisible();
+	await expect(bar.locator("[data-page-tab-close]")).toHaveCount(0);
+	await expect(bar.locator("[data-titlebar-actions] button")).toHaveCount(2);
+
+	// One full-width line at the top of the box, a finger tall.
+	const line = room.locator("[data-rail-open-sheet]");
+	await expect(line.locator("[data-rail-part]")).toHaveText(["2", "1", "3", "1", /tok\/s$/]);
+	const lineBox = await line.boundingBox();
+	const box = await room.locator(".omp-composer-box").boundingBox();
+	if (!lineBox || !box) throw new Error("no rail");
+	expect(lineBox.height).toBeGreaterThanOrEqual(35);
+	expect(box.width - lineBox.width).toBeLessThanOrEqual(3);
+	expect(lineBox.y - box.y).toBeLessThanOrEqual(2);
+	await line.tap();
+	const sheet = page.locator('[data-sheet-kind="work-rail"]');
+	await expect(sheet.locator("[data-inspector-items] [data-inspector-open-item]")).toHaveCount(6);
+	await sheet.locator('[data-inspector-open-item="group-item-31"] button').first().tap();
+	await expect(sheet.locator("[data-room-item-list]")).toBeHidden();
+	await sheet.getByRole("button", { name: "Close", exact: true }).tap();
+	await expect(sheet).toHaveCount(0);
+
+	const action = room.locator(".omp-composer-actions button");
+	await expect(action).toHaveCount(1);
+	await expect(action).toHaveAccessibleName("Stop all");
+	const before = await action.boundingBox();
+	expect(before?.width).toBeGreaterThanOrEqual(44);
+	await room.locator("textarea").fill("And the notes");
+	await expect(action).toHaveAccessibleName("Send");
+	expect((await action.boundingBox())?.x).toBe(before?.x);
+	// A long press still reaches Stop, and the draft stays.
+	await action.dispatchEvent("contextmenu", { clientX: before?.x, clientY: before?.y });
+	await page.getByRole("menuitem", { name: /Stop all/ }).tap();
+	await expect(page.getByRole("menuitem")).toHaveCount(0);
+	await expect(room.locator("textarea")).toHaveValue("And the notes");
+	await page.context().close();
+});
 
 test("the tab shortcuts work on a group's and a bot's tab", async () => {
 	const page = await open();

@@ -18,7 +18,7 @@ import { Button, IconButton, MenuButton, SessionTitle, Tooltip } from "../common
 import { PanelToggle } from "./PanelToggle";
 import { SessionBackendMark } from "./SessionBackendMark";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
-import { StatusPill, useSessionStatus } from "./SessionStatus";
+import { BarStatus, StatusPill, useSessionStatus } from "./SessionStatus";
 import { SessionUsage, useBotUsageChat } from "./SessionUsage";
 
 /** A destination page's bar (Settings, Agents) shows the phone page's lost link the way the title bar does. */
@@ -115,17 +115,7 @@ export function WebSessionBar() {
 				</SessionIdentity>
 			</nav>
 
-			<div
-				aria-live="polite"
-				className="omp-titlebar-status no-drag flex min-w-0 shrink-0 items-center px-1.5"
-				data-tone={state.tone}
-				data-remote-reconnecting={state.lostDevice}
-				aria-label={state.label}
-				role="status"
-				title={state.title}
-			>
-				<StatusPill label={state.label} tone={state.tone} />
-			</div>
+			<BarStatus {...state} />
 
 			{/* `ml-auto`, not an empty flex-1 spacer: the spacer cost the bar one more gap, 14 px of a phone's title. */}
 			<div data-titlebar-actions className="no-drag ml-auto flex shrink-0 items-center gap-0.5">

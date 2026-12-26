@@ -13,7 +13,7 @@
  *   always whole, also a member's answer to the owner that its leader gets too. The `@names` in any post are chips (`room-marks.tsx`); a click on
  *   one, or on a name behind the arrow, puts it in the box.
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
- * - The box (`RoomBox`) carries Stop for all of them while anyone answers.
+ * - The box (`RoomBox`) has a bot chat's work rail and its one Send button, Stop for all of them while anyone answers.
  * - A post's files are the cards a prompt's are (`FileCard`): pictures, playing videos, turning 3D models, the rest.
  *   What a bot writes of (`![shot](C:/…/shot.png)`) is read on the computer that bot is on (`BotFilesScope`).
  */

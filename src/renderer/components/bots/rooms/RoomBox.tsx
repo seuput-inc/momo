@@ -1,7 +1,8 @@
 /**
  * A room's box, drawn as a session's composer is (the same classes, so both keep one look): Enter posts (Shift+Enter
- * breaks the line), `@` lists the members and everyone (↑/↓ move, Enter or Tab takes, Escape closes), and Stop for every
- * member still answering beside Send. Files come by the clip's chooser, a drop anywhere on the room or a paste, and show
+ * breaks the line), `@` lists the members and everyone (↑/↓ move, Enter or Tab takes, Escape closes). Its first line is
+ * the group's work rail (`RoomRail`) and Send is Stop for every member still answering while the draft is empty, one
+ * button by the composer's own rule (`send-slot.ts`, #1049). Files come by the clip's chooser, a drop anywhere on the room or a paste, and show
  * above the field until they are posted. Words and files stay in the room's draft (`room-drafts.ts`) while its view is
  * away.
  */
@@ -32,10 +33,14 @@ import { focusIsAdrift } from "../../../lib/tab-focus";
 import { toast } from "../../../stores/toast";
 import { Button, IconButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
+import { keepFocus } from "../../layout/composer/keep-focus";
+import { sendSlot } from "../../layout/composer/send-slot";
+import { useStopHint } from "../../layout/composer/use-stop-hint";
 import { ProviderMark } from "../../settings/providers/ProviderMark";
 import { BotAvatar } from "../BotAvatar";
 import { groupRuns, useRunsLabel } from "./bot-runs";
 import { RoomDraftFiles } from "./RoomDraftFiles";
+import { RoomRail } from "./RoomRail";
 import { attachRoomFiles, removeRoomFile, setRoomMention, setRoomText, useRoomDraft } from "./room-drafts";
 import { type MentionOption, mentionAt, mentionOptions, putMention, withMention } from "./room-mentions";
 
@@ -188,7 +193,24 @@ export function RoomBox({
 		place.current = next.caret;
 		write(next.text, next.caret);
 	};
-	const ready = !posting && away === undefined && (text.trim() !== "" || files.length > 0);
+	const hasDraft = text.trim() !== "" || files.length > 0;
+	const ready = !posting && away === undefined && hasDraft;
+	const slot = sendSlot({
+		recording: false,
+		editingQueued: false,
+		stoppable: onStop !== undefined,
+		hasDraft,
+		micOffered: false,
+	});
+	const stopping = slot.state === "stop";
+	const stopHint = useStopHint({
+		offered: slot.stopHint,
+		touch,
+		label: t("bots.groups.stop"),
+		menuLabel: t("bots.groups.stop"),
+		hint: t(touch ? "bots.groups.stopHintTouch" : "bots.groups.stopHint"),
+		onStop: () => onStop?.(),
+	});
 	const post = () => {
 		if (!ready) return;
 		setCaret(0);
@@ -243,6 +265,7 @@ export function RoomBox({
 				className="omp-composer-box relative flex flex-col rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-elevated) shadow-(--sc-shadow-sm) transition-[border-color,box-shadow] duration-(--sc-duration-fast)" // surface-ok: the session composer's own box
 				data-drag-active={dropping || undefined}
 			>
+				<RoomRail members={members} room={room} />
 				{drop.mounted && (
 					<div aria-hidden className={cx("omp-composer-drop", drop.closing ? "omp-fade-out" : "omp-fade-in")}>
 						<Paperclip aria-hidden className="size-(--sc-icon-md)" />
@@ -343,24 +366,24 @@ export function RoomBox({
 						<RoomModel box={boxRef} disabled={away !== undefined} members={members} room={room} />
 					</div>
 					<div className="omp-composer-actions flex items-center gap-1.5">
-						{onStop && (
-							<IconButton
-								className="omp-composer-action"
-								data-bot-room-stop
-								icon={<Square className="omp-composer-stop-glyph" fill="currentColor" />}
-								label={t("bots.groups.stop")}
-								onClick={onStop}
-								variant="secondary"
-							/>
-						)}
 						<IconButton
-							className="omp-composer-action"
-							disabled={!ready}
-							icon={<ArrowUp />}
-							label={t("bots.groups.post")}
-							onClick={post}
+							{...(touch ? keepFocus : undefined)}
+							{...stopHint.props}
+							className="omp-composer-action relative"
+							data-send-state={slot.state}
+							disabled={!stopping && !ready}
+							icon={
+								stopping ? (
+									<Square className="omp-composer-stop-glyph" fill="currentColor" />
+								) : (
+									stopHint.mark(<ArrowUp />)
+								)
+							}
+							label={t(stopping ? "bots.groups.stop" : "bots.groups.post")}
+							onClick={stopping ? onStop : post}
 							variant="primary"
 						/>
+						{stopHint.extras}
 					</div>
 				</div>
 			</div>
