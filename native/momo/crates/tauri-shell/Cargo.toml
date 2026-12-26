@@ -19,7 +19,7 @@ path = "../shell/src/launcher_main.rs"
 test = false
 
 [dependencies]
-tauri = { version = "=2.12.6", features = ["unstable", "devtools"] }
+tauri = { version = "=2.12.7", features = ["unstable", "devtools"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order`: an object keeps its keys as written through the page's calls and Node's answers (the fallback
 # chains' key order is stock's precedence). Cargo unifies it onto `shell_core` and `shell_preview`'s serde_json.

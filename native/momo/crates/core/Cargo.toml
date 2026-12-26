@@ -37,7 +37,7 @@ momo-sysproxy = { path = "../sysproxy" }
 # The login shell's environment the tools' installs, checks and detection run with (`tools/env.rs`).
 momo-shellenv = { path = "../shellenv" }
 # Diagnostic bundles use stock's stored/deflated ZIP entries and publish a completed file without clobbering Downloads.
-zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
 # Keep raw diagnostics and peer memory conclusions within the core.
 regex = "1"

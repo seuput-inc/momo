@@ -15,16 +15,16 @@ unsafe_code = "deny"
 all = { level = "deny", priority = -1 }
 
 [dependencies]
-tokio = { version = "=1.54.2", features = ["rt", "macros", "process", "io-util", "sync", "time", "fs", "net"] }
+tokio = { version = "=1.55.0", features = ["rt", "macros", "process", "io-util", "sync", "time", "fs", "net"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 base64 = "=0.23.1"
 url = "=2.5.9"
 
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.191"
+libc = "=0.2.192"
 
 [dev-dependencies]
-tokio = { version = "=1.54.2", features = ["test-util"] }
+tokio = { version = "=1.55.0", features = ["test-util"] }
 
 [features]
 # A test build only: MOMO_TEST_PREVIEW_NET_LOG=<file> makes the Preview's Chromium write its net-log there (transport.rs).
