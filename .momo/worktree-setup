@@ -2,7 +2,8 @@
 # Run by Momo in a new worktree (and by hand after a plain `git worktree add`): install the dependencies and
 # make sure electron has its binary (`bun install` runs scripts/ensure-electron.ts as `postinstall`).
 set -eu
-cd "$(dirname "$0")/.."
+# Momo starts in the new worktree even when it found this hook in the main checkout.
+if [ "${MOMO_HOOK:-}" != setup ]; then cd "$(dirname "$0")/.."; fi
 export PATH="$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 command -v bun >/dev/null 2>&1 || { echo "worktree-setup: bun is not on PATH" >&2; exit 1; }
 bun scripts/worktree-install.ts
