@@ -26,6 +26,7 @@ import { useT } from "../../../lib/i18n";
 import { type MarkdownMarks, MarkdownRenderer } from "../../../lib/markdown";
 import { authorDevice, type RoomRef, roomBots, roomKey, roomMembers, roomUnread, toRoom } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
+import { type PageTab, usePageTabs } from "../../../stores/page-tabs";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
 import {
 	Button,
@@ -120,6 +121,107 @@ function useSeenRoom(room: Room, atEnd: boolean, away: boolean): void {
 /** How close to its end the room counts as read to the end, and keeps itself there as text grows. */
 const END_PX = 48;
 
+interface RoomReading {
+	top: number;
+	anchor?: { post: string; offset: number };
+}
+
+// PageTabArea unmounts a room when its tab loses focus. The open tab survives room updates and
+// distinguishes groups on different computers. Closing it releases the saved place. No entry = follow.
+const roomReadings = new WeakMap<PageTab, RoomReading>();
+
+/** Keep the first visible post in place as earlier cards load or the oldest of the 200 posts drops out. */
+function readingAt(box: HTMLElement, posts: HTMLElement | null): RoomReading {
+	const top = Math.max(0, box.scrollTop);
+	if (!posts || top === 0) return { top };
+	const edge = box.getBoundingClientRect().top;
+	const rows = posts.children;
+	let low = 0;
+	let high = rows.length;
+	while (low < high) {
+		const mid = Math.floor((low + high) / 2);
+		if (rows[mid].getBoundingClientRect().bottom <= edge) low = mid + 1;
+		else high = mid;
+	}
+	const row = rows[low];
+	const post = row?.getAttribute("data-bot-room-post");
+	return post ? { top, anchor: { post, offset: row.getBoundingClientRect().top - edge } } : { top };
+}
+
+function useRoomScroll(key: string, empty: boolean) {
+	const tab = usePageTabs(s => s.tabs.find(tab => tab.kind === "room" && tab.key === key));
+	const saved = tab && roomReadings.get(tab);
+	const reading = useRef(saved);
+	const [atEnd, setAtEnd] = useState(!saved);
+	const scroller = useRef<HTMLDivElement>(null);
+	const posts = useRef<HTMLDivElement>(null);
+	const layout = useRef({ measured: typeof ResizeObserver === "undefined", content: 0, viewport: 0, top: 0 });
+	const restore = useCallback(() => {
+		const box = scroller.current;
+		if (!box?.clientHeight) return;
+		const last = layout.current;
+		last.content = box.scrollHeight;
+		last.viewport = box.clientHeight;
+		const place = reading.current;
+		if (place) {
+			const { anchor } = place;
+			const row = anchor && posts.current?.querySelector(`[data-bot-room-post="${anchor.post}"]`);
+			const target =
+				anchor && row
+					? box.scrollTop + row.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.offset
+					: place.top;
+			if (box.scrollTop !== target) box.scrollTop = target;
+		} else if (box.scrollTop !== last.content - last.viewport) box.scrollTop = last.content;
+		// The browser may have clamped a restored offset while a picture is still loading.
+		last.top = box.scrollTop;
+	}, []);
+	const read = useCallback(() => {
+		const box = scroller.current;
+		const last = layout.current;
+		// A queued scroll can see a collapsed view before its first measurement or echo our own write.
+		if (!last.measured || !box?.clientHeight || last.top === box.scrollTop) return reading.current;
+		// Reflow or a taller viewport can clamp the scroll before ResizeObserver runs. A shorter one
+		// (AppShell shows the next session before removing this room) still has the reader's last offset.
+		if (box.scrollHeight !== last.content || box.clientHeight > last.viewport) return reading.current;
+		last.top = box.scrollTop;
+		return last.content - last.viewport - last.top < END_PX ? undefined : readingAt(box, posts.current);
+	}, []);
+	useLayoutEffect(() => {
+		// The tab can switch after a movement but before its scroll event.
+		return () => {
+			if (!tab) return;
+			const place = read();
+			if (place) roomReadings.set(tab, place);
+			else roomReadings.delete(tab);
+		};
+	}, [tab, read]);
+	const jump = () => {
+		reading.current = undefined;
+		setAtEnd(true);
+		restore();
+	};
+	const onScroll = () => {
+		const place = read();
+		if (place === reading.current) return;
+		if (!place) return jump();
+		if (!reading.current) setAtEnd(false);
+		reading.current = place;
+	};
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the log mounts with the first post
+	useLayoutEffect(() => {
+		const box = scroller.current;
+		if (!box || typeof ResizeObserver === "undefined") return;
+		const resize = new ResizeObserver(() => {
+			layout.current.measured = box.clientHeight > 0;
+			restore();
+		});
+		resize.observe(box);
+		if (posts.current) resize.observe(posts.current);
+		return () => resize.disconnect();
+	}, [empty, restore]);
+	return { scroller, posts, atEnd, restore, onScroll, jump };
+}
+
 function RoomChat({
 	room,
 	bots,
@@ -139,8 +241,8 @@ function RoomChat({
 	const { id, device } = room;
 	const mention = useCallback((name: string) => setRoomMention({ id, device }, name), [id, device]);
 	const away = useRoomAway(room);
-	const scroller = useRef<HTMLDivElement>(null);
-	const [atEnd, setAtEnd] = useState(true);
+	const empty = room.messages.length === 0 && !posting;
+	const { scroller, posts, atEnd, restore, onScroll, jump } = useRoomScroll(key, empty);
 	const runs = useMemberRuns(room, members, answering);
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tabId }) => (tabId !== undefined && !bot.device ? [{ bot, tabId }] : []));
@@ -153,25 +255,9 @@ function RoomChat({
 	const mode = shownReplyMode(room.replyMode, everyone);
 	const lead = mode.startsWith("bot:") ? mode.slice(4) : undefined;
 	const opened = useOpened(room.messages, open);
-	const toEnd = useCallback(() => {
-		const box = scroller.current;
-		if (box) box.scrollTop = box.scrollHeight;
-	}, []);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each of these grows the room
-	useLayoutEffect(() => {
-		if (atEnd) toEnd();
-	}, [room.lastSeq, open.size, posting, asking.length, atEnd, toEnd]);
+	useLayoutEffect(restore, [room.lastSeq, open.size, posting, asking.length, restore]);
 	useSeenRoom(room, atEnd, away !== undefined);
-	// A file's card grows once its picture is there.
-	const posts = useRef<HTMLDivElement>(null);
-	const empty = room.messages.length === 0 && !posting;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the posts are drawn once there is one
-	useEffect(() => {
-		if (!atEnd || !posts.current || typeof ResizeObserver === "undefined") return;
-		const grown = new ResizeObserver(toEnd);
-		grown.observe(posts.current);
-		return () => grown.disconnect();
-	}, [atEnd, empty, toEnd]);
 	const pending = posting && !room.messages.some(message => message.id === posting.messageId) ? posting : null;
 	return (
 		<RoomMention.Provider value={mention}>
@@ -180,10 +266,7 @@ function RoomChat({
 					<div
 						className="omp-transcript-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-4"
 						data-bot-room-messages
-						onScroll={event => {
-							const box = event.currentTarget;
-							setAtEnd(box.scrollHeight - box.scrollTop - box.clientHeight < END_PX);
-						}}
+						onScroll={onScroll}
 						ref={scroller}
 					>
 						{empty ? (
@@ -214,7 +297,7 @@ function RoomChat({
 										device={authorDevice(room, everyone, bots, turn.bot)}
 										key={turn.bot}
 										marks={marks}
-										onGrow={atEnd ? toEnd : undefined}
+										onGrow={atEnd ? restore : undefined}
 										onOpen={next => opened.setOpen(turn.bot, next)}
 										onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
 										open={opened.isOpen(turn.bot)}
@@ -227,14 +310,7 @@ function RoomChat({
 							</div>
 						)}
 					</div>
-					<JumpToLatest
-						className="bottom-3"
-						onClick={() => {
-							setAtEnd(true);
-							toEnd();
-						}}
-						pinned={atEnd}
-					/>
+					<JumpToLatest className="bottom-3" onClick={jump} pinned={atEnd} />
 				</div>
 				<div className="omp-composer-region relative shrink-0 bg-transparent pb-3">
 					<div className="omp-composer-shell relative w-full">
@@ -274,7 +350,7 @@ function RoomChat({
 							away={away}
 							members={everyone}
 							onPost={() => {
-								setAtEnd(true);
+								jump();
 								void postRoomDraft(room, t);
 							}}
 							onStop={answering.size > 0 && away === undefined ? () => stopRoom(room, t) : undefined}

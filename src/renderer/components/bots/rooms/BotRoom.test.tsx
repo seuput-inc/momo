@@ -38,7 +38,7 @@ Object.defineProperty(document, "oninput", { value: null, writable: true, config
 const { createRoot } = await import("react-dom/client");
 const { I18nProvider, translate } = await import("../../../lib/i18n");
 const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
-const { useBotsStore } = await import("../../../stores/bots");
+const { resetBotsForTest, useBotsStore } = await import("../../../stores/bots");
 const { useTabsStore } = await import("../../../stores/tabs");
 const { useAccountsStore } = await import("../../../stores/accounts");
 const { useToastStore } = await import("../../../stores/toast");
@@ -47,6 +47,7 @@ const { useRemoteStore } = await import("../../../stores/remote");
 const { ensureTabRuntime } = await import("../../../stores/tab-runtime");
 const { sessionRuntimeStore } = await import("../../../stores/session-runtime-context");
 const { SidebarBotGroups } = await import("../../layout/sidebar/SidebarBotGroups");
+const { PageTabArea } = await import("../../layout/PageTabArea");
 const { BotDialogs } = await import("../BotDialogs");
 const { useBotDialogs } = await import("../bot-launch");
 const { openPageTab, pageTabId, usePageTabs } = await import("../../../stores/page-tabs");
@@ -202,7 +203,7 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(async () => root.unmount());
 	for (const node of [...document.body.childNodes]) node.remove();
-	useBotsStore.getState().reset();
+	resetBotsForTest();
 	useBotDialogs.getState().close();
 	usePageTabs.setState({ tabs: [], order: [] });
 	useItemsUi.setState({ open: {}, only: {} });
@@ -211,6 +212,195 @@ afterEach(async () => {
 	useHostedSessionsStore.setState({ summaries: {} });
 	useRemoteStore.setState({ state: null });
 	for (const spy of [command, watchRoom, respondExtensionUi]) spy.mockClear();
+});
+
+describe("a room's reading position", () => {
+	const messages = [post(1, "owner", "Start"), post(2, "ada", "Answer")];
+	const scroller = () => {
+		const box = $("[data-bot-room-messages]");
+		if (!box) throw new Error("Missing room scroller");
+		return box;
+	};
+	const leave = () => act(async () => useUiStore.getState().closeDestination());
+	const show = (key = "r1") => act(async () => openPageTab("room", key));
+	const scroll = (top: number) =>
+		act(async () => {
+			const box = scroller();
+			box.scrollTop = top;
+			handlers(box).onScroll({ currentTarget: box });
+		});
+	const observers = new Map<() => void, Set<Element>>();
+	const resize = (target: Element | null) =>
+		act(async () => {
+			if (!target) throw new Error("Missing resize target");
+			for (const [notify, targets] of [...observers]) if (targets.has(target)) notify();
+		});
+	let height: number;
+	let content: number;
+	beforeEach(async () => {
+		// Linkedom has no layout. A new scroller starts at zero and the browser clamps every write.
+		height = 300;
+		content = 1000;
+		const tops = new WeakMap<HTMLElement, number>();
+		Object.defineProperties(elementPrototype, {
+			clientHeight: { configurable: true, get: () => height },
+			scrollHeight: { configurable: true, get: () => content },
+			scrollTop: {
+				configurable: true,
+				get(this: HTMLElement) {
+					return tops.get(this) ?? 0;
+				},
+				set(this: HTMLElement, value: number) {
+					tops.set(this, Math.max(0, Math.min(value, content - height)));
+				},
+			},
+		});
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				#notify: () => void;
+				#targets = new Set<Element>();
+				constructor(notify: () => void) {
+					this.#notify = notify;
+					observers.set(notify, this.#targets);
+				}
+				observe(target: Element) {
+					this.#targets.add(target);
+				}
+				disconnect() {
+					observers.delete(this.#notify);
+				}
+			},
+		);
+		answer = { ...answer, rooms: [room({ messages, lastSeq: 2, ownerSeen: 2 })] };
+		useBotsStore.setState({ state: answer });
+		openPageTab("room", "r1");
+		await draw(<PageTabArea desktopChrome />);
+		await resize(scroller());
+	});
+	afterEach(() => {
+		for (const key of ["clientHeight", "scrollHeight", "scrollTop"]) Reflect.deleteProperty(elementPrototype, key);
+		observers.clear();
+		vi.unstubAllGlobals();
+	});
+
+	it("returns to the latest post before paint and follows late cards and a shrinking viewport", async () => {
+		expect(scroller().scrollTop).toBe(700);
+		await leave();
+		expect($("[data-bot-room-messages]")).toBeNull();
+		content = 1200;
+		await show();
+		expect(scroller().scrollTop).toBe(900);
+		// The posts collapse and regain the same height before the very first ResizeObserver delivery.
+		await scroll(0);
+		await resize(scroller());
+		expect(scroller().scrollTop).toBe(900);
+		// Layout briefly clamps the view. Its scroll event sees the new card before the resize delivery.
+		content = 1600;
+		await scroll(0);
+		await resize($("[data-bot-room-messages] [role=log]"));
+		expect(scroller().scrollTop).toBe(1300);
+		height = 200;
+		await resize(scroller());
+		expect(scroller().scrollTop).toBe(1400);
+	});
+
+	it("remembers a reader across unmounts without marking new posts read, then follows a jump", async () => {
+		await scroll(420);
+		await leave();
+		answer = {
+			...answer,
+			rooms: [room({ messages: [...messages, post(3, "rex", "New")], lastSeq: 3, ownerSeen: 2 })],
+		};
+		useBotsStore.setState({ state: answer });
+		content = 1300;
+		await show();
+		expect(scroller().scrollTop).toBe(420);
+		expect(command).not.toHaveBeenCalled();
+		await click($("[data-bot-room] [data-jump-to-latest]"));
+		expect(scroller().scrollTop).toBe(1000);
+		expect(command.mock.calls).toEqual([[{ action: "roomSeen", id: "r1", seq: 3 }]]);
+		await leave();
+		await show();
+		expect(scroller().scrollTop).toBe(1000);
+	});
+
+	it("keeps a restored offset even when the first layout is too short to reach it", async () => {
+		await scroll(510);
+		await leave();
+		content = 460;
+		await show();
+		expect(scroller().scrollTop).toBe(160);
+		await scroll(160); // The browser reports the clamped write as a scroll at the end.
+		content = 1200;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(510);
+	});
+
+	it("takes the last movement when the tab switches before its scroll event", async () => {
+		scroller().scrollTop = 270;
+		// AppShell reveals the session above the room before removing the room.
+		height = 125;
+		await leave();
+		height = 300;
+		await show();
+		expect(scroller().scrollTop).toBe(270);
+		await resize(scroller());
+		scroller().scrollTop = 700;
+		height = 125;
+		await leave();
+		height = 300;
+		content = 1300;
+		await show();
+		expect(scroller().scrollTop).toBe(1000);
+	});
+
+	it("holds the same post when a picture loads above it", async () => {
+		const box = scroller();
+		let second = 300;
+		const [first, next] = $$("[data-bot-room-post]");
+		Object.assign(first, { getBoundingClientRect: () => ({ bottom: second - box.scrollTop }) });
+		Object.assign(next, {
+			getBoundingClientRect: () => ({ top: second - box.scrollTop, bottom: content - box.scrollTop }),
+		});
+		await scroll(380);
+		second += 110;
+		content += 110;
+		await resize(box.querySelector("[role=log]"));
+		expect(box.scrollTop).toBe(490);
+	});
+
+	it("keeps separate places in same-named tabs on two computers", async () => {
+		const local = room({ messages, lastSeq: 2 });
+		const remote = { ...local, device: "mini" };
+		await act(async () => useBotsStore.setState({ state: { ...answer, rooms: [local, remote] } }));
+		await scroll(170);
+		await show("mini\0r1");
+		expect(scroller().scrollTop).toBe(700);
+		await resize(scroller());
+		await scroll(360);
+		await show();
+		expect(scroller().scrollTop).toBe(170);
+		await show("mini\0r1");
+		expect(scroller().scrollTop).toBe(360);
+	});
+
+	it.each([700, 285, 0])("disregards zero-sized hidden layout and restores a view left at %i", async top => {
+		const box = scroller();
+		await scroll(top);
+		box.hidden = true;
+		height = content = 0;
+		await resize(box);
+		await scroll(0);
+		box.hidden = false;
+		height = 350;
+		content = 1400;
+		await resize(box);
+		expect(box.scrollTop).toBe(top === 700 ? 1050 : top);
+		content = 1600;
+		await resize(box.querySelector("[role=log]"));
+		expect(box.scrollTop).toBe(top === 700 ? 1250 : top);
+	});
 });
 
 /** Notes what each frame reads of Ada in the room `id`. */
