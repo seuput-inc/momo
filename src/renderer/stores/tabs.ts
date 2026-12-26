@@ -188,6 +188,8 @@ export interface SessionTab {
 	sessionId?: string;
 	/** The core's original registration, for matching a ghost saved before CLI promotion. */
 	previousPendingId?: string;
+	/** The provider moved this live conversation to a new id while keeping its transcript. */
+	continuedFromId?: string;
 	/** A run completed while this tab was in the background. */
 	unreadDone: boolean;
 	/** Session to open once this tab's sidecar first reports ready (the
@@ -765,16 +767,17 @@ export function visibleTabIds(state: Pick<TabsStore, "activeTabId" | "split">): 
 /**
  * A session field only proves a session change once both sides know it. Another name of the same conversation is no
  * change: its runtime would be rebuilt, and the rows on screen would go and come back (#1009). The core says which
- * provisional id a new CLI conversation had (`previousPendingId`), and names a tab opened by a catalog reference itself.
+ * provisional id a new CLI conversation had (`previousPendingId`), which conversation a provider continued
+ * (`continuedFromId`), and names a tab opened by a catalog reference itself.
  */
 function tabSessionChanged(previous: SessionTab | undefined, info: IpcTabStatusPayload): boolean {
 	if (!previous) return false;
 	const { sessionId, sessionPath } = previous;
-	const provisional = info.previousPendingId;
+	const previousName = info.previousPendingId ?? info.continuedFromId;
 	if (sessionId !== undefined && info.sessionId !== undefined && sessionId !== info.sessionId)
-		return provisional !== sessionId;
+		return previousName !== sessionId;
 	if (sessionPath === undefined || info.sessionPath === undefined || sessionPath === info.sessionPath) return false;
-	if (provisional !== undefined && provisional === sessionPath) return false;
+	if (previousName === sessionPath) return false;
 	// The core lets a file go for a moment (a restart) and still names the session. Another account goes on in a new file.
 	if (info.sessionPath === null)
 		return sessionId === undefined || sessionId !== info.sessionId || previous.accountId !== info.accountId;
@@ -887,6 +890,7 @@ function projectSessionTab(
 		sessionPath: info.sessionPath === undefined ? previous?.sessionPath : (info.sessionPath ?? undefined),
 		sessionId: info.sessionId ?? (sessionChanged ? undefined : previous?.sessionId),
 		previousPendingId: info.previousPendingId,
+		continuedFromId: info.continuedFromId,
 		unreadDone: sessionChanged ? false : completedInBackground || (previous?.unreadDone ?? false),
 		pendingSessionPath:
 			info.status === "running" || (sessionChanged && previous?.sessionId)

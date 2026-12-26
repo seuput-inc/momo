@@ -182,11 +182,15 @@ interface PrependAnchor {
  */
 export function ChatStream() {
 	const tabId = useRuntimeTabId();
-	const sessionId = useSessionStore(s => s.sessionId);
+	const stateId = useSessionStore(s => s.sessionId);
+	// A CLI's get_state can beat the status naming the conversation it continued.
+	// Read the new id and that evidence together, whichever arrives first.
+	const cli = useTabsStore(s => s.tabs.find(tab => tab.id === tabId && tab.backend?.kind === "provider_cli"));
+	const sessionId = cli?.sessionId ?? stateId;
 	// One transcript per session (nextTranscriptIdentity); a new identity remounts it.
 	const stores = useSessionRuntime();
 	const [transcript, setTranscript] = useState({ sessionId, stores: stores as unknown, generation: 0 });
-	const next = nextTranscriptIdentity(transcript, sessionId, stores);
+	const next = nextTranscriptIdentity(transcript, sessionId, stores, cli?.continuedFromId);
 	if (next !== transcript) setTranscript(next);
 	return (
 		<ChatFilePreview key={`${tabId ?? ""}:${next.generation}`}>

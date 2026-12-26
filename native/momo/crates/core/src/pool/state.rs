@@ -194,6 +194,9 @@ pub(super) struct Entry {
     pub left_session: Option<String>,
     /// A Home open can be travelling to the host while its CLI names this conversation.
     pub provisional_file: Option<String>,
+    /// A provider continued the live transcript under a new id (from, to). Only for
+    /// display: the previous id is never an alias for session ownership or commands.
+    pub continued_from: Option<(String, String)>,
     /// Execution backend for this tab (`None` defaults to `BackendId::Omp` for backward compatibility).
     pub backend: Option<BackendId>,
     /// Registered account identifier bound to this tab.
@@ -319,6 +322,7 @@ impl Entry {
             session_scope: crate::server::Scope::detached(),
             left_session: None,
             provisional_file: None,
+            continued_from: None,
             backend: None,
             account_id: None,
             model_id: None,
@@ -1127,6 +1131,12 @@ impl Pool {
         }
         if let Some(previous) = &entry.provisional_file {
             payload.insert("previousPendingId".into(), Value::from(previous.clone()));
+        }
+        if let Some((previous, next)) = &entry.continued_from
+            && entry.session_id.as_ref() == Some(next)
+            && entry.session_file.as_ref() == Some(next)
+        {
+            payload.insert("continuedFromId".into(), Value::from(previous.clone()));
         }
         if let Some(backend) = entry.backend
             && let Ok(value) = serde_json::to_value(backend)

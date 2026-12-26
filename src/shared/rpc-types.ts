@@ -2681,6 +2681,8 @@ export interface MessagesPage {
 	nextCursor?: string;
 	startIndex?: number;
 	prevCursor?: string;
+	/** The committed entry immediately before a clipped native page, when it has a stable id. */
+	previousEntryId?: string;
 	/**
 	 * The transcript's state a tail page was read at (the gui-bridge's replay key): the same version is the same page.
 	 * Absent from an older host's answer and from a page read by cursor.

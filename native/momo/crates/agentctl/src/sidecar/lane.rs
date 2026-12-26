@@ -1974,11 +1974,9 @@ impl Lane {
     /// a provider naming a pending id, a committed account switch, or agy continuing in a new conversation), the chat's places
     /// follow it (its bot's home and workers, the work items and outboxes naming it) and the old id comes back too, for
     /// the pool to move the sessions this chat opened (`movedFrom` of `sidecar.resumeHandle`).
-    fn adopt_native_handle(
-        &mut self,
-        mut handle: crate::agent::ResumeHandle,
-    ) -> (crate::agent::ResumeHandle, Option<String>) {
+    fn adopt_native_handle(&mut self, mut handle: crate::agent::ResumeHandle) -> Value {
         let continued = handle.take_continued();
+        let switching = self.agent.switched_from.is_some();
         let moved_from = self
             .agent
             .switched_from
@@ -1994,30 +1992,34 @@ impl Lane {
         // A turn can be the first place the provider names the new conversation. Stamp
         // its owning account before the bot registry and the pool save that identity.
         let handle = self.agent.adopt_handle(handle);
-        if let Some(old) = moved_from.as_deref() {
+        let mut data = json!({ "resumeHandle": handle });
+        if let Some(old) = moved_from {
             if self.item_worker_peer.is_none()
                 && let Some(file) = self.items_file.as_deref()
             {
                 crate::agentctl::service::promote_item_session(
                     file.as_ref(),
-                    old,
+                    &old,
                     &handle.native_id,
                 );
             }
-            crate::agentctl::runtime::promote_bot_home(&self.cwd, old, &handle);
+            crate::agentctl::runtime::promote_bot_home(&self.cwd, &old, &handle);
+            // Only a provider continuation keeps the live transcript across two real ids.
+            // Peers receive just resumeHandle. Keep this hint off the saved handle's metadata.
+            if !switching && continued.contains(&old) {
+                data["resumeHandle"]["continuedFromId"] = Value::from(old.as_str());
+            }
+            data["movedFrom"] = Value::String(old);
         }
-        (handle, moved_from)
+        data
     }
 
     /// The tab's session is the conversation `handle` names (a turn's, a hibernation's): the pool saves it.
     fn adopt_session_handle(&mut self, handle: crate::agent::ResumeHandle) {
         let native_id = handle.native_id.clone();
-        let (handle, moved_from) = self.adopt_native_handle(handle);
+        let data = self.adopt_native_handle(handle);
         self.set_tab_session(Some(native_id), false);
-        self.emit(
-            "sidecar.resumeHandle",
-            resume_handle_event(&handle, moved_from),
-        );
+        self.emit("sidecar.resumeHandle", data);
     }
 
     fn set_tab_session(&mut self, path: Option<String>, is_new: bool) {
@@ -3817,15 +3819,9 @@ impl Lane {
                     if let Some(acct) = &self.agent.account_id {
                         handle.set_account_id(acct.clone());
                     }
-                    let native_id = handle.native_id.clone();
-                    let (handle, moved_from) = self.adopt_native_handle(handle);
-                    self.set_tab_session(Some(native_id), false);
                     // R16 B3: The session's journal exists from its start (a switch seeds it with the prior conversation):
                     // the pool saves its handle now, so a quit before the first turn reopens this journal, not a new one.
-                    self.emit(
-                        "sidecar.resumeHandle",
-                        resume_handle_event(&handle, moved_from),
-                    );
+                    self.adopt_session_handle(handle);
                 }
                 // A session reopened with its title (a restart, a wake, a reopened tab) shows it at once.
                 if self.agent.title().is_some() {
@@ -7431,16 +7427,6 @@ fn moves_conversation(
             || continued.contains(&old.native_id))
 }
 
-/// `sidecar.resumeHandle`'s data: the handle the pool saves and, when the chat just moved off a conversation
-/// (`moves_conversation`), that conversation's id, whose children the pool moves along (`movedFrom`).
-fn resume_handle_event(handle: &crate::agent::ResumeHandle, moved_from: Option<String>) -> Value {
-    let mut data = json!({ "resumeHandle": handle });
-    if let Some(old) = moved_from {
-        data["movedFrom"] = Value::String(old);
-    }
-    data
-}
-
 /// A frame made from a JSON value.
 fn value_frame(value: &Value) -> Decoded {
     Decoded::from_value(value.clone(), Vec::new())
@@ -7497,18 +7483,21 @@ mod conversation_move_tests {
         };
         lane.agent.commit_switch(switch("second"), None);
         assert!(lane.agent.resume_handle.is_none());
-        let (handle, from) =
-            lane.adopt_native_handle(ResumeHandle::new(backend, "momo-pending-next"));
+        let switched = lane.adopt_native_handle(ResumeHandle::new(backend, "momo-pending-next"));
+        let handle: ResumeHandle =
+            serde_json::from_value(switched["resumeHandle"].clone()).unwrap();
         assert_eq!(handle.account_id(), Some("second"));
-        assert_eq!(from.as_deref(), Some("old-thread"));
-        let (_, from) = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"));
-        assert_eq!(from.as_deref(), Some("momo-pending-next"));
-        let (_, from) = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"));
-        assert!(from.is_none());
+        assert_eq!(switched["movedFrom"], "old-thread");
+        assert!(switched["resumeHandle"].get("continuedFromId").is_none());
+        let named = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"));
+        assert_eq!(named["movedFrom"], "momo-pending-next");
+        assert!(named["resumeHandle"].get("continuedFromId").is_none());
+        let same = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"));
+        assert!(same.get("movedFrom").is_none());
         lane.agent.commit_switch(switch("third"), None);
         lane.agent.begin_new_session().unwrap();
-        let (_, from) = lane.adopt_native_handle(ResumeHandle::new(backend, "explicit-new-chat"));
-        assert!(from.is_none());
+        let fresh = lane.adopt_native_handle(ResumeHandle::new(backend, "explicit-new-chat"));
+        assert!(fresh.get("movedFrom").is_none());
     }
 
     fn agy_handle(native: &str, continued: Option<&str>) -> ResumeHandle {
@@ -7610,6 +7599,9 @@ mod conversation_move_tests {
             .collect();
         assert_eq!(saved.len(), 1, "{told:?}");
         assert_eq!(saved[0]["nativeId"], "conv-fresh-1");
+        assert_eq!(saved[0]["continuedFromId"], "conv-full");
+        let persisted: ResumeHandle = serde_json::from_value(saved[0].clone()).unwrap();
+        assert_eq!(persisted, adopted);
         // The pool moves the sessions this chat opened along: their saved opener names the new conversation.
         let moved: Vec<&Value> = told
             .iter()

@@ -2704,10 +2704,21 @@ pub(super) mod tests {
         };
         assert_eq!(opener_of("worker").as_deref(), Some("held"));
 
-        let moved = json!({"resumeHandle": handle("conv-fresh"), "movedFrom": "conv-full"});
+        let mut moved = json!({"resumeHandle": handle("conv-fresh"), "movedFrom": "conv-full"});
+        moved["resumeHandle"]["continuedFromId"] = json!("conv-full");
         feed_desktop(&ctx, "held", "home-lane", &event(moved))
             .await
             .unwrap();
+        let status = || ctx.with(|pool| pool.tab_status(pool.entry("held").unwrap(), "/work"));
+        let continued = status();
+        assert_eq!(continued["continuedFromId"], "conv-full");
+        assert!(!continued.contains_key("previousPendingId"));
+        assert!(continued["resumeHandle"].get("continuedFromId").is_none());
+        // A later handle update and a tab list read still describe the same live transition.
+        ctx.feed("held", "resumeHandle", &handle("conv-fresh"), false)
+            .await
+            .unwrap();
+        assert_eq!(status()["continuedFromId"], "conv-full");
         ctx.with(|pool| {
             assert_eq!(pool.owner_entry(None, "conv-fresh").unwrap().tab_id, "held");
             let worker = pool.entry("worker").unwrap();
@@ -2742,12 +2753,27 @@ pub(super) mod tests {
         feed_desktop(&ctx, "held", "home-lane", &event(fresh))
             .await
             .unwrap();
+        assert!(!status().contains_key("continuedFromId"));
         ctx.with(|pool| {
             assert_eq!(
                 pool.entry("worker").unwrap().opened_by_session.as_deref(),
                 Some("conv-fresh")
             );
         });
+        // A paired host's stale hint or a move between accounts cannot join two transcripts.
+        let mut stale = handle("next");
+        stale["continuedFromId"] = json!("conv-full");
+        ctx.feed("held", "resumeHandle", &stale, true)
+            .await
+            .unwrap();
+        assert!(!status().contains_key("continuedFromId"));
+        let mut switched = handle("another-account");
+        switched["continuedFromId"] = json!("next");
+        switched["metadata"] = json!({"accountId":"other"});
+        ctx.feed("held", "resumeHandle", &switched, true)
+            .await
+            .unwrap();
+        assert!(!status().contains_key("continuedFromId"));
     }
 
     #[test]

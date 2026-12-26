@@ -79,17 +79,20 @@ const PROVISIONAL_ID = /^momo-pending-/;
  * - it only learns its first id ("" until get_state lands): on a loaded machine the id lands after the empty
  *   transcript's first-run setup is up, and remounting there dropped a provider sign-in in flight;
  * - its agent restarts: the id is unknown until the new process answers, and the stores stay the tab's;
- * - a new CLI conversation gets its real id during its first turn.
+ * - a new CLI conversation gets its real id or a provider continues it under a new id.
  */
 export function nextTranscriptIdentity(
 	current: TranscriptIdentity,
 	sessionId: string,
 	stores: unknown,
+	continuedFromId?: string,
 ): TranscriptIdentity {
 	if (current.stores === stores && (sessionId === "" || sessionId === current.sessionId)) return current;
 	const keeps =
 		current.sessionId === "" ||
-		(current.stores === stores && PROVISIONAL_ID.test(current.sessionId) && !PROVISIONAL_ID.test(sessionId));
+		(current.stores === stores &&
+			(current.sessionId === continuedFromId ||
+				(PROVISIONAL_ID.test(current.sessionId) && !PROVISIONAL_ID.test(sessionId))));
 	return { sessionId, stores, generation: keeps ? current.generation : current.generation + 1 };
 }
 

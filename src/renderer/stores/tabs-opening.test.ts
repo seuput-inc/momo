@@ -655,6 +655,38 @@ describe("the same conversation under another name", () => {
 		expect(sessionRuntime("home")).not.toBe(runtime);
 	});
 
+	it.each(["status", "list"])(
+		"keeps the conversation when Antigravity continues it under a new id (%s)",
+		async via => {
+			const chat = {
+				status: "running",
+				backend: { kind: "provider_cli", provider: "antigravity" },
+				accountId: "agy",
+				botChatId: via === "list" ? "bot" : undefined,
+			} as const;
+			push("home", { ...chat, sessionId: "full", sessionPath: "full" });
+			const runtime = sessionRuntime("home");
+			const messages = sessionRuntimeStore<MessagesStore>("home", "messages")!;
+			messages.setState({ messages: [row("previous")], historyRead: true, liveMessages: [row("new question")] });
+			const continued = { ...chat, sessionId: "next", sessionPath: "next", continuedFromId: "full" };
+			if (via === "status") push("home", continued);
+			else {
+				list = [{ ...list[0], ...continued }];
+				await state().reconcileTabs();
+			}
+
+			expect(sessionRuntime("home")).toBe(runtime);
+			expect(rows("home")).toEqual(["previous"]);
+			expect(messages.getState().liveMessages).toEqual([row("new question")]);
+			expect(active().sessionId).toBe("next");
+
+			// A fresh conversation on the same backend must still get its own stores.
+			push("home", { ...chat, sessionId: "other", sessionPath: "other" });
+			expect(sessionRuntime("home")).not.toBe(runtime);
+			expect(rows("home")).toEqual([]);
+		},
+	);
+
 	it("keeps the rows while the core lets the file go, but not for another account's new file", () => {
 		push("home", { sessionId: "s", sessionPath: "/s/a.jsonl", accountId: "one" });
 		const runtime = sessionRuntime("home");

@@ -505,10 +505,14 @@ function pickPainted(): Promise<void> {
 	return promise;
 }
 
-function retainLoadedHistory(fetched: AgentMessage[], current: AgentMessage[]): AgentMessage[] {
-	const firstId = fetched[0]?.entryId;
+function retainLoadedHistory(merged: AgentMessage[], current: AgentMessage[], page?: MessagesPage): AgentMessage[] {
+	// A large turn can leave just the new prompt in the tail. If the host places the page
+	// immediately after the loaded rows, append the page itself: merged can already include
+	// the previous turn when it finished during the read (#1067).
+	if (page?.previousEntryId && page.previousEntryId === current.at(-1)?.entryId) return [...current, ...page.messages];
+	const firstId = merged[0]?.entryId;
 	const overlap = firstId ? current.findIndex(message => message.entryId === firstId) : -1;
-	return overlap > 0 ? [...current.slice(0, overlap), ...fetched] : fetched;
+	return overlap > 0 ? [...current.slice(0, overlap), ...merged] : merged;
 }
 
 /**
@@ -794,9 +798,8 @@ function commitHydration({
 		const fetched = page?.messages ?? [];
 		const current = messages?.getState().messages ?? [];
 		const merged = mergeFetchedTranscript(fetched, before.messages, current, messages?.getState().liveMessages);
-		const retained = guessed ? reuseSeededRows(merged, before.messages) : retainLoadedHistory(merged, current);
-		const prevCursor =
-			!guessed && retained.length > merged.length ? messages?.getState().prevCursor : page?.prevCursor;
+		const retained = guessed ? reuseSeededRows(merged, before.messages) : retainLoadedHistory(merged, current, page);
+		const prevCursor = !guessed && retained !== merged ? messages?.getState().prevCursor : page?.prevCursor;
 		messages?.getState().reconcileFetched(retained, !!prevCursor);
 		messages?.setState({
 			prevCursor,
