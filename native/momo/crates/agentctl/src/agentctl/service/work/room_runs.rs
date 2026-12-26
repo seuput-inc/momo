@@ -123,6 +123,8 @@ pub struct RoomRuns {
     /// One question at a time enters a member's chat of a room, in order: two quick posts never make two chats, and a
     /// question after a stop waits until the stopped one is over.
     gates: HashMap<(String, String), Gate>,
+    /// Concurrent retries of one owner's post wait for the same upload move to finish.
+    posts: HashMap<(String, String), Gate>,
     settling: bool,
     again: bool,
 }
@@ -310,28 +312,35 @@ impl AgentControl {
         Ok((chat, handle))
     }
 
-    /// Posts `message` and asks each of `asked`, all at once and each in its own task: a slow start holds nobody back.
+    /// Wait only for the same post. Prune gates with no holder or waiter on each lookup.
+    pub(super) fn room_post_gate(&self, room_id: &str, id: &str) -> Gate {
+        let mut mem = self.mem();
+        let posts = &mut mem.room_runs.posts;
+        posts.retain(|_, gate| Arc::strong_count(gate) > 1);
+        posts
+            .entry((room_id.to_owned(), id.to_owned()))
+            .or_default()
+            .clone()
+    }
+
+    /// Posts once and asks each member in its own task. False on a concurrent retry.
     pub(super) fn room_ask(
         &self,
         room_id: &str,
         mut message: RoomMessage,
         asked: Vec<Member>,
-    ) -> R<()> {
+    ) -> R<bool> {
         message.turns = asked
             .iter()
             .map(|member| turn_of(member, &message.at))
             .collect();
-        if self
-            .rooms()
-            .change(room_id, |record| {
-                record.post(message);
-            })
-            .is_none()
-        {
+        let Some(inserted) = self.rooms().post_once(room_id, message) else {
             return fail("That group is gone.");
+        };
+        if inserted {
+            self.room_ask_all(room_id, &asked);
         }
-        self.room_ask_all(room_id, &asked);
-        Ok(())
+        Ok(inserted)
     }
 
     pub(super) fn room_ask_all(&self, room_id: &str, asked: &[Member]) {

@@ -16,8 +16,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
-use super::{read_array, write_text};
+use super::write_text;
 use crate::fs::disk;
 
 /// Posts a room keeps.
@@ -242,6 +243,10 @@ pub struct RoomRecord {
 }
 
 impl RoomRecord {
+    pub(crate) fn has_post(&self, id: &str) -> bool {
+        self.messages.iter().any(|message| message.id == id)
+    }
+
     /// Adds a post with the next `seq` (newest `MESSAGES_KEPT` kept); its `seq`.
     pub fn post(&mut self, mut message: RoomMessage) -> u64 {
         self.last_seq += 1;
@@ -367,6 +372,11 @@ impl RoomRecord {
 pub struct Rooms {
     file: Option<PathBuf>,
     rooms: Vec<RoomRecord>,
+    /// Rows we cannot interpret, at their original positions among the readable rooms.
+    /// Never expose them to a page, normalize their JSON, or assume we know all their files.
+    preserved: Vec<(usize, Box<RawValue>)>,
+    /// Without a readable outer array even inserting a new group would replace unknown data.
+    unreadable: bool,
 }
 
 impl Rooms {
@@ -378,13 +388,33 @@ impl Rooms {
     }
 
     pub(crate) fn at(file: Option<PathBuf>, now: f64) -> Rooms {
-        let rows = file.as_deref().map(read_array).unwrap_or_default();
-        let count = rows.len();
+        let rows = match file.as_deref().map(std::fs::read) {
+            None => Ok(None),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Some(result) => result.and_then(|bytes| {
+                serde_json::from_slice::<Vec<Box<RawValue>>>(&bytes)
+                    .map(Some)
+                    .map_err(std::io::Error::other)
+            }),
+        };
+        let unreadable = rows.is_err();
+        let rows = rows.ok().flatten();
+        let loaded = rows.is_some();
+        let mut preserved = Vec::new();
         let mut closed = false;
         let rooms = rows
+            .unwrap_or_default()
             .into_iter()
-            .filter_map(|room| serde_json::from_value::<RoomRecord>(room).ok())
-            .filter(|room| !room.id.is_empty() && !room.name.is_empty())
+            .enumerate()
+            .filter_map(|(index, raw)| {
+                let room = serde_json::from_str::<RoomRecord>(raw.get())
+                    .ok()
+                    .filter(|room| !room.id.is_empty() && !room.name.is_empty());
+                if room.is_none() {
+                    preserved.push((index, raw));
+                }
+                room
+            })
             .map(|mut room| {
                 for message in &mut room.messages {
                     for turn in message.turns.iter_mut().filter(|turn| turn.open()) {
@@ -412,12 +442,19 @@ impl Rooms {
                 room
             })
             .collect();
-        let rooms = Rooms { file, rooms };
-        // A clock correction must not resurrect expired turns. Never replace a partially readable journal.
-        if closed && rooms.rooms.len() == count {
+        let rooms = Rooms {
+            file,
+            rooms,
+            preserved,
+            unreadable,
+        };
+        // A clock correction must not resurrect expired turns.
+        if closed {
             rooms.save();
         }
-        rooms.sweep_files();
+        if loaded && rooms.preserved.is_empty() {
+            rooms.sweep_files();
+        }
         rooms
     }
 
@@ -428,7 +465,7 @@ impl Rooms {
 
     /// Removes the files no post names: those of a post a quit cut off. Nothing when the rooms could not be read.
     fn sweep_files(&self) {
-        let (Some(file), Some(root)) = (&self.file, self.files()) else {
+        let Some(root) = self.files() else {
             return;
         };
         let entries = |dir: &Path| -> Vec<PathBuf> {
@@ -439,12 +476,7 @@ impl Rooms {
                 .collect()
         };
         let folders = entries(&root);
-        let whole = || {
-            let text = std::fs::read_to_string(file).ok()?;
-            let rooms: Vec<Value> = serde_json::from_str(&text).ok()?;
-            (rooms.len() == self.rooms.len()).then_some(())
-        };
-        if folders.is_empty() || whole().is_none() {
+        if folders.is_empty() {
             return;
         }
         let named = self.rooms.iter().flat_map(|room| &room.messages);
@@ -508,9 +540,25 @@ impl Rooms {
         })
     }
 
-    pub fn add(&mut self, room: RoomRecord) {
+    pub fn add(&mut self, room: RoomRecord) -> bool {
+        if self.unreadable {
+            return false;
+        }
         self.rooms.push(room);
         self.save();
+        true
+    }
+
+    /// The last check and the append take one journal lock. Only a new post owns the
+    /// questions it starts. None means that the room went away while taking uploads.
+    pub(crate) fn post_once(&mut self, id: &str, message: RoomMessage) -> Option<bool> {
+        if self.find(id)?.has_post(&message.id) {
+            return Some(false);
+        }
+        self.change(id, |room| {
+            room.post(message);
+        })?;
+        Some(true)
     }
 
     /// Changes the room `id` and saves; its record as it is now.
@@ -519,7 +567,7 @@ impl Rooms {
         let before = files_of(room);
         change(room);
         let changed = room.clone();
-        if self.save() {
+        if self.save() && self.preserved.is_empty() {
             self.drop_files(before, Some(&changed));
         }
         Some(changed)
@@ -528,7 +576,12 @@ impl Rooms {
     pub fn remove(&mut self, id: &str) -> Option<RoomRecord> {
         let at = self.rooms.iter().position(|room| room.id == id)?;
         let removed = self.rooms.remove(at);
-        if self.save() {
+        for (skipped, (index, _)) in self.preserved.iter_mut().enumerate() {
+            if *index - skipped > at {
+                *index -= 1;
+            }
+        }
+        if self.save() && self.preserved.is_empty() {
             self.drop_files(files_of(&removed), None);
             if let Some(root) = self.files() {
                 // Empty by now, unless a post was still coming in.
@@ -554,13 +607,11 @@ impl Rooms {
         }
         if !previous.is_empty()
             && let Some(file) = &self.file
-            && let Err(error) = serde_json::to_vec(&self.rooms)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| {
-                    crate::disk::saves::SAVES
-                        .commit(file, &bytes, 0o600)
-                        .map_err(|e| e.message)
-                })
+            && let Err(error) = self.encoded().and_then(|text| {
+                crate::disk::saves::SAVES
+                    .commit(file, text.as_bytes(), 0o600)
+                    .map_err(|e| e.message)
+            })
         {
             for (index, thread) in previous {
                 self.rooms[index].threads.insert(bot.into(), thread);
@@ -584,11 +635,34 @@ impl Rooms {
         }
     }
 
+    /// Every writer, including a folder move, must put the original unreadable rows back.
+    fn encoded(&self) -> Result<String, String> {
+        if self.unreadable {
+            return Err("The group journal could not be read.".into());
+        }
+        if self.preserved.is_empty() {
+            return serde_json::to_string(&self.rooms).map_err(|e| e.to_string());
+        }
+        let records = self
+            .rooms
+            .iter()
+            .map(serde_json::value::to_raw_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let mut rows: Vec<&RawValue> = records.iter().map(AsRef::as_ref).collect();
+        for (index, raw) in &self.preserved {
+            rows.insert(*index, raw);
+        }
+        serde_json::to_string(&rows).map_err(|e| e.to_string())
+    }
+
     /// Whether the file holds the rooms as they are now (or there is none).
     fn save(&self) -> bool {
         let Some(file) = &self.file else { return true };
-        let text = serde_json::to_string(&self.rooms).unwrap_or_else(|_| "[]".to_owned());
-        if let Err(error) = write_text(file, &text, Some(0o600)) {
+        if let Err(error) = self
+            .encoded()
+            .and_then(|text| write_text(file, &text, Some(0o600)))
+        {
             eprintln!("[rooms] not saved: {error}");
             return false;
         }

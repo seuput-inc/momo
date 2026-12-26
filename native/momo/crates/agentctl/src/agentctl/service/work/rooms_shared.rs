@@ -445,8 +445,11 @@ impl AgentControl {
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
         };
-        let mut posts = room.messages.iter();
-        if posts.any(|post| request["messageId"] == post.id.as_str()) {
+        if request["messageId"]
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|id| !id.is_empty() && room.has_post(id))
+        {
             return Ok(0);
         }
         let asked = self.asked_members(&room, text);

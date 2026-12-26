@@ -327,7 +327,7 @@ impl AgentControl {
         {
             let mut rooms = self.rooms_for(None, "", &members)?;
             check_name(&rooms, &name, "")?;
-            rooms.add(RoomRecord {
+            if !rooms.add(RoomRecord {
                 id: made.clone(),
                 name,
                 members,
@@ -335,7 +335,9 @@ impl AgentControl {
                 created_at: iso(self.now().max(0.0) as u64),
                 owner_seen: Some(0),
                 ..RoomRecord::default()
-            });
+            }) {
+                return fail("The group journal could not be read. No group was created.");
+            }
         }
         self.review_questions();
         self.bots_changed();
@@ -425,8 +427,12 @@ impl AgentControl {
                 self.rooms().remove(&room.id);
             }
             "roomPost" => {
-                self.room_post(&id, text("messageId"), request, from)
-                    .await?;
+                if !self
+                    .room_post(&id, text("messageId"), request, from)
+                    .await?
+                {
+                    return Ok(None);
+                }
             }
             // The owner read the room up to `seq`, on this device or another: read is read on all of them.
             "roomSeen" => {
@@ -467,30 +473,32 @@ impl AgentControl {
         message_id: Option<String>,
         request: &Value,
         from: Option<(&str, &str)>,
-    ) -> R<()> {
+    ) -> R<bool> {
         let text = owner_post(request)?;
-        let Some(room) = self.rooms().find(id).cloned() else {
+        let Some(room_id) = self.rooms().find(id).map(|room| room.id.clone()) else {
             return refuse(GONE, "That group is gone.");
         };
-        // A post sent again (its answer lost) is posted once.
-        let posted = || {
-            let rooms = self.rooms();
-            let messages = rooms.find(&room.id).map(|room| room.messages.iter());
-            messages.is_some_and(|mut all| all.any(|m| Some(&m.id) == message_id.as_ref()))
+        // Only one request may take these uploads. A retry can arrive after the move
+        // but before the post exists. Never hold the journal across an await.
+        let _posting = match &message_id {
+            Some(id) => Some(self.room_post_gate(&room_id, id).lock_owned().await),
+            None => None,
         };
-        if posted() {
-            return Ok(());
-        }
+        let room = {
+            let rooms = self.rooms();
+            let Some(room) = rooms.find(&room_id) else {
+                return refuse(GONE, "That group is gone.");
+            };
+            if message_id.as_ref().is_some_and(|id| room.has_post(id)) {
+                return Ok(false);
+            }
+            room.clone()
+        };
         // Before its files leave the uploads: a refused post can be sent again.
         if let Some((device, name)) = from {
             self.takes_all(&self.asked_members(&room, text), device, name)?;
         }
-        let attachments = match self.take_room_files(&room.id, request).await {
-            Ok(files) => files,
-            // The same post, sent again meanwhile, took them.
-            Err(_) if posted() => return Ok(()),
-            Err(error) => return Err(error),
-        };
+        let attachments = self.take_room_files(&room.id, request).await?;
         let now = self.now();
         let message = RoomMessage {
             id: message_id.unwrap_or_else(|| new_id("post")),

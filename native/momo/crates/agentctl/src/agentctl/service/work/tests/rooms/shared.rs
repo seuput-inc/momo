@@ -478,6 +478,41 @@ async fn what_the_owner_read_on_one_computer_is_read_on_all() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_paired_posts_with_one_id_reach_the_host_once() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex"]).await;
+    pair.follow().await;
+    let (mini, desk) = (&pair.mini, &pair.desk);
+    let file = upload(&pair.roots[0].0, "Desk", "one.txt", b"one").await;
+    let post = json!({"action":"roomPost","id":mini.room,"text":"read",
+        "messageId":"same","attachments":[{"path":file}]});
+    tokio::join!(desk.on("Mini", post.clone()), desk.on("Mini", post.clone()));
+    mini.working(&["Rex"], 1).await;
+    mini.says("Rex", "NO_REPLY").await;
+    assert_eq!(mini.record().last_seq, 1);
+    assert_eq!(mini.questions("Rex").len(), 1);
+    assert_eq!(mini.last().attachments[0].name, "one.txt");
+    for id in ["same", " same "] {
+        let mut replay = post.clone();
+        replay["messageId"] = json!(id);
+        assert_eq!(
+            mini.control
+                .room_asks_here(&replay, "Desk", "Desk")
+                .unwrap(),
+            0
+        );
+    }
+    let next = json!({"action":"roomPost","id":mini.room,"text":"read","messageId":"new"});
+    assert_eq!(
+        mini.control.room_asks_here(&next, "Desk", "Desk").unwrap(),
+        1
+    );
+    desk.on("Mini", next).await;
+    mini.working(&["Rex"], 2).await;
+    assert_eq!(mini.record().last_seq, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_posts_files_are_only_the_senders_own_uploads_on_the_groups_computer() {
     let mut pair = Pair::new().await;
     pair.mini.group(&["Rex"]).await;

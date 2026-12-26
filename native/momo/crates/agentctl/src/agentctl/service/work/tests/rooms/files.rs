@@ -174,6 +174,114 @@ async fn a_post_takes_only_finished_uploads_of_who_posts() {
 }
 
 #[tokio::test]
+async fn the_journal_rechecks_a_post_id_even_after_both_requests_prepared_their_turns() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let message = RoomMessage {
+        author: "owner".into(),
+        text: "same".into(),
+        ..Default::default()
+    };
+    let asked = team.control.asked_members(&team.record(), &message.text);
+    for (id, expected) in [("retry", true), ("retry", false), ("another", true)] {
+        let post = RoomMessage {
+            id: id.into(),
+            ..message.clone()
+        };
+        let inserted = team
+            .control
+            .room_ask(&team.room, post, asked.clone())
+            .unwrap();
+        assert_eq!(inserted, expected);
+    }
+    let room = team.record();
+    assert_eq!(room.last_seq, 2);
+    assert_eq!(room.messages[1].id, "another");
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "NO_REPLY").await;
+    team.working(&["Ada"], 2).await;
+    assert_eq!(team.questions("Ada").len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_upload_releases_its_id_and_other_posts_do_not_wait_for_it() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.update(json!({"replyMode":"mentions"})).await;
+    let request = json!({"action":"roomPost","id":team.room,"text":"same","messageId":"one"});
+    let mut bad = request.clone();
+    bad["attachments"] = json!([{"path":"missing"}]);
+    bad["uploader"] = json!(LOCAL_DEVICE);
+    assert!(team.control.bots_command(bad).await.is_err());
+    let lock = team
+        .control
+        .room_post_gate(&team.room, "one")
+        .lock_owned()
+        .await;
+    let mut first = Box::pin(team.command(request.clone()));
+    let waiting = std::future::poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx))).await;
+    assert!(waiting.is_pending());
+    let mut second = request;
+    second["messageId"] = json!("two");
+    tokio::time::timeout(std::time::Duration::from_secs(5), team.command(second))
+        .await
+        .expect("a different id must not wait for the first");
+    assert_eq!(team.last().id, "two");
+    drop(lock);
+    first.await;
+    assert_eq!(team.last().id, "one");
+    assert_eq!(team.record().last_seq, 2);
+}
+
+#[test]
+fn concurrent_retries_move_only_one_upload_and_ask_only_once() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let root = Scratch::new();
+        let team = Team::new(&root, &["Ada"]).await;
+        for same_path in [false, true] {
+            let text = if same_path {
+                "same upload"
+            } else {
+                "fresh upload"
+            };
+            let first = upload(&root.0, LOCAL_DEVICE, "plan.txt", b"one").await;
+            let retry = if same_path {
+                first.clone()
+            } else {
+                upload(&root.0, LOCAL_DEVICE, "retry.txt", b"two").await
+            };
+            // Hold the file worker until both requests have been polled. Both used to see
+            // an empty slot, then move their files and ask twice (or reject the same file).
+            let (go, wait) = std::sync::mpsc::channel();
+            let held = tokio::task::spawn_blocking(move || wait.recv());
+            let paths = [first.as_str()];
+            let retry_paths = [retry.as_str()];
+            let (a, b, ()) = tokio::join!(biased;
+                team.post_files(text, json!(LOCAL_DEVICE), &paths),
+                team.post_files(text, json!(LOCAL_DEVICE), &retry_paths),
+                async { go.send(()).unwrap() },
+            );
+            held.await.unwrap().unwrap();
+            a.unwrap();
+            b.unwrap();
+            let count = if same_path { 2 } else { 1 };
+            assert_eq!(team.record().messages.len(), count);
+            assert_eq!(kept(&root, &team).len(), count);
+            assert_eq!(team.last().attachments[0].name, "plan.txt");
+            assert_eq!(Path::new(&retry).exists(), !same_path);
+            team.working(&["Ada"], count).await;
+            team.says("Ada", "NO_REPLY").await;
+            assert_eq!(team.questions("Ada").len(), count);
+        }
+    });
+}
+
+#[tokio::test]
 async fn a_paired_member_gets_the_files_before_its_question_or_says_why_not() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada"]).await;
