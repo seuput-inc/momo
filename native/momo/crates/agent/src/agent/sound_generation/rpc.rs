@@ -8,7 +8,7 @@ use crate::agent::{
     backends::{
         AppServerThread, app_server_thread_start_frame,
         codex_shared::{CodexServerLease, MCP_TOOL_TIMEOUT},
-        codex_thread_policy,
+        codex_thread_policy, verify_thread_policy,
     },
     types::{AgentError, ApprovalMode},
 };
@@ -136,13 +136,14 @@ pub(super) async fn prepare(
     if login["account"]["type"] != "chatgpt" {
         return Err(ACCOUNT);
     }
+    let policy = codex_thread_policy(ApprovalMode::ReadOnly);
     let started = lease
         .request(app_server_thread_start_frame(
             lease.next_id(),
             &AppServerThread {
                 cwd: scratch,
                 model: None,
-                policy: codex_thread_policy(ApprovalMode::ReadOnly),
+                policy,
                 developer_instructions: None,
                 ephemeral: true,
                 service_tier: None,
@@ -150,10 +151,9 @@ pub(super) async fn prepare(
         ))
         .await
         .map_err(explain)?;
-    let thread = started["thread"]["id"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or(CONNECT)?;
+    let (thread, _) = verify_thread_policy(&started, policy).map_err(
+        |_| "Codex could not start a read-only session for Sound. Check your Codex settings.",
+    )?;
     let tool = if args.transcript.is_some() {
         SPEAK
     } else {
@@ -194,7 +194,7 @@ pub(super) async fn prepare(
         let voice = match &args.voice_id {
             Some(voice) => voice.clone(),
             None => {
-                let catalog = call(lease, thread, VOICES, json!({"source":"voicecaster"})).await?;
+                let catalog = call(lease, &thread, VOICES, json!({"source":"voicecaster"})).await?;
                 select_voice(&catalog["structuredContent"], &args.prompt)?.to_owned()
             }
         };
@@ -202,7 +202,7 @@ pub(super) async fn prepare(
         arguments["transcript"] = json!([{"start":0,"end":args.seconds(),"text":text.replace("\r\n","\n").replace('\r',"\n")}]);
     }
     Ok(Request {
-        thread: thread.to_owned(),
+        thread,
         tool,
         arguments,
     })

@@ -341,8 +341,14 @@ impl CodexSharedServer {
                 let cmd_spec =
                     CliCommandSpec::new(self.key().binary.clone(), args, self.key().is_windows);
                 let neutral_cwd = std::env::temp_dir();
-                let mut cmd =
-                    build_tokio_command(&cmd_spec, Some(&neutral_cwd), &self.key().env, &[]);
+                // Codex also accepts a key outside the OPENAI_* namespace.
+                let env = &self.key().env;
+                let remove: &[&str] = if env.contains_key("CODEX_HOME") {
+                    &["CODEX_API_KEY"]
+                } else {
+                    &[]
+                };
+                let mut cmd = build_tokio_command(&cmd_spec, Some(&neutral_cwd), env, remove);
                 self.key().restart.apply(&mut cmd);
                 let (mut child, tree) = spawn_cli_child(
                     &mut cmd,

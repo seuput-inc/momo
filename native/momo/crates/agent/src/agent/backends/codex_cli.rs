@@ -406,7 +406,10 @@ pub(crate) async fn isolated_apps_server(
     let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
     let mut spec = SessionSpec::new(scratch.to_string_lossy(), scratch);
     spec.account_id = Some(account_id.to_owned());
+    super::detect::with_host_tool_env(&mut spec.env).await;
     if let Some(tag) = process_tag {
+        // The tag comes from the owning core lane. Non-hosted specs strip it.
+        spec.hosted = true;
         spec.env
             .insert(crate::procs::SESSION_TAG_ENV.to_owned(), tag.to_owned());
     }

@@ -33,7 +33,12 @@ fn discovery() -> Value {
 }
 
 fn ready() -> Vec<Value> {
-    vec![json!({"account":{"type":"chatgpt"}}), discovery()]
+    vec![
+        json!({"account":{"type":"chatgpt"}}),
+        json!({"thread":{"id":THREAD}, "approvalPolicy":"never","approvalsReviewer":"user",
+            "sandbox":{"type":"readOnly","networkAccess":false}}),
+        discovery(),
+    ]
 }
 
 fn completed() -> Value {
@@ -65,22 +70,12 @@ impl Run {
     }
 }
 
-// Real pool, framing, handshake, request IDs, timeouts and shutdown. Only the
-// child pipes and the final HTTPS GET are replaced. No CLI, profile or keychain.
-async fn run(
-    root: &Path,
-    args: Value,
-    count: usize,
-    replies: Vec<Value>,
-    bytes: impl Into<Option<Vec<u8>>>,
-) -> Run {
-    let bytes = bytes.into();
-    let home = tempfile::tempdir().unwrap();
-    let registry = AccountRegistry::new(home.path()).with_host_home(home.path().join("host"));
+fn registry(home: &Path, count: usize) -> AccountRegistry {
+    let registry = AccountRegistry::new(home).with_host_home(home.join("host"));
     let accounts: Vec<_> = (0..=count).map(|i| {
         let id = format!("fixture{i}");
         let path = format!("codex/{id}");
-        fs::create_dir_all(home.path().join("accounts").join(&path)).unwrap();
+        fs::create_dir_all(home.join("accounts").join(&path)).unwrap();
         json!({
             "id":id, "kind":"provider_cli", "backend":{"kind":"provider_cli","provider":"codex"},
             "label":id, "enabled":i != 0, "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,
@@ -93,6 +88,36 @@ async fn run(
         json!({"version":2,"revision":1,"accounts":accounts}).to_string(),
     )
     .unwrap();
+    registry
+}
+
+async fn run(
+    root: &Path,
+    args: Value,
+    count: usize,
+    replies: Vec<Value>,
+    bytes: impl Into<Option<Vec<u8>>>,
+) -> Run {
+    let home = tempfile::tempdir().unwrap();
+    run_with_registry(
+        &registry(home.path(), count),
+        root,
+        args,
+        replies,
+        bytes.into(),
+    )
+    .await
+}
+
+// Real pool, framing, handshake, request IDs, timeouts and shutdown. Only the
+// child pipes and the final HTTPS GET are replaced. No CLI, profile or keychain.
+async fn run_with_registry(
+    registry: &AccountRegistry,
+    root: &Path,
+    args: Value,
+    replies: Vec<Value>,
+    bytes: Option<Vec<u8>>,
+) -> Run {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::clone(&requests);
     let script = Arc::new(Mutex::new(VecDeque::from(replies)));
@@ -112,10 +137,10 @@ async fn run(
                 let reply = match req["method"].as_str().unwrap() {
                     "initialize" => json!({}),
                     "initialized" => continue,
-                    "thread/start" => json!({"thread":{"id":THREAD}}),
-                    "account/read" | "mcpServerStatus/list" | "mcpServer/tool/call" => {
-                        script.relock().pop_front().expect("unexpected RPC")
-                    }
+                    "account/read"
+                    | "thread/start"
+                    | "mcpServerStatus/list"
+                    | "mcpServer/tool/call" => script.relock().pop_front().expect("unexpected RPC"),
                     _ => panic!("unexpected method: {}", req["method"]),
                 };
                 if reply.is_null() {
@@ -138,7 +163,7 @@ async fn run(
     }));
     let pool = CodexSharedServerPool::new(io, Duration::ZERO);
     let answer = generate_with(
-        &registry,
+        registry,
         root,
         serde_json::from_value(args).unwrap(),
         |id, scratch| {
@@ -313,10 +338,8 @@ async fn subscription_only_skips_disabled_unsupported_and_missing_sound_before_s
     assert_eq!(unsupported.answer.unwrap_err(), ACCOUNT);
     assert_eq!(unsupported.calls.len(), 3);
 
-    let missing = vec![
-        ready()[0].clone(),
-        json!({"data":[{"name":"other","tools":discovery()["data"][0]["tools"]}]}),
-    ];
+    let mut missing = ready();
+    missing[2]["data"][0]["name"] = json!("other");
     let absent = run(folder.path(), prompt.clone(), 1, missing.clone(), wav()).await;
     assert!(absent.tools().is_empty());
     assert_eq!(absent.answer.unwrap_err(), PLUGIN);
@@ -328,6 +351,55 @@ async fn subscription_only_skips_disabled_unsupported_and_missing_sound_before_s
     let supported = run(folder.path(), prompt, 3, replies, wav()).await;
     assert_eq!(supported.result()["accountId"], "fixture3");
     assert_eq!(supported.tools(), ["sound.generate_audio"]);
+}
+
+#[tokio::test]
+async fn rotation_preserves_usage_and_skips_exhausted_and_already_tried_accounts() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let registry = registry(home.path(), 3);
+    let book = crate::usage::book_for_dir(home.path());
+    let now = crate::clock::now_ms();
+    let reading = crate::usage::normalize::codex_reading(
+        &json!({"planType":"plus","primary":{"usedPercent":42,"windowDurationMins":300}}),
+        now,
+    )
+    .unwrap();
+    // The disabled account still owns its history. The first enabled login
+    // is cooling down, the next has only a key, and the last can use Sound.
+    book.record_reading("fixture0", reading, now);
+    book.cool_down("fixture0", "codex", now + 60_000);
+    book.cool_down("fixture1", "codex", now + 60_000);
+    let mut replies = vec![json!({"account":{"type":"apiKey"}})];
+    replies.extend(ready());
+    replies.push(completed());
+    let run = run_with_registry(
+        &registry,
+        folder.path(),
+        json!({"prompt":"waves"}),
+        replies,
+        Some(wav()),
+    )
+    .await;
+    assert_eq!(run.result()["accountId"], "fixture3");
+    assert_eq!(run.tools(), ["sound.generate_audio"]);
+    assert_eq!(book.account_plan_tier("fixture0").as_deref(), Some("Plus"));
+    assert_eq!(
+        book.active_cooldowns(now)["fixture0"]["codex"],
+        now + 60_000
+    );
+    assert!(book.assignments_snapshot().contains_key("fixture2"));
+}
+
+#[tokio::test]
+async fn a_wider_sandbox_stops_before_discovery_or_generation() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut replies = ready();
+    replies[1]["sandbox"]["networkAccess"] = json!(true);
+    let run = run(folder.path(), json!({"prompt":"chime"}), 1, replies, wav()).await;
+    assert!(run.answer.as_ref().unwrap_err().contains("read-only"));
+    assert_eq!(run.calls.last().unwrap()["method"], "thread/start");
+    assert!(run.tools().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

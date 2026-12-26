@@ -149,11 +149,13 @@ where
     Fetch: Future<Output = SoundResult<Vec<u8>>> + Send,
 {
     let output = args.prepare(cwd)?;
-    let mut accounts = registry
+    let accounts = registry
         .list_with_catalog_refresh(false)
         .map_err(|_| ACCOUNT)?
         .accounts;
-    accounts.retain(|a| {
+    // Rotation prunes usage for unregistered accounts. Keep the whole registry in
+    // its snapshot and exclude ineligible or already tried accounts separately.
+    let (mut candidates, excluded): (Vec<_>, Vec<_>) = accounts.iter().partition(|a| {
         a.enabled
             && a.status == AccountStatus::Ready
             && a.backend == BackendId::ProviderCli(ProviderCliKind::Codex)
@@ -162,29 +164,31 @@ where
                 AccountStorageSummary::ManagedCliHome { isolated: true }
             )
     });
+    let mut selection = rotation::Request {
+        phase: Some(rotation::RotationPhase::Spawn),
+        exclude_account_ids: excluded.into_iter().map(|a| a.id.clone()).collect(),
+        ..Default::default()
+    };
     let scratch = tempfile::Builder::new()
         .prefix("momo-sound-")
         .tempdir()
         .map_err(|_| SAVE)?;
     let mut unavailable = ACCOUNT;
-    while let Some(first) = accounts.first() {
-        let decision = rotation::registered_on_provider(
-            registry,
-            &accounts,
-            &rotation::Request {
-                account_id: first.id.clone(),
-                phase: Some(rotation::RotationPhase::Spawn),
-                ..Default::default()
-            },
-        )
-        .map_err(|_| ACCOUNT)?;
+    while let Some(first) = candidates.first() {
+        selection.account_id.clone_from(&first.id);
+        let decision = rotation::registered_on_provider(registry, &accounts, &selection)
+            .map_err(|_| ACCOUNT)?;
         if decision["action"] == "stop" {
             return Err(QUOTA.into());
         }
         let id = decision["accountId"].as_str().unwrap_or(&first.id);
-        let index = accounts.iter().position(|a| a.id == id).ok_or(ACCOUNT)?;
-        let account = accounts.remove(index);
-        let lease = match connect(account.id.clone(), scratch.path().to_owned()).await {
+        let index = candidates.iter().position(|a| a.id == id).ok_or(ACCOUNT)?;
+        let account_id = candidates.remove(index).id.clone();
+        selection.exclude_account_ids.push(account_id.clone());
+        let Some(_profile) = registry.use_profile(&account_id) else {
+            continue;
+        };
+        let lease = match connect(account_id.clone(), scratch.path().to_owned()).await {
             Ok(lease) => lease,
             Err(AgentError::InvalidSpec { .. }) => continue,
             Err(AgentError::Timeout { .. }) => return Err(DISCOVERY_TIMEOUT.into()),
@@ -229,7 +233,7 @@ where
                 "path": path, "bytes": size, "duration": audio.seconds,
                 "format": "wav", "mimeType": "audio/wav", "encoding": "PCM",
                 "sampleRate": audio.rate, "bitsPerSample": audio.bits, "channels": audio.channels,
-                "generation_id": track.id, "accountId": account.id, "provider": "OpenAI Sound",
+                "generation_id": track.id, "accountId": account_id, "provider": "OpenAI Sound",
             });
             if let Some(voice) = track.voice {
                 result["voice_id"] = json!(voice);
