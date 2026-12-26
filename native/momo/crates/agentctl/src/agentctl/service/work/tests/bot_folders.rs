@@ -1030,6 +1030,7 @@ async fn the_viewer_proxies_a_move_and_a_confirmed_delete_without_touching_its_o
             }
             let owner = host.clone();
             let request = args["request"].clone();
+            assert!(request.get("device").is_none());
             Some(Box::pin(async move {
                 owner
                     .bots_from(request, "peer", "Viewer", None)
@@ -1039,12 +1040,36 @@ async fn the_viewer_proxies_a_move_and_a_confirmed_delete_without_touching_its_o
         },
     );
     let local = viewer.create_bot("Same", None, None).unwrap();
+    // A copy of the profile on a second computer has the same ids.
+    let local = viewer
+        .bots()
+        .change(&local.id, |copy| copy.id.clone_from(&bot.id))
+        .unwrap();
     write(Path::new(&local.folder), "my-file");
     viewer.bots_remote(
         &json!({"device":"owner","name":"Desktop","online":true,"change":owner.bots_share()}),
     );
+    let local_preview = viewer
+        .bots_command(json!({"action":"deletePreview","id":bot.id,"device":null}))
+        .await
+        .unwrap();
+    assert_eq!(local_preview["deleteFolder"], local.folder);
+    for request in [
+        json!({"action":"deletePreview","id":bot.id}),
+        json!({"action":"update","id":bot.id,"name":"Wrong"}),
+        json!({"action":"delete","id":bot.id,"expected":local_preview}),
+        json!({"action":"delete","id":bot.id,"expected":local_preview,"device":"missing"}),
+        json!({"action":"update","id":bot.id,"name":"Wrong","device":""}),
+        json!({"action":"update","id":"Same","name":"Wrong","device":null}),
+        json!({"action":"deletePreview","id":"Same","device":"owner"}),
+    ] {
+        assert!(
+            viewer.bots_command(request.clone()).await.is_err(),
+            "{request}"
+        );
+    }
     let reply = viewer
-        .bots_command(json!({"action":"update","id":bot.id,"name":"Remote"}))
+        .bots_command(json!({"action":"update","id":bot.id,"name":"Remote","device":"owner"}))
         .await
         .unwrap();
     let target = owner_root.0.join("bots").join("Remote");
@@ -1052,19 +1077,55 @@ async fn the_viewer_proxies_a_move_and_a_confirmed_delete_without_touching_its_o
     assert!(target.join("MEMORY.md").is_file());
     assert!(!Path::new(&bot.folder).exists());
     let expected = viewer
-        .bots_command(json!({"action":"deletePreview","id":bot.id}))
+        .bots_command(json!({"action":"deletePreview","id":bot.id,"device":"owner"}))
         .await
         .unwrap();
     assert_eq!(expected["deleteFolder"], json!(target));
-    let reply = viewer
-        .bots_command(json!({"action":"delete","id":bot.id,"expected":expected}))
-        .await
-        .unwrap();
+    viewer.bots_remote(&json!({"device":"owner","name":"Desktop","online":false}));
+    let delete = json!({"action":"delete","id":bot.id,"expected":expected,"device":"owner"});
+    assert!(
+        viewer
+            .bots_command(delete.clone())
+            .await
+            .unwrap_err()
+            .message()
+            .contains("offline")
+    );
+    assert!(target.is_dir());
+    viewer.bots_remote(
+        &json!({"device":"owner","name":"Desktop","online":true,"change":owner.bots_share()}),
+    );
+    let reply = viewer.bots_command(delete).await.unwrap();
     assert_eq!(reply["remote"][0]["bots"], json!([]));
     assert!(!target.exists() && owner.bots().all().is_empty());
     assert_eq!(viewer.bot_named(&local.id).unwrap().folder, local.folder);
     assert!(Path::new(&local.folder).join("my-file").is_file());
     viewer.host.port().close();
+}
+
+#[tokio::test]
+async fn a_legacy_viewer_cannot_guess_between_peers_with_the_same_bot_id() {
+    let root = Scratch::new();
+    let (viewer, asked) = host(&root, json!([]));
+    for device in ["one", "two"] {
+        viewer.bots_remote(&json!({"device":device,"online":true,"change":{
+            "version":"old.1","state":{"bots":[{"id":"same"}],"items":[]}
+        }}));
+    }
+    for action in ["update", "deletePreview", "delete"] {
+        let error = viewer
+            .bots_command(json!({"action":action,"id":"same"}))
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("Select the computer"));
+    }
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(method, _)| method != "botsCommand")
+    );
 }
 
 #[tokio::test]

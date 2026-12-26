@@ -34,7 +34,7 @@ import {
 import { type ComponentProps, type ReactNode, startTransition, useEffect, useOptimistic, useState } from "react";
 import type { BotAppearance } from "../../../shared/bot-avatar";
 import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX } from "../../../shared/bot-limits";
-import type { Bot, BotFile, BotsRequest } from "../../../shared/bots";
+import { type Bot, type BotFile, type BotsRequest, toBot } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
@@ -131,8 +131,8 @@ export function BotSettings({
 function useUpdate(bot: Bot, after?: () => Promise<void>) {
 	const t = useT();
 	const command = useBotsStore(s => s.command);
-	return (change: Omit<Extract<BotsRequest, { action: "update" }>, "action" | "id">) =>
-		command({ action: "update", id: bot.id, ...change })
+	return (change: Omit<Extract<BotsRequest, { action: "update" }>, "action" | "id" | "device">) =>
+		command({ action: "update", ...toBot(bot), ...change })
 			.then(after)
 			.catch(toastFailure(t("bots.settings.saveFailed")));
 }

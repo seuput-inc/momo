@@ -531,7 +531,7 @@ it("Set as home chat makes a chat the bot lists its Home, and the former Home li
 		await act(async () => {
 			reactProps<{ onClick: (event: { altKey: boolean }) => void }>(setHome!).onClick({ altKey: false });
 		});
-		expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, home: "/s/side.jsonl" });
+		expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, device: null, home: "/s/side.jsonl" });
 
 		// The host answers with the side chat as Home: it heads the list as the bot's home chat.
 		await act(async () =>
@@ -1022,7 +1022,12 @@ describe("BotChats row context menu", () => {
 					]);
 					if (registered) {
 						await choose(home);
-						expect(command).toHaveBeenCalledExactlyOnceWith({ action: "update", id: bot.id, home: file.path });
+						expect(command).toHaveBeenCalledExactlyOnceWith({
+							action: "update",
+							id: bot.id,
+							device: device ?? null,
+							home: file.path,
+						});
 						await rightClick(rowOf("Renamed"));
 					} else expect(command).not.toHaveBeenCalled();
 					await choose(translate("bots.chats.delete"));
@@ -1261,7 +1266,12 @@ describe("BotChats row context menu", () => {
 						if (live === listed || blocked) await choose(home);
 						else expect(item(home)).toBeUndefined();
 						if (live === listed)
-							expect(command).toHaveBeenCalledExactlyOnceWith({ action: "update", id: bot.id, home: live });
+							expect(command).toHaveBeenCalledExactlyOnceWith({
+								action: "update",
+								id: bot.id,
+								device: device ?? null,
+								home: live,
+							});
 						else expect(command).not.toHaveBeenCalled();
 						if (blocked)
 							expect(useToastStore.getState().toasts.at(-1)?.message).toBe(

@@ -232,7 +232,7 @@ impl AgentControl {
         }
         self.sweep_for_edit(bot, name).await;
         let _guard = self.bot_moves.write().await;
-        let bot = &self.bot_named(&bot.id)?;
+        let bot = &self.bot_by_id(&bot.id)?;
         if bot.moving.is_some() {
             return fail("The bot's folder is moving. Try again after the move.");
         }
@@ -246,7 +246,7 @@ impl AgentControl {
                 })
                 .map_err(Fail::Tool)?;
             let folder = self.follow_locked(&bot.id).await?;
-            return Ok((self.bot_named(&bot.id)?, folder));
+            return Ok((self.bot_by_id(&bot.id)?, folder));
         }
         if self
             .bots()
@@ -338,7 +338,7 @@ impl AgentControl {
             .await;
         }
         let folder = self.follow_locked(&bot.id).await?;
-        Ok((self.bot_named(&bot.id)?, folder))
+        Ok((self.bot_by_id(&bot.id)?, folder))
     }
 
     pub async fn follow_name(&self, id: &str) -> R<String> {
@@ -347,7 +347,7 @@ impl AgentControl {
     }
 
     async fn follow_locked(&self, id: &str) -> R<String> {
-        let mut bot = self.bot_named(id)?;
+        let mut bot = self.bot_by_id(id)?;
         if let Some(intent) = &bot.moving {
             // A damaged intent must not fence another project's tabs or watches.
             if !self.permits_move(&bot, &intent.from, &intent.to) {
@@ -422,7 +422,7 @@ impl AgentControl {
     /// folder stays, whole, where it was.
     pub async fn relocate_legacy(&self, id: &str) -> R<Option<String>> {
         let _move = self.bot_moves.write().await;
-        let bot = self.bot_named(id)?;
+        let bot = self.bot_by_id(id)?;
         let Some(root) = self.bots_root.as_deref() else {
             return Ok(None);
         };
@@ -643,7 +643,7 @@ impl AgentControl {
         drop((source_claim, target_claim));
         if let Err(error) = result {
             self.mem().folder_unmoved.insert(key);
-            if released && self.bot_named(&bot.id)?.moving.is_none() {
+            if released && self.bot_by_id(&bot.id)?.moving.is_none() {
                 self.host
                     .restart_folder_tabs(
                         &bot.folder,
@@ -669,7 +669,7 @@ impl AgentControl {
     }
 
     async fn finish_or_restore(&self, id: &str, routines: Option<&BotChange>) -> R<String> {
-        let bot = self.bot_named(id)?;
+        let bot = self.bot_by_id(id)?;
         let Some(intent) = bot.moving.clone() else {
             return Ok(format!("Its folder is {}.", bot.folder));
         };
@@ -844,7 +844,7 @@ impl AgentControl {
     /// on its moved file), its routines follow the folder and the sessions, and the intent and the rename record go.
     /// Runs again safely.
     async fn finish_move(&self, id: &str, routines: Option<&BotChange>) -> R<()> {
-        let bot = self.bot_named(id)?;
+        let bot = self.bot_by_id(id)?;
         let Some(FolderMove { from, to, .. }) = bot.moving.clone() else {
             return Ok(());
         };

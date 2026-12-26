@@ -115,6 +115,33 @@ describe("createOmpApi", () => {
 		]);
 	});
 
+	it("checks the chosen computer's delete reply when another host has the same bot id", async () => {
+		const { api, invoked, answers } = recording();
+		const remote = { device: "desktop", id: "b" };
+		answers.set(BOTS_COMMAND, preview);
+		const expected = await api.bots.deletePreview(remote);
+		const request = { action: "delete" as const, ...remote, expected };
+		const empty = { bots: [], items: [] };
+		const other = { bots: [{ id: "b" }], items: [] };
+		answers.set(BOTS_COMMAND, {
+			...other,
+			remote: [
+				{ ...empty, device: "desktop" },
+				{ ...other, device: "mini" },
+			],
+		});
+		await api.bots.command(request);
+		expect(invoked).toEqual([
+			{ channel: BOTS_COMMAND, args: [{ action: "deletePreview", ...remote }] },
+			{ channel: BOTS_COMMAND, args: [request] },
+		]);
+		answers.set(BOTS_COMMAND, { ...empty, remote: [{ ...other, device: "desktop" }] });
+		await expect(api.bots.command(request)).rejects.toThrow("confirm deletion");
+		await api.bots.command({ ...request, device: null });
+		answers.set(BOTS_COMMAND, { ...empty, remote: [{ ...empty, device: "mini" }] });
+		await expect(api.bots.command(request)).rejects.toThrow("confirm deletion");
+	});
+
 	it.each([
 		{ version: "old.1", state: { bots: [], items: [] } },
 		{ ...preview, workers: -1 },

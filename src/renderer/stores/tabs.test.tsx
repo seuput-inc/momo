@@ -5363,11 +5363,19 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 		onTestFinished(() => remote.mockRestore());
 		const local = { sessionPath: "//host/share/Bot/home.jsonl", cwd: "/bots/Bot", kind: "chat" as const };
 		useTabsStore.setState({ closedTabs: [local, { ...local, device }] });
-		await useTabsStore.getState().pruneDeletedBotTabs({
-			id: "remote-bot",
+		const bot = { id: "same", folder: local.cwd };
+		useBotsStore.setState({ live: true, state: { bots: [bot, { ...bot, device }] as never, items: [] } });
+		useSidebarPrefs.setState({ workspaceLastUsed: { [local.cwd]: 42 } });
+		(window as unknown as { omp: Record<string, unknown> }).omp.bots = {
+			command: vi.fn(async () => ({ deleted: [{ path: String.raw`\\host\share\bot\home.jsonl` }] })),
+		};
+		await useBotsStore.getState().command({
+			action: "delete",
+			id: bot.id,
 			device,
-			deleted: [{ path: String.raw`\\host\share\bot\home.jsonl` }],
+			expected: { chats: 1, workers: 0, kept: 0, digest: "d", deleteFolder: bot.folder },
 		});
+		expect(useSidebarPrefs.getState().workspaceLastUsed).toEqual({ [local.cwd]: 42 });
 		expect(useTabsStore.getState().closedTabs).toEqual([local]);
 	});
 

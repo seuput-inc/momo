@@ -5891,7 +5891,12 @@ describe("Sidebar device sections", () => {
 					.toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionPath: current, cwd: bot.folder }));
 				await rightClick(container.querySelector('[data-bot-chats-panel] [data-bot-chat="side"]'), 30, 50);
 				await fire(menuItem(translate("bots.chats.setHome")), "onClick");
-				expect(command).toHaveBeenCalledExactlyOnceWith({ action: "update", id: bot.id, home: current });
+				expect(command).toHaveBeenCalledExactlyOnceWith({
+					action: "update",
+					id: bot.id,
+					device: null,
+					home: current,
+				});
 				await openRowMenu(row());
 				await fire(menuItem(translate("sidebar.rename")), "onClick");
 				await commitRenameInput(old.title!, "Renamed");

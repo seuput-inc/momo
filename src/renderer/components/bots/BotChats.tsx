@@ -7,7 +7,7 @@
  */
 import { House, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useMemo, useState } from "react";
-import type { Bot } from "../../../shared/bots";
+import { type Bot, toBot } from "../../../shared/bots";
 import { indexBySessionPath, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { useRenameDraft } from "../../hooks/use-rename-draft";
 import { useSessionList } from "../../hooks/use-session-list";
@@ -126,7 +126,7 @@ function ChatList({ bot }: { bot: Bot }) {
 								if (target.home) return;
 								void useBotsStore
 									.getState()
-									.command({ action: "update", id: bot.id, home: target.path })
+									.command({ action: "update", ...toBot(bot), home: target.path })
 									.catch(toastFailure(t("bots.chats.setHomeFailed")));
 							},
 						},

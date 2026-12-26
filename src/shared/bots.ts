@@ -577,6 +577,11 @@ export interface BotDeletePreview {
 
 export type ItemBatchChange = { status: ItemStatus; note?: string; wait?: string } | { snoozeUntil: string | null };
 
+/** Older viewers sent only the id. A current viewer pins the host, including null for this computer. */
+type BotTarget = { id: string; device?: string | null };
+
+export const toBot = (bot: Pick<Bot, "id" | "device">) => ({ id: bot.id, device: bot.device ?? null });
+
 export type BotsRequest =
 	| { action: "get" }
 	| { action: "allowLegacyPeers"; ids: string[]; allow?: boolean }
@@ -598,7 +603,6 @@ export type BotsRequest =
 			({ device: string; folder?: never } | { device?: undefined; folder?: string }))
 	| ({
 			action: "update";
-			id: string;
 			name?: string;
 			paused?: boolean;
 			model?: string | null;
@@ -613,8 +617,9 @@ export type BotsRequest =
 			hostMcp?: string[] | null;
 			/** Set as home chat: one of the chats the bot lists (`sessions`) becomes its Home. */
 			home?: string;
-	  } & Partial<BotAppearance>)
-	| { action: "delete"; id: string; expected: BotDeletePreview }
+	  } & BotTarget &
+			Partial<BotAppearance>)
+	| ({ action: "delete"; expected: BotDeletePreview } & BotTarget)
 	/** The owner's change to an item (`id`), or one move of several (`ids`): each chat is mailed once. */
 	| {
 			action: "item";
@@ -848,7 +853,7 @@ type DecisionTraceRequest = { action: "decisionTrace"; after?: number } | { acti
 export type BotsCall =
 	| DecisionTraceRequest
 	| BotsRequest
-	| { action: "deletePreview"; id: string }
+	| ({ action: "deletePreview" } & BotTarget)
 	| { action: "access"; id: string }
 	| BotFileRequest
 	| { action: "importSources"; device?: string }
@@ -898,7 +903,7 @@ export interface BotsApi {
 	command(request: BotsRequest): Promise<BotsState>;
 	createFolder(name: string, device?: string): Promise<BotFolderPreview>;
 	createModels(device?: string): Promise<ModelRolesResult>;
-	deletePreview(request: { id: string }): Promise<BotDeletePreview>;
+	deletePreview(request: BotTarget): Promise<BotDeletePreview>;
 	/** A paired host's bot: who and what may reach it, as that computer holds it. */
 	access(id: string): Promise<BotAccess>;
 	artifacts<C extends ItemArtifactsCall>(request: C): Promise<ItemArtifactsAnswer<C>>;

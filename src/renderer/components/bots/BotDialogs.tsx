@@ -4,7 +4,7 @@
  */
 
 import { type MouseEvent, useEffect, useRef, useState } from "react";
-import type { BotDeletePreview } from "../../../shared/bots";
+import { type BotDeletePreview, toBot } from "../../../shared/bots";
 import { lazyChunk } from "../../lib/chunk-load";
 import { translate, useT } from "../../lib/i18n";
 import { roomByKey } from "../../lib/rooms";
@@ -72,7 +72,7 @@ function DeleteBotDialog({ dialog, onClose }: { dialog: DeleteDialog; onClose: (
 	const expected = current && "preview" in current ? current.preview : undefined;
 	useEffect(() => {
 		let open = true;
-		void window.omp.bots.deletePreview({ id: bot.id }).then(
+		void window.omp.bots.deletePreview(toBot(bot)).then(
 			preview => {
 				if (open && useBotDialogs.getState().dialog === dialog) setReview({ dialog, phase: "ready", preview });
 			},
@@ -86,7 +86,7 @@ function DeleteBotDialog({ dialog, onClose }: { dialog: DeleteDialog; onClose: (
 			open = false;
 			submitted.current = undefined;
 		};
-	}, [bot.id, dialog]);
+	}, [bot, dialog]);
 	useEffect(() => {
 		if (current?.phase === "changed") warning.current?.focus();
 	}, [current]);
@@ -98,7 +98,7 @@ function DeleteBotDialog({ dialog, onClose }: { dialog: DeleteDialog; onClose: (
 		setReview({ dialog, phase: "deleting", preview: expected });
 		void useBotsStore
 			.getState()
-			.command({ action: "delete", id: bot.id, expected })
+			.command({ action: "delete", ...toBot(bot), expected })
 			.then(
 				state => {
 					if (submitted.current !== current || useBotDialogs.getState().dialog !== dialog) return;

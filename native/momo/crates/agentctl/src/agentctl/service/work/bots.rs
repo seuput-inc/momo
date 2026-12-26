@@ -821,6 +821,16 @@ impl AgentControl {
         json!({ "args": self.bot_launch(bot, true), "env": env, "approvalMode": bot.chat_approval })
     }
 
+    /// A stale owner request must never pick a different bot whose display name equals the old id.
+    pub(super) fn bot_by_id(&self, id: &str) -> R<BotRecord> {
+        self.bots()
+            .all()
+            .iter()
+            .find(|bot| bot.id == id)
+            .cloned()
+            .ok_or_else(|| Fail::Tool("That bot is gone.".into()))
+    }
+
     /// The bot `key` names (its name or id).
     pub fn bot_named(&self, key: &str) -> R<BotRecord> {
         match self.bots().find(key) {
@@ -1035,9 +1045,9 @@ impl AgentControl {
     /// chat session (or tab-only chat's tab id) the delete removed (`DeletePlan::deleted`).
     pub async fn delete_bot(&self, id: &str, expected: &Value) -> R<Value> {
         let _guard = self.bot_moves.write().await;
-        let bot = self.bot_named(id)?;
+        let bot = self.bot_by_id(id)?;
         let plan = self.bot_delete_plan(&bot).await?;
-        if bot.id != id || !expected["digest"].is_string() {
+        if !expected["digest"].is_string() {
             return fail("Open the bot's delete confirmation again.");
         }
         let actual = plan.preview(id);
@@ -1129,7 +1139,7 @@ impl AgentControl {
             }
         }
         // A chat may have appeared in another window while its siblings were closing.
-        let remaining = self.bot_delete_plan(&self.bot_named(id)?).await?;
+        let remaining = self.bot_delete_plan(&self.bot_by_id(id)?).await?;
         if !plan.covers(&remaining) {
             return Ok(json!({ "deleteChanged": remaining.preview(id) }));
         }
@@ -2362,6 +2372,34 @@ impl AgentControl {
         if request["action"].as_str().is_some_and(is_room_action) {
             return self.room_command(request).await;
         }
+        if matches!(
+            request["action"].as_str(),
+            Some("update" | "deletePreview" | "delete")
+        ) {
+            // Profiles can be copied between computers. Keep the selected host pinned even
+            // if a roster push arrives between showing the confirmation and submitting it.
+            let device = match request.as_object_mut().and_then(|map| map.remove("device")) {
+                Some(Value::Null) => None,
+                Some(Value::String(id)) if !id.is_empty() => Some(id),
+                Some(_) => return fail("Select the computer whose bot you are changing."),
+                None => {
+                    // Older viewers only supplied an id. Accept it only when unambiguous.
+                    let id = request["id"].as_str().unwrap_or_default();
+                    let local = self.bots().all().iter().any(|bot| bot.id == id);
+                    let across = self.across();
+                    let mut owners = across.copies.owners(Kind::Bots, id);
+                    let first = owners.next();
+                    if first.is_some() && (local || owners.next().is_some()) {
+                        return fail("Select the computer whose bot you are changing.");
+                    }
+                    first.map(str::to_owned)
+                }
+            };
+            return match device {
+                Some(device) => self.bots_command_on(&device, request).await,
+                None => self.own_bots_command(request, None).await,
+            };
+        }
         if matches!(request["action"].as_str(), Some("item" | "itemBatch")) {
             let device = request.as_object_mut().and_then(|map| map.remove("device"));
             if request["action"] == "itemBatch" {
@@ -2402,13 +2440,12 @@ impl AgentControl {
         }
     }
 
-    /// The paired host whose bot (`update`, `delete`, `itemsOpened`, `file`, `connect`, …) or item (`item`) the request
+    /// The paired host whose bot (`itemsOpened`, `file`, `connect`, …) or item (`item`) the request
     /// names, when it is not this computer's.
     pub(super) fn bots_owner(&self, request: &Value) -> Option<String> {
         let kind = match request.get("action").and_then(Value::as_str)? {
-            "update" | "deletePreview" | "delete" | "itemsOpened" | "file" | "memoryHistory"
-            | "stopWorker" | "kickoff" | "handTo" | "connect" | "disconnect" | "export"
-            | "access" => Kind::Bots,
+            "itemsOpened" | "file" | "memoryHistory" | "stopWorker" | "kickoff" | "handTo"
+            | "connect" | "disconnect" | "export" | "access" => Kind::Bots,
             "item" => Kind::Items,
             _ => return None,
         };
@@ -2843,7 +2880,7 @@ impl AgentControl {
             }
             "update" => {
                 let avatar = Avatar::parse(&request).map_err(Fail::Tool)?;
-                let bot = self.bot_named(&id)?;
+                let bot = self.bot_by_id(&id)?;
                 let owner = request.get("pairedWeb") != Some(&Value::Bool(true));
                 if !owner && request.get("reach").is_some() && bot.undecided_reach() {
                     return fail("Set up legacy bot access on the owning computer.");
@@ -2869,7 +2906,7 @@ impl AgentControl {
                     self.sweep_for_edit(&bot, &bot.name).await;
                     self.follow_name(&bot.id).await?;
                 }
-                let bot = self.bot_named(&id)?;
+                let bot = self.bot_by_id(&id)?;
                 let reach = request.get("reach").and_then(Value::as_array).map(|list| {
                     list.iter()
                         .filter_map(Value::as_str)
@@ -2962,7 +2999,7 @@ impl AgentControl {
                 }
             }
             "deletePreview" => {
-                let bot = self.bot_named(&id)?;
+                let bot = self.bot_by_id(&id)?;
                 return Ok(self.bot_delete_plan(&bot).await?.preview(&bot.id));
             }
             // The reply names what changed (`deleteChanged`) or the chats the delete closed (`deleted`): what the

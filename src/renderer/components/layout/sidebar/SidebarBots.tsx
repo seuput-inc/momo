@@ -46,7 +46,7 @@ import {
 	UsersRound,
 } from "lucide-react";
 import { Fragment, type ReactNode, useId, useMemo, useState } from "react";
-import type { Bot, Room } from "../../../../shared/bots";
+import { type Bot, type Room, toBot } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -223,12 +223,12 @@ export function SidebarBots({
 		const name = draft.trim();
 		setRenaming(null);
 		if (!name || name === bot.name) return;
-		void command({ action: "update", id: bot.id, name }).catch((error: unknown) =>
+		void command({ action: "update", ...toBot(bot), name }).catch((error: unknown) =>
 			toastError({ title: t("bots.rename.failed"), error }),
 		);
 	};
 	const setPaused = (bot: Bot, paused: boolean) =>
-		void command({ action: "update", id: bot.id, paused }).catch((error: unknown) =>
+		void command({ action: "update", ...toBot(bot), paused }).catch((error: unknown) =>
 			toastError({ title: t("bots.pause.failed"), error }),
 		);
 	const hosts = useBotsStore(s => s.state.remote);
@@ -274,7 +274,7 @@ export function SidebarBots({
 				icon: Pencil,
 				onSelect: () => {
 					setDraft(bot.name);
-					setRenaming(bot.id);
+					setRenaming(botPageKey(bot.id, bot.device));
 				},
 			},
 			{
@@ -464,7 +464,7 @@ export function SidebarBots({
 		const fact = entry.facts;
 		const own = bot.device ? `bot:${bot.device}:${bot.id}` : `bot:${bot.id}`;
 		const key = room ? `${roomKey(room)}:${own}` : own;
-		if (renaming === bot.id)
+		if (renaming === botPageKey(bot.id, bot.device))
 			return (
 				<div className="px-1 py-0.5" key={key}>
 					<Input
@@ -536,7 +536,7 @@ export function SidebarBots({
 									} else if (event.key === "F2") {
 										event.preventDefault();
 										setDraft(bot.name);
-										setRenaming(bot.id);
+										setRenaming(botPageKey(bot.id, bot.device));
 									} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
 										if ((event.key === "ArrowRight") === open || !holds) return;
 										event.preventDefault();

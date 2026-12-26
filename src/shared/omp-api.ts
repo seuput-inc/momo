@@ -323,24 +323,33 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 					...request,
 					expected: deletionPreview(request.expected),
 				});
-				const invalidList = (list: Pick<BotsState, "bots" | "items">) =>
+				const invalidList = (list: Pick<BotsState, "bots" | "items">, device: string | null) =>
 					!Array.isArray(list?.bots) ||
 					!Array.isArray(list.items) ||
 					list.items.some(item => typeof item?.id !== "string") ||
 					list.bots.some(
-						bot => typeof bot?.id !== "string" || (!("deleteChanged" in state) && bot.id === request.id),
+						bot =>
+							typeof bot?.id !== "string" ||
+							((request.device === undefined || request.device === device) &&
+								!("deleteChanged" in state) &&
+								bot.id === request.id),
 					);
 				if (
-					invalidList(state) ||
+					invalidList(state, null) ||
 					"refused" in state ||
-					("remote" in state && (!Array.isArray(state.remote) || state.remote.some(invalidList)))
+					("remote" in state &&
+						(!Array.isArray(state.remote) ||
+							state.remote.some(host => !host?.device || invalidList(host, host.device)))) ||
+					(request.device && !state.remote?.some(host => host.device === request.device))
 				)
 					throw new Error("The bot's computer did not confirm deletion.");
 				if ("deleteChanged" in state) return { ...state, deleteChanged: deletionPreview(state.deleteChanged) };
 				return { ...state, deleted: deletedSessions(state.deleted) };
 			},
-			deletePreview: async ({ id }) =>
-				deletionPreview(await transport.invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id })),
+			deletePreview: async ({ id, device }) =>
+				deletionPreview(
+					await transport.invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id, device }),
+				),
 			access: id => transport.invoke(BOTS_COMMAND, { action: "access", id }),
 			artifacts: call(BOTS_COMMAND),
 			createFolder: (name, device) => transport.invoke(BOTS_COMMAND, { action: "createFolder", name, device }),

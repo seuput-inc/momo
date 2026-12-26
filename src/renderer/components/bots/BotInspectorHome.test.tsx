@@ -2554,9 +2554,9 @@ it("edits either axis of a legacy face in bot settings without overwriting the o
 		),
 	);
 	await click('[data-avatar-shape="cat"]');
-	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, avatarShape: "cat" });
+	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, device: null, avatarShape: "cat" });
 	await click('[data-avatar-color="mint"]');
-	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, avatarColor: "mint" });
+	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, device: null, avatarColor: "mint" });
 });
 
 function HomeTitle() {

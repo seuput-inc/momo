@@ -158,7 +158,7 @@ it("lets a device of a paired computer reach its bot, except where nobody chose 
 	expect(page?.textContent).toContain("Air");
 	expect(page?.querySelector("input")?.hasAttribute("disabled")).toBe(false);
 	await click(buttonOf("Keep only me"));
-	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", reach: [] });
+	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", device: PEER, reach: [] });
 
 	await act(async () => root.render(null));
 	hostAccess = { ...access, undecided: true };

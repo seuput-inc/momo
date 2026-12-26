@@ -618,9 +618,13 @@ impl Copies {
 
     /// The host whose copy holds the bot or item `id`.
     pub fn owner(&self, kind: Kind, id: &str) -> Option<String> {
+        self.owners(kind, id).next().map(str::to_owned)
+    }
+
+    pub(super) fn owners<'a>(&'a self, kind: Kind, id: &'a str) -> impl Iterator<Item = &'a str> {
         self.hosts
             .iter()
-            .find(|(_, copy)| {
+            .filter(move |(_, copy)| {
                 (kind == Kind::Items
                     && copy
                         .feed
@@ -628,7 +632,7 @@ impl Copies {
                         .is_some_and(|feed| feed.open.contains_key(id)))
                     || copy.rows.has(kind, id)
             })
-            .map(|(device, _)| device.clone())
+            .map(|(device, _)| device.as_str())
     }
 
     /// Every host's groups: the host's id, its name and the group.

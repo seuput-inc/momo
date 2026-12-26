@@ -1,6 +1,6 @@
 import { Copy, Download, MoreHorizontal, Pause, Play } from "lucide-react";
 import { BOT_PACKAGE_SUFFIX } from "../../../shared/bot-limits";
-import type { Bot } from "../../../shared/bots";
+import { type Bot, toBot } from "../../../shared/bots";
 import { translate, useT } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
 import { toast, toastError } from "../../stores/toast";
@@ -10,7 +10,7 @@ import { toastFailure } from "./bot-kit";
 export function setBotPaused(bot: Bot, paused: boolean): void {
 	void useBotsStore
 		.getState()
-		.command({ action: "update", id: bot.id, paused })
+		.command({ action: "update", ...toBot(bot), paused })
 		.catch(toastFailure(translate("bots.pause.failed")));
 }
 

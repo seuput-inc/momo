@@ -113,6 +113,11 @@ export function listedBots(state: BotsState): BotsState {
 	};
 }
 
+function commandDevice(state: ListedBotsState, request: BotsRequest) {
+	if ("device" in request || ofRoom(request)) return request.device;
+	return "id" in request ? state.bots.find(bot => bot.id === request.id)?.device : undefined;
+}
+
 /** The offline host a change to a paired host's bot or item would go to (its name), else null. */
 function offlineOwner(state: ListedBotsState, request: BotsRequest): string | null {
 	if (
@@ -123,8 +128,7 @@ function offlineOwner(state: ListedBotsState, request: BotsRequest): string | nu
 		const host = state.remote?.find(known => known.device === request.device);
 		return host?.online ? null : (host?.name ?? request.device);
 	}
-	const id = "id" in request ? request.id : undefined;
-	const device = ofRoom(request) ? request.device : id && state.bots.find(bot => bot.id === id)?.device;
+	const device = commandDevice(state, request);
 	const host = device ? state.remote?.find(known => known.device === device) : undefined;
 	return host && !host.online ? host.name : null;
 }
@@ -156,22 +160,21 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 			return get().state;
 		}
 		// The command may remove its own routing row. Resolve its host and bot record before dispatch.
-		const deletedBot = request.action === "delete" ? get().state.bots.find(bot => bot.id === request.id) : undefined;
-		const device =
-			"device" in request || ofRoom(request)
-				? request.device
-				: "id" in request
-					? get().state.bots.find(bot => bot.id === request.id)?.device
-					: undefined;
+		const device = commandDevice(get().state, request);
+		const deletedBot =
+			request.action === "delete"
+				? get().state.bots.find(bot => bot.id === request.id && bot.device === (device ?? undefined))
+				: undefined;
 		const reply = await window.omp.bots.command(request);
-		if (deletedBot && !reply.deleteChanged) {
+		if (request.action === "delete" && (deletedBot || request.device !== undefined) && !reply.deleteChanged) {
 			// Only what the bot's computer confirmed it removed: a chat moved elsewhere or opened since stays.
-			await useTabsStore.getState().pruneDeletedBotTabs({
-				id: deletedBot.id,
-				device: deletedBot.device,
-				deleted: reply.deleted ?? [],
-			});
-			if (!deletedBot.device && request.action === "delete" && request.expected.deleteFolder === deletedBot.folder)
+			if (reply.deleted?.length)
+				await useTabsStore.getState().pruneDeletedBotTabs({
+					id: request.id,
+					device: device ?? undefined,
+					deleted: reply.deleted,
+				});
+			if (deletedBot && !device && request.expected.deleteFolder === deletedBot.folder)
 				useSidebarPrefs.getState().forgetWorkspace(deletedBot.folder);
 		}
 		// A lost follow-up read does not undo the owner's confirmed write; it is read again later.
