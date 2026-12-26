@@ -185,13 +185,16 @@ async fn a_leader_settles_a_members_question_and_the_member_goes_on() {
     // The page and paired computers get the post, never what the room keeps for itself.
     assert!(feed["rooms"][0]["reviews"].is_null());
     team.says("Bo", "Going on the new way.").await;
-    team.until("posted", |team| team.last().text == "Going on the new way.")
-        .await;
     // Ada hears that it went on, and that is the end.
-    assert_eq!(team.last().turns[0].name, "Ada");
+    let report = team.last();
+    assert_eq!(report.text, "Going on the new way.");
+    assert_eq!(report.turns[0].name, "Ada");
     team.working(&["Ada"], 2).await;
     team.says("Ada", "NO_REPLY").await;
-    assert!(team.record().open_turns(None).next().is_none());
+    assert_eq!(
+        team.turns(),
+        [["Ada:replied"], ["Bo:replied"], ["Ada:passed"]]
+    );
     team.brings(&["Parser"]).await;
     // Its home chat only sees its own board, as ever.
     assert!(team.mailed(&tab_id(&home)).is_empty());
@@ -376,8 +379,7 @@ async fn a_paired_members_question_goes_to_a_leader_on_another_computer_and_back
     mac.goes_offline("Desk");
     three.follow().await;
     three.hear();
-    mac.until("over", |mac| mac.record().open_turns(None).next().is_none())
-        .await;
+    mac.until("over", Team::is_quiet).await;
     mac.brings(&["Parser"]).await;
 }
 
@@ -424,10 +426,7 @@ async fn local_and_paired_bots_lead_each_other() {
     let chat = mini.record().threads[&desk.ids["Uma"]].clone();
     assert!(desk.mailed(&tab_id(&chat))[0].contains("Answer @Rex with item #1"));
     desk.answers(&chat, "The owner's.").await;
-    mini.until("over", |mini| {
-        mini.record().open_turns(None).next().is_none()
-    })
-    .await;
+    mini.until("over", Team::is_quiet).await;
     // Now Rex leads.
     let lead = format!("bot:{}", mini.ids["Rex"]);
     mini.update(json!({ "replyMode": lead })).await;
@@ -574,10 +573,7 @@ async fn a_question_that_waits_for_its_turn_does_not_go_while_its_computer_is_aw
         mini.goes_offline("Desk");
         // Rex is free again: the question neither goes nor holds back what the owner asks next.
         mini.says("Rex", "Done.").await;
-        mini.until("over", |mini| {
-            mini.record().open_turns(None).next().is_none()
-        })
-        .await;
+        mini.until("over", Team::is_quiet).await;
         mini.passes().await;
         assert_eq!(mini.questions("Rex").len(), asked);
         item

@@ -454,8 +454,20 @@ impl Team {
     }
 
     async fn says(&self, name: &str, text: &str) {
+        // A chat can finish before its mail receipt or while another pass is settling turns.
+        // Wait for this question only, even if the same member has more queued.
+        let current = self.control.room_current(&self.record(), &self.ids[name]);
         self.ends(name, json!({ "stopReason": "stop", "reply": text }))
             .await;
+        // A late reply to a stopped or evicted question has no turn left to wait for.
+        if let Some((ask, _)) = current {
+            self.until(&format!("{name}'s turn ended"), |team| {
+                team.control
+                    .room_turn(&ask)
+                    .is_some_and(|turn| !turn.open())
+            })
+            .await;
+        }
     }
 }
 
