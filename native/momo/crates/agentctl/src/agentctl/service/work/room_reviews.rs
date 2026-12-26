@@ -37,8 +37,8 @@ use crate::aimemory::value::iso;
 const IN_A_ROW: usize = 3;
 
 /// What only the owner decides, whoever leads.
-const OWNERS: &str = "payment, publishing or deploying to others, permanent deletion, security or credentials, the \
-                      product's direction, or anything the owner must approve";
+const OWNERS: &str = "payment, publishing or deploying to others, deletion outside Momo's automatic cleanup rules, \
+                      security or credentials, the product's direction, or anything the owner must approve";
 
 /// An open question of a member to the owner.
 #[derive(Clone, Debug, Default)]

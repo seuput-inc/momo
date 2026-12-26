@@ -5,9 +5,9 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 
 afterAll(runCleanups, CLEANUP_MS);
 
-it.skipIf(!existsSync(omp))(
-	"stock sends the plain worker's current scope on each turn",
-	async () => {
+it.skipIf(!existsSync(omp)).each([false, true])(
+	"stock sends the plain worker's current scope on each turn (bot opener %s)",
+	async bot => {
 		const provider = await startProvider();
 		provider.release();
 		atEnd(() => provider.close());
@@ -15,7 +15,7 @@ it.skipIf(!existsSync(omp))(
 		expect(await session.bridge.request("settings_get", { paths: ["tools.approvalMode"] })).toMatchObject({
 			values: { "tools.approvalMode": "yolo" },
 		});
-		await session.bridge.request("agent_control.worker", { from: "Coordinator", worktree: false });
+		await session.bridge.request("agent_control.worker", { from: "Coordinator", worktree: false, bot });
 		for (const mode of ["yolo", "write"]) {
 			expect(
 				await session.bridge.request("settings_set", { path: "tools.approvalMode", value: mode }),
@@ -32,6 +32,8 @@ it.skipIf(!existsSync(omp))(
 			expect(body).toContain("<momo-worker>");
 			expect(body.includes("Work only in this session's folder")).toBe(mode !== "yolo");
 			expect(body.includes("worktree: false")).toBe(mode === "yolo");
+			expect(body.includes("OS temp roots (/tmp, %TEMP%, $TMPDIR)")).toBe(bot && mode === "yolo");
+			expect(body).toContain("Provider safety approvals always require interactive confirmation.");
 		}
 	},
 	150_000,

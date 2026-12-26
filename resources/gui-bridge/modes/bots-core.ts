@@ -173,6 +173,7 @@ export function botSection(bot: BotContext["bot"], soul: string | null): string 
 		"<momo-bot>",
 		SECTION.tools,
 		SECTION.extensions,
+		SECTION.tempCleanup,
 		...SECTION.rules,
 		"",
 		fillSection(SECTION.intro, { name: bot.name, folder: bot.folder }),

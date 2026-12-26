@@ -43,6 +43,7 @@ const SOUL_BYTES_MAX: u64 = 200_000;
 struct Section {
     tools: String,
     extensions: String,
+    temp_cleanup: String,
     intro: String,
     rules: Vec<String>,
     ready_hint: String,
@@ -89,13 +90,17 @@ pub(super) fn worker_contract() -> &'static str {
 }
 
 /// The contract of a worker opened without a worktree, in Full Access. `bot`: a bot's chat opened it, and it alone hears
-/// of the exception for what a finished item left.
+/// of the automatic cleanup exceptions.
 pub(super) fn plain_worker_contract(bot: bool) -> &'static str {
     static PLAIN: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
     let [plain, delegated] = PLAIN.get_or_init(|| {
         let words = contract_words();
         let scope = format!("{}\n- {}", words.plain, words.cleanup);
-        let delegated = format!("{scope}\n{}", words.finished);
+        let delegated = format!(
+            "{scope}\n{}\n{}",
+            words.finished,
+            section_text().temp_cleanup
+        );
         [scope, delegated].map(|scope| words.text.replace("{scope}", &scope))
     });
     if bot { delegated } else { plain }
@@ -297,9 +302,10 @@ fn common_rules() -> &'static str {
     RULES.get_or_init(|| {
         let words = section_text();
         format!(
-            "<momo-bot>\n{}\n{}\n{}",
+            "<momo-bot>\n{}\n{}\n{}\n{}",
             words.tools,
             words.extensions,
+            words.temp_cleanup,
             words.rules.join("\n")
         )
     })
@@ -942,14 +948,49 @@ mod tests {
             "Stalled worker notice",
             "read it with momo_session_read",
             "Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
-            "Clean up finished work without asking the owner.",
-            "Never ask the owner, set needs_you or hold a merge for it.",
-            "with folder set to that worktree (scope app, then stored) rests and says its item is done or canceled",
-            "If a check fails or cannot be read, leave the folder.",
-            "Uncommitted changes, unmerged commits, .env files, local data and sessions the owner typed into stay protected.",
             "put each recipient's draft in its own plain ```text code block with no Markdown formatting",
         ] {
             assert!(text.contains(required), "missing rule: {required}");
+        }
+    }
+
+    #[test]
+    fn automatic_cleanup_is_scoped_to_bots_and_their_delegated_plain_workers() {
+        let bot = common_rules();
+        let temp = &section_text().temp_cleanup;
+        for required in [
+            "expired temp files and folders under verified OS temp roots (/tmp, %TEMP%, $TMPDIR)",
+            "without owner approval or needs_you",
+            "Verify a bot, worker, build or test made them",
+            "Name and age alone prove nothing",
+            "Skip the whole target if it or its contents",
+            "in use, tied to an active worker, locked or modified within 2h",
+            "links, lock files, user/project data, local DBs or settings",
+        ] {
+            assert!(temp.contains(required), "missing OS temp rule: {required}");
+        }
+        assert!(bot.contains(temp));
+        assert!(plain_worker_contract(true).contains(temp));
+        for other in [
+            worker_contract(),
+            plain_worker_contract(false),
+            cleanup_guidance(),
+        ] {
+            assert!(!other.contains(temp));
+        }
+        for required in [
+            "Delegate automatic cleanup by exact path to a Full Access worktree: false worker",
+            "Never ask the owner, set needs_you or hold a merge for it.",
+            "rebuildable worktree output (target/, .next*, node_modules, out/, dist/)",
+            "its sessions' own temp folders outside OS temp",
+            "only if every momo_sessions row (folder=worktree, scope app then stored) confirms idle, item done or canceled and no owner input. Otherwise skip.",
+            "Protect uncommitted changes, unmerged commits, .env files and local data.",
+            "deletion outside automatic cleanup (project files, user data, local DBs/settings, app removal)",
+        ] {
+            assert!(
+                bot.contains(required),
+                "missing cleanup boundary: {required}"
+            );
         }
     }
 
