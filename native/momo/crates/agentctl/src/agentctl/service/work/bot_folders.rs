@@ -392,7 +392,9 @@ impl AgentControl {
         tabs: Option<BotFolderClaim>,
     ) -> R<()> {
         let Some(root) = self.bots_root.as_deref() else {
-            self.bots().remove(&bot.id).map_err(problem)?;
+            let mut bots = self.bots();
+            self.remove_bot_config(&bot.id)?;
+            bots.remove(&bot.id).map_err(problem)?;
             return Ok(());
         };
         {
@@ -406,6 +408,7 @@ impl AgentControl {
             if delete.is_some() && Folder::owned(root, current, &bots).as_ref() != delete {
                 return fail("The folder changed. Open the confirmation again.");
             }
+            self.remove_bot_config(&bot.id)?;
             let folder = Folder::read(root, Path::new(&bot.folder)).or_else(|| {
                 // A chosen alias may point back inside this root. Resolving it can
                 // only add protection, never grant permission to delete the target.

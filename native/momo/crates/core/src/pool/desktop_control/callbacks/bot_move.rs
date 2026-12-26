@@ -50,6 +50,13 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
                 }
             }
             crate::hub::desktop::sessions_changed();
+            // Other workspaces can use a host server with an explicit working
+            // directory inside this bot. Reload those definitions after commit.
+            if args["refreshUserMcp"] == true
+                && let Err(error) = ctx.mcp_changed(&json!({"all":true})).await
+            {
+                eprintln!("[bots] MCP refresh failed: {}", error.code);
+            }
             if let Some(error) = failure {
                 return Err(error);
             }

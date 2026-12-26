@@ -1,53 +1,14 @@
 //! Only Momo files are active. Imports never execute or write the source.
-use super::{Fault, R, Value, json};
+use super::{R, Value, json};
+use crate::agent::user_mcp::config::document;
+pub(super) use crate::agent::user_mcp::config::{invalid, read, update};
 use crate::agent::user_mcp::native_directory as safe_dir;
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 use url::Url;
-
-pub(super) fn invalid(message: &str) -> Fault {
-    Fault::new("invalid_mcp", message.to_owned())
-}
-
-fn document(path: &Path) -> R<Value> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
-        Ok(m) if m.is_file() && m.len() <= 4 * 1024 * 1024 => {}
-        _ => return Err(invalid("Cannot read MCP configuration.")),
-    }
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())
-        .filter(Value::is_object)
-        .ok_or_else(|| invalid("Invalid MCP configuration. Check the JSON file."))
-}
-
-pub(super) fn read(root: &Path, file: &str) -> R<Value> {
-    if !safe_dir(root) {
-        return Err(invalid("Unsafe Momo configuration folder."));
-    }
-    document(&root.join(file))
-}
-
-pub(super) fn update(root: &Path, file: &str, apply: impl FnOnce(&mut Value) -> R<()>) -> R<()> {
-    static WRITE: Mutex<()> = Mutex::new(());
-    let _guard = WRITE.lock().unwrap_or_else(|p| p.into_inner());
-    let mut doc = read(root, file)?;
-    apply(&mut doc)?;
-    let body =
-        serde_json::to_vec_pretty(&doc).map_err(|_| invalid("Cannot encode MCP configuration."))?;
-    if body.len() > 4 * 1024 * 1024 {
-        return Err(invalid("MCP configuration is too large."));
-    }
-    momo_base::disk::tree::write_atomic_if(&root.join(file), &body, Some(0o600), 0o700, &|| {
-        safe_dir(root)
-    })?;
-    Ok(())
-}
 
 pub(super) struct Store {
     pub root: PathBuf,

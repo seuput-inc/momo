@@ -2245,7 +2245,7 @@ describe("the panel beside a bot chat", () => {
 		Reflect.set(Reflect.get(globalThis.window, "omp").bots, "file", file);
 		await mountPanel();
 		await click('[data-bot-identity="soul"] button');
-		expect(file).toHaveBeenCalledWith({ id: bot.id, file: "SOUL.md" });
+		expect(file).toHaveBeenCalledWith({ id: bot.id, device: null, file: "SOUL.md" });
 		expect(useUiStore.getState().panelTab).toBe("bot-settings");
 		expect(globalThis.document.querySelector("[data-inspector-bot-view] [data-bot-file]")).not.toBeNull();
 	});

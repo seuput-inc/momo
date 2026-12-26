@@ -6552,6 +6552,7 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
             record.name = "Bea".to_owned();
             record.sessions.push("/s/other.jsonl".to_owned());
             record.moving = Some(crate::agentctl::journal::bots::FolderMove {
+                bindings: None,
                 pending_rename: true,
                 sessions: None,
                 from: from.clone(),

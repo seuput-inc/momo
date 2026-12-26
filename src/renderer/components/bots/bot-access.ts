@@ -29,7 +29,7 @@ export function useBotAccess(bot: Bot): BotAccessRead {
 	const reload = useCallback(async () => {
 		if (device === undefined) return;
 		try {
-			const found = await window.omp.bots.access(id);
+			const found = await window.omp.bots.access(id, device);
 			// Its MCP server names and folders stay out of this computer's storage.
 			rememberRead(device, key, found, false);
 			setRead(found);

@@ -577,6 +577,9 @@ impl AgentControl {
                 bot.creation_receipt = None;
                 bot.folder_identity = None;
                 bot.managed_folder = None;
+                if let Some(intent) = &mut bot.moving {
+                    intent.bindings = None;
+                }
                 let mut value = serde_json::to_value(&bot).unwrap_or(Value::Null);
                 if let Some(fields) = value.as_object_mut() {
                     fields.insert("itemReceipts".into(), Value::Bool(true));
@@ -702,7 +705,16 @@ impl AgentControl {
                 if view == BotView::Peer {
                     super::bots_share::peer_bot(value)
                 } else {
-                    value["launch"] = json!(self.bot_launch(&bot, view == BotView::Legacy));
+                    // The legacy snapshot may predate a completed rename or deletion.
+                    // Serialize overlay writes with unregister and use the current record.
+                    let live = (view == BotView::Legacy).then(|| self.bots());
+                    let current = live.as_ref().and_then(|bots| {
+                        bots.all()
+                            .iter()
+                            .find(|b| b.id == bot.id && b.moving.is_none())
+                    });
+                    value["launch"] =
+                        json!(self.bot_launch(current.unwrap_or(&bot), current.is_some()));
                     value
                 }
             })
@@ -767,6 +779,17 @@ impl AgentControl {
         Ok(Some(file))
     }
 
+    /// Called under the registry lock also used for launch preparation.
+    pub(super) fn remove_bot_config(&self, id: &str) -> R<()> {
+        match self.bot_config_file(id) {
+            Ok(Some(file)) => crate::disk::saves::remove_kept(&file)
+                .map_err(|error| Fail::Tool(error.to_string()))?,
+            Ok(None) => {}
+            Err(error) => eprintln!("[bots] kept unverified configuration: {}", error.message()),
+        }
+        Ok(())
+    }
+
     fn launch_flags(&self, bot: &BotRecord, prepare: bool, flags: &mut Vec<String>) -> R<()> {
         if let Some(mode) = &bot.chat_approval {
             flags.extend(["--approval-mode".to_owned(), mode.clone()]);
@@ -818,7 +841,7 @@ impl AgentControl {
         if let Some(home) = &bot.home {
             env["MOMO_BOT_TITLE_HOME"] = json!(home);
         }
-        json!({ "args": self.bot_launch(bot, true), "env": env, "approvalMode": bot.chat_approval })
+        json!({ "args": self.bot_launch(bot, bot.moving.is_none()), "env": env, "approvalMode": bot.chat_approval })
     }
 
     /// A stale owner request must never pick a different bot whose display name equals the old id.
@@ -1155,17 +1178,6 @@ impl AgentControl {
         self.items().remove_bot(id).map_err(item_store_error)?;
         self.rooms().remove_bot(id);
         crate::routines::room_feeds::release(None, Some(id));
-        match self.bot_config_file(id) {
-            Ok(Some(file)) => {
-                if let Err(error) = std::fs::remove_file(file)
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    return fail(error.to_string());
-                }
-            }
-            Ok(None) => {}
-            Err(error) => eprintln!("[bots] kept unverified configuration: {}", error.message()),
-        }
         self.unregister_bot(&bot, plan.folder.as_ref(), tabs)
             .await?;
         self.across().forget_asked(id);
@@ -2374,7 +2386,7 @@ impl AgentControl {
         }
         if matches!(
             request["action"].as_str(),
-            Some("update" | "deletePreview" | "delete")
+            Some("update" | "deletePreview" | "delete" | "file" | "memoryHistory" | "access")
         ) {
             // Profiles can be copied between computers. Keep the selected host pinned even
             // if a roster push arrives between showing the confirmation and submitting it.
@@ -2440,12 +2452,12 @@ impl AgentControl {
         }
     }
 
-    /// The paired host whose bot (`itemsOpened`, `file`, `connect`, …) or item (`item`) the request
+    /// The paired host whose bot (`itemsOpened`, `connect`, …) or item (`item`) the request
     /// names, when it is not this computer's.
     pub(super) fn bots_owner(&self, request: &Value) -> Option<String> {
         let kind = match request.get("action").and_then(Value::as_str)? {
-            "itemsOpened" | "file" | "memoryHistory" | "stopWorker" | "kickoff" | "handTo"
-            | "connect" | "disconnect" | "export" | "access" => Kind::Bots,
+            "itemsOpened" | "stopWorker" | "kickoff" | "handTo" | "connect" | "disconnect"
+            | "export" => Kind::Bots,
             "item" => Kind::Items,
             _ => return None,
         };
@@ -2816,7 +2828,7 @@ impl AgentControl {
             // One of the bot's own files, read or written (`BotFileRequest`): its answer, not the state.
             "file" => {
                 let _lifecycle = self.bot_moves.read().await;
-                let bot = self.bot_named(&id)?;
+                let bot = self.bot_by_id(&id)?;
                 if bot.moving.is_some() {
                     return fail("The bot folder is moving. Try again after the move.");
                 }
@@ -2842,13 +2854,13 @@ impl AgentControl {
             // The bot's memory journal: each change to MEMORY.md, who made it and where its words came from.
             "memoryHistory" => {
                 let _lifecycle = self.bot_moves.read().await;
-                let bot = self.bot_named(&id)?;
+                let bot = self.bot_by_id(&id)?;
                 return self.memory_history_of(&bot);
             }
             // What its settings say of who and what may reach it: a paired computer's page reads it when shown, and the
             // row that computer keeps carries none of it (`bots_share::peer_bot`).
             "access" => {
-                let bot = self.bot_named(&id)?;
+                let bot = self.bot_by_id(&id)?;
                 return Ok(json!({
                     "undecided": bot.undecided_reach(),
                     "skillProjects": bot.skill_projects,
@@ -2906,7 +2918,11 @@ impl AgentControl {
                     self.sweep_for_edit(&bot, &bot.name).await;
                     self.follow_name(&bot.id).await?;
                 }
+                let lifecycle = self.bot_moves.read().await;
                 let bot = self.bot_by_id(&id)?;
+                if bot.moving.is_some() {
+                    return fail("The bot folder is moving. Try again after the move.");
+                }
                 let reach = request.get("reach").and_then(Value::as_array).map(|list| {
                     list.iter()
                         .filter_map(Value::as_str)
@@ -2992,6 +3008,7 @@ impl AgentControl {
                 if edited.skill_projects != bot.skill_projects {
                     self.refresh_bot_launch(&edited)?;
                 }
+                drop(lifecycle);
                 // Its live chats follow before the owner hears back: a revoked server is gone from them and refused
                 // there from this answer on (`modes/bots.ts`), not from the next pass of the bots tick.
                 if scope_changed {

@@ -123,8 +123,8 @@ export function BotSettings({
 		);
 	if (page === "soul") return <BotFilePage bot={bot} file="SOUL.md" key={`${key}:soul`} onBack={back} />;
 	if (page === "memory") return <BotFilePage bot={bot} file="MEMORY.md" key={`${key}:memory`} onBack={back} />;
-	if (page === "access") return <BotAccessPage bot={bot} onBack={back} />;
-	return <BotSettingsRoot bot={bot} onDeleted={onDeleted} onPage={setPage} />;
+	if (page === "access") return <BotAccessPage bot={bot} key={key} onBack={back} />;
+	return <BotSettingsRoot bot={bot} key={key} onDeleted={onDeleted} onPage={setPage} />;
 }
 
 /** `after` runs once the bot's computer kept the change. */
@@ -489,7 +489,7 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBa
 	useEffect(() => {
 		let live = true;
 		window.omp.bots
-			.file({ id: bot.id, file })
+			.file({ id: bot.id, device: bot.device ?? null, file })
 			.then(found => {
 				if (live) setLoaded(found);
 			})
@@ -497,13 +497,13 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBa
 		return () => {
 			live = false;
 		};
-	}, [bot.id, file, t]);
+	}, [bot.id, bot.device, file, t]);
 	const save = async (force = false) => {
 		if (!read) return;
 		setSaving("saving");
 		try {
 			const saved = await window.omp.bots.file({
-				id: bot.id,
+				...toBot(bot),
 				file,
 				content: draft,
 				expectedMtimeMs: read.mtimeMs,
@@ -622,7 +622,7 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBa
 							key={name}
 							onClick={() =>
 								void window.omp.bots
-									.file({ id: bot.id, file: `memory/${name}` })
+									.file({ ...toBot(bot), file: `memory/${name}` })
 									.then(found => setTopic({ name, content: found.content }))
 									.catch(() => {})
 							}

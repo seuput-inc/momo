@@ -1558,8 +1558,14 @@ impl Host {
         folder: &str,
         actual: &std::collections::HashMap<String, String>,
         reverse: &std::collections::HashMap<String, String>,
+        user_mcp_changed: bool,
     ) -> R<()> {
-        self.ask("bots.restartTabs", json!({ "from": from, "to": to, "folder": folder, "paths": actual.iter().chain(reverse).collect::<std::collections::HashMap<_,_>>() })).await
+        let mut args = json!({ "from": from, "to": to, "folder": folder,
+            "paths": actual.iter().chain(reverse).collect::<std::collections::HashMap<_,_>>() });
+        if user_mcp_changed {
+            args["refreshUserMcp"] = Value::Bool(true);
+        }
+        self.ask("bots.restartTabs", args).await
     }
 
     /// `stored(device, query)`: saved sessions on this computer or a paired host.

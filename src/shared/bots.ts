@@ -685,9 +685,8 @@ export type ItemChangeResult = Pick<BotsState, "refused" | "itemBatchResult">;
  * One of a bot's own files (`SOUL.md`, `MEMORY.md`, `memory/<name>.md`, `memory/history/<name>.md`): read, or written
  * when `content` is given. A write names the `expectedMtimeMs` it read; a file changed since is kept (`changed`).
  */
-export interface BotFileRequest {
+export interface BotFileRequest extends BotTarget {
 	action: "file";
-	id: string;
 	file: string;
 	content?: string;
 	expectedMtimeMs?: number;
@@ -788,7 +787,7 @@ type LearningAnswer<R extends BotLearningRequest> = R extends { op: "skillHub"; 
 				? BotSkillPreview
 				: null;
 
-export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
+export type BotMemoryHistoryRequest = { action: "memoryHistory" } & BotTarget;
 
 /**
  * A result artifact the owner fetched from an item's worker on a paired computer (core
@@ -854,7 +853,7 @@ export type BotsCall =
 	| DecisionTraceRequest
 	| BotsRequest
 	| ({ action: "deletePreview" } & BotTarget)
-	| { action: "access"; id: string }
+	| ({ action: "access" } & BotTarget)
 	| BotFileRequest
 	| { action: "importSources"; device?: string }
 	| BotExportRequest
@@ -905,12 +904,12 @@ export interface BotsApi {
 	createModels(device?: string): Promise<ModelRolesResult>;
 	deletePreview(request: BotTarget): Promise<BotDeletePreview>;
 	/** A paired host's bot: who and what may reach it, as that computer holds it. */
-	access(id: string): Promise<BotAccess>;
+	access(id: string, device?: string): Promise<BotAccess>;
 	artifacts<C extends ItemArtifactsCall>(request: C): Promise<ItemArtifactsAnswer<C>>;
 	file(request: Omit<BotFileRequest, "action">): Promise<BotFile>;
 	learning<R extends BotLearningRequest>(id: string, device: string | null, request: R): Promise<LearningAnswer<R>>;
 	/** The bot's memory journal, newest first (90 days, 1,000 rows at most). */
-	memoryHistory(id: string): Promise<{ history: BotMemoryRow[] }>;
+	memoryHistory(id: string, device?: string | null): Promise<{ history: BotMemoryRow[] }>;
 	/** On paired computer `device`; absent, this one. */
 	importSources(device?: string): Promise<{ sources: BotImportSource[] }>;
 	pickPackage(typeLabel: string): Promise<string | null>;

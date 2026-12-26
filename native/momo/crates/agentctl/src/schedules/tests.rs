@@ -748,6 +748,7 @@ fn peer_bot_routines_wait_for_a_person_and_replay_keeps_their_choice() {
     }
     let original = bot.home.clone().unwrap();
     bot.moving = Some(crate::agentctl::journal::bots::FolderMove {
+        bindings: None,
         pending_rename: false,
         sessions: None,
         from: bot.folder.clone(),

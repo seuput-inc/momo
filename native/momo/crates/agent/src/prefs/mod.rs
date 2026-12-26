@@ -523,7 +523,7 @@ pub fn update(
 pub fn edit_existing_checked(
     file: &str,
     keys: &[&str],
-    edit: impl Fn(&str, &mut Value),
+    edit: impl Fn(&str, &mut Value) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
     let prefs = prefs(file)?;
     let mut state = prefs.current()?;
@@ -534,7 +534,7 @@ pub fn edit_existing_checked(
     let mut changed = Vec::new();
     for &key in keys {
         if let Some(mut value) = read_key(&state.store, key)? {
-            edit(key, &mut value);
+            edit(key, &mut value)?;
             if read_key(&state.store, key)?.as_ref() != Some(&value) {
                 write_key(&mut next, key, value)?;
                 changed.push(key);

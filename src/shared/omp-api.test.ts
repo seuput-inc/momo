@@ -101,6 +101,23 @@ describe("createOmpApi", () => {
 		]);
 	});
 
+	it("keeps edits of a bot's memory and skill settings on the selected computer", async () => {
+		const { api, invoked } = recording();
+		await api.bots.file({ id: "same", device: "owner", file: "MEMORY.md", content: "Keep" });
+		await api.bots.memoryHistory("same", "owner");
+		await api.bots.access("same", "owner");
+		await api.bots.file({ id: "same", device: null, file: "SOUL.md" });
+		expect(invoked).toEqual([
+			{
+				channel: BOTS_COMMAND,
+				args: [{ action: "file", id: "same", device: "owner", file: "MEMORY.md", content: "Keep" }],
+			},
+			{ channel: BOTS_COMMAND, args: [{ action: "memoryHistory", id: "same", device: "owner" }] },
+			{ channel: BOTS_COMMAND, args: [{ action: "access", id: "same", device: "owner" }] },
+			{ channel: BOTS_COMMAND, args: [{ action: "file", id: "same", device: null, file: "SOUL.md" }] },
+		]);
+	});
+
 	it("sends only the confirmed folder, counts and membership digest on delete", async () => {
 		const { api, invoked, answers } = recording();
 		const managed = { ...preview, deleteFolder: "/bots/모모" };

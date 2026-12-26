@@ -146,10 +146,23 @@ pub struct FolderMove {
     /// A crash with this bit and the original directory intact needs no metadata rollback.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pending_rename: bool,
+    /// Only references observed before the rename are eligible for rollback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bindings: Option<Box<FolderBindings>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessions: Option<std::collections::HashMap<String, String>>,
     pub from: String,
     pub to: String,
+}
+
+/// Keep the original workspace paths, never the launch options, credentials or
+/// complete MCP definitions. Server keys are digests of their names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FolderBindings {
+    pub launch_profiles: BTreeMap<String, BTreeMap<String, String>>,
+    pub user_mcp: BTreeMap<String, String>,
+    pub project_mcp: BTreeMap<String, String>,
 }
 
 /// Host MCP servers one bot may be allowed, at most.

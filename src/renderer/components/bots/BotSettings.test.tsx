@@ -153,6 +153,7 @@ it("lets a device of a paired computer reach its bot, except where nobody chose 
 		);
 	};
 	await open();
+	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "access", id: "ada", device: PEER });
 	const page = query("[data-bot-access]");
 	expect(page?.textContent).toContain("Devices paired with Mini");
 	expect(page?.textContent).toContain("Air");

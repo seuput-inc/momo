@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { type Bot, type BotFile, type BotMemoryRow, type BotWorker, workerKey } from "../../../shared/bots";
+import { type Bot, type BotFile, type BotMemoryRow, type BotWorker, toBot, workerKey } from "../../../shared/bots";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { formatClock } from "../../lib/format";
@@ -408,11 +408,12 @@ export function TidyUp({ bot }: { bot: Bot }) {
 	useEffect(() => {
 		let live = true;
 		const load = async () => {
-			const read = await window.omp.bots.file({ id: bot.id, file: "MEMORY.md" });
+			const target = { id: bot.id, device: bot.device ?? null };
+			const read = await window.omp.bots.file({ ...target, file: "MEMORY.md" });
 			if (!live) return;
 			setMemory(read);
 			// What the newest upkeep changed is its row of the bot's memory history; no copy of MEMORY.md is kept.
-			const { history } = await window.omp.bots.memoryHistory(bot.id);
+			const { history } = await window.omp.bots.memoryHistory(target.id, target.device);
 			const found = lastTidy(history);
 			if (found) {
 				if (live)
@@ -430,8 +431,8 @@ export function TidyUp({ bot }: { bot: Bot }) {
 			const legacy = legacyTidy(read.history);
 			if (!legacy) return;
 			const [changes, copy] = await Promise.all([
-				window.omp.bots.file({ id: bot.id, file: `memory/history/${legacy.changes}` }),
-				window.omp.bots.file({ id: bot.id, file: `memory/history/${legacy.copy}` }),
+				window.omp.bots.file({ ...target, file: `memory/history/${legacy.changes}` }),
+				window.omp.bots.file({ ...target, file: `memory/history/${legacy.copy}` }),
 			]);
 			if (live)
 				setRun({
@@ -444,7 +445,7 @@ export function TidyUp({ bot }: { bot: Bot }) {
 		return () => {
 			live = false;
 		};
-	}, [bot.id]);
+	}, [bot.id, bot.device]);
 	const lines = run?.lines ?? null;
 	const canUndo = run?.undoable === true;
 	// An Undo writes MEMORY.md as it is now with its change; a file changed meanwhile is kept. What it wrote counts for
@@ -454,7 +455,7 @@ export function TidyUp({ bot }: { bot: Bot }) {
 		try {
 			const content = change(memory.content, run);
 			const written = await window.omp.bots.file({
-				id: bot.id,
+				...toBot(bot),
 				file: "MEMORY.md",
 				content,
 				expectedMtimeMs: memory.mtimeMs,

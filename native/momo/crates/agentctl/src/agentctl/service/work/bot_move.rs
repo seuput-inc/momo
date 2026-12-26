@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use super::super::AgentControl;
 use super::super::fail::{R, fail};
 use super::super::types::{Schedule, ScheduleEvent, ScheduleFrequency, ScheduleResultsTo};
-use crate::agentctl::journal::bots::{BotRecord, FolderMove, slug};
+use crate::agentctl::journal::bots::{BotRecord, FolderBindings, FolderMove, slug};
 
 pub(super) fn within(path: &str, folder: &str) -> bool {
     crate::agentctl::bot_folder::inside(path, folder)
@@ -651,6 +651,7 @@ impl AgentControl {
                         &bot.folder,
                         &HashMap::new(),
                         &HashMap::new(),
+                        false,
                     )
                     .await?;
             }
@@ -678,6 +679,7 @@ impl AgentControl {
             to,
             sessions,
             pending_rename,
+            bindings,
         } = intent;
         if !self.permits_move(&bot, &from, &to) {
             return fail("The saved move no longer belongs to this bot.");
@@ -754,9 +756,10 @@ impl AgentControl {
             to: from.clone(),
             sessions: None,
             pending_rename: false,
+            bindings: None,
         });
         self.move_schedules(&back, &to, &from, &reverse).await?;
-        self.move_metadata(id, &to, &from, &reverse)?;
+        self.move_metadata(id, &to, &from, &reverse, bindings.as_deref(), true)?;
         if let Some(routines) = routines {
             routines.checkpoint().map_err(Fail::Tool)?;
         }
@@ -771,7 +774,14 @@ impl AgentControl {
             .map_err(Fail::Tool)?;
         self.bots_changed();
         self.host
-            .restart_folder_tabs(&from, &to, &from, &actual, &reverse)
+            .restart_folder_tabs(
+                &from,
+                &to,
+                &from,
+                &actual,
+                &reverse,
+                bindings.is_some_and(|b| !b.user_mcp.is_empty()),
+            )
             .await?;
         Ok(format!("Its folder stays {from}: {reason}"))
     }
@@ -790,6 +800,7 @@ impl AgentControl {
         }
         let intent = FolderMove {
             pending_rename: true,
+            bindings: self.folder_bindings(&from, to)?,
             sessions: Some(sessions),
             from: from.clone(),
             to: to.to_owned(),
@@ -845,7 +856,10 @@ impl AgentControl {
     /// Runs again safely.
     async fn finish_move(&self, id: &str, routines: Option<&BotChange>) -> R<()> {
         let bot = self.bot_by_id(id)?;
-        let Some(FolderMove { from, to, .. }) = bot.moving.clone() else {
+        let Some(FolderMove {
+            from, to, bindings, ..
+        }) = bot.moving.clone()
+        else {
             return Ok(());
         };
         let mut sessions = self.move_sessions(&bot, &from);
@@ -869,7 +883,7 @@ impl AgentControl {
             ));
         }
         self.move_schedules(&bot, &from, &to, &moved).await?;
-        self.move_metadata(id, &from, &to, &moved)?;
+        self.move_metadata(id, &from, &to, &moved, bindings.as_deref(), false)?;
         if let Some(routines) = routines {
             routines.checkpoint().map_err(Fail::Tool)?;
         }
@@ -891,7 +905,14 @@ impl AgentControl {
         // must not roll back the folder or a backend which has already resumed in it.
         if let Err(error) = self
             .host
-            .restart_folder_tabs(&from, &to, &to, &moved, &HashMap::new())
+            .restart_folder_tabs(
+                &from,
+                &to,
+                &to,
+                &moved,
+                &HashMap::new(),
+                bindings.is_some_and(|b| !b.user_mcp.is_empty()),
+            )
             .await
         {
             eprintln!(
@@ -908,9 +929,11 @@ impl AgentControl {
         from: &str,
         to: &str,
         moved: &HashMap<String, String>,
+        bindings: Option<&FolderBindings>,
+        restore: bool,
     ) -> R<()> {
         self.move_memory_review(id, from, to, moved)?;
-        self.move_layouts(from, to, moved)?;
+        self.move_layouts(from, to, moved, bindings, restore)?;
         self.rooms().move_threads(id, moved).map_err(Fail::Tool)?;
         self.across().move_asked(id, moved).map_err(Fail::Tool)?;
         for (old, new) in moved {

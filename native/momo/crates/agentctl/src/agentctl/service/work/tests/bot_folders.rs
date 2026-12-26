@@ -517,17 +517,159 @@ async fn a_windows_handle_defers_removal_only_until_it_is_released() {
     assert!(fs::read_dir(root.0.join("bots")).unwrap().next().is_none());
 }
 
+/// Only native Momo files in this fixture. Never start a server.
+fn launch_settings(folder: &Path, original: &Path) -> Value {
+    json!({
+        (folder.to_str().unwrap()): {
+            "config":folder.join("custom.yml"), "sessionDir":folder.join("sessions"),
+            "addDirs":[folder.join("docs"), "relative", original.with_file_name("Bea")], "systemPrompt":original,
+            "appendSystemPrompt":"leave this alone", "tools":["read"]
+        },
+        (folder.join("nested").to_str().unwrap()): {"noLsp":true},
+        (original.with_file_name("Ada-2").to_str().unwrap()): {"config":"unrelated"}
+    })
+}
+
+fn mcp_settings(root: &Path, original: &Path) -> Value {
+    json!({"mcpServers":{
+        "bot-server":{"command":"sample","cwd":root.join("server"),"args":[original],"env":{"NOTE":"example"}},
+        "relative":{"command":"relative","cwd":"tools"},
+        "external":{"command":"outside","cwd":original.with_file_name("Ada-2")},
+        "existing":{"command":"outside","cwd":original.with_file_name("Bea")},
+        "url":{"url":"https://example.com","cwd":original},
+    },"other":original})
+}
+
+fn set_mcp(folder: &Path, document: &Value) {
+    let config = folder.join(".momo");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("mcp.json"), document.to_string()).unwrap();
+}
+
+fn read_mcp(folder: &Path) -> Value {
+    serde_json::from_slice(&fs::read(folder.join(".momo").join("mcp.json")).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn workspace_settings_and_explicit_mcp_directories_follow_the_bot_after_a_restart() {
+    let root = Scratch::new();
+    let (control, _) = host(&root, json!([]));
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    let from = Path::new(&bot.folder);
+    let to = root.0.join("bots").join("Bea");
+    let prefs = root.0.join("prefs.json");
+    fs::write(
+        &prefs,
+        json!({"launchProfiles":launch_settings(from, from)}).to_string(),
+    )
+    .unwrap();
+    for location in [root.0.as_path(), from] {
+        set_mcp(location, &mcp_settings(from, from));
+    }
+    control
+        .change_bot(&bot.id, |b| b.name = "Bea".to_owned())
+        .unwrap();
+    let current = control.bot_named(&bot.id).unwrap();
+    control
+        .begin_move(&current, to.to_str().unwrap(), Default::default())
+        .unwrap();
+    let share = control.bots_share().to_string();
+    assert!(!share.contains("bot-server") && !share.contains("bindings"));
+    drop(control);
+    let (restored, asked) = host(&root, json!([]));
+    restored.bots_tick().await;
+    assert_eq!(Path::new(&restored.bot_named(&bot.id).unwrap().folder), to);
+    assert!(!from.exists());
+    for location in [&root.0, &to] {
+        assert_eq!(read_mcp(location), mcp_settings(&to, from));
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(&prefs).unwrap()).unwrap();
+    assert_eq!(saved["launchProfiles"], launch_settings(&to, from));
+    let current = crate::prefs::get(prefs.to_str().unwrap(), "launchProfiles")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        current[to.to_str().unwrap()]["config"],
+        json!(to.join("custom.yml"))
+    );
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "bots.restartTabs" && args["refreshUserMcp"] == true)
+    );
+}
+
+#[tokio::test]
+async fn moving_a_bot_never_edits_a_linked_mcp_store_or_a_linked_journal_file() {
+    let root = Scratch::new();
+    let outside = Scratch::new();
+    let (control, _) = host(&root, json!([]));
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    let from = Path::new(&bot.folder);
+    let document = mcp_settings(from, from);
+    set_mcp(&outside.0, &document);
+    link(&outside.0.join(".momo"), &from.join(".momo"));
+    let journal = from.join("memory/journal/2026-12.md");
+    fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let file = outside.0.join("mine.md");
+    fs::write(&file, "mine").unwrap();
+    if crate::fs::disk::test_symlink(&file, &journal) {
+        control.journal_line(&bot.id, "late", "2026-12-15");
+    }
+    let (new, _) = control.rename_bot(&bot, "Bea").await.unwrap();
+    assert_ne!(new.folder, bot.folder);
+    assert_eq!(read_mcp(&outside.0), document);
+    assert_eq!(fs::read_to_string(file).unwrap(), "mine");
+}
+
+#[tokio::test]
+async fn conflicting_launch_profiles_or_invalid_mcp_keep_the_original_folder_intact() {
+    let root = Scratch::new();
+    let (control, _) = host(&root, json!([]));
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    let from = Path::new(&bot.folder);
+    let to = root.0.join("bots").join("Bea");
+    let file = root.0.join("prefs.json");
+    let prefs = json!({"launchProfiles":{
+        (to.to_str().unwrap()):{"tools":["other"]},
+        (bot.folder.as_str()):{"tools":["here"]}
+    }});
+    fs::write(&file, prefs.to_string()).unwrap();
+    let refused = || {
+        assert!(
+            control
+                .begin_move(&bot, to.to_str().unwrap(), Default::default())
+                .is_err()
+        );
+        assert!(!to.exists() && from.is_dir());
+        assert!(control.bot_named(&bot.id).unwrap().moving.is_none());
+    };
+    refused();
+    assert_eq!(fs::read_to_string(&file).unwrap(), prefs.to_string());
+    crate::prefs::delete_and_notify(file.to_str().unwrap(), "launchProfiles").unwrap();
+    let config = from.join(".momo").join("mcp.json");
+    fs::create_dir(config.parent().unwrap()).unwrap();
+    fs::write(&config, "{").unwrap();
+    refused();
+    assert_eq!(fs::read_to_string(config).unwrap(), "{");
+}
+
 #[tokio::test]
 async fn a_failed_registry_commit_reverses_the_folder_and_views_without_losing_data() {
     let root = Scratch::new();
     let (control, _) = host(&root, json!([]));
     let bot = control.create_bot("Ada", None, None).unwrap();
     let to = root.0.join("bots").join("Bea");
-    write(Path::new(&bot.folder), "attachments/image.png");
+    let from = Path::new(&bot.folder);
+    write(from, "attachments/image.png");
+    set_mcp(&root.0, &mcp_settings(from, from));
+    set_mcp(from, &mcp_settings(from, from));
     let file = root.0.join("prefs.json");
     fs::write(
         &file,
-        json!({"tabLayouts":[{"tabs":[{"cwd":bot.folder}]}]}).to_string(),
+        json!({"tabLayouts":[{"tabs":[{"cwd":bot.folder}]}],"launchProfiles":launch_settings(from, from)}).to_string(),
     )
     .unwrap();
     control
@@ -550,6 +692,9 @@ async fn a_failed_registry_commit_reverses_the_folder_and_views_without_losing_d
     assert!(record.moving.is_none());
     let prefs: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     assert_eq!(prefs["tabLayouts"][0]["tabs"][0]["cwd"], bot.folder);
+    assert_eq!(prefs["launchProfiles"], launch_settings(from, from));
+    assert_eq!(read_mcp(from), mcp_settings(from, from));
+    assert_eq!(read_mcp(&root.0), mcp_settings(from, from));
 }
 
 #[tokio::test]
@@ -568,6 +713,7 @@ async fn the_last_case_only_step_can_be_recovered_without_guessing_a_temporary_n
     control.bots().change(&bot.id, |r| {
         r.name = "Momo".into();
         r.moving = Some(FolderMove {
+            bindings: None,
             pending_rename: true,
             from: bot.folder.clone(),
             to: to.display().to_string(),
@@ -953,6 +1099,7 @@ async fn an_invalid_recovery_target_never_claims_an_external_folder() {
     write(&outside, "mine.txt");
     control.bots().change(&bot.id, |row| {
         row.moving = Some(crate::agentctl::journal::bots::FolderMove {
+            bindings: None,
             pending_rename: true,
             sessions: None,
             from: bot.folder.clone(),
@@ -1057,6 +1204,9 @@ async fn the_viewer_proxies_a_move_and_a_confirmed_delete_without_touching_its_o
     for request in [
         json!({"action":"deletePreview","id":bot.id}),
         json!({"action":"update","id":bot.id,"name":"Wrong"}),
+        json!({"action":"file","id":bot.id,"file":"MEMORY.md","content":"wrong host"}),
+        json!({"action":"memoryHistory","id":bot.id}),
+        json!({"action":"access","id":bot.id}),
         json!({"action":"delete","id":bot.id,"expected":local_preview}),
         json!({"action":"delete","id":bot.id,"expected":local_preview,"device":"missing"}),
         json!({"action":"update","id":bot.id,"name":"Wrong","device":""}),
@@ -1076,6 +1226,19 @@ async fn the_viewer_proxies_a_move_and_a_confirmed_delete_without_touching_its_o
     assert_eq!(reply["remote"][0]["bots"][0]["folder"], json!(target));
     assert!(target.join("MEMORY.md").is_file());
     assert!(!Path::new(&bot.folder).exists());
+    viewer.bots_command(json!({"action":"file","id":bot.id,"file":"MEMORY.md","device":"owner","content":"only on the owner"})).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(target.join("MEMORY.md")).unwrap().trim(),
+        "only on the owner"
+    );
+    assert!(!Path::new(&local.folder).join("MEMORY.md").exists());
+    for (device, empty) in [(json!("owner"), false), (Value::Null, true)] {
+        let read = viewer
+            .bots_command(json!({"action":"memoryHistory","id":bot.id,"device":device}))
+            .await
+            .unwrap();
+        assert_eq!(read["history"].as_array().unwrap().is_empty(), empty);
+    }
     let expected = viewer
         .bots_command(json!({"action":"deletePreview","id":bot.id,"device":"owner"}))
         .await
@@ -1276,6 +1439,83 @@ async fn a_disabled_draft_guards_an_unknown_directory_but_allows_confirmed_clean
     control.bots_tick().await;
     assert!(active.is_dir() && other.is_dir());
     assert!(!pending.exists());
+}
+
+#[tokio::test]
+async fn late_item_logs_and_legacy_snapshots_cannot_restore_a_retired_folder_or_overlay() {
+    use super::super::bots::BotView;
+    let root = Scratch::new();
+    let (control, _) = host(&root, json!([]));
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    let bot = control
+        .change_bot(&bot.id, |record| {
+            record
+                .skill_projects
+                .push(root.0.join("project").display().to_string());
+        })
+        .unwrap();
+    let config = root.0.join("bot-config").join(format!("{}.yml", bot.id));
+    let stale_snapshot = || {
+        control.bot_metadata(
+            vec![bot.clone()],
+            &control.host.state(),
+            BotView::Legacy,
+            &Default::default(),
+        )
+    };
+    let close_item = || control.journal_line(&bot.id, "item closed\n", "2026-12-17");
+    let old = Path::new(&bot.folder);
+    write(old, "skills/note/SKILL.md");
+    stale_snapshot();
+    assert!(config.is_file());
+    close_item();
+    let (new, _) = control.rename_bot(&bot, "Bea").await.unwrap();
+    let target = Path::new(&new.folder);
+    assert_ne!(old, target);
+    close_item();
+    stale_snapshot();
+    assert_eq!(
+        fs::read_to_string(target.join("memory/journal/2026-12.md")).unwrap(),
+        "item closed\nitem closed\n"
+    );
+    let overlay: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    assert_eq!(
+        overlay["skills"]["customDirectories"][0],
+        json!(target.join("skills"))
+    );
+    assert!(!old.exists());
+    confirm(&control, &bot.id).await;
+    let unrelated = control.create_bot(&bot.id, None, None).unwrap();
+    close_item();
+    stale_snapshot();
+    assert!(!old.exists() && !target.exists() && !config.exists());
+    assert!(!Path::new(&unrelated.folder).join("memory").exists());
+    assert!(
+        control
+            .bots_command(json!({"action":"file","id":bot.id,"file":"MEMORY.md","content":"late"}))
+            .await
+            .is_err()
+    );
+    assert!(!Path::new(&unrelated.folder).join("MEMORY.md").exists());
+}
+
+#[tokio::test]
+async fn a_journal_cannot_create_a_missing_bot_or_write_through_a_link_or_replacement() {
+    let root = Scratch::new();
+    let outside = Scratch::new();
+    let (control, _) = host(&root, json!([]));
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    let old = Path::new(&bot.folder);
+    let close_item = || control.journal_line(&bot.id, "item closed\n", "2026-12-17");
+    link(&outside.0, &old.join("memory"));
+    close_item();
+    assert!(!outside.0.join("journal").exists());
+    fs::rename(old, root.0.join("original")).unwrap();
+    close_item();
+    assert!(!old.exists());
+    fs::create_dir(old).unwrap();
+    close_item();
+    assert!(!old.join("memory").exists());
 }
 
 #[tokio::test]
