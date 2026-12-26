@@ -1,5 +1,5 @@
 /**
- * Insights › Stats › This session: what the context window holds, per
+ * The session info sheet: what the context window holds, per
  * category. The totals are stock's provider-anchored breakdown (the native
  * /context) with the tool schemas split by source (built-in, MCP,
  * extension) and the context files (AGENTS.md, …) pulled out of system
@@ -9,7 +9,7 @@
  * bar. With a known window the segments are sized against it so their sum
  * (plus Free) fills it — the TUI grid's invariant. Without one they show the
  * composition of the used context and drop every percentage, since there is
- * nothing to divide by. Inspect opens every entry (ContextInspector).
+ * nothing to divide by. Inspect (`onInspect`) opens every entry (ContextInspector).
  */
 
 import { ScanSearch } from "lucide-react";
@@ -19,7 +19,7 @@ import { formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { Banner, Button, Card, ErrorDetail, ProgressBar, SkeletonRows } from "../common";
-import { CATEGORY_COLOR, CONTEXT_CATEGORIES, ContextInspector } from "./ContextInspector";
+import { CATEGORY_COLOR, CONTEXT_CATEGORIES } from "./ContextInspector";
 
 interface CategoryRow {
 	key: string;
@@ -27,13 +27,12 @@ interface CategoryRow {
 	color: string;
 }
 
-export function ContextBreakdown({ refreshKey = 0 }: { refreshKey?: number }) {
+export function ContextBreakdown({ refreshKey = 0, onInspect }: { refreshKey?: number; onInspect: () => void }) {
 	const tabRpc = useTabRpc();
 	const t = useT();
 	const [report, setReport] = useState<RpcContextInspectResult | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
-	const [inspecting, setInspecting] = useState(false);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is the explicit re-read trigger.
 	useEffect(() => {
@@ -136,11 +135,10 @@ export function ContextBreakdown({ refreshKey = 0 }: { refreshKey?: number }) {
 				<p className="text-sc-md text-(--sc-text-muted)">
 					{report.anchored ? t("contextReport.anchored") : t("contextReport.estimated")}
 				</p>
-				<Button icon={<ScanSearch />} onClick={() => setInspecting(true)} size="sm">
+				<Button icon={<ScanSearch />} onClick={onInspect} size="sm">
 					{t("contextInspector.open")}
 				</Button>
 			</div>
-			<ContextInspector onClose={() => setInspecting(false)} open={inspecting} />
 		</Card>
 	);
 }

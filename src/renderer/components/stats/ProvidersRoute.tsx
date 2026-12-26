@@ -1,24 +1,28 @@
 /**
- * Providers: token-share pie chart, hourly burn histogram, and per-provider
+ * Providers: token shares, hourly burn histogram, and per-provider
  * aggregate table with usage-window insights.
  */
 
 import { useMemo } from "react";
-import { Bar, Pie } from "react-chartjs-2";
-import { baseChartOptions, chartColors, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
+import { Bar } from "react-chartjs-2";
+import { chartColors, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
 import "../../lib/chart";
 import type { ProviderRow, ProvidersData, ProviderWindowsData, WindowInsight } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
 import { formatUsd } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import {
-	ChartBox,
+	ChartPanel,
+	Panel,
+	PanelRow,
 	RouteFrame,
+	ShareList,
+	type ShareRow,
 	type StatColumn,
 	type StatsRange,
-	StatsTitle,
 	StatTable,
 	speedColumn,
+	sumOf,
 	yTickOptions,
 } from "./shared";
 
@@ -35,7 +39,7 @@ export function ProvidersRoute({ range }: { range: StatsRange }) {
 			{
 				key: "provider",
 				label: t("stats.col.provider"),
-				render: row => <span className="font-medium text-(--sc-text)">{row.provider}</span>,
+				render: row => <span className="font-medium whitespace-nowrap text-(--sc-text)">{row.provider}</span>,
 			},
 			{ key: "requests", label: t("stats.col.requests"), align: "right", render: row => compact(row.totalRequests) },
 			{ key: "models", label: t("stats.models"), align: "right", render: row => row.models },
@@ -51,7 +55,7 @@ export function ProvidersRoute({ range }: { range: StatsRange }) {
 			{
 				key: "provider",
 				label: t("stats.col.provider"),
-				render: row => <span className="font-medium text-(--sc-text)">{row.provider}</span>,
+				render: row => <span className="font-medium whitespace-nowrap text-(--sc-text)">{row.provider}</span>,
 			},
 			{ key: "window", label: t("stats.providers.col.window"), render: row => row.windowLabel },
 			{ key: "accounts", label: t("stats.providers.col.accounts"), align: "right", render: row => row.accounts },
@@ -84,39 +88,20 @@ export function ProvidersRoute({ range }: { range: StatsRange }) {
 		() => [...(stats?.providers ?? [])].sort((a, b) => b.totalTokens - a.totalTokens),
 		[stats],
 	);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
-	const pie = useMemo(() => {
-		const colors = chartColors();
-		return {
-			labels: providers.map(row => row.provider),
-			datasets: [
-				{
-					data: providers.map(row => row.totalTokens),
-					backgroundColor: providers.map((_, index) => withAlpha(colors[index % colors.length], 0.8)),
-					borderColor: "transparent",
-					hoverOffset: 6,
-				},
-			],
-		};
-	}, [providers, themeKey]);
-
-	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey re-reads the axis tokens on a theme switch.
-	const pieOptions = useMemo(() => {
-		const base = baseChartOptions();
-		return {
-			maintainAspectRatio: false,
-			responsive: true,
-			animation: base.animation,
-			plugins: {
-				legend: { ...base.plugins.legend, position: "right" as const },
-				tooltip: base.plugins.tooltip,
-			},
-		};
-	}, [themeKey]);
+	const colors = chartColors();
+	// By name, as the cost chart orders them: a provider keeps its colour in every section, whatever its rank.
+	const named = providers.map(row => row.provider).sort();
+	const colorOf = (provider: string) => colors[Math.max(0, named.indexOf(provider)) % colors.length] as string;
+	const shares: ShareRow[] = providers.map(row => ({
+		key: row.provider,
+		name: row.provider,
+		value: row.totalTokens,
+		text: compact(row.totalTokens),
+		color: colorOf(row.provider),
+	}));
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
 	const hourly = useMemo(() => {
-		const colors = chartColors();
 		const hours = Array.from({ length: 24 }, (_, hour) => hour);
 		const byProvider = new Map<string, number[]>();
 		for (const point of stats?.hourly ?? []) {
@@ -129,44 +114,38 @@ export function ProvidersRoute({ range }: { range: StatsRange }) {
 			.slice(0, 4);
 		return {
 			labels: hours.map(hour => `${hour}`),
-			datasets: top.map(([provider, series], index) => ({
+			datasets: top.map(([provider, series]) => ({
 				label: provider,
 				data: series,
-				backgroundColor: withAlpha(colors[index % colors.length], 0.53),
-				borderColor: colors[index % colors.length],
-				borderWidth: 1,
+				backgroundColor: withAlpha(colorOf(provider), 0.7),
 			})),
 		};
-	}, [stats, themeKey]);
+	}, [providers, stats, themeKey]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey re-reads the axis tokens on a theme switch.
 	const hourlyOptions = useMemo(() => yTickOptions(compact, true), [themeKey]);
 
 	return (
 		<RouteFrame empty={providers.length === 0} query={query}>
-			<div className="grid gap-3 xl:grid-cols-2">
-				<div>
-					<ChartBox height={230} title={t("stats.providers.tokenShare")}>
-						<Pie data={pie} options={pieOptions} />
-					</ChartBox>
-				</div>
-				<div>
-					<ChartBox height={230} title={t("stats.providers.peakBurn")}>
-						<Bar data={hourly} options={hourlyOptions} />
-					</ChartBox>
-				</div>
-			</div>
-			<StatsTitle>{t("stats.providers")}</StatsTitle>
-			<StatTable columns={columns} keyFor={row => row.provider} rows={providers} />
+			<PanelRow>
+				<Panel title={t("stats.providers.tokenShare")}>
+					<ShareList rows={shares} total={sumOf(shares)} />
+				</Panel>
+				<ChartPanel title={t("stats.providers.peakBurn")}>
+					<Bar data={hourly} options={hourlyOptions} />
+				</ChartPanel>
+			</PanelRow>
+			<Panel title={t("stats.providers")}>
+				<StatTable columns={columns} keyFor={row => row.provider} rows={providers} />
+			</Panel>
 			{windowInsights.length > 0 && (
-				<>
-					<StatsTitle>{t("stats.providers.windows")}</StatsTitle>
+				<Panel title={t("stats.providers.windows")}>
 					<StatTable
 						columns={insightColumns}
 						keyFor={row => `${row.provider}/${row.windowKey}`}
 						rows={windowInsights}
 					/>
-				</>
+				</Panel>
 			)}
 		</RouteFrame>
 	);

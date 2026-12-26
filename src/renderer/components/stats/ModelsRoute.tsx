@@ -1,9 +1,9 @@
 /**
- * Models: usage bar chart, performance series, and per-model table.
+ * Models: each model's share of the requests, throughput over time, and per-model table.
  */
 
 import { useCallback, useMemo } from "react";
-import { Bar, Line } from "react-chartjs-2";
+import { Line } from "react-chartjs-2";
 import { baseChartOptions, bucketLabels, chartColors, compact, formatMs, useChartThemeKey } from "../../lib/chart";
 import "../../lib/chart";
 import type { ModelRow, ModelsData } from "../../../shared/stats-types";
@@ -12,20 +12,45 @@ import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { compactModelText } from "../settings/providers/provider-marks";
 import {
-	ChartBox,
+	ChartPanel,
 	modelColumn,
+	Panel,
+	PanelRow,
 	RouteFrame,
-	rankedBars,
 	SERIES_LINE,
+	ShareList,
+	type ShareRow,
 	type StatColumn,
 	type StatsRange,
-	StatsTitle,
 	StatTable,
 	speedColumn,
+	sumOf,
 	useModelLabels,
 } from "./shared";
 
 const tokenCountFormatter = new Intl.NumberFormat("en-US");
+const TOP_LINES = 5;
+const TOP_SHARES = 10;
+
+/** Every model by requests, most used first. */
+export function useModelShares(rows: ModelRow[] | undefined): ShareRow[] {
+	const labels = useModelLabels(rows);
+	return useMemo(
+		() =>
+			[...(rows ?? [])]
+				.sort((a, b) => b.totalRequests - a.totalRequests)
+				.map(row => {
+					const key = `${row.provider}/${row.model}`;
+					return {
+						key,
+						name: compactModelText(labels.get(key) ?? { name: row.model }),
+						value: row.totalRequests,
+						text: compact(row.totalRequests),
+					};
+				}),
+		[rows, labels],
+	);
+}
 
 export function ModelsRoute({ range }: { range: StatsRange }) {
 	const t = useT();
@@ -95,22 +120,10 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 		[stats],
 	);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
-	const usageChart = useMemo(
-		() =>
-			rankedBars(
-				t("stats.col.requests"),
-				byModel.slice(0, 10),
-				row => modelText(row),
-				row => row.totalRequests,
-			),
-		[byModel, t, themeKey, modelText],
-	);
-
-	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
 	const perfChart = useMemo(() => {
 		const colors = chartColors();
 		const points = stats?.modelPerformanceSeries ?? [];
-		const topModels = byModel.slice(0, 5);
+		const topModels = byModel.slice(0, TOP_LINES);
 		const timestamps = [...new Set(points.map(point => point.timestamp))].sort((a, b) => a - b);
 		return {
 			labels: bucketLabels(timestamps, locale),
@@ -129,27 +142,30 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 	}, [stats, byModel, locale, themeKey, modelText]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey re-reads the axis tokens on a theme switch.
-	const { usageOptions, perfOptions } = useMemo(() => {
-		const base = baseChartOptions();
-		return { usageOptions: { ...base, plugins: { ...base.plugins, legend: { display: false } } }, perfOptions: base };
-	}, [themeKey]);
+	const perfOptions = useMemo(() => baseChartOptions(), [themeKey]);
+	const shares = useModelShares(byModel);
+	const colors = chartColors();
 
 	return (
 		<RouteFrame empty={byModel.length === 0} query={query}>
-			<div className="grid gap-3 xl:grid-cols-2">
-				<div>
-					<ChartBox height={230} title={t("stats.models.requestsByModel")}>
-						<Bar data={usageChart} options={usageOptions} />
-					</ChartBox>
-				</div>
-				<div>
-					<ChartBox height={230} title={t("stats.models.throughput")}>
-						<Line data={perfChart} options={perfOptions} />
-					</ChartBox>
-				</div>
-			</div>
-			<StatsTitle>{t("stats.models.allModels")}</StatsTitle>
-			<StatTable columns={columns} keyFor={row => `${row.provider}/${row.model}`} rows={byModel} />
+			<PanelRow>
+				<Panel title={t("stats.models.requestsByModel")}>
+					<ShareList
+						// The lines beside it draw the first five models, in the same colours.
+						rows={shares.slice(0, TOP_SHARES).map((row, index) => ({
+							...row,
+							color: index < TOP_LINES ? colors[index % colors.length] : "var(--sc-text-muted)",
+						}))}
+						total={sumOf(shares)}
+					/>
+				</Panel>
+				<ChartPanel title={t("stats.models.throughput")}>
+					<Line data={perfChart} options={perfOptions} />
+				</ChartPanel>
+			</PanelRow>
+			<Panel title={t("stats.models.allModels")}>
+				<StatTable columns={columns} keyFor={row => `${row.provider}/${row.model}`} rows={byModel} />
+			</Panel>
 		</RouteFrame>
 	);
 }

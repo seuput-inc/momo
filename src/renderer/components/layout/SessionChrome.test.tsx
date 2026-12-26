@@ -317,7 +317,6 @@ describe("WebSessionBar", () => {
 			expect(useUiStore.getState()).toMatchObject({
 				destination: "insights",
 				insightsTab: "stats",
-				insightsStatsScope: "session",
 			});
 			expect(getSessionStats).toHaveBeenCalledTimes(2);
 			useUiStore.getState().closeDestination();

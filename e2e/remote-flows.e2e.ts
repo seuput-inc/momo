@@ -24,8 +24,8 @@ import {
 	capture,
 	cssString,
 	exitApp,
-	openDestination,
 	openPanelView,
+	openSessionInfo,
 	openSettingsAdvanced,
 	sessionRow,
 	variants,
@@ -293,13 +293,11 @@ for (const language of variants(["en", "ko"] as const))
 				});
 
 				await test.step("the context inspector reads the host's omp", async () => {
-					// The palette's "context" row opens Stats on This session, where the inspector lives.
-					await openDestination(a, "insights", "context");
-					const stats = a.locator('section[data-destination="insights"]');
-					await expect(stats.getByText(t("contextInspector.cat.memoryFiles"), { exact: true })).toBeVisible({
+					const info = await openSessionInfo(a);
+					await expect(info.getByText(t("contextInspector.cat.memoryFiles"), { exact: true })).toBeVisible({
 						timeout: 15_000,
 					});
-					await stats.getByRole("button", { name: t("contextInspector.open") }).click();
+					await info.getByRole("button", { name: t("contextInspector.open") }).click();
 					const sheet = a.getByRole("dialog", { name: t("contextInspector.title") });
 					await expect(sheet.getByTestId("context-grid").locator("span")).toHaveCount(200);
 					// Only B's omp runs with the oversized context.
@@ -307,6 +305,10 @@ for (const language of variants(["en", "ko"] as const))
 					await capture(a, `${language}-${theme}-inspector`);
 					await a.keyboard.press("Escape");
 					await expect(sheet).toHaveCount(0);
+					// Closing the inspector returns to the session info it was opened from.
+					await expect(info).toBeVisible();
+					await a.keyboard.press("Escape");
+					await expect(info).toHaveCount(0);
 				});
 
 				expect((await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.tabId === remoteTab)?.device).toBe(

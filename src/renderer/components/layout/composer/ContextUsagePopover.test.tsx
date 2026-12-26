@@ -596,7 +596,7 @@ describe("ContextUsagePopover", () => {
 		expect(dialog?.querySelector("dl")?.textContent).toBe("Input30Output25Cache read50Cache write20Cache hit50%");
 	});
 
-	it("opens the full context report from the compact usage popover", async () => {
+	it("opens the session info sheet from the compact usage popover", async () => {
 		useSessionStore.setState({
 			contextUsage: { contextWindow: 1_000_000, percent: 16.19, tokens: 161_900 },
 			sessionId: "session-report-link",
@@ -609,14 +609,12 @@ describe("ContextUsagePopover", () => {
 		});
 
 		const reportButton = Array.from(document.querySelectorAll("button")).find(button =>
-			button.textContent?.includes("See details in Stats"),
+			button.textContent?.includes("See details"),
 		);
 		expect(reportButton).toBeDefined();
 		await act(async () => reportButton?.click());
-		const ui = useUiStore.getState();
-		expect(ui.destination).toBe("insights");
-		expect(ui.insightsTab).toBe("stats");
-		expect(ui.insightsStatsScope).toBe("session");
+		expect(useUiStore.getState().sessionInfoOpen).toBe(true);
+		useUiStore.getState().closeSessionInfo();
 	});
 
 	async function openPinned(): Promise<void> {

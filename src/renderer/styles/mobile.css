@@ -953,20 +953,6 @@ html[data-shell="phone"] .omp-run-name {
 	overflow-wrap: anywhere;
 }
 
-/* Stats: figure cards are 8 px × 12 px with an 18 px figure, two to a row at 8 px; a page caption is one line. */
-html[data-shell="phone"] .omp-metric-grid {
-	gap: var(--sc-space-2);
-}
-
-html[data-shell="phone"] .omp-metric-card {
-	gap: 0;
-	padding: var(--sc-space-2) var(--sc-space-3);
-}
-
-html[data-shell="phone"] [data-metric-value] {
-	font-size: var(--sc-font-xl);
-}
-
 /* Every other sidebar control is a flush 36 px box (a list row counts its whole row height). */
 
 /* `[data-input]` outranks sidebar.css's touch rule, which may load after this sheet. */
@@ -1166,10 +1152,6 @@ html[data-input="touch"] .keyboard-hint {
 
 html[data-input="touch"] .stats-table-cell {
 	padding-block: 0.75rem;
-}
-
-html[data-shell="phone"] .stats-section-nav {
-	flex-wrap: nowrap;
 }
 
 html[data-input="touch"] .composer-queue-entry {

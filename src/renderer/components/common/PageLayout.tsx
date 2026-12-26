@@ -10,13 +10,17 @@ export interface PageLayoutProps {
 	/** The page's Tabs (underline), rendered under the header. */
 	tabs?: ReactNode;
 	body?: "scroll" | "fill";
+	/** A dashboard's width: header, tabs and body share a wider cap instead of the body's reading one. */
+	wide?: boolean;
 	/** Accessible name of the body when it is the active tab's panel (role="tabpanel"). */
 	panelLabel?: string;
 	className?: string;
 	children: ReactNode;
 }
 
-const GUTTER = "px-6 min-[1280px]:px-10";
+// A phone's body has 16 px (mobile.css); its header lines up with it.
+const GUTTER = "px-4 sm:px-6 min-[1280px]:px-10";
+const WIDE = "w-full max-w-[120rem]";
 
 export function PageBand({
 	title,
@@ -49,13 +53,14 @@ export function PageLayout({
 	actions,
 	tabs,
 	body = "scroll",
+	wide = false,
 	panelLabel,
 	className,
 	children,
 }: PageLayoutProps) {
 	return (
 		<div className={cx("flex min-h-0 flex-1 flex-col bg-(--sc-surface-canvas)", className)}>
-			<div className={GUTTER}>
+			<div className={cx(GUTTER, wide && WIDE)}>
 				<PageBand title={title} count={count} meta={meta} actions={actions} />
 				{tabs && <div className="omp-page-tabs">{tabs}</div>}
 			</div>
@@ -65,7 +70,9 @@ export function PageLayout({
 				role={panelLabel ? "tabpanel" : undefined}
 			>
 				{body === "scroll" ? (
-					<div className={cx("omp-page-body w-full max-w-6xl py-6", GUTTER)}>{children}</div>
+					<div className={cx("omp-page-body", wide ? cx(WIDE, "py-3") : "w-full max-w-6xl py-6", GUTTER)}>
+						{children}
+					</div>
 				) : (
 					children
 				)}

@@ -9,15 +9,7 @@ import { compact } from "../../lib/chart";
 import { formatUsd } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { ProgressBar } from "../common";
-import {
-	RouteFrame,
-	type StatColumn,
-	type StatsRange,
-	StatsTitle,
-	StatTable,
-	speedColumn,
-	totalTokens,
-} from "./shared";
+import { Panel, RouteFrame, type StatColumn, type StatsRange, StatTable, speedColumn, totalTokens } from "./shared";
 
 /**
  * A stats folder made readable. Stock writes either a path (`/private-tmp/`)
@@ -48,7 +40,7 @@ export function ProjectsRoute({ range }: { range: StatsRange }) {
 				label: t("stats.col.project"),
 				render: row =>
 					row.folder ? (
-						<span className="font-mono break-all text-(--sc-text)" title={row.folder}>
+						<span className="block min-w-28 font-mono break-all text-(--sc-text)" title={row.folder}>
 							{projectLabel(row.folder)}
 						</span>
 					) : (
@@ -65,7 +57,7 @@ export function ProjectsRoute({ range }: { range: StatsRange }) {
 					const fraction = totalCost > 0 ? row.totalCost / totalCost : 0;
 					return (
 						<ProgressBar
-							className="w-28"
+							className="min-w-28"
 							color="var(--sc-accent)"
 							value={fraction}
 							valueText={`${(fraction * 100).toFixed(0)}%`}
@@ -80,8 +72,9 @@ export function ProjectsRoute({ range }: { range: StatsRange }) {
 
 	return (
 		<RouteFrame empty={rows.length === 0} query={query}>
-			<StatsTitle>{t("stats.projects.sectionTitle", { count: rows.length })}</StatsTitle>
-			<StatTable columns={columns} keyFor={row => row.folder} rows={rows} />
+			<Panel title={t("stats.projects.sectionTitle", { count: rows.length })}>
+				<StatTable columns={columns} keyFor={row => row.folder} rows={rows} />
+			</Panel>
 		</RouteFrame>
 	);
 }

@@ -173,7 +173,7 @@ export function SessionUsage({ chat, inFooter = false }: { chat: UsageChat; inFo
 					icon={<BarChart3 />}
 					onClick={() => {
 						setStatusOpen(false);
-						useUiStore.getState().openInsights("stats", "session");
+						useUiStore.getState().openInsights("stats");
 					}}
 					size="sm"
 					variant="ghost"

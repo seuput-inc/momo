@@ -10,10 +10,10 @@ import { useT } from "../../lib/i18n";
 import { Badge } from "../common";
 import {
 	modelColumn,
+	Panel,
 	RouteFrame,
 	type StatColumn,
 	type StatsRange,
-	StatsTitle,
 	StatTable,
 	stopReasonLabel,
 	useModelLabels,
@@ -40,7 +40,7 @@ export function ErrorsRoute({ range }: { range: StatsRange }) {
 				key: "message",
 				label: t("stats.errors.col.message"),
 				render: row => (
-					<span className="block max-w-[420px] break-words font-mono text-sc-2xs leading-snug text-(--sc-danger)">
+					<span className="block min-w-48 max-w-[72ch] break-words font-mono text-sc-2xs leading-snug text-(--sc-danger)">
 						{row.errorMessage ?? t("stats.errors.noMessage")}
 					</span>
 				),
@@ -57,8 +57,9 @@ export function ErrorsRoute({ range }: { range: StatsRange }) {
 
 	return (
 		<RouteFrame empty={rows.length === 0} query={query}>
-			<StatsTitle>{t("stats.errors.sectionTitle", { count: rows.length })}</StatsTitle>
-			<StatTable columns={columns} keyFor={row => `${row.id ?? row.entryId ?? row.timestamp}`} rows={rows} />
+			<Panel title={t("stats.errors.sectionTitle", { count: rows.length })}>
+				<StatTable columns={columns} keyFor={row => `${row.id ?? row.entryId ?? row.timestamp}`} rows={rows} />
+			</Panel>
 		</RouteFrame>
 	);
 }

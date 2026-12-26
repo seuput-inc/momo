@@ -1770,8 +1770,10 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			// No Linear or Jira account yet: their sources show the connect card.
 			case TRACKERS_COMMAND:
 				return { accounts: [], selected: { linear: null, jira: null } };
-			case IPC_COMMANDS.STATS_FETCH:
-				return statsAnswer((payload as IpcStatsFetchPayload).path);
+			case IPC_COMMANDS.STATS_FETCH: {
+				const { path, params } = payload as IpcStatsFetchPayload;
+				return statsAnswer(path, params);
+			}
 			case IPC_COMMANDS.FS_READ: {
 				const path = (payload as { path: string }).path;
 				const content = FILE_CONTENTS[path];

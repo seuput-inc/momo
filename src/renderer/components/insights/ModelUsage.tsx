@@ -1,5 +1,5 @@
 /**
- * Insights › This session › "Usage by model": how the session's tokens and cost
+ * Session info › "Usage by model": how the session's tokens and cost
  * split across models — the main agent's own usage (stock session stats) plus
  * every subagent's, grouped by the model it ran on. Renders nothing until a
  * subagent has run.
@@ -35,8 +35,8 @@ export function ModelUsage({ stats }: { stats: SessionStats }) {
 	const labels = compactModelLabels(rows.map(row => modelRefOf(row.model)));
 
 	return (
-		<section aria-labelledby="insights-model-usage" className="mt-8">
-			<SectionLabel className="mb-3" size="title">
+		<section aria-labelledby="insights-model-usage" className="mt-5">
+			<SectionLabel className="mb-2" size="title">
 				<span id="insights-model-usage">{t("modelUsage.title")}</span>
 			</SectionLabel>
 			<Card as="ul" className="divide-y divide-(--sc-line)" data-model-usage padding="none" radius="lg">

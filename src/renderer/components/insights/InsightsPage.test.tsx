@@ -1,7 +1,6 @@
 /**
- * Insights page: the explicit stats scope (This session vs All sessions)
- * driven by the ui store, the session figures from get_session_stats, the
- * disconnected empty state, and the Usage tab's no-quota state.
+ * Insights page: always every session (no scope to choose), its one toolbar with the paired computer's chip, and the
+ * Usage tab's accounts. One session's figures are SessionInfoSheet.test.tsx's.
  */
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -9,10 +8,13 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { SessionStats } from "../../../shared/rpc-types";
 import { useModelStore } from "../../stores/model";
+import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { flushTimeout as flush } from "../../test-support/clock";
-import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
+import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
 import { DAY, HOUR, ompEntry, overviewOf, usageWindow } from "../../test-support/usage-overview";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -144,170 +146,79 @@ function tab(label: string): TestElement | undefined {
 	);
 }
 
-async function click(target: TestElement): Promise<void> {
-	const event = new Event("click", { bubbles: true, cancelable: true });
-	await dispatch(target, event);
-	await flush();
-}
-
 afterEach(async () => {
 	await act(async () => root.unmount());
 	container.remove();
-	useUiStore.setState({ destination: "session", insightsTab: "stats", insightsStatsScope: "session" });
+	useUiStore.setState({ destination: "session", insightsTab: "stats" });
 	useSessionStore.getState().reset();
 	useModelStore.setState({ providers: [] });
 });
 
 describe("InsightsPage", () => {
-	it("shows this session's figures under the This session scope", async () => {
+	it("opens on every session with no scope to choose, whether or not a session is connected", async () => {
 		const omp = installOmp();
 		useSessionStore.getState().setStatus("ready", "/repo");
-		useSessionStore.setState({ sessionId: stats.sessionId });
-		useUiStore.getState().openInsights("stats", "session");
+		useUiStore.getState().openInsights("stats");
 		await mount();
-
-		expect(tab("This session")?.getAttribute("aria-selected")).toBe("true");
-		expect(omp.getSessionStats).toHaveBeenCalled();
-		expect(omp.getContextInspect).toHaveBeenCalledWith(false);
-		const text = document.body.textContent ?? "";
-		expect(text).toContain("58.2k");
-		expect(text).toContain("$0.06");
-		expect(text).toContain("acme/acme-opus-5");
-		expect(text).toContain("#0199aa00");
-		// Named like the sidebar row, not "Untitled session".
-		expect(document.querySelector("h2")?.textContent).toBe("Build the Tally app");
-	});
-
-	it.each([
-		[{ cost: 0, costKnown: false }, "—"],
-		[{ cost: 0, costKnown: true }, "$0"],
-		[{ cost: 2.82, costKnown: true, costPartial: true }, "~$2.82"],
-	])("shows %j consistently in the session overview and usage details", async (pricing, expected) => {
-		const omp = installOmp();
-		omp.getSessionStats.mockResolvedValue({ success: true, data: { ...stats, ...pricing } });
-		useSessionStore.getState().setStatus("ready", "/repo");
-		useSessionStore.setState({ sessionId: stats.sessionId });
-		useUiStore.getState().openInsights("stats", "session");
-		await mount();
-		const label = document.querySelector('.omp-metric-card [title="Cost"]');
-		expect(label?.parentElement?.querySelector("[data-metric-value]")?.textContent).toBe(expected);
-		const cost = [...document.querySelectorAll("dt")].find(node => node.textContent === "Cost");
-		expect(cost?.nextElementSibling?.textContent).toBe(expected);
-	});
-
-	it("shows premium requests only for a session that made some", async () => {
-		const omp = installOmp();
-		omp.getSessionStats.mockResolvedValue({
-			type: "response",
-			command: "get_session_stats",
-			success: true,
-			data: { ...stats, premiumRequests: 0 },
-		});
-		useSessionStore.getState().setStatus("ready", "/repo");
-		useSessionStore.setState({ sessionId: stats.sessionId });
-		useUiStore.getState().openInsights("stats", "session");
-		await mount();
-		expect(document.body.textContent).not.toContain("Premium requests");
-	});
-
-	it("shows the advisor's spend, calls and advisories with its share of the session's spend", async () => {
-		const omp = installOmp();
-		omp.getSessionStats.mockResolvedValue({
-			type: "response",
-			command: "get_session_stats",
-			success: true,
-			data: { ...stats, cost: 1.626 },
-		});
-		omp.getAdvisorStats.mockResolvedValue({
-			type: "response",
-			command: "get_advisor_stats",
-			success: true,
-			data: {
-				configured: true,
-				active: true,
-				subscription: false,
-				cost: 0.454,
-				calls: 7,
-				tokens: { input: 1000, output: 200, cacheRead: 5000, total: 6200 },
-				advisories: { total: 3, other: 0, blocker: 0, concern: 2, nit: 1 },
-				advisors: [{ name: "default", status: "running", model: "acme/acme-opus-5", calls: 7, cost: 0.454 }],
-			},
-		});
-		useSessionStore.getState().setStatus("ready", "/repo");
-		useSessionStore.setState({ sessionId: stats.sessionId });
-		useUiStore.getState().openInsights("stats", "session");
-		await mount();
-
-		const section = document.querySelector("[data-advisor-insights]");
-		expect(section).not.toBeNull();
-		const text = section?.textContent ?? "";
-		expect(text).toContain("Advisor");
-		expect(text).toContain("$0.45");
-		expect(text).toContain("21.8% of this session's spend");
-		expect(text).toContain("Model calls");
-		expect(text).toContain("Advisories");
-		expect(text).toContain("Concern 2 · Nit 1");
-
-		// A partial bill cannot establish the advisor's share of the whole session.
-		omp.getSessionStats.mockResolvedValue({ success: true, data: { ...stats, costPartial: true } });
-		await act(async () => useSessionStore.setState({ statsPulse: 1 }));
-		expect(section?.textContent).toContain("$0.45");
-		expect(section?.textContent).not.toContain("of this session's spend");
-	});
-
-	it("leaves the advisor section out when the advisor cannot be read or never ran", async () => {
-		const omp = installOmp();
-		useSessionStore.getState().setStatus("ready", "/repo");
-		useUiStore.getState().openInsights("stats", "session");
-		await mount();
-		expect(omp.getAdvisorStats).toHaveBeenCalled();
-		expect(document.querySelector("[data-advisor-insights]")).toBeNull();
-
-		omp.getAdvisorStats.mockResolvedValue({
-			type: "response",
-			command: "get_advisor_stats",
-			success: true,
-			data: {
-				configured: false,
-				active: false,
-				subscription: false,
-				cost: 0,
-				calls: 0,
-				tokens: { input: 0, output: 0, cacheRead: 0, total: 0 },
-				advisories: { total: 0, other: 0, blocker: 0, concern: 0, nit: 0 },
-				advisors: [],
-			},
-		});
-		await act(async () => root.unmount());
-		container.remove();
-		await mount();
-		expect(document.querySelector("[data-advisor-insights]")).toBeNull();
-	});
-
-	it("lets this session's columns shrink below their longest unbreakable value", async () => {
-		installOmp();
-		useSessionStore.getState().setStatus("ready", "/repo");
-		useUiStore.getState().openInsights("stats", "session");
-		await mount();
-
-		const heading = [...document.querySelectorAll("h3")].find(node => node.textContent === "Active context tokens");
-		// An implicit `auto` track grows to the widest min-content (a session id, a file path), so at
-		// 800px the whole page scrolled sideways; a minmax(0, 1fr) track keeps it in the column.
-		expect(heading?.closest("section")?.parentElement?.className).toContain("grid-cols-[minmax(0,1fr)]");
-	});
-
-	it("explains a missing session and switches scope to all sessions from the store", async () => {
-		installOmp();
-		useUiStore.getState().openInsights("stats", "session");
-		await mount();
-		expect(document.body.textContent).toContain("No session connected");
-
-		await click(tab("All sessions")!);
-		expect(useUiStore.getState().insightsStatsScope).toBe("all");
-		expect(document.body.textContent).toContain("Overview");
+		expect(tab("This session")).toBeUndefined();
+		expect(tab("All sessions")).toBeUndefined();
 		// One name per concept: the page tab is not named after the dashboard's first section.
 		expect(tab("Activity")?.getAttribute("aria-selected")).toBe("true");
 		expect(tab("Overview")?.closest("[data-stats-nav]")).not.toBeNull();
+		// The page never asks the attached session for its own figures.
+		expect(omp.getSessionStats).not.toHaveBeenCalled();
+		expect(omp.getContextInspect).not.toHaveBeenCalled();
+	});
+
+	it("keeps the ten sections and puts the view, the range and the sync in one toolbar", async () => {
+		installOmp();
+		await mount();
+		const labels = (selector: string) =>
+			[...document.querySelectorAll(`${selector} [role="tab"]`)].map(node => node.textContent?.trim());
+		expect(labels("[data-stats-nav]")).toEqual([
+			"Overview",
+			"Models",
+			"Providers",
+			"Tools",
+			"Costs",
+			"Errors",
+			"Frustration",
+			"Gain",
+			"Projects",
+			"Requests",
+		]);
+		expect(labels("[data-insights-toolbar]")).toEqual([
+			"Activity",
+			"Usage",
+			"1 hour",
+			"24 hours",
+			"7 days",
+			"30 days",
+			"90 days",
+			"All time",
+		]);
+		expect(document.querySelector("[data-insights-toolbar] [data-stats-sync]")?.textContent).toContain("Sync");
+	});
+
+	it("names a paired computer by its chip in the toolbar, not by a banner over the page", async () => {
+		installOmp();
+		const deviceId = "host-1";
+		const before = { tabs: useTabsStore.getState(), remote: useRemoteStore.getState() };
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId, name: "Work laptop", state: "online" }] },
+		} as never);
+		useTabsStore.setState({ tabs: [{ id: "tab-1", device: deviceId }], activeTabId: "tab-1" } as never);
+		setFocusedSessionRuntime("tab-1");
+		await mount();
+		expect(document.querySelector("[data-insights-toolbar] [data-device-chip]")?.textContent).toContain(
+			"Work laptop",
+		);
+		expect(document.body.textContent?.split("Work laptop")).toHaveLength(2);
+		await act(async () => {
+			useTabsStore.setState(before.tabs, true);
+			useRemoteStore.setState(before.remote, true);
+			setFocusedSessionRuntime(null);
+		});
 	});
 
 	it("lands the Usage tab on the core's overview of every registered account, loaded as its own chunk", async () => {

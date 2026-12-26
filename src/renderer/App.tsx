@@ -1012,7 +1012,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				return;
 			}
 			if (action === "open-context-report") {
-				ui.openInsights("stats", "session");
+				ui.openSessionInfo();
 				return;
 			}
 			if (action === "open-jobs") {
@@ -1020,7 +1020,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				return;
 			}
 			if (action === "open-stats") {
-				ui.openInsights("stats", "all");
+				ui.openInsights("stats");
 				return;
 			}
 			if (action === "open-feedback") {
@@ -1032,7 +1032,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				return;
 			}
 			if (action === "open-session-info") {
-				ui.openInsights("stats", "session");
+				ui.openSessionInfo();
 				return;
 			}
 			if (action === "open-share-session") {

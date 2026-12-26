@@ -1,6 +1,7 @@
 /**
- * What the bundled stats server answers on `stats:fetch` (Insights › Stats › All sessions): every path the ten
- * sections and the sync action read, in the wire shapes of `src/shared/stats-types.ts`.
+ * What the bundled stats server answers on `stats:fetch` (Insights › Activity): every path the ten
+ * sections and the sync action read, in the wire shapes of `src/shared/stats-types.ts`. `?stats=empty` answers every
+ * section with nothing counted yet.
  */
 import type {
 	AgentTypeRow,
@@ -75,6 +76,25 @@ const OVERVIEW: OverviewData = {
 	},
 	byAgentType,
 	timeSeries,
+};
+
+/** Stock answers `range=90d` with one point per day; the daily grid reads that range whatever the page shows. */
+const DAILY: OverviewData = {
+	...OVERVIEW,
+	timeSeries: Array.from({ length: 90 }, (_, index) => {
+		const day = new Date(NOW);
+		day.setHours(0, 0, 0, 0);
+		day.setDate(day.getDate() - (89 - index));
+		const quiet = index % 7 === 2 || index % 19 === 5;
+		const requests = quiet ? 0 : 40 + ((index * 37) % 180);
+		return {
+			timestamp: day.getTime(),
+			requests,
+			errors: requests % 6,
+			tokens: requests * 4_300,
+			cost: requests / 90,
+		};
+	}),
 };
 
 const byModel: ModelRow[] = MODELS.map(({ model, provider, share, tps }, index) => ({
@@ -362,14 +382,59 @@ const SYNC_BASELINE: LiveSyncStatus = {
 	error: null,
 };
 
+const NO_COUNTS = { savedTokens: 0, savedBytes: 0, hits: 0, outputBytes: 0, originalBytes: 0, reductionPercent: 0 };
+/** `?stats=empty`: each path's answer before any request was recorded. */
+const EMPTY: Record<string, unknown> = {
+	"/api/stats/overview": {
+		overall: {
+			totalRequests: 0,
+			successfulRequests: 0,
+			failedRequests: 0,
+			errorRate: 0,
+			totalInputTokens: 0,
+			totalOutputTokens: 0,
+			totalCacheReadTokens: 0,
+			totalCacheWriteTokens: 0,
+			cacheRate: 0,
+			totalCost: 0,
+			avgDuration: null,
+			avgTtft: null,
+			avgTokensPerSecond: null,
+		},
+		byAgentType: [],
+		timeSeries: [],
+	} satisfies OverviewData,
+	"/api/stats/model-dashboard": { byModel: [], modelSeries: [], modelPerformanceSeries: [] } satisfies ModelsData,
+	"/api/stats/costs": { costSeries: [] } satisfies CostsData,
+	"/api/stats/tools": { byTool: [], byToolModel: [], series: [] } satisfies ToolsData,
+	"/api/stats/providers": { providers: [], hourly: [], series: [] } satisfies ProvidersData,
+	"/api/stats/provider-windows": { windowInsights: [] } satisfies ProviderWindowsData,
+	"/api/stats/errors": [],
+	"/api/stats/folders": [],
+	"/api/stats/gain": {
+		overall: NO_COUNTS,
+		bySource: {},
+		timeSeries: [],
+		project: null,
+		projects: [],
+	} satisfies GainData,
+	"/api/stats/frustration": {
+		overall: { messages: 0, judged: 0, annoyed: 0, atAssistant: 0, angry: 0 },
+		byModel: [],
+	} satisfies FrustrationData,
+	"/api/stats/requests": { rows: [], total: 0, nextCursor: null, snapshotAt: NOW } satisfies RequestPage,
+};
+const IS_EMPTY = typeof location !== "undefined" && new URLSearchParams(location.search).get("stats") === "empty";
+
 /**
  * The reply for one `stats:fetch` path. `/api/sync` answers the status before the sync and `/api/status` the one
  * after it (a later `lastSyncedAt`), so Sync completes at once.
  */
-export function statsAnswer(path: string): unknown {
+export function statsAnswer(path: string, params?: Record<string, string>): unknown {
+	if (IS_EMPTY && Object.hasOwn(EMPTY, path)) return EMPTY[path];
 	switch (path) {
 		case "/api/stats/overview":
-			return OVERVIEW;
+			return params?.range === "90d" ? DAILY : OVERVIEW;
 		case "/api/stats/model-dashboard":
 			return MODELS_DATA;
 		case "/api/stats/costs":

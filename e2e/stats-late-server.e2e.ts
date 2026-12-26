@@ -86,7 +86,6 @@ test("a stats server that binds late fills the open stats page with no reload", 
 		await page.waitForFunction(() => window.omp?.rpc != null);
 		await openDestination(page, "insights");
 		const insights = page.locator('section[data-destination="insights"]');
-		await insights.getByRole("tab", { name: "All sessions", exact: true }).click();
 		// Down within seconds, not after the restart ladder gives up.
 		await expect(insights.getByText("The stats server isn't answering", { exact: true })).toBeVisible({
 			timeout: 20_000,

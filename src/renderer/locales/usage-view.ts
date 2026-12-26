@@ -1,6 +1,10 @@
 /** The registered accounts' usage: the status bar strip, the usage popover and Insights › Usage (`components/usage/*`). */
 
 export const usageViewEn = {
+	"usageView.summary.accounts": "Accounts",
+	"usageView.summary.fullest": "Fullest limit",
+	"usageView.summary.nextReset": "Next reset",
+	"usageView.summary.attention": "Need attention",
 	"usageView.label": "Usage",
 	"usageView.stripLabel": "Usage of every account",
 	"usageView.title": "Usage",
@@ -81,6 +85,10 @@ export const usageViewEn = {
 } as const;
 
 export const usageViewKo: Record<keyof typeof usageViewEn, string> = {
+	"usageView.summary.accounts": "계정",
+	"usageView.summary.fullest": "가장 많이 쓴 한도",
+	"usageView.summary.nextReset": "다음 초기화",
+	"usageView.summary.attention": "확인 필요",
 	"usageView.label": "사용",
 	"usageView.stripLabel": "모든 계정의 사용량",
 	"usageView.title": "사용량",

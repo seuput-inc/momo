@@ -1,5 +1,5 @@
 /**
- * Insights › Stats › This session: the attached session's numbers
+ * The session info sheet (SessionInfoSheet): the attached session's numbers
  * (get_session_stats — the native /session info) and its context window
  * (get_context_report). Whole-journal totals (`history`: pre-compaction and
  * sibling branches included) lead; the live-context figures follow. The
@@ -44,7 +44,7 @@ function FactList({ facts }: { facts: Fact[] }) {
 	return (
 		<Card as="dl" className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 			{facts.map(fact => (
-				<div className="flex items-baseline justify-between gap-4 px-4 py-2 text-sc-sm" key={fact.label}>
+				<div className="flex items-baseline justify-between gap-4 px-3 py-1.5 text-sc-sm" key={fact.label}>
 					<dt className="text-(--sc-text-muted)">{fact.label}</dt>
 					<dd
 						className={
@@ -64,14 +64,14 @@ function FactList({ facts }: { facts: Fact[] }) {
 
 function Columns({ children }: { children: ReactNode }) {
 	// minmax(0, 1fr): an implicit auto track would grow to the widest unbreakable value and scroll the page sideways.
-	return <div className="grid grid-cols-[minmax(0,1fr)] gap-x-6 gap-y-8 lg:grid-cols-2">{children}</div>;
+	return <div className="grid grid-cols-[minmax(0,1fr)] gap-y-5">{children}</div>;
 }
 
 function formatCredit(value: number): string {
 	return value.toLocaleString(uiLocale(), { maximumFractionDigits: 4 });
 }
 
-export function SessionInsights() {
+export default function SessionInsights({ onInspect }: { onInspect: () => void }) {
 	const tabRpc = useTabRpc();
 	const t = useT();
 	const ready = useSessionStore(s => s.status) === "ready";
@@ -82,6 +82,7 @@ export function SessionInsights() {
 	const statsPulse = useSessionStore(s => s.statsPulse);
 	const messageCount = useMessagesStore(s => s.messages.length);
 	const openInsights = useUiStore(s => s.openInsights);
+	const closeSessionInfo = useUiStore(s => s.closeSessionInfo);
 	const [stats, setStats] = useState<SessionStats | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -131,7 +132,14 @@ export function SessionInsights() {
 		return (
 			<EmptyState
 				actions={
-					<Button onClick={() => openInsights("stats", "all")} size="sm" variant="secondary">
+					<Button
+						onClick={() => {
+							closeSessionInfo();
+							openInsights("stats");
+						}}
+						size="sm"
+						variant="secondary"
+					>
 						{t("insights.session.viewAll")}
 					</Button>
 				}
@@ -198,7 +206,7 @@ export function SessionInsights() {
 				</Banner>
 			)}
 
-			<div className="mt-4">
+			<div className="mt-3">
 				<MetricGrid>
 					<MetricCard
 						label={t("usage.totalTokens")}
@@ -225,7 +233,7 @@ export function SessionInsights() {
 					)}
 				</MetricGrid>
 			</div>
-			{history && <p className="mt-3 text-sc-md text-(--sc-text-muted)">{t("sessionInfo.scope")}</p>}
+			{history && <p className="mt-2 text-sc-xs text-(--sc-text-muted)">{t("sessionInfo.scope")}</p>}
 
 			<ModelUsage stats={stats} />
 			<AdvisorInsights
@@ -233,15 +241,15 @@ export function SessionInsights() {
 				sessionCost={history?.cost ?? (stats.costKnown === false || stats.costPartial ? null : stats.cost)}
 			/>
 
-			<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
+			<SectionLabel className="mt-5 mb-2" size="title">
 				{t("sessionInfo.contextWindow")}
 			</SectionLabel>
-			<ContextBreakdown refreshKey={refreshKey} />
+			<ContextBreakdown onInspect={onInspect} refreshKey={refreshKey} />
 
-			<div className="mt-8">
+			<div className="mt-5">
 				<Columns>
 					<section>
-						<h3 className="mb-3 text-sc-md font-semibold text-(--sc-text)">{t("sessionInfo.section.tokens")}</h3>
+						<h3 className="mb-2 text-sc-md font-semibold text-(--sc-text)">{t("sessionInfo.section.tokens")}</h3>
 						<FactList
 							facts={[
 								{ label: t("sessionInfo.input"), value: formatTokens(stats.tokens.input) },
@@ -257,7 +265,7 @@ export function SessionInsights() {
 						/>
 					</section>
 					<section>
-						<h3 className="mb-3 text-sc-md font-semibold text-(--sc-text)">{t("sessionInfo.section.usage")}</h3>
+						<h3 className="mb-2 text-sc-md font-semibold text-(--sc-text)">{t("sessionInfo.section.usage")}</h3>
 						<FactList
 							facts={[
 								...(stats.premiumRequests > 0
@@ -283,14 +291,14 @@ export function SessionInsights() {
 					</section>
 					{routed.length > 0 && (
 						<section>
-							<h3 className="mb-3 text-sc-md font-semibold text-(--sc-text)">
+							<h3 className="mb-2 text-sc-md font-semibold text-(--sc-text)">
 								{t("sessionInfo.section.routedModels")}
 							</h3>
 							<FactList facts={routed.map(([id, count]) => ({ label: id, value: String(count) }))} />
 						</section>
 					)}
 					<section>
-						<h3 className="mb-3 text-sc-md font-semibold text-(--sc-text)">{t("sessionInfo.section.session")}</h3>
+						<h3 className="mb-2 text-sc-md font-semibold text-(--sc-text)">{t("sessionInfo.section.session")}</h3>
 						<FactList
 							facts={[
 								{ label: t("sessionInfo.sessionId"), value: stats.sessionId, mono: true },

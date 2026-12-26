@@ -6,6 +6,7 @@
  */
 import { useUiStore } from "../../stores/ui";
 import { BotDialogs } from "../bots/BotDialogs";
+import { SessionInfoSheet } from "../insights/SessionInfoSheet";
 import { RemoteFolderPickerHost } from "../remote/RemoteFolderPicker";
 import { ActiveToolsDialog } from "./ActiveToolsDialog";
 import { BranchPickerDialog } from "./BranchPickerDialog";
@@ -46,6 +47,7 @@ export function OnDemandDialogs() {
 			<CopySelectorDialog />
 			<ActiveToolsDialog />
 			<ShareSessionDialog />
+			<SessionInfoSheet />
 			<ForceToolDialog />
 			<HandoffDialog />
 			<BotDialogs />

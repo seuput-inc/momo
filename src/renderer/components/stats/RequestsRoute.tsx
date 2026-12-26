@@ -12,15 +12,15 @@ import { inlineFailure } from "../../lib/error-detail";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useFocusedTabDevice } from "../../stores/remote";
-import { Badge, Button, Card, ErrorDetail, Sheet, Spinner } from "../common";
+import { Badge, Button, Card, ErrorDetail, SectionLabel, Sheet, Spinner } from "../common";
 import { compactModelLabel, compactModelText } from "../settings/providers/provider-marks";
 import { projectLabel } from "./ProjectsRoute";
 import {
 	modelColumn,
+	Panel,
 	RouteFrame,
 	type StatColumn,
 	type StatsRange,
-	StatsTitle,
 	StatTable,
 	stopReasonLabel,
 	useModelLabels,
@@ -106,7 +106,9 @@ function RequestDetailBody({ row }: { row: RequestRow }) {
 					{row.errorMessage}
 				</div>
 			)}
-			<StatsTitle>{t("stats.requests.payload")}</StatsTitle>
+			<SectionLabel className="mb-2" size="title">
+				{t("stats.requests.payload")}
+			</SectionLabel>
 			{loading ? (
 				<div className="flex items-center gap-2 py-4">
 					<Spinner size="sm" />
@@ -186,48 +188,47 @@ export function RequestsRoute({ range }: { range: StatsRange }) {
 
 	return (
 		<RouteFrame empty={rows.length === 0} query={query}>
-			<StatsTitle>
-				{t("stats.requests.sectionTitle", { count: (data?.total ?? 0).toLocaleString(uiLocale()) })}
-			</StatsTitle>
-			<StatTable
-				columns={columns}
-				keyFor={row => `${row.id ?? row.entryId}-${row.timestamp}`}
-				onRowClick={setSelected}
-				rows={rows}
-			/>
-			<div className="mt-2 flex items-center justify-end">
-				<div className="flex items-center gap-1.5">
-					<Button
-						disabled={page === 0 || isLoading}
-						icon={<ChevronLeft className="size-(--sc-icon-sm)" />}
-						onClick={() => {
-							setSelected(null);
-							setCursors(previous => previous.slice(0, -1));
-						}}
-						size="sm"
-						variant="ghost"
-					>
-						{t("stats.requests.prev")}
-					</Button>
-					<span className="text-sc-2xs tabular-nums text-(--sc-text-muted)">
-						{t("stats.requests.page", { page: page + 1, pages })}
-					</span>
-					<Button
-						disabled={!data?.nextCursor || isLoading}
-						onClick={() => {
-							if (data?.nextCursor) {
+			<Panel title={t("stats.requests.sectionTitle", { count: (data?.total ?? 0).toLocaleString(uiLocale()) })}>
+				<StatTable
+					columns={columns}
+					keyFor={row => `${row.id ?? row.entryId}-${row.timestamp}`}
+					onRowClick={setSelected}
+					rows={rows}
+				/>
+				<div className="flex items-center justify-end border-t border-(--sc-line) px-2 py-1.5">
+					<div className="flex items-center gap-1.5">
+						<Button
+							disabled={page === 0 || isLoading}
+							icon={<ChevronLeft className="size-(--sc-icon-sm)" />}
+							onClick={() => {
 								setSelected(null);
-								setCursors(previous => [...previous, data.nextCursor]);
-							}
-						}}
-						size="sm"
-						trailingIcon={<ChevronRight className="size-(--sc-icon-sm)" />}
-						variant="ghost"
-					>
-						{t("stats.requests.next")}
-					</Button>
+								setCursors(previous => previous.slice(0, -1));
+							}}
+							size="sm"
+							variant="ghost"
+						>
+							{t("stats.requests.prev")}
+						</Button>
+						<span className="text-sc-2xs tabular-nums text-(--sc-text-muted)">
+							{t("stats.requests.page", { page: page + 1, pages })}
+						</span>
+						<Button
+							disabled={!data?.nextCursor || isLoading}
+							onClick={() => {
+								if (data?.nextCursor) {
+									setSelected(null);
+									setCursors(previous => [...previous, data.nextCursor]);
+								}
+							}}
+							size="sm"
+							trailingIcon={<ChevronRight className="size-(--sc-icon-sm)" />}
+							variant="ghost"
+						>
+							{t("stats.requests.next")}
+						</Button>
+					</div>
 				</div>
-			</div>
+			</Panel>
 			<RequestDetailSheet onClose={() => setSelected(null)} row={selected} />
 		</RouteFrame>
 	);

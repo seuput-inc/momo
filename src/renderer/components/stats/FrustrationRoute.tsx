@@ -10,7 +10,7 @@ import { useStats } from "../../hooks/use-stats";
 import { formatPercent, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { compactModelLabels, compactModelText, modelRefOf } from "../settings/providers/provider-marks";
-import { MetricCard, MetricGrid, RouteFrame, type StatColumn, type StatsRange, StatsTitle, StatTable } from "./shared";
+import { MetricCard, MetricGrid, Panel, RouteFrame, type StatColumn, type StatsRange, StatTable } from "./shared";
 
 function rate(part: number, whole: number): string {
 	return whole > 0 ? formatPercent((part / whole) * 100) : "—";
@@ -32,7 +32,7 @@ export function FrustrationRoute({ range }: { range: StatsRange }) {
 				label: t("stats.col.model"),
 				render: row => (
 					<span>
-						<span className="block font-medium text-(--sc-text)">{row.label}</span>
+						<span className="block font-medium whitespace-nowrap text-(--sc-text)">{row.label}</span>
 						{row.models.length > 1 && (
 							<span className="block text-sc-2xs text-(--sc-text-subtle)" title={row.models.join(", ")}>
 								{row.models
@@ -85,7 +85,7 @@ export function FrustrationRoute({ range }: { range: StatsRange }) {
 			{overall && (
 				<>
 					<MetricGrid>
-						<MetricCard label={t("stats.col.messages")} tone="accent" value={formatTokens(overall.messages)} />
+						<MetricCard label={t("stats.col.messages")} value={formatTokens(overall.messages)} />
 						<MetricCard
 							label={t("stats.frustration.annoyed")}
 							sub={formatTokens(overall.annoyed)}
@@ -103,14 +103,15 @@ export function FrustrationRoute({ range }: { range: StatsRange }) {
 							value={rate(overall.angry, overall.messages)}
 						/>
 					</MetricGrid>
-					<p className="mt-2 text-sc-2xs text-(--sc-text-subtle)">
-						{t("stats.frustration.judgedNote", {
-							judged: formatTokens(overall.judged),
-							messages: formatTokens(overall.messages),
-						})}
-					</p>
-					<StatsTitle>{t("stats.frustration.byModel")}</StatsTitle>
-					<StatTable columns={columns} keyFor={row => row.key} rows={rows} />
+					<Panel title={t("stats.frustration.byModel")}>
+						<StatTable columns={columns} keyFor={row => row.key} rows={rows} />
+						<p className="border-t border-(--sc-line) px-3 py-2 text-sc-xs text-(--sc-text-muted)">
+							{t("stats.frustration.judgedNote", {
+								judged: formatTokens(overall.judged),
+								messages: formatTokens(overall.messages),
+							})}
+						</p>
+					</Panel>
 				</>
 			)}
 		</RouteFrame>

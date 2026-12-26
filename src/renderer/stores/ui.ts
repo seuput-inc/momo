@@ -148,7 +148,6 @@ export const showsPanel = (state: Pick<UiStore, "destination" | "pageTab">): boo
 	state.destination === "session" || shownRoom(state) !== null;
 export type AgentsTab = "live" | "definitions" | "prs" | "github";
 export type InsightsTab = "stats" | "usage";
-export type InsightsStatsScope = "session" | "all";
 /** The all-sessions page's views: the lanes, one list by latest activity, and what each session holds. */
 export type BoardView = "board" | "inbox" | "resources";
 const AGENTS_TABS: readonly string[] = ["live", "definitions", "prs", "github"] satisfies AgentsTab[];
@@ -277,7 +276,8 @@ interface UiStore {
 	agentsTab: AgentsTab;
 	boardView: BoardView;
 	insightsTab: InsightsTab;
-	insightsStatsScope: InsightsStatsScope;
+	/** One session's own figures and context window, over whatever is on screen (Insights counts every session). */
+	sessionInfoOpen: boolean;
 	settingsTab: string;
 	benchmarkOpen: boolean;
 	/** The model setup assistant (Settings › Models, the advisor row, `/advisor on`). */
@@ -400,7 +400,9 @@ interface UiStore {
 	openAgents: (tab?: AgentsTab) => void;
 	/** The all-sessions page (board or inbox). */
 	openBoard: (view?: BoardView) => void;
-	openInsights: (tab?: InsightsTab, scope?: InsightsStatsScope) => void;
+	openInsights: (tab?: InsightsTab) => void;
+	openSessionInfo: () => void;
+	closeSessionInfo: () => void;
 	/** Settings page; without `tab` a cold open lands on the default section and a re-open keeps the current one. */
 	openSettings: (tab?: string) => void;
 	/** Switch the Settings page section (SettingsPage navigation; no destination change). */
@@ -624,7 +626,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	agentsTab: "live",
 	boardView: "board",
 	insightsTab: "stats",
-	insightsStatsScope: "session",
+	sessionInfoOpen: false,
 	settingsTab: DEFAULT_SETTINGS_TAB,
 	theme: readPrepaintThemeMode(),
 	fontSize: undefined,
@@ -779,14 +781,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 		transitionView(() => set(state => ({ destination: "agents", agentsTab: tab ?? state.agentsTab }))),
 	openBoard: view =>
 		transitionView(() => set(state => ({ destination: "board", boardView: view ?? state.boardView }))),
-	openInsights: (tab, scope) =>
-		transitionView(() =>
-			set(state => ({
-				destination: "insights",
-				insightsTab: tab ?? state.insightsTab,
-				insightsStatsScope: scope ?? state.insightsStatsScope,
-			})),
-		),
+	openInsights: tab =>
+		transitionView(() => set(state => ({ destination: "insights", insightsTab: tab ?? state.insightsTab }))),
+	openSessionInfo: () => set({ sessionInfoOpen: true }),
+	closeSessionInfo: () => set({ sessionInfoOpen: false }),
 	// Without an explicit target, a page that is already open stays on its
 	// section: ⌘, pressed again must not bounce the user back to the first one
 	// (and wipe the search they typed).

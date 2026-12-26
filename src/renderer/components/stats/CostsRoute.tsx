@@ -1,5 +1,5 @@
 /**
- * Costs: stacked daily cost line chart by provider + total card.
+ * Costs: what was spent in total, over time by provider, and each provider's share.
  */
 
 import { useMemo } from "react";
@@ -10,7 +10,18 @@ import type { CostsData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { ChartBox, MetricCard, MetricGrid, RouteFrame, SERIES_LINE, type StatsRange, yTickOptions } from "./shared";
+import {
+	ChartPanel,
+	MetricCard,
+	MetricGrid,
+	Panel,
+	RouteFrame,
+	SERIES_LINE,
+	ShareList,
+	type ShareRow,
+	type StatsRange,
+	yTickOptions,
+} from "./shared";
 
 export function CostsRoute({ range }: { range: StatsRange }) {
 	const t = useT();
@@ -21,13 +32,25 @@ export function CostsRoute({ range }: { range: StatsRange }) {
 
 	const series = data?.costSeries ?? [];
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
-	const { total, chart } = useMemo(() => {
+	const { total, shares, chart } = useMemo(() => {
 		const colors = chartColors();
 		const sum = series.reduce((acc, point) => acc + point.cost, 0);
 		const providers = [...new Set(series.map(point => point.provider))].sort();
 		const timestamps = [...new Set(series.map(point => point.timestamp))].sort((a, b) => a - b);
 		return {
 			total: sum,
+			shares: providers
+				.map((provider, index): ShareRow => {
+					const cost = series.reduce((acc, point) => (point.provider === provider ? acc + point.cost : acc), 0);
+					return {
+						key: provider,
+						name: provider,
+						value: cost,
+						text: formatUsd(cost),
+						color: colors[index % colors.length],
+					};
+				})
+				.sort((a, b) => b.value - a.value),
 			chart: {
 				labels: bucketLabels(timestamps, locale),
 				datasets: providers.map((provider, index) => ({
@@ -38,8 +61,9 @@ export function CostsRoute({ range }: { range: StatsRange }) {
 							.reduce((acc, point) => acc + point.cost, 0),
 					),
 					borderColor: colors[index % colors.length],
-					backgroundColor: withAlpha(colors[index % colors.length], 0.15),
-					fill: true,
+					backgroundColor: withAlpha(colors[index % colors.length], 0.25),
+					// Each band fills down to the one it is stacked on, so two never mix into a third colour.
+					fill: index === 0 ? "origin" : "-1",
 					stacked: true,
 					...SERIES_LINE,
 				})),
@@ -53,7 +77,7 @@ export function CostsRoute({ range }: { range: StatsRange }) {
 	return (
 		<RouteFrame empty={series.length === 0} query={query}>
 			<MetricGrid>
-				<MetricCard label={t("stats.costs.totalCost")} tone="accent" value={formatUsd(total)} />
+				<MetricCard label={t("stats.costs.totalCost")} value={formatUsd(total)} />
 				<MetricCard
 					label={t("stats.col.requests")}
 					value={series.reduce((acc, point) => acc + point.requests, 0).toLocaleString(uiLocale())}
@@ -67,9 +91,18 @@ export function CostsRoute({ range }: { range: StatsRange }) {
 					value={formatUsd(series.reduce((acc, point) => acc + point.costCacheRead + point.costCacheWrite, 0))}
 				/>
 			</MetricGrid>
-			<ChartBox height={280} title={t("stats.costs.dailyByProvider")}>
-				<Line data={chart} options={options} />
-			</ChartBox>
+			<div className="flex min-w-0 flex-wrap gap-3">
+				<ChartPanel
+					className="flex-[999_1_30rem] max-sm:basis-full"
+					height={240}
+					title={t("stats.costs.dailyByProvider")}
+				>
+					<Line data={chart} options={options} />
+				</ChartPanel>
+				<Panel className="flex-[1_1_22rem]" title={t("stats.costs.byProvider")}>
+					<ShareList rows={shares} total={total} />
+				</Panel>
+			</div>
 		</RouteFrame>
 	);
 }

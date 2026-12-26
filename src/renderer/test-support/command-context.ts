@@ -30,6 +30,7 @@ export function commandContext(
 		openModes: () => {},
 		openAgents: () => {},
 		openInsights: () => {},
+		openSessionInfo: () => {},
 		openImportDialog: () => {},
 		openProviderConfig: () => {},
 		focusDockCard: () => {},

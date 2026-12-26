@@ -566,13 +566,13 @@ for (const [language, theme] of [
 			}
 			await resize(app, 1440, 900);
 
-			// Stats: both scopes and every section tab.
+			// Stats: every section of the dashboard.
 			await openDestination(page, "insights");
 			const stats = page.locator('section[data-destination="insights"]');
 			await expect(stats).toBeVisible();
 			await page.waitForTimeout(600);
-			await rec.shoot("stats-session");
-			const tabs = stats.getByRole("tab");
+			await rec.shoot("stats");
+			const tabs = stats.locator("[data-stats-nav]").getByRole("tab");
 			for (let index = 0; index < (await tabs.count()); index++) {
 				await tabs.nth(index).click();
 				await page.waitForTimeout(600);
@@ -581,7 +581,7 @@ for (const [language, theme] of [
 			rec.notes.push(`stats text: ${(await stats.innerText()).slice(0, 400).replace(/\s+/g, " ")}`);
 			// Usage: stock's provider name and the limit windows in the UI language, never ids.
 			await stats.getByRole("tab", { name: language === "ko" ? "사용량" : "Usage", exact: true }).click();
-			const card = stats.locator("section").filter({ hasText: "work@example.com" }).first();
+			const card = stats.locator("[data-usage-card]").filter({ hasText: "work@example.com" }).first();
 			await expect(card.locator("h3")).toHaveText("Anthropic");
 			await expect(card).toContainText(language === "ko" ? "5시간 한도" : "5-hour limit");
 			await expect(card).toContainText(language === "ko" ? "주간 한도" : "Weekly limit");

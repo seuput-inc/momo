@@ -74,7 +74,7 @@ export function sessionCommands(t: (key: string) => string, startRename?: () => 
 			id: "insights",
 			label: t("sessionStatus.openInsights"),
 			icon: BarChart3,
-			onSelect: () => ui().openInsights("stats", "session"),
+			onSelect: () => ui().openInsights("stats"),
 		},
 	];
 }

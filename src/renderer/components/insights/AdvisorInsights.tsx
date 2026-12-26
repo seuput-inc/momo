@@ -1,5 +1,5 @@
 /**
- * Insights › This session › Advisor: what the second model reviewing the turns cost, how many model calls it made
+ * Session info › Advisor: what the second model reviewing the turns cost, how many model calls it made
  * and how many advisories it delivered, with its share of the session's spend. Left out while the advisor cannot be
  * read or never ran. Re-reads on the same trigger as the session figures (`refreshKey`).
  */
@@ -32,8 +32,8 @@ export function AdvisorInsights({
 		.join(" · ");
 
 	return (
-		<section aria-labelledby="insights-advisor" className="mt-8" data-advisor-insights>
-			<SectionLabel className="mb-3" size="title">
+		<section aria-labelledby="insights-advisor" className="mt-5" data-advisor-insights>
+			<SectionLabel className="mb-2" size="title">
 				<span id="insights-advisor">{t("insights.advisor.title")}</span>
 			</SectionLabel>
 			<MetricGrid>
