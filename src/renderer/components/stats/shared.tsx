@@ -12,6 +12,7 @@ import { cx, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { AsyncSection, Button, Card, EmptyState, ProgressBar, SectionLabel, SettingInfo } from "../common";
+import { ChartCanvas, type ChartCanvasProps } from "../common/ChartCanvas";
 import { ModelLabel } from "../settings/ModelLabel";
 import { compactModelLabels } from "../settings/providers/provider-marks";
 
@@ -225,23 +226,16 @@ export function PanelRow({ children }: { children: ReactNode }) {
 
 /** A chart's panel; `height` is the canvas height in px (charts need a fixed box). */
 export function ChartPanel({
-	title,
 	height = 200,
 	action,
 	className,
-	children,
-}: {
-	title: string;
-	height?: number;
-	action?: ReactNode;
-	className?: string;
-	children: ReactNode;
-}) {
+	...chart
+}: ChartCanvasProps & { height?: number; action?: ReactNode; className?: string }) {
 	return (
-		<Panel action={action} className={className} title={title}>
+		<Panel action={action} className={className} title={chart.title}>
 			<div className="px-3 pb-3">
 				<div className="relative w-full" style={{ height }}>
-					{children}
+					<ChartCanvas {...chart} />
 				</div>
 			</div>
 		</Panel>

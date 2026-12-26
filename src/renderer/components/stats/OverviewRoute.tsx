@@ -4,11 +4,9 @@
  */
 
 import { useContext, useMemo, useState } from "react";
-import { Line } from "react-chartjs-2";
-import { bucketLabels, chartTheme, compact, formatMs, useChartThemeKey, withAlpha } from "../../lib/chart";
-import "../../lib/chart";
 import type { AgentTypeRow, FolderRow, ModelsData, OverviewData, ToolsData } from "../../../shared/stats-types";
 import { useStats, useStatsList } from "../../hooks/use-stats";
+import { bucketLabels, chartTheme, compact, formatMs, useChartThemeKey, withAlpha } from "../../lib/chart";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { LinkButton, SkeletonRows, Tabs } from "../common";
@@ -155,9 +153,10 @@ export function OverviewRoute({ range }: { range: StatsRange }) {
 							className="flex-[999_1_30rem] max-sm:basis-full"
 							height={212}
 							title={t("stats.overview.activity")}
-						>
-							<Line data={activityChart} options={chartOptions} />
-						</ChartPanel>
+							data={activityChart}
+							options={chartOptions}
+							type="line"
+						/>
 						<DailyActivitySection />
 					</div>
 

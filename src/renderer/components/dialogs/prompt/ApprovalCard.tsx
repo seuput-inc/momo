@@ -12,6 +12,7 @@ import {
 import { cx, formatElapsed } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useNowTick } from "../../../lib/now-tick";
+import { approvalToolLabel } from "../../../lib/question-inbox";
 import type { ApprovalSelect } from "../../../stores/extension-ui";
 import { Badge, type BadgeVariant, Button, ChoiceList } from "../../common";
 import { PromptCard, TimeoutFooter } from "./PromptCard";
@@ -130,6 +131,7 @@ export function ApprovalCard({
 	const deny = () => onRespond({ value: APPROVE_DENY });
 	const offered = approvalChoices(request);
 	const session = offered?.session;
+	const sessionSubject = session ? approvalToolLabel(sessionApprovalSubject(session)) : "";
 	const choices = [
 		...(offered?.grants ?? []).map(grant => ({
 			key: grant.option,
@@ -142,9 +144,7 @@ export function ApprovalCard({
 			label: t(offered?.grants.length ? "approval.approveOnce" : "approval.approve"),
 			primary: true,
 		},
-		...(session
-			? [{ key: session, label: t("approval.approveSession", { subject: sessionApprovalSubject(session) }) }]
-			: []),
+		...(session ? [{ key: session, label: t("approval.approveSession", { subject: sessionSubject }) }] : []),
 		{ key: APPROVE_DENY, label: t("approval.deny"), tone: "danger" as const },
 	];
 	const choose = (key: string) => (key === APPROVE_DENY ? deny() : onRespond({ value: key }));
@@ -181,7 +181,9 @@ export function ApprovalCard({
 			<div className="mb-3 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)">
 				<div className="flex items-center gap-2 border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-3 py-1.5">
 					<Terminal aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
-					<span className="truncate font-mono text-sc-sm font-semibold text-(--sc-text)">{toolName}</span>
+					<span className="truncate font-mono text-sc-sm font-semibold text-(--sc-text)">
+						{approvalToolLabel(toolName)}
+					</span>
 				</div>
 				<div className="max-h-[30vh] overflow-y-auto px-3 py-2.5">
 					{body ? (

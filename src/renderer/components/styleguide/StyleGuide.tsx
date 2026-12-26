@@ -601,6 +601,8 @@ export default function StyleGuide() {
 			node?.style.setProperty("overflow", "visible");
 			node?.style.setProperty("height", "auto");
 		}
+		// The web harness also fixes the body, leaving samples below the viewport unreachable.
+		document.body.style.position = "static";
 		document.title = "Momo — style guide";
 	}, []);
 
@@ -1926,8 +1928,8 @@ export default function StyleGuide() {
 
 				<Section
 					id="a2ui"
-					intro="What an agent draws with the momo_a2ui tool: Badge, Progress, Stat, Table, Code and Callout beside Card, Tabs and Button, then a report of ImageCompare, KeyValue, Steps, Gallery, FileTree and Accordion."
-					title="A2UI system components"
+					intro="The release summary uses Badge, Progress, Stat, Table, Chart, Code and Callout alongside Card, Tabs and Button. The report uses ImageCompare, KeyValue, Steps, Gallery, FileTree and Accordion."
+					title="Chat components"
 				>
 					<div className="max-w-3xl" data-styleguide-a2ui>
 						<A2uiSurface messages={A2UI_SHOWCASE} onAction={() => {}} />

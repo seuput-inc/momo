@@ -26,8 +26,8 @@ for attribution.
 3. [MessageBubble](../../src/renderer/components/chat/MessageBubble.tsx) presents prompts and replies.
    [ExecutionGroup](../../src/renderer/components/chat/ExecutionGroup.tsx) owns the work summary and disclosure.
    The [work card design](../work-card-design.md) covers the timeline, compact actions and folded preview.
-4. A tool that supplies an A2UI view gets a conversation row of its own. Local prompt and bot surfaces share
-   the [A2UI catalog](a2ui.md). Their owners handle replies and actions. See the
+4. A `momo_ui` call gets a conversation row of its own. Local prompt and bot surfaces share
+   the [component catalog](a2ui.md). Their owners handle replies and actions. See the
    [component map](orca-chat-components-roadmap.md) for the renderer entry points.
 
 ## 3. Transcript behavior

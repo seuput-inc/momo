@@ -3,6 +3,7 @@
 use super::{
     ApprovalMode, SessionSpec, ToolExecutionResult, ToolSchema, TurnInput, is_read_only_tool,
 };
+use crate::agent::tools::{LEGACY_MOMO_UI, MOMO_UI};
 use crate::agent::user_mcp::{Capability, DirectMcp};
 use crate::agent::{effort::Role, permission_scope};
 use crate::relock::Relock;
@@ -50,7 +51,7 @@ impl Profile {
             "momo_report" => matches!(role, Worker | Review | FastHelper),
             "momo_find" | "momo_generate_image" | "momo_generate_sound" => true,
             "momo_recall" => role == FastHelper || self.stage == Stage::Recovery,
-            "momo_a2ui" => matches!(role, Coordinator | Chat),
+            MOMO_UI => matches!(role, Coordinator | Chat),
             "momo_skill" => role != FastHelper,
             "momo_memory" => role == Coordinator,
             "momo_item" => matches!(role, Coordinator | Worker | Review),
@@ -163,7 +164,8 @@ impl Toolset {
                 || input
                     .permission_scope
                     .is_some_and(|scope| !permission_scope::offers(scope, name))
-                || (name == "momo_a2ui"
+                || name == LEGACY_MOMO_UI
+                || (name == MOMO_UI
                     && matches!(profile.role, Role::Worker | Role::Review | Role::FastHelper))
             {
                 continue;
@@ -384,6 +386,7 @@ mod tests {
                 assert!(has(&tools.schemas, "momo_find"));
                 assert!(has(&tools.schemas, "momo_generate_image"));
                 assert!(has(&tools.schemas, "momo_generate_sound"));
+                assert!(has(&tools.schemas, "momo_ui"));
                 if stage == Stage::Start {
                     assert!(!has(&tools.schemas, "momo_room"));
                     let loader = tools.schemas.iter().find(|t| t.name == LOAD).unwrap();

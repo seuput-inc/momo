@@ -1,10 +1,12 @@
-# A2UI in Momo
+# Inline visuals with `momo_ui`
 
 **Shipped in v0.18.30.** Chat tools, prompt controls and bot cards share 34 component types. The owner of each surface decides where its input goes. The [original design and experiments](https://github.com/seuput-inc/momo/blob/v0.18.30/docs/design/a2ui.md) record the earlier implementation stages.
 
-## 1. How the agent emits A2UI
+## 1. Showing a card in chat
 
-Use `momo_a2ui` for an inline visual or structured interaction. The [native GUI tool route](../../native/momo/crates/agentctl/src/agentctl/service/gui_tools.rs) serves Claude Code, Codex, Antigravity and Direct API. It checks the caller and any turn restrictions even when session control is disabled. The [OMP extension](../../resources/gui-bridge/modes/a2ui.ts) registers `a2ui` for the main agent. The [tool contracts](../../resources/gui-bridge/modes/a2ui-contracts.ts) recognize both names and MCP dispatcher envelopes.
+Use `momo_ui` for an inline visual or structured interaction. In a reply, describe the chart, form or other result. If the tool name matters, use only `momo_ui`. Keep internal protocol names out of replies.
+
+The [native GUI tool route](../../native/momo/crates/agentctl/src/agentctl/service/gui_tools.rs) serves Claude Code, Codex, Antigravity and Direct API. It checks the caller and any turn restrictions even when session control is disabled. The [OMP extension](../../resources/gui-bridge/modes/a2ui.ts) registers the same name for the main agent. Native dispatch still accepts the earlier name. The [tool contracts](../../resources/gui-bridge/modes/a2ui-contracts.ts) recognize earlier calls and MCP dispatcher envelopes so saved cards still work.
 
 A call has one ordered `messages` array. Each envelope carries `version: "1.0"` and one operation. Create a surface with a fresh ID and Momo's catalog ID, supply the components as a flat list rooted at `root`, then update the data model as needed. Children refer to component IDs. Bind values with `@path` or use the catalog's local `@call` functions. For example, this display-only call returns immediately.
 
@@ -35,7 +37,11 @@ Send multiple surfaces together in the same call. Sibling calls in one assistant
 
 ## 2. The renderer
 
-[The catalog](../../resources/gui-bridge/modes/a2ui-catalog.json) defines the protocol and properties. [The renderer catalog](../../src/renderer/lib/a2ui/catalog.ts) binds functions from `@a2ui/web_core` 0.17.0. [NodeView](../../src/renderer/lib/a2ui/views/NodeView.tsx) maps each type to a Momo view. Unknown types render a muted unsupported-component line. The [bundle check](../../scripts/check-main-bundle.ts) requires the engine and excludes Lit.
+[The catalog](../../resources/gui-bridge/modes/a2ui-catalog.json) defines the protocol and properties. [The renderer catalog](../../src/renderer/lib/a2ui/catalog.ts) binds functions from `@a2ui/web_core` 0.19.1. Its wire schemas delegate catalog lookup to the host, so [the generator](../../scripts/gen-a2ui-schema.ts) binds the same component and function schemas for both tool validators. [NodeView](../../src/renderer/lib/a2ui/views/NodeView.tsx) maps each type to a Momo view. Unknown types render a muted unsupported-component line. The [bundle check](../../scripts/check-main-bundle.ts) requires the engine and excludes Lit.
+
+Both tools enforce the v1.0 Unicode identifier pattern for component IDs and child references. OMP versions before 19.8.9 compile schema patterns without the Unicode flag, so the bridge applies this pattern itself and passes the remaining constraints to OMP.
+
+Numeric text fields store strings. The renderer uses the engine's runtime-only `withStringValue` adapter for `numeric`, `formatNumber`, `formatCurrency` and `pluralize` so edits update live without relaxing the wire schema. A `length` check counts the selections in an array.
 
 ### Momo's catalog
 
@@ -86,6 +92,7 @@ The action identifies the surface, source component, event name and context. Set
 
 ## 4. Security
 
+- Streaming can reach the renderer before the tool validates the complete call. The renderer applies the [message byte limit](../../resources/gui-bridge/modes/a2ui-limits.ts) to each new envelope before schema validation, including on replay.
 - The [bridge validator](../../resources/gui-bridge/modes/a2ui-core.ts) and [Rust validator](../../native/momo/crates/agentctl/src/agentctl/service/a2ui.rs) constrain messages and data models to 256 KiB each, surfaces to 200 components and depth 20, and answers to 65,536 characters. Chart series count is 1–8. Tables accept 1–12 columns and up to 200 literal rows. A Gallery holds 1–24 pictures, an Accordion 1–20 sections, KeyValue 1–60 facts, Steps 1–50 steps and FileTree 1–300 files. `Stat.trend` takes 2–120 numbers.
 - Reject unsafe property paths and calls to arbitrary renderer or agent functions. Use the catalog's HTTP(S) handler for `openUrl`. Image URLs are literal, in `Gallery` and `ImageCompare` too. `ImageCompare` refuses web addresses, which are never loaded. There is no password field. Keep secrets out of the data model.
 - [File and Media path checks](../../resources/gui-bridge/modes/a2ui-rich-contracts.ts) reject remote and parent paths after one decode. Check again on replay. Resolve files on the session host with workspace permissions. Diagrams use the chat's isolated Mermaid and SVG views. A diff accepts a before/after pair or one unified patch in `patch` or `diff`. Its path labels the comparison.

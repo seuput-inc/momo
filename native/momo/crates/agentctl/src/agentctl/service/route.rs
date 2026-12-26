@@ -123,7 +123,7 @@ impl AgentControl {
         if !matches!(ask.request.method.as_str(), "ask" | "form") || is_agent_card(&ask) {
             return None;
         }
-        // An A2UI card is no question to pass on: its marker form only holds the `a2ui` call open while the card in
+        // An A2UI card is no question to pass on: its marker form only holds the `momo_ui` call open while the card in
         // that session's own chat waits for a button, which a bot's text answer cannot press. It stays with the owner.
         if ask.request.method == "form"
             && ask

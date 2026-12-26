@@ -73,7 +73,6 @@ function EntryNotes({
 	const state = stateWord(entry, t, off);
 	return (
 		<>
-			{isActive && <Badge>{t("accounts.rotation.active")}</Badge>}
 			{entry.cooldownUntilMs !== undefined && entry.cooldownUntilMs > now && (
 				<Badge variant="warning">
 					{t("accounts.rotation.cooldown", { time: new Date(entry.cooldownUntilMs).toLocaleString(uiLocale()) })}
@@ -96,7 +95,7 @@ function EntryNotes({
 	);
 }
 
-/** Beside the account's name: in use here, limited until, usage off, a failed read, the account rotation takes next. */
+/** Shows usage warnings, disabled usage and the next account in the rotation beside the account name. */
 export function AccountUsageNotes(props: AccountUsageProps) {
 	const t = useT();
 	const { own, off, now, activeHere } = useAccountUsage(props);

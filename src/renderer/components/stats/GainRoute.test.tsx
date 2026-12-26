@@ -9,7 +9,7 @@ import { I18nProvider } from "../../lib/i18n";
 import { en } from "../../locales/en";
 import { GainRoute } from "./GainRoute";
 
-vi.mock("react-chartjs-2", () => ({ Bar: () => null }));
+vi.mock("../common/ChartCanvas", () => ({ ChartCanvas: () => null }));
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {

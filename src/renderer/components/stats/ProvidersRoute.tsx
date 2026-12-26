@@ -4,11 +4,9 @@
  */
 
 import { useMemo } from "react";
-import { Bar } from "react-chartjs-2";
-import { chartColors, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
-import "../../lib/chart";
 import type { ProviderRow, ProvidersData, ProviderWindowsData, WindowInsight } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { chartColors, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
 import { formatUsd } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import {
@@ -131,9 +129,7 @@ export function ProvidersRoute({ range }: { range: StatsRange }) {
 				<Panel title={t("stats.providers.tokenShare")}>
 					<ShareList rows={shares} total={sumOf(shares)} />
 				</Panel>
-				<ChartPanel title={t("stats.providers.peakBurn")}>
-					<Bar data={hourly} options={hourlyOptions} />
-				</ChartPanel>
+				<ChartPanel title={t("stats.providers.peakBurn")} data={hourly} options={hourlyOptions} type="bar" />
 			</PanelRow>
 			<Panel title={t("stats.providers")}>
 				<StatTable columns={columns} keyFor={row => row.provider} rows={providers} />

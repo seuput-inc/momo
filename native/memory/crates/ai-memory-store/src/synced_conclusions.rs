@@ -581,13 +581,18 @@ mod tests {
     fn prepare_scrubs_before_it_cuts() {
         let secret = format!("sk-{}", "a".repeat(40));
         let mut item = incoming("one");
-        item.body = format!(
-            "{}{secret}",
-            "x".repeat(SYNCED_CONCLUSION_BODY_MAX_BYTES - 10)
-        );
-        let batch = SyncedConclusionBatch::prepare("mac", vec![item], &Sanitizer::builtin())
-            .expect("valid");
+        // Separate the key from the padding so the byte cap cuts through a recognized key.
+        let prefix = format!("{} ", "x".repeat(SYNCED_CONCLUSION_BODY_MAX_BYTES - 11));
+        item.body = format!("{prefix}{secret}");
+        let sanitizer = Sanitizer::builtin();
+        let scrubbed = sanitizer.scrub(&item.body);
+        assert_eq!(scrubbed, format!("{prefix}[REDACTED:api_key]"));
+        let batch = SyncedConclusionBatch::prepare("mac", vec![item], &sanitizer).expect("valid");
         let body = &batch.items[0].body;
+        assert_eq!(
+            body,
+            &truncate_utf8_bytes(&scrubbed, SYNCED_CONCLUSION_BODY_MAX_BYTES)
+        );
         assert!(
             body.len() <= SYNCED_CONCLUSION_BODY_MAX_BYTES,
             "{}",

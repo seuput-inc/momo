@@ -67,7 +67,7 @@ const CLAUDE_ENV_REMOVE: &[&str] = &["CLAUDECODE"];
 const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Default idle bound while a Claude Code tool call (e.g. Bash build/tests) or its compaction is actively running.
 pub const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
-/// Claude Code's own bound on one MCP tool call (milliseconds). Its default ends an interactive `momo_a2ui` card's call
+/// Claude Code's own bound on one MCP tool call (milliseconds). Its default ends an interactive `momo_ui` card's call
 /// while the person is still reading it; Momo sets an hour unless the person set their own.
 const MCP_TOOL_TIMEOUT_ENV: &str = "MCP_TOOL_TIMEOUT";
 const DEFAULT_MCP_TOOL_TIMEOUT_MS: u64 = 3_600_000;
@@ -469,7 +469,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                     runtime.liveness.touch();
                     continue;
                 }
-                // An interactive `momo_a2ui` card waits on the person: their reading time is no stalled stream, and
+                // An interactive `momo_ui` card waits on the person: their reading time is no stalled stream, and
                 // ending the process would drop the card they are filling in. Claude Code's `MCP_TOOL_TIMEOUT` bounds it.
                 if parser.waits_on_person() {
                     runtime.liveness.touch();
@@ -3190,7 +3190,7 @@ cat >/dev/null
         assert!(!turn.process_left);
     }
 
-    /// #391: an interactive `momo_a2ui` card holds its MCP call open until the person answers. That wait outlasts the
+    /// #391: an interactive `momo_ui` card holds its MCP call open until the person answers. That wait outlasts the
     /// tool bound here, yet it is the person's, not a stalled stream: the turn waits for the card's result and goes on.
     /// Claude Code is given an hour for one MCP call (`MCP_TOOL_TIMEOUT`) when nothing set its own.
     #[cfg(unix)]
@@ -3198,7 +3198,7 @@ cat >/dev/null
     async fn an_a2ui_card_waiting_on_the_person_is_never_ended_by_the_tool_bound() {
         let turn = run_fake_claude_turn(
             "tab-claude-a2ui-wait",
-            "echo '{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"mcp__momo__momo_a2ui\",\"input\":{}}]}}'\n\
+            "echo '{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"mcp__momo__momo_ui\",\"input\":{}}]}}'\n\
              sleep 1.5\n\
              echo '{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"pressed\"}]}}'\n\
              echo \"{\\\"type\\\":\\\"assistant\\\",\\\"message\\\":{\\\"id\\\":\\\"m2\\\",\\\"role\\\":\\\"assistant\\\",\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"answered mcp=$MCP_TOOL_TIMEOUT\\\"}]}}\"\n\

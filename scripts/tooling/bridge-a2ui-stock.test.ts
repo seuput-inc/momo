@@ -11,7 +11,7 @@ import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp, runStock, stockSource
 import { removeWhenFree } from "./test-folders";
 
 /**
- * The `a2ui` tool on the installed stock omp (docs/design/a2ui.md §8, unit 1's first tests):
+ * The `momo_ui` tool on the installed stock omp (docs/design/a2ui.md §8, unit 1's first tests):
  * - stock's JSON-Schema validator over the merged A2UI schema, with the core's own rules, agrees with every one of
  *   A2UI's own v1.0 test cases (src/shared/a2ui-spec-cases.json) and terminates on its recursive refs;
  * - with the real bridge and a scripted OpenAI-compatible provider on loopback (no credentials, no model spend): the main
@@ -44,6 +44,32 @@ describe.skipIf(!stockSource("pi-ai", "utils/schema/json-schema-validator.ts"))(
 			expect(verdicts.total).toBe(106);
 			expect(verdicts.disagree).toEqual([]);
 			expect(verdicts.example).toEqual([]);
+		});
+
+		it("checks nested function arguments against Momo's catalog while keeping @index and Unicode ids", () => {
+			const validator = stockSource("pi-ai", "utils/schema/json-schema-validator.ts");
+			const results = runStock<Record<string, boolean>>(`
+			import { checkA2uiMessages } from ${JSON.stringify(resolve("resources/gui-bridge/modes/a2ui-core.ts"))};
+			import { validateJsonSchemaValue } from ${JSON.stringify(validator)};
+			const valid = component => checkA2uiMessages([{
+				version: "1.0", updateComponents: { surfaceId: "s", components: [{ id: "금액", ...component }] },
+			}], validateJsonSchemaValue).length === 0;
+			const amount = args => ({ component: "Text", text: { "@call": "formatCurrency", args } });
+			console.log(JSON.stringify({
+				index: valid(amount({ value: { "@call": "@index" }, currency: "KRW" })),
+				stringLiteral: valid(amount({ value: "12", currency: "USD" })),
+				noCurrency: valid(amount({ value: 10 })),
+				noText: valid({ component: "Text" }),
+				unknown: valid({ component: "Video", url: "clip.mp4" }),
+			}));
+		`);
+			expect(results).toEqual({
+				index: true,
+				stringLiteral: false,
+				noCurrency: false,
+				noText: false,
+				unknown: false,
+			});
 		});
 
 		it("take Momo's display components and refuse what their schema does not allow", () => {
@@ -201,6 +227,7 @@ type Step = { text: string } | ToolStep;
 
 interface ProviderRequest {
 	tools: string[];
+	uiTool?: string;
 	toolResults: string[];
 }
 
@@ -243,7 +270,7 @@ function textOf(content: unknown): string {
 	return "";
 }
 
-/** Each user prompt names the a2ui call to make; after its result the model ends the turn with "done". */
+/** Each user prompt names the momo_ui call to make; after its result the model ends the turn with "done". */
 async function startProvider(calls: Record<string, ToolStep>) {
 	const requests: ProviderRequest[] = [];
 	const server = http.createServer((req, res) => {
@@ -267,6 +294,7 @@ async function startProvider(calls: Record<string, ToolStep>) {
 			);
 			requests.push({
 				tools,
+				uiTool: JSON.stringify(parsed.tools?.find(tool => tool.function?.name === "momo_ui")),
 				toolResults: parsed.messages.filter(m => m.role === "tool").map(m => textOf(m.content)),
 			});
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -293,11 +321,12 @@ afterAll(async () => {
 	for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-async function startOmp(providerUrl: string) {
+async function startOmp(providerUrl: string, config?: string) {
 	const isolated = mkdtempSync(join(tmpdir(), "momo-a2ui-"));
 	chmodSync(isolated, 0o700);
 	const agentDir = join(isolated, "agent");
 	mkdirSync(agentDir, { recursive: true });
+	if (config) writeFileSync(join(agentDir, "config.yml"), config);
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "momo-a2ui-cwd-")));
 	writeFileSync(
 		join(agentDir, "models.yml"),
@@ -445,21 +474,21 @@ function surface(surfaceId: string, withButton: boolean) {
 }
 
 const CALLS: Record<string, ToolStep> = {
-	show: { tool: "a2ui", args: { messages: [surface("info", false)] } },
-	ask: { tool: "a2ui", args: { messages: [surface("ship_1", true)] } },
-	dismiss: { tool: "a2ui", args: { messages: [surface("ship_2", true)] } },
+	show: { tool: "momo_ui", args: { messages: [surface("info", false)] } },
+	ask: { tool: "momo_ui", args: { messages: [surface("ship_1", true)] } },
+	dismiss: { tool: "momo_ui", args: { messages: [surface("ship_2", true)] } },
 	stale: {
-		tool: "a2ui",
+		tool: "momo_ui",
 		args: { messages: [{ version: "1.0", updateDataModel: { surfaceId: "ship_1", path: "/how", value: "slow" } }] },
 	},
-	stop: { tool: "a2ui", args: { messages: [surface("ship_3", true)] } },
+	stop: { tool: "momo_ui", args: { messages: [surface("ship_3", true)] } },
 };
 
 const isFormRequest = (frame: Frame) => frame.type === "extension_ui_request" && frame.method === "form";
 const toolEnd = (frame: Frame) => frame.type === "tool_execution_end";
 const turnEnd = (frame: Frame) => frame.type === "agent_end";
 
-describe.skipIf(!existsSync(omp))("the a2ui tool on stock omp", () => {
+describe.skipIf(!existsSync(omp))("the momo_ui tool on stock omp", () => {
 	it("is offered to the main agent, shows at once, waits for the person, and ends on an answer, a dismissal or Stop", async () => {
 		const provider = await startProvider(CALLS);
 		cleanups.push(() => provider.close());
@@ -468,7 +497,9 @@ describe.skipIf(!existsSync(omp))("the a2ui tool on stock omp", () => {
 		// Display only: no form request, the result says it was shown.
 		harness.prompt("a2ui-case show");
 		const shown = await harness.waitFrame(turnEnd);
-		expect(provider.requests[0].tools).toContain("a2ui");
+		const names = provider.requests[0].tools.filter(name => ["momo_ui", "momo_a2ui", "a2ui"].includes(name));
+		expect(names).toEqual(["momo_ui"]);
+		expect(provider.requests[0].uiTool).not.toMatch(/a2ui/i);
 		expect(harness.frames.slice(0, shown.index).some(isFormRequest)).toBe(false);
 		expect(provider.requests.at(-1)?.toolResults.at(-1)).toContain("Shown to the person: info");
 
@@ -481,7 +512,7 @@ describe.skipIf(!existsSync(omp))("the a2ui tool on stock omp", () => {
 			frame => frame.type === "tool_execution_start" && frame.toolCallId === callId,
 			shown.index + 1,
 		);
-		expect(started.frame.toolName).toBe("a2ui");
+		expect(started.frame.toolName).toBe("momo_ui");
 		const action = {
 			name: "ship",
 			surfaceId: "ship_1",
@@ -515,6 +546,7 @@ describe.skipIf(!existsSync(omp))("the a2ui tool on stock omp", () => {
 			result: { details: { errors: [{ code: "INTEGRITY_ERROR", surfaceId: "ship_1" }] } },
 		});
 		const afterStale = await harness.waitFrame(turnEnd, refused.index + 1);
+		expect(provider.requests.at(-1)?.toolResults.at(-1)).toContain("call momo_ui again");
 		expect(harness.frames.slice(afterDismiss.index + 1, afterStale.index).some(isFormRequest)).toBe(false);
 
 		// Stop while it waits: stock withdraws the request and the call ends as an error without details.
@@ -531,4 +563,14 @@ describe.skipIf(!existsSync(omp))("the a2ui tool on stock omp", () => {
 			waiting.index + 1,
 		);
 	}, 180_000);
+
+	it("keeps the person's existing deny policy after the rename", async () => {
+		const provider = await startProvider(CALLS);
+		cleanups.push(() => provider.close());
+		const harness = await startOmp(provider.url, "tools:\n  approval:\n    a2ui: deny\n");
+		harness.prompt("a2ui-case show");
+		await harness.waitFrame(turnEnd);
+		expect(provider.requests[0].tools).toContain("momo_ui");
+		expect(provider.requests.at(-1)?.toolResults.at(-1)).toContain("blocked by user policy");
+	}, 120_000);
 });

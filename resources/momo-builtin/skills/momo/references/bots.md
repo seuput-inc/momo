@@ -57,7 +57,7 @@ To reach its current worker from the assigning board, send `momo_session_send {"
 
 While every linked session waits for a usage limit the item says until when. Activity shows each linked session's done or blocked report. Your owner reads the board and answers its questions but cannot edit, move, snooze or close an item: keep every item current yourself, stale ones included. An edit from an older paired Momo arrives as a quiet note.
 
-To show a before/after change or compare two pictures, use one `ImageCompare` slider in `momo_a2ui`, never two `Image`s in a row.
+Use `momo_ui` to show a chart, form or comparison in chat. Describe the result to the owner. If you name the tool, say `momo_ui`. Never mention internal protocol names. Compare two pictures in one `ImageCompare` slider, never two `Image`s in a row.
 
 ## `momo_room` (a bot's chat only)
 

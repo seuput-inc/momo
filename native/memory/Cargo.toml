@@ -62,7 +62,7 @@ ai-memory-test-support = { path = "crates/ai-memory-test-support", version = "3.
 fluent-bundle = "0.16"
 unic-langid = "0.9"
 fluent-syntax = "0.12"
-askama = { version = "0.12", default-features = false, features = ["humansize", "num-traits", "urlencode"] }
+askama = { version = "0.12", default-features = false }
 
 # Error handling.
 anyhow = "1"
@@ -107,7 +107,7 @@ clap_complete = "4"
 # and only styles text, it cannot read arrow keys. crossterm is the portable
 # option that keeps one code path across Linux, macOS, and Windows consoles
 # instead of a `#[cfg]` split over termios and the Win32 console API.
-crossterm = "0.29"
+crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "windows"] }
 # Terminal tables need display-cell widths: byte and scalar counts both
 # misalign names containing accented or double-width characters.
 unicode-width = "0.2"
@@ -125,7 +125,8 @@ base64 = "0.22"
 
 # Storage.
 rusqlite = { version = "0.41", features = ["bundled", "backup", "fallible_uint"] }
-refinery = { version = "0.10", features = ["rusqlite"] }
+# The store runs embedded migrations on its SQLite connection, without a TOML config.
+refinery = { version = "0.10", default-features = false, features = ["rusqlite"] }
 sha2 = "0.10"
 # Argon2id PHC for human passwords. Tokens stay SHA-256+pepper (hot-path
 # unique lookup); the slow KDF is reserved for the password class.
@@ -135,7 +136,8 @@ parking_lot = "0.12"
 # Filesystem watcher + process inspection.
 notify = "8"
 notify-debouncer-full = "0.6"
-sysinfo = "0.32"
+# Process checks and the host name only. Keep these short probes off Rayon's thread pool.
+sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 fs2 = "0.4"
 libc = "0.2"
 

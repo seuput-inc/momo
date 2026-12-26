@@ -1,10 +1,10 @@
 /**
- * A2UI's pure rules (docs/design/a2ui.md §1, §4): what the `a2ui` tool accepts. The schema check is stock's JSON-Schema
+ * A2UI's pure rules (docs/design/a2ui.md §1, §4): what the `momo_ui` tool accepts. The schema check is stock's JSON-Schema
  * validator over the merged v1.0 schema (`a2ui-schema.json`, scripts/gen-a2ui-schema.ts), injected so this file stays
  * free of omp. On top of it, what the schema cannot say or stock does not enforce:
  * - stock treats `unevaluatedProperties` as permissive, so unknown component properties and unknown function-call keys
  *   and arguments are refused here (the renderer's web_core would refuse them, and the person would see a broken card);
- * - stock compiles `\p{…}` patterns without the `u` flag, so metadata extension keys and component ids (UAX #31) are
+ * - stock before 19.8.9 compiles `\p{…}` patterns without the `u` flag, so metadata extension keys and component ids (UAX #31) are
  *   checked here;
  * - the state rules: one `root`, every child reference resolves, no cycles, surface ids unique in the session, a surface
  *   changes only in the turn that created it, and the size caps;
@@ -15,16 +15,19 @@
 import catalog from "./a2ui-catalog.json";
 import {
 	A2UI_CATALOG_ID,
+	A2UI_TOOL,
 	A2UI_USE_HINT,
 	type A2uiAction,
 	type A2uiError,
 	type A2uiToolDetails,
+	a2uiToolArgs,
 } from "./a2ui-contracts";
+import { A2UI_LIMITS, A2UI_SIZE_MESSAGE, exceedsByteLimit } from "./a2ui-limits";
 import { MODEL3D_URL_MESSAGE, model3dFormat } from "./a2ui-model3d-contracts";
 import { a2uiLocalPath, IMAGE_COMPARE_MESSAGE, isComparableImage } from "./a2ui-rich-contracts";
-import schema from "./a2ui-schema.json";
+import wireSchema from "./a2ui-schema.json";
 
-export { A2UI_USE_HINT };
+export { A2UI_LIMITS, A2UI_USE_HINT };
 
 type Rec = Record<string, unknown>;
 
@@ -40,16 +43,7 @@ export type SchemaValidate = (
 	root: unknown,
 ) => { success: boolean; issues: SchemaIssue[] };
 
-export const A2UI_LIMITS = {
-	messagesBytes: 256 * 1024,
-	components: 200,
-	depth: 20,
-	dataModelBytes: 256 * 1024,
-	/** Errors reported per call: enough to fix several at once, few enough to read. */
-	errors: 8,
-} as const;
-
-/** An earlier `a2ui` call on the session's branch. */
+/** An earlier `momo_ui` call on the session's branch. */
 export interface PriorCall {
 	messages: unknown;
 	/** It returned without error: what it sent was drawn. */
@@ -80,7 +74,12 @@ const REFUSED_KINDS: Record<string, string> = {
 	agentFunctionResponse: "Momo's surfaces call no agent function; there is nothing to answer.",
 };
 const V08_KINDS = ["surfaceUpdate", "beginRendering", "dataModelUpdate"];
-const UAX31 = /^[\p{XID_Start}_][\p{XID_Continue}]*$/u;
+const CATALOG_MESSAGE = "Omit this field to use Momo's default catalog.";
+// Run web_core's ComponentId pattern here for definitions and references. Older stock would
+// recheck it without the Unicode flag. Keep the full generated schema intact for the Rust tool.
+const { pattern: idPattern, ...componentId } = wireSchema.$defs.ComponentId;
+const UAX31 = new RegExp(idPattern, "u");
+const schema = { ...wireSchema, $defs: { ...wireSchema.$defs, ComponentId: componentId } };
 /** Pointer steps that would reach Object.prototype in omp's process (prototype pollution). */
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -149,10 +148,6 @@ function pointer(path: readonly PropertyKey[]): string {
 	return path.map(part => `/${String(part).replace(/~/g, "~0").replace(/\//g, "~1")}`).join("");
 }
 
-function byteLength(value: unknown): number {
-	return new TextEncoder().encode(JSON.stringify(value) ?? "").length;
-}
-
 /** The ids a component names as children, with where. */
 function childRefs(component: Rec): Array<{ id: unknown; path: string[] }> {
 	const refs: Array<{ id: unknown; path: string[] }> = [];
@@ -196,8 +191,7 @@ function checkCalls(value: unknown, path: string[], report: (path: string[], mes
 		for (const key of Object.keys(value)) {
 			if (key === "@call" || key === "args") continue;
 			if (key === "catalogId" && name !== "@index") {
-				if (value.catalogId !== A2UI_CATALOG_ID)
-					report([...path, key], `Only ${A2UI_CATALOG_ID} is available here.`);
+				if (value.catalogId !== A2UI_CATALOG_ID) report([...path, key], CATALOG_MESSAGE);
 				continue;
 			}
 			report([...path, key], `Function call "${name}" takes no "${key}" property.`);
@@ -216,7 +210,7 @@ function checkCalls(value: unknown, path: string[], report: (path: string[], mes
 	for (const [key, item] of Object.entries(value)) checkCalls(item, [...path, key], report);
 }
 
-/** Metadata extensions: the schema's UAX #31 key rule, which stock cannot check. */
+/** Metadata extensions: apply the same UAX #31 rule on every supported version of stock. */
 function checkMetadata(value: unknown, path: string[], report: (path: string[], message: string) => void): void {
 	if (!isRec(value)) {
 		report(path, "Metadata must be an object.");
@@ -334,10 +328,7 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 		return;
 	}
 	if (V08_KINDS.some(key => key in envelope)) {
-		report(
-			[],
-			"This is A2UI v0.8. Send v1.0 messages: createSurface, updateComponents, updateDataModel, deleteSurface.",
-		);
+		report([], "This is v0.8. Send v1.0 messages: createSurface, updateComponents, updateDataModel, deleteSurface.");
 		return;
 	}
 	if (envelope.version !== "1.0") {
@@ -367,7 +358,7 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 	const stripped: Rec = { ...body };
 	if (kind === "createSurface") {
 		if (body.catalogId !== undefined && body.catalogId !== A2UI_CATALOG_ID) {
-			local(["catalogId"], `Only ${A2UI_CATALOG_ID} is available here (or leave catalogId out).`);
+			local(["catalogId"], CATALOG_MESSAGE);
 		}
 		// `local` already starts the path at the kind.
 		if ("metadata" in body) checkMetadata(body.metadata, ["metadata"], local);
@@ -386,10 +377,11 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 				);
 				return component;
 			}
-			if (typeof component.id !== "string" || !UAX31.test(component.id)) {
+			for (const ref of [{ id: component.id, path: ["id"] }, ...childRefs(component)]) {
+				if (typeof ref.id === "string" && UAX31.test(ref.id)) continue;
 				local(
-					[...path, "id"],
-					`Component id ${JSON.stringify(component.id)} must be an identifier: letters, digits and _, not starting with a digit.`,
+					[...path, ...ref.path],
+					`Component id ${JSON.stringify(ref.id)} must be an identifier: letters, digits and _, not starting with a digit.`,
 				);
 			}
 			const allowed = COMPONENT_KEYS.get(type) ?? new Set<string>();
@@ -397,7 +389,7 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 				if (!allowed.has(key)) local([...path, key], `${type} has no property "${key}".`);
 			}
 			if (component["@catalogId"] !== undefined && component["@catalogId"] !== A2UI_CATALOG_ID) {
-				local([...path, "@catalogId"], `Only ${A2UI_CATALOG_ID} is available here.`);
+				local([...path, "@catalogId"], CATALOG_MESSAGE);
 			}
 			if ("@metadata" in component) checkMetadata(component["@metadata"], [...path, "@metadata"], local);
 			// A non-string url is the schema's to refuse (a literal, like Image.url: no binding can build it).
@@ -451,7 +443,7 @@ function checkSurface(id: string, surface: Surface, errors: A2uiError[]): void {
 	if (surface.components.size > A2UI_LIMITS.components) {
 		fail("", `Surface ${id} has ${surface.components.size} components; at most ${A2UI_LIMITS.components}.`);
 	}
-	if (byteLength(surface.dataModel) > A2UI_LIMITS.dataModelBytes) {
+	if (exceedsByteLimit(surface.dataModel, A2UI_LIMITS.dataModelBytes)) {
 		fail("", `Surface ${id}'s data model is over ${A2UI_LIMITS.dataModelBytes / 1024} KB.`);
 	}
 	if (!surface.components.has("root")) {
@@ -503,13 +495,13 @@ export function checkA2uiMessages(messages: unknown, validate: SchemaValidate): 
 		errors.push({
 			code: "VALIDATION_FAILED",
 			path: "/messages",
-			message: "messages must be a non-empty array of A2UI v1.0 messages.",
+			message: "messages must be a non-empty array of v1.0 messages.",
 		});
-	} else if (byteLength(messages) > A2UI_LIMITS.messagesBytes) {
+	} else if (exceedsByteLimit(messages, A2UI_LIMITS.messagesBytes)) {
 		errors.push({
 			code: "VALIDATION_FAILED",
 			path: "/messages",
-			message: `messages are over ${A2UI_LIMITS.messagesBytes / 1024} KB; send a smaller surface.`,
+			message: A2UI_SIZE_MESSAGE,
 		});
 	} else {
 		for (const [index, envelope] of messages.entries()) {
@@ -527,8 +519,7 @@ export function checkA2uiCall(messages: unknown, prior: readonly PriorCall[], va
 	const shape = checkA2uiMessages(messages, validate);
 	if (shape.length > 0 || !Array.isArray(messages)) return { errors: shape, touched: [], interactive: false };
 	if (prior.some(call => call.sibling)) {
-		const message =
-			"Send one a2ui call per message: stock runs calls of one message side by side, so this one's surfaces would race the earlier call's. Put every surface message in that one call.";
+		const message = `Send one ${A2UI_TOOL} call per message. Put every surface message in that call to keep updates in order.`;
 		return { errors: [{ code: "INTEGRITY_ERROR", path: "/messages", message }], touched: [], interactive: false };
 	}
 	const errors: A2uiError[] = [];
@@ -590,7 +581,7 @@ export function checkA2uiCall(messages: unknown, prior: readonly PriorCall[], va
 /** The agent-facing text of refused messages. */
 export function a2uiErrorText(errors: readonly A2uiError[]): string {
 	return [
-		"Not shown: the messages are not valid A2UI for Momo. Fix these and call a2ui again.",
+		`Not shown: fix these messages and call ${A2UI_TOOL} again.`,
 		...errors.map(error => JSON.stringify(error)),
 	].join("\n");
 }
@@ -668,19 +659,19 @@ const EXAMPLE = [
 export function a2uiToolDescription(): string {
 	const told = new Map<string, string>();
 	return [
-		"Prefer a2ui for structured visuals. Use gui_visualize for custom interactive HTML, ask for quick questions.",
+		`Prefer ${A2UI_TOOL} for structured visuals, gui_visualize for custom interactive HTML, ask for quick questions.`,
 		A2UI_USE_HINT,
-		'Each message: "version":"1.0" plus createSurface, updateComponents, updateDataModel or deleteSurface. Flat components, one root, child ids (letters, digits, _). Bind inputs via {"@path":"/key"}.',
-		"Returns immediately unless an event button waits for a press. Returns action with resolved context, plus model if createSurface.sendDataModel=true.",
+		'"version":"1.0" plus createSurface, updateComponents, updateDataModel or deleteSurface. Flat components, one root, child ids (letters, digits, _). Bind via {"@path":"/key"}.',
+		"Only event buttons wait. Get action with resolved context, plus model if sendDataModel=true.",
 		"Unique surfaceId per session. Update only in the creating turn. Never request passwords or other secrets. Answers stay in session.",
-		`Components (* required, [entry fields], options listed once, File/Media/ImageCompare local only, Diff: before+after, patch or diff): ${A2UI_COMPONENT_NAMES.map(name => componentLine(name, told)).join(";")}.`,
-		`Functions in values or @checks [{condition,message}] via {"@call":name,"args":{...}}: ${Object.keys(FUNCTIONS).join(",")},@index.`,
+		`* required, [fields], options once. File/Media/ImageCompare local only. Diff takes before+after, patch or diff. ${A2UI_COMPONENT_NAMES.map(name => componentLine(name, told)).join(";")}.`,
+		`Values or @checks [{condition,message}] use {"@call":name,"args":{...}}: ${Object.keys(FUNCTIONS).join(",")},@index.`,
 		`Example: ${JSON.stringify(EXAMPLE)}`,
 	].join("\n");
 }
 
-/** Earlier `a2ui` calls on the branch, oldest first, with whether each succeeded and belongs to this turn. */
-export function a2uiPriorCalls(entries: readonly unknown[], tool: string, current: string): PriorCall[] {
+/** Earlier calls on the branch, including calls stored before the rename. */
+export function a2uiPriorCalls(entries: readonly unknown[], current: string): PriorCall[] {
 	const messages = entries.flatMap(entry =>
 		isRec(entry) && entry.type === "message" && isRec(entry.message) ? [entry.message] : [],
 	);
@@ -693,13 +684,17 @@ export function a2uiPriorCalls(entries: readonly unknown[], tool: string, curren
 	const calls: PriorCall[] = [];
 	for (const [index, message] of messages.entries()) {
 		if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
-		const blocks = message.content.filter(block => isRec(block) && block.type === "toolCall" && block.name === tool);
-		const own = blocks.findIndex(block => isRec(block) && block.id === current);
+		const blocks = message.content.flatMap(block => {
+			if (!isRec(block) || block.type !== "toolCall" || typeof block.name !== "string") return [];
+			const args = a2uiToolArgs(block.name, isRec(block.arguments) ? block.arguments : {});
+			return args ? [{ id: block.id, messages: args.messages }] : [];
+		});
+		const own = blocks.findIndex(block => block.id === current);
 		for (const [position, block] of blocks.entries()) {
-			if (!isRec(block) || position === own || (own >= 0 && position > own)) continue;
+			if (own >= 0 && position >= own) break;
 			const id = String(block.id);
 			calls.push({
-				messages: isRec(block.arguments) ? block.arguments.messages : undefined,
+				messages: block.messages,
 				ok: failed.get(id) === false,
 				sameTurn: index > turnStart,
 				...(own >= 0 ? { sibling: true } : {}),

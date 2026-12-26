@@ -31,7 +31,6 @@ momo-agent = { path = "../agent" }
 # Agent control, the sidecar lanes, the control socket, the session catalog, schedules and routines
 # (`crates/agentctl`), re-exported the same way; the hooks they ask for are set in `server::registry` and `hub::install`.
 momo-agentctl = { path = "../agentctl" }
-momo-checks = { path = "../checks" }
 # The system proxy a check, an update or a tab spawn goes through when no other is set (`proxy.rs`).
 momo-sysproxy = { path = "../sysproxy" }
 # The login shell's environment the tools' installs, checks and detection run with (`tools/env.rs`).
@@ -74,9 +73,6 @@ subtle = "2"
 # The extension seeds' SHA-1 (`ext/seeds.rs`).
 sha1 = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-# The agent's models.yml is edited in place (`models/file`): a lossless tree keeps every comment and the layout of
-# what an edit does not touch, as the `yaml` package's Document did. No base64 (`binary` tags are never written).
-yaml-edit = { version = "=0.3.6", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # errno values for node's error codes (`ENOENT: no such file or directory, stat '…'`), and the SIGTERM that asks a
@@ -92,4 +88,5 @@ momo-agent = { path = "../agent", features = ["test-support"] }
 momo-agentctl = { path = "../agentctl", features = ["test-support"] }
 # `test-util`: the control socket's waits and timeouts are tested on a paused clock, as the TypeScript's were on fake timers.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
-time = "0.3"
+# The models.yml tests use a stand-in for stock's Bun.YAML reader.
+yaml-edit = { version = "=0.3.6", default-features = false }

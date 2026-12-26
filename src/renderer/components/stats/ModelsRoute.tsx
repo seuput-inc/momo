@@ -3,11 +3,9 @@
  */
 
 import { useCallback, useMemo } from "react";
-import { Line } from "react-chartjs-2";
-import { baseChartOptions, bucketLabels, chartColors, compact, formatMs, useChartThemeKey } from "../../lib/chart";
-import "../../lib/chart";
 import type { ModelRow, ModelsData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { baseChartOptions, bucketLabels, chartColors, compact, formatMs, useChartThemeKey } from "../../lib/chart";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { compactModelText } from "../settings/providers/provider-marks";
@@ -159,9 +157,7 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 						total={sumOf(shares)}
 					/>
 				</Panel>
-				<ChartPanel title={t("stats.models.throughput")}>
-					<Line data={perfChart} options={perfOptions} />
-				</ChartPanel>
+				<ChartPanel title={t("stats.models.throughput")} data={perfChart} options={perfOptions} type="line" />
 			</PanelRow>
 			<Panel title={t("stats.models.allModels")}>
 				<StatTable columns={columns} keyFor={row => `${row.provider}/${row.model}`} rows={byModel} />

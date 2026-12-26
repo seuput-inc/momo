@@ -236,6 +236,7 @@ afterEach(async () => {
 	}
 	roots.length = 0;
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+	useAccountsStore.getState().reset();
 	useUiStore.getState().closeProviderForm();
 	useUiStore.getState().clearProviderFocus();
 	useModelStore.getState().reset();
@@ -360,38 +361,39 @@ describe("ProvidersSection", () => {
 			} as ModelCatalogUpdateFrame);
 		});
 		expect(text()).toContain("My Proxy");
-		expect(text()).toContain(translate("providers.models", { count: 7 }));
+		expect(document.querySelector('[data-provider-row="my-proxy"] [data-account-label]')?.textContent).toBe(
+			translate("providers.badge.apikey"),
+		);
 	});
 
 	it("re-reads while discovery is still running and drops the waiting banner once it lands", async () => {
-		// Hold the re-read until the waiting banner is asserted: on a slow runner
-		// the 25ms poll would otherwise land before the first check.
-		const discoveryDone = Promise.withResolvers<void>();
 		getProviders
 			.mockResolvedValueOnce(
 				providersResponse(snapshot([row("my-proxy", { name: "My Proxy" })], { refreshPending: true })),
 			)
-			.mockImplementation(async () => {
-				await discoveryDone.promise;
-				return providersResponse(
-					snapshot([row("my-proxy", { name: "My Proxy", modelCount: 12 })], { generation: 2 }),
-				);
-			});
+			.mockResolvedValue(
+				providersResponse(
+					snapshot([row("my-proxy", { name: "My Proxy", account: "team@example.com", modelCount: 12 })], {
+						generation: 2,
+					}),
+				),
+			);
 		useSessionStore.setState({ status: "ready" });
-		await mount(<ProvidersSection pollMs={25} />);
-		expect(text()).toContain(translate("providers.refreshPending"));
-		discoveryDone.resolve();
-
-		const deadline = Date.now() + 10_000;
-		const landed = translate("providers.models", { count: 12 });
-		while (!text().includes(landed) && Date.now() < deadline) {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		try {
+			await mount(<ProvidersSection pollMs={25} />);
+			expect(text()).toContain(translate("providers.refreshPending"));
 			await act(async () => {
-				await delay(25);
+				await vi.advanceTimersByTimeAsync(25);
 			});
+			expect(getProviders.mock.calls.length).toBeGreaterThan(1);
+			expect(text()).not.toContain(translate("providers.refreshPending"));
+			expect(document.querySelector('[data-provider-row="my-proxy"] [data-account-label]')?.textContent).toBe(
+				"team@example.com",
+			);
+		} finally {
+			vi.useRealTimers();
 		}
-		expect(text()).toContain(landed);
-		expect(getProviders.mock.calls.length).toBeGreaterThan(1);
-		expect(text()).not.toContain(translate("providers.refreshPending"));
 	});
 
 	it("confirms before signing out, then forces a fresh read and names the provider", async () => {
@@ -1296,7 +1298,6 @@ describe("ProviderAccounts", () => {
 			).toBeNull();
 		} finally {
 			Reflect.deleteProperty(window.omp, "accounts");
-			useAccountsStore.getState().reset();
 		}
 	});
 
@@ -1342,6 +1343,7 @@ describe("ProviderAccounts", () => {
 			]);
 			expect(company.querySelector('[data-provider-account="7"]')?.textContent).toContain(accounts[0].label);
 			expect(company.querySelector('[data-provider-account="7"] [data-account-route]')?.textContent).toBe("Claude");
+			expect(company.textContent).not.toMatch(/In use|Ready|\d+ models?/);
 			expect(document.querySelector("[data-provider-add]")).toBeNull();
 			expect(button(translate("providers.add"))).toBeUndefined();
 			expect(document.querySelectorAll('[data-custom-provider="anthropic-api-key-2"]')).toHaveLength(1);
@@ -1353,7 +1355,6 @@ describe("ProviderAccounts", () => {
 		} finally {
 			Reflect.deleteProperty(window.omp, "accounts");
 			Reflect.deleteProperty(window.omp, "accountTarget");
-			useAccountsStore.getState().reset();
 		}
 	});
 
@@ -1478,14 +1479,13 @@ describe("ProviderAccounts", () => {
 		]);
 	});
 
-	it("lists every account in one row with its tightest quota, the one in use and the one skipped until reset", async () => {
+	it("shows quotas and limit warnings without marking the active sign-in", async () => {
 		await mountWithAccounts();
 		expect(getProviderAccounts).toHaveBeenCalledWith("anthropic", false);
 		const body = text();
 		expect(body).toContain("work@example.com");
 		expect(body).toContain("home@example.com");
-		expect(body).toContain(translate("providers.accounts.inUse"));
-		expect(body.split(translate("providers.accounts.inUse")).length).toBe(2);
+		expect(body).not.toContain("In use");
 		// Every account listed is signed in: the rows do not say so.
 		expect(body).not.toContain("Signed in");
 		// Both windows as gauges with the share used inside, the short window first.

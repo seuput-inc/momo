@@ -1,6 +1,6 @@
 /**
  * The style guide's A2UI samples, as an agent would send them: one release summary that uses the display components of
- * Momo's catalog (Badge, Progress, Stat, Table, Code, Callout) with a Card, Tabs and Buttons, and one UI change report
+ * Momo's catalog (Badge, Progress, Stat, Table, Chart, Code, Callout) with a Card, Tabs and Buttons, and one UI change report
  * with the comparison, picture and outline components (ImageCompare, Gallery, Steps, KeyValue, FileTree, Accordion).
  */
 
@@ -34,7 +34,7 @@ export const A2UI_SHOWCASE: readonly unknown[] = [
 					label: "Build",
 					value: "48 s",
 					caption: "Mac mini, cold cache",
-					trend: [71, 66, 68, 59, 61, 52, 48],
+					trend: { "@path": "/buildSeconds" },
 				},
 				{ id: "bars", component: "Column", children: ["p_rollout", "p_review"] },
 				{ id: "p_rollout", component: "Progress", label: "Rollout", value: { "@path": "/rollout" } },
@@ -44,8 +44,17 @@ export const A2UI_SHOWCASE: readonly unknown[] = [
 					component: "Tabs",
 					tabs: [
 						{ title: "Checks", child: "checks" },
+						{ title: "Build time", child: "build_time" },
 						{ title: "Command", child: "command" },
 					],
+				},
+				{
+					id: "build_time",
+					component: "Chart",
+					kind: "line",
+					labels: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+					series: [{ label: "Seconds", values: { "@path": "/buildSeconds" } }],
+					description: "Build time fell from 71 to 48 seconds this week.",
 				},
 				{
 					id: "checks",
@@ -62,7 +71,7 @@ export const A2UI_SHOWCASE: readonly unknown[] = [
 					id: "command",
 					component: "Code",
 					language: "bash",
-					code: "bun run build && bun run check:bundle\nbunx vitest run src/renderer/lib/a2ui/",
+					code: "bun run build\nbunx vitest run src/renderer/components/tools/ToolRegistry.test.tsx",
 				},
 				{
 					id: "note",
@@ -84,6 +93,7 @@ export const A2UI_SHOWCASE: readonly unknown[] = [
 				{ id: "ship_label", component: "Text", text: "Ship" },
 			],
 			dataModel: {
+				buildSeconds: [71, 66, 68, 59, 61, 52, 48],
 				rollout: 64,
 				checks: [
 					{ check: "Unit tests", platform: "macOS", ms: "41,208", result: "✓" },

@@ -1935,7 +1935,7 @@ impl AgentTranscriptBridge {
             .find(|c| a2ui::is_a2ui_tool_call(&c.name, Some(&c.finalized_arguments())))
     }
 
-    /// Newest active A2UI tool call id in this turn (used to bind an MCP `momo_a2ui` call's marker
+    /// Newest active A2UI tool call id in this turn (used to bind an MCP `momo_ui` call's marker
     /// form to the backend's transcript `toolCallId`).
     pub(super) fn active_a2ui_call_id(&self) -> Option<String> {
         use crate::agentctl::service::a2ui::is_a2ui_tool_call;
@@ -2389,7 +2389,7 @@ pub(super) struct AgentBackend {
     /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
     /// action declined (`withdraw_approvals`).
     approvals: HashMap<String, OpenApproval>,
-    /// Interactive A2UI marker forms open for the active session, by card id: `momo_a2ui` waits on
+    /// Interactive A2UI marker forms open for the active session, by card id: `momo_ui` waits on
     /// the deferred `agent_control_a2ui_form` RPC until the person clicks a button, skips, or stops.
     a2ui_forms: HashMap<String, OpenA2uiForm>,
     /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
@@ -4428,7 +4428,7 @@ impl AgentBackend {
     fn record_a2ui(&mut self, request: &Value, now_ms: u64) -> Result<(), Fault> {
         let (turn_gen, running, _) = self.turn_flight();
         if !running || !self.transcript.turn_active || self.transcript.turn_gen != turn_gen {
-            return Err(Fault::internal("No current A2UI turn"));
+            return Err(Fault::internal("No active chat turn for this card"));
         }
         let events = self.a2ui_events(request);
         if events.is_empty() {
@@ -4449,7 +4449,7 @@ impl AgentBackend {
         for event in events {
             let frames = self
                 .translate_event(&event, turn_gen, &scope, now_ms)
-                .ok_or_else(|| Fault::internal("A2UI turn was replaced"))?;
+                .ok_or_else(|| Fault::internal("This card belongs to an earlier chat turn"))?;
             self.outbox.extend(frames);
         }
         Ok(())
@@ -4539,7 +4539,7 @@ impl AgentBackend {
     }
 
     /// Closes every open A2UI marker form (Stop, turn end, sleep, close) and wakes any waiting
-    /// `momo_a2ui` call with `{ aborted: true }`.
+    /// `momo_ui` call with `{ aborted: true }`.
     pub(super) fn withdraw_a2ui_forms(&mut self) -> Vec<Value> {
         let mut frames = Vec::new();
         for (card_id, form) in self.a2ui_forms.drain() {
@@ -5507,7 +5507,7 @@ impl AgentBackend {
                     "data": {},
                 });
                 response["data"]["messages"] = if command == "get_messages" {
-                    // Read for its text, report ids and tool calls (a switch's handoff, `momo_a2ui`), never shown. A
+                    // Read for its text, report ids and tool calls (a switch's handoff, `momo_ui`), never shown. A
                     // saved picture stays its journal address, which still says the message holds one: reading every
                     // picture back held the lane past the request's 8 s (#877).
                     Value::Array(self.transcript.history.clone())
@@ -7744,7 +7744,7 @@ mod tests {
             (
                 None,
                 Role::Chat,
-                &["momo_a2ui", "momo_session_open", "edit_file"][..],
+                &["momo_ui", "momo_session_open", "edit_file"][..],
                 "momo_report",
             ),
             (
@@ -7754,7 +7754,7 @@ mod tests {
                     "momo_ptc",
                     "momo_item",
                     "momo_session_open",
-                    "momo_a2ui",
+                    "momo_ui",
                     "momo_memory",
                     "momo_skill",
                 ],
@@ -7764,7 +7764,7 @@ mod tests {
                 Some("worker"),
                 Role::Worker,
                 &["edit_file", "apply_patch", "run_command", "momo_report"],
-                "momo_a2ui",
+                "momo_ui",
             ),
             (
                 Some("fastHelper"),
@@ -11990,7 +11990,7 @@ the task"
         assert_eq!(PICTURE_READS.get(), 0, "no picture is read back");
         assert!(serde_json::to_vec(&answer).unwrap().len() < 4096);
         let rows = answer["data"]["messages"].as_array().unwrap();
-        // The switch's report ids and picture request, and momo_a2ui's earlier calls, read these rows as stored.
+        // The switch's report ids and picture request, and earlier card calls, read these rows as stored.
         assert_eq!(rows, &stored);
         assert_eq!(rows[0]["details"]["id"], "report-1");
         assert_eq!(rows[3]["content"][0]["data"], address);
@@ -15964,12 +15964,12 @@ the task"
             None,
             None,
         );
-        // Simulate an in-flight MCP momo_a2ui tool call in the transcript so marker binds to its call id.
+        // Simulate an in-flight MCP momo_ui tool call in the transcript so marker binds to its call id.
         let _ = lane.transcript.translate(
             BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
             &AgentEvent::ToolCallStarted {
                 call_id: "toolu_a2ui_1".to_owned(),
-                name: "mcp__momo__momo_a2ui".to_owned(),
+                name: "mcp__momo__momo_ui".to_owned(),
                 arguments: Some(Box::new(json!({ "messages": [] }))),
             },
             1,
@@ -16048,7 +16048,7 @@ the task"
             BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
             &AgentEvent::ToolCallFinished {
                 call_id: "toolu_a2ui_1".to_owned(),
-                name: Some("mcp__momo__momo_a2ui".to_owned()),
+                name: Some("mcp__momo__momo_ui".to_owned()),
                 output: Some("ok".to_owned()),
                 is_error: false,
             },
@@ -16168,7 +16168,7 @@ the task"
                 },
             );
             if announce {
-                let mut start = json!({"sessionUpdate":"tool_call","toolCallId":"acp-1","title":"MCP Tool momo_a2ui","kind":"other"});
+                let mut start = json!({"sessionUpdate":"tool_call","toolCallId":"acp-1","title":"MCP Tool momo_ui","kind":"other"});
                 if input {
                     start["rawInput"] = json!({"messages":messages});
                 }
@@ -16233,7 +16233,7 @@ the task"
         }
     }
 
-    /// #391 (P0-3): Antigravity CLI calls `momo_a2ui` through its MCP dispatcher (`call_mcp_tool`); the card's marker
+    /// #391 (P0-3): Antigravity CLI calls `momo_ui` through its MCP dispatcher (`call_mcp_tool`); the card's marker
     /// binds to that call as it does to a direct one, and a dispatcher call to another tool is never taken for it.
     #[test]
     fn a2ui_form_binds_to_an_antigravity_mcp_dispatcher_call() {

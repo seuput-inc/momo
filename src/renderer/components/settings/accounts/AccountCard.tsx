@@ -4,7 +4,7 @@
 
 import { LogIn, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { accountDisplayIdentity, accountListProvider, type RegisteredAccount } from "../../../../shared/accounts";
+import { accountDisplayIdentity, type RegisteredAccount } from "../../../../shared/accounts";
 import type { UsageEntry } from "../../../../shared/usage-overview";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -31,17 +31,16 @@ export function statusBadgeMeta(
 	account: RegisteredAccount,
 	t: (key: string) => string,
 	entries?: readonly UsageEntry[],
-): { variant: "success" | "warning" | "error" | "default"; label: string } {
+): { variant: "warning" | "error" | "default"; label: string } | null {
 	if (!account.enabled) {
 		return { variant: "default", label: t("accounts.status.disabled") };
 	}
 	switch (account.status.state) {
 		case "ready":
-			// The provider refused the sign-in on the last usage read: never "Ready" beside "Sign-in expired". The core
-			// marks the account itself on that read; this covers the moment before the registry snapshot catches up.
+			// The usage read can report an expired sign-in before the registry snapshot catches up.
 			if (entries?.some(entry => entry.accountId === account.id && entry.state.state === "auth_expired"))
 				return { variant: "warning", label: t("accounts.status.signInExpired") };
-			return { variant: "success", label: t("accounts.status.ready") };
+			return null;
 		case "needs_auth":
 			return { variant: "warning", label: t("accounts.status.needsAuth") };
 		case "binary_missing":
@@ -94,20 +93,7 @@ export function AccountCard({
 
 	const plan = account.identity?.planTier?.trim();
 	const status = statusBadgeMeta(account, t, usage?.entries);
-	const modelCount =
-		account.backend.kind === "omp"
-			? account.cachedModels.filter(model =>
-					account.ompProviders
-						? routes.has(model.subProvider || model.provider)
-						: accountListProvider(account.backend, model.subProvider || model.provider) === provider,
-				).length
-			: account.cachedModels.length;
-	const meta = [
-		account.identity?.email && account.identity.orgName,
-		modelCount > 0 ? t("accounts.modelCount", { count: modelCount }) : null,
-	]
-		.filter(Boolean)
-		.join(" · ");
+	const organization = account.identity?.email && account.identity.orgName;
 	const showUsage = account.enabled && usage;
 	const removalDescription =
 		account.storage.kind === "omp_profile" && !account.storage.isolated
@@ -159,16 +145,18 @@ export function AccountCard({
 								{plan}
 							</Badge>
 						)}
-						<Badge variant={status.variant}>{status.label}</Badge>
+						{status && <Badge variant={status.variant}>{status.label}</Badge>}
 						{showUsage && <AccountUsageNotes accountId={account.id} scope={usage} />}
 					</div>
-					<p
-						className="truncate text-sc-xs text-(--sc-text-muted) [grid-area:meta]"
-						data-account-meta
-						title={meta}
-					>
-						{meta}
-					</p>
+					{organization && (
+						<p
+							className="truncate text-sc-xs text-(--sc-text-muted) [grid-area:meta]"
+							data-account-meta
+							title={organization}
+						>
+							{organization}
+						</p>
+					)}
 					<div className="flex min-w-0 flex-col gap-1 empty:hidden [grid-area:more] not-empty:mt-1 @lg:not-empty:mb-0.5">
 						{account.status.state === "error" && account.status.message && (
 							<p className="text-sc-xs text-(--sc-danger)">{account.status.message}</p>

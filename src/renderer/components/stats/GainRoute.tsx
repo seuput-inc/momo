@@ -4,11 +4,9 @@
  */
 
 import { useMemo, useState } from "react";
-import { Bar } from "react-chartjs-2";
-import { chartTheme, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
-import "../../lib/chart";
 import type { GainData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { chartTheme, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
 import { formatPercent } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { Select } from "../common";
@@ -85,9 +83,10 @@ export function GainRoute({ range }: { range: StatsRange }) {
 								className="flex-[999_1_30rem] max-sm:basis-full"
 								height={220}
 								title={t("stats.gain.daily")}
-							>
-								<Bar data={chart} options={barOptions} />
-							</ChartPanel>
+								data={chart}
+								options={barOptions}
+								type="bar"
+							/>
 							{sourceEntries.length > 0 && (
 								<Panel className="flex-[1_1_22rem]" title={t("stats.gain.bySource")}>
 									<ul className="divide-y divide-(--sc-line) border-t border-(--sc-line)">

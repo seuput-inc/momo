@@ -33,7 +33,7 @@ import { type ProviderLogin, ProviderLoginPanel } from "./ProviderLogin";
 import { ProviderPicker } from "./ProviderPicker";
 import { providerDiscoveryErrors } from "./provider-catalog";
 import { buildProviderGroups, listsAccounts, type ProviderGroup, shortProviderName } from "./provider-groups";
-import { modelCountLabel, refreshCatalogOrWarn } from "./provider-helpers";
+import { refreshCatalogOrWarn } from "./provider-helpers";
 import { accountProviderName, accountRouteLabel } from "./provider-marks";
 import { RotationModeControl } from "./RotationModeControl";
 
@@ -126,12 +126,7 @@ function ConnectedProviderRows(p: {
 				</>
 			}
 			busy={p.busyProvider === provider.id || (p.login.state.running && p.login.state.providerId === provider.id)}
-			detail={[
-				provider.account ?? authLabel(provider, t),
-				provider.modelCount > 0 ? modelCountLabel(provider.modelCount, t) : null,
-			]
-				.filter(Boolean)
-				.join(" · ")}
+			detail={provider.account ?? authLabel(provider, t)}
 			detailTitle={provider.baseUrl}
 			embedded={p.embedded}
 			group={showRoute ? { ...p.group, shortName: route } : p.group}

@@ -4,7 +4,7 @@
  */
 
 import { useMemo } from "react";
-import { Bar, Doughnut, Line } from "react-chartjs-2";
+import { ChartCanvas } from "../../../components/common/ChartCanvas";
 import { baseChartOptions, chartColors, useChartThemeKey, withAlpha } from "../../chart";
 import { read, readText, type ViewProps } from "./props";
 
@@ -72,14 +72,8 @@ export function ChartView({ props }: ViewProps) {
 	const description = readText(props.description);
 	return (
 		<figure className="m-0 min-w-0" data-a2ui-chart={kind}>
-			<div aria-label={description} className="relative h-[clamp(10rem,24dvh,14rem)] w-full" role="img">
-				{kind === "line" ? (
-					<Line data={data} options={options} />
-				) : kind === "doughnut" ? (
-					<Doughnut data={data} options={options} />
-				) : (
-					<Bar data={data} options={options} />
-				)}
+			<div className="relative h-[clamp(10rem,24dvh,14rem)] w-full">
+				<ChartCanvas data={data} options={options} title={description} type={kind} />
 			</div>
 		</figure>
 	);

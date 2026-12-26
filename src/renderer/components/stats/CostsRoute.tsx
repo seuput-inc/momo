@@ -3,11 +3,9 @@
  */
 
 import { useMemo } from "react";
-import { Line } from "react-chartjs-2";
-import { bucketLabels, chartColors, useChartThemeKey, withAlpha } from "../../lib/chart";
-import "../../lib/chart";
 import type { CostsData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { bucketLabels, chartColors, useChartThemeKey, withAlpha } from "../../lib/chart";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import {
@@ -96,9 +94,10 @@ export function CostsRoute({ range }: { range: StatsRange }) {
 					className="flex-[999_1_30rem] max-sm:basis-full"
 					height={240}
 					title={t("stats.costs.dailyByProvider")}
-				>
-					<Line data={chart} options={options} />
-				</ChartPanel>
+					data={chart}
+					options={options}
+					type="line"
+				/>
 				<Panel className="flex-[1_1_22rem]" title={t("stats.costs.byProvider")}>
 					<ShareList rows={shares} total={total} />
 				</Panel>

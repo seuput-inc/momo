@@ -12,6 +12,7 @@ use super::{
     extract_text_content, map_anthropic_stop_reason, non_empty_str, parse_anthropic_usage,
     value_as_u32,
 };
+use crate::agent::tools::is_momo_ui;
 use crate::agent::turn_state::{
     COMPACTION_FAILED, DETAIL_COMPACTED, DETAIL_COMPACTING, NOTHING_TO_COMPACT,
 };
@@ -22,9 +23,6 @@ use crate::agent::types::{
 
 /// Claude Code's tool that sets its own wake-up (`/loop` pacing), and the delay bounds it clamps to.
 const SCHEDULE_WAKEUP_TOOL: &str = "ScheduleWakeup";
-/// Momo's MCP tools whose call waits on the person, not on work: an interactive `momo_a2ui` card holds its call open
-/// until they press a button or skip it, however long that takes.
-const PERSON_WAIT_TOOLS: &[&str] = &["mcp__momo__momo_a2ui"];
 /// Momo's question to Claude Code how it fills its context ([`ClaudeStreamParser::take_context_question`]).
 const CONTEXT_QUESTION: &str = "momo-context";
 /// The first Claude Code known to answer it from its own estimate (`detail: summary`). One that does not know the word
@@ -211,13 +209,14 @@ impl ClaudeStreamParser {
         self.compacting || !self.running_tool_ids.is_empty()
     }
 
-    /// Whether a running tool call waits on the person (an interactive `momo_a2ui` card), so a long silence is theirs
+    /// Whether a running tool call waits on the person (an interactive `momo_ui` card), so a long silence is theirs
     /// to take and never a stalled stream.
     pub fn waits_on_person(&self) -> bool {
         self.running_tool_ids.iter().any(|id| {
             self.tool_names
                 .get(id)
-                .is_some_and(|name| PERSON_WAIT_TOOLS.contains(&name.as_str()))
+                .and_then(|name| name.strip_prefix("mcp__momo__"))
+                .is_some_and(is_momo_ui)
         })
     }
 
@@ -1631,6 +1630,28 @@ mod tests {
                 ..
             } if handle.native_id == "sess-42"
         ));
+    }
+
+    #[test]
+    fn only_momos_current_and_legacy_ui_calls_wait_for_the_person() {
+        for (name, waits) in [
+            ("mcp__momo__momo_ui", true),
+            ("mcp__momo__momo_a2ui", true),
+            ("mcp__other__momo_ui", false),
+            ("mcp__momo__momo_ui_extra", false),
+        ] {
+            let mut parser = ClaudeStreamParser::new();
+            let start = json!({"type":"assistant","message":{"id":"m","role":"assistant","content":[
+                {"type":"tool_use","id":"t","name":name,"input":{}}
+            ]}});
+            parser.parse_line(&start.to_string()).unwrap();
+            assert_eq!(parser.waits_on_person(), waits, "{name}");
+            let result = json!({"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t","content":"pressed"}
+            ]}});
+            parser.parse_line(&result.to_string()).unwrap();
+            assert!(!parser.waits_on_person());
+        }
     }
 
     #[test]

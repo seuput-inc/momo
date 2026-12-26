@@ -49,6 +49,7 @@ use crate::agent::journal::{
 };
 use crate::agent::parsers::direct_sse::DirectSseParser;
 use crate::agent::speed::SpeedMode;
+use crate::agent::tools::{LEGACY_MOMO_UI, MOMO_UI};
 use crate::agent::turn_state::{DETAIL_COMPACTED, DETAIL_COMPACTING};
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
@@ -2945,7 +2946,7 @@ impl AgentAdapter for DirectApiAdapter {
             if let Some((control, _)) = &host {
                 tools.extend_from_slice(control.native_tools());
             }
-            // The GUI tools main runs for this tab (`gui_terminal_read`, `gui_visualize`), switch or not.
+            // The GUI tools for this tab (`gui_terminal_read`, `gui_visualize`, `momo_ui`), switch or not.
             let gui =
                 (runtime.spec.hosted && !runtime.spec.disable_tools && !runtime.spec.ephemeral)
                     .then(|| {
@@ -2959,6 +2960,14 @@ impl AgentAdapter for DirectApiAdapter {
             if let Some((control, _)) = &gui {
                 tools.extend_from_slice(control.gui_tools());
             }
+            // A resumed provider may still call the old name. Use the registered name for the
+            // streaming card, the journal, approvals and dispatch. External MCP names stay intact.
+            let has_ui = tools.iter().any(|tool| tool.name == MOMO_UI);
+            let normalize_ui = move |name: &mut String| {
+                if has_ui && name == LEGACY_MOMO_UI {
+                    MOMO_UI.clone_into(name);
+                }
+            };
             let api_key = match api_key_res {
                 Some(res) => res?,
                 None => None,
@@ -3347,9 +3356,13 @@ impl AgentAdapter for DirectApiAdapter {
                                     usage.push(value.clone())
                                 }
                                 AgentEvent::ToolCallStarted { call_id, name, .. } => {
+                                    normalize_ui(name);
                                     calls.push((call_id.clone(), name.clone()))
                                 }
-                                AgentEvent::ToolCallFinished { call_id, .. } => {
+                                AgentEvent::ToolCallFinished { call_id, name, .. } => {
+                                    if let Some(name) = name {
+                                        normalize_ui(name);
+                                    }
                                     calls.retain(|(id, _)| id != call_id)
                                 }
                                 _ => {}
@@ -3456,7 +3469,7 @@ impl AgentAdapter for DirectApiAdapter {
                     // Never execute tool arguments from an incomplete stream.
                     let mut stream_error = None;
                     let cancelled = !redirected && round_result.is_none();
-                    let outcome = match round_result {
+                    let mut outcome = match round_result {
                         Some(Ok(outcome)) if !redirected => outcome,
                         other => {
                             if redirected {
@@ -3488,6 +3501,9 @@ impl AgentAdapter for DirectApiAdapter {
 
                     if reported_model.is_some() {
                         reply_model = reported_model;
+                    }
+                    for call in &mut outcome.tool_calls {
+                        normalize_ui(&mut call.name);
                     }
                     let reply = if !outcome.assistant_text.is_empty()
                         || !outcome.tool_calls.is_empty()
@@ -5177,6 +5193,63 @@ pub mod tests {
                 })
             })
         }
+    }
+
+    #[tokio::test]
+    async fn both_ui_calls_run_under_the_one_advertised_name() {
+        struct Ui;
+        impl ToolExecutor for Ui {
+            fn list_tools(&self) -> Vec<ToolSchema> {
+                [MOMO_UI, LEGACY_MOMO_UI]
+                    .map(|name| ToolSchema {
+                        name: name.into(),
+                        description: "Show a card".into(),
+                        input_schema: json!({"type":"object"}),
+                    })
+                    .into()
+            }
+            fn execute(
+                &self,
+                call: ToolInvocation,
+            ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+                MockEchoTool.execute(call)
+            }
+        }
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            scripted_round(&[("first", "momo_ui", "{}")]),
+            scripted_round(&[("second", "momo_a2ui", "{}")]),
+            scripted_round(&[]),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(Ui))
+            .with_api_key("test")
+            .with_transport(transport.clone());
+        let mut spec = SessionSpec::new("ui", "/repo");
+        spec.approval_mode = ApprovalMode::AutoApprove;
+        let mut session = adapter.start(spec).await.unwrap();
+        send_text(&adapter, &session, "show").await;
+        let events = finished_turn(session.events_mut().unwrap()).await;
+        adapter.stop(&mut session).await.unwrap();
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 3);
+        for request in requests {
+            assert_eq!(request.body["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(request.body["tools"][0]["name"], "momo_ui");
+            assert!(!request.body.to_string().contains("momo_a2ui"));
+        }
+        let mut results = Vec::new();
+        for event in events {
+            match event {
+                AgentEvent::ToolCallStarted { name, .. } => assert_eq!(name, "momo_ui"),
+                AgentEvent::ToolCallFinished {
+                    output: Some(text), ..
+                } => results.push(text),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            results,
+            ["executed momo_ui:first", "executed momo_ui:second"]
+        );
     }
 
     #[test]

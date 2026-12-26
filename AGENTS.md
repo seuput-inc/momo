@@ -25,7 +25,7 @@ Read before editing. All rules here and in area files bind. Own the implementati
 - `app-updater` (`.momo/rules/app-updater.md`): App updates.
 - `waste-guards` (`.momo/rules/waste-guards.md`): Waste and quota guards.
 - `native-rust` (`.momo/rules/native-rust.md`): Rust workspace, migration, packaging.
-- `a2ui` (`.momo/rules/a2ui.md`): A2UI catalog, rendering, answers.
+- `a2ui` (`.momo/rules/a2ui.md`): `momo_ui` catalog, rendering, answers.
 - `stock-integration` (`.momo/rules/stock-integration.md`): Stock omp bridge, runtime, workers, session indexing and deletion.
 - `brand-packaging` (`.momo/rules/brand-packaging.md`): Brand assets, licenses, dependencies and packaging.
 - `renderer-conventions` (`.momo/rules/renderer-conventions.md`): Shared UI components, drag regions, translations, tool text and component tests.
@@ -66,7 +66,7 @@ Tauri 2 (WKWebView on macOS, WebView2 on Windows) starts and supervises the nati
 
 ### Renderer
 
-- Use the [34-component A2UI catalog](docs/design/a2ui.md) for inline visuals. Keep the root unframed, use nested cards for individual items and reserve Preview for pages and custom HTML. Prompt controls and bot cards use local A2UI surfaces. Permission decisions stay on their own approval cards.
+- Use [`momo_ui` and its 34 components](docs/design/a2ui.md) for inline visuals. In replies, describe what you show. If you name the tool, use only `momo_ui`. Keep internal protocol names out of replies. Keep the root unframed, use nested cards for individual items and reserve Preview for pages and custom HTML. Prompt controls and bot cards use the same local components. Permission decisions stay on their own approval cards.
 - Keep the [work card](docs/work-card-design.md) separate from the [work board](docs/work-board-design.md). The Manus-style timeline puts status on the left and the tool and action in a single-line pill. A live preview has up to three whole rows, with half of a fourth above them when there are more. Prioritize running tools and approvals, then recent results. Show one wait or thinking row between calls. Only the finished summary opens the full list, which scrolls inside the card from ten rows. See the version note in the work card design for folded results.
 - Keep file attachments as removable filename chips. Allow file-only messages and show the files as cards after sending. Add their `@path` only on send, preserve typed paths and retain chips across app-handled slash commands. Keep the [desktop tab bar](docs/design/title-bar.md) in the title row, preserve its order, append new tabs at the right and keep dismissed tabs hidden through restart. Background activity must never reorder the strip.
 

@@ -13,7 +13,6 @@ description = "Markdown wiki read/write, file watcher and git versioning."
 ai-memory-core.workspace = true
 ai-memory-llm.workspace = true
 ai-memory-store.workspace = true
-anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -41,7 +40,6 @@ winapi-util = { workspace = true }
 [dev-dependencies]
 # Mock HTTP server for admission chain integration tests.
 axum.workspace = true
-tower.workspace = true
 # Direct DB access to fabricate legacy (pre-OKF) stores in migration tests.
 rusqlite.workspace = true
 

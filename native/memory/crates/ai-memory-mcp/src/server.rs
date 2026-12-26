@@ -23401,7 +23401,8 @@ mod tests {
             .unwrap();
         let wiki = Wiki::new(tmp.path(), store.writer.clone()).unwrap();
         let server = AiMemoryServer::new(store.reader.clone(), store.writer.clone(), ws, app)
-            .with_wiki(wiki);
+            .with_wiki(wiki)
+            .with_profile(profile_on(ai_memory_core::profile::ProfileShare::Auto));
 
         let mut long = profile_entry("habits/long.md", Some("profile"));
         long.metadata.abstract_text = Some("x".repeat(300));
