@@ -123,6 +123,76 @@ fn retire_files(root: &Scratch) -> Files {
     }
 }
 
+/// Working items outlive tabs. A session link, a worker record or its close receipt may be the last
+/// association with the checkout, and the catalog can name the same session by its journal ref.
+#[tokio::test]
+async fn working_items_keep_builds_after_their_tabs_close() {
+    use crate::agentctl::journal::{
+        bots::{BotRecord, BotWorker},
+        items::ItemLink,
+        session_fates::FatedSession,
+    };
+    let root = Scratch::new();
+    let (control, _) = rig_files(
+        json!({"enabled":true,"tabs":[]}),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(|_, _| None),
+    );
+    let native = "codex-thread-1061";
+    finished_item(&control, "active", "working", work(native, "old-tab"));
+    finished_item(&control, "over", "done", work("done", "closed"));
+    let mut remote = work("remote", "elsewhere");
+    remote.device = Some("other".into());
+    finished_item(&control, "remote-item", "working", remote);
+    control
+        .items()
+        .change("active", |item| {
+            item.links.push(ItemLink {
+                kind: "session".into(),
+                target: "review".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+    control.bots().add(BotRecord {
+        id: "bot-ada".into(),
+        name: "Ada".into(),
+        workers: vec![BotWorker {
+            session: "review".into(),
+            cwd: "/review".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    control.fates().closed(
+        FatedSession {
+            ids: vec!["old-tab".into()],
+            cwd: "/former".into(),
+            ..Default::default()
+        },
+        "owner",
+    );
+    let catalog = [
+        row(&codex_ref(native), Path::new("/work")),
+        row("done", Path::new("/done")),
+        row("remote", Path::new("/local")),
+    ];
+    let active = control.build_users().unwrap();
+    let folders = control.working_folders(&active, &catalog);
+    assert_eq!(
+        folders,
+        std::collections::HashSet::from(["/work", "/review", "/former"].map(str::to_owned))
+    );
+    control
+        .items()
+        .change("active", |item| item.status = "done".into())
+        .unwrap();
+    let closed = control.build_users().unwrap();
+    assert!(closed.sessions.is_empty());
+    assert!(control.working_folders(&closed, &catalog).is_empty());
+}
+
 /// A message to the saved session `path` that it does not have yet.
 fn owe(control: &AgentControl, path: &str) {
     let command = || "prompt".to_owned();
@@ -516,9 +586,8 @@ async fn typed_sessions_unlanded_worktrees_and_unreadable_hosts_are_never_retire
 }
 
 /// A worker whose pull request landed on a branch its parent checkout does not follow (`test`) reads as unmerged here:
-/// its tab and worktree stay, and disk care passes over a folder an open tab holds. Its item's close frees the build
-/// output, once, and again only after the worker ran again. An open item's worker, one the person typed into or looks
-/// at and one whose checkout is in use keep theirs.
+/// its tab and worktree stay. Its item's close asks for the idle output once per ended turn, including a worker
+/// with past owner input. An open item or a current view still prevents this request.
 #[tokio::test]
 async fn a_done_items_unmerged_worktree_stays_and_gives_back_its_build_output() {
     let root = Scratch::new();
@@ -578,6 +647,7 @@ async fn a_done_items_unmerged_worktree_stays_and_gives_back_its_build_output() 
     }
     let first = [
         ("finished".to_owned(), json!("finished")),
+        ("typed".to_owned(), json!("typed")),
         ("used".to_owned(), json!("used")),
     ];
     assert_eq!(sorted(), first);
@@ -592,7 +662,7 @@ async fn a_done_items_unmerged_worktree_stays_and_gives_back_its_build_output() 
     control.auto_close("bot1").await.unwrap();
     settle().await;
     let branches: Vec<_> = sorted().into_iter().map(|(branch, _)| branch).collect();
-    assert_eq!(branches, ["finished", "finished", "used"]);
+    assert_eq!(branches, ["finished", "finished", "typed", "used"]);
 }
 
 /// Main reads the checkout for a while before it moves anything, and asks again then. Whatever took the worker up

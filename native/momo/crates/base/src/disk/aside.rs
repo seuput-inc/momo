@@ -26,12 +26,17 @@ pub(super) struct Candidate {
     pub id: at::Id,
     /// When its install ended (`node_modules` alone): a package's own key file is no newer.
     pub installed: Option<SystemTime>,
+    pub stamped: bool,
+    /// An external Cargo invocation can use this checkout's target directory from a different cwd.
+    pub _locks: Vec<crate::git::build_cache::Held>,
 }
 
 /// The folders of one checkout that may go.
 pub struct Judged {
     pub(super) worktree: PathBuf,
+    pub(super) activity: std::sync::Arc<super::facts::Activity>,
     pub(super) candidates: Vec<Candidate>,
+    pub(super) cutoff: u64,
 }
 
 impl Judged {
@@ -41,7 +46,9 @@ impl Judged {
     pub fn set_aside(self, go: &dyn Fn() -> bool) -> Option<SetAside> {
         let mut aside = SetAside {
             worktree: self.worktree,
+            activity: self.activity,
             moved: Vec::new(),
+            cutoff: self.cutoff,
         };
         #[cfg(test)]
         super::facts::tests::stage("judged", &aside.worktree);
@@ -87,7 +94,9 @@ fn checkout_name(worktree: &Path) -> io::Result<&str> {
 /// one back in its place, a pass that is called off in the middle too (`Drop`).
 pub struct SetAside {
     worktree: PathBuf,
+    activity: std::sync::Arc<super::facts::Activity>,
     moved: Vec<Moved>,
+    cutoff: u64,
 }
 
 impl Drop for SetAside {
@@ -138,9 +147,13 @@ impl SetAside {
 
     /// The last look, now that nobody comes in by the old names: none, with everything back, when a process works in
     /// the checkout or in one of the folders. A folder that got something of a person's meanwhile goes back alone.
-    pub async fn settle(mut self, scope: &Scope) -> Result<Option<SetAside>, Fault> {
+    pub async fn settle(
+        mut self,
+        git: &crate::git::run::Git,
+        scope: &Scope,
+    ) -> Result<Option<SetAside>, Fault> {
         let scope = scope.clone();
-        blocking(move || {
+        let settled = blocking(move || {
             #[cfg(test)]
             super::facts::tests::stage("moved", &self.worktree);
             let mut folders = vec![self.worktree.clone()];
@@ -159,17 +172,35 @@ impl SetAside {
                     (moved.candidate.entry.as_str(), path)
                 })
                 .collect();
-            let kept: Vec<Option<String>> = (self.moved.iter())
+            let kept = (self.moved.iter())
                 .map(|moved| {
                     let place = Place {
                         worktree: &self.worktree,
                         entry: &moved.candidate.entry,
                         moved: &out,
+                        cutoff: self.cutoff,
+                        stamped: moved.candidate.stamped,
                     };
                     let folder = (self.beside(), moved.name.as_str());
-                    at::keeps(folder, Some(&place), moved.candidate.installed, &scope)
+                    at::keeps(
+                        folder,
+                        Some(&place),
+                        moved.candidate.installed,
+                        None,
+                        &scope,
+                    )
                 })
-                .collect();
+                .collect::<io::Result<Vec<_>>>()
+                .ok()?;
+            if !self.moved.is_empty()
+                && self
+                    .activity
+                    .latest_write(self.worktree.to_str()?, &scope)
+                    .ok()??
+                    >= self.cutoff as f64
+            {
+                return None;
+            }
             for (moved, why) in std::mem::take(&mut self.moved).into_iter().zip(kept) {
                 match why {
                     None => self.moved.push(moved),
@@ -181,7 +212,26 @@ impl SetAside {
             }
             Some(self)
         })
-        .await
+        .await?;
+        let Some(aside) = settled else {
+            return Ok(None);
+        };
+        // An external git add -f can change the index between judgement and the move. The old names
+        // are now out of reach, so recheck the whole group before committing the deletion.
+        if !aside.moved.is_empty() {
+            let tree = aside.worktree.to_str().expect("UTF-8 worktree");
+            let names: Vec<_> = aside
+                .moved
+                .iter()
+                .map(|m| m.candidate.entry.as_str())
+                .collect();
+            if super::facts::ignored_only(git, tree, &names).await?.len() != names.len()
+                || super::facts::in_progress(git, tree).await?.is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(aside))
     }
 
     /// The last word before the deletion: at a no of `go` everything is back in its place and the answer is none. From
@@ -296,6 +346,9 @@ fn in_a_package(path: &Path) -> bool {
 pub(super) struct Place<'a> {
     pub worktree: &'a Path,
     pub entry: &'a str,
+    /// A write to any output keeps the incremental build of the whole checkout.
+    pub cutoff: u64,
+    pub stamped: bool,
     /// The folders that are out of the checkout now, and where each one is.
     pub moved: &'a [(&'a str, PathBuf)],
 }
@@ -372,8 +425,8 @@ impl Place<'_> {
 /// The calls, each relative to a folder held open. `(root, relative)`: `root` absolute and real.
 #[cfg(unix)]
 pub(super) mod at {
-    use std::ffi::OsStr;
-    use std::io;
+    use std::ffi::{OsStr, OsString};
+    use std::io::{self, Read};
     use std::os::fd::OwnedFd;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path, PathBuf};
@@ -384,6 +437,7 @@ pub(super) mod at {
         openat, readlinkat, renameat_with, statat, unlinkat,
     };
 
+    use crate::git::build_cache::{Held, profile_lock};
     use crate::server::Scope;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -407,6 +461,10 @@ pub(super) mod at {
     const FOLDER: OFlags = OFlags::RDONLY
         .union(OFlags::CLOEXEC)
         .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW);
+    const FILE: OFlags = OFlags::RDONLY
+        .union(OFlags::CLOEXEC)
+        .union(OFlags::NONBLOCK)
         .union(OFlags::NOFOLLOW);
 
     fn other(why: &'static str) -> io::Error {
@@ -451,23 +509,31 @@ pub(super) mod at {
         id_in(&dir, name)
     }
 
+    fn same_holder(at: (&Path, &str), held: &OwnedFd) -> io::Result<bool> {
+        let (current, _) = holder(at)?;
+        Ok(Id::of(&fstat(&current)?) == Id::of(&fstat(held)?))
+    }
+
     /// Moves the folder `id` from one name to an unused other one. Whatever else had its name goes straight back.
-    pub fn rename(from: (&Path, &str), to: (&Path, &str), id: Id) -> io::Result<()> {
-        #[cfg(test)]
-        let root = from.0;
-        let (from, name) = holder(from)?;
-        let (to, new) = holder(to)?;
+    pub fn rename(source: (&Path, &str), destination: (&Path, &str), id: Id) -> io::Result<()> {
+        let (from, name) = holder(source)?;
+        let (to, new) = holder(destination)?;
         if id_in(&from, name)? != id {
             return Err(other("replaced since it was judged"));
         }
         #[cfg(test)]
-        super::super::facts::tests::stage("moving", root);
+        super::super::facts::tests::stage("moving", source.0);
         renameat_with(&from, name, &to, new, RenameFlags::NOREPLACE)?;
-        if id_in(&to, new).is_ok_and(|moved| moved == id) {
+        // A parent could have become a link during the move. These descriptors are still the way back
+        // to the original directory, even when Git can no longer inspect its old path.
+        if id_in(&to, new).is_ok_and(|moved| moved == id)
+            && same_holder(source, &from).unwrap_or(false)
+            && same_holder(destination, &to).unwrap_or(false)
+        {
             return Ok(());
         }
         #[cfg(test)]
-        super::super::facts::tests::stage("returning", root);
+        super::super::facts::tests::stage("returning", source.0);
         // When its name is taken by now it keeps the new one, which marks nothing for deletion (`HELD`).
         renameat_with(&to, new, &from, name, RenameFlags::NOREPLACE)?;
         Err(other("replaced since it was judged"))
@@ -504,73 +570,277 @@ pub(super) mod at {
         Ok(found)
     }
 
+    /// Read only bounded, regular files directly inside the directory we verified.
+    fn contents(dir: &OwnedFd, name: &str) -> Option<Vec<u8>> {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let file = std::fs::File::from(openat(dir, name, FILE, Mode::empty()).ok()?);
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > LIMIT {
+            return None;
+        }
+        let mut data = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut data).ok()?;
+        (data.len() as u64 <= LIMIT).then_some(data)
+    }
+
+    /// Vite gives its optimized dependencies a package.json, and Electron's installer can rewrite path.txt
+    /// without relinking node_modules/.bin. Neither event dates an install or excuses a patched package.
+    fn generated(root: &Path, dir: &Path, later: &[OsString]) -> bool {
+        let Some(relative) = dir.strip_prefix(root).ok().and_then(Path::to_str) else {
+            return false;
+        };
+        let Ok(dir) = folder(dir) else { return false };
+        let json = |name| serde_json::from_slice::<serde_json::Value>(&contents(&dir, name)?).ok();
+        let Some(package) = json("package.json") else {
+            return false;
+        };
+        if relative == "electron" {
+            let binary = if cfg!(target_os = "macos") {
+                "Electron.app/Contents/MacOS/Electron"
+            } else {
+                "electron"
+            };
+            return later.len() == 1
+                && later[0] == "path.txt"
+                && package["name"] == "electron"
+                && contents(&dir, "path.txt").as_deref() == Some(binary.as_bytes())
+                && electron_version_matches(&dir, &package);
+        }
+        let parts: Vec<_> = relative.split('/').collect();
+        let vite = match parts.as_slice() {
+            [".vite", "deps" | "deps_ssr"] => true,
+            [".vite", "vitest", key, "deps" | "deps_ssr"] => {
+                key.len() == 40 && key.bytes().all(|b| b.is_ascii_hexdigit())
+            }
+            _ => false,
+        };
+        if !vite || package != serde_json::json!({"type":"module"}) {
+            return false;
+        }
+        let Some(record) = json("_metadata.json") else {
+            return false;
+        };
+        let Some(built) = statat(&dir, "_metadata.json", AtFlags::SYMLINK_NOFOLLOW)
+            .ok()
+            .as_ref()
+            .and_then(written)
+        else {
+            return false;
+        };
+        if !["hash", "configHash", "lockfileHash", "browserHash"]
+            .iter()
+            .all(|name| {
+                record[name].as_str().is_some_and(|hash| {
+                    hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            })
+        {
+            return false;
+        }
+        let mut bundles = std::collections::HashSet::new();
+        for kind in ["optimized", "chunks"] {
+            let Some(entries) = record[kind].as_object() else {
+                return false;
+            };
+            for entry in entries.values() {
+                let Some(file) = entry["file"].as_str().filter(|file| file.ends_with(".js")) else {
+                    return false;
+                };
+                bundles.insert(file);
+            }
+        }
+        let Ok(files) = entries(&dir) else {
+            return false;
+        };
+        let present = files
+            .iter()
+            .filter(|entry| entry.name.ends_with(b".js"))
+            .count();
+        present > 0
+            && present == bundles.len()
+            && files.iter().all(|file| {
+                let Some(name) = file.os().to_str() else {
+                    return false;
+                };
+                (matches!(name, "package.json" | "_metadata.json")
+                    || bundles.contains(name.strip_suffix(".map").unwrap_or(name)))
+                    && statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+                        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                            && written(&stat).is_some_and(|at| at <= built)
+                    })
+            })
+    }
+
+    fn electron_version_matches(dir: &OwnedFd, package: &serde_json::Value) -> bool {
+        let Ok(dist) = openat(dir, "dist", FOLDER, Mode::empty()) else {
+            return false;
+        };
+        package["version"].as_str().is_some_and(|version| {
+            !version.is_empty() && contents(&dist, "version").as_deref() == Some(version.as_bytes())
+        })
+    }
+
+    /// `scripts/build-cache.ts` records every file it produced as `<bytes>:<mtimeMs>`. Read the stamp from the
+    /// same directory handle being inspected. Its names are only lookup keys, never filesystem paths to open.
+    #[derive(serde::Deserialize)]
+    struct Stamp {
+        hash: String,
+        out: std::collections::HashMap<String, String>,
+    }
+
+    impl Stamp {
+        fn read(dir: &OwnedFd) -> Option<Self> {
+            let stamp: Self = serde_json::from_slice(&contents(dir, ".build-stamp.json")?).ok()?;
+            (stamp.hash.len() == 64
+                && stamp.hash.bytes().all(|c| c.is_ascii_hexdigit())
+                && stamp.out.contains_key("out/renderer/index.html"))
+            .then_some(stamp)
+        }
+
+        fn matches(&mut self, at: &Path, stat: &Stat) -> bool {
+            if at == Path::new(".build-stamp.json") {
+                return true;
+            }
+            let Some(signature) = at
+                .to_str()
+                .and_then(|name| self.out.remove(&format!("out/{name}")))
+            else {
+                return false;
+            };
+            let Some((size, time)) = signature.split_once(':') else {
+                return false;
+            };
+            let Some(mtime) =
+                written(stat).and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            else {
+                return false;
+            };
+            let ms =
+                mtime.as_secs() as f64 * 1000.0 + f64::from(mtime.subsec_nanos()) / 1_000_000.0;
+            size.parse::<i64>() == Ok(stat.st_size)
+                && time.parse::<f64>().is_ok_and(|t| (t - ms).abs() < 0.001)
+        }
+    }
+
     /// Why the folder has to stay whole, or none: something in it is a person's by its name (`personal`), a file or
     /// folder of it cannot be read, a link leads out of the checkout or nowhere, or there is a socket or device. A key
     /// counts too, unless a package came with it (`installed`: when the packages did). A link that stays in the
     /// checkout holds nothing: package managers and builds are made of them, and deleting one follows none. `place`
-    /// none: unknown, links are not read.
+    /// none: a previously confirmed deletion. A recent write or an incomplete activity check returns an error so
+    /// the caller keeps every folder of the checkout, including those already moved.
     pub fn keeps(
         at: (&Path, &str),
         place: Option<&super::Place>,
         installed: Option<SystemTime>,
+        locks: Option<&mut Vec<Held>>,
         scope: &Scope,
-    ) -> Option<String> {
-        let look = || {
-            let (dir, name) = holder(at)?;
-            let dir = openat(&dir, name, FOLDER, Mode::empty())?;
-            let look = Look {
-                place,
-                installed,
-                scope,
-            };
-            look.inside(&dir, Path::new(""))
+    ) -> io::Result<Option<String>> {
+        let (dir, name) = holder(at)?;
+        let dir = openat(&dir, name, FOLDER, Mode::empty())?;
+        let stamped = place.is_some_and(|p| p.stamped);
+        let stamp = stamped.then(|| Stamp::read(&dir)).flatten();
+        let mut look = Look {
+            place,
+            installed,
+            locks,
+            scope,
+            kept: (stamped && stamp.is_none()).then(|| "no valid build stamp".to_owned()),
+            stamp,
         };
-        look().unwrap_or_else(|error: io::Error| Some(error.to_string()))
+        look.idle(&fstat(&dir)?)?;
+        if place.is_some()
+            && let Some(receipt) = installed
+            && !super::super::saved::installed_untouched(&at.0.join(at.1), receipt, generated)
+        {
+            look.kept = Some("changed after its install".to_owned());
+        }
+        look.inside(&dir, Path::new(""))?;
+        if look.stamp.is_some_and(|stamp| !stamp.out.is_empty()) {
+            return Ok(Some("incomplete build output".to_owned()));
+        }
+        Ok(look.kept)
     }
 
     struct Look<'a> {
         place: Option<&'a super::Place<'a>>,
         installed: Option<SystemTime>,
+        locks: Option<&'a mut Vec<Held>>,
         scope: &'a Scope,
+        kept: Option<String>,
+        stamp: Option<Stamp>,
     }
 
     impl Look<'_> {
-        /// `path`: of `dir` in the folder that is looked at.
-        fn inside(&self, dir: &OwnedFd, path: &Path) -> io::Result<Option<String>> {
+        fn idle(&self, stat: &Stat) -> io::Result<()> {
+            if let Some(place) = self.place
+                && written(stat)
+                    .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .is_none_or(|age| age >= Duration::from_millis(place.cutoff))
+            {
+                return Err(other("recent build activity"));
+            }
+            Ok(())
+        }
+
+        /// Keep checking times after finding personal data. A fresh file in a kept folder protects its siblings too.
+        fn inside(&mut self, dir: &OwnedFd, path: &Path) -> io::Result<()> {
             if self.scope.cancelled() {
                 return Err(other("cancelled"));
             }
             for entry in entries(dir)? {
                 let at = path.join(entry.os());
-                let holds = |what: &str| Ok(Some(format!("{} is {what}", at.display())));
-                let name = entry.os().to_string_lossy();
-                if super::personal(&name) || super::key(&name) && !self.shipped(dir, &entry, &at)? {
-                    return holds("somebody's data");
+                let stat = statat(dir, entry.os(), AtFlags::SYMLINK_NOFOLLOW)?;
+                self.idle(&stat)?;
+                if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+                    let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
+                    self.inside(&inner, &at)?;
                 }
-                match entry.kind {
+                let name = entry.os().to_string_lossy();
+                if let Some(locks) = self.locks.as_mut()
+                    && profile_lock(&name)
+                {
+                    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+                        return Err(other("invalid Cargo lock"));
+                    }
+                    let lock = openat(dir, entry.os(), FILE, Mode::empty())?;
+                    locks.push(Held::exclusive(lock.into())?);
+                }
+                if self.kept.is_some() {
+                    continue;
+                }
+                let holds = |what: &str| Some(format!("{} is {what}", at.display()));
+                if super::personal(&name) || super::key(&name) && !self.shipped(&stat, &at) {
+                    self.kept = holds("somebody's data");
+                    continue;
+                }
+                match FileType::from_raw_mode(stat.st_mode) {
                     FileType::RegularFile => {
                         if accessat(dir, entry.os(), Access::READ_OK, AtFlags::empty()).is_err() {
-                            return holds("not readable");
+                            self.kept = holds("not readable");
+                        } else if self
+                            .stamp
+                            .as_mut()
+                            .is_some_and(|stamp| !stamp.matches(&at, &stat))
+                        {
+                            self.kept = holds("different from the build stamp");
                         }
                     }
-                    FileType::Directory => {
-                        let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
-                        if let Some(why) = self.inside(&inner, &at)? {
-                            return Ok(Some(why));
-                        }
+                    FileType::Directory => {}
+                    FileType::Symlink if self.stamp.is_some() => {
+                        self.kept = holds("an unstamped link")
                     }
                     FileType::Symlink => {
                         let Some(place) = self.place else { continue };
                         let to = readlinkat(dir, entry.os(), Vec::new())?;
                         let to = Path::new(OsStr::from_bytes(to.to_bytes()));
                         if !place.leads_inside(&Path::new(place.entry).join(&at), to) {
-                            return holds("a link out of the checkout or to nothing");
+                            self.kept = holds("a link out of the checkout or to nothing");
                         }
                     }
-                    _ => return holds("neither a file nor a folder"),
+                    _ => self.kept = holds("neither a file nor a folder"),
                 }
             }
-            Ok(None)
+            Ok(())
         }
 
         /// Whether the key came with a package's install: in the package's own folder, and neither written nor put
@@ -580,16 +850,25 @@ pub(super) mod at {
             clippy::cast_possible_wrap,
             reason = "the nanoseconds are signed on macOS and unsigned on Linux"
         )]
-        fn shipped(&self, dir: &OwnedFd, entry: &Entry, path: &Path) -> io::Result<bool> {
+        fn shipped(&self, stat: &Stat, path: &Path) -> bool {
             let Some(installed) = self.installed.filter(|_| super::in_a_package(path)) else {
-                return Ok(false);
+                return false;
             };
-            let stat = statat(dir, entry.os(), AtFlags::SYMLINK_NOFOLLOW)?;
-            let written = time(stat.st_mtime as i64, stat.st_mtime_nsec as i64);
             let put = time(stat.st_ctime as i64, stat.st_ctime_nsec as i64);
             let known = |at: Option<SystemTime>| at.is_some_and(|at| at <= installed);
-            Ok(entry.kind == FileType::RegularFile && known(written) && known(put))
+            FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                && known(written(stat))
+                && known(put)
         }
+    }
+
+    #[allow(
+        clippy::unnecessary_cast,
+        clippy::cast_possible_wrap,
+        reason = "the nanoseconds are signed on macOS and unsigned on Linux"
+    )]
+    fn written(stat: &Stat) -> Option<SystemTime> {
+        time(stat.st_mtime as i64, stat.st_mtime_nsec as i64)
     }
 
     /// A file's time as `Metadata::modified` gives it, to the nanosecond; none before 1970, which no install is.
@@ -668,9 +947,10 @@ pub(super) mod at {
         _at: (&Path, &str),
         _place: Option<&super::Place>,
         _installed: Option<std::time::SystemTime>,
+        _locks: Option<&mut Vec<crate::git::build_cache::Held>>,
         _scope: &Scope,
-    ) -> Option<String> {
-        Some("not read on Windows".to_owned())
+    ) -> io::Result<Option<String>> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     pub fn remove(_at: (&Path, &str), _id: Id, _scope: &Scope) -> io::Result<()> {

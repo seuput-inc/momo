@@ -948,6 +948,27 @@ impl Pool {
         wins
     }
 
+    /// Capture the turn that a cache sweep will have to see again before moving or deleting any output.
+    pub(super) fn idle_turn(&self, entry: &Entry) -> Option<AutoCloseTurn> {
+        if entry.preparing
+            || entry.starting.is_some()
+            || entry.worker_setup.is_some()
+            || entry.hosted_view
+            || entry.busy()
+            || entry.moving_runtime()
+        {
+            return None;
+        }
+        let (turn, host) = entry.close_observation()?;
+        let observed = AutoCloseTurn {
+            pool: self.epoch,
+            entry: entry.seq,
+            turn,
+            host: host.cloned(),
+        };
+        self.can_release(entry, &observed).then_some(observed)
+    }
+
     pub(super) fn can_release(&self, entry: &Entry, expected: &AutoCloseTurn) -> bool {
         self.epoch == expected.pool
             && entry.seq == expected.entry

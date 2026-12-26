@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -328,6 +329,39 @@ impl Activity {
     fn stamps(&self) -> impl Iterator<Item = &String> {
         self.tracked.iter().chain(&self.untracked_files)
     }
+
+    /// Recheck the same files after moving builds aside. Our own moves update the checkout directory,
+    /// so only the first inspection (`last_activity`) includes its mtime.
+    pub(super) fn latest_write(&self, worktree: &str, scope: &Scope) -> Result<Option<f64>, Fault> {
+        let mut newest = 0.0_f64;
+        for (index, relative) in self.stamps().enumerate() {
+            if index % 256 == 0 {
+                super::tree::live(scope)?;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(under(worktree, relative)) {
+                newest = newest.max(mtime_ms(&meta));
+            }
+        }
+        let mut left = ACTIVITY_WALK_LIMIT;
+        for entry in &self.ignored {
+            super::tree::live(scope)?;
+            let path = under(worktree, entry.trim_end_matches('/'));
+            match newest_under(&path, &mut left) {
+                Some(time) => newest = newest.max(time),
+                None => return Ok(None),
+            }
+        }
+        let name = session_name(worktree, &self.temp, &self.home);
+        let sessions = self.sessions_root.join(name);
+        if let Ok(entries) = std::fs::read_dir(sessions) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = std::fs::metadata(entry.path()) {
+                    newest = newest.max(mtime_ms(&meta));
+                }
+            }
+        }
+        Ok(Some(newest))
+    }
 }
 
 /// When anything in the worktree last changed (epoch ms): its HEAD commit, its git dir's HEAD, index and reflog, the
@@ -336,7 +370,7 @@ impl Activity {
 pub async fn last_activity(
     git: &Git,
     worktree: &str,
-    activity: Activity,
+    activity: Arc<Activity>,
     scope: &Scope,
 ) -> Result<Option<f64>, Fault> {
     let paths = activity.stamps().chain(&activity.ignored);
@@ -350,7 +384,10 @@ pub async fn last_activity(
     let worktree = worktree.to_owned();
     let scope = scope.clone();
     blocking(move || {
-        let mut newest = committed * 1000.0;
+        let Some(writes) = activity.latest_write(&worktree, &scope)? else {
+            return Ok(None);
+        };
+        let mut newest = writes.max(committed * 1000.0);
         let mut stamp = |path: &Path| {
             if let Ok(meta) = std::fs::symlink_metadata(path) {
                 newest = newest.max(mtime_ms(&meta));
@@ -359,34 +396,6 @@ pub async fn last_activity(
         stamp(Path::new(&worktree));
         for name in ["HEAD", "index", "logs/HEAD"] {
             stamp(&under(&dir, name));
-        }
-        for (index, relative) in activity.stamps().enumerate() {
-            if index % 256 == 0 {
-                super::tree::live(&scope)?;
-            }
-            stamp(&under(&worktree, relative));
-        }
-        let mut left = ACTIVITY_WALK_LIMIT;
-        for entry in &activity.ignored {
-            super::tree::live(&scope)?;
-            let path = format!(
-                "{}{}{entry}",
-                worktree.trim_end_matches(std::path::MAIN_SEPARATOR),
-                std::path::MAIN_SEPARATOR
-            );
-            match newest_under(Path::new(&path), &mut left) {
-                Some(time) => newest = newest.max(time),
-                None => return Ok(None),
-            }
-        }
-        let name = session_name(&worktree, &activity.temp, &activity.home);
-        let sessions = activity.sessions_root.join(name);
-        if let Ok(entries) = std::fs::read_dir(sessions) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = std::fs::metadata(entry.path()) {
-                    newest = newest.max(mtime_ms(&meta));
-                }
-            }
         }
         Ok(Some(newest))
     })
@@ -439,12 +448,11 @@ fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
 /// Tracked, changed and untracked files, commits, `.env` files and every other ignored file stay, landed or not. The
 /// caller holds the repository lock and the pool's folder claim until the folders are moved and settled. None: kept
 /// whole for a reason that can pass (a process in it, a git operation half done, a lock, activity since `cutoff`).
-/// `cutoff` none: its work is over, so nothing has to age.
 pub async fn judge_artifacts(
     git: &Git,
     primary: &str,
     worktree: &str,
-    cutoff: Option<u64>,
+    cutoff: u64,
     scope: &Scope,
 ) -> Result<Option<Judged>, Fault> {
     use crate::git::worktree::registered_linked;
@@ -465,30 +473,30 @@ pub async fn judge_artifacts(
             _ => ignored.push(entry.path),
         }
     }
+    let activity = Arc::new(Activity {
+        tracked: files.tracked,
+        untracked_files: files.untracked_files,
+        ignored,
+        sessions_root: crate::fs::path::omp_agent_dir().join("sessions"),
+        home: crate::paths::momo_home(),
+        temp: std::env::temp_dir(),
+    });
     let judged = |candidates| {
         Ok(Some(Judged {
             worktree: real.clone().into(),
+            activity: activity.clone(),
             candidates,
+            cutoff,
         }))
     };
     if entries.is_empty() {
         return judged(Vec::new());
     }
-    if let Some(cutoff) = cutoff {
-        let activity = Activity {
-            tracked: files.tracked,
-            untracked_files: files.untracked_files,
-            ignored,
-            sessions_root: crate::fs::path::omp_agent_dir().join("sessions"),
-            home: crate::paths::momo_home(),
-            temp: std::env::temp_dir(),
-        };
-        if last_activity(git, worktree, activity, scope)
-            .await?
-            .is_none_or(|time| time >= cutoff as f64)
-        {
-            return Ok(None);
-        }
+    if last_activity(git, worktree, activity.clone(), scope)
+        .await?
+        .is_none_or(|time| time >= cutoff as f64)
+    {
+        return Ok(None);
     }
     if process_folders(scope)
         .await?
@@ -506,14 +514,22 @@ pub async fn judge_artifacts(
         return Ok(None);
     }
     let (root, held) = (real.clone(), scope.clone());
-    let mut candidates = blocking(move || {
-        let judged = entries.into_iter();
-        judged
-            .filter_map(|(entry, reason)| reclaimable(&root, entry, reason, cutoff, &held))
-            .collect::<Vec<_>>()
+    // Check the times inside builds in the same no-follow walk as their contents. A large dependency tree can
+    // exceed the limit on the separate activity walk of ordinary ignored files.
+    let candidates = blocking(move || {
+        let mut candidates = Vec::new();
+        for (entry, reason) in entries {
+            if let Some(candidate) = reclaimable(&root, entry, reason, cutoff, &held)? {
+                candidates.push(candidate);
+            }
+        }
+        Ok::<_, std::io::Error>(candidates)
     })
     .await?;
     super::tree::live(scope)?;
+    let Ok(mut candidates) = candidates else {
+        return Ok(None);
+    };
     let names: Vec<&str> = candidates.iter().map(|c| c.entry.as_str()).collect();
     let still = ignored_only(git, worktree, &names).await?;
     candidates.retain(|candidate| still.contains(&candidate.entry));
@@ -525,7 +541,7 @@ pub async fn judge_artifacts(
 
 /// The folders of `entries` git ignores by name and tracks nothing in, read from git now. A name git has to quote is
 /// left out.
-async fn ignored_only(
+pub(super) async fn ignored_only(
     git: &Git,
     worktree: &str,
     entries: &[&str],
@@ -533,16 +549,16 @@ async fn ignored_only(
     if entries.is_empty() {
         return Ok(HashSet::new());
     }
-    let ask = |command: &[&'static str]| {
-        let mut args = command.to_vec();
-        args.push("--");
-        args.extend(entries);
-        async move { git.capped(worktree, &args, LIST_MAX_BYTES).await }
-    };
+    // The trailing slash tells Git to apply directory-only rules even after a folder moved aside.
+    let directories: Vec<_> = entries.iter().map(|path| format!("{path}/")).collect();
+    let mut check = vec!["-c", "core.quotePath=false", "check-ignore", "--"];
+    check.extend(directories.iter().map(String::as_str));
+    // `check-ignore` reads its names literally and refuses --literal-pathspecs.
+    let mut list = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
+    list.extend(entries);
     let (ignored, tracked) = tokio::join!(
-        ask(&["-c", "core.quotePath=false", "check-ignore"]),
-        // `check-ignore` reads its names literally and refuses the option.
-        ask(&["--literal-pathspecs", "ls-files", "-z"])
+        git.capped(worktree, &check, LIST_MAX_BYTES),
+        git.capped(worktree, &list, LIST_MAX_BYTES)
     );
     let (ignored, tracked) = (ignored?, tracked?);
     // 1: none is ignored.
@@ -562,6 +578,7 @@ async fn ignored_only(
     };
     Ok(ignored
         .split('\n')
+        .filter_map(|entry| entry.strip_suffix('/'))
         .filter(|entry| entries.contains(entry) && !holds_tracked(entry))
         .map(str::to_owned)
         .collect())
@@ -573,49 +590,48 @@ fn reclaimable(
     root: &str,
     entry: String,
     reason: String,
-    cutoff: Option<u64>,
+    cutoff: u64,
     scope: &Scope,
-) -> Option<Candidate> {
+) -> std::io::Result<Option<Candidate>> {
     use regenerable::Source;
     let target = under(root, &entry);
     let at = (Path::new(root), entry.as_str());
-    let id = at::id(at).ok()?;
-    let aged = |meta: std::fs::Metadata| {
-        meta.is_dir() && cutoff.is_none_or(|cutoff| mtime_ms(&meta) < cutoff as f64)
-    };
-    if !target.symlink_metadata().is_ok_and(aged) {
-        return None;
-    }
+    let id = at::id(at)?;
     let disk = Disk {
         root: root.to_owned(),
     };
+    let installed = (reason == "lockfile-dependencies")
+        .then(|| super::saved::install_receipt(&target))
+        .flatten();
     let kept = match reason.as_str() {
         "cachedir-tag" => {
             let tag = target.join("CACHEDIR.TAG").symlink_metadata();
             let tagged = tag.is_ok_and(|meta| meta.is_file()) && disk.cache_dir_tagged(&entry);
             (!tagged).then(|| "its tag is gone".to_owned())
         }
-        "lockfile-dependencies" => (!super::saved::installed_untouched(&target))
-            .then(|| "changed after its install".to_owned()),
+        "lockfile-dependencies" if installed.is_none() => Some("no install receipt".to_owned()),
         _ => None,
     };
-    let installed = (reason == "lockfile-dependencies")
-        .then(|| super::saved::install_receipt(&target))
-        .flatten();
     let place = Place {
         worktree: Path::new(root),
         entry: &entry,
         moved: &[],
+        cutoff,
+        stamped: reason == "momo-build",
     };
-    if let Some(why) = kept.or_else(|| at::keeps(at, Some(&place), installed, scope)) {
+    let mut locks = Vec::new();
+    let cargo = (reason == "cachedir-tag").then_some(&mut locks);
+    if let Some(why) = kept.or(at::keeps(at, Some(&place), installed, cargo, scope)?) {
         eprintln!("[disk-care] kept {}: {why}", target.display());
-        return None;
+        return Ok(None);
     }
-    Some(Candidate {
+    Ok(Some(Candidate {
+        stamped: place.stamped,
         entry,
         id,
         installed,
-    })
+        _locks: locks,
+    }))
 }
 
 /// Whether a process works in one of `folders`; also yes when this system cannot tell.
@@ -658,7 +674,7 @@ fn drop_confirmed(worktree: &Path, scope: &Scope) {
             continue;
         }
         // Nothing dates its install any more, so any key in it keeps it, a package's own too.
-        let kept = at::keeps(at, None, None, scope);
+        let kept = at::keeps(at, None, None, None, scope).unwrap_or_else(|e| Some(e.to_string()));
         let kept = kept.or_else(|| Some(at::remove(at, found, scope).err()?.to_string()));
         if let Some(why) = kept {
             eprintln!("[disk-care] kept {}: {why}", entry.path().display());
@@ -746,16 +762,11 @@ pub(super) mod tests {
 
     /// Judged, moved out, looked at again and confirmed, as the callers do it.
     #[cfg(unix)]
-    async fn set_aside(
-        git: &Git,
-        primary: &str,
-        worktree: &str,
-        cutoff: Option<u64>,
-    ) -> Option<Confirmed> {
+    async fn set_aside(git: &Git, primary: &str, worktree: &str, cutoff: u64) -> Option<Confirmed> {
         let scope = Scope::detached();
         let judged = judge_artifacts(git, primary, worktree, cutoff, &scope).await;
         let aside = judged.unwrap()?.set_aside(&|| true)?;
-        aside.settle(&scope).await.unwrap()?.confirm(&|| true)
+        aside.settle(git, &scope).await.unwrap()?.confirm(&|| true)
     }
 
     /// F33: a shell steps into `target/debug` between the last look at the running processes and the deletion.
@@ -794,7 +805,7 @@ pub(super) mod tests {
         });
         let (git, scope) = (git(), Scope::detached());
         let primary = main.to_str().unwrap();
-        let sweep = || set_aside(&git, primary, cwd, Some(u64::MAX));
+        let sweep = || set_aside(&git, primary, cwd, u64::MAX);
         let kept = sweep().await.is_none();
         let output = fs::read_to_string(debug.join("app"));
         let mut shell = inside.lock().unwrap().take().unwrap();
@@ -848,11 +859,19 @@ pub(super) mod tests {
         let git = git();
         let scope = Scope::detached();
         let sweep = |cutoff| set_aside(&git, primary, cwd, cutoff);
-        assert!(sweep(Some(0)).await.is_none());
+        assert!(sweep(0).await.is_none());
         sh(&main, &["worktree", "lock", cwd]);
-        assert!(sweep(None).await.is_none());
+        assert!(sweep(u64::MAX).await.is_none());
         sh(&main, &["worktree", "unlock", cwd]);
-        let aside = sweep(Some(u64::MAX)).await.unwrap();
+        // A build with an explicit --target-dir can have its own cwd elsewhere.
+        let lock = tree.join("native/momo/target/debug/.cargo-build-lock");
+        fs::write(&lock, "").unwrap();
+        let cargo = fs::File::open(lock).unwrap();
+        cargo.try_lock().unwrap();
+        assert!(sweep(u64::MAX).await.is_none());
+        assert!(tree.join("native/momo/crates/tauri-shell/target").exists());
+        cargo.unlock().unwrap();
+        let aside = sweep(u64::MAX).await.unwrap();
         let (bytes, count) = aside.free(&scope).await.unwrap();
         assert_eq!(count, 2);
         assert!(bytes > 0);
@@ -939,9 +958,9 @@ pub(super) mod tests {
         let (git, scope) = (git(), Scope::detached());
         let status = sh(&tree, &["status", "--porcelain"]);
 
-        // Just written: too young for the idle sweep, but the work here is over.
-        assert!(set_aside(&git, primary, cwd, Some(0)).await.is_none());
-        let aside = set_aside(&git, primary, cwd, None).await.unwrap();
+        // The same completed checkout before and after the grace period.
+        assert!(set_aside(&git, primary, cwd, 0).await.is_none());
+        let aside = set_aside(&git, primary, cwd, u64::MAX).await.unwrap();
         let (bytes, count) = aside.free(&scope).await.unwrap();
 
         assert_eq!(count, builds.len());
@@ -966,10 +985,133 @@ pub(super) mod tests {
         let bin = fs::File::open(tree.join("node_modules/.bin")).unwrap();
         bin.set_modified(std::time::SystemTime::now() - hour)
             .unwrap();
-        let aside = set_aside(&git, primary, cwd, None).await.unwrap();
+        let aside = set_aside(&git, primary, cwd, u64::MAX).await.unwrap();
         let freed = aside.free(&scope).await.unwrap();
         assert_eq!(freed, (0, 0));
         assert!(tree.join("node_modules/next/patched.js").exists());
+    }
+
+    /// The desktop builds through a wrapper. Only the unchanged contents of its stamped bundle can go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn momo_output_must_still_match_the_build_stamp() {
+        use std::fs;
+        let work = Tagged::new();
+        let write = |file: &str, data: &str| {
+            let path = work.tree.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        };
+        write(".gitignore", "target/\nout/\n");
+        write(
+            "package.json",
+            r#"{"name":"momo","scripts":{"build":"bun scripts/build-cache.ts"}}"#,
+        );
+        write("scripts/build-cache.ts", "// build");
+        write("electron.vite.config.ts", "// config");
+        crate::git::sh(&work.tree, &["add", "-A"]);
+        let out = work.tree.join("out");
+        let index = "out/renderer/index.html";
+        write(index, "bundle");
+        work.left().await;
+        assert!(out.exists(), "missing stamp");
+        let stamp = || {
+            let meta = work.tree.join(index).metadata().unwrap();
+            let signature = format!("{}:{}", meta.len(), mtime_ms(&meta));
+            let stamp = serde_json::json!({"hash":"a".repeat(64), "out":{(index):signature}});
+            write("out/.build-stamp.json", &stamp.to_string());
+        };
+        stamp();
+        write(index, "edited");
+        let file = fs::File::open(work.tree.join(index)).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+        work.left().await;
+        assert!(out.exists(), "same size, different write time");
+        stamp();
+        write("out/notes", "mine");
+        work.left().await;
+        assert!(out.join("notes").exists(), "extra file");
+        fs::remove_file(out.join("notes")).unwrap();
+        work.left().await;
+        assert!(!out.exists(), "matches the build");
+    }
+
+    /// Vitest optimization and an Electron reinstall can both follow Bun's last relink of .bin by hours.
+    /// Their generated files do not license a different file, even in the very same directory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_recorded_vite_output_and_electrons_own_path_can_postdate_the_install() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+        let work = Tagged::new();
+        fs::write(work.tree.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+        fs::write(work.tree.join("package.json"), "{}").unwrap();
+        fs::write(work.tree.join("bun.lock"), "{}").unwrap();
+        crate::git::sh(&work.tree, &["add", "-A"]);
+        let modules = work.tree.join("node_modules");
+        let vite = modules.join(format!(".vite/vitest/{}/deps_ssr", "a".repeat(40)));
+        let electron = modules.join("electron");
+        let binary = if cfg!(target_os = "macos") {
+            "Electron.app/Contents/MacOS/Electron"
+        } else {
+            "electron"
+        };
+        let hour = Duration::from_secs(3600);
+        let installed = SystemTime::now() - hour;
+        fs::create_dir_all(modules.join(".bin")).unwrap();
+        fs::create_dir_all(electron.join("dist")).unwrap();
+        fs::create_dir_all(&vite).unwrap();
+        fs::write(
+            electron.join("package.json"),
+            r#"{"name":"electron","version":"45.8.2"}"#,
+        )
+        .unwrap();
+        fs::write(electron.join("dist/version"), "45.8.2").unwrap();
+        for file in [".bin", "electron/package.json", "electron/dist/version"] {
+            fs::File::open(modules.join(file))
+                .unwrap()
+                .set_modified(installed)
+                .unwrap();
+        }
+        let bundle = vite.join("lib.js");
+        fs::write(&bundle, "compiled").unwrap();
+        fs::write(vite.join("lib.js.map"), "{}").unwrap();
+        fs::write(vite.join("package.json"), r#"{"type":"module"}"#).unwrap();
+        let record = serde_json::json!({
+            "hash":"01234567", "configHash":"abcde123", "lockfileHash":"12345678", "browserHash":"b23d5678",
+            "optimized":{"lib":{"file":"lib.js"}}, "chunks":{}
+        });
+        let metadata = vite.join("_metadata.json");
+        fs::write(&metadata, record.to_string()).unwrap();
+        let path = electron.join("path.txt");
+        fs::write(&path, "mine").unwrap();
+        work.left().await;
+        assert!(path.exists());
+        fs::write(&path, binary).unwrap();
+        let mut incomplete = record.clone();
+        incomplete["chunks"]["missing"] = serde_json::json!({"file":"missing.js"});
+        fs::write(&metadata, incomplete.to_string()).unwrap();
+        work.left().await;
+        assert!(bundle.exists(), "incomplete optimizer output");
+        fs::write(&metadata, record.to_string()).unwrap();
+        for extra in [electron.join("patched.js"), vite.join("notes.js")] {
+            fs::write(&extra, "mine").unwrap();
+            work.left().await;
+            assert_eq!(fs::read_to_string(&extra).unwrap(), "mine");
+            fs::remove_file(extra).unwrap();
+        }
+        let file = fs::File::open(&bundle).unwrap();
+        let original = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(original + hour).unwrap();
+        work.left().await;
+        assert!(bundle.exists(), "changed after optimization");
+        file.set_modified(original).unwrap();
+        work.left().await;
+        assert!(
+            !modules.exists(),
+            "only generated output postdates the install"
+        );
     }
 
     /// A folder an earlier pass had decided to delete for `checkout`, beside it.
@@ -1041,7 +1183,7 @@ pub(super) mod tests {
 
         async fn set_aside(&self) -> Option<Confirmed> {
             let git = crate::git::run::test_support::git();
-            set_aside(&git, &self.primary, self.tree.to_str().unwrap(), None).await
+            set_aside(&git, &self.primary, self.tree.to_str().unwrap(), u64::MAX).await
         }
 
         /// The packages whose output is still there after a whole pass.
@@ -1057,6 +1199,46 @@ pub(super) mod tests {
 
         fn beside(&self) -> usize {
             std::fs::read_dir(&self.root).unwrap().count()
+        }
+    }
+
+    /// Overwriting a build product leaves its parent directories' timestamps unchanged. Even an open file
+    /// written after the rename, or an output that was going to stay anyway, protects the other packages.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recent_write_anywhere_keeps_the_whole_incremental_build() {
+        use std::fs::File;
+        use std::time::{Duration, SystemTime};
+        let git = crate::git::run::test_support::git();
+        let cutoff = crate::clock::now_ms() + 3_600_000;
+        let fresh = SystemTime::now() + Duration::from_secs(7200);
+        for file in ["a/Cargo.toml", "[b]/target/debug/app", "c/target"] {
+            let work = Tagged::new();
+            std::fs::write(work.tree.join("[b]/target/.env"), "mine").unwrap();
+            let cwd = work.tree.to_str().unwrap();
+            File::open(work.tree.join(file))
+                .unwrap()
+                .set_modified(fresh)
+                .unwrap();
+            assert!(
+                set_aside(&git, &work.primary, cwd, cutoff).await.is_none(),
+                "{file}"
+            );
+            assert_eq!(work.beside(), 2);
+            assert!(work.tree.join("a/target/debug/app").exists());
+        }
+        for file in ["a/Cargo.toml", "c/target/debug/app"] {
+            let work = Tagged::new();
+            let file = File::open(work.tree.join(file)).unwrap();
+            at_stage("moved", &work.tree, move || {
+                file.set_modified(fresh).unwrap()
+            });
+            let cwd = work.tree.to_str().unwrap();
+            assert!(set_aside(&git, &work.primary, cwd, cutoff).await.is_none());
+            assert_eq!(work.beside(), 2);
+            for package in ["a", "[b]", "c"] {
+                assert!(work.tree.join(package).join("target/debug/app").exists());
+            }
         }
     }
 
@@ -1218,7 +1400,9 @@ pub(super) mod tests {
         let written = key.metadata().unwrap().modified().unwrap();
         let keeps = |installed| {
             let at = (root.as_path(), "node_modules");
-            at::keeps(at, None, Some(installed), &Scope::detached()).is_some()
+            at::keeps(at, None, Some(installed), None, &Scope::detached())
+                .unwrap()
+                .is_some()
         };
         assert!(!keeps(written + Duration::from_secs(1)));
         assert!(keeps(written - Duration::from_nanos(1000)));
@@ -1294,17 +1478,17 @@ pub(super) mod tests {
         use crate::git::run::test_support::git;
         let work = Tagged::new();
         let (git, scope, cwd) = (git(), Scope::detached(), work.tree.to_str().unwrap());
-        let judged = judge_artifacts(&git, &work.primary, cwd, None, &scope).await;
+        let judged = judge_artifacts(&git, &work.primary, cwd, u64::MAX, &scope).await;
         let aside = judged.unwrap().unwrap().set_aside(&|| true).unwrap();
-        let aside = aside.settle(&scope).await.unwrap().unwrap();
+        let aside = aside.settle(&git, &scope).await.unwrap().unwrap();
         assert_eq!(work.beside(), 5);
         assert!(aside.confirm(&|| false).is_none());
         assert_eq!(work.beside(), 2);
         // Called off before it: the pass is dropped.
-        let judged = judge_artifacts(&git, &work.primary, cwd, None, &scope).await;
+        let judged = judge_artifacts(&git, &work.primary, cwd, u64::MAX, &scope).await;
         let aside = judged.unwrap().unwrap().set_aside(&|| true).unwrap();
         assert_eq!(work.beside(), 5);
-        drop(aside.settle(&scope).await.unwrap().unwrap());
+        drop(aside.settle(&git, &scope).await.unwrap().unwrap());
         assert_eq!(work.beside(), 2);
         for package in ["a", "[b]", "c"] {
             assert!(work.tree.join(package).join("target/debug/app").exists());
@@ -1325,6 +1509,15 @@ pub(super) mod tests {
         ignored.sort();
         assert_eq!(ignored, ["[b]/target"]);
         assert_eq!(work.left().await, ["a"]);
+
+        // The same index change by a process outside the checkout, after the initial Git checks.
+        let work = Tagged::new();
+        let tree = work.tree.clone();
+        at_stage("judged", &work.tree, move || {
+            sh(&tree, &["add", "-f", "a/target/debug/app"]);
+        });
+        assert_eq!(work.left().await, ["a", "[b]", "c"]);
+        assert_eq!(work.beside(), 2);
 
         // No longer ignored by the time it would go.
         let work = Tagged::new();
@@ -1358,6 +1551,8 @@ pub(super) mod tests {
             );
             assert!(work.tree.join("a/target").is_symlink(), "{stage}");
             assert!(work.tree.join("a/was/debug/app").exists(), "{stage}");
+            assert!(work.tree.join("was-b/target/debug/app").exists(), "{stage}");
+            assert_eq!(work.beside(), 3, "{stage}");
             assert!(!work.tree.join("c/target").exists(), "{stage}");
         }
     }
@@ -1390,7 +1585,7 @@ pub(super) mod tests {
         for asked in 0..4 {
             let work = Tagged::new();
             let (git, scope, cwd) = (git(), Scope::detached(), work.tree.to_str().unwrap());
-            let judged = judge_artifacts(&git, &work.primary, cwd, None, &scope).await;
+            let judged = judge_artifacts(&git, &work.primary, cwd, u64::MAX, &scope).await;
             let left = std::cell::Cell::new(asked);
             let go = || left.replace(left.get() - 1) > 0;
             assert!(judged.unwrap().unwrap().set_aside(&go).is_none(), "{asked}");

@@ -196,7 +196,93 @@ enum Judged {
     Held,
 }
 
+/// The bindings disk care must still see unchanged at the instant it takes build output.
+#[derive(Default, PartialEq, Eq)]
+pub struct BuildUsers {
+    pub sessions: HashSet<String>,
+    pub(in crate::agentctl::service) worktrees: HashSet<String>,
+}
+
+impl BuildUsers {
+    /// The pool may know a conversation by id, the saved catalog by journal ref.
+    pub fn uses_session(&self, path: &str) -> bool {
+        self.sessions.contains(path)
+            || self.sessions.iter().any(|s| {
+                same_local_worker(s, path)
+                    || lists_conversation(path, s)
+                    || lists_conversation(s, path)
+            })
+    }
+}
+
 impl AgentControl {
+    /// Local workers that still need their incremental builds, including a working item's linked sessions.
+    /// A closed tab can outlive its catalog row in the bot's worker links or in the session fates.
+    pub fn build_users(&self) -> Option<BuildUsers> {
+        let mut users = BuildUsers::default();
+        self.peer_receipts.relock().protect_builds(&mut users)?;
+        let sessions = &mut users.sessions;
+        for item in self
+            .items()
+            .all_open()
+            .filter(|item| item.status == "working")
+        {
+            if let Some(work) = item.work.as_ref().filter(|work| work.device.is_none()) {
+                sessions.extend(work.accepted_tab.iter().chain(&work.session).cloned());
+            }
+            for link in item.links.iter().filter(|link| link.kind == "session") {
+                if !item
+                    .work
+                    .as_ref()
+                    .is_some_and(|work| work.device.is_some() && work.names(&link.target))
+                {
+                    sessions.insert(link.target.clone());
+                }
+            }
+        }
+        Some(users)
+    }
+
+    /// The directories a working item can still name without a live tab. Missing records add no hold. A paired
+    /// worker's item is on another host, so its local checkout stays while that host holds the session.
+    pub fn working_folders(
+        &self,
+        users: &BuildUsers,
+        catalog: &[serde_json::Value],
+    ) -> HashSet<String> {
+        let mut folders = users.worktrees.clone();
+        let sessions = &users.sessions;
+        if sessions.is_empty() {
+            return folders;
+        }
+        for row in catalog {
+            if row["path"]
+                .as_str()
+                .is_some_and(|path| users.uses_session(path))
+                && let Some(cwd) = row["cwd"].as_str()
+            {
+                folders.insert(cwd.to_owned());
+            }
+        }
+        for bot in self.bots().all() {
+            for worker in &bot.workers {
+                if worker.device.is_none() && users.uses_session(&worker.session) {
+                    folders.insert(worker.cwd.clone());
+                }
+            }
+        }
+        let fates = self.fates();
+        for session in sessions {
+            if let Some(fate) = fates.of(session, None).or_else(|| fates.find(session))
+                && fate.session.device.is_none()
+            {
+                folders.insert(fate.session.cwd);
+            }
+        }
+        folders.retain(|cwd| !cwd.is_empty());
+        folders
+    }
+
     /// The workers a gone opener left (its tab closed, or not back since a relaunch) whose items are over: nobody else
     /// would ever close them. Resting ones close as an orphan's children do, and their saved sessions retire with the
     /// stored pass. `only`: just that worker.
@@ -862,8 +948,7 @@ impl AgentControl {
     }
 
     /// The worker at rest in `tab` keeps its checkout (its branch is not landed here, or it holds local changes). Once
-    /// its item is done or canceled, the checkout gives back what its project makes again. The person's own session, one
-    /// they look at and one on another computer keep everything.
+    /// its item is done or canceled, the desktop can reclaim idle output even after the person used the tab.
     pub(super) fn reclaim_finished(&self, tab: &ControlTab) {
         let Some(tree) = tab.worktree.as_ref().filter(|_| tab.device.is_none()) else {
             return;
@@ -875,14 +960,19 @@ impl AgentControl {
         }
     }
 
-    /// Whether the worker in `tab` is as it was when it was read, its item over: no turn since, nothing typed or owed
-    /// to it, and nobody looks at it.
+    /// Previous input protects the tab and its files. A new turn, new input or pending delivery stops this pass too.
     fn left_finished(&self, tab: &ControlTab) -> bool {
-        !tab.user_touched
-            && !tab.looked
+        !tab.looked
+            && !tab.busy
+            && !tab.resuming
             && self.worker_item_finished(tab) == Some(true)
             && !self.owed(tab)
-            && !self.moved_from(tab, |now| now.auto_closable && !now.looked)
+            && !self.turn_changed(tab, |now| {
+                now.auto_closable
+                    && !now.looked
+                    && !now.resuming
+                    && now.user_touched == tab.user_touched
+            })
     }
 
     /// Asks this computer to drop the build output and dependencies of a finished worker's checkout (`tab`: the worker's

@@ -245,12 +245,14 @@ pub(super) fn install_receipt(folder: &Path) -> Option<std::time::SystemTime> {
 /// `package.json`: editing it (its `exports` patched) is a change of the person's, not install evidence. A file someone
 /// patched by hand later, a file in a top-level folder that is no package (outside the tools' own dot folders and files
 /// at the top), no receipt at all, or anything that cannot be read says no: disk care then keeps the whole folder.
-/// Links are not followed.
-pub(super) fn installed_untouched(folder: &Path) -> bool {
+/// Links are not followed. Only the build sweep can prove that a later write is generated output. It
+/// checks all late files in a directory together against the tool's own record, through a directory handle.
+pub(super) fn installed_untouched(
+    folder: &Path,
+    receipt: std::time::SystemTime,
+    generated: impl Fn(&Path, &Path, &[std::ffi::OsString]) -> bool,
+) -> bool {
     use std::time::SystemTime;
-    let Some(receipt) = install_receipt(folder) else {
-        return false;
-    };
     let installed = receipt + INSTALLED_WITHIN;
     // (folder, the newest time a file in it may carry; none outside any package, whether that is allowed)
     let mut stack: Vec<(PathBuf, Option<SystemTime>, bool)> = vec![(folder.to_owned(), None, true)];
@@ -266,6 +268,7 @@ pub(super) fn installed_untouched(folder: &Path) -> bool {
             return false;
         };
         let top = dir == folder;
+        let mut later = Vec::new();
         for entry in entries {
             let Ok(entry) = entry else {
                 return false;
@@ -281,14 +284,20 @@ pub(super) fn installed_untouched(folder: &Path) -> bool {
             } else if meta.is_file() {
                 match limit {
                     Some(limit) => {
-                        if meta.modified().map_or(true, |at| at > limit) {
+                        let Ok(at) = meta.modified() else {
                             return false;
+                        };
+                        if at > limit {
+                            later.push(entry.file_name());
                         }
                     }
                     None if top || tool_or_top => {}
                     None => return false,
                 }
             }
+        }
+        if !later.is_empty() && !generated(folder, &dir, &later) {
+            return false;
         }
     }
     true
@@ -306,7 +315,10 @@ pub fn drop_entries(
     let mut dropped = Vec::new();
     for entry in entries {
         let target = under(worktree, entry.path.trim_end_matches('/'));
-        if entry.reason == "lockfile-dependencies" && !installed_untouched(Path::new(&target)) {
+        if entry.reason == "lockfile-dependencies"
+            && !install_receipt(&target)
+                .is_some_and(|receipt| installed_untouched(&target, receipt, |_, _, _| false))
+        {
             eprintln!("[disk-care] kept {}: changed after its install", entry.path);
             continue;
         }
