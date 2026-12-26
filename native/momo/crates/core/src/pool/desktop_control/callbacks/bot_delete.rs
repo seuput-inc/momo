@@ -5,12 +5,76 @@ use crate::agentctl::{bot_folder, service::sessions::worktrees::path_key};
 use crate::server::Fault;
 use crate::sessions::ipc;
 use serde_json::{Value, json};
+use std::path::Path;
 
 fn changed() -> Fault {
     Fault::new(
         "unverified_session",
         "The chat changed. Refresh its deletion preview.",
     )
+}
+
+pub(super) fn no_pending_exit(ctx: &Ctx, path: &str) -> R<()> {
+    let path = crate::agentctl::service::host::canonical_local_path_key(path);
+    if pool::windows_lifecycle::pending_exit_in(ctx.out.id(), &path) {
+        return Err(Fault::new(
+            "bot_folder",
+            "A chat is still closing in the bot folder.",
+        ));
+    }
+    Ok(())
+}
+
+/// Close the gap between an idle check and the last disk operation. The pool
+/// owns these claims until AgentControl releases them, even across cancellation.
+pub(super) async fn claim(
+    ctx: &Ctx,
+    from: &str,
+    to: Option<&str>,
+) -> R<crate::agentctl::service::host::BotFolderClaim> {
+    use pool::desktop_gui::repository;
+    use pool::removing::Claim;
+
+    let source = momo_base::fs::disk::nearest_real(Path::new(from)).await;
+    let mut claims = Vec::new();
+    if let Some(to) = to {
+        let claim = Claim::take(ctx, &source, false).ok_or_else(changed)?;
+        claims.push(claim.for_bot_move(from));
+        let target = momo_base::fs::disk::nearest_real(Path::new(to)).await;
+        if !momo_base::paths::same_folder(&source, &target) {
+            claims.push(
+                repository::claim_folder(ctx, &target)
+                    .await?
+                    .for_bot_move(to),
+            );
+        }
+        // Only tabs named in the move can come along. A tab under a user
+        // symlink to the same directory is outside the lexical move plan.
+        for cwd in repository::open_folders(ctx) {
+            if !bot_folder::inside(&cwd, from)
+                && momo_base::paths::holds(
+                    &source,
+                    &momo_base::fs::disk::nearest_real(Path::new(&cwd)).await,
+                )
+            {
+                return Err(changed());
+            }
+        }
+        no_pending_exit(ctx, to)?;
+    } else {
+        claims.push(repository::claim_folder(ctx, &source).await?);
+        // The session's lane may be gone while its tagged children still own
+        // files. Wait for the existing close operation, never signal a live tab.
+        let path = crate::agentctl::service::host::canonical_local_path_key(from);
+        pool::windows_lifecycle::folder_exited(ctx.out.id(), &path).await?;
+    }
+    no_pending_exit(ctx, from)?;
+    let (release, mut held) = tokio::sync::watch::channel(());
+    pool::spawn(async move {
+        let _ = held.changed().await;
+        drop(claims);
+    });
+    Ok(release)
 }
 
 pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
@@ -23,6 +87,7 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
     match method {
         "bots.folderIdle" => {
             let folder = args["folder"].as_str().ok_or_else(changed)?;
+            no_pending_exit(ctx, folder)?;
             let occupied = ctx.with(|pool| {
                 pool.entries.iter().any(|entry| {
                     entry.device.is_none()
@@ -254,6 +319,62 @@ mod tests {
     use super::*;
     use crate::pool::{desktop_resume::test_desktop, state::Entry};
     use crate::prefs;
+
+    #[tokio::test]
+    async fn bot_claims_fence_late_opens_until_the_move_or_delete_is_complete() {
+        use pool::removing::{Way, way};
+        let (dir, ctx) = pool::desktop_resume::test_desktop_without_omp();
+        let old = dir.path().join("before");
+        let new = dir.path().join("after");
+        std::fs::create_dir_all(old.join("skills")).unwrap();
+        let (from, to) = (old.to_str().unwrap(), new.to_str().unwrap());
+        ctx.with(|pool| {
+            pool.entries[0].cwd = Some(from.into());
+            pool.desktop.as_mut().unwrap().next.insert("held".into(), 3);
+        });
+        let release = claim(&ctx, from, Some(to)).await.unwrap();
+        for action in ["start", "restart"] {
+            let fault = ctx.ask(action, json!({"tab":"held"})).await.unwrap_err();
+            assert_eq!(fault.code, "bot_folder");
+        }
+        assert!(matches!(
+            way(&ctx, &format!("{from}/skills")).await,
+            Way::Refused
+        ));
+        assert!(matches!(way(&ctx, to).await, Way::Refused));
+        std::fs::rename(&old, &new).unwrap();
+        // The journal may arrive before the tabs have been rebound.
+        crate::disk::arriving(&new).await.unwrap();
+        release.send_replace(());
+        crate::hub::run_here();
+        release.closed().await;
+        ctx.with(|pool| pool.entries[0].cwd = Some("/other".into()));
+        assert_eq!(ctx.ask("start", json!({"tab":"held"})).await.unwrap(), 3);
+        assert!(matches!(way(&ctx, from).await, Way::Refused));
+        assert!(matches!(way(&ctx, to).await, Way::Clear));
+        let delete = claim(&ctx, to, None).await.unwrap();
+        assert!(matches!(way(&ctx, to).await, Way::Refused));
+        assert!(crate::disk::arriving(&new).await.is_err());
+        // Cancellation before removal releases both fences.
+        drop(delete);
+        crate::hub::run_here();
+        assert!(matches!(way(&ctx, to).await, Way::Clear));
+        crate::disk::arriving(&new).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_open_alias_keeps_the_real_folder_out_of_both_operations() {
+        let (dir, ctx) = pool::desktop_resume::test_desktop_without_omp();
+        let source = dir.path().join("bot");
+        let alias = dir.path().join("alias");
+        std::fs::create_dir(&source).unwrap();
+        std::os::unix::fs::symlink(&source, &alias).unwrap();
+        ctx.with(|p| p.entries[0].cwd = Some(alias.display().to_string()));
+        for to in [None, dir.path().join("other").to_str()] {
+            assert!(claim(&ctx, source.to_str().unwrap(), to).await.is_err());
+        }
+    }
 
     #[tokio::test]
     async fn preview_lists_host_owned_tabs_and_rechecks_a_late_first_journal() {

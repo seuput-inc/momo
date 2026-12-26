@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
 use super::auto_title::{SessionTitle, TitleCancel, TitleJob, TitleSource, TitleTarget, TitleTask};
 use crate::agent::backends::antigravity::awaiting_activity_input;
@@ -2418,6 +2418,8 @@ pub(super) struct AgentBackend {
     cli_binding: Option<Binding>,
     pub(super) switch_binding: Option<Binding>,
     pub(super) start_gate: Arc<AsyncMutex<()>>,
+    /// A detached stop still owns the old cwd and journal until the adapter confirms it.
+    pub(super) stopping: Vec<watch::Receiver<bool>>,
     pub start_in_flight: bool,
     /// R8 P1-6: Profile-neutral conversation turns captured across an account/backend switch.
     pub handoff_history: Vec<crate::agent::types::HistoryMessage>,
@@ -2697,6 +2699,7 @@ impl AgentBackend {
             cli_binding: None,
             switch_binding: None,
             start_gate: Arc::new(AsyncMutex::new(())),
+            stopping: Vec::new(),
             start_in_flight: false,
             handoff_history: Vec::new(),
             bot: None,
@@ -4789,7 +4792,8 @@ impl AgentBackend {
     }
 
     pub(super) fn may_sleep(&self) -> bool {
-        !self.is_streaming()
+        self.stopping.iter().all(|done| *done.borrow())
+            && !self.is_streaming()
             && !self.active_turn_in_flight()
             && !self.turn_observer.is_compacting()
             && !self.start_in_flight
@@ -7425,10 +7429,11 @@ impl AgentBackend {
                 }),
                 // A session with no turn yet has no conversation to keep (a Codex thread without
                 // a turn has no rollout to resume): it sleeps by stopping.
-                Err(AgentError::InvalidSpec { .. }) if turnless => {
-                    let _ = adapter.stop(&mut guard).await;
-                    Ok(HibernatedAgent { handle: None })
-                }
+                Err(AgentError::InvalidSpec { .. }) if turnless => adapter
+                    .stop(&mut guard)
+                    .await
+                    .map(|()| HibernatedAgent { handle: None })
+                    .map_err(|error| Fault::new(error.code(), error.to_string())),
                 Err(error) => Err(Fault::new(error.code(), error.to_string())),
             };
             let _ = inbox.send(super::lane::Msg::AgentHibernated {
@@ -7438,6 +7443,51 @@ impl AgentBackend {
             });
         });
         frames
+    }
+
+    /// The lane must not publish a successful exit for a failed or cancelled stop.
+    fn track_stop(&mut self, stop: impl Future<Output = bool> + Send + 'static) {
+        self.stopping.retain(|done| !*done.borrow());
+        let (finished, receipt) = watch::channel(false);
+        self.stopping.push(receipt);
+        tokio::spawn(async move {
+            finished.send_replace(stop.await);
+        });
+    }
+
+    pub(super) fn stop_unattached(
+        &mut self,
+        adapter: Arc<dyn AgentAdapter>,
+        mut session: AgentSession,
+    ) {
+        self.track_stop(async move { adapter.stop(&mut session).await.is_ok() });
+    }
+
+    pub(super) fn stop_active(&mut self, denials: Vec<(String, ApprovalDecision)>) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        active.streaming.store(false, Ordering::Relaxed);
+        // Reserve the successor's gate before spawning a task. Enqueueing both
+        // stop and start on one mutex would not order their first polls.
+        let next = Arc::new(AsyncMutex::new(()));
+        let fence = next.clone().try_lock_owned().expect("new gate");
+        let previous = std::mem::replace(&mut self.start_gate, next);
+        self.track_stop(async move {
+            let _previous = previous.lock().await;
+            let mut guard = active.session.lock().await;
+            for (request_id, decision) in denials {
+                let _ = active
+                    .adapter
+                    .respond_approval(&guard, &request_id, decision)
+                    .await;
+            }
+            let stopped = active.adapter.stop(&mut guard).await.is_ok();
+            drop(guard);
+            drop(active);
+            drop(fence);
+            stopped
+        });
     }
 
     /// Stops any active non-OMP session immediately. Its open approvals are declined first (the
@@ -7453,6 +7503,14 @@ impl AgentBackend {
         self.asides.clear();
         self.judge.booting = false;
         self.revoke_start();
+        if self.start_in_flight && self.active.is_none() {
+            // A start already inside the gate stops its superseded adapter before leaving.
+            let gate = Arc::clone(&self.start_gate);
+            self.track_stop(async move {
+                let _finished = gate.lock().await;
+                true
+            });
+        }
         self.start_in_flight = false;
         {
             let mut state = self.turn_state.relock();
@@ -7473,23 +7531,7 @@ impl AgentBackend {
                 confirmed: false,
             })));
         }
-        if let Some(active) = self.active.take() {
-            active.streaming.store(false, Ordering::Relaxed);
-            // R8 P1-8: Serialize adapter stop behind `start_gate` so a subsequent start NEVER
-            // races with stopping the predecessor!
-            let start_gate = Arc::clone(&self.start_gate);
-            tokio::spawn(async move {
-                let _guard = start_gate.lock().await;
-                let mut guard = active.session.lock().await;
-                for (request_id, decision) in denials {
-                    let _ = active
-                        .adapter
-                        .respond_approval(&guard, &request_id, decision)
-                        .await;
-                }
-                let _ = active.adapter.stop(&mut guard).await;
-            });
-        }
+        self.stop_active(denials);
         frames
     }
 }
@@ -14485,6 +14527,29 @@ the task"
             streaming: Arc::new(AtomicBool::new(false)),
         });
         (backend, rx)
+    }
+
+    #[tokio::test]
+    async fn a_stopping_backend_still_owns_its_folder_until_the_session_is_released() {
+        let (mut backend, mut log) = approval_backend(true);
+        let held = backend
+            .active
+            .as_ref()
+            .unwrap()
+            .session
+            .clone()
+            .lock_owned()
+            .await;
+        backend.stop();
+        let mut receipt = backend.stopping[0].clone();
+        assert!(!*receipt.borrow());
+        assert!(!backend.may_sleep());
+        assert!(backend.start_gate.try_lock().is_err());
+        drop(held);
+        receipt.wait_for(|done| *done).await.unwrap();
+        assert_eq!(log.try_recv().unwrap(), "stop");
+        assert!(backend.may_sleep());
+        assert!(backend.start_gate.try_lock().is_ok());
     }
 
     fn approval_requested(request_id: &str) -> AgentEvent {

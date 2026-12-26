@@ -396,6 +396,80 @@ async fn an_active_owner_and_a_real_collision_use_the_first_free_suffix() {
 }
 
 #[tokio::test]
+async fn a_late_desktop_open_protects_a_bot_and_an_orphan_despite_an_idle_snapshot() {
+    let root = Scratch::new();
+    let orphan = folder(&root, "empty");
+    let (control, _) = host(&root, json!([]));
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    let file = Path::new(&bot.folder).join("MEMORY.md");
+    fs::write(&file, "Keep me").unwrap();
+    control.host.set_bot_folder_claim(|_, _| {
+        Box::pin(async { Err(crate::server::Fault::new("busy", "A tab is still closing.")) })
+    });
+    control.bots_tick().await;
+    assert!(orphan.is_dir());
+    control
+        .bots_command(json!({"action":"update","id":bot.id,"name":"Grace"}))
+        .await
+        .unwrap();
+    assert_eq!(control.bot_named(&bot.id).unwrap().folder, bot.folder);
+    let preview = control
+        .bots_command(json!({"action":"deletePreview","id":bot.id}))
+        .await
+        .unwrap();
+    assert_eq!(preview["deleteFolder"], bot.folder);
+    assert!(control.delete_bot(&bot.id, &preview).await.is_err());
+    assert_eq!(control.bot_named(&bot.id).unwrap().folder, bot.folder);
+    assert_eq!(fs::read_to_string(file).unwrap(), "Keep me");
+}
+
+#[tokio::test]
+async fn a_surviving_job_does_not_make_the_same_open_chat_hibernate_on_every_pass() {
+    let root = Scratch::new();
+    let files = Files {
+        bots_root: Some(root.0.join("bots")),
+        ..kept_files(&root)
+    };
+    let answer = bots_main(Mails::default(), |_, _| None);
+    let (control, asked) = rig_files(
+        quiet_world(),
+        Caps::default(),
+        &files,
+        move |method, args| {
+            if method == "bots.release" {
+                return Err(format!(
+                    "[{}] held",
+                    crate::agentctl::bot_folder::PROCESS_HELD
+                ));
+            }
+            answer(method, args)
+        },
+    );
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    control.rename_bot(&bot, "Grace").await.unwrap();
+    for _ in 0..2 {
+        control.finish_moves().await;
+    }
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == "bots.release")
+            .count(),
+        1
+    );
+    assert!(Path::new(&bot.folder).is_dir());
+    drop(control);
+    let (again, _) = host(&root, json!([]));
+    again.bots_tick().await;
+    assert_eq!(
+        Path::new(&again.bot_named(&bot.id).unwrap().folder),
+        root.0.join("bots/Grace")
+    );
+}
+
+#[tokio::test]
 async fn a_confirmed_delete_is_retried_by_identity_but_never_on_a_reused_name() {
     let root = Scratch::new();
     let retained = folder(&root, "retained");
@@ -867,6 +941,32 @@ async fn windows_style_move_failure_retries_on_launch_and_never_copies_the_tree(
                 .unwrap()
                 .as_str()
         )
+    );
+}
+
+#[tokio::test]
+async fn an_invalid_recovery_target_never_claims_an_external_folder() {
+    let root = Scratch::new();
+    let (control, _) = host(&root, json!([]));
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    let outside = root.0.join("project");
+    write(&outside, "mine.txt");
+    control.bots().change(&bot.id, |row| {
+        row.moving = Some(crate::agentctl::journal::bots::FolderMove {
+            pending_rename: true,
+            sessions: None,
+            from: bot.folder.clone(),
+            to: outside.display().to_string(),
+        });
+    });
+    control
+        .host
+        .set_bot_folder_claim(|_, _| panic!("untrusted path reached the desktop"));
+    assert!(control.follow_name(&bot.id).await.is_err());
+    assert_eq!(control.bot_named(&bot.id).unwrap().folder, bot.folder);
+    assert_eq!(
+        fs::read_to_string(outside.join("mine.txt")).unwrap(),
+        "mine.txt"
     );
 }
 

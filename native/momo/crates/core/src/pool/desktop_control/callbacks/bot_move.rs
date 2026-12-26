@@ -119,6 +119,11 @@ async fn release(ctx: &Ctx, folder: &str) -> R<()> {
         json!({"folder":folder,"rows":rows(ctx)}),
     )?)
     .map_err(Fault::internal)?;
+    let tags: HashSet<String> = ctx.with(|pool| {
+        ids.iter()
+            .filter_map(|tab| pool.entry(tab)?.process_tag.clone())
+            .collect()
+    });
     // The place each stopped lane is at. A chat that started again meanwhile took a later one.
     let mut stopped: HashMap<String, (String, u64)> = HashMap::new();
     for tab in ids.into_iter().filter(|tab| running(ctx, tab)) {
@@ -147,6 +152,18 @@ async fn release(ctx: &Ctx, folder: &str) -> R<()> {
             stopped.insert(tab, (id, seq + 1));
         }
     }
+    // Sleeping an open chat must not kill its detached jobs. Defer the move
+    // unless the same read-only census used for workers confirms the tag is free.
+    let mut children = Ok(());
+    for tag in tags {
+        if !crate::procs::item_worker_gone(&tag).await {
+            children = Err(Fault::new(
+                bot_folder::PROCESS_HELD,
+                "A process still uses the bot folder.",
+            ));
+            break;
+        }
+    }
     let unchanged = |tab: &str, lane: &str, next: u64| {
         next_of(ctx, tab) == Some(next)
             && ctx.with(|pool| {
@@ -169,7 +186,10 @@ async fn release(ctx: &Ctx, folder: &str) -> R<()> {
         };
         row["alive"] = json!(alive);
     }
-    if let Err(error) = bot_folder::plan("released", json!({"folder":folder,"rows":rows})) {
+    if let Err(error) = bot_folder::plan("released", json!({"folder":folder,"rows":rows}))
+        .and(children)
+        .and_then(|_| super::bot_delete::no_pending_exit(ctx, folder))
+    {
         // Only resume the very lanes we put to sleep. A replacement tab or an
         // intervening command is now owned by the user who opened or woke it.
         for (tab, (lane, next)) in stopped {
@@ -319,11 +339,7 @@ async fn restart_in(ctx: &Ctx, tab: &str, cwd: &str, file: Option<&str>) -> R<()
         entry.page.lane.clone().zip(entry.local_lane.clone())
     });
     if let Some((id, lane)) = bound {
-        let seq = ctx
-            .ask("restart", json!({"tab":tab,"lane":id}))
-            .await?
-            .as_u64()
-            .ok_or_else(super::gone)?;
+        let seq = ctx.with(|pool| pool::reserve_start(pool, tab))?;
         lane.restart_in(&id, seq, Some(cwd.to_owned()), file.map(str::to_owned));
     }
     ctx.forward_status(tab).await?;
@@ -533,6 +549,26 @@ mod tests {
         let busy = callback(&ctx, "bots.release", &args).await.unwrap_err();
         assert!(busy.message.contains("still uses"), "{}", busy.message);
         assert!(seen.try_recv().is_err());
+        end(&ctx, lane);
+    }
+
+    #[tokio::test]
+    async fn an_unverified_process_group_keeps_its_cwd_and_resumes_the_sleeping_chat() {
+        let (_dir, ctx) = test_desktop();
+        let lane = "bot-unconfirmed-child";
+        let mut seen = chat(&ctx, lane, None).await;
+        pool::page::test_stock_process(lane, 43, 8);
+        // An invalid tag fails the census before touching the host's process table.
+        ctx.with(|p| p.entry_mut("held").unwrap().process_tag = Some("unverified".into()));
+        let failure = callback(&ctx, "bots.release", &json!({"folder":FROM}))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, bot_folder::PROCESS_HELD);
+        assert_eq!(seen.recv().await.unwrap()["lifecycle"], "sleep");
+        assert_eq!(seen.recv().await.unwrap()["lifecycle"], "exited");
+        let restart = seen.recv().await.unwrap();
+        assert_eq!(restart["lifecycle"], "restart");
+        assert_eq!(restart["cwd"], FROM);
         end(&ctx, lane);
     }
 

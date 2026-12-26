@@ -1133,14 +1133,15 @@ impl AgentControl {
         if !plan.covers(&remaining) {
             return Ok(json!({ "deleteChanged": remaining.preview(id) }));
         }
-        if let Some(folder) = &plan.folder {
-            self.host
-                .ask::<()>("bots.folderIdle", json!({"folder": folder.path}))
-                .await?;
+        let tabs = if let Some(folder) = &plan.folder {
+            let tabs = self.claim_idle(&folder.path).await?;
             self.host
                 .ask::<()>("bots.forgetProject", json!({"folder":folder.path}))
                 .await?;
-        }
+            tabs
+        } else {
+            None
+        };
         self.items().remove_bot(id).map_err(item_store_error)?;
         self.rooms().remove_bot(id);
         crate::routines::room_feeds::release(None, Some(id));
@@ -1155,7 +1156,8 @@ impl AgentControl {
             Ok(None) => {}
             Err(error) => eprintln!("[bots] kept unverified configuration: {}", error.message()),
         }
-        self.unregister_bot(&bot, plan.folder.as_ref()).await?;
+        self.unregister_bot(&bot, plan.folder.as_ref(), tabs)
+            .await?;
         self.across().forget_asked(id);
         self.bots_changed();
         Ok(json!({ "deleted": deleted }))

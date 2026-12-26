@@ -79,8 +79,11 @@ pub(super) async fn open(events: &Events, profile: &Path, builtin: std::path::Pa
     let initial = json!({"prefsFile":profile.join("prefs.json")});
     desktop::open(events, profile, &initial, callbacks::invoke)?;
     let owner = profile.to_owned();
-    service::instance(PORT)?
-        .set_builtin_packs(move || super::desktop_launch::builtin_skill_dirs(&builtin, &owner));
+    let control = service::instance(PORT)?;
+    control
+        .host
+        .set_bot_folder_claim(callbacks::claim_bot_folders);
+    control.set_builtin_packs(move || super::desktop_launch::builtin_skill_dirs(&builtin, &owner));
     crate::control::desktop::start(events, profile).await;
     Ok(())
 }

@@ -10,6 +10,9 @@ use crate::server::Fault;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+/// A job survived hibernation. Do not sleep and wake the same chat on every bot pass.
+pub const PROCESS_HELD: &str = "bot_folder_process_held";
+
 fn refused(message: impl Into<String>) -> Fault {
     Fault::new("bot_folder", message)
 }

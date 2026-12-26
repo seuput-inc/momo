@@ -349,6 +349,14 @@ impl AgentControl {
     async fn follow_locked(&self, id: &str) -> R<String> {
         let mut bot = self.bot_named(id)?;
         if let Some(intent) = &bot.moving {
+            // A damaged intent must not fence another project's tabs or watches.
+            if !self.permits_move(&bot, &intent.from, &intent.to) {
+                return fail("The saved move no longer belongs to this bot.");
+            }
+            let _tabs = self
+                .host
+                .claim_bot_folders(&intent.from, Some(&intent.to))
+                .await?;
             let routines = self
                 .pause_bot_routines(&bot, &intent.from, Some(&intent.to))
                 .await?;
@@ -545,6 +553,9 @@ impl AgentControl {
         let Some(target_claim) = crate::disk::Removing::begin(Path::new(target)) else {
             return Ok("Its folder stays in place while the destination is being restored.".into());
         };
+        let Ok(_tabs) = self.host.claim_bot_folders(&bot.folder, Some(target)).await else {
+            return Ok("Its folder stays in place while another tab uses either folder.".into());
+        };
         let mut sessions = self.move_sessions(bot, &bot.folder);
         // An old chat can still point at a missing directory. Do not attach that
         // conversation (or restart its tab) as part of a different bot's move.
@@ -614,6 +625,9 @@ impl AgentControl {
         let result = match plan {
             Ok(plan) if sessions.iter().all(|s| plan.contains_key(s)) => {
                 if let Err(error) = self.host.release_folder(&bot.folder).await {
+                    if error.has_code(crate::agentctl::bot_folder::PROCESS_HELD) {
+                        self.mem().folder_unmoved.insert(key);
+                    }
                     return Ok(format!(
                         "Its folder stays {} for now: {}",
                         bot.folder,

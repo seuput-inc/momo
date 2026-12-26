@@ -33,6 +33,8 @@ const COMMITTED: u8 = 2;
 #[derive(Clone)]
 pub(super) struct Fence {
     state: Arc<AtomicU8>,
+    /// The registry spelling can differ from the resolved key, even before a move.
+    bot_move: Option<String>,
     /// Ends when the removal drops its claim.
     held: watch::Receiver<()>,
 }
@@ -55,6 +57,17 @@ struct Deleted {
 }
 
 impl Fences {
+    /// An open chat may have gone to sleep for a folder move. Do not wake
+    /// it on the old path before the registry and its journals agree again.
+    pub(super) fn moving_bot(&self, cwd: &str) -> bool {
+        self.held.iter().any(|(path, fence)| {
+            fence.bot_move.as_ref().is_some_and(|folder| {
+                crate::agentctl::bot_folder::inside(cwd, folder)
+                    || crate::agentctl::bot_folder::inside(cwd, &path.to_string_lossy())
+            })
+        })
+    }
+
     fn is_empty(&self) -> bool {
         self.held.is_empty() && self.deleted.is_empty()
     }
@@ -86,7 +99,7 @@ pub(super) struct Claim {
     inside: bool,
     _held: watch::Sender<()>,
     /// No restore begins in the folder.
-    _removing: disk::Removing,
+    removing: Option<disk::Removing>,
 }
 
 impl Claim {
@@ -98,6 +111,7 @@ impl Claim {
         let (sender, held) = watch::channel(());
         let fence = Fence {
             state: state.clone(),
+            bot_move: None,
             held,
         };
         ctx.with(|pool| {
@@ -115,8 +129,22 @@ impl Claim {
             state,
             inside: false,
             _held: sender,
-            _removing: removing,
+            removing: Some(removing),
         })
+    }
+
+    /// AgentControl holds its own disk guards until the directory rename, then
+    /// needs to admit its session journals. Keep tabs out through the whole move.
+    pub(super) fn for_bot_move(mut self, folder: &str) -> Self {
+        self.ctx.with(|pool| {
+            if let Some(desktop) = pool.desktop.as_mut()
+                && let Some(fence) = desktop.removing.held.get_mut(&self.path)
+            {
+                fence.bot_move = Some(folder.to_owned());
+            }
+        });
+        self.removing = None;
+        self
     }
 
     /// The claim of a pass that deletes folders inside the checkout: an open that saw one of them just before finds

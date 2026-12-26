@@ -742,10 +742,18 @@ struct ParsedArgs {
     schedule: Option<PartialSchedule>,
 }
 
+/// The desktop holds tab admission on its own thread. Dropping the sender also
+/// releases the claim on cancellation, without leaving a token in a registry.
+pub type BotFolderClaim = tokio::sync::watch::Sender<()>;
+pub type ClaimResponse =
+    std::pin::Pin<Box<dyn Future<Output = Result<BotFolderClaim, crate::server::Fault>> + Send>>;
+type ClaimBotFolders = fn(String, Option<String>) -> ClaimResponse;
+
 /// A typed wrapper over the port: main's snapshot, its asks and its tells.
 #[derive(Clone)]
 pub struct Host {
     port: super::desktop::HostPort,
+    claim_folders: Arc<std::sync::OnceLock<ClaimBotFolders>>,
     caps: Caps,
     /// Accepted reports wait here until the receiver's journal holds them (`mail-outbox`); None keeps none.
     outbox: Option<(Arc<MailOutbox>, Clock)>,
@@ -766,6 +774,7 @@ impl Host {
     pub fn new(port: Arc<Port<HostState>>, caps: Caps) -> Host {
         Host {
             port: super::desktop::HostPort::new(port),
+            claim_folders: Arc::default(),
             caps,
             outbox: None,
             attachments: Arc::new(AttachmentStore::new(None)),
@@ -801,6 +810,28 @@ impl Host {
     /// Whether a report to `session_path` (on `device`) is held: a paused bot's chat on this computer.
     pub fn holds(&self, session_path: &str, device: Option<&str>) -> bool {
         device.is_none() && self.held.reread().contains(session_path)
+    }
+
+    pub fn set_bot_folder_claim(&self, claim: ClaimBotFolders) {
+        self.claim_folders.set(claim).expect("one desktop pool");
+    }
+
+    pub(super) async fn claim_bot_folders(
+        &self,
+        from: &str,
+        to: Option<&str>,
+    ) -> R<Option<BotFolderClaim>> {
+        if let Some(claim) = self.claim_folders.get() {
+            return claim(from.to_owned(), to.map(str::to_owned))
+                .await
+                .map(Some)
+                .map_err(|error| Fail::Tool(error.message));
+        }
+        if self.port.id() == super::desktop::PORT {
+            return Err(Fail::Tool("This computer's tabs are still opening.".into()));
+        }
+        // An isolated agent-control service has no local desktop pool.
+        Ok(None)
     }
 
     pub fn port(&self) -> &super::desktop::HostPort {

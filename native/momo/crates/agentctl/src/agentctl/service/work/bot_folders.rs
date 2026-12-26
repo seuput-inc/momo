@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::super::host::canonical_local_path_key;
+use super::super::host::{BotFolderClaim, canonical_local_path_key};
 use super::bots::new_id;
 use crate::agentctl::journal::bots::{BotRecord, Bots, legacy_slug, slug};
 use crate::fs::disk::{directory_identity, linked};
@@ -385,7 +385,12 @@ impl AgentControl {
 
     /// The registry lock also protects creation, including a custom choice of a missing folder.
     /// Never unlink anything until the registry no longer names it, durably.
-    pub(super) async fn unregister_bot(&self, bot: &BotRecord, delete: Option<&Folder>) -> R<()> {
+    pub(super) async fn unregister_bot(
+        &self,
+        bot: &BotRecord,
+        delete: Option<&Folder>,
+        tabs: Option<BotFolderClaim>,
+    ) -> R<()> {
         let Some(root) = self.bots_root.as_deref() else {
             self.bots().remove(&bot.id).map_err(problem)?;
             return Ok(());
@@ -433,17 +438,27 @@ impl AgentControl {
             }
         }
         if let Some(folder) = delete {
-            self.purge_retired(root, folder).await;
+            self.purge_retired(root, folder, tabs).await;
         }
         Ok(())
     }
 
-    async fn purge_retired(&self, root: &Path, folder: &Folder) {
+    pub(super) async fn claim_idle(&self, path: &str) -> R<Option<BotFolderClaim>> {
+        let claim = self.host.claim_bot_folders(path, None).await?;
+        self.host
+            .ask::<()>("bots.folderIdle", json!({"folder":path}))
+            .await?;
+        Ok(claim)
+    }
+
+    async fn purge_retired(&self, root: &Path, folder: &Folder, tabs: Option<BotFolderClaim>) {
         let control = self.clone();
         let root = root.to_owned();
         let folder = folder.clone();
         let result = crate::server::on_pool(
             move || {
+                // The blocking purge can outlive the request.
+                let _tabs = tabs;
                 let bots = control.bots();
                 if !bots.can_reconcile()
                     || claimed(&bots, &folder.path, None)
@@ -694,24 +709,24 @@ impl AgentControl {
             {
                 continue;
             }
-            if self
-                .host
-                .ask::<()>("bots.folderIdle", json!({"folder":path}))
-                .await
-                .is_err()
-            {
+            let Ok(tabs) = self.claim_idle(path).await else {
                 continue;
-            }
+            };
             if receipts.confirms(&folder) {
-                self.purge_retired(root, &folder).await;
-                continue;
+                self.purge_retired(root, &folder, tabs.clone()).await;
+            } else {
+                let bots = self.bots();
+                if bots.can_reconcile()
+                    && !claimed(&bots, path, None)
+                    && let Err(error) = retire_legacy(root, &folder, bots.profile())
+                {
+                    eprintln!("[bots] retained {path} during cleanup: {error}");
+                }
             }
-            let bots = self.bots();
-            if bots.can_reconcile()
-                && !claimed(&bots, path, None)
-                && let Err(error) = retire_legacy(root, &folder, bots.profile())
-            {
-                eprintln!("[bots] retained {path} during cleanup: {error}");
+            // Reconciliation can immediately claim this name as its destination.
+            if let Some(tabs) = tabs {
+                tabs.send_replace(());
+                tabs.closed().await;
             }
         }
         Ok(())

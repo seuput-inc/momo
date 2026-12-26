@@ -41,6 +41,17 @@ fn unsupported(method: &str) -> Fault {
     )
 }
 
+pub(super) fn claim_bot_folders(from: String, to: Option<String>) -> service::host::ClaimResponse {
+    Box::pin(async move {
+        on_pool(Some(DESKTOP), move |ctx| {
+            Box::pin(async move {
+                bot_delete::claim(&ctx.ok_or_else(no_desktop)?, &from, to.as_deref()).await
+            })
+        })
+        .await?
+    })
+}
+
 pub(crate) fn invoke(method: &str, args: Value) -> desktop::Response {
     let method = method.to_string();
     Box::pin(async move {

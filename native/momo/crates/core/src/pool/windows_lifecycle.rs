@@ -12,11 +12,13 @@ use crate::agentctl::service::host::canonical_local_path_key;
 use crate::server::Fault;
 
 struct Exit {
-    folder: Option<String>,
+    folders: Vec<String>,
     receipt: watch::Receiver<Option<bool>>,
 }
 
-type Exits = HashMap<(u64, String, u64), Exit>;
+// A folder also waits for the tab's tagged children (no session key).
+// A normal session exit must not wait on that cleanup, which itself waits on the lane.
+type Exits = HashMap<(u64, Option<String>, u64), Exit>;
 
 thread_local! {
     static EXITING: RefCell<Exits> = RefCell::new(HashMap::new());
@@ -39,6 +41,15 @@ pub(super) fn retiring(pool: u64, entry: &Entry) {
         .session_change
         .as_ref()
         .and_then(|c| c.target.as_ref());
+    // An unsaved tab still owns its cwd while its backend closes. It has no
+    // session file for a folder cleanup to find in the catalog.
+    if entry.device.is_none()
+        && entry.session_file.is_none()
+        && next.is_none()
+        && entry.cwd.is_some()
+    {
+        retire(pool, entry, &entry.tab_id);
+    }
     for path in entry.session_file.iter().chain(next) {
         retire(pool, entry, path);
     }
@@ -48,50 +59,83 @@ fn retire(pool: u64, entry: &Entry, path: &str) {
     let (Some(id), Some(lane)) = (&entry.page.lane, &entry.local_lane) else {
         return;
     };
-    let tag = (pool, key(path, entry.device.as_deref()), entry.seq);
+    let finish = register_exit(pool, entry, Some(key(path, entry.device.as_deref())));
+    let lane = lane.clone();
+    let id = id.clone();
+    super::spawn(async move {
+        finish(lane.exit_confirmed(&id).await);
+    });
+}
+
+pub(super) fn closing_children(entry: &Entry) -> impl FnOnce(bool) + use<> {
+    let finish = (entry.device.is_none() && (entry.cwd.is_some() || entry.worktree.is_some()))
+        .then(|| register_exit(super::DESKTOP, entry, None));
+    move |gone| {
+        if let Some(finish) = finish {
+            finish(gone);
+        }
+    }
+}
+
+fn register_exit(pool: u64, entry: &Entry, file: Option<String>) -> impl FnOnce(bool) + use<> {
+    let tag = (pool, file, entry.seq);
     let (sender, receiver) = watch::channel(None);
-    let folder = entry
+    let folders = entry
         .worktree
         .as_ref()
         .and_then(|tree| tree["path"].as_str())
-        .or(entry.cwd.as_deref())
-        .map(canonical_local_path_key);
+        .into_iter()
+        .chain(entry.cwd.as_deref())
+        .map(canonical_local_path_key)
+        .collect();
     EXITING.with_borrow_mut(|exits| {
         exits.insert(
             tag.clone(),
             Exit {
-                folder,
+                folders,
                 receipt: receiver,
             },
         )
     });
-    let lane = lane.clone();
-    let id = id.clone();
-    super::spawn(async move {
-        let gone = lane.exit_confirmed(&id).await;
+    move |gone| {
         sender.send_replace(Some(gone));
         if gone {
             EXITING.with_borrow_mut(|exits| exits.remove(&tag));
         }
-    });
+    }
+}
+
+fn holds(exit: &Exit, path: &str) -> bool {
+    exit.folders.is_empty()
+        || exit
+            .folders
+            .iter()
+            .any(|cwd| crate::disk::cleanup_holds(path, cwd))
 }
 
 /// Orphans have no session id to wait on. A missing exit receipt must
 /// also stop the background pass, even after the tab left the pool.
 pub(super) fn pending_exit_in(pool: u64, path: &str) -> bool {
     EXITING.with_borrow(|exits| {
-        exits.iter().any(|((id, _, _), exit)| {
-            *id == pool
-                && exit
-                    .folder
-                    .as_ref()
-                    .is_none_or(|cwd| crate::disk::cleanup_holds(path, cwd))
-        })
+        exits
+            .iter()
+            .any(|((id, _, _), exit)| *id == pool && holds(exit, path))
     })
 }
 
+pub(super) async fn folder_exited(pool: u64, path: &str) -> R<()> {
+    let pending = EXITING.with_borrow(|exits| {
+        exits
+            .iter()
+            .filter(|((id, _, _), exit)| *id == pool && holds(exit, path))
+            .map(|(_, exit)| exit.receipt.clone())
+            .collect()
+    });
+    wait_for_exits(pending).await
+}
+
 pub(super) async fn exited(pool: u64, path: &str, device: Option<&str>) -> R<()> {
-    let key = key(path, device);
+    let key = Some(key(path, device));
     let pending = EXITING.with_borrow(|exits| {
         exits
             .iter()
@@ -99,6 +143,10 @@ pub(super) async fn exited(pool: u64, path: &str, device: Option<&str>) -> R<()>
             .map(|(_, exit)| exit.receipt.clone())
             .collect::<Vec<_>>()
     });
+    wait_for_exits(pending).await
+}
+
+async fn wait_for_exits(pending: Vec<watch::Receiver<Option<bool>>>) -> R<()> {
     for mut rx in pending {
         if !matches!(
             rx.wait_for(Option::is_some).await.as_deref(),
@@ -252,16 +300,63 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_folder_waits_for_tagged_children_even_without_a_saved_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = canonical_local_path_key(dir.path().to_str().unwrap());
+        let entry = &mut Entry::new(31, "unsaved".into(), 1, "agent".into(), "ready".into());
+        entry.cwd = Some(cwd.clone());
+        entry.worktree = Some(json!({"path":format!("{cwd}-other")}));
+        let pool = super::super::DESKTOP;
+        for success in [true, false] {
+            let finish = closing_children(entry);
+            let wait = folder_exited(pool, &cwd);
+            tokio::pin!(wait);
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            // The children themselves wait for session exit. It must never wait on them.
+            exited(pool, "chat.jsonl", None).await.unwrap();
+            assert!(pending_exit_in(pool, &cwd));
+            assert!(pending_exit_in(pool, &format!("{cwd}-other")));
+            assert!(!pending_exit_in(pool, &format!("{cwd}-2")));
+            finish(success);
+            assert_eq!(wait.await.is_ok(), success);
+            assert_eq!(pending_exit_in(pool, &cwd), !success);
+            EXITING.with_borrow_mut(|exits| exits.remove(&(pool, None, entry.seq)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_detached_unsaved_lane_without_an_exit_receipt_still_guards_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = canonical_local_path_key(dir.path().to_str().unwrap());
+        let id = "unconfirmed-unsaved-tab";
+        let task = crate::sidecar::register_test_live_lane(id, Default::default());
+        let mut entry = Entry::new(54, id.into(), 1, "agent".into(), "ready".into());
+        entry.cwd = Some(cwd.clone());
+        entry.page.lane = Some(id.into());
+        entry.local_lane = crate::sidecar::local_lane(id);
+        let pool = 615;
+        retiring(pool, &entry);
+        assert!(pending_exit_in(pool, &cwd));
+        crate::sidecar::unregister_test_lane(id);
+        task.abort();
+        let _ = task.await;
+        crate::hub::run_here();
+        assert!(folder_exited(pool, &cwd).await.is_err());
+        assert!(pending_exit_in(pool, &cwd));
+        EXITING.with_borrow_mut(|exits| exits.retain(|(owner, _, _), _| *owner != pool));
+    }
+
+    #[tokio::test]
     async fn a_detached_window_still_holds_its_file_until_exit_is_confirmed() {
         let pool = 412;
         let path = "lane-exit.jsonl";
-        let key = (pool, key(path, None), 1);
+        let key = (pool, Some(key(path, None)), 1);
         let (sender, receiver) = watch::channel(None);
         EXITING.with_borrow_mut(|exits| {
             exits.insert(
                 key.clone(),
                 Exit {
-                    folder: Some("/repo/worker/src".into()),
+                    folders: vec!["/repo/worker/src".into()],
                     receipt: receiver,
                 },
             )
