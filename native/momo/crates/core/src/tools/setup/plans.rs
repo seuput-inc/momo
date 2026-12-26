@@ -109,14 +109,14 @@ struct Pin {
 }
 
 /// Git for Windows' PortableGit, pinned with the SHA-256 its release notes publish (`PORTABLE_GIT`).
-pub const PORTABLE_GIT_VERSION: &str = "2.56.0.2";
+pub const PORTABLE_GIT_VERSION: &str = "2.56.1.2";
 const PORTABLE_GIT_X64: Pin = Pin {
-    url: "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.2/PortableGit-2.56.0.2-64-bit.7z.exe",
-    sha256: "075e158ef8e1f0ab80b347e245405d3eca735c2dc88fd8e032e137d0ca61f61b",
+    url: "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe",
+    sha256: "61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391",
 };
 const PORTABLE_GIT_ARM64: Pin = Pin {
-    url: "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.2/PortableGit-2.56.0.2-arm64.7z.exe",
-    sha256: "0f21e681bd33e006e0348dfa1a2be6769efd77e3bfdb247320314facde23a46c",
+    url: "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-arm64.7z.exe",
+    sha256: "6f417e0941afd7fb2db81ffea2984bb77b8df23e595cb183bc38fb3b6d43e30e",
 };
 
 /// `WINGET_IDS`.
