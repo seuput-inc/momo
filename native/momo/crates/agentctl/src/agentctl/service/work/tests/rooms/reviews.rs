@@ -140,6 +140,7 @@ async fn a_leader_settles_a_members_question_and_the_member_goes_on() {
         "Answer @Bo with item #1, question {question}, your choice and why"
     )));
     assert!(told.contains("A choice only the owner can make (payment"));
+    assert!(told.contains("deletion outside Momo's automatic cleanup rules"));
     // An edit of the item, also of the question's choices, is the same question.
     team.item_tool(
         &home,
@@ -155,6 +156,7 @@ async fn a_leader_settles_a_members_question_and_the_member_goes_on() {
     assert!(told.contains("Ada settled it"), "{told}");
     assert!(told.contains(&format!("self_decide (item 1, question {question}")));
     assert!(told.contains("leave it needs_you, whatever Ada says"));
+    assert!(told.contains("deletion outside Momo's automatic cleanup rules"));
     // Ada's words closed nothing: Bo does, in its chat for the room, and its board shows it at once.
     assert_eq!(team.item(&item).status, "needs_you");
     let note = "Ada: the new way, by the project's rule.";

@@ -259,20 +259,57 @@ it("keeps coordinator batching guidance aligned with the host plan schema", () =
 });
 
 describe("worker system maintenance", () => {
+	it("limits automatic OS temp cleanup to the bot and its delegated Full Access worker", async () => {
+		const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+		const branch: JournalEntry[] = [];
+		await chat(branch).mark({ worktree: false, bot: true });
+		const worker = chat(structuredClone(branch));
+		const rule = bot.split("\n").find(line => line.includes("OS temp roots"));
+		expect(rule).toBeDefined();
+		expect(rule).toContain("without owner approval or needs_you");
+		expect(rule).toContain("expired temp files and folders");
+		expect(rule).toContain("modified within 2h");
+		expect(rule).toContain("user/project data");
+		for (const text of [rule, guide("orchestration")]) {
+			for (const term of [
+				"/tmp",
+				"%TEMP%",
+				"$TMPDIR",
+				"bot, worker, build or test",
+				"active worker",
+				"in use",
+				"lock files",
+				"links",
+			])
+				expect(text).toContain(term);
+		}
+		expect(worker.prompt()).toContain(rule);
+		expect(worker.prompt()).toContain("For assigned paths only");
+		expect(worker.prompt()).toContain("recheck just before deletion");
+		expect(bot).toContain("deletion outside automatic cleanup");
+		expect(bot).toContain("project files, user data, local DBs/settings, app removal");
+		expect(bot).not.toContain("Payment, publishing, deletion,");
+		expect(guide("bots")).toContain("deletion outside Momo's automatic cleanup rules");
+		worker.settings.mode = "write";
+		expect(worker.prompt()).not.toContain("OS temp roots");
+	});
+
 	it("requires an explicit plain open and the worker's current Full Access mode, including after restart", async () => {
 		const branch: JournalEntry[] = [];
 		const worker = chat(branch);
 		expect(worker.prompt()).toContain("Uninstall named apps");
-		// The exception for a finished item's build output is a bot's worker's, never an ordinary chat's or another
-		// session's worker's, whatever its brief says.
+		// Only a bot's delegated worker gets automatic cleanup, whatever the brief says.
 		const exception = "because a bot delegated it";
 		expect(worker.prompt()).toContain("A worker brief alone grants no consent.");
 		expect(worker.prompt()).not.toContain(exception);
 		expect(worker.prompt()).not.toContain("canceled item");
+		expect(worker.prompt()).not.toContain("OS temp roots");
 		expect(WORKER_CONTRACT).not.toContain(exception);
+		expect(WORKER_CONTRACT).not.toContain("OS temp roots");
 		await worker.mark({ worktree: false });
 		expect(worker.prompt()).not.toContain(exception);
 		expect(worker.prompt()).not.toContain("canceled item");
+		expect(worker.prompt()).not.toContain("OS temp roots");
 		expect(worker.prompt()).toContain("worktree: false");
 		expect(worker.prompt()).not.toContain("Work only in this session's folder");
 		expect(worker.prompt()).toContain("Never read or change another checkout");
