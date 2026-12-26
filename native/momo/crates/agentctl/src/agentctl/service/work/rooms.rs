@@ -686,11 +686,19 @@ impl AgentControl {
                     (None, false) if self.speaks_for_a_group(&bot.id, caller) => Said::Elsewhere,
                     (None, false) => Said::Unasked,
                 };
-                let ui = if own
+                let mut ui = if own
                     && let Some((ask, _)) = self.room_current(&room, &bot.id)
                     && let Some(turn) = self.room_turn(&ask)
+                    && !turn.posted
                 {
-                    let ui = self.room_ui(caller, &ask.mail_id(), &turn.pending_ui).await;
+                    let ui = self
+                        .room_ui(
+                            caller,
+                            &ask.mail_id(),
+                            &turn.pending_ui,
+                            &turn.pending_layout,
+                        )
+                        .await;
                     if !self.room_still(&ask) {
                         return fail("That turn is over.");
                     }
@@ -698,7 +706,8 @@ impl AgentControl {
                 } else {
                     RoomUi::default()
                 };
-                let handed = self.member_post(&room.id, &bot, text, None, said, ui)?;
+                let text = ui.complete(text);
+                let handed = self.member_post(&room.id, &bot, &text, None, said, ui)?;
                 Ok(match handed.len() {
                     0 if said == Said::Elsewhere => format!(
                         "Posted in {}. A post from another group's question asks nobody.",
@@ -814,8 +823,9 @@ impl AgentControl {
                         && caller.session_path.as_deref() == Some(&turn.chat)
                         && self.still_asked_in(&bot.id, &turn.chat, true)
                 });
-                let ui = if let Some(turn) = first {
-                    self.room_ui(caller, &turn.mail, &turn.pending_ui).await
+                let mut ui = if let Some(turn) = first {
+                    self.room_ui(caller, &turn.mail, &turn.pending_ui, &turn.pending_layout)
+                        .await
                 } else {
                     RoomUi::default()
                 };
@@ -839,12 +849,14 @@ impl AgentControl {
                         && !turn.over
                     {
                         if first.is_some_and(|turn| turn.mail == *mail) && ui.visible {
+                            ui.complete(text);
                             // Acknowledging a text-only notice can discard its queued post. Keep
                             // the bridge's copy for the final receipt even if the chat is gone.
                             if turn.pending_ui.is_empty() {
                                 turn.pending_ui.clone_from(&ui.messages);
+                                turn.pending_layout.clone_from(&ui.layout);
                             }
-                            post["uiMessages"] = Value::Array(ui.messages);
+                            ui.put(&mut post);
                         }
                         queued = turn.keep_post(&post);
                         across.save_asked();
@@ -912,7 +924,7 @@ impl AgentControl {
             (mail, _) => asked_by(&room, &member.id, mail).map_or(Said::Elsewhere, Said::Answer),
         };
         let ui = if matches!(said, Said::Answer(_)) {
-            RoomUi::checked(&post["uiMessages"])
+            RoomUi::from_post(post)
         } else {
             RoomUi::default()
         };

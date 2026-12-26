@@ -68,6 +68,8 @@ pub struct A2uiError {
 
 #[derive(Clone, Debug)]
 pub struct PriorCall {
+    /// Position of the call in the original assistant content, before any tool results.
+    pub at: (usize, usize),
     pub messages: Option<Value>,
     pub ok: bool,
     pub same_turn: bool,
@@ -1889,60 +1891,61 @@ pub fn prior_calls_from_messages(
     let turn_start = messages
         .iter()
         .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
-    let mut failed: HashMap<String, bool> = HashMap::new();
-    for msg in messages {
-        if msg.get("role").and_then(Value::as_str) == Some("toolResult")
-            && let Some(id) = msg.get("toolCallId").and_then(Value::as_str)
-        {
-            failed.insert(
-                id.to_owned(),
-                msg.get("isError").and_then(Value::as_bool) == Some(true),
-            );
-        }
-    }
-    let mut calls = Vec::new();
+    // Providers can reuse an id. Match a result to the newest unanswered call of that id,
+    // as the chat does, without changing the order in which the calls were made.
+    let mut unanswered = HashMap::<&str, usize>::new();
+    let mut calls = Vec::<PriorCall>::new();
+    let mut current = None;
     for (index, msg) in messages.iter().enumerate() {
-        if msg.get("role").and_then(Value::as_str) != Some("assistant") {
+        if msg["role"] == "toolResult"
+            && let Some(id) = msg["toolCallId"].as_str()
+            && let Some(at) = unanswered.remove(id)
+        {
+            calls[at].ok = msg["isError"] != true;
+        }
+        if msg["role"] != "assistant" {
             continue;
         }
         let Some(content) = msg.get("content").and_then(Value::as_array) else {
             continue;
         };
-        let blocks: Vec<(&Map<String, Value>, Value)> = content
-            .iter()
-            .filter_map(Value::as_object)
-            .filter(|b| b.get("type").and_then(Value::as_str) == Some("toolCall"))
-            .filter_map(|b| {
-                let name = b.get("name").and_then(Value::as_str)?;
-                a2ui_tool_args(name, b.get("arguments")).map(|args| (b, args))
-            })
-            .collect();
-        let own = current_call_id.and_then(|cur| {
-            blocks
-                .iter()
-                .position(|(b, _)| b.get("id").and_then(Value::as_str) == Some(cur))
-        });
-        for (position, (block, args)) in blocks.iter().enumerate() {
-            if let Some(own_pos) = own
-                && position >= own_pos
-            {
+        let first = calls.len();
+        for (position, block) in content.iter().enumerate() {
+            if block["type"] != "toolCall" {
                 continue;
             }
-            let id = block.get("id").and_then(Value::as_str).unwrap_or_default();
+            let Some(id) = block["id"].as_str() else {
+                continue;
+            };
+            unanswered.remove(id);
+            let Some(mut args) = block["name"]
+                .as_str()
+                .and_then(|name| a2ui_tool_args(name, block.get("arguments")))
+            else {
+                continue;
+            };
+            if current_call_id == Some(id) {
+                current = Some((first, calls.len()));
+            }
             // When `current_call_id` is unknown (MCP UUID doesn't match provider id), skip an unanswered
             // in-flight call at the very end of the transcript (it is likely this very call).
-            if current_call_id.is_none() && !failed.contains_key(id) && index + 1 == messages.len()
-            {
+            if current_call_id.is_none() && index + 1 == messages.len() {
                 continue;
             }
-            let ok = failed.get(id).copied() == Some(false);
-            let same_turn = turn_start.is_none_or(|start| index > start);
+            unanswered.insert(id, calls.len());
             calls.push(PriorCall {
-                messages: args.get("messages").cloned(),
-                ok,
-                same_turn,
-                sibling: own.is_some(),
+                at: (index, position),
+                messages: args.get_mut("messages").map(Value::take),
+                ok: false,
+                same_turn: turn_start.is_none_or(|start| index > start),
+                sibling: false,
             });
+        }
+    }
+    if let Some((first, own)) = current {
+        calls.truncate(own);
+        for sibling in &mut calls[first..] {
+            sibling.sibling = true;
         }
     }
     calls
@@ -2305,6 +2308,31 @@ mod tests {
         let prior = prior_calls_from_messages(&siblings, Some("c2"));
         let errors = check_a2ui_call(Some(&display_messages("b")), &prior).errors;
         assert!(errors[0].message.contains("one momo_ui call per message"));
+    }
+
+    #[test]
+    fn repeated_call_ids_and_out_of_order_results_keep_the_original_block_positions() {
+        let call = |id: &str| {
+            json!({"type":"toolCall","name":"momo_ui","id":id,
+            "arguments":{"messages":display_messages(id)}})
+        };
+        let chat = [
+            json!({"role":"assistant","content":[call("reused")]}),
+            json!({"role":"toolResult","toolCallId":"reused","isError":true}),
+            json!({"role":"assistant","content":[{"type":"text","text":"A"},call("reused"),call("other")]}),
+            json!({"role":"toolResult","toolCallId":"other","isError":false}),
+            json!({"role":"toolResult","toolCallId":"reused","isError":false}),
+            json!({"role":"assistant","content":[call("reused")]}),
+        ];
+        for current in [None, Some("reused")] {
+            let calls = prior_calls_from_messages(&chat, current);
+            assert_eq!(calls.len(), 3);
+            assert!(!calls[0].ok);
+            assert_eq!(calls[1].at, (2, 1));
+            assert_eq!(calls[2].at, (2, 2));
+            assert!(calls[1].ok && calls[2].ok);
+            assert!(!calls[1].sibling && !calls[2].sibling);
+        }
     }
 
     #[test]
@@ -2913,6 +2941,7 @@ mod tests {
     #[test]
     fn enforces_unique_surface_ids_and_same_turn_updates() {
         let prior = vec![PriorCall {
+            at: (0, 0),
             messages: Some(display_messages("s1")),
             ok: true,
             same_turn: false,
@@ -2940,6 +2969,7 @@ mod tests {
 
         // Updating surface from the SAME turn succeeds
         let same_turn_prior = vec![PriorCall {
+            at: (0, 0),
             messages: Some(display_messages("s1")),
             ok: true,
             same_turn: true,

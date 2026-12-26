@@ -18,7 +18,7 @@
  *   A bot's words and its inline cards read files on the computer that bot is on (`BotFilesScope`).
  */
 import { Square, UsersRound } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Bot, Room, RoomFile, RoomMessage, RoomTurn } from "../../../../shared/bots";
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -54,6 +54,7 @@ import { roomAnswering, useRoomAway } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
 import { type OpenAsk, useOpened } from "./room-opened";
+import { roomParts } from "./room-parts";
 import { amongBots, askedBy, type Member, type Recipients, writingTo } from "./room-recipients";
 
 type Translate = ReturnType<typeof useT>;
@@ -361,11 +362,7 @@ const RoomPost = memo(
 		const ended = message.turns.filter(turn => turn.state in TURN_KEY);
 		const owner = message.author === "owner";
 		const asked = askedBy(message, members);
-		const words = message.text && (
-			<div className="omp-room-text">
-				<MarkdownRenderer content={message.text} marks={marks} />
-			</div>
-		);
+		const fold = amongBots(message, members);
 		return (
 			<article
 				className="flex flex-col gap-1.5"
@@ -402,19 +399,30 @@ const RoomPost = memo(
 								</span>
 							</p>
 							<BotFilesScope bot={message.author} device={authorOn}>
-								{words && amongBots(message, members) ? (
-									<RoomFold startOpen={startOpen} text={message.text}>
-										{words}
-									</RoomFold>
-								) : (
-									words
-								)}
-								{/* Only the hand-off text folds. A saved post never answers a live form. */}
-								{Array.isArray(message.uiMessages) && message.uiMessages.length > 0 && (
-									<PanelErrorBoundary>
-										<A2uiSurface className="mt-1.5" inert messages={message.uiMessages} />
-									</PanelErrorBoundary>
-								)}
+								{roomParts(message).map(({ at, text, cards }, index) => {
+									const words = text.trim() && (
+										<div className={index ? "omp-room-text mt-2" : "omp-room-text"}>
+											<MarkdownRenderer content={text} marks={marks} />
+										</div>
+									);
+									return (
+										<Fragment key={at}>
+											{words && fold ? (
+												<RoomFold startOpen={startOpen} text={text}>
+													{words}
+												</RoomFold>
+											) : (
+												words
+											)}
+											{/* Only the hand-off text folds. A saved post never answers a live form. */}
+											{cards && (
+												<PanelErrorBoundary>
+													<A2uiSurface className="mt-1.5" inert messages={cards} />
+												</PanelErrorBoundary>
+											)}
+										</Fragment>
+									);
+								})}
 							</BotFilesScope>
 						</div>
 					</div>

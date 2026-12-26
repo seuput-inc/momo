@@ -41,7 +41,7 @@ use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn, TOO_OLD};
 use crate::agentctl::rules::mail::mail_text;
-use crate::agentctl::rules::rooms::{Chain, Mentions, handoffs, mentions, reports_to};
+use crate::agentctl::rules::rooms::{Chain, Mentions, handoffs, mentions_with_cards, reports_to};
 use crate::agentctl::service::host::for_session;
 use crate::aimemory::value::iso;
 use crate::routines::room_feeds;
@@ -254,7 +254,7 @@ impl AgentControl {
             room.reviews.clear();
             room.messages.retain(RoomUi::show_post);
             for turn in room.messages.iter_mut().flat_map(|post| &mut post.turns) {
-                turn.pending_ui.clear();
+                turn.clear_pending_ui();
             }
             let now: Vec<(String, String)> = room
                 .threads
@@ -526,7 +526,7 @@ impl AgentControl {
                 state.clone_into(&mut turn.state);
                 turn.error.clone_from(&error);
                 turn.awaiting_receipt = false;
-                turn.pending_ui.clear();
+                turn.clear_pending_ui();
                 posted |= turn.posted;
             }
             if posted {
@@ -899,7 +899,7 @@ impl AgentControl {
             self.bots_room_post(&json!({
                 "device":device, "room":ask.room, "bot":ask.bot, "mailId":ask.mail_id(),
                 "id":post["id"], "text":post["text"],
-                "uiMessages":post["uiMessages"],
+                "uiMessages":post["uiMessages"], "uiOffsets":post["uiOffsets"],
             }))
             .await?;
         }
@@ -918,7 +918,7 @@ impl AgentControl {
                     .into_iter()
                     .find(|member| member.id == ask.bot && member.device.as_deref() == Some(device))
             {
-                self.finish_reply(&member, ask, "", RoomUi::checked(&answer["uiMessages"]));
+                self.finish_reply(&member, ask, "", RoomUi::from_post(&answer));
                 return Ok(None);
             }
         }
@@ -1308,7 +1308,12 @@ impl AgentControl {
         let id = id.unwrap_or_else(|| new_id("post"));
         let members = self.room_members_of(&room);
         let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
-        let called = mentions(text, &names);
+        let positions = if text == ui.layout.text {
+            ui.layout.offsets.as_slice()
+        } else {
+            &[]
+        };
+        let called = mentions_with_cards(text, &names, positions);
         let author = members.iter().position(|member| member.id == bot.id);
         let at = iso(self.now().max(0.0) as u64);
         let mut posted = None;
@@ -1377,6 +1382,13 @@ impl AgentControl {
                 && (base.turn.open() || duplicate && base.turn.state == "replied")
                 && base.turn.posted
             {
+                if base.from_owner
+                    && (base.turn.handed != 0 || called.task.is_some())
+                    && let Some(task) =
+                        mentions_with_cards(&ui.layout.text, &names, &ui.layout.offsets).task
+                {
+                    ui.owner(task.lead.encode_utf16().count(), &task.owner_text());
+                }
                 updated = update_reply(
                     record,
                     base,
@@ -1439,18 +1451,19 @@ impl AgentControl {
                     if turn.bot == bot.id && turn.open() && ends.contains(&seq) {
                         "replied".clone_into(&mut turn.state);
                         turn.delivered = true;
-                        turn.pending_ui.clear();
+                        turn.clear_pending_ui();
                         ended.push(RoomAsk::new(&room.id, seq, &bot.id));
                     }
                 }
             }
-            let post = |id, text, turns, ui_messages| RoomMessage {
+            let post = |id, text, turns, ui: RoomUi| RoomMessage {
                 id,
                 at: at.clone(),
                 author: bot.id.clone(),
                 name: bot.name.clone(),
                 text,
-                ui_messages,
+                ui_messages: ui.messages,
+                ui_offsets: ui.layout.offsets,
                 hops: base.as_ref().map_or(0, |base| base.hops + 1),
                 root: base.as_ref().map_or(0, |base| base.root),
                 turns,
@@ -1463,11 +1476,12 @@ impl AgentControl {
             {
                 let owner = task.owner_text();
                 if !owner.is_empty() || ui.visible {
+                    ui.owner(task.lead.encode_utf16().count(), &owner);
                     record.post(post(
                         new_id("post"),
                         owner,
                         Vec::new(),
-                        std::mem::take(&mut ui.messages),
+                        std::mem::take(&mut ui),
                     ));
                 }
                 task.text
@@ -1481,7 +1495,7 @@ impl AgentControl {
                     ..turn_of(member, &at)
                 })
                 .collect();
-            record.post(post(id, text.to_owned(), turns, ui.messages));
+            record.post(post(id, text.to_owned(), turns, ui));
             posted = Some(handed);
         });
         for ask in &ended {
@@ -1681,7 +1695,12 @@ impl AgentControl {
             && !matches!(look, Look::Ended(_))
             && !tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab))
         {
-            self.finish_reply(member, ask, "", RoomUi::saved(turn.pending_ui));
+            self.finish_reply(
+                member,
+                ask,
+                "",
+                RoomUi::saved(turn.pending_ui, turn.pending_layout),
+            );
             return;
         }
         if let Some(tab) = &tab {
@@ -1706,8 +1725,7 @@ impl AgentControl {
                 self.bots_changed();
             }
             (Look::Ended(outcome), Some(tab)) => {
-                self.settle_run(member, ask, &outcome, &tab, &turn.pending_ui)
-                    .await;
+                self.settle_run(member, ask, &outcome, &tab, &turn).await;
             }
             _ => {}
         }
@@ -1761,7 +1779,7 @@ impl AgentControl {
         ask: &RoomAsk,
         outcome: &RunOutcome,
         tab: &ControlTab,
-        saved: &[Value],
+        turn: &RoomTurn,
     ) {
         let end = |state: &str, error: Option<String>| {
             self.room_end(ask, state, error);
@@ -1782,12 +1800,14 @@ impl AgentControl {
             _ => {}
         }
         let words = for_session(tab.pin(), self.last_words(tab, outcome)).await;
-        let ui = self.room_ui(tab, &ask.mail_id(), saved).await;
+        let ui = self
+            .room_ui(tab, &ask.mail_id(), &turn.pending_ui, &turn.pending_layout)
+            .await;
         self.finish_reply(member, ask, &words, ui);
     }
 
     /// Finish a local turn or the final receipt from its paired host. Even a quiet turn can have cards.
-    fn finish_reply(&self, member: &Member, ask: &RoomAsk, words: &str, ui: RoomUi) {
+    fn finish_reply(&self, member: &Member, ask: &RoomAsk, words: &str, mut ui: RoomUi) {
         let end = |state: &str| {
             self.room_end(ask, state, None);
             self.bots_changed();
@@ -1803,12 +1823,17 @@ impl AgentControl {
         } else {
             words
         };
+        let words = if turn.posted {
+            words.to_owned()
+        } else {
+            ui.complete(words)
+        };
         if words.is_empty() && !ui.visible && (!turn.posted || ui.messages.is_empty()) {
             return end(if turn.posted { "replied" } else { "passed" });
         }
         let id = format!("reply-{}-{}-{}", ask.room, ask.seq, ask.bot);
         let said = Said::Final(ask.seq);
-        match self.member_post(&ask.room, member, words, Some(id), said, ui) {
+        match self.member_post(&ask.room, member, &words, Some(id), said, ui) {
             // The address after a tool post did not reach anyone. Finish with the post we already have.
             Ok(asked) if turn.posted && asked.is_empty() => end("replied"),
             Ok(_) => {}
@@ -2054,7 +2079,29 @@ fn update_reply(record: &mut RoomRecord, base: &Base, ui: RoomUi, complete: bool
     else {
         return false;
     };
-    if (!complete && !reply.ui_messages.is_empty()) || reply.ui_messages == ui.messages {
+    if reply.ui_messages == ui.messages {
+        // A hand-off can be the last tool. The bot may still finish the owner's
+        // paragraph after it without making another card.
+        if complete
+            && base.from_owner
+            && base.turn.handed != 0
+            && reply.turns.is_empty()
+            && !ui.layout.is_empty()
+            && ui.layout.text != reply.text
+            && ui.layout.text.starts_with(&reply.text)
+        {
+            reply.text = ui.layout.text;
+            reply.ui_offsets = ui.layout.offsets;
+            return true;
+        }
+        // The first copy can come from a peer that only knew the flat replay.
+        if reply.ui_offsets.is_empty() && !ui.layout.is_empty() && reply.text == ui.layout.text {
+            reply.ui_offsets = ui.layout.offsets;
+            return true;
+        }
+        return false;
+    }
+    if !complete && !reply.ui_messages.is_empty() {
         return false;
     }
     if base.from_owner && !reply.turns.is_empty() && reply.text.starts_with('@') {
@@ -2069,12 +2116,14 @@ fn update_reply(record: &mut RoomRecord, base: &Base, ui: RoomUi, complete: bool
             name: reply.name.clone(),
             root: reply.root,
             hops: reply.hops,
+            text: ui.layout.text,
+            ui_offsets: ui.layout.offsets,
             ui_messages: ui.messages,
             ..RoomMessage::default()
         };
         record.post(owner);
     } else {
-        reply.ui_messages = ui.messages;
+        ui.update(reply);
     }
     true
 }

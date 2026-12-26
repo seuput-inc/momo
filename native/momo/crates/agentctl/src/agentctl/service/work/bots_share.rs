@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::types::RunOutcome;
 use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::rooms::{MESSAGES_KEPT, recent_request};
+use crate::agentctl::journal::rooms::{MESSAGES_KEPT, RoomLayout, recent_request};
 use crate::agentctl::journal::{Clock, read_array, stringify, write_text};
 
 // Between whole seeds, a crash can recover this much of the compact feed. Past it the host
@@ -805,6 +805,8 @@ pub struct AskedTurn {
     /// Successful cards so far, even before a post or the first status read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_ui: Vec<Value>,
+    #[serde(skip_serializing_if = "RoomLayout::is_empty")]
+    pub pending_layout: RoomLayout,
     /// Its final receipt must survive loss of the response too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
@@ -853,8 +855,10 @@ impl AskedTurn {
             return false;
         }
         let mut kept = json!({"id":post["id"], "text":post["text"]});
-        if let Some(messages) = post.get("uiMessages") {
-            kept["uiMessages"] = messages.clone();
+        for key in ["uiMessages", "uiOffsets"] {
+            if let Some(value) = post.get(key) {
+                kept[key] = value.clone();
+            }
         }
         self.posts.push(kept);
         true

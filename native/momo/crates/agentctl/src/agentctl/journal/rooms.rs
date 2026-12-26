@@ -36,6 +36,19 @@ pub(crate) fn recent_request(at: f64, now: f64) -> bool {
     (0.0..=RECOVERY_MS).contains(&(now - at))
 }
 
+/// Prose recorded with a question's pending cards. Kept private until the reply is posted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomLayout {
+    pub text: String,
+    pub offsets: Vec<usize>,
+}
+
+impl RoomLayout {
+    pub fn is_empty(&self) -> bool {
+        self.offsets.is_empty()
+    }
+}
+
 /// One member asked to reply to a post.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -58,6 +71,8 @@ pub struct RoomTurn {
     /// A successful call can precede the answer, or a restart. Never sent in a group snapshot.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_ui: Vec<Value>,
+    #[serde(skip_serializing_if = "RoomLayout::is_empty")]
+    pub pending_layout: RoomLayout,
     /// Handed off to a chat or a paired host. A quit here must not turn this into a new question.
     #[serde(skip_serializing_if = "is_false")]
     pub awaiting_receipt: bool,
@@ -80,6 +95,11 @@ pub struct RoomTurn {
 }
 
 impl RoomTurn {
+    pub fn clear_pending_ui(&mut self) {
+        self.pending_ui.clear();
+        self.pending_layout = RoomLayout::default();
+    }
+
     pub fn open(&self) -> bool {
         self.state == "asked"
     }
@@ -139,6 +159,9 @@ pub struct RoomMessage {
     /// Successful momo_ui calls in this reply, in transcript order. Replaying one post is self-contained.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ui_messages: Vec<Value>,
+    /// UTF-16 offsets in `text`, one per envelope. Absent on old posts, which put all cards last.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ui_offsets: Vec<usize>,
     /// The files the owner attached.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<RoomFile>,
@@ -329,7 +352,7 @@ impl RoomRecord {
         self.reviews.remove(bot);
         for turn in self.open_turns_mut(Some(bot)) {
             turn.state = "stopped".to_owned();
-            turn.pending_ui.clear();
+            turn.clear_pending_ui();
         }
         if self.reply_mode == format!("bot:{bot}") {
             self.reply_mode = self
@@ -379,7 +402,7 @@ impl Rooms {
                         }
                         if !turn.open() {
                             turn.awaiting_receipt = false;
-                            turn.pending_ui.clear();
+                            turn.clear_pending_ui();
                             closed = true;
                         }
                     }
@@ -604,6 +627,7 @@ mod tests {
         let kept = serde_json::to_value(&room).unwrap();
         assert!(kept.get("maxHandoffDepth").is_none());
         assert!(kept["messages"][0].get("uiMessages").is_none());
+        assert!(kept["messages"][0].get("uiOffsets").is_none());
         assert_eq!(serde_json::from_value::<RoomRecord>(kept).unwrap(), room);
     }
 }

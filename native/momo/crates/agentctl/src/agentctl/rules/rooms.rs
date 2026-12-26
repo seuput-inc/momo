@@ -137,7 +137,7 @@ pub struct Task<'a> {
 }
 
 impl<'a> Task<'a> {
-    fn new(text: &'a str, prose: &str, start: usize, last_call: usize) -> Self {
+    fn new(text: &'a str, prose: &str, start: usize, last_call: usize, cards: &[usize]) -> Self {
         let mut task = Self {
             lead: text[..start].trim_end(),
             text: &text[start..],
@@ -154,9 +154,26 @@ impl<'a> Task<'a> {
                     task.text = text[start..at].trim_end();
                     task.tail = tail;
                 }
-                break;
+                return task;
             }
             at = next;
+        }
+        // A card between paragraphs can also separate the brief from the owner's answer.
+        // Keep explicit dividers, code, and every call in a multi-member brief intact.
+        if !cards.is_empty() {
+            let mut units = text[..last_call].encode_utf16().count();
+            for (index, ch) in text[last_call..].char_indices() {
+                let at = last_call + index;
+                if prose[at..].starts_with("\n\n") && cards.binary_search(&units).is_ok() {
+                    let tail = text[at..].trim();
+                    if !tail.is_empty() && !tail.starts_with('@') {
+                        task.text = text[start..at].trim_end();
+                        task.tail = tail;
+                    }
+                    break;
+                }
+                units += ch.len_utf16();
+            }
         }
         task
     }
@@ -189,6 +206,11 @@ impl Mentions<'_> {
 /// The members of `names` that `text` calls. At each `@` the longest name wins (`@Ada Lovelace` is not Ada), a member
 /// named like the everyone address is that member, and an `@` inside a word (an e-mail address) calls nobody.
 pub fn mentions<'a>(text: &'a str, names: &[&str]) -> Mentions<'a> {
+    mentions_with_cards(text, names, &[])
+}
+
+/// As for plain text, with the UTF-16 positions of inline cards in a completed answer.
+pub fn mentions_with_cards<'a>(text: &'a str, names: &[&str], cards: &[usize]) -> Mentions<'a> {
     let plain = spoken(text);
     // Changing case can move an @ sign. Pair it with its place in the original text.
     let offsets = plain.match_indices('@').map(|(at, _)| at);
@@ -241,7 +263,7 @@ pub fn mentions<'a>(text: &'a str, names: &[&str]) -> Mentions<'a> {
         }
     }
     if let (Some(start), Some(last)) = (task_start, last_call) {
-        found.task = Some(Task::new(text, &plain, start, last));
+        found.task = Some(Task::new(text, &plain, start, last, cards));
     }
     found.members = (0..names.len()).filter(|&index| named[index]).collect();
     found

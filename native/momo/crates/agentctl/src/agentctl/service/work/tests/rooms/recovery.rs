@@ -63,7 +63,7 @@ impl Launch {
 impl Team {
     // Run the real native tool against the question's mail. Simulate a crash before the
     // provider could record the tool result or a paired group could read a receipt.
-    async fn native_card(&self, chat: &str) {
+    async fn native_cards(&self, chat: &str) {
         let tab = tab_id(chat);
         let details = self
             .asked
@@ -80,16 +80,19 @@ impl Team {
             chat.messages
                 .push(json!({"role":"custom","customType":"momo.mail","details":details}));
         });
-        let shown = self
-            .control
-            .run(
-                &tab,
-                "momo_ui",
-                json!({"messages":[ui::card("scene")]}),
-                None,
-            )
-            .await;
-        assert!(!shown.is_error, "{}", shown.text);
+        for (body, surface) in [("🍑", "first"), ("B", "scene")] {
+            self.change_chat(chat, |chat| chat.writes(body));
+            let shown = self
+                .control
+                .run(
+                    &tab,
+                    "momo_ui",
+                    json!({"messages":[ui::card(surface)]}),
+                    None,
+                )
+                .await;
+            assert!(!shown.is_error, "{}", shown.text);
+        }
     }
 
     /// Crash after the handoff was saved, before the task that pumps it ran.
@@ -119,8 +122,11 @@ async fn a_card_survives_a_local_restart_without_post_text_or_an_open_chat() {
     let team = launch.open(&["Ada"], Chats::default()).await;
     team.post("show").await;
     team.working(&["Ada"], 1).await;
-    team.native_card(&team.thread("Ada")).await;
-    assert_eq!(team.turn_of(1).pending_ui, [ui::card("scene")]);
+    team.native_cards(&team.thread("Ada")).await;
+    assert_eq!(
+        team.turn_of(1).pending_ui,
+        [ui::card("first"), ui::card("scene")]
+    );
     let view = team
         .control
         .bots_command(json!({"action":"get"}))
@@ -131,11 +137,22 @@ async fn a_card_survives_a_local_restart_without_post_text_or_an_open_chat() {
             .get("pendingUi")
             .is_none()
     );
+    assert!(
+        view["rooms"][0]["messages"][0]["turns"][0]
+            .get("pendingLayout")
+            .is_none()
+    );
     let team = launch.restart(team, Chats::default()).await;
     team.settles().await;
     assert_eq!(team.turn_of(1).state, "replied");
     assert!(team.turn_of(1).pending_ui.is_empty());
-    assert_eq!(team.last().ui_messages, [ui::card("scene")]);
+    assert!(team.turn_of(1).pending_layout.is_empty());
+    assert_eq!(
+        team.last().ui_messages,
+        [ui::card("first"), ui::card("scene")]
+    );
+    assert_eq!(team.last().text, "🍑\n\nB");
+    assert_eq!(team.last().ui_offsets, [2, 5]);
     assert_eq!(team.record().messages.len(), 2);
     assert!(team.questions("Ada").is_empty());
 }
@@ -147,12 +164,17 @@ async fn a_card_survives_a_paired_restart_before_the_first_poll_or_post() {
     let request = json!({"action":"roomAsk", "id":team.ids["Ada"], "room":"room-far",
         "roomName":"Far", "mailId":"far-1", "text":"Show", "chat":null, "whole":true, "collectPosts":true});
     let chat = team.far(request).await["chat"].as_str().unwrap().to_owned();
-    team.native_card(&chat).await;
+    team.native_cards(&chat).await;
     let team = launch.restart(team, Chats::default()).await;
     let done = team.far_state("far-1").await;
     assert_eq!(done["over"], true);
     assert_eq!(done["state"], "passed");
-    assert_eq!(done["uiMessages"], json!([ui::card("scene")]));
+    assert_eq!(
+        done["uiMessages"],
+        json!([ui::card("first"), ui::card("scene")])
+    );
+    assert_eq!(done["text"], "🍑\n\nB");
+    assert_eq!(done["uiOffsets"], json!([2, 5]));
     let team = launch.restart(team, Chats::default()).await;
     assert_eq!(team.far_state("far-1").await, done);
     assert!(team.mailed(&tab_id(&chat)).is_empty());
@@ -409,7 +431,10 @@ async fn a_paired_host_relaunch_keeps_the_route_and_only_the_owner_can_resume_it
     assert!(team.mailed(&tab_id(&chat)).is_empty());
     team.change_chat(&chat, |chat| {
         chat.question("far-1");
+        chat.writes("A");
         chat.shows(ui::card("scene"));
+        chat.writes("B");
+        chat.shows(ui::card("other"));
     });
     team.tool(
         &chat,
@@ -417,8 +442,12 @@ async fn a_paired_host_relaunch_keeps_the_route_and_only_the_owner_can_resume_it
     )
     .await;
     let again = team.far_state("far-1").await;
-    assert_eq!(again["posts"][0]["text"], "Done");
-    assert_eq!(again["posts"][0]["uiMessages"], json!([ui::card("scene")]));
+    assert_eq!(again["posts"][0]["text"], "A\n\nB\n\nDone");
+    assert_eq!(
+        again["posts"][0]["uiMessages"],
+        json!([ui::card("scene"), ui::card("other")])
+    );
+    assert_eq!(again["posts"][0]["uiOffsets"], json!([1, 4]));
     {
         let calls = team.asked.lock().unwrap();
         let (_, send) = calls
@@ -427,6 +456,7 @@ async fn a_paired_host_relaunch_keeps_the_route_and_only_the_owner_can_resume_it
             .unwrap();
         assert_eq!(send["post"]["id"], again["posts"][0]["id"]);
         assert_eq!(send["post"]["uiMessages"], again["posts"][0]["uiMessages"]);
+        assert_eq!(send["post"]["uiOffsets"], again["posts"][0]["uiOffsets"]);
     }
     // A restart between the notice and the receipt must not erase the post or run a second turn.
     let team = launch.restart(team, Chats::default()).await;
@@ -439,7 +469,9 @@ async fn a_paired_host_relaunch_keeps_the_route_and_only_the_owner_can_resume_it
         "room":"room-far","mailId":"far-1","received":[done["posts"][0]["id"]]}))
         .await;
     assert_eq!(received["state"], "passed");
-    assert_eq!(received["uiMessages"], json!([ui::card("scene")]));
+    assert_eq!(received["uiMessages"], again["posts"][0]["uiMessages"]);
+    assert_eq!(received["uiOffsets"], again["posts"][0]["uiOffsets"]);
+    assert_eq!(received["text"], again["posts"][0]["text"]);
     assert!(received["posts"].is_null());
     assert_eq!(team.far_state("far-1").await, received);
 }

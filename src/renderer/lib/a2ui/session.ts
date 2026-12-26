@@ -25,10 +25,8 @@ import {
 import { A2UI_LIMITS, A2UI_SIZE_MESSAGE, exceedsByteLimit } from "../../../../resources/gui-bridge/modes/a2ui-limits";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { toolEntryKey } from "../../stores/tools";
-import { translate } from "../i18n";
 import { createA2uiCatalog } from "./catalog";
-
-const ENVELOPE_KINDS = ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"] as const;
+import { ENVELOPE_KINDS, envelopeTarget, isObject } from "./envelope";
 
 /** The person's action as the bridge's tool result carries it (`details.action`, `modes/a2ui-contracts.ts`). */
 export interface A2uiAnswer {
@@ -119,10 +117,6 @@ export function a2uiCalls(
 	return calls;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function stepsOf(call: A2uiCall): Step[] {
 	// While the arguments stream, the last element may be an envelope cut off mid-way: it waits for the next one.
 	const complete = call.streaming ? call.messages.slice(0, -1) : call.messages;
@@ -132,19 +126,6 @@ function stepsOf(call: A2uiCall): Step[] {
 		steps.push({ kind: "answer", surfaceId: answer.surfaceId, dataModel: answer.dataModel });
 	}
 	return steps;
-}
-
-/** The surface an A2UI v1.0 envelope of an allowed kind names, or the reason it is not one. */
-function envelopeTarget(value: unknown): { surfaceId: string; kind: (typeof ENVELOPE_KINDS)[number] } | string {
-	if (!isObject(value) || value.version !== "1.0") return translate("a2ui.invalidMessage");
-	const kinds = ENVELOPE_KINDS.filter(kind => kind in value);
-	const kind = kinds[0];
-	if (kinds.length !== 1 || !kind || Object.keys(value).length !== 2) {
-		return `a message must hold exactly one of ${ENVELOPE_KINDS.join(", ")}`;
-	}
-	const body = value[kind];
-	if (!isObject(body) || typeof body.surfaceId !== "string") return `${kind} names no surfaceId`;
-	return { surfaceId: body.surfaceId, kind };
 }
 
 /**

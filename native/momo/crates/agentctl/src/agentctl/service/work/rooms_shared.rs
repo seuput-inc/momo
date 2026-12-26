@@ -116,6 +116,12 @@ pub(super) fn from_host(rooms: Option<&Value>, device: &str) -> Option<Vec<Value
             {
                 fields.remove("uiMessages");
             }
+            if post.get("uiOffsets").is_some()
+                && momo_remote::remote::devices::notices::room_ui_offsets(post).is_none()
+                && let Some(fields) = post.as_object_mut()
+            {
+                fields.remove("uiOffsets");
+            }
             for turn in post
                 .get_mut("turns")
                 .and_then(Value::as_array_mut)
@@ -124,6 +130,7 @@ pub(super) fn from_host(rooms: Option<&Value>, device: &str) -> Option<Vec<Value
             {
                 if let Some(fields) = turn.as_object_mut() {
                     fields.remove("pendingUi");
+                    fields.remove("pendingLayout");
                 }
             }
         }

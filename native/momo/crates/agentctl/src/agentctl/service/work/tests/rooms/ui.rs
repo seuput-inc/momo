@@ -21,6 +21,11 @@ fn removed(id: &str) -> Value {
 }
 
 impl Chat {
+    pub(super) fn writes(&mut self, text: &str) {
+        self.messages
+            .push(json!({"role":"assistant","content":[{"type":"text","text":text}]}));
+    }
+
     pub(super) fn question(&mut self, mail: &str) {
         self.messages
             .push(json!({"role":"custom","customType":"momo.mail",
@@ -36,6 +41,214 @@ impl Chat {
             .push(json!({"role":"toolResult","toolCallId":id,"isError":false,
             "content":[{"type":"text","text":"A private answer"}]}));
     }
+}
+
+#[tokio::test]
+async fn one_answer_keeps_text_and_calls_in_order_without_repeating_the_last_step() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    team.change("Ada", |chat| {
+        chat.question("old");
+        chat.writes("old reply");
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.messages.push(json!({"role":"assistant","content":[
+            {"type":"thinking","thinking":"private"},
+            {"type":"text","text":"한🍑"},
+            {"type":"toolCall","id":"same","name":"momo_ui","arguments":{"messages":[card("first")]}},
+            {"type":"text","text":"중간"}
+        ]}));
+        chat.messages.push(json!({"role":"toolResult","toolCallId":"same","isError":false}));
+        chat.shows(card("second"));
+        chat.writes("끝");
+        chat.messages.push(json!({"role":"user","content":"private question"}));
+        chat.writes("private response");
+    });
+    team.says("Ada", "끝").await;
+    let post = team.last();
+    assert_eq!(post.text, "한🍑\n\n중간\n\n끝");
+    assert_eq!(post.ui_messages, [card("first"), card("second")]);
+    let wire = serde_json::to_value(&post).unwrap();
+    assert_eq!(wire["uiOffsets"], json!([3, 7]));
+    assert_eq!(serde_json::from_value::<RoomMessage>(wire).unwrap(), post);
+}
+
+#[tokio::test]
+async fn a_mixed_handoff_moves_only_the_task_and_keeps_text_around_the_cards() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.writes("A");
+        chat.shows(card("first"));
+        chat.writes("@Bo check\n\n---\n\nB");
+        chat.shows(card("second"));
+    });
+    team.says("Ada", "C").await;
+    let posts = team.record().messages;
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].text, "A\n\nB\n\nC");
+    assert_eq!(
+        serde_json::to_value(&posts[1]).unwrap()["uiOffsets"],
+        json!([1, 4])
+    );
+    assert_eq!(posts[2].text, "@Bo check");
+    assert!(posts[2].ui_messages.is_empty());
+    assert_eq!(team.asked_last(), ["Bo"]);
+}
+
+#[tokio::test]
+async fn a_card_after_a_handoff_returns_to_the_owner_even_without_a_divider() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.writes("🍑 A");
+        chat.shows(card("first"));
+        chat.writes("@Bo 확인해 줘");
+        chat.shows(card("second"));
+        chat.writes("C");
+    });
+    team.says("Ada", "C").await;
+    let posts = team.record().messages;
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].text, "🍑 A\n\nC");
+    assert_eq!(posts[1].ui_offsets, [4, 4]);
+    assert_eq!(posts[1].ui_messages, [card("first"), card("second")]);
+    assert!(posts[1].turns.is_empty());
+    assert_eq!(posts[2].text, "@Bo 확인해 줘");
+    assert_eq!(team.asked_last(), ["Bo"]);
+}
+
+async fn hand_off_after_card(team: &Team) {
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.writes("A");
+        chat.shows(card("first"));
+    });
+    team.tool(
+        &team.thread("Ada"),
+        json!({"action":"post","room":team.room,"text":"@Bo check"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_explicit_handoff_between_calls_keeps_the_rest_of_the_answer() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    hand_off_after_card(&team).await;
+    team.change("Ada", |chat| {
+        chat.writes("B");
+        chat.shows(card("second"));
+        chat.writes("C");
+    });
+    team.says("Ada", "C").await;
+    let posts = team.record().messages;
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].text, "A\n\nB\n\nC");
+    assert_eq!(posts[1].ui_offsets, [1, 4]);
+    assert_eq!(posts[1].ui_messages, [card("first"), card("second")]);
+    assert!(posts[1].turns.is_empty());
+    assert_eq!(posts[2].text, "@Bo check");
+    assert_eq!(team.asked_last(), ["Bo"]);
+}
+
+#[tokio::test]
+async fn the_owner_can_get_a_last_paragraph_after_the_last_card_and_handoff() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    hand_off_after_card(&team).await;
+    team.change("Ada", |chat| chat.writes("B"));
+    team.says("Ada", "B").await;
+    let posts = team.record().messages;
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].text, "A\n\nB");
+    assert_eq!(posts[1].ui_offsets, [1]);
+    assert_eq!(posts[2].text, "@Bo check");
+}
+
+#[tokio::test]
+async fn a_paired_receipt_without_a_notice_keeps_a_complete_interleaved_answer() {
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (room, host) = (&three.mac, &three.mini);
+    room.post("show").await;
+    let (chat, _) = three.asked("Rex").await;
+    host.change_chat(&chat, |chat| {
+        chat.question(&room.mail(1, &host.ids["Rex"]));
+        chat.writes("A");
+        chat.shows(card("first"));
+        chat.writes("B");
+        chat.shows(card("second"));
+        chat.writes("C");
+        chat.last = json!({"id":10,"stopReason":"stop","reply":"C"});
+    });
+    room.until("the final receipt", |team| !team.turn_of(1).open())
+        .await;
+    let posts = room.record().messages;
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[1].text, "A\n\nB\n\nC");
+    assert_eq!(posts[1].ui_offsets, [1, 4]);
+    assert_eq!(posts[1].ui_messages, [card("first"), card("second")]);
+}
+
+#[tokio::test]
+async fn paired_explicit_posts_and_final_receipts_keep_the_same_order() {
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (room, host) = (&three.mac, &three.mini);
+    room.post("show").await;
+    let (chat, _) = three.asked("Rex").await;
+    host.change_chat(&chat, |chat| {
+        chat.busy = true;
+        chat.question(&room.mail(1, &host.ids["Rex"]));
+        chat.writes("A");
+        chat.shows(card("first"));
+        chat.writes("B");
+        chat.shows(card("second"));
+    });
+    host.tool(&chat, json!({"action":"post","room":room.room,"text":"C"}))
+        .await;
+    let first = room.last();
+    assert_eq!(first.text, "A\n\nB\n\nC");
+    assert_eq!(
+        serde_json::to_value(&first).unwrap()["uiOffsets"],
+        json!([1, 4])
+    );
+    host.change_chat(&chat, |chat| {
+        chat.shows(update("first"));
+        chat.shows(removed("second"));
+        chat.writes("NO_REPLY");
+    });
+    host.answers(&chat, "@Uma check.").await;
+    room.until("final reply", |team| !team.turn_of(1).open())
+        .await;
+    let posts = room.record().messages;
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].text, first.text);
+    assert_eq!(
+        posts[1].ui_messages,
+        [
+            card("first"),
+            card("second"),
+            update("first"),
+            removed("second")
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(&posts[1]).unwrap()["uiOffsets"],
+        json!([1, 4, 7, 7])
+    );
+    assert!(posts[2].ui_messages.is_empty());
+    assert_eq!(room.asked_last(), ["Uma"]);
 }
 
 #[tokio::test]
@@ -256,8 +469,10 @@ fn an_invalid_card_in_a_paired_feed_does_not_hide_the_group_or_text() {
     let rooms = json!([{"id":"g","name":"G","messages":[
         {"author":"b","text":"kept","uiMessages":[huge]},
         {"author":"b","text":"also kept","uiMessages":"bad"},
-        {"author":"owner","turns":[{"pendingUi":[card("private")]}],"uiMessages":[card("ignored")]},
-        {"author":"b","uiMessages":[card("shown")]}
+        {"author":"owner","turns":[{"pendingUi":[card("private")],"pendingLayout":{"text":"secret","offsets":[0]}}],"uiMessages":[card("ignored")],"uiOffsets":[0]},
+        {"author":"b","uiMessages":[card("shown")]},
+        {"author":"b","text":"🍑","uiMessages":[card("valid")],"uiOffsets":[1]},
+        {"author":"b","text":"한🍑","uiMessages":[card("valid")],"uiOffsets":[1]}
     ]}]);
     let read = from_host(Some(&rooms), "desktop").unwrap();
     let posts = &read[0]["messages"];
@@ -267,7 +482,12 @@ fn an_invalid_card_in_a_paired_feed_does_not_hide_the_group_or_text() {
         assert!(posts[index].get("uiMessages").is_none());
     }
     assert!(posts[2]["turns"][0].get("pendingUi").is_none());
+    assert!(posts[2]["turns"][0].get("pendingLayout").is_none());
+    assert!(posts[2].get("uiOffsets").is_none());
     assert_eq!(posts[3]["uiMessages"], json!([card("shown")]));
+    assert!(posts[4].get("uiOffsets").is_none());
+    assert_eq!(posts[4]["uiMessages"], json!([card("valid")]));
+    assert_eq!(posts[5]["uiOffsets"], json!([1]));
 }
 
 #[tokio::test]

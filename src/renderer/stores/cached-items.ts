@@ -202,6 +202,7 @@ const room = shape({
 			name: text,
 			text,
 			uiMessages: maybe(Array.isArray),
+			uiOffsets: maybe(list(nat)),
 			turns: list(
 				shape({
 					bot: text,
