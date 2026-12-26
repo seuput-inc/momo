@@ -44,8 +44,10 @@ pub const ITEMS_V2_CHANGED: &str = "host.bots.itemsV2Changed";
 /// The host asks whether this computer, an item's owner, grants its managed worker (`host.item.check`: `{ request,
 /// tab, check }`); main answers `host.item.verdict`.
 pub const ITEM_CHECK_EVENT: &str = "host.item.check";
-/// The host's bot posted in this computer's group (`BOTS_ROOM_EVENT`: `{ room, bot, text, id, mailId?, said? }`).
+/// The host's bot posted in this computer's group (`{ room, bot, text, id, mailId?, said?, uiMessages? }`).
 pub const BOTS_ROOM_EVENT: &str = "host.bots.roomPost";
+/// The same byte limit as one momo_ui call. The receiving service checks the catalog and references.
+pub const ROOM_UI_MAX_BYTES: usize = 256 * 1024;
 /// What the members of a group on the host do right now, for a computer that asked for that room (`ROOM_LIVE_EVENT`:
 /// `{ room, reset?, live?: [{ bot, tabId, phase, tool?, at, text }], ended?: [bot] }`).
 pub const ROOM_LIVE_EVENT: &str = "host.bots.roomLive";
@@ -174,18 +176,32 @@ fn item_check(data: &Value) -> Option<Value> {
     Some(json!({"request": request, "tab": tab, "check": checked}))
 }
 
-/// `{ room, bot, text, id, mailId?, said? }` (`BotsRoomPost`): `text` 1 to 20000 units, the others 1 to 200; only those
-/// fields. `mailId` is the question it answers, `said` `elsewhere` or `unasked` that it answers none.
+/// `mailId` is the question it answers, `said` `elsewhere` or `unasked` that it answers none.
+/// Only a question's answer can carry cards. A bad card does not cost the post its text.
 fn room_post(data: &Value) -> Option<Value> {
     let field = |key: &str, max: usize| data.get(key).filter(|value| filled(Some(value), max));
+    let ui = data.get("uiMessages").filter(|messages| {
+        data.get("mailId").is_some()
+            && messages
+                .as_array()
+                .is_some_and(|list| !list.is_empty() && list.iter().all(Value::is_object))
+            && messages.to_string().len() <= ROOM_UI_MAX_BYTES
+    });
+    let text = data.get("text")?.as_str()?;
+    if units(text) > 20_000 || (text.is_empty() && ui.is_none()) {
+        return None;
+    }
     let mut post = json!({
         "room": field("room", 200)?,
         "bot": field("bot", 200)?,
-        "text": field("text", 20_000)?,
+        "text": text,
         "id": field("id", 200)?,
     });
     if data.get("mailId").is_some() {
         post["mailId"] = field("mailId", 200)?.clone();
+    }
+    if let Some(messages) = ui {
+        post["uiMessages"] = messages.clone();
     }
     if let Some(said) = data.get("said") {
         post["said"] = (said == "elsewhere" || said == "unasked").then(|| said.clone())?;
@@ -971,6 +987,30 @@ mod tests {
             let mut bad = post.clone();
             bad[key] = value;
             assert_eq!(notice(BOTS_ROOM_EVENT, &bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_room_post_carries_only_bounded_cards_of_a_question() {
+        let mut post = json!({"room":"r","bot":"b","id":"p","mailId":"ask","text":"",
+            "uiMessages":[{"version":"1.0","createSurface":{"surfaceId":"visual"}}]});
+        assert_eq!(notice(BOTS_ROOM_EVENT, &post).unwrap().1, post);
+        let mut unasked = post.clone();
+        unasked.as_object_mut().unwrap().remove("mailId");
+        assert_eq!(notice(BOTS_ROOM_EVENT, &unasked), None);
+        for bad in [
+            json!({}),
+            json!([]),
+            json!([false]),
+            json!([{"x":"🍑".repeat(ROOM_UI_MAX_BYTES / 4)}]),
+        ] {
+            post["uiMessages"] = bad;
+            assert_eq!(notice(BOTS_ROOM_EVENT, &post), None);
+            post["text"] = json!("Still here");
+            let kept = notice(BOTS_ROOM_EVENT, &post).unwrap().1;
+            assert!(kept.get("uiMessages").is_none());
+            assert_eq!(kept["text"], "Still here");
+            post["text"] = json!("");
         }
     }
 

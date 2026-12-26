@@ -128,6 +128,7 @@ const room = {
 			hops: 0,
 			root: 1,
 			attachments: [{ name: "a", path: "/a", mimeType: "text/plain", size: 1 }],
+			uiMessages: [{ version: "1.0", deleteSurface: { surfaceId: "summary" } }],
 		},
 	],
 };

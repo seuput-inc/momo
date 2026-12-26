@@ -22,7 +22,7 @@ use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::rules::mail::mail_text;
 
 /// The field of a question's mail that names its place (`AwayAsk`).
-const AWAY_FIELD: &str = "roomAway";
+pub(super) const AWAY_FIELD: &str = "roomAway";
 
 /// Whose question a mail in the outbox is: a device's group's to a bot of this computer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -216,7 +216,7 @@ impl AgentControl {
     /// Whether a device's question to `bot` may still go into `chat`, and its stop may end a turn there. One that went to
     /// a chat of the group's (`room_chat`) may not once that is the home chat or gone; an older device's went to the
     /// home chat to begin with.
-    fn still_asked_in(&self, bot: &str, chat: &str, room_chat: bool) -> bool {
+    pub(super) fn still_asked_in(&self, bot: &str, chat: &str, room_chat: bool) -> bool {
         let bots = self.bots();
         !room_chat
             || bots
@@ -480,6 +480,7 @@ impl AgentControl {
         let done = result["over"] == true && turn.result.is_none();
         if done {
             turn.over = true;
+            turn.pending_ui.clear();
             turn.result = Some(result.clone());
             if let Some(outbox) = self.host.outbox() {
                 outbox.discard(mail);
@@ -526,18 +527,22 @@ impl AgentControl {
             return json!({ "over": false });
         }
         let cut_off = tab.as_ref().is_some_and(|tab| tab.cut_off.is_some());
-        let last = tab.and_then(|tab| tab.last_run);
+        let last = tab.as_ref().and_then(|tab| tab.last_run.as_ref());
         let now = self.now();
         let fate = self
             .across()
             .turn(&bot.id, room, &known.mail)
-            .map_or(Fate::Lost, |turn| turn.fate(last.as_ref(), idle, now));
-        match fate {
+            .map_or(Fate::Lost, |turn| turn.fate(last, idle, now));
+        let mut result = match fate {
             // The owner made its chat the home, or deleted it: whatever runs there is not the group's to wait for.
             Fate::Open if !self.still_asked_in(&bot.id, chat, known.room_chat) => {
                 ended("failed", Some("Its chat was closed."))
             }
-            Fate::Open if known.restored && idle && known.posted => ended("passed", None),
+            Fate::Open
+                if known.restored && idle && (known.posted || !known.pending_ui.is_empty()) =>
+            {
+                ended("passed", None)
+            }
             Fate::Open if cut_off => ended("failed", Some(INTERRUPTED)),
             Fate::Open => {
                 if resume
@@ -554,12 +559,31 @@ impl AgentControl {
             Fate::Over => match last {
                 Some(last) if last.stop_reason == "aborted" => ended("stopped", None),
                 Some(last) if last.stop_reason == "error" => {
-                    let why = last.error_message.filter(|why| !why.trim().is_empty());
-                    ended("failed", Some(why.as_deref().unwrap_or("Its turn failed.")))
+                    let why = last
+                        .error_message
+                        .as_deref()
+                        .filter(|why| !why.trim().is_empty());
+                    ended("failed", Some(why.unwrap_or("Its turn failed.")))
                 }
                 _ => ended("passed", None),
             },
+        };
+        // Keep the final cards in the same durable receipt as the outcome. They might have been
+        // updated after the last explicit post, or be the entire answer. Never export a home chat.
+        if result["state"] == "passed"
+            && known.room_chat
+            && known.sent
+            && self.still_asked_in(&bot.id, chat, true)
+        {
+            let ui = match tab {
+                Some(tab) => self.room_ui(&tab, &known.mail, &known.pending_ui).await,
+                None => super::room_ui::RoomUi::saved(known.pending_ui.clone()),
+            };
+            if !ui.messages.is_empty() {
+                result["uiMessages"] = Value::Array(ui.messages);
+            }
         }
+        result
     }
 
     /// A paired device stopped its group (`roomAskStop {id, room, mailId}`): a question still waiting here is withdrawn.
@@ -582,6 +606,7 @@ impl AgentControl {
             }
             turn.stopped = true;
             turn.posts.clear();
+            turn.pending_ui.clear();
             across.save_asked();
         }
         if let Some(outbox) = self.host.outbox() {

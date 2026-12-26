@@ -193,6 +193,7 @@ const room = shape({
 			author: text,
 			name: text,
 			text,
+			uiMessages: maybe(Array.isArray),
 			turns: list(
 				shape({
 					bot: text,

@@ -1650,6 +1650,23 @@ impl AgentControl {
         }
     }
 
+    /// The tool calls recorded by this chat, including their results, without loading saved pictures.
+    async fn ui_transcript(&self, tab: &ControlTab, deadline: Deadline) -> Vec<Value> {
+        let command = json!({"type":"get_messages"});
+        let read = self.host.command(&tab.tab_id, &command, deadline);
+        let Ok(response) = host::for_session(tab.pin(), read).await else {
+            return Vec::new();
+        };
+        match response.data.filter(|_| response.success) {
+            Some(Value::Array(messages)) => messages,
+            Some(Value::Object(mut data)) => match data.remove("messages") {
+                Some(Value::Array(messages)) => messages,
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
     /// Executes `momo_ui` for non-OMP sessions (MCP + Direct API): validates against Momo's A2UI
     /// catalog and §4 caps, rejects outside/worker sessions, returns display-only immediately, and
     /// routes interactive surfaces through the tab's `extension_ui_request { method: "form" }` channel.
@@ -1693,27 +1710,7 @@ impl AgentControl {
                     .to_owned(),
             }]);
         }
-        let prior_messages = match self
-            .host
-            .command(
-                &caller.tab_id,
-                &json!({ "type": "get_messages" }),
-                Deadline::Default,
-            )
-            .await
-        {
-            Ok(resp) if resp.success => resp
-                .data
-                .as_ref()
-                .and_then(|d| {
-                    d.get("messages")
-                        .and_then(Value::as_array)
-                        .or_else(|| d.as_array())
-                })
-                .cloned()
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let prior_messages = self.ui_transcript(caller, Deadline::Default).await;
         // Only treat `call.id` as the transcript call id when it actually appears in the transcript
         // (Direct API passes the real call id; MCP `runSocketCaller` generates a random UUID).
         let raw_call_id = call.as_ref().map(|c| c.id.as_str());
@@ -1778,6 +1775,7 @@ impl AgentControl {
             }
         }
         if let Some(text) = display {
+            self.remember_room_ui(caller, &prior_messages, &args["messages"]);
             return ToolOutcome {
                 text,
                 is_error: false,
@@ -1822,6 +1820,7 @@ impl AgentControl {
                 is_error: true,
             };
         }
+        self.remember_room_ui(caller, &prior_messages, &args["messages"]);
         if data
             .and_then(|d| d.get("cancelled"))
             .and_then(Value::as_bool)

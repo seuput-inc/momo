@@ -450,6 +450,8 @@ export interface RoomMessage {
 	/** The bot's name when it posted; empty for the owner. */
 	name: string;
 	text: string;
+	/** The bot turn's accepted momo_ui messages, replayed in order within this post. */
+	uiMessages?: unknown[];
 	/** The files the owner attached. */
 	attachments?: RoomFile[];
 	/** The members it asked to reply. */

@@ -55,6 +55,9 @@ pub struct RoomTurn {
     /// It posted with `momo_room` in this turn, so its final words are not posted again.
     #[serde(skip_serializing_if = "is_false")]
     pub posted: bool,
+    /// A successful call can precede the answer, or a restart. Never sent in a group snapshot.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_ui: Vec<Value>,
     /// Handed off to a chat or a paired host. A quit here must not turn this into a new question.
     #[serde(skip_serializing_if = "is_false")]
     pub awaiting_receipt: bool,
@@ -133,6 +136,9 @@ pub struct RoomMessage {
     /// The bot's name when it posted; empty for the owner.
     pub name: String,
     pub text: String,
+    /// Successful momo_ui calls in this reply, in transcript order. Replaying one post is self-contained.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui_messages: Vec<Value>,
     /// The files the owner attached.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<RoomFile>,
@@ -323,6 +329,7 @@ impl RoomRecord {
         self.reviews.remove(bot);
         for turn in self.open_turns_mut(Some(bot)) {
             turn.state = "stopped".to_owned();
+            turn.pending_ui.clear();
         }
         if self.reply_mode == format!("bot:{bot}") {
             self.reply_mode = self
@@ -372,6 +379,7 @@ impl Rooms {
                         }
                         if !turn.open() {
                             turn.awaiting_receipt = false;
+                            turn.pending_ui.clear();
                             closed = true;
                         }
                     }
@@ -581,6 +589,7 @@ mod tests {
         // One without them, as it is written now, reads the same.
         let kept = serde_json::to_value(&room).unwrap();
         assert!(kept.get("maxHandoffDepth").is_none());
+        assert!(kept["messages"][0].get("uiMessages").is_none());
         assert_eq!(serde_json::from_value::<RoomRecord>(kept).unwrap(), room);
     }
 }

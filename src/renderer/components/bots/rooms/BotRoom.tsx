@@ -15,7 +15,7 @@
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
  * - The box (`RoomBox`) has a bot chat's work rail and its one Send button, Stop for all of them while anyone answers.
  * - A post's files are the cards a prompt's are (`FileCard`): pictures, playing videos, turning 3D models, the rest.
- *   What a bot writes of (`![shot](C:/…/shot.png)`) is read on the computer that bot is on (`BotFilesScope`).
+ *   A bot's words and its inline cards read files on the computer that bot is on (`BotFilesScope`).
  */
 import { Square, UsersRound } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -27,7 +27,17 @@ import { authorDevice, type RoomRef, roomBots, roomKey, roomMembers, roomUnread,
 import type { SessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
-import { Button, EmptyState, IconButton, JumpToLatest, LiveText, StatusDot, WorkingArc } from "../../common";
+import {
+	Button,
+	EmptyState,
+	IconButton,
+	JumpToLatest,
+	LiveText,
+	PanelErrorBoundary,
+	StatusDot,
+	WorkingArc,
+} from "../../common";
+import { A2uiSurface } from "../../common/A2uiSurface";
 import { FileCard } from "../../tools/media/FileCard";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
@@ -351,12 +361,10 @@ const RoomPost = memo(
 		const ended = message.turns.filter(turn => turn.state in TURN_KEY);
 		const owner = message.author === "owner";
 		const asked = askedBy(message, members);
-		const words = (
-			<BotFilesScope bot={message.author} device={authorOn}>
-				<div className="omp-room-text">
-					<MarkdownRenderer content={message.text} marks={marks} />
-				</div>
-			</BotFilesScope>
+		const words = message.text && (
+			<div className="omp-room-text">
+				<MarkdownRenderer content={message.text} marks={marks} />
+			</div>
 		);
 		return (
 			<article
@@ -393,13 +401,21 @@ const RoomPost = memo(
 									{formatTimeAgo(message.at)}
 								</span>
 							</p>
-							{amongBots(message, members) ? (
-								<RoomFold startOpen={startOpen} text={message.text}>
-									{words}
-								</RoomFold>
-							) : (
-								words
-							)}
+							<BotFilesScope bot={message.author} device={authorOn}>
+								{words && amongBots(message, members) ? (
+									<RoomFold startOpen={startOpen} text={message.text}>
+										{words}
+									</RoomFold>
+								) : (
+									words
+								)}
+								{/* Only the hand-off text folds. A saved post never answers a live form. */}
+								{Array.isArray(message.uiMessages) && message.uiMessages.length > 0 && (
+									<PanelErrorBoundary>
+										<A2uiSurface className="mt-1.5" inert messages={message.uiMessages} />
+									</PanelErrorBoundary>
+								)}
+							</BotFilesScope>
 						</div>
 					</div>
 				)}
@@ -426,7 +442,7 @@ const RoomPost = memo(
 		before.authorOn === after.authorOn &&
 		before.members === after.members &&
 		before.marks === after.marks &&
-		JSON.stringify(before.message) === JSON.stringify(after.message),
+		(before.message === after.message || JSON.stringify(before.message) === JSON.stringify(after.message)),
 );
 
 /** A member still answering: its face, what it does, the words so far and its own Stop. */

@@ -136,5 +136,6 @@ export function roomPreview(room: Room, bots: readonly Bot[], t: (key: string) =
 		latest.author === "owner"
 			? t("bots.items.activity.you")
 			: (bots.find(bot => bot.id === latest.author && holdsBot(room, bot))?.name ?? latest.name);
-	return `${who}: ${latest.text.replace(/\s+/g, " ").slice(0, 120)}`;
+	const preview = latest.text || (latest.uiMessages?.length ? t("bots.groups.sharedCard") : "");
+	return `${who}: ${preview.replace(/\s+/g, " ").slice(0, 120)}`;
 }

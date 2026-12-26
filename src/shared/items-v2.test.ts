@@ -131,7 +131,7 @@ describe("protocol 2 across host versions", () => {
 		expect(() => parseItemsV2Reply(request, live(-1))).toThrow();
 	});
 
-	it("keeps a group's computer, members by computer, read mark, chains and files, and reads one without them", () => {
+	it("keeps a group's computer, members by computer, read mark, chains, files and cards, and reads one without them", () => {
 		const plain = {
 			id: "r1",
 			name: "Crew",
@@ -144,6 +144,15 @@ describe("protocol 2 across host versions", () => {
 			messages: [{ id: "m1", seq: 1, at: "now", author: "owner", name: "", text: "", turns: [], hops: 0 }],
 		};
 		const attachments = [{ name: "a.png", path: "r1/u1/a.png", mimeType: "image/png", size: 3 }];
+		const uiMessages = [
+			{
+				version: "1.0",
+				createSurface: {
+					surfaceId: "scene",
+					components: [{ id: "root", component: "Model3D", url: "C:/game/a.glb" }],
+				},
+			},
+		];
 		const shared = {
 			...plain,
 			device: "mini",
@@ -152,7 +161,11 @@ describe("protocol 2 across host versions", () => {
 				{ id: "far", name: "Far", device: "mini" },
 			],
 			ownerSeen: 1,
-			messages: [{ ...plain.messages[0], root: 1, attachments }],
+			messages: [
+				{ ...plain.messages[0], root: 1, attachments },
+				{ ...plain.messages[0], id: "m2", seq: 2, root: 1, author: "far", name: "Far", uiMessages },
+			],
+			lastSeq: 2,
 		};
 		const seed = {
 			protocol: 2,

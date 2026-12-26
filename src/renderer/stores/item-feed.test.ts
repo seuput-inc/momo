@@ -280,6 +280,50 @@ it("negotiates each device, keeps its rows offline and never routes a colliding 
 	expect(f.legacy).not.toHaveBeenCalled();
 });
 
+it("restores a paired group's card-only reply and replaces it once when its host reconnects", async () => {
+	const f = fixture();
+	const uiMessages = [
+		{
+			version: "1.0",
+			createSurface: {
+				surfaceId: "shot",
+				components: [{ id: "root", component: "Image", url: "C:/result.png" }],
+			},
+		},
+	];
+	const room: Room = {
+		id: "r1",
+		name: "Crew",
+		members: [bot.id],
+		roster: [{ id: bot.id, name: bot.name, device: "win" }],
+		replyMode: "all",
+		createdAt: at,
+		messages: [{ id: "m1", seq: 1, at, author: bot.id, name: bot.name, text: "", turns: [], hops: 1, uiMessages }],
+		lastSeq: 1,
+		seen: {},
+		threads: {},
+	};
+	const remote = [{ device: "desk", name: "Desk", online: true }];
+	let version = "desk.1";
+	f.itemsV2.mockImplementation(async device =>
+		device ? { ...seed([], version), rooms: [structuredClone(room)] } : { ...seed([]), remote },
+	);
+	const { ensureBots } = await import("./bots");
+	const { snapshots } = await import("../lib/snapshot-cache");
+	ensureBots();
+	await settleFeed();
+	snapshots().flush();
+	vi.resetModules();
+	const restored = await import("./bots");
+	const rooms = () => restored.useBotsStore.getState().state.rooms;
+	expect(rooms()).toEqual([{ ...room, device: "desk" }]);
+	version = "desk.2";
+	uiMessages[0].createSurface.components[0].url = "C:/finished.png";
+	restored.ensureBots();
+	await settleFeed();
+	expect(rooms()).toEqual([{ ...room, device: "desk" }]);
+});
+
 it("lists every computer's groups and sends a change to the one that keeps the group", async () => {
 	const f = fixture();
 	const group = (device?: string) =>

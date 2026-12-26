@@ -6,6 +6,7 @@ mod paired;
 mod recovery;
 mod reviews;
 mod shared;
+mod ui;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +32,8 @@ struct Chat {
     /// Its tab opened and is not up yet.
     starting: bool,
     last: Value,
+    /// What the member's chat has recorded, in stock transcript order.
+    messages: Vec<Value>,
 }
 
 type Chats = Arc<Mutex<BTreeMap<String, Chat>>>;
@@ -216,6 +219,14 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             Some(next.unwrap_or_else(|| json!({ "asked": true })))
         }
         "command" => match args["command"]["type"].as_str() {
+            Some("get_messages") => {
+                let chats = chats.lock().unwrap();
+                let (session, chat) = chats
+                    .iter()
+                    .find(|(session, _)| json!(tab_id(session)) == args["tabId"])?;
+                assert_eq!(args["expected"]["sessionPath"], *session);
+                Some(json!({"success":true,"data":{"messages":chat.messages}}))
+            }
             Some("get_last_assistant_text") => {
                 let chats = chats.lock().unwrap();
                 let held = chats
@@ -677,6 +688,10 @@ async fn a_room_reply_with_a_trailing_task_is_two_posts_in_one_chain() {
     let question = "진행 상황은?\n\n@스풋게임즈 확인해 주세요.";
     team.post(question).await;
     team.working(&["스풋게임즈"], 1).await;
+    team.change("스풋게임즈", |chat| {
+        chat.question(&team.mail(1, &team.ids["스풋게임즈"]));
+        chat.shows(ui::card("result"));
+    });
     let answer = "첫 점검을 마쳤습니다.\n\n세부 내용입니다.";
     let task = "@RNGAN 남은 항목을 점검해 회신해 주세요.";
     team.says("스풋게임즈", &format!("{answer}\n\n{task}"))
@@ -688,6 +703,8 @@ async fn a_room_reply_with_a_trailing_task_is_two_posts_in_one_chain() {
     assert_eq!(owner.text, answer);
     assert!(owner.turns.is_empty());
     assert_eq!(handoff.text, task);
+    assert_eq!(owner.ui_messages, [ui::card("result")]);
+    assert!(handoff.ui_messages.is_empty());
     assert_ne!(owner.id, handoff.id);
     assert_eq!(owner.author, handoff.author);
     assert_eq!((owner.root, owner.hops), (1, 1));
@@ -751,15 +768,19 @@ async fn a_paired_members_mixed_post_is_split_once_even_on_retry() {
     team.post("@Rex status?").await;
     team.until("Rex has the question", |team| team.turns_delivered())
         .await;
-    let answer = json!({ "mailId": team.mail(1, "bot-rex") });
-    for _ in 0..2 {
+    let mut answer = json!({ "mailId": team.mail(1, "bot-rex") });
+    for _ in 0..3 {
         team.rex_posts("In progress.\n\n@Ada @Bo check.", "p1", answer.clone())
             .await;
+        // A delayed receipt can add a missing card to the same post. Replaying it is idempotent.
+        answer["uiMessages"] = json!([ui::card("result")]);
     }
     let room = team.record();
     assert_eq!(room.messages.len(), 3);
     assert_eq!(room.messages[1].text, "In progress.");
     assert!(room.messages[1].turns.is_empty());
+    assert_eq!(room.messages[1].ui_messages, [ui::card("result")]);
+    assert!(team.last().ui_messages.is_empty());
     assert_eq!(team.last().text, "@Ada @Bo check.");
     assert_eq!(team.last().id, "p1");
     assert_eq!(team.asked_last(), ["Ada", "Bo"]);

@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::types::RunOutcome;
 use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::rooms::recent_request;
+use crate::agentctl::journal::rooms::{MESSAGES_KEPT, recent_request};
 use crate::agentctl::journal::{Clock, read_array, stringify, write_text};
 
 // Between whole seeds, a crash can recover this much of the compact feed. Past it the host
@@ -780,6 +780,9 @@ pub struct AskedTurn {
     /// The room owner may have missed the one-way post event. Return the same ids on its status read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub posts: Vec<Value>,
+    /// Successful cards so far, even before a post or the first status read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_ui: Vec<Value>,
     /// Its final receipt must survive loss of the response too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
@@ -821,6 +824,20 @@ pub enum Fate {
 }
 
 impl AskedTurn {
+    /// Keep exactly the post the one-way event carries, without its route. A poll binds the route
+    /// to the authenticated question and reuses the id even when the event already arrived.
+    pub(super) fn keep_post(&mut self, post: &Value) -> bool {
+        if !self.collect_posts || self.posts.len() >= MESSAGES_KEPT {
+            return false;
+        }
+        let mut kept = json!({"id":post["id"], "text":post["text"]});
+        if let Some(messages) = post.get("uiMessages") {
+            kept["uiMessages"] = messages.clone();
+        }
+        self.posts.push(kept);
+        true
+    }
+
     pub(super) fn needs_confirmation(&self) -> bool {
         self.restored || self.room_chat && self.collect_posts && !self.taken
     }

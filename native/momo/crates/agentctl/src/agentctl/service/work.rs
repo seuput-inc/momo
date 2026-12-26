@@ -47,6 +47,7 @@ mod room_files;
 mod room_model;
 mod room_reviews;
 pub mod room_runs;
+mod room_ui;
 mod rooms;
 mod rooms_shared;
 mod schedule;

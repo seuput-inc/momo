@@ -1,0 +1,328 @@
+//! Inline views stay with the owner's answer on both routes to a group.
+
+use super::*;
+use crate::agentctl::service::a2ui::MAX_MESSAGES_BYTES;
+use crate::agentctl::service::work::room_ui::RoomUi;
+use crate::agentctl::service::work::rooms_shared::from_host;
+use momo_remote::remote::devices::notices::ROOM_UI_MAX_BYTES;
+
+pub(super) fn card(id: &str) -> Value {
+    json!({"version":"1.0","createSurface":{"surfaceId":id,"components":[
+        {"id":"root","component":"Model3D","url":"C:/game/scene.glb"}
+    ]}})
+}
+
+fn update(id: &str) -> Value {
+    json!({"version":"1.0","updateDataModel":{"surfaceId":id,"path":"/count","value":2}})
+}
+
+fn removed(id: &str) -> Value {
+    json!({"version":"1.0","deleteSurface":{"surfaceId":id}})
+}
+
+impl Chat {
+    pub(super) fn question(&mut self, mail: &str) {
+        self.messages
+            .push(json!({"role":"custom","customType":"momo.mail",
+            "details":{"id":mail,"kind":"question"}}));
+    }
+
+    pub(super) fn shows(&mut self, envelope: Value) {
+        let id = format!("call-{}", self.messages.len());
+        self.messages.push(json!({"role":"assistant","content":[
+            {"type":"toolCall","id":id,"name":"mcp__momo__momo_ui","arguments":{"messages":[envelope]}}
+        ]}));
+        self.messages
+            .push(json!({"role":"toolResult","toolCallId":id,"isError":false,
+            "content":[{"type":"text","text":"A private answer"}]}));
+    }
+}
+
+#[tokio::test]
+async fn a_turn_keeps_its_successful_calls_in_order_and_no_other_turns_cards() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    let replacement = json!({"version":"1.0","updateComponents":{"surfaceId":"art",
+        "components":[{"id":"root","component":"ImageCompare","before":"C:/a.png","after":"C:/b.png"}]}});
+    team.change("Ada", |chat| {
+        chat.question("different");
+        chat.shows(card("unrelated"));
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.shows(card("refused"));
+        chat.messages.last_mut().unwrap()["isError"] = json!(true);
+        chat.shows(card("art"));
+        chat.shows(replacement.clone());
+        chat.shows(update("art"));
+        chat.shows(card("hidden"));
+        chat.shows(removed("hidden"));
+        chat.messages
+            .push(json!({"role":"user","content":"a private turn"}));
+        chat.shows(card("private"));
+    });
+    team.says("Ada", "OK").await;
+    let expected = [
+        card("art"),
+        replacement,
+        update("art"),
+        card("hidden"),
+        removed("hidden"),
+    ];
+    assert_eq!(team.last().text, "OK");
+    assert_eq!(team.last().ui_messages, expected);
+    let state = team
+        .control
+        .bots_command(json!({"action":"get"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        state["rooms"][0]["messages"][1]["uiMessages"],
+        json!(expected)
+    );
+    team.post("again").await;
+    team.working(&["Ada"], 2).await;
+    team.says("Ada", "plain").await;
+    assert!(team.last().ui_messages.is_empty());
+}
+
+#[tokio::test]
+async fn a_card_can_be_the_whole_reply_but_a_deleted_one_makes_no_blank_post() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    for (index, words) in ["", "NO_REPLY", ""].into_iter().enumerate() {
+        team.post("@Bo show").await;
+        team.working(&["Bo"], index + 1).await;
+        let seq = team.last().seq;
+        team.change("Bo", |chat| {
+            chat.question(&team.mail(seq, &team.ids["Bo"]));
+            chat.shows(card("scene"));
+            if index == 2 {
+                chat.shows(removed("scene"));
+            }
+        });
+        team.says("Bo", words).await;
+        if index == 2 {
+            assert_eq!(team.last().seq, seq);
+            assert_eq!(team.turn_of(seq).state, "passed");
+        } else {
+            assert_eq!(team.last().text, "");
+            assert_eq!(team.last().ui_messages, [card("scene")]);
+            assert_eq!(team.turn_of(seq).state, "replied");
+        }
+    }
+    assert!(team.questions("Ada").is_empty());
+}
+
+#[tokio::test]
+async fn updates_to_a_tool_post_stay_with_the_owner_when_final_words_hand_off() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.shows(card("art"));
+    });
+    team.tool(
+        &team.thread("Ada"),
+        json!({"action":"post","room":team.room,"text":"Here."}),
+    )
+    .await;
+    assert_eq!(team.last().ui_messages, [card("art")]);
+    team.change("Ada", |chat| chat.shows(update("art")));
+    team.says("Ada", "@Bo check.").await;
+    let room = team.record();
+    assert_eq!(room.messages.len(), 3);
+    assert_eq!(room.messages[1].ui_messages, [card("art"), update("art")]);
+    assert!(room.messages[2].ui_messages.is_empty());
+    assert_eq!(team.asked_last(), ["Bo"]);
+}
+
+#[tokio::test]
+async fn a_paired_notice_needs_a_real_unstopped_question_to_attach_cards() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.rex(&["Ada", "Rex"]).await;
+    team.post("room note").await;
+    let post = |seq| json!({"mailId":team.mail(seq, "bot-rex"),"uiMessages":[card("scene")]});
+    team.rex_posts("note", "p1", post(1)).await;
+    assert_eq!(team.last().text, "note");
+    assert!(team.last().ui_messages.is_empty());
+    team.host_says(3, json!({"over":false}));
+    team.post("@Rex show").await;
+    team.until("asked", Team::turns_delivered).await;
+    team.command(json!({"action":"roomStop","id":team.room,"bot":"bot-rex"}))
+        .await;
+    team.rex_posts("late", "p2", post(3)).await;
+    assert_eq!(team.turn_of(3).state, "stopped");
+    assert_eq!(team.last().text, "late");
+    assert!(team.last().ui_messages.is_empty());
+    team.rex_posts("", "p3", post(3)).await;
+    assert_eq!(team.last().id, "p2");
+}
+
+#[tokio::test]
+async fn a_card_after_an_explicit_task_is_separate_and_a_late_notice_cannot_revert_it() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.rex(&["Ada", "Rex"]).await;
+    team.host_says(1, json!({"over":false}));
+    team.post("@Rex show").await;
+    team.until("asked", Team::turns_delivered).await;
+    let mail = team.mail(1, "bot-rex");
+    team.rex_posts("@Ada check", "p1", json!({"mailId":mail}))
+        .await;
+    let ui = json!([card("scene"), update("scene")]);
+    team.host_says(1, json!({"over":true,"state":"passed","uiMessages":ui}));
+    team.until("Rex replied", |t| !t.turn_of(1).open()).await;
+    team.rex_posts(
+        "@Ada check",
+        "p1",
+        json!({"mailId":mail,"uiMessages":[card("scene")]}),
+    )
+    .await;
+    team.rex_posts("@Ada check", "p1", json!({"mailId":mail}))
+        .await;
+    let posts = team.record().messages;
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].id, "p1");
+    assert_eq!(posts[1].turns.len(), 1);
+    assert!(posts[1].ui_messages.is_empty());
+    assert_eq!(json!(posts[2].ui_messages), ui);
+    assert!(posts[2].turns.is_empty() && posts[2].text.is_empty());
+    assert_eq!(team.turn_of(1).handed, 1);
+}
+
+#[tokio::test]
+async fn deleting_the_only_card_retains_the_handoff_with_no_empty_row_or_duplicate() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.rex(&["Ada", "Rex"]).await;
+    team.host_says(1, json!({"over":false}));
+    team.post("@Rex show").await;
+    team.until("asked", Team::turns_delivered).await;
+    let post = json!({"mailId":team.mail(1, "bot-rex"),"uiMessages":[card("scene")]});
+    team.rex_posts("@Ada check", "p1", post.clone()).await;
+    assert_eq!(team.record().messages[1].ui_messages, [card("scene")]);
+    let original = team.last();
+    team.host_says(
+        1,
+        json!({"over":true,"state":"passed","uiMessages":[card("scene"),removed("scene")]}),
+    );
+    team.until("Rex replied", |t| !t.turn_of(1).open()).await;
+    team.rex_posts("@Ada check", "p1", post).await;
+    let view = team
+        .control
+        .bots_command(json!({"action":"get"}))
+        .await
+        .unwrap();
+    let shown = view["rooms"][0]["messages"].as_array().unwrap();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[1]["id"], original.id);
+    assert_eq!(shown[1]["seq"], original.seq);
+    assert_eq!(shown[1]["root"], original.root);
+    assert!(shown[1].get("uiMessages").is_none());
+    assert_eq!(team.turn_of(1).handed, 1);
+}
+
+#[tokio::test]
+async fn the_cap_counts_all_calls_in_utf8_and_preserves_whole_earlier_calls() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    let big = |id| {
+        let mut view = card(id);
+        view["createSurface"]["dataModel"] = json!({"alt":"한".repeat(MAX_MESSAGES_BYTES / 5)});
+        view
+    };
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.shows(big("first"));
+        chat.shows(big("second"));
+    });
+    team.says("Ada", "").await;
+    let kept = team.last().ui_messages;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["createSurface"]["surfaceId"], "first");
+    assert!(serde_json::to_vec(&kept).unwrap().len() <= MAX_MESSAGES_BYTES);
+}
+
+#[test]
+fn an_invalid_card_in_a_paired_feed_does_not_hide_the_group_or_text() {
+    let mut huge = card("big");
+    huge["createSurface"]["dataModel"] = json!({"alt":"x".repeat(MAX_MESSAGES_BYTES)});
+    let rooms = json!([{"id":"g","name":"G","messages":[
+        {"author":"b","text":"kept","uiMessages":[huge]},
+        {"author":"b","text":"also kept","uiMessages":"bad"},
+        {"author":"owner","turns":[{"pendingUi":[card("private")]}],"uiMessages":[card("ignored")]},
+        {"author":"b","uiMessages":[card("shown")]}
+    ]}]);
+    let read = from_host(Some(&rooms), "desktop").unwrap();
+    let posts = &read[0]["messages"];
+    assert_eq!(posts[0]["text"], "kept");
+    assert_eq!(posts[1]["text"], "also kept");
+    for index in 0..3 {
+        assert!(posts[index].get("uiMessages").is_none());
+    }
+    assert!(posts[2]["turns"][0].get("pendingUi").is_none());
+    assert_eq!(posts[3]["uiMessages"], json!([card("shown")]));
+}
+
+#[tokio::test]
+async fn a_paired_bot_can_answer_only_with_a_card_or_post_it_with_its_text() {
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (room, host) = (&three.mac, &three.mini);
+    room.post("show").await;
+    let (chat, _) = three.asked("Rex").await;
+    host.change_chat(&chat, |chat| {
+        chat.question(&room.mail(1, &host.ids["Rex"]));
+        chat.shows(card("scene"));
+        chat.last = json!({"id":10,"stopReason":"stop"});
+    });
+    room.until("the final receipt", |t| !t.turn_of(1).open())
+        .await;
+    assert_eq!(room.last().ui_messages, [card("scene")]);
+    assert_eq!(room.last().text, "");
+    room.post("another").await;
+    let (chat, _) = three.asked("Rex").await;
+    host.change_chat(&chat, |chat| {
+        chat.busy = true;
+        chat.question(&room.mail(3, &host.ids["Rex"]));
+        chat.shows(card("new"));
+    });
+    host.tool(
+        &chat,
+        json!({"action":"post","room":room.room,"text":"Done."}),
+    )
+    .await;
+    assert!(room.turn_of(3).open());
+    assert_eq!(room.last().ui_messages, [card("new")]);
+    host.change_chat(&chat, |chat| chat.shows(update("new")));
+    host.answers(&chat, "@Uma check.").await;
+    room.until("the latest cards", |t| !t.turn_of(3).open())
+        .await;
+    assert_eq!(
+        room.record().messages[3].ui_messages,
+        [card("new"), update("new")]
+    );
+    assert_eq!(room.record().messages.len(), 5);
+    assert!(room.last().ui_messages.is_empty());
+    assert_eq!(room.asked_last(), ["Uma"]);
+}
+
+#[test]
+fn invalid_or_oversize_views_do_not_enter_the_room() {
+    assert_eq!(ROOM_UI_MAX_BYTES, MAX_MESSAGES_BYTES);
+    let mut huge = card("art");
+    huge["createSurface"]["dataModel"] = json!({"x":"한".repeat(MAX_MESSAGES_BYTES / 3)});
+    for invalid in [
+        json!([huge]),
+        json!([update("unknown")]),
+        json!([{"version":"1.0","callRendererFunction":{"functionCallId":"x"}}]),
+    ] {
+        assert!(RoomUi::checked(&invalid).messages.is_empty());
+    }
+}
