@@ -1530,11 +1530,6 @@ impl AgentControl {
         let delivered = turn.with_member();
         let chat = self.room_chat(&room, &member.id);
         let tab_now = || chat.as_ref().and_then(|chat| self.chat_tab(chat));
-        if turn.restored && turn.posted && !tab_now().is_some_and(|tab| tab.busy || goes_on(&tab)) {
-            self.room_end(ask, "replied", None);
-            self.bots_changed();
-            return;
-        }
         if !delivered {
             let on_its_way = {
                 let mut mem = self.mem();
@@ -1604,6 +1599,17 @@ impl AgentControl {
             (look, tab, found)
         };
         if !self.room_still(ask) {
+            return;
+        }
+        // A post alone is enough to close an idle restored question. If we saw the turn finish,
+        // its final words may still address another member after the answer to the owner (#1055).
+        if turn.restored
+            && turn.posted
+            && !matches!(look, Look::Ended(_))
+            && !tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab))
+        {
+            self.room_end(ask, "replied", None);
+            self.bots_changed();
             return;
         }
         if let Some(tab) = &tab {

@@ -569,6 +569,36 @@ async fn a_handoff_between_two_cores_recovers_the_post_lost_while_their_link_was
 }
 
 #[tokio::test]
+async fn a_restored_active_turn_can_finish_with_a_handoff_after_its_owner_post() {
+    let launch = Launch::new();
+    let team = launch
+        .open(&["스풋게임즈", "RNGAN"], Chats::default())
+        .await;
+    team.post("@스풋게임즈 확인해 주세요.").await;
+    team.working(&["스풋게임즈"], 1).await;
+    let answer = "첫 점검을 마쳤습니다.";
+    let task = "@RNGAN 남은 항목을 확인해 주세요.";
+    team.tool(
+        &team.thread("스풋게임즈"),
+        json!({"action":"post", "room":team.room, "text":answer}),
+    )
+    .await;
+    let chats = team.chats.clone();
+    let team = launch.restart(team, chats).await;
+    team.control.settle_rooms().await;
+    assert!(team.turn_of(1).open());
+    team.says("스풋게임즈", task).await;
+    let room = team.record();
+    assert_eq!(room.messages.len(), 3);
+    assert_eq!(room.messages[1].text, answer);
+    assert_eq!(room.messages[2].text, task);
+    assert_eq!(team.asked_last(), ["RNGAN"]);
+    team.working(&["RNGAN"], 1).await;
+    assert_eq!(team.questions("RNGAN").len(), 1);
+    assert!(team.questions("스풋게임즈").is_empty());
+}
+
+#[tokio::test]
 async fn an_answer_already_running_after_a_relaunch_is_observed_without_waking_it() {
     let launch = Launch::new();
     let team = launch.open(&["Ada"], Chats::default()).await;
