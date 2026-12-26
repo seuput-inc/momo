@@ -112,7 +112,9 @@ impl AgentControl {
         let mut mail = room_mail(text("mailId"), &from, &words, self.now());
         mail.attachments.clone_from(&media.set);
         mail.instruction = Some(format!(
-            "Answer in the room with momo_room {{\"action\":\"post\",\"room\":\"{room}\",\"text\":…}}; post nothing when you have nothing to add."
+            "Answer only with momo_room {{\"action\":\"post\",\"room\":\"{room}\",\"text\":…}}. \
+             Never mix an owner reply and a task. For both, post twice in order. First post the owner's answer \
+             without @names, then a separate task starting with @Name. Post nothing when you have nothing to add."
         ));
         let asked = AwayAsk {
             room: room.to_owned(),

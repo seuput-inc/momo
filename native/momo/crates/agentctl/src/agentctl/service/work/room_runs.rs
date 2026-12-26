@@ -4,8 +4,8 @@
 //! bot's folder beside its home chat, so it has the bot's soul, memory, skills, model and permissions, and the home
 //! chat never hears the room (`BotRecord.room_chats`: it never becomes the home chat by itself either). The members a
 //! post asks start together. The turn's last words are the member's post (`settle_rooms`), whichever tools it used;
-//! what it posted itself with `momo_room` is not posted twice, and a quiet result (`NO_REPLY`) ends its turn without
-//! a post.
+//! after posting the owner's answer with `momo_room`, only a new task starting with @Name is posted. A quiet result
+//! (`NO_REPLY`) adds nothing.
 //!
 //! One member is asked one question at a time, oldest first (`room_next`, under the room's gate for it): the next goes
 //! in once the turn of the one before it is over, so every run answers exactly one question and hands on in that
@@ -172,6 +172,7 @@ struct Base {
     seq: u64,
     hops: u32,
     root: u64,
+    from_owner: bool,
     turn: RoomTurn,
 }
 
@@ -180,6 +181,7 @@ fn base_of(message: &RoomMessage, turn: &RoomTurn) -> Base {
         seq: message.seq,
         hops: message.hops,
         root: message.root,
+        from_owner: message.author == "owner",
         turn: turn.clone(),
     }
 }
@@ -766,7 +768,7 @@ impl AgentControl {
             &text,
             self.now(),
         );
-        mail.instruction = Some(self.room_instruction(&room, ask.seq, member));
+        mail.instruction = Some(Self::room_instruction(&room, ask.seq, member, &members));
         mail.attachments.clone_from(&media.set);
         let mut details = session_mail_details(&mail, &chat);
         details[ASK_FIELD] = json!(ask);
@@ -975,25 +977,28 @@ impl AgentControl {
     }
 
     /// How a room chat answers, and whether it may still call another member.
-    fn room_instruction(&self, room: &RoomRecord, seq: u64, member: &Member) -> String {
-        let mut text = "Momo posts the last words of this turn in the room as your message, so answer the room there and nowhere else. End with a line NO_REPLY when you have nothing to add.".to_owned();
-        let members = self.room_members_of(room);
-        let author = members.iter().position(|other| other.id == member.id);
+    fn room_instruction(
+        room: &RoomRecord,
+        seq: u64,
+        member: &Member,
+        members: &[Member],
+    ) -> String {
+        let mut text = "Momo posts your final reply in this room. End with a line NO_REPLY when you have nothing to add.".to_owned();
         let others = members.iter().filter(|other| other.id != member.id).count();
         if others == 0 {
             return text;
         }
-        let everyone = Mentions {
-            everyone: true,
-            ..Mentions::default()
-        };
-        let base = ask_at(room, &member.id, seq);
-        let open = hand_over(room, &members, author, &everyone, base.as_ref());
+        let open = available_members(room, seq, member, members);
         if open.is_empty() {
             text.push_str(" Leave out @names: this answer asks no other member.");
             return text;
         }
-        text.push_str(" Write @Name for a member only when it must answer next: that asks it.");
+        text.push_str(&format!(
+            " Write @Name only to ask a member to answer next. Never mix an owner reply and a task in one message. \
+             For both, first use momo_room {{\"action\":\"post\",\"room\":\"{}\",\"text\":…}} for the owner without @names. \
+             Then start your final reply with @Name and give only the task. Never repeat a post.",
+            room.id
+        ));
         if open.len() < others {
             let names: Vec<String> = open
                 .iter()
@@ -1063,20 +1068,28 @@ impl AgentControl {
             };
             // In a turn the room asked it for, a member hands on as the room's; else it asks on its own.
             let in_turn = base.as_ref().is_some_and(|base| base.turn.open());
-            let mut admit = bot.device.is_some() && !in_turn;
-            let handed = if base.is_none() && said != Said::Unasked {
-                Vec::new()
+            if matches!(said, Said::Final(_)) && !in_turn {
+                return;
+            }
+            let can_ask = base.is_some() || said == Said::Unasked;
+            let mut handed = if can_ask {
+                hand_over(record, &members, author, &called, base.as_ref())
             } else {
-                let handed = hand_over(record, &members, author, &called, base.as_ref());
-                let goes_on = matches!(said, Said::During | Said::Answer(_)) && in_turn;
-                if handed.is_empty() && !goes_on {
-                    admit = bot.device.is_some();
-                    let lead = report(record, &members, author, base.as_ref());
-                    lead.into_iter().collect()
-                } else {
-                    handed
-                }
+                Vec::new()
             };
+            // Only an actual call can make a second post. A report to the leader is not a call.
+            let task_start = called.task_start.filter(|_| in_turn && !handed.is_empty());
+            let after_post = matches!(said, Said::Final(_))
+                && base.as_ref().is_some_and(|base| base.turn.posted);
+            if after_post && task_start != Some(0) {
+                return;
+            }
+            let goes_on = matches!(said, Said::During | Said::Answer(_)) && in_turn;
+            let reporting = can_ask && handed.is_empty() && !goes_on;
+            if reporting {
+                handed.extend(report(record, &members, author, base.as_ref()));
+            }
+            let admit = bot.device.is_some() && (!in_turn || reporting);
             if let Some(base) = &base {
                 let turn = record
                     .messages
@@ -1111,23 +1124,36 @@ impl AgentControl {
                     }
                 }
             }
-            record.post(RoomMessage {
-                id: id.clone(),
+            let post = |id, text: &str, turns| RoomMessage {
+                id,
                 at: at.clone(),
                 author: bot.id.clone(),
                 name: bot.name.clone(),
                 text: text.to_owned(),
                 hops: base.as_ref().map_or(0, |base| base.hops + 1),
                 root: base.as_ref().map_or(0, |base| base.root),
-                turns: handed
-                    .iter()
-                    .map(|member| RoomTurn {
-                        admit,
-                        ..turn_of(member, &at)
-                    })
-                    .collect(),
+                turns,
                 ..RoomMessage::default()
-            });
+            };
+            // Split only a direct answer to the owner. In a bot conversation the introduction can be part of
+            // the task. Keep both parts in one write and chain, with the original id on the last for retries.
+            let text = if let Some(at) = task_start
+                && at > 0
+                && base.as_ref().is_some_and(|base| base.from_owner)
+            {
+                record.post(post(new_id("post"), text[..at].trim_end(), Vec::new()));
+                &text[at..]
+            } else {
+                text
+            };
+            let turns = handed
+                .iter()
+                .map(|member| RoomTurn {
+                    admit,
+                    ..turn_of(member, &at)
+                })
+                .collect();
+            record.post(post(id, text, turns));
             posted = Some(handed);
         });
         for ask in &ended {
@@ -1355,20 +1381,23 @@ impl AgentControl {
         let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
             return;
         };
-        if turn.posted {
-            return end("replied", None);
-        }
         if words.is_empty() || quiet_result(&words) {
-            return end("passed", None);
+            return end(if turn.posted { "replied" } else { "passed" }, None);
+        }
+        if turn.posted && (turn.handed != 0 || !words.starts_with('@')) {
+            return end("replied", None);
         }
         let id = format!("reply-{}-{}-{}", ask.room, ask.seq, ask.bot);
         let said = Said::Final(ask.seq);
-        if let Err(error) = self.member_post(&ask.room, member, &words, Some(id), said) {
-            eprintln!(
+        match self.member_post(&ask.room, member, &words, Some(id), said) {
+            // The address after a tool post did not reach anyone. Finish with the post we already have.
+            Ok(asked) if turn.posted && asked.is_empty() => end("replied", None),
+            Ok(_) => {}
+            Err(error) => eprintln!(
                 "[rooms] {}'s answer was not posted: {}",
                 member.name,
                 error.message()
-            );
+            ),
         }
     }
 
@@ -1509,6 +1538,22 @@ impl AgentControl {
         bots.find(bot)
             .is_none_or(|bot| bot.home.as_deref() != Some(chat))
     }
+}
+
+/// Who may still be asked, both when a turn starts and after it posts its answer to the owner.
+pub(super) fn available_members(
+    room: &RoomRecord,
+    seq: u64,
+    member: &Member,
+    members: &[Member],
+) -> Vec<Member> {
+    let author = members.iter().position(|other| other.id == member.id);
+    let everyone = Mentions {
+        everyone: true,
+        ..Mentions::default()
+    };
+    let base = ask_at(room, &member.id, seq);
+    hand_over(room, members, author, &everyone, base.as_ref())
 }
 
 /// The members `author` hands to, by the chain of the question it answers. A stopped turn hands to nobody.

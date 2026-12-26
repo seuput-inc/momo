@@ -61,7 +61,16 @@ To show a before/after change or compare two pictures, use one `ImageCompare` sl
 
 ## `momo_room` (a bot's chat only)
 
-A group is bots the owner put together; its room is where the owner posts and its members answer. A post asks the members it @mentions (`@all` for everyone), or with no mention those the group's reply mode names (all, nobody, or its leader). You are asked in a chat of your own for that group, never in your home chat: the message holds the post, who is in the group and the room's posts you have not read. Your last words become your post, so answer plainly; end with `NO_REPLY` when you have nothing to add. `@Name` in your answer asks that member next, within the group's limits. In a group with a leader, a member's post that hands to nobody goes to the leader by itself, so to report or ask it something you need no `@name`; the leader's own post without one is for the owner and asks nobody. `action`:
-- `post` — `room` (id or group name), `text`: a post before your answer ends, from another of your chats, or later from your chat for the group (a worker you opened reported). The leader gets the last post of a turn, once that ends; any other at once. From a group's chat into another group it is only kept there: it reaches neither its @names nor the leader.
+The owner puts bots together in groups. Each group asks you in its own chat, separate from your home chat, with the post, the members and the posts you have not read. The owner's `@Name` asks that member and `@all` asks everyone. Without a mention, the group's reply mode asks everyone, nobody or the leader. If a member hands off to nobody, the leader gets the reply automatically. The leader's reply without a mention goes to the owner.
+
+**Keep the owner's answer and a task for another bot in separate messages.** The owner sees the full answer. Momo folds messages between bots.
+
+- For one message, write your final reply. Use `@Name` only to request a reply. End with `NO_REPLY` when you have nothing to add.
+- For both, use `momo_room` with `action: "post"` for the owner's answer first, without @mentions. Start your final reply with `@Name` and write only the task. Never repeat a post.
+- When a paired computer asks you to answer through `momo_room` only, use `post` for each message in that order.
+
+### Actions
+
+- `post` — `room` (id or group name), `text`. You can also post later or from another chat. The leader gets the last post when the turn ends if it asks nobody, or immediately outside a turn. A post from another group's chat asks nobody.
 - `read` — `room`, `limit` (newest posts, default 20).
 - `list` — your groups.

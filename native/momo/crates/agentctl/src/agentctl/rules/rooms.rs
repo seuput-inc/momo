@@ -62,12 +62,17 @@ fn ends_name(rest: &str) -> bool {
             .any(|particle| rest.strip_prefix(particle).is_some_and(word_ends))
 }
 
-/// `text` in lower case with its code (fenced and inline) blanked: a quoted `@name` calls nobody.
-fn spoken(text: &str) -> String {
+/// Lowercase prose and the original byte offsets of its @ signs. Both quoting code and changing case can move them.
+fn spoken(text: &str) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len());
+    let mut offsets = Vec::new();
+    let mut keep = |out: &mut String, prose: &str, start: usize| {
+        out.push_str(prose);
+        offsets.extend(prose.match_indices('@').map(|(at, _)| start + at));
+    };
     let mut rest = text;
     while let Some(open) = rest.find('`') {
-        out.push_str(&rest[..open]);
+        keep(&mut out, &rest[..open], text.len() - rest.len());
         let ticks = rest[open..].len() - rest[open..].trim_start_matches('`').len();
         let body = &rest[open + ticks..];
         // A run of the same length closes it; without one the ticks are plain text.
@@ -85,8 +90,8 @@ fn spoken(text: &str) -> String {
         out.push(' ');
         rest = &body[close.unwrap_or(0)..];
     }
-    out.push_str(rest);
-    out.to_lowercase()
+    keep(&mut out, rest, text.len() - rest.len());
+    (out.to_lowercase(), offsets)
 }
 
 /// Who a post calls by `@`.
@@ -96,6 +101,8 @@ pub struct Mentions {
     pub everyone: bool,
     /// The named members' places in the list, in that list's order.
     pub members: Vec<usize>,
+    /// Where a task addressed directly to a member starts, if the first call starts a paragraph.
+    pub task_start: Option<usize>,
 }
 
 impl Mentions {
@@ -107,29 +114,52 @@ impl Mentions {
 /// The members of `names` that `text` calls. At each `@` the longest name wins (`@Ada Lovelace` is not Ada), a member
 /// named like the everyone address is that member, and an `@` inside a word (an e-mail address) calls nobody.
 pub fn mentions(text: &str, names: &[&str]) -> Mentions {
-    let text = spoken(text);
+    let (prose, offsets) = spoken(text);
     let lowered: Vec<String> = names
         .iter()
         .map(|name| name.trim().to_lowercase())
         .collect();
     let mut found = Mentions::default();
     let mut named = vec![false; names.len()];
-    for (at, _) in text.match_indices('@') {
-        if text[..at]
+    let mut first = true;
+    for ((at, _), original) in prose.match_indices('@').zip(offsets) {
+        if prose[..at]
             .chars()
             .next_back()
             .is_some_and(char::is_alphanumeric)
         {
             continue;
         }
-        let rest = &text[at + 1..];
+        let rest = &prose[at + 1..];
         let fits = |name: &str| !name.is_empty() && rest.strip_prefix(name).is_some_and(ends_name);
         let best = (0..lowered.len())
             .filter(|&index| fits(&lowered[index]))
             .max_by_key(|&index| (lowered[index].len(), std::cmp::Reverse(index)));
-        match best {
-            Some(index) => named[index] = true,
-            None => found.everyone |= EVERYONE.iter().any(|name| fits(name)),
+        let name = if let Some(index) = best {
+            named[index] = true;
+            &lowered[index][..]
+        } else if let Some(name) = EVERYONE.into_iter().find(|name| fits(name)) {
+            found.everyone = true;
+            name
+        } else {
+            continue;
+        };
+        if first {
+            first = false;
+            // An inline mention, a Korean particle or a bare name is too ambiguous to split a post.
+            let before = &text[..original];
+            let after = &rest[name.len()..];
+            let after = after.strip_prefix('님').unwrap_or(after);
+            let task = after.strip_prefix([',', ':']).unwrap_or(after);
+            let blank_line = before
+                .strip_suffix('\n')
+                .is_some_and(|s| s.trim_end_matches([' ', '\t', '\r']).ends_with('\n'));
+            if (before.is_empty() || blank_line)
+                && task.starts_with(char::is_whitespace)
+                && !task.trim().is_empty()
+            {
+                found.task_start = Some(original);
+            }
         }
     }
     found.members = (0..names.len()).filter(|&index| named[index]).collect();
@@ -281,6 +311,43 @@ mod tests {
     }
 
     #[test]
+    fn only_a_first_call_addressed_at_a_paragraph_boundary_starts_a_task() {
+        let names = ["Ada", "Ada Lovelace", "Bo", "에이다"];
+        let task = |text: &str| {
+            mentions(text, &names)
+                .task_start
+                .map(|at| text[at..].to_owned())
+        };
+        for call in [
+            "@aDA Lovelace, check",
+            "@Bo: check",
+            "@에이다 확인해 줘",
+            "@에이다님, 확인해 주세요",
+            "@전체 확인",
+            "@all go",
+        ] {
+            assert_eq!(task(call).as_deref(), Some(call));
+            let text = format!("İstanbul. `@Bo` mail@ada.dev\n```\n\n@Bo code\n```\r\n\r\n{call}");
+            assert_eq!(task(&text).as_deref(), Some(call));
+        }
+        for text in [
+            "Ada has the file.",
+            "Done. @Bo check",
+            "Done.\n@Bo check",
+            "Done.\n\n@Ada",
+            "Done.\n\n@에이다가 확인했습니다.",
+            "Done.\n\n@에이다님이 확인했습니다.",
+            "Done.\n\n@Bo_test check",
+            "Done.\n\n@Unknown ask @Bo",
+            "Done.\n\n> @Bo quoted",
+            "Done.\n```\n\n@Bo code\n```",
+            "Talk to @Ada.\n\n@Bo check",
+        ] {
+            assert_eq!(task(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn everyone_is_an_address_unless_a_member_has_that_name() {
         for text in ["@all go", "@전체 시작", "@ALL"] {
             assert!(mentions(text, &["Ada"]).everyone, "{text}");
@@ -322,8 +389,8 @@ mod tests {
                 asks: calls.len(),
             };
             let named = Mentions {
-                everyone: false,
                 members: says(bot, turns[bot]),
+                ..Mentions::default()
             };
             for next in handoffs(count, Some(bot), &named, &chain) {
                 calls.push((bot, next));
