@@ -96,11 +96,14 @@ async function busyOmp(
 	await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
 	const { waitFor, timeline } = observeSteps(provider, expect);
 	async function finishSteps(kind: StepCase) {
-		// A cold shell alone took 28 s on a busy runner. Keep the post-reply checks independent of it.
-		const first = await waitFor("call_s1 end", 45_000);
-		const second = await waitFor("call_s2 end", 45_000, first);
-		const third = await waitFor("call_s3 end", 45_000, second);
-		const reply = await waitFor("last reply", 10_000, third);
+		// Stock emits tool_execution_end before it finishes the step and prepares the next request.
+		// Time each step through that request on HTTP, independently of when stdout delivers the tool frames.
+		// Request 0 primed the session, 1 started this turn, and 2 must already carry a live steer.
+		const second = await waitFor("request[2]", 45_000);
+		if (kind === "steer") expect(firstWith(provider, "steer-now"), timeline()).toBe(2);
+		const third = await waitFor("request[3]", 45_000, second);
+		const finalRequest = await waitFor("request[4]", 45_000, third);
+		const reply = await waitFor("last reply", 10_000, finalRequest);
 		const delivered = kind === "follow-up" ? await waitFor("follow-up request", 3_000, reply) : reply;
 		await waitFor("agent_end", 3_000, delivered);
 		if (process.env.MOMO_TEST_SEND_TIMINGS === "1") console.log("[send steps]", kind, timeline());
@@ -139,8 +142,6 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 		expect(answer.success).toBe(true);
 		await finishSteps("steer");
 
-		// Requests: the first prompt's reply, then the turn's first step, then the one that carries the message.
-		expect(firstWith(provider, "steer-now")).toBe(2);
 		expect(provider.bodies.at(-1)?.match(/steer-now/g)).toHaveLength(1);
 		// It rode a step the turn made anyway: three steps and the reply, no extra request.
 		expect(provider.turns).toBe(5);
