@@ -18,12 +18,15 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 const tool = (properties: Record<string, unknown>) => ({ type: "object", properties });
 const planTool = CATALOG.hostTools.find(tool => tool.name === "momo_ptc");
 if (!planTool) throw new Error("Missing desktop plan tool");
+const imageTool = CATALOG.hostTools.find(tool => tool.name === "momo_generate_image");
+if (!imageTool) throw new Error("Missing desktop image tool");
 const soundTool = CATALOG.hostTools.find(tool => tool.name === "momo_generate_sound");
 if (!soundTool) throw new Error("Missing desktop sound tool");
 const roomTool = CATALOG.hostTools.find(tool => tool.name === "momo_room");
 if (!roomTool) throw new Error("Missing desktop room tool");
 const HOST_TOOLS = {
 	momo_ptc: { ...planTool, answer: "plan complete", mounted: true },
+	momo_generate_image: { ...imageTool, answer: "picture saved", mounted: true },
 	momo_generate_sound: { ...soundTool, answer: "clip saved", mounted: true },
 	momo_room: { ...roomTool, answer: "group updated", mounted: true },
 	momo_item: {
@@ -67,6 +70,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 			{ args: { command: planCommand }, runs: true },
 			{ args: { command: `${planCommand} && echo x > ${join(outside, "plan.md")}` }, runs: false },
 			{ args: { command: "momo_item --action list" }, runs: true },
+			{ args: { command: 'momo_generate_image --prompt "blue sky"' }, runs: true },
 			{ args: { command: 'momo_generate_sound --prompt "soft click" --seconds 0.5' }, runs: true },
 			{ args: { command: `momo_room --json '${JSON.stringify(createRoom)}'` }, runs: true },
 			{ args: { command: "momo_room --action invite --room Crew --bot Rex" }, runs: true },
@@ -111,7 +115,10 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		expect(advertised).not.toContain("momo_item");
 		expect(provider.bodies[0]).toContain("momo_item");
 		expect(provider.bodies[0]).toContain("momo_ptc");
-		expect(provider.bodies[0]).toContain("momo_generate_sound");
+		for (const tool of [imageTool, soundTool]) {
+			expect(advertised).not.toContain(tool.name);
+			expect(provider.bodies[0]).toContain(tool.name);
+		}
 		expect(provider.bodies[0]).toContain("momo_room");
 
 		const ended = new Map(
@@ -130,6 +137,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		expect(reached).toEqual([
 			{ tool: "momo_ptc", args: plan },
 			{ tool: "momo_item", args: { action: "list" } },
+			{ tool: "momo_generate_image", args: { prompt: "blue sky" } },
 			{ tool: "momo_generate_sound", args: { prompt: "soft click", seconds: 0.5 } },
 			{ tool: "momo_room", args: createRoom },
 			{ tool: "momo_room", args: { action: "invite", room: "Crew", bot: "Rex" } },

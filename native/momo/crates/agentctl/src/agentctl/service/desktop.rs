@@ -396,6 +396,7 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
             .iter()
             .find(|t| t["name"] == name)
             .unwrap();
+        assert_eq!(schema.description, public["description"]);
         assert_eq!(schema.input_schema, public["parameters"]);
         // The CLI adapters receive the same schema through MCP tools/list.
         let mcp = super::available_host_tools()
@@ -403,6 +404,7 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
             .find(|tool| tool.name == name)
             .unwrap();
         assert_eq!(json!(mcp)["inputSchema"], public["parameters"]);
+        assert_eq!(json!(mcp)["description"], public["description"]);
         let media = matches!(name, "momo_generate_image" | "momo_generate_sound");
         if name == "momo_room" {
             assert_eq!(

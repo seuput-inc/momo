@@ -3066,6 +3066,7 @@ impl AgentBackend {
         input.sub_provider_override = Some(input.sub_provider.clone());
         input.speed = self.turn_speed();
         let role = self.judge.role.as_deref();
+        input.image_session = role == Some("image");
         input.tool_role = crate::agent::effort::Role::for_session(
             role,
             self.bot.is_some() || role == Some("defaultCoordinator"),
@@ -7764,10 +7765,18 @@ mod tests {
                 &self,
                 call: ToolInvocation,
             ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
-                assert_eq!(call.name, "momo_session_open");
-                Box::pin(async {
+                assert!(matches!(
+                    call.name.as_str(),
+                    "momo_session_open" | "momo_sessions"
+                ));
+                Box::pin(async move {
                     Ok(ToolExecutionResult {
-                        output: "worker opened".into(),
+                        output: if call.name == "momo_sessions" {
+                            "[]"
+                        } else {
+                            "worker opened"
+                        }
+                        .into(),
                         is_error: false,
                     })
                 })
@@ -7787,7 +7796,7 @@ mod tests {
         )
         .unwrap();
         let bytes = all.body["tools"].to_string().len();
-        let mut input = TurnInput::text("momo_session_open");
+        let mut input = TurnInput::text("check active sessions");
         for (route, expected, required, omitted) in [
             (
                 None,
@@ -7826,13 +7835,24 @@ mod tests {
                 &["momo_compare", "run_command", "momo_report"],
                 "write_file",
             ),
+            (
+                Some("image"),
+                Role::Chat,
+                &["momo_generate_image"],
+                "momo_generate_sound",
+            ),
         ] {
             lane.judge.role = route.map(str::to_owned);
             lane.choose_turn_options(&Value::Null, &mut input);
             assert_eq!(input.tool_role, expected);
+            assert_eq!(input.image_session, route == Some("image"));
+            assert!(json!(input).get("imageSession").is_none());
             let mut rounds = vec![scripted_round(&[])];
+            if matches!(expected, Role::Chat | Role::Coordinator) {
+                rounds.insert(0, scripted_round(&[("list", "momo_sessions", "{}")]));
+            }
             if expected == Role::Coordinator {
-                rounds.insert(0, scripted_round(&[("open", "momo_session_open", "{}")]));
+                rounds.insert(1, scripted_round(&[("open", "momo_session_open", "{}")]));
             }
             let stream = Arc::new(ScriptedSseTransport::new(rounds));
             let adapter = DirectApiAdapter::new(provider, Arc::new(Desktop))
@@ -7851,10 +7871,27 @@ mod tests {
                 assert!(has(name), "{expected:?} missing {name}");
             }
             assert!(!has(omitted) && !has("momo_schedule"));
+            assert_eq!(has("momo_skill"), expected == Role::Coordinator);
+            assert_eq!(has("momo_generate_image"), input.image_session);
+            assert!(!has("momo_generate_sound"));
+            let deferred = &tools.as_array().unwrap().last().unwrap()["input_schema"]["properties"]
+                ["names"]["items"]["enum"];
+            for name in ["momo_generate_image", "momo_generate_sound", "momo_skill"] {
+                assert_eq!(
+                    deferred.as_array().unwrap().contains(&json!(name)),
+                    !has(name)
+                );
+            }
+            if matches!(expected, Role::Chat | Role::Coordinator) {
+                assert_eq!(
+                    &requests[1].body["tools"], tools,
+                    "listing must not start delegation"
+                );
+            }
             if expected == Role::Coordinator {
                 assert!(!has("momo_merge"));
                 assert!(
-                    requests[1].body["tools"]
+                    requests[2].body["tools"]
                         .as_array()
                         .unwrap()
                         .iter()
@@ -7869,6 +7906,7 @@ mod tests {
         lane.mark_worker("/repo");
         lane.choose_turn_options(&Value::Null, &mut input);
         assert_eq!(input.tool_role, Role::Worker);
+        assert!(!input.image_session);
     }
 
     /// A Worker/Review role saved as a family model with its own effort (`AccountModelRef.effort`, sent as

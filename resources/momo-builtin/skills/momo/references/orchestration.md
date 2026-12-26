@@ -6,9 +6,9 @@ The coordinator's and the child's rules, and the turnaround defaults every brief
 
 In bot chats, register each task with `momo_item` and assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately.
 
-## Batch other calls with `momo_ptc`
+## Use `momo_ptc` for dependent steps or large intermediate results
 
-For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_stop`, `momo_find`, `momo_skill`, `momo_recall`, `momo_memory` or `mcp`, prefer one `momo_ptc` plan. Call single steps and other tools (`momo_schedule`, `momo_ui`, `momo_bot`) directly.
+For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_stop`, `momo_find`, `momo_skill`, `momo_recall`, `momo_memory` or `mcp`, prefer one `momo_ptc` plan when later steps need earlier results or intermediate results are large. Call simple lookups and other tools (`momo_schedule`, `momo_ui`, `momo_bot`) directly. If `load_tools` is offered, load only the names you need.
 
 In plans, `momo_skill` supports `list`, `view`, `match` and `record_outcome`. Use `momo_memory` for `read` only. An `mcp` step takes a literal `server` and `tool` plus optional `arguments`. Only tools currently marked read-only may run. Select MCP output or pass it to a read on the same server. Keep MCP results, including discovery status, out of writes and other servers.
 

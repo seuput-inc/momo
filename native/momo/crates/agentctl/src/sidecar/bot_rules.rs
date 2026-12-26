@@ -684,6 +684,23 @@ fn without_note(text: &str) -> &str {
     split_note(text).0
 }
 
+/// PTY journals keep the worker's original contract in the first prompt. Match
+/// the three pre-compression contracts exactly without embedding old instructions
+/// or hiding a person's own text between similar tags.
+fn legacy_worker_prompt(text: &str) -> Option<&str> {
+    if !text.starts_with("<momo-worker>\n") {
+        return None;
+    }
+    let (contract, prompt) = text.split_once("\n\n")?;
+    let digest = match contract.len() {
+        3_224 => "4ae8076c06c9181f89898fb940023a55529ff1d4dbacf88a8bb1093131cf726f",
+        4_398 => "769a9719a1cb3c36c3da65316d4d39841ef16a2fe09ebc88659e81a553789025",
+        5_842 => "85efdd05c64687bd9215eb4ecc075da454f45126f8d78a1230c3a3baf362ec07",
+        _ => return None,
+    };
+    (crate::sha256_hex(contract.as_bytes()) == digest).then_some(prompt)
+}
+
 /// A prompt as the person (or the agent that opened the session) gave it: the pending worker contract this lane put
 /// ahead of it and the bot note it put after it taken off. The provider's stored conversation keeps the message it was
 /// sent, so a transcript read back from it (a resume, a journal) showed both inside the owner's bubble (#252).
@@ -693,6 +710,7 @@ pub(super) fn owner_words(text: &str) -> &str {
         .or_else(|| text.strip_prefix(plain_worker_contract(false)))
         .or_else(|| text.strip_prefix(plain_worker_contract(true)))
         .and_then(|rest| rest.strip_prefix("\n\n"))
+        .or_else(|| legacy_worker_prompt(text))
         .unwrap_or(text);
     without_note(text)
 }
@@ -855,6 +873,25 @@ mod tests {
     }
 
     #[test]
+    fn worker_prefixes_leave_the_brief_intact_and_preserve_lookalikes() {
+        for contract in [
+            worker_contract(),
+            plain_worker_contract(false),
+            plain_worker_contract(true),
+        ] {
+            let sent = with_note(&format!("{contract}\n\nwork\n\ncontinued"), "digest");
+            assert_eq!(owner_words(&sent), "work\n\ncontinued");
+        }
+        let example = "<momo-worker>\nAnother agent opened this session.\n</momo-worker>";
+        for size in [3_224, 4_398, 5_842] {
+            let padding = "x".repeat(size - example.len());
+            let text =
+                example.replace("session.", &format!("session.{padding}")) + "\n\nExplain this.";
+            assert_eq!(owner_words(&text), text);
+        }
+    }
+
+    #[test]
     fn recovery_masks_before_utf8_truncation_and_expires_old_generations() {
         let mut item = ItemRecord {
             title: "가🦀".repeat(100),
@@ -910,6 +947,97 @@ mod tests {
             section(&ada("/x/ada", true), Some(&long)),
             cases["firstSoul"]
         );
+    }
+
+    #[test]
+    fn every_worker_contract_matches_the_bridge_bytes() {
+        let cases: Value = serde_json::from_str(include_str!("bot_rules_cases.json")).unwrap();
+        for (kind, contract) in [
+            ("checkout", worker_contract()),
+            ("plain", plain_worker_contract(false)),
+            ("delegated", plain_worker_contract(true)),
+        ] {
+            assert_eq!(
+                cases["workerSha256"][kind],
+                crate::sha256_hex(contract.as_bytes()),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_instructions_stay_compact_without_counting_the_bots_identity() {
+        // Compare the rendered UTF-8, including discovery and cleanup guidance.
+        // The bot's SOUL.md, first run and per-turn data have separate budgets.
+        for (name, text, previous, saving) in [
+            ("bot", common_rules(), 11_695, 15),
+            ("checkout", worker_contract(), 3_224, 10),
+            ("plain", plain_worker_contract(false), 4_398, 10),
+            ("bot worker", plain_worker_contract(true), 5_842, 10),
+        ] {
+            let budget = previous * (100 - saving) / 100;
+            assert!(
+                text.len() <= budget,
+                "{name} instructions use {} bytes, budget {budget}",
+                text.len()
+            );
+        }
+    }
+
+    #[test]
+    fn the_coordinator_keeps_approval_boundaries_and_worker_recovery_actions_together() {
+        let rules = common_rules();
+        for required in [
+            &[
+                "momo_item set",
+                "ask",
+                "options",
+                "zero-based",
+                "Never guess",
+            ][..],
+            &[
+                "momo_item withdraw",
+                "question id",
+                "self_decide",
+                "owner's answer",
+                "Block work",
+            ],
+            &[
+                "leader",
+                "self_decide",
+                "Only the owner",
+                "payment",
+                "publishing",
+                "credentials",
+                "deletion outside automatic cleanup",
+            ],
+            &["todo tool", "NO_REPLY", "approval or external results"],
+            &[
+                "Stalled worker notice",
+                "momo_session_read",
+                "same turn",
+                "Leave running tools",
+                "momo_session_stop",
+                "momo_session_send",
+                "collect",
+                "Update its item",
+            ],
+            &["queued", "Never cap workers", "build job counts"],
+            &[
+                "momo_ptc",
+                "dependencies or large intermediates",
+                "read-only mcp",
+                "Never feed MCP output to writes or other servers",
+                "stable request_id",
+            ],
+        ] {
+            assert!(
+                rules
+                    .lines()
+                    .any(|rule| required.iter().all(|term| rule.contains(term))),
+                "missing coordinator rule for {required:?}"
+            );
+        }
     }
 
     #[test]

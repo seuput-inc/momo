@@ -57,7 +57,7 @@ pub(super) const PARTICLES: &[&str] = &[
     "에", "은", "는",
 ];
 
-pub(super) fn identifier(token: &str) -> &str {
+pub(in crate::agentctl::service) fn identifier(token: &str) -> &str {
     if token.is_ascii() {
         return token;
     }
@@ -97,6 +97,17 @@ pub(super) fn terms(text: &str) -> BTreeSet<String> {
         ("세션", "session"),
         ("검색", "search"),
         ("목록", "list"),
+        ("이미지", "image"),
+        ("그림", "image"),
+        ("사진", "image"),
+        ("일러스트", "image"),
+        ("효과음", "sound"),
+        ("배경음", "sound"),
+        ("소리", "sound"),
+        ("사운드", "sound"),
+        ("오디오", "sound"),
+        ("음악", "sound"),
+        ("음성", "sound"),
         ("안드로이드", "android"),
         ("에뮬레이터", "emulator"),
         ("시뮬레이터", "simulator"),
@@ -854,6 +865,32 @@ mod tests {
             "momo_session_read"
         );
         assert!(rank(&entries, "nonexistentquery").is_empty());
+    }
+
+    #[test]
+    fn korean_media_queries_reach_the_matching_host_tool() {
+        for (name, queries) in [
+            (
+                "momo_generate_image",
+                &["이미지", "그림을 그려줘", "사진 편집", "일러스트"][..],
+            ),
+            (
+                "momo_generate_sound",
+                &[
+                    "효과음",
+                    "배경음악",
+                    "소리",
+                    "사운드",
+                    "오디오",
+                    "음악",
+                    "음성 합성",
+                ],
+            ),
+        ] {
+            for query in queries {
+                assert_eq!(rank(&TOOLS, query)[0].name, name, "{query}");
+            }
+        }
     }
 
     #[test]

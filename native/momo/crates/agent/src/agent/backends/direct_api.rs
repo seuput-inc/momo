@@ -3053,7 +3053,7 @@ impl AgentAdapter for DirectApiAdapter {
                 let mut messages =
                     image_budget::for_request(&runtime.history.relock()).into_owned();
                 let mut stage = Stage::Start;
-                let mut toolset = Toolset::new(runtime.loaded_tools.clone());
+                let mut toolset = Toolset::new(runtime.loaded_tools.clone(), &input);
                 toolset.refresh(&tools, &turn_spec, &input, stage);
                 let model = turn_spec
                     .effective_model(input.model_override.as_deref())
@@ -3184,6 +3184,11 @@ impl AgentAdapter for DirectApiAdapter {
                                 if let Some(reset) = steering.pending_effort.take() {
                                     effort = reset;
                                     stage = Stage::Start;
+                                }
+                            }
+                            for message in &messages[sent..] {
+                                if message.role == ConversationRole::User {
+                                    toolset.request_media(&message.content, &message.attachments);
                                 }
                             }
                             let level_changed = turn_spec.effort != effort.level;
@@ -4053,9 +4058,7 @@ impl AgentAdapter for DirectApiAdapter {
                             budget.observe(&call, &output, is_error);
                             if is_error {
                                 stage = Stage::Recovery;
-                            } else if stage != Stage::Recovery
-                                && call.name.starts_with("momo_session")
-                            {
+                            } else if stage != Stage::Recovery && call.name == "momo_session_open" {
                                 stage = Stage::Delegating;
                             }
                             if let Some((adaptive, _)) = &mut effort.auto {

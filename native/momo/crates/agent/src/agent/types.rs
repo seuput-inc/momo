@@ -875,6 +875,9 @@ pub struct TurnInput {
     /// The local lane knows whether this turn is a bot or a delegated task, even after a late worker mark.
     #[serde(skip)]
     pub tool_role: super::effort::Role,
+    /// Image sessions share their chat or worker effort profile, but need the image tool up front.
+    #[serde(skip)]
+    pub image_session: bool,
     /// A host-issued restriction on this one turn ([`TurnPermissionScope`]); never set from model output or prompt
     /// text. It narrows the session's approval mode for this turn only and is gone with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -912,6 +915,7 @@ impl TurnInput {
             effort: None,
             auto_levels: Vec::new(),
             tool_role: Default::default(),
+            image_session: false,
             permission_scope: None,
             compact: None,
         }
