@@ -1773,6 +1773,7 @@ pub enum Tool {
     Answer,
     Focus,
     GenerateImage,
+    GenerateSound,
     Stop,
     Compare,
     Merge,
@@ -1790,7 +1791,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 24] = [
+    pub const ALL: [Tool; 25] = [
         Tool::Find,
         Tool::Ptc,
         Tool::List,
@@ -1801,6 +1802,7 @@ impl Tool {
         Tool::Answer,
         Tool::Focus,
         Tool::GenerateImage,
+        Tool::GenerateSound,
         Tool::Stop,
         Tool::Compare,
         Tool::Merge,
@@ -1829,6 +1831,7 @@ impl Tool {
             Tool::Answer => "momo_session_answer",
             Tool::Focus => "momo_tab_focus",
             Tool::GenerateImage => "momo_generate_image",
+            Tool::GenerateSound => "momo_generate_sound",
             Tool::Stop => "momo_session_stop",
             Tool::Compare => "momo_compare",
             Tool::Merge => "momo_merge",

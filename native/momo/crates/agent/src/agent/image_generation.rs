@@ -515,14 +515,13 @@ pub async fn generate(
                 }
                 match attempt(registry, account, model, provider, &args, &files.references).await {
                     Ok(bytes) => {
-                        let directory = cwd.to_owned();
                         let model = model.to_owned();
                         let provider = provider
                             .unwrap_or(account.backend.canonical_name())
                             .to_owned();
                         let account = account.clone();
                         return tokio::task::spawn_blocking(move || {
-                            files.save(&directory, bytes, &account, &model, &provider)
+                            files.save(bytes, &account, &model, &provider)
                         })
                         .await
                         .map_err(|_| "Could not save the image.")?;

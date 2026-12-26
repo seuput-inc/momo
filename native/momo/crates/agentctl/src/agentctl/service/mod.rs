@@ -1517,16 +1517,24 @@ impl AgentControl {
                 self.host.view(&caller.tab_id, &target.tab_id, how);
                 Ok(format!("Showing {} ({how}).", text::label(&target)))
             }
-            Tool::GenerateImage => {
-                if caller.device.is_some() || !std::path::Path::new(&caller.cwd).is_absolute() {
-                    return fail("Generate images in a session with a local working folder.");
+            Tool::GenerateImage | Tool::GenerateSound => {
+                let cwd = std::path::Path::new(&caller.cwd);
+                if caller.device.is_some() || !cwd.is_absolute() {
+                    return fail("Generate media in a session with a local working folder.");
                 }
-                crate::agent::image_generation::generate(
-                    &crate::accounts::shared_registry(),
-                    std::path::Path::new(&caller.cwd),
-                    typed(parsed, tool)?,
-                )
-                .await
+                let registry = crate::accounts::shared_registry();
+                if tool == Tool::GenerateSound {
+                    crate::agent::sound_generation::generate(
+                        &registry,
+                        cwd,
+                        caller.process_tag.as_deref(),
+                        typed(parsed, tool)?,
+                    )
+                    .await
+                } else {
+                    crate::agent::image_generation::generate(&registry, cwd, typed(parsed, tool)?)
+                        .await
+                }
                 .map_err(Fail::Tool)
             }
             Tool::Stop => {

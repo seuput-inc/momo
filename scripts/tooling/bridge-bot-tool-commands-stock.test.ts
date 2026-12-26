@@ -18,8 +18,11 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 const tool = (properties: Record<string, unknown>) => ({ type: "object", properties });
 const planTool = CATALOG.hostTools.find(tool => tool.name === "momo_ptc");
 if (!planTool) throw new Error("Missing desktop plan tool");
+const soundTool = CATALOG.hostTools.find(tool => tool.name === "momo_generate_sound");
+if (!soundTool) throw new Error("Missing desktop sound tool");
 const HOST_TOOLS = {
 	momo_ptc: { ...planTool, answer: "plan complete", mounted: true },
+	momo_generate_sound: { ...soundTool, answer: "clip saved", mounted: true },
 	momo_item: {
 		description: "Track the bot's work items",
 		parameters: tool({ action: { type: "string" }, title: { type: "string" } }),
@@ -60,6 +63,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 			{ args: { command: planCommand }, runs: true },
 			{ args: { command: `${planCommand} && echo x > ${join(outside, "plan.md")}` }, runs: false },
 			{ args: { command: "momo_item --action list" }, runs: true },
+			{ args: { command: 'momo_generate_sound --prompt "soft click" --seconds 0.5' }, runs: true },
 			{ args: { command: `momo_session_open --folder '${windows}' --message "Fix the bot guard"` }, runs: true },
 			{ args: { command: `momo_item --action add --title "A & B | C; D"`, timeout: 30 }, runs: true },
 			{ args: { command: "momo_item --action list && momo_session_open --folder /tmp/x --message hi" }, runs: true },
@@ -101,6 +105,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		expect(advertised).not.toContain("momo_item");
 		expect(provider.bodies[0]).toContain("momo_item");
 		expect(provider.bodies[0]).toContain("momo_ptc");
+		expect(provider.bodies[0]).toContain("momo_generate_sound");
 
 		const ended = new Map(
 			frames
@@ -118,6 +123,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		expect(reached).toEqual([
 			{ tool: "momo_ptc", args: plan },
 			{ tool: "momo_item", args: { action: "list" } },
+			{ tool: "momo_generate_sound", args: { prompt: "soft click", seconds: 0.5 } },
 			{ tool: "momo_session_open", args: { folder: windows, message: "Fix the bot guard" } },
 			{ tool: "momo_item", args: { action: "add", title: "A & B | C; D" } },
 			{ tool: "momo_item", args: { action: "list" } },
