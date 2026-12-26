@@ -1397,10 +1397,10 @@ impl AgentControl {
                 Vec::new()
             };
             // Only an actual call can make a second post. A report to the leader is not a call.
-            let task_start = called.task_start.filter(|_| in_turn && !handed.is_empty());
+            let task = called.task.filter(|_| in_turn && !handed.is_empty());
             let after_post = matches!(said, Said::Final(_))
                 && base.as_ref().is_some_and(|base| base.turn.posted);
-            if after_post && task_start != Some(0) {
+            if after_post && task.is_none_or(|task| !task.lead.is_empty()) {
                 return;
             }
             let goes_on = matches!(said, Said::During | Said::Answer(_)) && in_turn;
@@ -1444,12 +1444,12 @@ impl AgentControl {
                     }
                 }
             }
-            let post = |id, text: &str, turns, ui_messages| RoomMessage {
+            let post = |id, text, turns, ui_messages| RoomMessage {
                 id,
                 at: at.clone(),
                 author: bot.id.clone(),
                 name: bot.name.clone(),
-                text: text.to_owned(),
+                text,
                 ui_messages,
                 hops: base.as_ref().map_or(0, |base| base.hops + 1),
                 root: base.as_ref().map_or(0, |base| base.root),
@@ -1458,17 +1458,19 @@ impl AgentControl {
             };
             // Split only a direct answer to the owner. In a bot conversation the introduction can be part of
             // the task. Keep both parts in one write and chain, with the original id on the last for retries.
-            let text = if let Some(at) = task_start
-                && (at > 0 || ui.visible)
+            let text = if let Some(task) = task
                 && base.as_ref().is_some_and(|base| base.from_owner)
             {
-                record.post(post(
-                    new_id("post"),
-                    text[..at].trim_end(),
-                    Vec::new(),
-                    std::mem::take(&mut ui.messages),
-                ));
-                &text[at..]
+                let owner = task.owner_text();
+                if !owner.is_empty() || ui.visible {
+                    record.post(post(
+                        new_id("post"),
+                        owner,
+                        Vec::new(),
+                        std::mem::take(&mut ui.messages),
+                    ));
+                }
+                task.text
             } else {
                 text
             };
@@ -1479,7 +1481,7 @@ impl AgentControl {
                     ..turn_of(member, &at)
                 })
                 .collect();
-            record.post(post(id, text, turns, ui.messages));
+            record.post(post(id, text.to_owned(), turns, ui.messages));
             posted = Some(handed);
         });
         for ask in &ended {
@@ -1985,7 +1987,7 @@ fn hand_over(
     record: &RoomRecord,
     members: &[Member],
     author: Option<usize>,
-    called: &Mentions,
+    called: &Mentions<'_>,
     base: Option<&Base>,
 ) -> Vec<Member> {
     if base.is_some_and(|base| base.turn.state == "stopped") {
