@@ -3716,6 +3716,8 @@ fn compaction_state(detail: &str) -> AgentEvent {
 struct AcpInstructions {
     standing: Option<String>,
     context: Option<String>,
+    // Identical relative edits can apply to different rows on successive turns.
+    has_live_patch: bool,
     /// A fresh conversation needs the complete current notes in place of a live edit.
     whole_context: Option<String>,
 }
@@ -3726,6 +3728,7 @@ impl AcpInstructions {
             return Ok(Self {
                 standing: spec.system_prompt.clone(),
                 context: None,
+                has_live_patch: false,
                 whole_context: None,
             });
         };
@@ -3767,6 +3770,7 @@ impl AcpInstructions {
         Ok(Self {
             standing: (!standing.is_empty()).then_some(standing),
             context,
+            has_live_patch: turn.live_memory_patch.is_some(),
             whole_context,
         })
     }
@@ -5078,7 +5082,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                     instructions.whole_context.as_deref()
                 } else {
                     instructions.context.as_deref().filter(|text| {
-                        !matches!(&previous, Some((child, sent)) if *child == child_gen && sent == *text)
+                        instructions.has_live_patch
+                            || !matches!(&previous, Some((child, sent)) if *child == child_gen && sent == *text)
                     })
                 };
                 let mut recoveries = 0;
@@ -5263,9 +5268,14 @@ impl AgentAdapter for AntigravityCliAdapter {
                                 closing.push(finish(TurnFinishReason::Completed));
                             } else {
                                 if reason == TurnFinishReason::Completed && cancel_rx.try_recv().is_err() {
-                                    runtime_bg.context_delivery.relock().confirm(
-                                        request, child_gen, instructions.context.take(),
-                                    );
+                                    let snapshot = if moved_for.is_some() {
+                                        instructions.whole_context.take()
+                                    } else if instructions.has_live_patch {
+                                        None
+                                    } else {
+                                        instructions.context.take()
+                                    };
+                                    runtime_bg.context_delivery.relock().confirm(request, child_gen, snapshot);
                                 }
                                 closing.push(finish(reason));
                             }
@@ -10772,6 +10782,55 @@ done"#,
         assert!(last_prompt(dir.path()).1.contains("changed"));
         assert_eq!(rpc_calls(dir.path(), "session/new"), 2);
         assert_eq!(rpc_calls(dir.path(), "session/resume"), 0);
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_sends_each_relative_deletion_and_confirms_the_snapshot_on_rollover() {
+        use crate::agent::backends::context_compiler::{append_turn_context, standing};
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(dir.path(), false));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), None).await;
+        let runtime = lookup_session(&adapter.sessions, &session).unwrap();
+        let mut seed = standing("seed".into(), ["rules"].into_iter(), 1);
+        append_turn_context(&mut seed, "pinned\nA\nB\nC\nD");
+        adapter.send_turn(&session, seed).await.unwrap();
+        assert!(error_codes(&until_finished(&mut events).await).is_empty());
+
+        let patch = r#"{"added":[],"removed":[1]}"#;
+        // Each deletion shifts the next fact into slot 1.
+        for (prompt, snapshot) in [
+            ("delete A", "pinned\nB\nC\nD"),
+            ("delete B", "pinned\nC\nD"),
+            ("refuse once", "pinned\nD"),
+            ("delete D", "pinned"),
+        ] {
+            let mut input = standing(prompt.into(), ["rules"].into_iter(), 1);
+            input.live_memory_patch = Some(patch.into());
+            input.prior_memory = Some(snapshot.into());
+            adapter.send_turn(&session, input).await.unwrap();
+            let seen = until_finished(&mut events).await;
+            assert_eq!(finished_handle(&seen).0, TurnFinishReason::Completed);
+            let (id, text) = last_prompt(dir.path());
+            let data = text
+                .lines()
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing patch on {prompt}"));
+            let data = serde_json::from_str::<Value>(data).unwrap();
+            if prompt == "refuse once" {
+                assert_eq!(id, "conv-fresh-2");
+                assert_eq!(data["context"], snapshot);
+                let child = runtime.acp.lock().await.as_ref().unwrap().child_gen;
+                assert_eq!(
+                    runtime.context_delivery.relock().delivered,
+                    Some((child, text))
+                );
+            } else {
+                assert_eq!(data["context"], patch);
+                assert!(runtime.context_delivery.relock().delivered.is_none());
+            }
+        }
         adapter.stop(&mut session).await.unwrap();
     }
 

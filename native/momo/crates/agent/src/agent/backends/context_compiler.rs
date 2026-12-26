@@ -71,9 +71,10 @@ impl TurnInput {
             return Cow::Borrowed(&self.prompt);
         };
         let mut text = self.prompt.clone();
-        let range = *start..start + BUDGETS.roster_reference.len();
-        if text.get(range.clone()) == Some(&BUDGETS.roster_reference) {
-            text.replace_range(range, body);
+        if let Some(end) = start.checked_add(BUDGETS.roster_reference.len())
+            && text.get(*start..end) == Some(&BUDGETS.roster_reference)
+        {
+            text.replace_range(*start..end, body);
         } else {
             // Preserve the whole message if a transport changed its framing.
             text.push_str("\n\n");
@@ -238,6 +239,12 @@ mod tests {
         assert_eq!(restored, format!("{prefix}{full}\nfooter"));
         assert_eq!(input.full_prompt_len(), restored.len());
         assert_eq!(input.prompt.matches(&BUDGETS.roster_reference).count(), 2);
+
+        input.room_roster.as_deref_mut().unwrap().0 = usize::MAX;
+        assert_eq!(
+            input.prompt_after_compaction(),
+            format!("{}\n\n{roster}", input.prompt)
+        );
     }
 
     #[test]
