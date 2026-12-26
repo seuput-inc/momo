@@ -442,8 +442,8 @@ impl Team {
         change(self.chats.lock().unwrap().get_mut(&thread).unwrap());
     }
 
-    /// The turn of `name` ends with `outcome`, and the room looks.
-    async fn ends(&self, name: &str, mut outcome: Value) {
+    /// Publish a chat outcome, even after a stop when the next question may already be queued.
+    async fn show_outcome(&self, name: &str, mut outcome: Value) {
         outcome["id"] = json!(self.turn.fetch_add(1, Ordering::Relaxed) + 1);
         self.change(name, |chat| {
             chat.busy = false;
@@ -453,12 +453,11 @@ impl Team {
         self.control.settle_rooms().await;
     }
 
-    async fn says(&self, name: &str, text: &str) {
+    async fn ends(&self, name: &str, outcome: Value) {
         // A chat can finish before its mail receipt or while another pass is settling turns.
         // Wait for this question only, even if the same member has more queued.
         let current = self.control.room_current(&self.record(), &self.ids[name]);
-        self.ends(name, json!({ "stopReason": "stop", "reply": text }))
-            .await;
+        self.show_outcome(name, outcome).await;
         // A late reply to a stopped or evicted question has no turn left to wait for.
         if let Some((ask, _)) = current {
             self.until(&format!("{name}'s turn ended"), |team| {
@@ -468,6 +467,11 @@ impl Team {
             })
             .await;
         }
+    }
+
+    async fn says(&self, name: &str, text: &str) {
+        self.ends(name, json!({ "stopReason": "stop", "reply": text }))
+            .await;
     }
 }
 
@@ -1425,7 +1429,8 @@ async fn a_question_stopped_on_its_way_is_stopped_when_it_arrives() {
         .await;
     assert_eq!(team.aborted(), [tab_id(&team.thread("Ada"))]);
     assert_eq!(team.questions("Ada").len(), 1);
-    team.ends("Ada", json!({ "stopReason": "aborted" })).await;
+    team.show_outcome("Ada", json!({ "stopReason": "aborted" }))
+        .await;
     team.working(&["Ada"], 2).await;
     let next = team.questions("Ada")[1].clone();
     assert!(next.contains("@Ada two"), "{next}");
@@ -1797,7 +1802,8 @@ async fn a_stop_reaches_the_turn_whose_question_the_outbox_still_holds() {
             .await;
         assert_eq!(team.aborted()[2..], vec![bo; n + 1]);
         if n == 0 {
-            team.ends("Bo", json!({ "stopReason": "aborted" })).await;
+            team.show_outcome("Bo", json!({ "stopReason": "aborted" }))
+                .await;
         }
     }
 }
@@ -2076,9 +2082,12 @@ async fn a_member_stopped_while_anothers_last_words_are_read_is_asked_again() {
     team.post("@all go").await;
     team.working(&["Ada", "Bo"], 1).await;
     team.until("taken", |team| team.turns_delivered()).await;
+    let bo = &team.ids["Bo"];
+    let mail = team.mail(team.last().seq, bo);
+    assert!(team.control.mem().room_runs.knows(&mail));
+    assert!(team.kept(&mail));
     // One look at the room sees both at work, and waits for Ada's words while the owner stops Bo.
     let (there, go) = hold("(at length)");
-    let bo = team.ids["Bo"].clone();
     let words = json!({ "stopReason": "stop", "reply": "Mine", "whole": "Mine (at length)." });
     let stops = async {
         left(there).await;
@@ -2092,12 +2101,15 @@ async fn a_member_stopped_while_anothers_last_words_are_read_is_asked_again() {
     };
     tokio::join!(team.ends("Ada", words), stops);
     assert_eq!(team.turns()[0], ["Ada:replied", "Bo:stopped"]);
-    team.ends("Bo", json!({ "stopReason": "aborted" })).await;
+    assert_eq!(team.last().text, "Mine (at length).");
+    assert!(!team.control.mem().room_runs.knows(&mail));
+    assert!(!team.kept(&mail));
+    team.show_outcome("Bo", json!({ "stopReason": "aborted" }))
+        .await;
     team.post("@Bo again").await;
     team.working(&["Bo"], 2).await;
     team.says("Bo", "Here.").await;
-    team.until("posted", |team| team.last().text == "Here.")
-        .await;
+    assert_eq!(team.last().text, "Here.");
 }
 
 #[tokio::test]
