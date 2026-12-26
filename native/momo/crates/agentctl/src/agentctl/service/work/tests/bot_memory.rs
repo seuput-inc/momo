@@ -847,7 +847,7 @@ async fn recall_finds_owner_links_before_rollover_in_the_registered_home() {
         types::ProviderCliKind,
     };
     let root = Scratch::new();
-    let folder = root.0.join("ada");
+    let folder = root.0.join("Ada");
     let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
     let handle = ResumeHandle::new(backend, "continued-home");
     let mut files = bot_files(&root);
@@ -1024,7 +1024,7 @@ async fn recall_finds_owner_links_before_rollover_in_the_registered_home() {
 #[tokio::test]
 async fn recall_searches_registered_stock_chat_through_the_host_and_keeps_memory_explicit() {
     let root = Scratch::new();
-    let folder = root.0.join("ada");
+    let folder = root.0.join("Ada");
     let file = root.0.join("time_stock.jsonl");
     std::fs::write(
         &file,
@@ -1147,7 +1147,7 @@ async fn idle_review_resumes_after_restart_and_archives_the_previous_value() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let root = Scratch::new();
-    let folder = root.0.join("ada");
+    let folder = root.0.join("Ada");
     let file = root.0.join("time_stock.jsonl");
     let session = file.to_str().unwrap();
     std::fs::write(

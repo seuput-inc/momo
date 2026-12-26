@@ -545,7 +545,7 @@ fn tab_folders(ctx: &super::Ctx, except: Option<&str>) -> Vec<Vec<String>> {
     })
 }
 
-fn open_folders(ctx: &super::Ctx) -> Vec<String> {
+pub(in crate::pool) fn open_folders(ctx: &super::Ctx) -> Vec<String> {
     tab_folders(ctx, None).concat()
 }
 

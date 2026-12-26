@@ -7,7 +7,7 @@
  */
 import { House, Settings2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Bot } from "../../../shared/bots";
+import { type Bot, toBot } from "../../../shared/bots";
 import { useBotHome } from "../../hooks/use-bot-home";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
@@ -59,7 +59,7 @@ export function BotPane({
 		setRenaming(false);
 		const name = draft.trim();
 		if (!name || name === bot.name) return;
-		void command({ action: "update", id: bot.id, name }).catch((error: unknown) => {
+		void command({ action: "update", ...toBot(bot), name }).catch((error: unknown) => {
 			setDraft(bot.name);
 			toastError({ title: t("bots.rename.failed"), error });
 		});

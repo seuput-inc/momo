@@ -28,7 +28,7 @@ async fn hiding(root: &Scratch, hidden: &Value) -> (AgentControl, String) {
     let (host, _, bot) = ada(root, Mails::default(), |_, _| None).await;
     let prefs = root.0.join("prefs.json");
     hide(&prefs, hidden);
-    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
     world["prefsFile"] = json!(prefs);
     crate::ports::apply_state(host.host.port(), 2, &world.to_string()).unwrap();
     (host, bot)
@@ -198,7 +198,7 @@ async fn an_open_tab_the_host_counts_as_hidden_is_left_out_for_a_paired_computer
     let (host, _) = hiding(&root, &json!([])).await;
     host.record_question(ended("ask", Some("/s/work.jsonl"), 1));
     assert_eq!(times(&peer(&host).await.unwrap()), [1]);
-    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
     world["prefsFile"] = json!(root.0.join("prefs.json"));
     world["tabs"][3]["hidden"] = true.into();
     crate::ports::apply_state(host.host.port(), 3, &world.to_string()).unwrap();

@@ -101,22 +101,69 @@ describe("createOmpApi", () => {
 		]);
 	});
 
-	it("sends only the confirmed counts and membership digest on delete", async () => {
+	it("keeps edits of a bot's memory and skill settings on the selected computer", async () => {
+		const { api, invoked } = recording();
+		await api.bots.file({ id: "same", device: "owner", file: "MEMORY.md", content: "Keep" });
+		await api.bots.memoryHistory("same", "owner");
+		await api.bots.access("same", "owner");
+		await api.bots.file({ id: "same", device: null, file: "SOUL.md" });
+		expect(invoked).toEqual([
+			{
+				channel: BOTS_COMMAND,
+				args: [{ action: "file", id: "same", device: "owner", file: "MEMORY.md", content: "Keep" }],
+			},
+			{ channel: BOTS_COMMAND, args: [{ action: "memoryHistory", id: "same", device: "owner" }] },
+			{ channel: BOTS_COMMAND, args: [{ action: "access", id: "same", device: "owner" }] },
+			{ channel: BOTS_COMMAND, args: [{ action: "file", id: "same", device: null, file: "SOUL.md" }] },
+		]);
+	});
+
+	it("sends only the confirmed folder, counts and membership digest on delete", async () => {
 		const { api, invoked, answers } = recording();
-		answers.set(BOTS_COMMAND, { ...preview, paths: ["/private/session"] });
+		const managed = { ...preview, deleteFolder: "/bots/모모" };
+		answers.set(BOTS_COMMAND, { ...managed, paths: ["/private/session"] });
 		const expected = await api.bots.deletePreview({ id: "b" });
-		expect(expected).toEqual(preview);
+		expect(expected).toEqual(managed);
 		answers.set(BOTS_COMMAND, { bots: [], items: [] });
 		await api.bots.command({ action: "delete", id: "b", expected });
 		expect(invoked).toEqual([
 			{ channel: BOTS_COMMAND, args: [{ action: "deletePreview", id: "b" }] },
-			{ channel: BOTS_COMMAND, args: [{ action: "delete", id: "b", expected: preview }] },
+			{ channel: BOTS_COMMAND, args: [{ action: "delete", id: "b", expected: managed }] },
 		]);
+	});
+
+	it("checks the chosen computer's delete reply when another host has the same bot id", async () => {
+		const { api, invoked, answers } = recording();
+		const remote = { device: "desktop", id: "b" };
+		answers.set(BOTS_COMMAND, preview);
+		const expected = await api.bots.deletePreview(remote);
+		const request = { action: "delete" as const, ...remote, expected };
+		const empty = { bots: [], items: [] };
+		const other = { bots: [{ id: "b" }], items: [] };
+		answers.set(BOTS_COMMAND, {
+			...other,
+			remote: [
+				{ ...empty, device: "desktop" },
+				{ ...other, device: "mini" },
+			],
+		});
+		await api.bots.command(request);
+		expect(invoked).toEqual([
+			{ channel: BOTS_COMMAND, args: [{ action: "deletePreview", ...remote }] },
+			{ channel: BOTS_COMMAND, args: [request] },
+		]);
+		answers.set(BOTS_COMMAND, { ...empty, remote: [{ ...other, device: "desktop" }] });
+		await expect(api.bots.command(request)).rejects.toThrow("confirm deletion");
+		await api.bots.command({ ...request, device: null });
+		answers.set(BOTS_COMMAND, { ...empty, remote: [{ ...empty, device: "mini" }] });
+		await expect(api.bots.command(request)).rejects.toThrow("confirm deletion");
 	});
 
 	it.each([
 		{ version: "old.1", state: { bots: [], items: [] } },
 		{ ...preview, workers: -1 },
+		{ ...preview, deleteFolder: true },
+		{ ...preview, deleteFolder: "   " },
 		{ chats: 1, workers: 0, kept: 2 },
 		{ ...preview, digest: "A".repeat(64) },
 		{ ...preview, digest: "f".repeat(63) },

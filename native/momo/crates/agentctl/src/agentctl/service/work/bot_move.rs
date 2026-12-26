@@ -1,53 +1,57 @@
-//! A renamed bot's folder follows its name. Every rename leaves a rename record (`BotRecord.renamed_from`); a bot with
-//! one whose folder is a real folder inside a bots folder (`~/.momo/bots`, or the legacy `~/.omp/bots` an older Momo
-//! made bots in, `paths::managed_bot_roots`; read through every link) moves to
-//! `<its parent>/<slug of the name>`, at once or, while a chat there runs a turn, at a later bot pass. A folder outside
-//! the bots folder is a project of the owner's and never moves; nor does one whose target is taken, one whose path
-//! holds a link, or one that is, holds or sits in another bot's folder. No folder moves only because its name differs from the bot's: a `-2` left by a clash
-//! or a folder the owner named stays. A rename to the same name is how a bot renamed before rename records asks for
-//! the move: it records the rename and moves the folder when it may, and does nothing once the folder matches.
-//!
-//! The move is one directory rename between a durable intent and its finish. The omp of its chats stop first
-//! (`bots.release`: Windows refuses to rename a folder a process runs in). The intent (`BotRecord.moving`) is saved
-//! before the rename; right after it the registry names the new folder, so anything that resolves the bot through the
-//! registry (a wake, a send, its files) reaches the new folder and nothing recreates the old one. The finish moves the
-//! bot's chats' sessions along and starts its open chats again on them in the new folder, points its routines at the
-//! new folder and sessions, and clears the intent. Every step of the finish is safe to run again: a crash anywhere
-//! leaves a bot the next start settles (`settle_moves`) and the next bot pass finishes (`finish_moves`).
-//!
-//! The same move takes a bot an older Momo made directly in `~/.omp/bots/<slug>` to `~/.momo/bots/<slug>`
-//! (`relocate_legacy`, at a bot pass): only while no chat there runs a turn, only a real folder with no link from the
-//! home folder down to it on either side, only when the target is not there and no other bot's folder overlaps it, and
-//! only by one rename, which fails across volumes. Anything else leaves the bot where it is, as it is, managed in the
-//! legacy folder; nothing is copied and nothing is set aside. A folder the owner picked elsewhere is never touched.
+//! The owning host reconciles a managed folder with its bot name. A durable intent covers
+//! the directory rename (including the intermediate spelling for a case-only change), the
+//! chat journals and routines. A running turn defers the move. A handle or a failed preflight
+//! leaves the bot where it is until a later launch. Custom folders never participate.
+//! Migration from the legacy bots root uses the same transaction.
 
+use super::super::fail::Fail;
+use super::bot_folders::{self, Folder, same_directory};
+use crate::fs::disk::directory_identity;
+use crate::paths::nfc;
+use crate::schedules::triggers::BotChange;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::super::AgentControl;
 use super::super::fail::{R, fail};
-use super::super::types::{Schedule, ScheduleResultsTo};
-use crate::agentctl::journal::bots::{BotRecord, FolderMove, slug};
+use super::super::types::{Schedule, ScheduleEvent, ScheduleFrequency, ScheduleResultsTo};
+use crate::agentctl::journal::bots::{BotRecord, FolderBindings, FolderMove, slug};
 
-/// Where a bot's `folder` goes for `name`: beside it, named for the name.
-pub fn folder_for(folder: &str, name: &str) -> Option<String> {
-    let parent = Path::new(folder).parent()?;
-    Some(parent.join(slug(name)).to_string_lossy().into_owned())
+pub(super) fn within(path: &str, folder: &str) -> bool {
+    crate::agentctl::bot_folder::inside(path, folder)
 }
 
-/// `path` is `folder` or inside it.
-fn within(path: &str, folder: &str) -> bool {
-    path == folder
-        || path
-            .strip_prefix(folder)
-            .is_some_and(|rest| rest.starts_with(['/', '\\']))
+pub(super) fn rebased(path: &str, from: &str, to: &str) -> String {
+    if !Path::new(path).has_root()
+        || !within(path, from)
+        || Path::new(path)
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return path.to_owned();
+    }
+    let mut base = PathBuf::from(to);
+    use crate::agentctl::bot_folder::system_spelling;
+    for part in Path::new(system_spelling(path))
+        .components()
+        .skip(Path::new(system_spelling(from)).components().count())
+    {
+        base.push(part.as_os_str());
+    }
+    base.to_string_lossy().into_owned()
 }
 
-/// `path` with its `from` part replaced by `to` (`path` within `from`).
-fn rebased(path: &str, from: &str, to: &str) -> String {
-    match path.strip_prefix(from) {
-        Some(rest) if within(path, from) => format!("{to}{rest}"),
-        _ => path.to_owned(),
+pub(super) fn watch_path(draft: &mut super::super::types::ScheduleDraft) -> Option<&mut String> {
+    let ScheduleFrequency::Event { event, .. } = &mut draft.frequency else {
+        return None;
+    };
+    match event.as_mut() {
+        ScheduleEvent::Files { path }
+        | ScheduleEvent::Git { repo: path, .. }
+        | ScheduleEvent::Session {
+            folder: Some(path), ..
+        } => Some(path),
+        _ => None,
     }
 }
 
@@ -105,7 +109,36 @@ fn rename_folder(from: &str, to: &str) -> std::io::Result<()> {
     if FAIL_RENAME.with(|fail| fail.replace(false)) {
         return Err(std::io::Error::other("the folder is in use"));
     }
-    std::fs::rename(from, to)
+    crate::sys::move_launcher_exclusive(Path::new(from), Path::new(to))
+}
+
+/// This name is recoverable from the intent even if the computer stops between the two renames.
+fn intermediate(from: &str, to: &str, identity: &str) -> Option<PathBuf> {
+    if from == to || nfc(from).to_lowercase() != nfc(to).to_lowercase() {
+        return None;
+    }
+    Some(Path::new(from).with_file_name(format!(
+        ".momo-moving-{}",
+        crate::sha256_hex(identity.as_bytes())
+    )))
+}
+
+fn move_directory(from: &str, to: &str, identity: &str) -> std::io::Result<()> {
+    if directory_identity(Path::new(from))? != identity {
+        return Err(std::io::Error::other("The bot folder changed"));
+    }
+    let Some(stage) = intermediate(from, to, identity) else {
+        return rename_folder(from, to);
+    };
+    let temp = stage.to_string_lossy();
+    rename_folder(from, &temp)?;
+    if let Err(error) = rename_folder(&temp, to) {
+        if let Err(restore) = rename_folder(&temp, from) {
+            eprintln!("[bots] {from} preserved at {temp}: {restore}");
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// A routine title with the bot's `old` name (`<old>: …`, after an optional `[agent] `) changed to `new`; None when it
@@ -123,6 +156,42 @@ pub fn renamed_title(title: &str, old: &str, new: &str) -> Option<String> {
 }
 
 impl AgentControl {
+    /// Treat both ends of an interrupted move as untrusted registry data. In particular
+    /// an interrupted rename is not permission to restore a directory into a project.
+    fn permits_move(&self, bot: &BotRecord, from: &str, to: &str) -> bool {
+        let Some(root) = &self.bots_root else {
+            return false;
+        };
+        let plain = |path: &str| {
+            let path = Path::new(path);
+            if !path.is_absolute()
+                || path.file_name().is_none()
+                || path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+                || crate::paths::bot_folder_through_link(root, path)
+            {
+                return false;
+            }
+            crate::paths::managed_bot_roots(root).iter().any(|base| {
+                path.parent().is_some_and(|p| crate::paths::holds(base, p))
+                    && crate::paths::real_bots_root(base).is_ok()
+            })
+        };
+        let bots = self.bots();
+        bot.managed_folder != Some(false)
+            && (bot.folder == from || bot.folder == to)
+            && from != to
+            && plain(from)
+            && plain(to)
+            && (Path::new(from).parent() == Path::new(to).parent()
+                || crate::paths::legacy_bot_relocation(root, Path::new(from)).is_some_and(|old| {
+                    Path::new(to) == old || Path::new(to) == root.join(slug(&bot.name))
+                }))
+            && !bot_folders::claimed(&bots, from, Some(&bot.id))
+            && !bot_folders::claimed(&bots, to, Some(&bot.id))
+    }
+
     /// A running chat, or an open descendant whose session may not be rebased onto the bot's root.
     fn turn_in(&self, folder: &str) -> Option<String> {
         let state = self.host.state();
@@ -132,20 +201,52 @@ impl AgentControl {
             .find(|tab| {
                 tab.device.is_none()
                     && within(&tab.cwd, folder)
-                    && (tab.busy || tab.resuming || tab.cwd != folder)
+                    && (tab.busy
+                        || tab.resuming
+                        || !crate::agentctl::runtime::same_bot_cwd(&tab.cwd, folder))
             })
             .map(|tab| tab.name().to_owned())
+    }
+
+    /// A name that was occupied at launch may now be available. Recheck it on edits,
+    /// without rescanning the host's session index on every background bot pass.
+    pub(super) async fn sweep_for_edit(&self, bot: &BotRecord, name: &str) {
+        if bot.managed_folder != Some(false)
+            && self.bots_root.as_ref().is_some_and(|root| {
+                let target = root.join(slug(name));
+                target.is_dir() && !same_directory(&target, Path::new(&bot.folder))
+            })
+        {
+            self.sweep_bot_folders().await;
+        }
     }
 
     /// Renames `bot`, retitles its routines, notifies an existing home, and follows its name on disk.
     pub async fn rename_bot(&self, bot: &BotRecord, name: &str) -> R<(BotRecord, String)> {
         let name = name.trim();
+        if name.is_empty() || name.chars().count() > super::bots::NAME_MAX {
+            return fail(format!(
+                "A bot's name is 1 to {} characters.",
+                super::bots::NAME_MAX
+            ));
+        }
+        self.sweep_for_edit(bot, name).await;
+        let _guard = self.bot_moves.write().await;
+        let bot = &self.bot_by_id(&bot.id)?;
+        if bot.moving.is_some() {
+            return fail("The bot's folder is moving. Try again after the move.");
+        }
+        self.mem()
+            .folder_unmoved
+            .remove(&format!("{}\n{}", bot.id, bot.folder));
         if name == bot.name {
-            self.change_bot(&bot.id, |record| {
-                record.renamed_from.get_or_insert_with(|| bot.name.clone());
-            })?;
-            let folder = self.follow_name(&bot.id).await?;
-            return Ok((self.bot_named(&bot.id)?, folder));
+            self.bots()
+                .change_checked(&bot.id, |record| {
+                    record.renamed_from.get_or_insert_with(|| bot.name.clone());
+                })
+                .map_err(Fail::Tool)?;
+            let folder = self.follow_locked(&bot.id).await?;
+            return Ok((self.bot_by_id(&bot.id)?, folder));
         }
         if self
             .bots()
@@ -154,10 +255,29 @@ impl AgentControl {
         {
             return fail(format!("There is already a bot named \"{name}\"."));
         }
-        self.change_bot(&bot.id, |record| {
-            record.name = name.to_owned();
-            record.renamed_from = Some(bot.name.clone());
-        })?;
+        // Preserve provenance through successive renames while a running turn keeps the
+        // original directory in use. A new display name alone never proves ownership.
+        let owned = self
+            .bots_root
+            .as_deref()
+            .and_then(|root| Folder::owned(root, bot, &self.bots()));
+        let custom = owned.is_none()
+            && self
+                .bots_root
+                .as_deref()
+                .is_some_and(|root| Folder::unrecognized(root, bot));
+        self.bots()
+            .change_checked(&bot.id, |record| {
+                if let Some(folder) = owned {
+                    record.folder_identity = Some(folder.identity);
+                } else if custom {
+                    record.managed_folder = Some(false);
+                }
+                record.name = name.to_owned();
+                record.renamed_from = Some(bot.name.clone());
+            })
+            .map_err(Fail::Tool)?;
+        self.bots_changed();
         if let Some(source) = self.schedule_source(None) {
             let ours = |schedule: &Schedule| {
                 within(&schedule.draft.cwd, &bot.folder)
@@ -217,65 +337,71 @@ impl AgentControl {
             )
             .await;
         }
-        let folder = self.follow_name(&bot.id).await?;
-        Ok((self.bot_named(&bot.id)?, folder))
+        let folder = self.follow_locked(&bot.id).await?;
+        Ok((self.bot_by_id(&bot.id)?, folder))
     }
 
-    /// Moves the folder of a bot with a rename record to its name's slug when it may move now; a sentence on where its
-    /// folder is. A folder that may never move drops the record (with the reason logged); one a chat there runs a turn
-    /// in, or that something held open this launch, keeps it for a later pass.
     pub async fn follow_name(&self, id: &str) -> R<String> {
         let _move = self.bot_moves.write().await;
-        if self.bot_named(id)?.moving.is_some() {
-            return self.finish_or_restore(id).await;
+        self.follow_locked(id).await
+    }
+
+    async fn follow_locked(&self, id: &str) -> R<String> {
+        let mut bot = self.bot_by_id(id)?;
+        if let Some(intent) = &bot.moving {
+            // A damaged intent must not fence another project's tabs or watches.
+            if !self.permits_move(&bot, &intent.from, &intent.to) {
+                return fail("The saved move no longer belongs to this bot.");
+            }
+            let _tabs = self
+                .host
+                .claim_bot_folders(&intent.from, Some(&intent.to))
+                .await?;
+            let routines = self
+                .pause_bot_routines(&bot, &intent.from, Some(&intent.to))
+                .await?;
+            return self.finish_or_restore(id, routines.as_ref()).await;
         }
-        let bot = self.bot_named(id)?;
-        let Some(old) = bot.renamed_from.clone() else {
+        let old = bot.renamed_from.as_ref();
+        let Some(root) = self.bots_root.as_deref() else {
             return Ok(format!("Its folder is {}.", bot.folder));
         };
-        let target = folder_for(&bot.folder, &bot.name).unwrap_or_default();
-        // A move never carries or displaces another bot's folder: none may be this one, inside it or around it.
-        let shared = self.bots().all().iter().any(|other| {
-            other.id != bot.id
-                && (within(&other.folder, &bot.folder) || within(&bot.folder, &other.folder))
-        });
-        let unmanaged = match &self.bots_root {
-            None => Some("this app has no bots folder".to_owned()),
-            // A bot in the legacy `~/.omp/bots` moves inside it, as one in `~/.momo/bots` does inside that.
-            Some(root) => {
-                let roots = crate::paths::managed_bot_roots(root);
-                let inside = roots
-                    .iter()
-                    .find(|each| Path::new(&bot.folder).starts_with(each))
-                    .unwrap_or(root);
-                crate::paths::real_bots_root(inside)
-                    .err()
-                    .or_else(|| unmovable(inside, &bot.folder))
+        let path = Path::new(&bot.folder);
+        let managed = Folder::owned(root, &bot, &self.bots());
+        // Keep explicit renames of old, nested installations. Never infer ownership of a
+        // custom path, a link, a replacement directory or a folder shared with another bot.
+        let legacy = old.is_some()
+            && bot.managed_folder.is_none()
+            && path
+                .parent()
+                .is_some_and(|parent| parent != root && !same_directory(parent, root))
+            && crate::paths::managed_bot_roots(root).iter().any(|base| {
+                crate::paths::real_bots_root(base).is_ok() && unmovable(base, &bot.folder).is_none()
+            })
+            && !bot_folders::claimed(&self.bots(), &bot.folder, Some(id));
+        if let Some(folder) = managed {
+            // Bind an upgraded registry's first move before awaiting any host service.
+            bot.folder_identity = Some(folder.identity);
+        } else if !legacy {
+            if old.is_some() {
+                self.change_bot(id, |record| record.renamed_from = None)?;
             }
+            return Ok(format!("Its folder stays {}.", bot.folder));
         }
-        .or_else(|| {
-            shared.then(|| "another bot's folder is it, holds it or sits in it".to_owned())
-        });
-        if unmanaged.is_none() && old != bot.name {
-            super::bot_files::rename_soul_title(Path::new(&bot.folder), &old, &bot.name)?;
+        let Some(parent) = path.parent() else {
+            return fail("Invalid bot folder.");
+        };
+        let target = bot_folders::available(parent, &self.bots(), &bot.name, Some(&bot))?
+            .to_string_lossy()
+            .into_owned();
+        if let Some(old) = old.filter(|old| **old != bot.name) {
+            super::bot_files::rename_soul_title(path, old, &bot.name)?;
         }
-        let refused = (target == bot.folder)
-            .then(String::new)
-            .or(unmanaged)
-            .or_else(|| {
-                (Path::new(&target).exists() || self.bots().of_folder(&target).is_some())
-                    .then(|| format!("{target} is taken"))
-            });
-        if let Some(why) = refused {
-            self.change_bot(&bot.id, |record| record.renamed_from = None)?;
-            if why.is_empty() {
-                return Ok(format!("Its folder is {}.", bot.folder));
+        if target == bot.folder {
+            if old.is_some() {
+                self.change_bot(id, |record| record.renamed_from = None)?;
             }
-            eprintln!(
-                "[bots] {} (was {old}): its folder {} stays: {why}",
-                bot.name, bot.folder
-            );
-            return Ok(format!("Its folder stays {}: {why}.", bot.folder));
+            return Ok(format!("Its folder is {}.", bot.folder));
         }
         if let Some(chat) = self.turn_in(&bot.folder) {
             return Ok(format!(
@@ -292,17 +418,17 @@ impl AgentControl {
         self.move_folder(&bot, &target, key).await
     }
 
-    /// Moves an idle bot an older Momo made directly in `~/.omp/bots` to `~/.momo/bots/<its folder name>` through the
+    /// Moves an idle bot an older Momo made directly in `~/.omp/bots` to `~/.momo/bots/<slug>` through the
     /// rename's durable intent (`begin_move`, `finish_move`); a sentence on where its folder is, None when it is no such
     /// bot or waits for a turn to end. A move that may never happen (or failed this launch) is logged once and the
     /// folder stays, whole, where it was.
     pub async fn relocate_legacy(&self, id: &str) -> R<Option<String>> {
         let _move = self.bot_moves.write().await;
-        let bot = self.bot_named(id)?;
+        let bot = self.bot_by_id(id)?;
         let Some(root) = self.bots_root.as_deref() else {
             return Ok(None);
         };
-        if bot.moving.is_some() || bot.renamed_from.is_some() {
+        if bot.managed_folder == Some(false) || bot.moving.is_some() || bot.renamed_from.is_some() {
             return Ok(None);
         }
         let Some(target) = crate::paths::legacy_bot_relocation(root, Path::new(&bot.folder)) else {
@@ -312,18 +438,18 @@ impl AgentControl {
         if self.mem().folder_unmoved.contains(&key) {
             return Ok(None);
         }
-        let target = target.to_string_lossy().into_owned();
+        let original = target;
+        let target = root.join(slug(&bot.name)).to_string_lossy().into_owned();
         let legacy = crate::paths::managed_bot_roots(root)
             .into_iter()
             .nth(1)
             .unwrap_or_default();
-        let shared = self.bots().all().iter().any(|other| {
-            other.id != bot.id
-                && (within(&other.folder, &bot.folder)
-                    || within(&bot.folder, &other.folder)
-                    || within(&other.folder, &target)
-                    || within(&target, &other.folder))
-        });
+        let shared = {
+            let bots = self.bots();
+            !bots.can_reconcile()
+                || bot_folders::claimed(&bots, &bot.folder, Some(id))
+                || bot_folders::claimed(&bots, &target, Some(id))
+        };
         let refused = crate::paths::real_bots_root(&legacy)
             .err()
             .or_else(|| unmovable(&legacy, &bot.folder))
@@ -332,7 +458,8 @@ impl AgentControl {
             })
             .or_else(|| crate::paths::make_real_bots_root(root).err())
             .or_else(|| {
-                (std::fs::symlink_metadata(&target).is_ok()
+                (std::fs::symlink_metadata(&original).is_ok()
+                    || std::fs::symlink_metadata(&target).is_ok()
                     || self.bots().of_folder(&target).is_some())
                 .then(|| format!("{target} is taken"))
             });
@@ -357,13 +484,22 @@ impl AgentControl {
             .home
             .iter()
             .chain(&bot.sessions)
+            .chain(&bot.room_chats)
+            .chain(&bot.model_due)
+            .chain(bot.superseded_sessions.values())
             .chain(bot.chat_pins.iter().map(|pin| &pin.path))
-            .chain(bot.superseded_sessions.keys())
+            // Moved stock files also remain addressable as aliases. Only move
+            // predecessors that still have a journal (backend switches can keep one).
+            .chain(bot.superseded_sessions.keys().filter(|old| {
+                !Path::new(old).is_absolute() || Path::new(old).try_exists().unwrap_or(true)
+            }))
             .chain(
                 state
                     .tabs
                     .iter()
-                    .filter(|t| t.device.is_none() && t.cwd == from)
+                    .filter(|t| {
+                        t.device.is_none() && crate::agentctl::runtime::same_bot_cwd(&t.cwd, from)
+                    })
                     .filter_map(|t| t.session_path.as_ref()),
             )
         {
@@ -374,8 +510,116 @@ impl AgentControl {
         sessions
     }
 
+    pub(super) async fn pause_bot_routines(
+        &self,
+        bot: &BotRecord,
+        from: &str,
+        to: Option<&str>,
+    ) -> R<Option<BotChange>> {
+        let Ok(file) = self.bots().schedules_file() else {
+            return Ok(None);
+        };
+        let Some(source) = self.schedule_source(None) else {
+            if file.try_exists().unwrap_or(true) {
+                return fail("This computer's schedules are still opening.");
+            }
+            return Ok(None);
+        };
+        let affected = |path: &str| within(path, from) || to.is_some_and(|next| within(path, next));
+        let mut ids = std::collections::HashSet::new();
+        for mut schedule in source.schedules().await? {
+            let draft = &mut schedule.draft;
+            if affected(&draft.cwd)
+                || draft
+                    .wake_session
+                    .as_deref()
+                    .is_some_and(|session| bot.has_session(session) || bot.is_room_chat(session))
+                || matches!(&draft.results_to, Some(ScheduleResultsTo::Session { session }) if bot.has_session(session) || bot.is_room_chat(session))
+                || watch_path(draft).is_some_and(|path| affected(path))
+            {
+                ids.insert(schedule.id);
+            }
+        }
+        crate::schedules::triggers::pause_bot_sources(&file, ids, to.is_none())
+            .await
+            .map_err(Fail::Tool)
+    }
+
     async fn move_folder(&self, bot: &BotRecord, target: &str, key: String) -> R<String> {
-        let sessions = self.move_sessions(bot, &bot.folder);
+        // Keep worktree restores and session handoffs out of both directories during
+        // preflight and the disk rename. Release before stock moves its own journals,
+        // which also claim their destination through disk::arriving.
+        let Some(source_claim) = crate::disk::Removing::begin(Path::new(&bot.folder)) else {
+            return Ok("Its folder stays in place while it is being restored.".into());
+        };
+        let Some(target_claim) = crate::disk::Removing::begin(Path::new(target)) else {
+            return Ok("Its folder stays in place while the destination is being restored.".into());
+        };
+        let Ok(_tabs) = self.host.claim_bot_folders(&bot.folder, Some(target)).await else {
+            return Ok("Its folder stays in place while another tab uses either folder.".into());
+        };
+        let mut sessions = self.move_sessions(bot, &bot.folder);
+        // An old chat can still point at a missing directory. Do not attach that
+        // conversation (or restart its tab) as part of a different bot's move.
+        let distinct = !within(target, &bot.folder);
+        if distinct
+            && self
+                .host
+                .ask::<()>("bots.folderIdle", serde_json::json!({ "folder": target }))
+                .await
+                .is_err()
+        {
+            return Ok("Its folder stays in place because a tab uses the proposed folder.".into());
+        }
+        for row in self.host.stored(None, None).await? {
+            if row.device.is_some() || row.path.is_empty() {
+                continue;
+            }
+            if !within(&row.cwd, &bot.folder) {
+                if distinct && within(&row.cwd, target) && !sessions.contains(&row.path) {
+                    return Ok(
+                        "Its folder stays in place because another chat uses the proposed folder."
+                            .into(),
+                    );
+                }
+                continue;
+            }
+            if !crate::agentctl::runtime::same_bot_cwd(&row.cwd, &bot.folder)
+                || row
+                    .bot_chat_id
+                    .as_ref()
+                    .is_some_and(|owner| *owner != bot.id)
+            {
+                return Ok("Its folder stays in place because another chat uses it.".into());
+            }
+            if !sessions.contains(&row.path) {
+                sessions.push(row.path);
+            }
+        }
+        if self.bots().all().iter().any(|other| {
+            other.id != bot.id
+                && sessions.iter().any(|session| {
+                    other.has_session(session)
+                        || other.is_room_chat(session)
+                        || other.chat_pins.iter().any(|pin| pin.path == *session)
+                })
+        }) {
+            return Ok("Its folder stays in place because another bot uses a chat.".into());
+        }
+        let routines = match self
+            .pause_bot_routines(bot, &bot.folder, Some(target))
+            .await
+        {
+            Ok(routines) => routines,
+            Err(error) => {
+                return Ok(format!(
+                    "Its folder stays {} for now: {}",
+                    bot.folder,
+                    error.message()
+                ));
+            }
+        };
+        let mut released = false;
         let plan = self
             .host
             .relocate_bot(&bot.folder, target, &sessions, true)
@@ -383,95 +627,165 @@ impl AgentControl {
         let result = match plan {
             Ok(plan) if sessions.iter().all(|s| plan.contains_key(s)) => {
                 if let Err(error) = self.host.release_folder(&bot.folder).await {
+                    if error.has_code(crate::agentctl::bot_folder::PROCESS_HELD) {
+                        self.mem().folder_unmoved.insert(key);
+                    }
                     return Ok(format!(
                         "Its folder stays {} for now: {}",
                         bot.folder,
                         error.message()
                     ));
                 }
+                released = true;
                 self.begin_move(bot, target, plan)
             }
             Ok(_) => fail("The host could not locate every session."),
             Err(error) => Err(error),
         };
+        drop((source_claim, target_claim));
         if let Err(error) = result {
             self.mem().folder_unmoved.insert(key);
+            if released && self.bot_by_id(&bot.id)?.moving.is_none() {
+                self.host
+                    .restart_folder_tabs(
+                        &bot.folder,
+                        &bot.folder,
+                        &bot.folder,
+                        &HashMap::new(),
+                        &HashMap::new(),
+                        false,
+                    )
+                    .await?;
+            }
+            eprintln!(
+                "[bots] {} stays where it is: {}",
+                bot.folder,
+                error.message()
+            );
             return Ok(format!(
                 "Its folder stays {}: {}",
                 bot.folder,
                 error.message()
             ));
         }
-        self.bots_changed();
-        self.finish_or_restore(&bot.id).await
+        self.finish_or_restore(&bot.id, routines.as_ref()).await
     }
 
-    async fn finish_or_restore(&self, id: &str) -> R<String> {
-        let bot = self.bot_named(id)?;
+    async fn finish_or_restore(&self, id: &str, routines: Option<&BotChange>) -> R<String> {
+        let bot = self.bot_by_id(id)?;
         let Some(intent) = bot.moving.clone() else {
             return Ok(format!("Its folder is {}.", bot.folder));
         };
-        let FolderMove { from, to, sessions } = intent;
-        let (reason, restored) =
-            if bot.folder == from && Path::new(&from).is_dir() && !Path::new(&to).exists() {
-                ("An interrupted move was cancelled.".to_owned(), true)
-            } else {
-                let Err(error) = self.finish_move(id).await else {
-                    return Ok(format!("Its folder moved from {from} to {to}."));
-                };
-                // Windows will not rename a folder under an already restarted chat.
-                let _ = self.host.release_folder(&to).await;
-                let restored = std::fs::symlink_metadata(&from)
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                    && Path::new(&to).is_dir()
-                    && rename_folder(&to, &from).is_ok();
-                (error.message(), restored)
+        let FolderMove {
+            from,
+            to,
+            sessions,
+            pending_rename,
+            bindings,
+        } = intent;
+        if !self.permits_move(&bot, &from, &to) {
+            return fail("The saved move no longer belongs to this bot.");
+        }
+        let identity = bot
+            .folder_identity
+            .clone()
+            .or_else(|| directory_identity(Path::new(&bot.folder)).ok())
+            .ok_or_else(|| Fail::Tool("Cannot verify the moving bot's folder.".into()))?;
+        if directory_identity(Path::new(&bot.folder)).as_ref().ok() != Some(&identity) {
+            return fail("The moving bot folder has changed.");
+        }
+        if pending_rename {
+            // Never rebase unrelated preferences, watches or journals toward the original
+            // folder if we stopped before any metadata updates, even if someone has since
+            // created a different directory under the proposed name.
+            self.bots()
+                .change_checked(id, |record| {
+                    if record.folder == from {
+                        record.moving = None;
+                    } else if let Some(intent) = &mut record.moving {
+                        intent.pending_rename = false;
+                    }
+                })
+                .map_err(Fail::Tool)?;
+            if bot.folder == from {
+                self.bots_changed();
+                return Ok(format!("Its folder stays {from}."));
+            }
+        }
+        let reason = if bot.folder == from {
+            "An interrupted move was cancelled.".to_owned()
+        } else {
+            let Err(error) = self.finish_move(id, routines).await else {
+                return Ok(format!("Its folder moved from {from} to {to}."));
             };
-        let folder = if restored { &from } else { &to };
-        self.mem().folder_unmoved.insert(format!("{id}\n{folder}"));
+            if self.host.release_folder(&to).await.is_err()
+                || move_directory(&to, &from, &identity).is_err()
+            {
+                // Keep the launch gate and retry the verified destination next pass.
+                return fail(format!(
+                    "The bot remains at {to} pending recovery: {}",
+                    error.message()
+                ));
+            }
+            self.bots()
+                .change(id, |record| record.folder.clone_from(&from));
+            error.message()
+        };
+        self.mem().folder_unmoved.insert(format!("{id}\n{from}"));
         let mut actual = HashMap::new();
         let mut reverse = HashMap::new();
         let plan = sessions.unwrap_or_default();
         let moved_home = bot.home.as_ref().and_then(|home| plan.get(home)).cloned();
         for (old, new) in plan {
-            if !Path::new(&old).exists() && Path::new(&new).is_file() {
-                let mut file = new.clone();
-                if restored {
-                    match self.host.restore_bot_session(&new, &from).await {
-                        Ok(restored) => file = restored,
-                        Err(error) => {
-                            eprintln!("[bots] session stays at {new}: {}", error.message())
-                        }
-                    }
-                }
-                reverse.insert(new, file.clone());
-                actual.insert(old, file);
-            }
+            let native = crate::schedules::rules::native_session_id(&old);
+            // Stock can keep the same file for a case-only change and still
+            // rewrite its cwd. Restore that header even though the file exists.
+            let file = if native
+                || ((old == new || !Path::new(&old).exists()) && Path::new(&new).is_file())
+            {
+                // A failed journal rollback leaves the intent in place for another pass.
+                self.host.restore_bot_session(&new, &to, &from).await?
+            } else {
+                old.clone()
+            };
+            reverse.insert(new, file.clone());
+            actual.insert(old, file);
         }
-        // Clear the launch gate even if a schedule service or a stock helper became unavailable.
-        self.change_bot(id, |record| {
-            record.folder = folder.clone();
-            Self::map_bot_sessions(record, &actual);
-            record.moving = None;
-        })?;
-        self.rooms().move_threads(id, &actual);
-        if restored {
-            let mut back = bot;
-            back.home = moved_home;
-            back.moving = Some(FolderMove {
-                from: to.clone(),
-                to: from.clone(),
-                sessions: None,
-            });
-            if let Err(error) = self.move_schedules(&back, &to, &from, &reverse).await {
-                eprintln!("[bots] restoring routines: {}", error.message());
-            }
+        let mut back = bot;
+        back.home = moved_home;
+        back.moving = Some(FolderMove {
+            from: to.clone(),
+            to: from.clone(),
+            sessions: None,
+            pending_rename: false,
+            bindings: None,
+        });
+        self.move_schedules(&back, &to, &from, &reverse).await?;
+        self.move_metadata(id, &to, &from, &reverse, bindings.as_deref(), true)?;
+        if let Some(routines) = routines {
+            routines.checkpoint().map_err(Fail::Tool)?;
         }
-        self.host
-            .restart_folder_tabs(&from, &to, folder, &actual, &reverse)
-            .await?;
+        back.folder.clone_from(&from);
+        self.refresh_bot_launch(&back)?;
+        self.bots()
+            .change_checked(id, |record| {
+                record.folder.clone_from(&from);
+                Self::map_bot_sessions(record, &actual);
+                record.moving = None;
+            })
+            .map_err(Fail::Tool)?;
         self.bots_changed();
-        Ok(format!("Its folder stays {folder}: {reason}"))
+        self.host
+            .restart_folder_tabs(
+                &from,
+                &to,
+                &from,
+                &actual,
+                &reverse,
+                bindings.is_some_and(|b| !b.user_mcp.is_empty()),
+            )
+            .await?;
+        Ok(format!("Its folder stays {from}: {reason}"))
     }
 
     /// Saves the intent, renames the directory and points the registry at `to`. A rename that fails (on Windows, a
@@ -483,35 +797,71 @@ impl AgentControl {
         sessions: HashMap<String, String>,
     ) -> R<()> {
         let from = bot.folder.clone();
+        if !self.permits_move(bot, &from, to) {
+            return fail("The bot folder is no longer safe to move.");
+        }
         let intent = FolderMove {
+            pending_rename: true,
+            bindings: self.folder_bindings(&from, to)?,
             sessions: Some(sessions),
             from: from.clone(),
             to: to.to_owned(),
         };
-        if self
-            .bots()
-            .change(&bot.id, |record| record.moving = Some(intent))
-            .is_none()
+        let identity =
+            directory_identity(Path::new(&from)).map_err(|e| Fail::Tool(e.to_string()))?;
+        let mut bots = self.bots();
+        if bots
+            .find(&bot.id)
+            .is_none_or(|now| now.id != bot.id || now.folder != from || now.name != bot.name)
+            || bot
+                .folder_identity
+                .as_ref()
+                .is_some_and(|saved| saved != &identity)
+            || bot_folders::claimed(&bots, &from, Some(&bot.id))
+            || bot_folders::claimed(&bots, to, Some(&bot.id))
         {
-            return fail("That bot is gone.");
+            return fail("The bot's folder changed before the move.");
         }
-        if let Err(error) = rename_folder(&from, to) {
-            self.bots().change(&bot.id, |record| record.moving = None);
+        bots.change_checked(&bot.id, |record| {
+            record.folder_identity = Some(identity.clone());
+            record.moving = Some(intent);
+        })
+        .map_err(Fail::Tool)?;
+        if let Err(error) = move_directory(&from, to, &identity) {
+            if directory_identity(Path::new(&from)).is_ok_and(|actual| actual == identity) {
+                bots.change(&bot.id, |record| record.moving = None);
+            }
             return fail(format!(
                 "Could not move {from} to {to}: {error}. Close what has the folder open."
             ));
         }
-        self.bots()
-            .change(&bot.id, |record| record.folder = to.to_owned());
+        if let Err(error) = bots.change_checked(&bot.id, |record| {
+            record.folder = to.to_owned();
+            if let Some(intent) = &mut record.moving {
+                intent.pending_rename = false;
+            }
+        }) {
+            if move_directory(to, &from, &identity).is_ok() {
+                bots.change(&bot.id, |record| record.moving = None);
+            } else {
+                // The durable intent still covers both names. Keep the live registry on the
+                // verified target while the original name is unavailable.
+                bots.change(&bot.id, |record| record.folder = to.to_owned());
+            }
+            return fail(error);
+        }
         Ok(())
     }
 
     /// Finishes `id`'s move once its folder is at the target: main moves its chats' sessions (an open chat starts again
     /// on its moved file), its routines follow the folder and the sessions, and the intent and the rename record go.
     /// Runs again safely.
-    pub async fn finish_move(&self, id: &str) -> R<()> {
-        let bot = self.bot_named(id)?;
-        let Some(FolderMove { from, to, .. }) = bot.moving.clone() else {
+    async fn finish_move(&self, id: &str, routines: Option<&BotChange>) -> R<()> {
+        let bot = self.bot_by_id(id)?;
+        let Some(FolderMove {
+            from, to, bindings, ..
+        }) = bot.moving.clone()
+        else {
             return Ok(());
         };
         let mut sessions = self.move_sessions(&bot, &from);
@@ -535,13 +885,81 @@ impl AgentControl {
             ));
         }
         self.move_schedules(&bot, &from, &to, &moved).await?;
-        self.change_bot(id, |record| {
-            record.folder = to.clone();
-            Self::map_bot_sessions(record, &moved);
-            record.moving = None;
-            record.renamed_from = None;
-        })?;
-        self.rooms().move_threads(id, &moved);
+        self.move_metadata(id, &from, &to, &moved, bindings.as_deref(), false)?;
+        if let Some(routines) = routines {
+            routines.checkpoint().map_err(Fail::Tool)?;
+        }
+        let mut launch = bot;
+        launch.folder.clone_from(&to);
+        Self::map_folder_references(&mut launch, &from, &to);
+        self.refresh_bot_launch(&launch)?;
+        self.bots()
+            .change_checked(id, |record| {
+                record.folder = to.clone();
+                Self::map_folder_references(record, &from, &to);
+                Self::map_bot_sessions(record, &moved);
+                record.moving = None;
+                record.renamed_from = None;
+            })
+            .map_err(Fail::Tool)?;
+        self.bots_changed();
+        // This is the commit point. A viewer that disconnected while the bot was moving
+        // must not roll back the folder or a backend which has already resumed in it.
+        if let Err(error) = self
+            .host
+            .restart_folder_tabs(
+                &from,
+                &to,
+                &to,
+                &moved,
+                &HashMap::new(),
+                bindings.is_some_and(|b| !b.user_mcp.is_empty()),
+            )
+            .await
+        {
+            eprintln!(
+                "[bots] could not resume a chat in {to}: {}",
+                error.message()
+            );
+        }
+        Ok(())
+    }
+
+    fn move_metadata(
+        &self,
+        id: &str,
+        from: &str,
+        to: &str,
+        moved: &HashMap<String, String>,
+        bindings: Option<&FolderBindings>,
+        restore: bool,
+    ) -> R<()> {
+        self.move_memory_review(id, from, to, moved)?;
+        self.move_layouts(from, to, moved, bindings, restore)?;
+        self.rooms().move_threads(id, moved).map_err(Fail::Tool)?;
+        self.across().move_asked(id, moved).map_err(Fail::Tool)?;
+        for (old, new) in moved {
+            if old == new {
+                continue;
+            }
+            self.promote_local_session(old, new);
+            // The shared promotion path logs failed stores. Do not commit a directory
+            // change while any local durable address still points at the old journal.
+            let held = self
+                .items()
+                .still_addresses(old)
+                .map_err(|e| Fail::Tool(e.to_string()))?;
+            if held
+                || self.bots().all().iter().any(|owner| {
+                    owner
+                        .workers
+                        .iter()
+                        .any(|worker| worker.device.is_none() && worker.session == *old)
+                })
+            {
+                return fail("A worker or work item still uses the previous bot chat.");
+            }
+        }
         Ok(())
     }
 
@@ -561,7 +979,8 @@ impl AgentControl {
                     .as_deref()
                     .is_some_and(|session| moved.contains_key(session));
                 let reports = matches!(&draft.results_to, Some(ScheduleResultsTo::Session { session }) if moved.contains_key(session));
-                if !(wakes || reports || within(&draft.cwd, from)) {
+                let watches = watch_path(&mut draft.clone()).is_some_and(|path| within(path, from));
+                if !(wakes || reports || watches || within(&draft.cwd, from)) {
                     continue;
                 }
                 if schedule.needs_host_activation {
@@ -592,6 +1011,9 @@ impl AgentControl {
                 source
                     .update(&schedule.id, |mut draft| {
                         draft.cwd = rebased(&draft.cwd, from, to);
+                        if let Some(path) = watch_path(&mut draft) {
+                            *path = rebased(path, from, to);
+                        }
                         draft.wake_session = draft.wake_session.as_deref().map(map);
                         if let Some(ScheduleResultsTo::Session { session }) = &mut draft.results_to
                         {
@@ -605,14 +1027,40 @@ impl AgentControl {
         Ok(())
     }
 
+    fn map_folder_references(record: &mut BotRecord, from: &str, to: &str) {
+        if let Some(handle) = &mut record.home_handle {
+            handle.cwd = Some(to.into());
+        }
+        for project in &mut record.skill_projects {
+            *project = rebased(project, from, to);
+        }
+        for worker in record.workers.iter_mut().filter(|w| w.device.is_none()) {
+            worker.cwd = rebased(&worker.cwd, from, to);
+        }
+    }
+
     fn map_bot_sessions(record: &mut BotRecord, moved: &HashMap<String, String>) {
         let map = |path: &str| moved.get(path).cloned().unwrap_or_else(|| path.to_owned());
         record.home = record.home.as_deref().map(map);
+        if let Some(peer) = record.peer_create.as_mut() {
+            peer.session_id = peer.session_id.as_deref().map(map);
+        }
         record.superseded_sessions = std::mem::take(&mut record.superseded_sessions)
             .into_iter()
             .map(|(old, current)| (map(&old), map(&current)))
             .filter(|(old, current)| old != current)
             .collect();
+        // Viewers cache closed tabs independently. Publish the checked stock path
+        // mapping through the same authoritative alias table as a backend handoff.
+        for (old, new) in moved {
+            if old != new
+                && (record.has_session(old)
+                    || record.is_room_chat(old)
+                    || record.home.as_ref() == Some(new))
+            {
+                record.superseded_sessions.insert(old.clone(), new.clone());
+            }
+        }
         let room_chats = record.room_chats.iter_mut().chain(&mut record.model_due);
         for session in record.sessions.iter_mut().chain(room_chats) {
             *session = map(session.as_str());
@@ -624,6 +1072,9 @@ impl AgentControl {
         }
         for worker in &mut record.workers {
             worker.opened_by_session = worker.opened_by_session.as_deref().map(map);
+            if worker.device.is_none() {
+                worker.session = map(&worker.session);
+            }
         }
     }
 
@@ -634,7 +1085,20 @@ impl AgentControl {
             .bots()
             .all()
             .iter()
-            .filter(|bot| bot.renamed_from.is_some() || bot.moving.is_some())
+            .filter(|bot| {
+                bot.renamed_from.is_some()
+                    || bot.moving.is_some()
+                    || (bot.managed_folder != Some(false)
+                        && self.bots_root.as_ref().is_some_and(|root| {
+                            let path = Path::new(&bot.folder);
+                            path.parent().is_some_and(|parent| {
+                                crate::paths::holds(root, parent)
+                                    && crate::paths::holds(parent, root)
+                            }) && path
+                                .file_name()
+                                .is_some_and(|leaf| leaf != slug(&bot.name).as_str())
+                        }))
+            })
             .cloned()
             .collect();
         for bot in owed {
@@ -677,6 +1141,57 @@ impl AgentControl {
             let Some(FolderMove { from, to, .. }) = bot.moving.clone() else {
                 continue;
             };
+            if !self.permits_move(&bot, &from, &to) {
+                eprintln!("[bots] ignored unsafe move for {}", bot.id);
+                continue;
+            }
+            if let Some(identity) = &bot.folder_identity {
+                if let Some(temp) = intermediate(&from, &to, identity)
+                    && directory_identity(&temp).as_ref().ok() == Some(identity)
+                    && let Err(error) = move_directory(&temp.to_string_lossy(), &from, identity)
+                {
+                    eprintln!(
+                        "[bots] kept interrupted folder move at {}: {error}",
+                        temp.display()
+                    );
+                    continue;
+                }
+                let matches = |path: &str| {
+                    directory_identity(Path::new(path)).as_ref().ok() == Some(identity)
+                };
+                if matches(&to) && matches(&from) {
+                    let target = Path::new(&to);
+                    let has_target_name = target
+                        .parent()
+                        .and_then(|parent| std::fs::read_dir(parent).ok())
+                        .is_some_and(|mut entries| {
+                            entries.any(|entry| {
+                                entry.is_ok_and(|entry| {
+                                    nfc(&entry.file_name().to_string_lossy())
+                                        == nfc(&target
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy())
+                                })
+                            })
+                        });
+                    self.bots().change(&bot.id, |record| {
+                        record.folder = if has_target_name { to } else { from }
+                    });
+                    continue;
+                }
+                if matches(&to) || matches(&from) {
+                    self.bots().change(&bot.id, |record| {
+                        record.folder = if matches(&to) { to } else { from }
+                    });
+                    continue;
+                }
+                eprintln!(
+                    "[bots] neither folder of the interrupted move matches {}",
+                    bot.id
+                );
+                continue;
+            }
             match (Path::new(&from).exists(), Path::new(&to).exists()) {
                 (false, true) => {
                     self.bots().change(&bot.id, |record| record.folder = to);
@@ -732,7 +1247,24 @@ mod tests {
 
     #[test]
     fn a_path_rebases_only_inside_its_folder() {
-        assert_eq!(rebased("/b/ada/x", "/b/ada", "/b/bea"), "/b/bea/x");
+        assert_eq!(
+            Path::new(&rebased("/b/ada/x", "/b/ada", "/b/bea")),
+            Path::new("/b/bea/x")
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            rebased("/private/var/b/모모/SKILL.md", "/var/b/모모", "/var/b/New"),
+            "/var/b/New/SKILL.md"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            Path::new(&rebased(
+                r"\\?\C:\Users\Person\.momo\bots\MOMO\file",
+                r"c:\users\person\.momo\bots\momo",
+                r"C:\Users\Person\.momo\bots\New"
+            )),
+            Path::new(r"C:\Users\Person\.momo\bots\New\file")
+        );
         assert_eq!(rebased("/b/ada", "/b/ada", "/b/bea"), "/b/bea");
         assert_eq!(rebased("/b/adam", "/b/ada", "/b/bea"), "/b/adam");
     }

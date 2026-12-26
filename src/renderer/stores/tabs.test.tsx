@@ -5301,7 +5301,7 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 	});
 
 	it("deleting a bot via useBotsStore prunes its open tab and cleans workspaceLastUsed", async () => {
-		const botFolder = "/home/u/.omp/bots/qa-temp-bot";
+		const botFolder = "/home/u/.momo/bots/qa-temp-bot";
 		useBotsStore.setState({
 			live: true,
 			state: {
@@ -5343,12 +5343,55 @@ describe("bot deletion tab pruning and close deadlock guards (P1-2 / P1-3)", () 
 		omp.tabs.close.mockResolvedValue(true);
 		omp.tabs.list.mockResolvedValue([tabInfo("t-main", "/work/app")]);
 
-		const expected = { chats: 1, workers: 0, kept: 0, digest: "d" };
+		const expected = { chats: 1, workers: 0, kept: 0, digest: "d", deleteFolder: botFolder };
 		await useBotsStore.getState().command({ action: "delete", id: "qa-temp-bot", expected });
 
 		expect(botsCommand).toHaveBeenCalledWith({ action: "delete", id: "qa-temp-bot", expected });
 		expect(useTabsStore.getState().tabs.map(t => t.id)).toEqual(["t-main"]);
 		expect(useSidebarPrefs.getState().workspaceLastUsed).toEqual({ "/work/app": 1_700_000_000_500 });
+	});
+
+	it("uses the paired computer's UNC rules when retiring its bot chats", async () => {
+		const device = "desktop";
+		const remote = vi.spyOn(useRemoteStore, "getState").mockReturnValue({
+			...useRemoteStore.getState(),
+			state: {
+				...useRemoteStore.getState().state!,
+				hosts: [{ deviceId: device, name: "Desk", state: "online", platform: "win32" }],
+			},
+		});
+		onTestFinished(() => remote.mockRestore());
+		const local = { sessionPath: "//host/share/Bot/home.jsonl", cwd: "/bots/Bot", kind: "chat" as const };
+		useTabsStore.setState({ closedTabs: [local, { ...local, device }] });
+		const bot = { id: "same", folder: local.cwd };
+		useBotsStore.setState({ live: true, state: { bots: [bot, { ...bot, device }] as never, items: [] } });
+		useSidebarPrefs.setState({ workspaceLastUsed: { [local.cwd]: 42 } });
+		(window as unknown as { omp: Record<string, unknown> }).omp.bots = {
+			command: vi.fn(async () => ({ deleted: [{ path: String.raw`\\host\share\bot\home.jsonl` }] })),
+		};
+		await useBotsStore.getState().command({
+			action: "delete",
+			id: bot.id,
+			device,
+			expected: { chats: 1, workers: 0, kept: 0, digest: "d", deleteFolder: bot.folder },
+		});
+		expect(useSidebarPrefs.getState().workspaceLastUsed).toEqual({ [local.cwd]: 42 });
+		expect(useTabsStore.getState().closedTabs).toEqual([local]);
+	});
+
+	it("leaves a custom project's sidebar entry in place when deleting its bot", async () => {
+		const folder = "/work/project";
+		useBotsStore.setState({ live: true, state: { bots: [{ id: "project", folder } as never], items: [] } });
+		useSidebarPrefs.setState({ workspaceLastUsed: { [folder]: 42 } });
+		(window as unknown as { omp: Record<string, unknown> }).omp.bots = {
+			command: vi.fn(async () => ({ bots: [], rooms: [], deleted: [] })),
+		};
+		await useBotsStore.getState().command({
+			action: "delete",
+			id: "project",
+			expected: { chats: 0, workers: 0, kept: 0, digest: "d" },
+		});
+		expect(useSidebarPrefs.getState().workspaceLastUsed[folder]).toBe(42);
 	});
 
 	it("opens the Files panel when unsaved edits hold a tab close so the discard dialog never deadlocks invisibly", async () => {

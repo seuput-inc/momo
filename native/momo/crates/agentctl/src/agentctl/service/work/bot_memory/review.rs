@@ -284,10 +284,14 @@ struct Snapshot {
     modified: Option<Stamp>,
 }
 
+fn review_file(profile: &Path, bot: &BotRecord, folder: &str) -> PathBuf {
+    let id = fingerprint(&format!("{}\0{}\0{folder}", bot.id, bot.created_at));
+    profile.join(format!("memory-review-{id}.json"))
+}
+
 impl Snapshot {
     fn read(profile: &Path, bot: &BotRecord) -> R<Self> {
-        let id = fingerprint(&format!("{}\0{}\0{}", bot.id, bot.created_at, bot.folder));
-        let path = profile.join(format!("memory-review-{id}.json"));
+        let path = review_file(profile, bot, &bot.folder);
         let before = Review::load(&path)?;
         let folder = Path::new(&bot.folder);
         let modified = stamp(&inside(folder, MEMORY_FILE)?).map_err(unavailable)?;
@@ -366,6 +370,63 @@ fn tombstoned(profile: &Path, row: &StoredSession) -> R<bool> {
 }
 
 impl AgentControl {
+    /// The folder and stock journal path are part of the review's scope. Carry
+    /// fingerprints only through a verified move of the same bot and the same tree.
+    pub(in crate::agentctl::service::work) fn move_memory_review(
+        &self,
+        id: &str,
+        from: &str,
+        to: &str,
+        sessions: &HashMap<String, String>,
+    ) -> R<()> {
+        let (old, new) = {
+            let bots = self.bots();
+            let Some(profile) = bots.profile() else {
+                return Ok(());
+            };
+            let bot = bots.find(id).ok_or_else(|| unavailable("Missing bot"))?;
+            (
+                review_file(profile, bot, from),
+                review_file(profile, bot, to),
+            )
+        };
+        let _queue = self.memory_queue.relock();
+        if waiting_content(&old).is_some() || waiting_content(&new).is_some() {
+            return fail("The memory review is still being saved.");
+        }
+        if stamp(&old).map_err(unavailable)?.is_some() {
+            if stamp(&new).map_err(unavailable)?.is_some() {
+                // Never merge evidence or replace a review from an earlier installation.
+                return Ok(());
+            }
+            crate::sys::move_launcher_exclusive(&old, &new).map_err(unavailable)?;
+        }
+        let Some(bytes) = bytes(&new)? else {
+            return Ok(());
+        };
+        // An unreadable cache cannot confer ownership of a memory line. Leave it
+        // untouched for the ordinary review reader, including during a rollback.
+        let Ok(mut review) = serde_json::from_slice::<Review>(&bytes) else {
+            return Ok(());
+        };
+        let mut changed = false;
+        for (from, to) in sessions {
+            if from != to
+                && let Some(position) = review.chats.remove(&fingerprint(from))
+            {
+                review.chats.entry(fingerprint(to)).or_insert(position);
+                changed = true;
+            }
+        }
+        if changed {
+            let data = serde_json::to_vec(&review).map_err(unavailable)?;
+            crate::disk::saves::SAVES
+                .commit(&new, &data, 0o600)
+                .map_err(|error| unavailable(error.message))?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn review_memory(&self, bot: &BotRecord, chats: &[&ControlTab]) {
         let Some(caller) = chats.iter().copied().find(|t| {
             !t.hidden
@@ -400,7 +461,9 @@ impl AgentControl {
             return;
         };
         for row in rows {
-            if row.cwd != bot.folder || row.bot_chat_id.as_ref() != Some(&bot.id) {
+            if !crate::agentctl::runtime::same_bot_cwd(&row.cwd, &bot.folder)
+                || row.bot_chat_id.as_ref() != Some(&bot.id)
+            {
                 continue;
             }
             if let Err(error) = self.review_one(&profile, bot, &row).await {
@@ -507,7 +570,7 @@ impl AgentControl {
                     .any(|other| other.id != bot.id && other.has_session(session))
                 && !state.tabs.iter().any(|t| {
                     t.device.is_none()
-                        && t.cwd == bot.folder
+                        && crate::agentctl::runtime::same_bot_cwd(&t.cwd, &bot.folder)
                         && (t.busy || t.hidden && t.session_path.as_deref() == Some(session))
                 })
                 && state.deleted_at_path(session, None).is_none()

@@ -32,7 +32,7 @@ async fn skill_scope_version_history_and_outcomes_survive_reopening() {
     let mut project = create();
     project["scope"] = json!("project");
     call(&control, project).await;
-    let folder = root.0.join("ada");
+    let folder = root.0.join("Ada");
     let path = folder.join("skills/release-check/SKILL.md");
     let original = fs::read_to_string(&path).unwrap();
     assert!(!folder.join(".omp").exists());
@@ -121,7 +121,7 @@ async fn skill_outcome_replay_is_counted_once_and_pruning_never_deletes() {
     let view = call(&control, json!({"action":"view","name":NAME})).await;
     assert_eq!(view["uses"], 5);
     assert_eq!(view["trigger"], "prune");
-    let path = root.0.join("ada/skills/release-check/SKILL.md");
+    let path = root.0.join("Ada/skills/release-check/SKILL.md");
     fs::write(&path, "# External edit").unwrap();
     let view = call(&control, json!({"action":"view","name":NAME})).await;
     assert_eq!(view["version"], 2);
@@ -171,7 +171,7 @@ async fn skill_rejects_invalid_paths_linked_directories_and_files() {
     assert!(control.run("bot1", TOOL, malformed, None).await.is_error);
     let outside = root.0.join("outside");
     fs::create_dir_all(&outside).unwrap();
-    let folder = root.0.join("ada");
+    let folder = root.0.join("Ada");
     let linked = folder.join(".momo");
     if crate::fs::disk::test_symlink(&outside, &linked) {
         let mut project = create();
@@ -274,7 +274,7 @@ async fn skill_candidates_use_completed_steps_owner_corrections_and_repeated_wor
                 .as_str()
                 .is_some_and(|s| s.contains("owner correction") && s.contains("patch"))
     }));
-    assert!(!root.0.join("ada/skills").exists());
+    assert!(!root.0.join("Ada/skills").exists());
 }
 
 fn next_session(control: &AgentControl, revision: u64) -> ControlTab {
@@ -455,7 +455,7 @@ async fn learning_manages_only_local_bot_skills_with_revision_and_path_checks() 
     let (control, _, id) = ada(&root, Mails::default(), approve).await;
     let request = |op: Value| json!({"action":"learning","id":id,"device":null,"request":op});
     let list = || control.bots_command(request(json!({"op":"skills"})));
-    let dir = root.0.join("ada/skills");
+    let dir = root.0.join("Ada/skills");
     fs::create_dir_all(dir.join("manual")).unwrap();
     fs::write(dir.join("manual/SKILL.md"), "# Manual").unwrap();
     call(&control, create()).await;
@@ -576,7 +576,7 @@ async fn learning_shows_masked_recent_facts_and_curates_on_the_bot_host() {
     assert_eq!(tidied["count"], 3);
     assert_eq!(tidied["archived"], 1);
     assert!(
-        fs::read_to_string(root.0.join("ada/memory/archive.md"))
+        fs::read_to_string(root.0.join("Ada/memory/archive.md"))
             .unwrap()
             .contains("2026-01-03 repeated")
     );
@@ -596,7 +596,7 @@ async fn learning_shows_masked_recent_facts_and_curates_on_the_bot_host() {
 async fn hub_checks_target_scan_digest_danger_and_rollback_before_writing() {
     let root = Scratch::new();
     let (control, _, id) = ada(&root, Mails::default(), approve).await;
-    let folder = root.0.join("ada");
+    let folder = root.0.join("Ada");
     let source = folder.join("SKILL.md");
     let skill = |body: &str| {
         format!(
@@ -654,7 +654,7 @@ async fn hub_checks_target_scan_digest_danger_and_rollback_before_writing() {
 async fn skills_agent_catalog_scan_and_install_require_reviewed_bytes() {
     let root = Scratch::new();
     let (control, _, _) = ada(&root, Mails::default(), approve).await;
-    let folder = root.0.join("ada");
+    let folder = root.0.join("Ada");
     let source = folder.join("SKILL.md");
     let content = "---\nname: check\ndescription: Check output\n---\nRun tests.";
     fs::write(&source, content).unwrap();
@@ -871,7 +871,7 @@ async fn routing_golden_project_skills_and_session_disclosure() {
         "tab-session-verify",
         "stock-lane-verify",
     ] {
-        let folder = root.0.join("ada/.momo/skills").join(name);
+        let folder = root.0.join("Ada/.momo/skills").join(name);
         fs::create_dir_all(&folder).unwrap();
         fs::copy(project.join(name).join("SKILL.md"), folder.join("SKILL.md")).unwrap();
     }
@@ -1246,7 +1246,7 @@ async fn capabilities_explicit_find_discovers_and_reuses_an_admitted_tool() {
             .await
             .is_empty()
     );
-    assert!(!root.0.join("ada/launches").exists());
+    assert!(!root.0.join("Ada/launches").exists());
 }
 
 #[cfg(unix)]
@@ -1291,7 +1291,7 @@ async fn capabilities_registered_bot_cannot_start_a_masked_server() {
     service::test_unregister(port);
     assert_eq!(scope, Some(None));
     assert!(hits.iter().any(|c| c.name == "mcp__lookup__allowedlookup"));
-    assert!(!root.0.join("ada/unsafe-started").exists());
+    assert!(!root.0.join("Ada/unsafe-started").exists());
     assert!(!json!(hits).to_string().contains("FAKE_ONLY"));
     assert!(!hits.iter().any(|c| c.name.contains("write_file")));
 }
@@ -1591,7 +1591,7 @@ async fn patch_regression(full: bool) {
         "reason":"cache miss","workaround":"Refresh cache."}),
     )
     .await;
-    let path = root.0.join("ada/.momo/skills/release-check/SKILL.md");
+    let path = root.0.join("Ada/.momo/skills/release-check/SKILL.md");
     let patched = fs::read(&path).unwrap();
     for i in 3..=4 {
         reporting_with_policy(&control, i, full);
@@ -2035,7 +2035,7 @@ async fn worker_bindings_exclude_manual_only_skills() {
     for flag in ["true # manual only", "True", "TRUE", "true"] {
         let root = Scratch::new();
         let (control, _, _) = ada(&root, Mails::default(), approve).await;
-        let dir = root.0.join("ada/skills/manual-only");
+        let dir = root.0.join("Ada/skills/manual-only");
         fs::create_dir_all(&dir).unwrap();
         let text = format!(
             "---\ndescription: Manual\ndisable-model-invocation: {flag}\n---\nPrivate instructions"
@@ -2794,7 +2794,7 @@ async fn skill_ledger_resumes_after_item_commit_and_expires_before_patching() {
             })
             .unwrap();
         assert_eq!(inventory().await.unwrap()["skills"][0]["evidence"], "stale");
-        let path = root.0.join("ada/skills/release-check/SKILL.md");
+        let path = root.0.join("Ada/skills/release-check/SKILL.md");
         let before = fs::read(&path).unwrap();
         let patch =
             json!({"action":"patch","name":NAME,"version":1,"reason":"test","workaround":"Retry."});
@@ -2812,7 +2812,7 @@ async fn patch_rechecks_manual_edits_mtime_deleted_skills_and_session_before_pub
     use std::time::{Duration, UNIX_EPOCH};
     for change in ["manual", "mtime", "delete", "session", "project"] {
         let root = Scratch::new();
-        let dir = root.0.join("ada");
+        let dir = root.0.join("Ada");
         let path = dir.join(".momo/skills/release-check/SKILL.md");
         let other = root.0.join("other");
         fs::create_dir(&other).unwrap();

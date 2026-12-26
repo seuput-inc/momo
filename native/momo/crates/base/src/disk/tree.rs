@@ -81,7 +81,7 @@ pub fn remove(target: &Path, retries: bool, scope: &Scope) -> Result<(), Fault> 
             Err(Removal::Failed(error, syscall, path)) => {
                 let transient = matches!(
                     crate::fs::error::uv_code(&error),
-                    "EBUSY" | "EMFILE" | "ENFILE" | "ENOTEMPTY" | "EPERM"
+                    "EBUSY" | "EMFILE" | "ENFILE" | "ENOTEMPTY" | "EPERM" | "EACCES"
                 );
                 if !retries || !transient || attempt == 3 {
                     return Err(fault(&error, syscall, &path));
@@ -104,7 +104,7 @@ fn remove_tree(target: &Path, scope: &Scope) -> Result<(), Removal> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(Removal::Failed(error, "lstat", target.to_owned())),
     };
-    if meta.is_dir() {
+    if meta.is_dir() && !crate::fs::disk::linked(&meta) {
         let entries = fs::read_dir(target)
             .map_err(|error| Removal::Failed(error, "scandir", target.to_owned()))?;
         for entry in entries {
@@ -148,7 +148,9 @@ pub fn unlink(target: &Path, meta: &fs::Metadata) -> io::Result<()> {
     }
     match fs::remove_file(target) {
         Err(error)
-            if error.kind() == io::ErrorKind::PermissionDenied && meta.permissions().readonly() =>
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && meta.permissions().readonly()
+                && !crate::fs::disk::linked(meta) =>
         {
             let mut permissions = meta.permissions();
             permissions.set_readonly(false);

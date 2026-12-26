@@ -2245,7 +2245,7 @@ describe("the panel beside a bot chat", () => {
 		Reflect.set(Reflect.get(globalThis.window, "omp").bots, "file", file);
 		await mountPanel();
 		await click('[data-bot-identity="soul"] button');
-		expect(file).toHaveBeenCalledWith({ id: bot.id, file: "SOUL.md" });
+		expect(file).toHaveBeenCalledWith({ id: bot.id, device: null, file: "SOUL.md" });
 		expect(useUiStore.getState().panelTab).toBe("bot-settings");
 		expect(globalThis.document.querySelector("[data-inspector-bot-view] [data-bot-file]")).not.toBeNull();
 	});
@@ -2554,9 +2554,9 @@ it("edits either axis of a legacy face in bot settings without overwriting the o
 		),
 	);
 	await click('[data-avatar-shape="cat"]');
-	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, avatarShape: "cat" });
+	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, device: null, avatarShape: "cat" });
 	await click('[data-avatar-color="mint"]');
-	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, avatarColor: "mint" });
+	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, device: null, avatarColor: "mint" });
 });
 
 function HomeTitle() {

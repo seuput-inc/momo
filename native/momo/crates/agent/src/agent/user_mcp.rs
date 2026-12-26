@@ -2,6 +2,8 @@
 //! user's entry. Secrets stay on the host and tokens are bound to the exact URL.
 //! Other clients' configuration is available only via explicit Settings imports.
 
+pub mod config;
+
 use crate::relock::Relock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -857,6 +859,7 @@ pub fn native_directory(dir: &Path) -> bool {
         && match fs::symlink_metadata(dir) {
             Ok(m) => {
                 m.is_dir()
+                    && !crate::fs::disk::linked(&m)
                     && dir.canonicalize().is_ok_and(|p| {
                         !p.components()
                             .any(|c| c.as_os_str().eq_ignore_ascii_case(".omp"))

@@ -398,6 +398,13 @@ impl LocalLane {
         answer.await.unwrap_or(false)
     }
 
+    /// Wait for the native lane's checkpoint and backend stop before changing its cwd.
+    pub async fn sleep_native(&self, id: &str, seq: u64) -> bool {
+        let (reply, answer) = oneshot::channel();
+        self.enqueue(id, seq, Command::Sleep(reply));
+        matches!(answer.await, Ok(Ok(())))
+    }
+
     /// Once the omp this lane stopped has exited; false when that cannot be confirmed.
     pub async fn when_exited(&self, id: &str, seq: u64) -> bool {
         let (reply, answer) = oneshot::channel();
@@ -1257,6 +1264,10 @@ pub fn register_test_command_lane_shared(
                 // Only a test that says so reads the lane's own starts and stops.
                 Msg::Seq(_, command) if state.as_ref().is_some_and(|s| s["lifecycle"] == true) => {
                     let row = match command {
+                        Command::Sleep(reply) => {
+                            let _ = reply.send(Ok(()));
+                            serde_json::json!({"lifecycle":"checkpoint"})
+                        }
                         Command::SleepStock { spawn, reply } => {
                             let _ = reply.send(true);
                             serde_json::json!({"lifecycle":"sleep","spawn":spawn})

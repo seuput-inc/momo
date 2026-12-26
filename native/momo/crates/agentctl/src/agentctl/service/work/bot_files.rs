@@ -53,11 +53,9 @@ pub(super) fn no_follow(options: &mut std::fs::OpenOptions) -> &mut std::fs::Ope
     options
 }
 
-/// Makes `rel` (`/`-separated) inside `folder` with `text` unless something is already there. Each folder on the way
-/// is made one at a time and must be a real one (no link or junction) inside the folder's real place, and the file is
-/// made new, so an existing file, or a link where it would go, is kept as it is and nothing is written through it.
-fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
-    use std::io::Write;
+/// Only create *below* an existing bot folder, one directory at a time. Even a late
+/// journal entry must never recreate a retired folder or follow a link or junction.
+pub(super) fn prepare_file(folder: &Path, rel: &str) -> R<PathBuf> {
     let outside = || {
         fail(format!(
             "{rel} goes through a link; Momo writes no file outside the bot's folder."
@@ -74,6 +72,12 @@ fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
         Err(error) => return fail(format!("Could not read {}: {error}", folder.display())),
     };
     let parts: Vec<&str> = rel.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| matches!(*part, "" | "." | "..") || part.contains(['\\', ':']))
+    {
+        return outside();
+    }
     let (name, dirs) = parts.split_last().expect("a file name");
     let mut at = folder.to_path_buf();
     for part in dirs {
@@ -91,7 +95,13 @@ fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
     if !std::fs::canonicalize(&at).is_ok_and(|place| place.starts_with(&real)) {
         return outside();
     }
-    let path = at.join(name);
+    Ok(at.join(name))
+}
+
+/// Seeding never overwrites an existing file (including a link at the final name).
+fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
+    use std::io::Write;
+    let path = prepare_file(folder, rel)?;
     let made = no_follow(std::fs::OpenOptions::new().write(true).create_new(true)).open(&path);
     match made {
         Ok(mut file) => file

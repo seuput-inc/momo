@@ -860,6 +860,23 @@ fn a_desktop_lane_answers_turn_admission_while_the_hub_is_busy() {
     });
 }
 
+/// Called under the pool borrow. A folder move reserves its own restart after
+/// rebinding the tab. Other requests first check the folder claim in desktop_ask.
+fn reserve_start(pool: &mut Pool, tab: &str) -> R<u64> {
+    let desktop = pool.desktop.as_mut().ok_or_else(no_desktop)?;
+    let seq = desktop
+        .next
+        .get_mut(tab)
+        .ok_or_else(|| Fault::new("tab_closed", "No local lane"))?;
+    let value = *seq;
+    *seq += 1;
+    if let Some(entry) = pool.entry_mut(tab) {
+        entry.status = "starting".into();
+        entry.local_status = Some(json!({"status":"starting"}));
+    }
+    Ok(value)
+}
+
 pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value>> {
     let q = q.to_owned();
     Box::pin(async move {
@@ -937,19 +954,16 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                 let lane = item["lane"].as_str().map(str::to_owned)
                     .or_else(||pool.entry_any(tab).and_then(|entry| entry.page.lane.clone()))
                     .unwrap_or_else(||tab.to_owned());
-                let desktop = pool.desktop.as_mut().ok_or_else(no_desktop)?;
                 if q == "dispose" {
-                    let seq = desktop.next.remove(tab);
+                    let seq = pool.desktop.as_mut().ok_or_else(no_desktop)?.next.remove(tab);
                     return Ok(json!({"lane":lane,"seq":seq,"stdinGraceMs":2000}));
                 }
-                let seq = desktop.next.get_mut(tab).ok_or_else(|| Fault::new("tab_closed", "No local lane"))?;
-                let value = *seq;
-                *seq += 1;
-                if let Some(entry) = pool.entry_mut(tab) {
-                    entry.status = "starting".into();
-                    entry.local_status = Some(json!({"status":"starting"}));
+                if let Some(cwd) = pool.entry(tab).and_then(|e| e.cwd.as_deref())
+                    && pool.desktop.as_ref().is_some_and(|d| d.removing.moving_bot(cwd))
+                {
+                    return Err(Fault::new("bot_folder", "The bot folder is moving. Try again shortly."));
                 }
-                Ok(json!(value))
+                reserve_start(pool, tab).map(Value::from)
             }),
             "onWindowTabsChanged" => {
                 if let Some(win) = item["win"].as_i64().filter(|w| *w < 0) {

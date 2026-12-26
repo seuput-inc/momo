@@ -231,7 +231,7 @@ pub(super) fn rebind_children(
 /// the saved layouts, as with a provider naming a pending id (`register_session_file_of`). Left on the old id, a
 /// relaunch found no tab holding it, so the bot's worker had no opener: its `momo_report` was refused, its done mail
 /// never woke the bot and `momo_sessions {mine}` left it out.
-async fn move_children(ctx: &Ctx, tab: &str, old: &str, new: &str) -> R<()> {
+pub(super) async fn move_children(ctx: &Ctx, tab: &str, old: &str, new: &str) -> R<()> {
     if old == new {
         return Ok(());
     }

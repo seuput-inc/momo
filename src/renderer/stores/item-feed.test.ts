@@ -856,3 +856,35 @@ describe("stale completed items never stick open across reconnects, missed pushe
 		expect(peerCalls.at(-1)).toEqual(["macmini", { protocol: 2, action: "itemsFeed" }]);
 	});
 });
+
+it("follows a moved bot's confirmed closed chats only on their own device", async () => {
+	const f = fixture();
+	const old = "/sessions/old/chat.jsonl";
+	const moved = "/sessions/new/chat.jsonl";
+	const native = "thread_current";
+	const folder = "/bots/Courier";
+	const local = { ...bot, folder: "/bots/모모-2", home: old, sessions: [old, native] };
+	f.itemsV2.mockResolvedValueOnce({ ...seed([]), bots: [local] });
+	const { ensureBots } = await import("./bots");
+	const { useTabsStore } = await import("./tabs");
+	ensureBots();
+	await settleFeed();
+	const chat = { kind: "chat" as const, cwd: local.folder.normalize("NFD"), sessionPath: old };
+	const peer = { ...chat, device: "peer" };
+	const project = { ...chat, sessionPath: "/sessions/unrelated" };
+	const handle = { cwd: local.folder, nativeId: native, accountId: "a" };
+	const other = { ...chat, sessionPath: native, resumeHandle: handle };
+	useTabsStore.setState({ closedTabs: [chat, peer, project, other] });
+	f.itemsV2.mockResolvedValueOnce({
+		...seed([], "local.2"),
+		bots: [{ ...local, folder, home: moved, sessions: [moved, native], sessionAliases: { [old]: moved } }],
+	});
+	f.change(null, true);
+	await settleFeed();
+	expect(useTabsStore.getState().closedTabs).toEqual([
+		{ ...chat, cwd: folder, sessionPath: moved },
+		peer,
+		project,
+		{ ...other, cwd: folder, resumeHandle: { ...handle, cwd: folder } },
+	]);
+});

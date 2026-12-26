@@ -259,22 +259,39 @@ fn closing_line(item: &ItemRecord, at: &str) -> String {
     )
 }
 
-/// Append only after the item's transaction commits, without holding its store lock.
-fn journal_line(folder: &Path, line: &str, at: &str) {
-    let month = &at[..at.len().min(7)];
-    let dir = folder.join("memory").join("journal");
-    let written = std::fs::create_dir_all(&dir).and_then(|()| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(format!("{month}.md")))
-            .and_then(|mut file| file.write_all(line.as_bytes()))
-    });
-    if let Err(error) = written {
-        eprintln!(
-            "[items] journal line not written in {}: {error}",
-            dir.display()
-        );
+impl AgentControl {
+    /// Called with a bot lifecycle read guard after releasing the item store. Worker
+    /// retirement can outlive a rename or deletion. Resolve the id again, never its name.
+    pub(super) fn journal_line(&self, id: &str, line: &str, at: &str) {
+        use super::bot_files;
+        let Ok(bot) = self.bot_by_id(id) else {
+            return;
+        };
+        let folder = Path::new(&bot.folder);
+        if bot.moving.is_some()
+            || bot.folder_identity.as_ref().is_some_and(|identity| {
+                crate::fs::disk::directory_identity(folder).as_ref().ok() != Some(identity)
+            })
+        {
+            eprintln!("[items] journal line not written for unavailable bot folder {id}");
+            return;
+        }
+        let month = &at[..at.len().min(7)];
+        let rel = format!("memory/journal/{month}.md");
+        let written = bot_files::prepare_file(folder, &rel)
+            .and_then(|_| bot_files::inside(folder, &rel))
+            .and_then(|path| {
+                bot_files::no_follow(std::fs::OpenOptions::new().create(true).append(true))
+                    .open(path)
+                    .and_then(|mut file| file.write_all(line.as_bytes()))
+                    .map_err(|error| Fail::Tool(error.to_string()))
+            });
+        if let Err(error) = written {
+            eprintln!(
+                "[items] journal line not written for {id}: {}",
+                error.message()
+            );
+        }
     }
 }
 
@@ -1562,7 +1579,8 @@ impl AgentControl {
             tokio::spawn(async move { control.retire_stored_workers().await });
         }
         if !changed.is_open() && is_open(&found.status) {
-            journal_line(Path::new(&bot.folder), &closing_line(&changed, &at), &at);
+            let _lifecycle = self.bot_moves.read().await;
+            self.journal_line(&bot.id, &closing_line(&changed, &at), &at);
         }
         if !changed.is_open() && changed.status != found.status {
             self.notify_successors(std::slice::from_ref(&changed.id))
@@ -2190,6 +2208,8 @@ impl AgentControl {
         } else {
             Vec::new()
         };
+        // Match delete's lock order. No waits for workers or mail while holding this guard.
+        let _lifecycle = self.bot_moves.read().await;
         let mut store = self.items();
         if archived && ids.iter().any(|id| store.get(id).is_none()) {
             return fail("No such item on this computer.");
@@ -2536,10 +2556,7 @@ impl AgentControl {
             }
         }
         for (id, line) in closed {
-            let folder = self.bots().find(&id).map(|bot| bot.folder.clone());
-            if let Some(folder) = folder {
-                journal_line(Path::new(&folder), &line, &at);
-            }
+            self.journal_line(&id, &line, &at);
         }
         if changed_any {
             self.items_changed(context);

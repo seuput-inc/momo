@@ -387,7 +387,7 @@ async fn failed_owner_commit_writes_no_activity_receipt_journal_or_mail() {
     let month = crate::aimemory::value::iso(host.now().max(0.0) as u64);
     let journal = root
         .0
-        .join("ada/memory/journal")
+        .join("Ada/memory/journal")
         .join(format!("{}.md", &month[..7]));
     let old = std::fs::read(&journal).ok();
     host.items().fail_next_owner_mail().unwrap();

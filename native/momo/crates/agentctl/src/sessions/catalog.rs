@@ -943,6 +943,67 @@ pub(crate) fn bot_journal_resume(profile: &Path, reference: &str) -> Option<Resu
     resume(&header, &enabled_accounts(profile))
 }
 
+/// Native conversations have stable identifiers. Only their journal header moves. The same
+/// intent can be replayed or reversed after a crash between updates of two different chats.
+pub fn move_bot_journal(
+    profile: &Path,
+    session: &str,
+    from: &str,
+    to: &str,
+    preflight: bool,
+) -> Result<(), Fault> {
+    let store = JournalStore::new(profile.join("agent-journals"));
+    let refused = || Fault::new("bot_folder", "Cannot verify the owner of a bot journal.");
+    let header = if session.starts_with(JOURNAL) {
+        referenced_header(&store, session).ok_or_else(refused)?
+    } else {
+        if !crate::schedules::rules::native_session_id(session) {
+            return Err(refused());
+        }
+        let mut chats = bot_chat_journals(profile, from, session);
+        if chats.foreign {
+            chats = bot_chat_journals(profile, to, session);
+        }
+        if chats.foreign || chats.owned.len() > 1 {
+            return Err(refused());
+        }
+        let mut handle = chats.owned.pop();
+        if handle.is_none() && crate::agent::journal::is_pending_native_id(session) {
+            handle = promotion(profile, None, session)?;
+        }
+        // An unwritten tab has no journal yet. Its lane still follows the move.
+        let Some(handle) = handle else { return Ok(()) };
+        let id = handle.journal_id().ok_or_else(refused)?;
+        store
+            .header(&id)
+            .map_err(Fault::io)?
+            .filter(|header| header.backend == handle.backend)
+            .ok_or_else(refused)?
+    };
+    let cwd = header
+        .cwd
+        .as_deref()
+        .and_then(Path::to_str)
+        .ok_or_else(refused)?;
+    if cwd == to {
+        return Ok(());
+    }
+    if !crate::agentctl::runtime::same_bot_cwd(cwd, from) {
+        return Err(refused());
+    }
+    if !preflight {
+        store
+            .move_catalog_cwd(
+                &header.journal_id,
+                header.backend,
+                Path::new(cwd),
+                Path::new(to),
+            )
+            .map_err(Fault::io)?;
+    }
+    Ok(())
+}
+
 /// The journals named by a bot chat's native conversation id `id`: a handle for each backend whose journal is
 /// verifiably the chat's (this format, this id, the bot's `folder`), and whether any other journal carries that name
 /// (unreadable, another folder, another id). Every backend's naming is tried: the registry records no backend for a

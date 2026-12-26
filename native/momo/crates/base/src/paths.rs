@@ -3,8 +3,7 @@
 //! (`src/shared/momo-paths.ts`) mirror the names. This file is their source.
 //!
 //! - Bots: `~/.momo/bots/<slug>` (`%USERPROFILE%\.momo\bots\<slug>`). A bot made before this layout stays in
-//!   `~/.omp/bots/<slug>`: both are managed bots folders (moved on rename, cleaned on delete, its chats grouped under
-//!   it), and every new bot goes to `~/.momo/bots`.
+//!   `~/.omp/bots/<slug>` until migration. Only direct children of the current bots root can be deleted.
 //! - A bot's own skills: `<bot>/skills/<name>/SKILL.md`, whatever runtime its chats run on. `<bot>/.omp/skills` of an
 //!   older bot is still read.
 //! - Chats without a project: `~/momo/chats`. Sessions an older Momo started in `~/.omp/work` are chats too, and that
@@ -43,6 +42,13 @@ pub const BRIDGE_PREFIX: &str = "momo-bridge";
 /// The `prefs.json` key holding the approval mode of chats on a backend other than omp.
 pub const APPROVAL_MODE_PREF: &str = "agentApprovalMode";
 
+/// Compare names in the same Unicode form even when a directory listing decomposes them.
+pub fn nfc(text: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(text)
+        .into_owned()
+}
+
 /// `~/.omp/bots`: where an older Momo made bots.
 pub fn legacy_bots_root(home: &Path) -> PathBuf {
     below(home, &LEGACY_BOTS)
@@ -61,7 +67,7 @@ pub fn managed_bot_roots(root: &Path) -> Vec<PathBuf> {
 }
 
 /// The home folder and the parts below it naming a managed bots root (`<home>/.momo/bots`, `<home>/.omp/bots`); any
-/// other root (a test's, a host-named one) is its own base with no parts.
+/// isolated profile owns its own `bots` child. A host-named root is its own base otherwise.
 fn bots_root_chain(root: &Path) -> (&Path, &'static [&'static str]) {
     let named = |parts: &'static [&'static str; 2]| {
         root.file_name().is_some_and(|name| name == parts[1])
@@ -76,6 +82,11 @@ fn bots_root_chain(root: &Path) -> (&Path, &'static [&'static str]) {
         {
             return (home, parts);
         }
+    }
+    if root.file_name().is_some_and(|leaf| leaf == "bots")
+        && let Some(profile) = root.parent()
+    {
+        return (profile, &["bots"]);
     }
     (root, &[])
 }
@@ -109,7 +120,7 @@ pub fn real_bots_root(root: &Path) -> Result<(), String> {
 /// checks every one as `real_bots_root` does.
 pub fn make_real_bots_root(root: &Path) -> Result<(), String> {
     let (base, parts) = bots_root_chain(root);
-    if parts.is_empty() {
+    if parts.is_empty() || parts == ["bots"] {
         std::fs::create_dir_all(base)
             .map_err(|error| format!("Could not make {}: {error}", base.display()))?;
     }
@@ -136,8 +147,8 @@ pub fn without_trailing_separators(path: &Path) -> PathBuf {
 fn same_part(a: std::path::Component, b: std::path::Component) -> bool {
     #[cfg(any(target_os = "macos", windows))]
     {
-        a.as_os_str().to_string_lossy().to_lowercase()
-            == b.as_os_str().to_string_lossy().to_lowercase()
+        nfc(&a.as_os_str().to_string_lossy()).to_lowercase()
+            == nfc(&b.as_os_str().to_string_lossy()).to_lowercase()
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {

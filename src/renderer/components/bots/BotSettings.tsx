@@ -34,7 +34,7 @@ import {
 import { type ComponentProps, type ReactNode, startTransition, useEffect, useOptimistic, useState } from "react";
 import type { BotAppearance } from "../../../shared/bot-avatar";
 import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX } from "../../../shared/bot-limits";
-import type { Bot, BotFile, BotsRequest } from "../../../shared/bots";
+import { type Bot, type BotFile, type BotsRequest, toBot } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
@@ -123,16 +123,16 @@ export function BotSettings({
 		);
 	if (page === "soul") return <BotFilePage bot={bot} file="SOUL.md" key={`${key}:soul`} onBack={back} />;
 	if (page === "memory") return <BotFilePage bot={bot} file="MEMORY.md" key={`${key}:memory`} onBack={back} />;
-	if (page === "access") return <BotAccessPage bot={bot} onBack={back} />;
-	return <BotSettingsRoot bot={bot} onDeleted={onDeleted} onPage={setPage} />;
+	if (page === "access") return <BotAccessPage bot={bot} key={key} onBack={back} />;
+	return <BotSettingsRoot bot={bot} key={key} onDeleted={onDeleted} onPage={setPage} />;
 }
 
 /** `after` runs once the bot's computer kept the change. */
 function useUpdate(bot: Bot, after?: () => Promise<void>) {
 	const t = useT();
 	const command = useBotsStore(s => s.command);
-	return (change: Omit<Extract<BotsRequest, { action: "update" }>, "action" | "id">) =>
-		command({ action: "update", id: bot.id, ...change })
+	return (change: Omit<Extract<BotsRequest, { action: "update" }>, "action" | "id" | "device">) =>
+		command({ action: "update", ...toBot(bot), ...change })
 			.then(after)
 			.catch(toastFailure(t("bots.settings.saveFailed")));
 }
@@ -489,7 +489,7 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBa
 	useEffect(() => {
 		let live = true;
 		window.omp.bots
-			.file({ id: bot.id, file })
+			.file({ id: bot.id, device: bot.device ?? null, file })
 			.then(found => {
 				if (live) setLoaded(found);
 			})
@@ -497,13 +497,13 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBa
 		return () => {
 			live = false;
 		};
-	}, [bot.id, file, t]);
+	}, [bot.id, bot.device, file, t]);
 	const save = async (force = false) => {
 		if (!read) return;
 		setSaving("saving");
 		try {
 			const saved = await window.omp.bots.file({
-				id: bot.id,
+				...toBot(bot),
 				file,
 				content: draft,
 				expectedMtimeMs: read.mtimeMs,
@@ -622,7 +622,7 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBa
 							key={name}
 							onClick={() =>
 								void window.omp.bots
-									.file({ id: bot.id, file: `memory/${name}` })
+									.file({ ...toBot(bot), file: `memory/${name}` })
 									.then(found => setTopic({ name, content: found.content }))
 									.catch(() => {})
 							}

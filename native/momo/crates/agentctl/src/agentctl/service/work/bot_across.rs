@@ -2,12 +2,10 @@
 //! first message's Try again. The bot lives on its host, so the host reads and makes it; a package file is picked, read
 //! and written on the computer the owner sits at.
 
-use std::path::Path;
-
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
-use super::super::fail::{Fail, R, fail};
+use super::super::fail::{R, fail};
 use super::bot_package::{self, Package};
 
 impl AgentControl {
@@ -53,7 +51,10 @@ impl AgentControl {
                 share["kickoffSent"] = json!(sent);
                 Ok(share)
             }
-            "packageExport" => Ok(json!({ "package": bot_package::export(&self.bot_named(id)?)? })),
+            "packageExport" => {
+                let _lifecycle = self.bot_moves.read().await;
+                Ok(json!({ "package": bot_package::export(&self.bot_named(id)?)? }))
+            }
             "packageImport" => {
                 self.import_package(&bot_package::parse(request["package"].clone())?)?;
                 Ok(self.bots_share())
@@ -64,23 +65,7 @@ impl AgentControl {
 
     /// A new bot from `package`, its name made unique; nothing stays of one whose parts could not be written.
     pub(super) fn import_package(&self, package: &Package) -> R<()> {
-        let base = package.name.trim().to_owned();
-        let mut name = base.clone();
-        let mut n = 2;
-        while self.bots().find(&name).is_some() {
-            name = format!("{base} {n}");
-            n += 1;
-        }
-        let bot = self.create_bot(&name, None, None)?;
-        if let Err(error) = bot_package::seed(Path::new(&bot.folder), &bot.name, package) {
-            self.bots().remove(&bot.id).map_err(Fail::Tool)?;
-            let _ = std::fs::remove_dir_all(&bot.folder);
-            self.bots_changed();
-            return Err(error);
-        }
-        self.change_bot(&bot.id, |record| {
-            record.stale_days = package.stale_days.filter(|days| *days > 0.0);
-        })?;
+        self.create_seeded_bot(&package.name, None, None, Some(package))?;
         Ok(())
     }
 }

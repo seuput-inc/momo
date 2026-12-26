@@ -365,7 +365,7 @@ fn same_entry(id: &str, expect: &str) -> bool {
 }
 
 /// An open file's identity (`identity`), and how many hard links it has.
-fn identity_of(file: &std::fs::File) -> std::io::Result<(String, u64)> {
+pub(super) fn identity_of(file: &std::fs::File) -> std::io::Result<(String, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

@@ -113,7 +113,7 @@ const worker = (session: string, over: Partial<BotWorker> = {}): BotWorker => ({
 });
 
 const command = vi.fn(async (_request: unknown): Promise<BotsState> => ({ bots: [], items: [] }));
-const deletePreview = vi.fn<(request: { id: string }) => Promise<BotDeletePreview>>();
+const deletePreview = vi.fn<(request: { id: string; device: string | null }) => Promise<BotDeletePreview>>();
 Reflect.set(window, "omp", {
 	bots: {
 		command,
@@ -489,6 +489,32 @@ describe("SidebarBots", () => {
 		}
 	});
 
+	it("edits only the selected host's row when another computer has the same bot id", async () => {
+		const here = bot("same", "Here");
+		const there = bot("same", "There", { device: "studio" });
+		useBotsStore.setState({ state: { bots: [here, there], items: [] } });
+		await render([entry(here, botFacts(here, [], 0)), entry(there, botFacts(there, [], 0))]);
+		await click(container.querySelector('[data-bot-order-key="studio\0same"] [data-bot-row]'), "contextmenu");
+		await click(inMenu("Rename"));
+		const inputs = container.querySelectorAll("input");
+		expect(inputs).toHaveLength(1);
+		const input = inputs[0]!;
+		expect(input.value).toBe("There");
+		const props = () =>
+			Reflect.get(input, Object.keys(input).find(key => key.startsWith("__reactProps$"))!) as {
+				onChange: (event: { target: { value: string } }) => void;
+				onBlur: () => void;
+			};
+		await act(async () => props().onChange({ target: { value: "Updated" } }));
+		await act(async () => props().onBlur());
+		expect(command).toHaveBeenCalledExactlyOnceWith({
+			action: "update",
+			id: "same",
+			device: "studio",
+			name: "Updated",
+		});
+	});
+
 	it("makes every bot row draggable and moves a paired host's bot apart from a local one with the same id", async () => {
 		const here = bot("same", "Here");
 		const there = bot("same", "There", { device: "studio" });
@@ -856,7 +882,7 @@ describe("bot deletion confirmation", () => {
 	const button = (label: string) =>
 		[...(dialog()?.querySelectorAll("button") ?? [])].find(b => b.textContent === label);
 
-	it("waits for the preview, hides every zero line and keeps the folder and memory", async () => {
+	it("waits for the preview, hides every zero line and keeps a custom folder and memory", async () => {
 		const pending = Promise.withResolvers<BotDeletePreview>();
 		deletePreview.mockReturnValueOnce(pending.promise);
 		const ada = bot("a", "Ada");
@@ -865,7 +891,7 @@ describe("bot deletion confirmation", () => {
 		await click(container.querySelector('[data-bot-row="a"]'), "contextmenu");
 		await click([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === "Delete bot…"));
 		expect(document.querySelector('[role="menu"]')).toBeNull();
-		expect(deletePreview).toHaveBeenCalledWith({ id: "a" });
+		expect(deletePreview).toHaveBeenCalledWith({ id: "a", device: null });
 		expect(button("Delete bot")?.hasAttribute("disabled")).toBe(true);
 		await act(async () => pending.resolve({ ...preview, chats: 0, workers: 0, kept: 0 }));
 		expect(dialog()?.querySelectorAll("[data-bot-delete-count]")).toHaveLength(0);
@@ -874,6 +900,17 @@ describe("bot deletion confirmation", () => {
 		expect(dialog()?.textContent).toContain("The folder and its memory files will stay at /b/a.");
 		await click(button("Cancel"));
 		expect(command).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ lang: "en" as const, warning: "including memory, skills and attachments" },
+		{ lang: "ko" as const, warning: "기억, 스킬, 첨부 파일" },
+	])("warns about the exact managed folder on the host in $lang", async row => {
+		deletePreview.mockResolvedValueOnce({ ...preview, deleteFolder: "/bots/모모" });
+		await open(row.lang, vi.fn());
+		expect(dialog()?.textContent).toContain(row.warning);
+		expect(dialog()?.textContent).toContain("/bots/모모");
+		expect(dialog()?.textContent).not.toContain("/b/a");
 	});
 
 	it.each([
@@ -913,9 +950,26 @@ describe("bot deletion confirmation", () => {
 		for (const note of [row.handed, row.other, row.unknown]) expect(dialog()?.textContent).toContain(note);
 		expect(command).not.toHaveBeenCalled();
 		await click(button(row.confirm));
-		expect(command).toHaveBeenCalledWith({ action: "delete", id: "a", expected: preview });
+		expect(command).toHaveBeenCalledWith({ action: "delete", id: "a", device: null, expected: preview });
 		expect(done).toHaveBeenCalledOnce();
 		expect(dialog()).toBeNull();
+	});
+
+	it("keeps confirmation and submission on the selected host even if the local id matches", async () => {
+		const here = bot("a", "Ada");
+		const there = bot("a", "Remote", { device: "studio" });
+		useBotsStore.setState({ state: { bots: [here, there], items: [] } });
+		deletePreview.mockResolvedValueOnce(preview);
+		openBotDialog({ kind: "delete", bot: there });
+		await render([]);
+		expect(deletePreview).toHaveBeenCalledWith({ id: "a", device: "studio" });
+		await click(button("Delete bot"));
+		expect(command).toHaveBeenCalledExactlyOnceWith({
+			action: "delete",
+			id: "a",
+			device: "studio",
+			expected: preview,
+		});
 	});
 
 	it("reports a failed preview without offering deletion", async () => {
@@ -951,7 +1005,14 @@ describe("bot deletion confirmation", () => {
 			workers: 2,
 			kept: 3,
 		},
-		{ lang: "ko" as const, confirm: "봇 삭제", changed: "남겨 둘 세션이 바뀌었어요", chats: 0, workers: 3, kept: 1 },
+		{
+			lang: "ko" as const,
+			confirm: "봇 삭제",
+			changed: "삭제 대상 폴더나 세션이 바뀌었어요",
+			chats: 0,
+			workers: 3,
+			kept: 1,
+		},
 	])("requires another confirmation for a replacement plan in $lang", async row => {
 		const replacement = { chats: row.chats, workers: row.workers, kept: row.kept, digest: "b".repeat(64) };
 		const pending = Promise.withResolvers<BotsState>();
@@ -966,7 +1027,7 @@ describe("bot deletion confirmation", () => {
 			confirm.click();
 			confirm.click();
 		});
-		expect(command.mock.calls).toEqual([[{ action: "delete", id: "a", expected: preview }]]);
+		expect(command.mock.calls).toEqual([[{ action: "delete", id: "a", device: null, expected: preview }]]);
 		expect(dialog()).toBe(original);
 		expect(confirm.disabled).toBe(true);
 		expect(button(row.lang === "en" ? "Cancel" : "취소")?.disabled).toBe(true);
@@ -988,7 +1049,7 @@ describe("bot deletion confirmation", () => {
 		expect(command).toHaveBeenCalledOnce();
 		expect(done).not.toHaveBeenCalled();
 		await click(button(row.confirm));
-		expect(command).toHaveBeenNthCalledWith(2, { action: "delete", id: "a", expected: replacement });
+		expect(command).toHaveBeenNthCalledWith(2, { action: "delete", id: "a", device: null, expected: replacement });
 		expect(done).toHaveBeenCalledOnce();
 		expect(dialog()).toBeNull();
 	});

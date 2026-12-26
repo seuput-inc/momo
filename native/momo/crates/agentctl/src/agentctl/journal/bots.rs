@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{read_array, write_text};
+#[cfg(test)]
+use super::read_array;
+use super::write_text;
 use crate::agentctl::runtime::same_bot_cwd;
 use crate::agentctl::service::host::HostState;
 
@@ -36,6 +38,13 @@ pub struct BotRecord {
     pub avatar_shape: Option<String>,
     /// Absolute folder its chats run in.
     pub folder: String,
+    /// A folder picked by the owner is never managed, even if it is inside the bots root.
+    /// Older versions did not record this distinction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_folder: Option<bool>,
+    /// A replacement at the same path is not the directory Momo created.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_identity: Option<String>,
     /// Its home chat's session file; None until its first chat.
     pub home: Option<String>,
     /// Account-bound native home. Only the host resolves it for an open request.
@@ -133,10 +142,27 @@ pub struct ChatPin {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FolderMove {
+    /// Set until the directory has moved and before any journal or preference can change.
+    /// A crash with this bit and the original directory intact needs no metadata rollback.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending_rename: bool,
+    /// Only references observed before the rename are eligible for rollback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bindings: Option<Box<FolderBindings>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessions: Option<std::collections::HashMap<String, String>>,
     pub from: String,
     pub to: String,
+}
+
+/// Keep the original workspace paths, never the launch options, credentials or
+/// complete MCP definitions. Server keys are digests of their names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FolderBindings {
+    pub launch_profiles: BTreeMap<String, BTreeMap<String, String>>,
+    pub user_mcp: BTreeMap<String, String>,
+    pub project_mcp: BTreeMap<String, String>,
 }
 
 /// Host MCP servers one bot may be allowed, at most.
@@ -624,7 +650,11 @@ pub(crate) fn legacy_schedule_ids(rows: &[serde_json::Value]) -> impl Iterator<I
 }
 
 pub struct Bots {
+    /// The owning host checks retired folders once per launch, even with no registered bots.
+    pub(in crate::agentctl) folders_checked: bool,
     dirty: bool,
+    /// A damaged or unreadable registry can look exactly like one with no bots.
+    complete: bool,
     #[cfg(test)]
     pub(in crate::agentctl) fail_writes: bool,
     legacy_schedule_ids: Vec<String>,
@@ -636,9 +666,22 @@ pub struct Bots {
 impl Bots {
     /// Loads `file` (None: memory only); a record without an id, a name or a folder is left out.
     pub fn new(file: Option<PathBuf>) -> Bots {
-        let rows = file.as_deref().map(read_array).unwrap_or_default();
+        let rows = file.as_deref().and_then(|path| {
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            if !meta.is_file() || crate::fs::disk::linked(&meta) {
+                return None;
+            }
+            serde_json::from_slice::<Vec<serde_json::Value>>(&std::fs::read(path).ok()?).ok()
+        });
+        let complete = rows.is_some()
+            || file.as_ref().is_none_or(|path| {
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            });
+        let rows = rows.unwrap_or_default();
+        let count = rows.len();
         let legacy_schedule_ids = legacy_schedule_ids(&rows).map(str::to_owned).collect();
-        let bots = rows
+        let bots: Vec<_> = rows
             .into_iter()
             .filter_map(|item| serde_json::from_value::<BotRecord>(item).ok())
             .filter(|bot| !bot.id.is_empty() && !bot.name.is_empty() && !bot.folder.is_empty())
@@ -662,8 +705,12 @@ impl Bots {
                 bot
             })
             .collect();
+        let mut ids = HashSet::new();
+        let unique = bots.iter().all(|bot| ids.insert(&bot.id));
         Bots {
+            folders_checked: false,
             dirty: false,
+            complete: complete && bots.len() == count && unique,
             #[cfg(test)]
             fail_writes: false,
             file,
@@ -694,6 +741,15 @@ impl Bots {
         &self.bots
     }
 
+    pub fn can_reconcile(&self) -> bool {
+        self.complete
+            && !self.dirty
+            && self.file.as_ref().is_none_or(|file| {
+                file.symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && !crate::fs::disk::linked(&m))
+            })
+    }
+
     /// The bot `key` names: its id, else its name in any case.
     pub fn find(&self, key: &str) -> Option<&BotRecord> {
         self.find_index(key).map(|i| &self.bots[i])
@@ -702,10 +758,10 @@ impl Bots {
     fn find_index(&self, key: &str) -> Option<usize> {
         let key = key.trim();
         self.bots.iter().position(|bot| bot.id == key).or_else(|| {
-            let name = key.to_lowercase();
+            let name = crate::paths::nfc(key).to_lowercase();
             self.bots
                 .iter()
-                .position(|bot| bot.name.to_lowercase() == name)
+                .position(|bot| crate::paths::nfc(&bot.name).to_lowercase() == name)
         })
     }
 
@@ -737,7 +793,7 @@ impl Bots {
 
     /// The bot whose chats run in `cwd`.
     pub fn of_folder(&self, cwd: &str) -> Option<&BotRecord> {
-        self.bots.iter().find(|bot| bot.folder == cwd)
+        self.bots.iter().find(|bot| same_bot_cwd(&bot.folder, cwd))
     }
 
     /// The bot `session` is a chat of.
@@ -745,14 +801,38 @@ impl Bots {
         self.bots.iter().find(|bot| bot.has_session(session))
     }
 
-    pub fn add(&mut self, mut bot: BotRecord) {
+    fn push(&mut self, mut bot: BotRecord) {
         bot.model = bot
             .model
             .as_deref()
             .and_then(crate::agent::concrete_model)
             .map(str::to_owned);
         self.bots.push(bot);
+    }
+
+    pub fn add(&mut self, bot: BotRecord) {
+        self.push(bot);
         self.save();
+    }
+
+    /// Never acknowledge a new folder until its record is saved. Paired
+    /// creation also requires a durable receipt, even on an in-memory host.
+    pub fn add_checked(&mut self, bot: BotRecord) -> Result<(), String> {
+        let paired = bot.creation_receipt.is_some();
+        self.push(bot);
+        let saved = if paired {
+            self.save_peer()
+        } else {
+            self.save_checked()
+        };
+        if let Err(error) = saved {
+            self.bots.pop();
+            // Supersede a deferred disk-full write with the accepted state.
+            self.save();
+            return Err(error);
+        }
+        self.dirty = false;
+        Ok(())
     }
 
     /// Changes the bot `id` and saves; its record as it is now.
@@ -762,6 +842,29 @@ impl Bots {
         let changed = bot.clone();
         self.save();
         Some(changed)
+    }
+
+    /// A directory operation can proceed only after its intent has actually reached disk.
+    /// Supersede a disk-full retry containing the rejected change with the original state.
+    pub fn change_checked(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut BotRecord),
+    ) -> Result<BotRecord, String> {
+        let i = self
+            .bots
+            .iter()
+            .position(|bot| bot.id == id)
+            .ok_or("That bot is gone.")?;
+        let before = self.bots[i].clone();
+        self.bots[i].apply_change(change);
+        if let Err(error) = self.save_checked() {
+            self.bots[i] = before;
+            self.save();
+            return Err(error);
+        }
+        self.dirty = false;
+        Ok(self.bots[i].clone())
     }
 
     /// The model `model` of `backend`, with `rest`, as the owner picked it for a whole group: also over an earlier pick
@@ -850,7 +953,11 @@ impl Bots {
     }
 
     pub(crate) fn observe_chat(&mut self, cwd: &str, session: &str, active: bool) -> bool {
-        let Some(bot) = self.bots.iter_mut().find(|bot| bot.folder == cwd) else {
+        let Some(bot) = self
+            .bots
+            .iter_mut()
+            .find(|bot| same_bot_cwd(&bot.folder, cwd))
+        else {
             return false;
         };
         // Snapshots can lag both the registry switch and the first write of its target.
@@ -997,7 +1104,10 @@ impl Bots {
             removed |= before != other.workers.len();
         }
         let bot = &mut self.bots[owner];
-        if seen.device.is_none() && seen.cwd == bot.folder && bot.has_session(&seen.session) {
+        if seen.device.is_none()
+            && same_bot_cwd(&seen.cwd, &bot.folder)
+            && bot.has_session(&seen.session)
+        {
             return removed;
         }
         let at = bot.workers.iter().position(same);
@@ -1107,6 +1217,13 @@ impl Bots {
         let Some(file) = &self.file else {
             return Ok(());
         };
+        if !self.complete
+            || file
+                .symlink_metadata()
+                .is_ok_and(|m| crate::fs::disk::linked(&m))
+        {
+            return Err("Cannot replace an incomplete or linked bot registry.".into());
+        }
         #[cfg(test)]
         if self.fail_writes {
             return Err("injected bot registry write failure".into());
@@ -1116,10 +1233,12 @@ impl Bots {
     }
 }
 
-/// A folder name for `name`: lowercase letters and digits, every other run one `-`; "bot" when nothing is left.
-pub fn slug(name: &str) -> String {
+fn name_component(name: &str, max_bytes: usize) -> String {
     let mut slug = String::new();
-    for c in name.trim().to_lowercase().chars() {
+    for c in name.chars() {
+        if slug.len() + c.len_utf8() > max_bytes {
+            break;
+        }
         if c.is_alphanumeric() {
             slug.push(c);
         } else if !slug.is_empty() && !slug.ends_with('-') {
@@ -1130,10 +1249,36 @@ pub fn slug(name: &str) -> String {
         slug.pop();
     }
     if slug.is_empty() {
-        "bot".to_owned()
-    } else {
-        slug
+        return "bot".to_owned();
     }
+    slug
+}
+
+/// Recognize the lowercased, unbounded names used before portable folder names.
+/// This spelling is only for comparison, never to construct a path.
+pub(in crate::agentctl) fn legacy_slug(name: &str) -> String {
+    crate::paths::nfc(&name_component(&name.trim().to_lowercase(), usize::MAX))
+}
+
+/// A folder name for `name`: its letters and digits in NFC, every other run one `-`.
+pub fn slug(name: &str) -> String {
+    // Leave room in a 255-byte component for a numeric collision suffix.
+    let mut slug = name_component(&crate::paths::nfc(name.trim()), 240);
+    // Win32 device names are reserved with any casing, even before an extension.
+    let folded = slug.to_ascii_lowercase();
+    if matches!(folded.as_str(), "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|prefix| {
+            folded.strip_prefix(prefix).is_some_and(|n| {
+                matches!(
+                    n,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+    {
+        slug.push_str("-bot");
+    }
+    slug
 }
 
 /// The first paragraph of `<folder>/SOUL.md` that is not a heading, white space collapsed, cut to `SPECIALTY_CHARS`.

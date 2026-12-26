@@ -9,7 +9,7 @@
 //! copy `{version, state}`, or a change `{base, version, set, remove}` by id, so a change crosses as the rows it touched
 //! and a device that missed one (its copy is not at `base`) reads the whole copy again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -618,9 +618,13 @@ impl Copies {
 
     /// The host whose copy holds the bot or item `id`.
     pub fn owner(&self, kind: Kind, id: &str) -> Option<String> {
+        self.owners(kind, id).next().map(str::to_owned)
+    }
+
+    pub(super) fn owners<'a>(&'a self, kind: Kind, id: &'a str) -> impl Iterator<Item = &'a str> {
         self.hosts
             .iter()
-            .find(|(_, copy)| {
+            .filter(move |(_, copy)| {
                 (kind == Kind::Items
                     && copy
                         .feed
@@ -628,7 +632,7 @@ impl Copies {
                         .is_some_and(|feed| feed.open.contains_key(id)))
                     || copy.rows.has(kind, id)
             })
-            .map(|(device, _)| device.clone())
+            .map(|(device, _)| device.as_str())
     }
 
     /// Every host's groups: the host's id, its name and the group.
@@ -930,18 +934,31 @@ impl Across {
         }
     }
 
-    pub(super) fn save_asked(&self) {
-        let Some(file) = &self.asked_file else { return };
+    fn asked_json(&self) -> Result<String, String> {
         let now = (self.clock)();
         let mut rooms = self.asked.clone();
         rooms.retain_mut(|room| {
             room.turns.retain(|turn| turn.room_chat && turn.recent(now));
             !room.turns.is_empty()
         });
-        if let Ok(text) = serde_json::to_string(&rooms)
-            && let Err(error) = write_text(file, &text, Some(0o600))
+        serde_json::to_string(&rooms).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn save_asked(&self) {
+        let Some(file) = &self.asked_file else { return };
+        if let Err(error) = self
+            .asked_json()
+            .and_then(|text| write_text(file, &text, Some(0o600)))
         {
             eprintln!("[rooms] paired receipts not saved: {error}");
+        }
+    }
+
+    pub(super) fn forget_asked(&mut self, bot: &str) {
+        let before = self.asked.len();
+        self.asked.retain(|room| room.bot != bot);
+        if self.asked.len() != before {
+            self.save_asked();
         }
     }
 
@@ -954,12 +971,41 @@ impl Across {
 
     /// The questions to `bot` go by the names their chats have now: a provider confirms a new chat's id late.
     pub fn follow(&mut self, bot: &BotRecord) {
-        let asked = self.asked.iter_mut().filter(|asked| asked.bot == bot.id);
+        self.map_chats(&bot.id, |chat| bot.superseded_sessions.get(chat));
+    }
+
+    fn map_chats<'a>(&mut self, bot: &str, next: impl Fn(&str) -> Option<&'a String>) -> bool {
+        let mut changed = false;
+        let asked = self.asked.iter_mut().filter(|asked| asked.bot == bot);
         for turn in asked.flat_map(|asked| asked.turns.iter_mut()) {
-            if let Some(now) = bot.superseded_sessions.get(&turn.chat) {
+            if let Some(now) = next(&turn.chat).filter(|now| **now != turn.chat) {
                 turn.chat.clone_from(now);
+                changed = true;
             }
         }
+        changed
+    }
+
+    /// A device can reconnect before the next poll. Commit the route with the
+    /// directory move, without queuing a failed proposal for a disk-full retry.
+    pub(super) fn move_asked(
+        &mut self,
+        bot: &str,
+        moved: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        let before = self.asked.clone();
+        if self.map_chats(bot, |chat| moved.get(chat))
+            && let Some(file) = &self.asked_file
+            && let Err(error) = self.asked_json().and_then(|text| {
+                crate::disk::saves::SAVES
+                    .commit(file, text.as_bytes(), 0o600)
+                    .map_err(|e| e.message)
+            })
+        {
+            self.asked = before;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn turns_in<'a>(

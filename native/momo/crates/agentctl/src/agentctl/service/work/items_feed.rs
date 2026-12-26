@@ -782,6 +782,19 @@ impl AgentControl {
     }
 
     async fn answer_items_v2(&self, query: Query<'_>, peer: bool) -> R<Value> {
+        // Both a local window and a paired viewer reach the owning host here. Return
+        // the current snapshot immediately. A completed move publishes its replacement.
+        if matches!(query, Query::Feed(None))
+            && self.host.native_services()
+            && !self.bots().folders_checked
+        {
+            let control = self.clone();
+            tokio::spawn(async move {
+                if control.sweep_once().await {
+                    control.finish_moves().await;
+                }
+            });
+        }
         match query {
             Query::Live { bot } => self.items_live(bot).await,
             Query::BotHome { bot } => self.bot_home_snapshot(bot).await,

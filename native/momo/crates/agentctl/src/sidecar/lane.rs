@@ -2917,7 +2917,8 @@ impl Lane {
 
     /// The lane is over: whatever still waits on it is told.
     async fn end(&mut self, messages: &mut mpsc::UnboundedReceiver<Msg>) {
-        let exit_confirmed = self.wsl_exit.as_ref().is_none_or(|proof| *proof.borrow());
+        let exit_confirmed = self.wsl_exit.as_ref().is_none_or(|proof| *proof.borrow())
+            && self.agent.stopping.iter().all(|done| *done.borrow());
         self.flush_barriers();
         super::finish(&self.tab, exit_confirmed);
         crate::hooks::lane_ended(&self.tab);
@@ -3408,14 +3409,17 @@ impl Lane {
                 if let Some(guest) = &self.wsl_active {
                     exits.push(guest.done.clone());
                 }
-                let proof = self.wsl_exit.clone();
+                let mut proofs = self.agent.stopping.clone();
+                proofs.extend(self.wsl_exit.clone());
                 tokio::spawn(async move {
                     wait_all(exits).await;
-                    let confirmed = match proof {
-                        Some(mut guest) => guest.wait_for(|stopped| *stopped).await.is_ok(),
-                        None => true,
-                    };
-                    let _ = reply.send(confirmed);
+                    for mut proof in proofs {
+                        if proof.wait_for(|stopped| *stopped).await.is_err() {
+                            let _ = reply.send(false);
+                            return;
+                        }
+                    }
+                    let _ = reply.send(true);
                 });
             }
         }
@@ -3690,10 +3694,8 @@ impl Lane {
         switch_reply: Option<Box<PendingSwitchReply>>,
     ) {
         if !self.is_live(generation) || self.quit {
-            if let Ok(mut started) = result {
-                tokio::spawn(async move {
-                    let _ = started.adapter.stop(&mut started.session).await;
-                });
+            if let Ok(started) = result {
+                self.agent.stop_unattached(started.adapter, started.session);
             }
             if let Some(sr) = switch_reply
                 && let Some(reply) = sr.reply
@@ -3705,10 +3707,8 @@ impl Lane {
         // R7/R8/R9 P1-2 & P1-8: Drop any late-completing adapter (success or failure) from a
         // superseded start epoch AND explicitly reply `superseded` to any deferred `set_model` caller!
         if start_epoch != self.agent.current_start_epoch() {
-            if let Ok(mut started) = result {
-                tokio::spawn(async move {
-                    let _ = started.adapter.stop(&mut started.session).await;
-                });
+            if let Ok(started) = result {
+                self.agent.stop_unattached(started.adapter, started.session);
             }
             if let Some(sr) = switch_reply {
                 self.on_agent_command_done(
@@ -3727,7 +3727,7 @@ impl Lane {
         let switch_binding = self.agent.switch_binding.take();
         let judge_boot = std::mem::take(&mut self.agent.judge.booting);
         match result {
-            Ok(mut started) => {
+            Ok(started) => {
                 // R8/R9 P1-2, P1-8 & P1-11: Commit replacement account metadata ONLY on successful
                 // start AND re-verify the target account is still enabled before attaching; on
                 // rejection, reply `Err("account_disabled")` directly to `set_model`!
@@ -3741,9 +3741,7 @@ impl Lane {
                         }
                     };
                     if !account_still_enabled {
-                        tokio::spawn(async move {
-                            let _ = started.adapter.stop(&mut started.session).await;
-                        });
+                        self.agent.stop_unattached(started.adapter, started.session);
                         if let Some(sr) = switch_reply {
                             self.on_agent_command_done(
                                 generation,
@@ -3760,17 +3758,7 @@ impl Lane {
                         }
                         return;
                     }
-                    if let Some(old_active) = self.agent.active.take() {
-                        old_active
-                            .streaming
-                            .store(false, std::sync::atomic::Ordering::Relaxed);
-                        let start_gate = Arc::clone(&self.agent.start_gate);
-                        tokio::spawn(async move {
-                            let _guard = start_gate.lock().await;
-                            let mut guard = old_active.session.lock().await;
-                            let _ = old_active.adapter.stop(&mut guard).await;
-                        });
-                    }
+                    self.agent.stop_active(Vec::new());
                     self.agent.commit_switch(*sw, switch_binding);
                 } else if let Some(acct) = self.agent.account_id.clone() {
                     let account_still_enabled = match &self.agent.accounts_override {
@@ -3781,9 +3769,7 @@ impl Lane {
                         }
                     };
                     if !account_still_enabled {
-                        tokio::spawn(async move {
-                            let _ = started.adapter.stop(&mut started.session).await;
-                        });
+                        self.agent.stop_unattached(started.adapter, started.session);
                         self.set_status(
                             "error",
                             Detail::message(format!("Account `{acct}` is disabled or removed.")),
@@ -4159,25 +4145,6 @@ impl Lane {
     /// Stops the tab's non-OMP session; the approval cards it still held close.
     fn stop_agent(&mut self) {
         self.cancel_rewrite();
-        if matches!(self.agent.backend, BackendId::DirectApi(_)) && self.agent.active.is_some() {
-            // Enqueueing stop and start on the same mutex does not order their first
-            // polls. Reserve the successor's gate here, before scheduling either task.
-            let withdrawn = self.agent.withdraw_approvals();
-            self.emit_agent_frames(&withdrawn);
-            let active = self.agent.active.take().expect("active Direct API session");
-            active
-                .streaming
-                .store(false, std::sync::atomic::Ordering::Relaxed);
-            let next = Arc::new(tokio::sync::Mutex::new(()));
-            let fence = next.clone().try_lock_owned().expect("new gate");
-            let previous = std::mem::replace(&mut self.agent.start_gate, next);
-            tokio::spawn(async move {
-                let _guard = previous.lock().await;
-                let mut session = active.session.lock().await;
-                let _ = active.adapter.stop(&mut session).await;
-                drop(fence);
-            });
-        }
         let withdrawn = self.agent.stop();
         self.emit_agent_frames(&withdrawn);
     }
@@ -7233,6 +7200,11 @@ impl Lane {
         let cwd = cwd.filter(|cwd| !pinned && !cwd.is_empty());
         let moved = cwd.is_some();
         if let Some(cwd) = cwd {
+            if let Some(handle) = &mut self.agent.resume_handle
+                && resume_session_path.as_deref() == Some(&handle.native_id)
+            {
+                handle.cwd = Some(cwd.clone().into());
+            }
             self.cwd = cwd;
         }
         let path = resume_session_path.or_else(|| {
@@ -7343,14 +7315,14 @@ impl Lane {
         self.when_all_exited();
     }
 
-    /// What the tab's omps started ends once they have exited, so an omp's own cleanup of its tools comes first: main
-    /// closes the tag on `sidecar.disposed`.
+    /// Close the tab's tag only once its children and native adapters have finished cleanup.
     fn when_all_exited(&mut self) {
         self.prune_exiting();
         let exits: Vec<_> = self
             .exiting
             .iter()
             .map(|stopping| stopping.done.clone())
+            .chain(self.agent.stopping.iter().cloned())
             .collect();
         let inbox = self.inbox.clone();
         tokio::spawn(async move {
@@ -7361,6 +7333,17 @@ impl Lane {
 
     fn on_all_exited(&mut self) -> bool {
         if !self.disposed {
+            return false;
+        }
+        // A start may already have sent its result before disposal revoked it.
+        // Its unattached adapter then joined the stops after the first snapshot.
+        if self
+            .agent
+            .stopping
+            .iter()
+            .any(|done| !*done.borrow() && done.has_changed().is_ok())
+        {
+            self.when_all_exited();
             return false;
         }
         let result = self.wsl_exit.as_ref().map_or_else(
@@ -7408,6 +7391,7 @@ impl Lane {
                 .exiting
                 .iter()
                 .map(|stopping| stopping.done.clone())
+                .chain(self.agent.stopping.iter().cloned())
                 .collect(),
         }
     }
@@ -8559,6 +8543,35 @@ mod codex_r10_lane_tests {
             bridge_address: None,
             item_bridge_proof: None,
             drained: exited,
+        }
+    }
+
+    #[tokio::test]
+    async fn disposal_also_waits_for_a_late_native_stop_and_never_invents_its_proof() {
+        for confirmed in [true, false] {
+            let tab = format!("late-native-stop-{confirmed}");
+            let (mut lane, mut messages, _keep, _frames) = omp_handoff_lane(&tab);
+            let client = crate::sidecar::LocalLane {
+                inbox: lane.inbox.clone(),
+            };
+            lane.dispose(Duration::ZERO);
+            // A just-started adapter arrived after dispose took its first snapshot.
+            let (finished, receipt) = watch::channel(false);
+            lane.agent.stopping.push(receipt);
+            assert!(!lane.handle(messages.recv().await.unwrap()));
+            assert!(!client.inbox.is_closed());
+            assert_eq!(
+                finished.receiver_count(),
+                2,
+                "the exit waiter must subscribe to the late stop"
+            );
+            if confirmed {
+                finished.send(true).unwrap();
+            }
+            drop(finished);
+            assert!(lane.handle(messages.recv().await.unwrap()));
+            lane.end(&mut messages).await;
+            assert_eq!(client.exit_confirmed(&tab).await, confirmed);
         }
     }
 

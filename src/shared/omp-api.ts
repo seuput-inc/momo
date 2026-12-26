@@ -120,12 +120,14 @@ function deletionPreview(preview: BotDeletePreview | undefined): BotDeletePrevie
 	if (
 		!preview ||
 		![preview.chats, preview.workers, preview.kept].every(n => Number.isSafeInteger(n) && n >= 0) ||
+		(preview.deleteFolder !== undefined &&
+			(typeof preview.deleteFolder !== "string" || !preview.deleteFolder.trim())) ||
 		typeof preview.digest !== "string" ||
 		!/^[a-f0-9]{64}$/.test(preview.digest)
 	)
 		throw new Error("The bot's computer did not return a valid deletion preview.");
-	const { chats, workers, kept, digest } = preview;
-	return { chats, workers, kept, digest };
+	const { chats, workers, kept, digest, deleteFolder } = preview;
+	return { chats, workers, kept, digest, ...(deleteFolder && { deleteFolder }) };
 }
 
 /**
@@ -321,31 +323,40 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 					...request,
 					expected: deletionPreview(request.expected),
 				});
-				const invalidList = (list: Pick<BotsState, "bots" | "items">) =>
+				const invalidList = (list: Pick<BotsState, "bots" | "items">, device: string | null) =>
 					!Array.isArray(list?.bots) ||
 					!Array.isArray(list.items) ||
 					list.items.some(item => typeof item?.id !== "string") ||
 					list.bots.some(
-						bot => typeof bot?.id !== "string" || (!("deleteChanged" in state) && bot.id === request.id),
+						bot =>
+							typeof bot?.id !== "string" ||
+							((request.device === undefined || request.device === device) &&
+								!("deleteChanged" in state) &&
+								bot.id === request.id),
 					);
 				if (
-					invalidList(state) ||
+					invalidList(state, null) ||
 					"refused" in state ||
-					("remote" in state && (!Array.isArray(state.remote) || state.remote.some(invalidList)))
+					("remote" in state &&
+						(!Array.isArray(state.remote) ||
+							state.remote.some(host => !host?.device || invalidList(host, host.device)))) ||
+					(request.device && !state.remote?.some(host => host.device === request.device))
 				)
 					throw new Error("The bot's computer did not confirm deletion.");
 				if ("deleteChanged" in state) return { ...state, deleteChanged: deletionPreview(state.deleteChanged) };
 				return { ...state, deleted: deletedSessions(state.deleted) };
 			},
-			deletePreview: async ({ id }) =>
-				deletionPreview(await transport.invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id })),
-			access: id => transport.invoke(BOTS_COMMAND, { action: "access", id }),
+			deletePreview: async ({ id, device }) =>
+				deletionPreview(
+					await transport.invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id, device }),
+				),
+			access: (id, device) => transport.invoke(BOTS_COMMAND, { action: "access", id, device }),
 			artifacts: call(BOTS_COMMAND),
 			createFolder: (name, device) => transport.invoke(BOTS_COMMAND, { action: "createFolder", name, device }),
 			createModels: device => transport.invoke(BOTS_COMMAND, { action: "createModels", device }),
 			file: request => transport.invoke(BOTS_COMMAND, { ...request, action: "file" }),
 			learning: (id, device, request) => transport.invoke(BOTS_COMMAND, { action: "learning", id, device, request }),
-			memoryHistory: id => transport.invoke(BOTS_COMMAND, { action: "memoryHistory", id }),
+			memoryHistory: (id, device) => transport.invoke(BOTS_COMMAND, { action: "memoryHistory", id, device }),
 			importSources: device =>
 				transport.invoke(BOTS_COMMAND, { action: "importSources", ...(device ? { device } : {}) }),
 			pickPackage: typeLabel => transport.invoke(BOTS_COMMAND, { action: "pickPackage", typeLabel }),

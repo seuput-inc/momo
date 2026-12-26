@@ -97,6 +97,7 @@ struct State {
 struct Prefs {
     file: PathBuf,
     state: Mutex<State>,
+    written: Condvar,
 }
 
 fn stamp(file: &Path) -> Option<Stamp> {
@@ -283,6 +284,7 @@ impl Prefs {
         let mut state = self.state.relock();
         state.writing = false;
         state.seen = Some(stamp(&self.file));
+        self.written.notify_all();
         drop(state);
         if let Err(fault) = result
             && !disk_full(&fault)
@@ -389,6 +391,7 @@ fn prefs(file: &str) -> Result<Arc<Prefs>, Fault> {
     Ok(Arc::clone(files.entry(key).or_insert_with(|| {
         Arc::new(Prefs {
             file,
+            written: Condvar::new(),
             state: Mutex::new(State {
                 store: Map::new(),
                 seen: None,
@@ -513,6 +516,50 @@ pub fn update(
     prefs.changed(state);
     notify_change(file, key);
     Ok(Some(next))
+}
+
+/// A host operation whose next step depends on these edits being durable. Change only
+/// existing keys, together, under the same lock and writer as ordinary preference edits.
+pub fn edit_existing_checked(
+    file: &str,
+    keys: &[&str],
+    edit: impl Fn(&str, &mut Value) -> Result<(), Fault>,
+) -> Result<(), Fault> {
+    let prefs = prefs(file)?;
+    let mut state = prefs.current()?;
+    while state.writing {
+        state = prefs.written.wait(state).unwrap_or_else(|e| e.into_inner());
+    }
+    let mut next = state.store.clone();
+    let mut changed = Vec::new();
+    for &key in keys {
+        if let Some(mut value) = read_key(&state.store, key)? {
+            edit(key, &mut value)?;
+            if read_key(&state.store, key)?.as_ref() != Some(&value) {
+                write_key(&mut next, key, value)?;
+                changed.push(key);
+            }
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    if let Err(error) = write_kept_with(&prefs.file, document(&next).as_bytes(), save) {
+        if disk_full(&error) {
+            // A deferred retry of the rejected edit must not outlive the rollback.
+            let _ = write_kept_with(&prefs.file, document(&state.store).as_bytes(), save);
+        }
+        return Err(error);
+    }
+    state.store = next;
+    state.dirty = false;
+    state.seen = Some(stamp(&prefs.file));
+    watch::changed(&prefs, &state.store);
+    drop(state);
+    for key in changed {
+        notify_change(file, key);
+    }
+    Ok(())
 }
 
 /// Drop every main-side cached answer touched by a native write.

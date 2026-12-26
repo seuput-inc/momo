@@ -254,6 +254,8 @@ pub(super) fn released(entry: &Entry, desktop: &Desktop) {
     };
     let profile = desktop.profile.clone();
     let session = entry.session_file.clone();
+    // Register before yielding the pool, even for a tab with no journal yet.
+    let finish = super::windows_lifecycle::closing_children(entry);
     super::spawn(async move {
         // A journaled tab already has a receipt registered by retiring().
         let gone = match session.as_deref() {
@@ -263,10 +265,16 @@ pub(super) fn released(entry: &Entry, desktop: &Desktop) {
             None => lane.exit_confirmed(&id).await,
         };
         if !gone {
+            finish(false);
             return;
         }
-        let report=desktop_launch::probe("procs.end",json!({"env":crate::procs::SESSION_TAG_ENV,
-            "tags":[tag],"keepArg":crate::procs::STOCK_WORKER_ARG,"graceMs":5000,"timeoutMs":15000})).await;
+        let report = desktop_launch::probe(
+            "procs.end",
+            json!({"env":crate::procs::SESSION_TAG_ENV,"tags":[tag],
+                "keepArg":crate::procs::STOCK_WORKER_ARG,"graceMs":5000,"timeoutMs":15000}),
+        )
+        .await;
+        finish(report.as_ref().is_ok_and(children_gone));
         if let Ok(report) = report
             && let Some(ended) = report["ended"].as_array()
             && !ended.is_empty()
@@ -279,6 +287,24 @@ pub(super) fn released(entry: &Entry, desktop: &Desktop) {
             );
         }
     });
+}
+
+fn children_gone(report: &Value) -> bool {
+    ["left", "kept", "own"]
+        .iter()
+        .all(|field| report[*field].as_array().is_some_and(Vec::is_empty))
+}
+
+#[test]
+fn a_folder_needs_a_complete_process_cleanup_report() {
+    let clean = json!({"ended":[{"pid":1}],"left":[],"kept":[],"own":[]});
+    assert!(children_gone(&clean));
+    assert!(!children_gone(&Value::Null));
+    for field in ["left", "kept", "own"] {
+        let mut report = clean.clone();
+        report[field] = json!(["still held"]);
+        assert!(!children_gone(&report));
+    }
 }
 
 #[test]

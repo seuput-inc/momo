@@ -516,21 +516,35 @@ impl Rooms {
     }
 
     /// The chats of `bot` moved with its folder: its room chats follow.
-    pub fn move_threads(&mut self, bot: &str, moved: &HashMap<String, String>) {
-        let mut changed = false;
-        for thread in self
-            .rooms
-            .iter_mut()
-            .filter_map(|room| room.threads.get_mut(bot))
-        {
-            if let Some(new) = moved.get(thread) {
-                thread.clone_from(new);
-                changed = true;
+    pub fn move_threads(
+        &mut self,
+        bot: &str,
+        moved: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        let mut previous = Vec::new();
+        for (index, room) in self.rooms.iter_mut().enumerate() {
+            if let Some(thread) = room.threads.get_mut(bot)
+                && let Some(new) = moved.get(thread).filter(|next| *next != thread)
+            {
+                previous.push((index, std::mem::replace(thread, new.clone())));
             }
         }
-        if changed {
-            self.save();
+        if !previous.is_empty()
+            && let Some(file) = &self.file
+            && let Err(error) = serde_json::to_vec(&self.rooms)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    crate::disk::saves::SAVES
+                        .commit(file, &bytes, 0o600)
+                        .map_err(|e| e.message)
+                })
+        {
+            for (index, thread) in previous {
+                self.rooms[index].threads.insert(bot.into(), thread);
+            }
+            return Err(error);
         }
+        Ok(())
     }
 
     /// A deleted bot leaves every group it was in.

@@ -100,6 +100,11 @@ impl Triggers {
             };
             wanted.insert(id);
             let event = &schedule["frequency"]["event"];
+            if engine.moving.contains(id)
+                && matches!(event["source"].as_str(), Some("files" | "git"))
+            {
+                continue;
+            }
             let wake = schedule["wakeSession"].as_str();
             if let Some(live) = self.live.get(id) {
                 if live.wake.as_deref() == wake && js::same_json(&live.event, event) {
@@ -175,6 +180,24 @@ impl Triggers {
         }
     }
 
+    fn stop_watches(&mut self, ids: &HashSet<String>) -> Vec<oneshot::Receiver<()>> {
+        let mut stopped = Vec::new();
+        for id in ids {
+            if self
+                .live
+                .get(id)
+                .is_some_and(|live| matches!(live.event["source"].as_str(), Some("files" | "git")))
+                && let Some(Live {
+                    source: Source::Poll(poll),
+                    ..
+                }) = self.live.remove(id)
+            {
+                stopped.push(poll.stop());
+            }
+        }
+        stopped
+    }
+
     /// The chat `from` moved to another session file, `to` (`move_wake_session`): a source waking it keeps running, with
     /// the occurrences it already fired (its mark) and the events the engine keeps for its next run. Only the path it
     /// wakes and the key its mark is saved under change, so `sync` sees nothing to restart.
@@ -232,6 +255,67 @@ impl Triggers {
         self.marks.close();
         self.drained
     }
+}
+
+/// Pause only the local routines using a bot folder. A failed rename, a rollback and
+/// cancellation all restore the watches from the engine's final paths on drop.
+pub(crate) struct BotChange {
+    service: Arc<Service>,
+    ids: HashSet<String>,
+}
+
+impl BotChange {
+    pub(crate) fn checkpoint(&self) -> Result<(), String> {
+        let engine = self.service.engine.relock();
+        self.service.journal.checkpoint(engine.journal())
+    }
+}
+
+impl Drop for BotChange {
+    fn drop(&mut self) {
+        let mut engine = self.service.engine.relock();
+        engine.moving.retain(|id| !self.ids.contains(id));
+        let state = engine.state();
+        self.service.publish_state(&mut engine, state);
+        self.service.settle(&mut engine);
+    }
+}
+
+pub(crate) async fn pause_bot_sources(
+    file: &std::path::Path,
+    ids: HashSet<String>,
+    deleting: bool,
+) -> Result<Option<BotChange>, String> {
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let Some(service) = super::service_for_file(file) else {
+        return Ok(None);
+    };
+    let stopped = {
+        let mut engine = service.engine.relock();
+        if ids
+            .iter()
+            .any(|id| engine.moving.contains(id) || (!deleting && engine.busy_for_move(id)))
+        {
+            return Err("A routine still uses the bot folder.".into());
+        }
+        engine.moving.extend(ids.iter().cloned());
+        service
+            .triggers
+            .relock()
+            .as_mut()
+            .map(|triggers| triggers.stop_watches(&ids))
+            .unwrap_or_default()
+    };
+    let change = BotChange { service, ids };
+    // The callbacks and the outstanding directory scan also need the engine lock to finish.
+    for closed in stopped {
+        closed
+            .await
+            .map_err(|_| "Could not confirm the end of a bot folder watch.")?;
+    }
+    Ok(Some(change))
 }
 
 fn unobserve(service: &Service, id: &str, live: &Live) {
@@ -490,6 +574,80 @@ pub(super) fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_bot_change_drains_just_its_watch_and_resumes_the_final_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("schedules.json");
+        let old = dir.path().join("Ada");
+        let new = dir.path().join("Bea");
+        std::fs::create_dir(&old).unwrap();
+        let row = |id: &str, path: &std::path::Path| {
+            json!({
+                "id":id,"name":id,"prompt":"Look","cwd":path,"model":null,
+                "autoApprove":false,"enabled":true,"createdAt":"2026-11-01T09:00:00.000Z",
+                "frequency":{"kind":"event","event":{"source":"files","path":path}}
+            })
+        };
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let name = super::super::open_for_test(
+            &file,
+            &json!({"schedules":[row("bot",&old),row("other",&other)]}),
+        );
+        let service = super::super::service_for_file(&file).unwrap();
+        service.with(|engine| {
+            let mut triggers =
+                Triggers::new(&service, dir.path().join("marks.json"), Timing::default());
+            let state = engine.state();
+            triggers.sync(&service, engine, &state, 0);
+            *service.triggers.relock() = Some(triggers);
+        });
+        let generation = |id: &str| {
+            service
+                .triggers
+                .relock()
+                .as_ref()
+                .unwrap()
+                .live
+                .get(id)
+                .map(|live| live.generation)
+        };
+        let before = generation("other").unwrap();
+        let first = generation("bot").unwrap();
+        let pause = || pause_bot_sources(&file, ["bot".to_owned()].into(), false);
+        let change = pause().await.unwrap().unwrap();
+        assert_eq!(generation("bot"), None);
+        assert_eq!(generation("other"), Some(before));
+        assert!(!service.engine.relock().fire("bot", "while moving", 1));
+        // A rollback does not leave the original path unwatched.
+        drop(change);
+        assert!(generation("bot").unwrap() > first);
+        let change = pause().await.unwrap().unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let mut draft = row("bot", &new);
+        draft.as_object_mut().unwrap().remove("id");
+        service.with(|engine| {
+            engine
+                .command(
+                    &json!({"action":"save","id":"bot","draft":draft}),
+                    None,
+                    None,
+                    2,
+                )
+                .unwrap();
+        });
+        change.checkpoint().unwrap();
+        assert_eq!(generation("bot"), None);
+        drop(change);
+        assert_eq!(generation("other"), Some(before));
+        assert_eq!(
+            service.triggers.relock().as_ref().unwrap().live["bot"].event["path"],
+            json!(new)
+        );
+        service.close(None).await;
+        super::super::close_for_test(&name);
+    }
 
     /// #781: a chat moved to a new session file (an account or runtime switch) takes its event routines along
     /// (`move_wake_session`). Only the path they wake changes: the running source, the occurrences it already fired

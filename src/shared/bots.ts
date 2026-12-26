@@ -569,11 +569,18 @@ export interface BotDeletePreview {
 	chats: number;
 	workers: number;
 	kept: number;
-	/** SHA-256 of this bot's device-qualified sessions and their deletion decisions. */
+	/** Supplied only by the owner host when this confirmation includes permanent folder deletion. */
+	deleteFolder?: string;
+	/** SHA-256 binds the sessions, deletion decisions and the managed directory's identity. */
 	digest: string;
 }
 
 export type ItemBatchChange = { status: ItemStatus; note?: string; wait?: string } | { snoozeUntil: string | null };
+
+/** Older viewers sent only the id. A current viewer pins the host, including null for this computer. */
+type BotTarget = { id: string; device?: string | null };
+
+export const toBot = (bot: Pick<Bot, "id" | "device">) => ({ id: bot.id, device: bot.device ?? null });
 
 export type BotsRequest =
 	| { action: "get" }
@@ -596,7 +603,6 @@ export type BotsRequest =
 			({ device: string; folder?: never } | { device?: undefined; folder?: string }))
 	| ({
 			action: "update";
-			id: string;
 			name?: string;
 			paused?: boolean;
 			model?: string | null;
@@ -611,8 +617,9 @@ export type BotsRequest =
 			hostMcp?: string[] | null;
 			/** Set as home chat: one of the chats the bot lists (`sessions`) becomes its Home. */
 			home?: string;
-	  } & Partial<BotAppearance>)
-	| { action: "delete"; id: string; expected: BotDeletePreview }
+	  } & BotTarget &
+			Partial<BotAppearance>)
+	| ({ action: "delete"; expected: BotDeletePreview } & BotTarget)
 	/** The owner's change to an item (`id`), or one move of several (`ids`): each chat is mailed once. */
 	| {
 			action: "item";
@@ -678,9 +685,8 @@ export type ItemChangeResult = Pick<BotsState, "refused" | "itemBatchResult">;
  * One of a bot's own files (`SOUL.md`, `MEMORY.md`, `memory/<name>.md`, `memory/history/<name>.md`): read, or written
  * when `content` is given. A write names the `expectedMtimeMs` it read; a file changed since is kept (`changed`).
  */
-export interface BotFileRequest {
+export interface BotFileRequest extends BotTarget {
 	action: "file";
-	id: string;
 	file: string;
 	content?: string;
 	expectedMtimeMs?: number;
@@ -781,7 +787,7 @@ type LearningAnswer<R extends BotLearningRequest> = R extends { op: "skillHub"; 
 				? BotSkillPreview
 				: null;
 
-export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
+export type BotMemoryHistoryRequest = { action: "memoryHistory" } & BotTarget;
 
 /**
  * A result artifact the owner fetched from an item's worker on a paired computer (core
@@ -846,8 +852,8 @@ type DecisionTraceRequest = { action: "decisionTrace"; after?: number } | { acti
 export type BotsCall =
 	| DecisionTraceRequest
 	| BotsRequest
-	| { action: "deletePreview"; id: string }
-	| { action: "access"; id: string }
+	| ({ action: "deletePreview" } & BotTarget)
+	| ({ action: "access" } & BotTarget)
 	| BotFileRequest
 	| { action: "importSources"; device?: string }
 	| BotExportRequest
@@ -896,14 +902,14 @@ export interface BotsApi {
 	command(request: BotsRequest): Promise<BotsState>;
 	createFolder(name: string, device?: string): Promise<BotFolderPreview>;
 	createModels(device?: string): Promise<ModelRolesResult>;
-	deletePreview(request: { id: string }): Promise<BotDeletePreview>;
+	deletePreview(request: BotTarget): Promise<BotDeletePreview>;
 	/** A paired host's bot: who and what may reach it, as that computer holds it. */
-	access(id: string): Promise<BotAccess>;
+	access(id: string, device?: string): Promise<BotAccess>;
 	artifacts<C extends ItemArtifactsCall>(request: C): Promise<ItemArtifactsAnswer<C>>;
 	file(request: Omit<BotFileRequest, "action">): Promise<BotFile>;
 	learning<R extends BotLearningRequest>(id: string, device: string | null, request: R): Promise<LearningAnswer<R>>;
 	/** The bot's memory journal, newest first (90 days, 1,000 rows at most). */
-	memoryHistory(id: string): Promise<{ history: BotMemoryRow[] }>;
+	memoryHistory(id: string, device?: string | null): Promise<{ history: BotMemoryRow[] }>;
 	/** On paired computer `device`; absent, this one. */
 	importSources(device?: string): Promise<{ sources: BotImportSource[] }>;
 	pickPackage(typeLabel: string): Promise<string | null>;

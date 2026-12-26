@@ -153,12 +153,13 @@ it("lets a device of a paired computer reach its bot, except where nobody chose 
 		);
 	};
 	await open();
+	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "access", id: "ada", device: PEER });
 	const page = query("[data-bot-access]");
 	expect(page?.textContent).toContain("Devices paired with Mini");
 	expect(page?.textContent).toContain("Air");
 	expect(page?.querySelector("input")?.hasAttribute("disabled")).toBe(false);
 	await click(buttonOf("Keep only me"));
-	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", reach: [] });
+	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", device: PEER, reach: [] });
 
 	await act(async () => root.render(null));
 	hostAccess = { ...access, undecided: true };

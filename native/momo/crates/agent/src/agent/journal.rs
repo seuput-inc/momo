@@ -1857,11 +1857,60 @@ impl JournalStore {
                 message: "Invalid session title".into(),
             });
         }
+        self.edit_catalog_header(id, backend, |header| {
+            if header
+                .metadata
+                .get("sessionTitle")
+                .is_some_and(|old| old == title)
+            {
+                return Ok(false);
+            }
+            header.metadata.insert("sessionTitle".into(), title.into());
+            Ok(true)
+        })
+        .map(|_| ())
+    }
+
+    /// A stopped bot chat keeps its native id and account. Verify its previous cwd again
+    /// under the writer lock, and leave every byte after the header intact.
+    pub fn move_catalog_cwd(
+        &self,
+        id: &str,
+        backend: BackendId,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), AgentError> {
+        let found = self.edit_catalog_header(id, backend, |header| {
+            if header.cwd.as_deref() == Some(to) {
+                return Ok(false);
+            }
+            if header.cwd.as_deref() != Some(from) {
+                return Err(AgentError::InvalidSpec {
+                    message: "The chat folder changed.".into(),
+                });
+            }
+            header.cwd = Some(to.to_owned());
+            Ok(true)
+        })?;
+        if !found {
+            return Err(AgentError::InvalidSpec {
+                message: "The chat journal is unavailable.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn edit_catalog_header(
+        &self,
+        id: &str,
+        backend: BackendId,
+        edit: impl FnOnce(&mut JournalHeader) -> Result<bool, AgentError>,
+    ) -> Result<bool, AgentError> {
         let path = self.path_for(id)?;
         let mut files = JournalFiles::enter(&path)?;
         files.close(&path)?;
         let Some(file) = self.open_catalog_file(id)? else {
-            return Ok(());
+            return Ok(false);
         };
         let mut reader = BufReader::new(file);
         let mut line = Vec::new();
@@ -1871,14 +1920,9 @@ impl JournalStore {
         let mut header = read_journal_header(line.as_slice(), id)?
             .filter(|h| h.backend == backend)
             .ok_or_else(|| untrusted_journal(&path, "has another owner"))?;
-        if header
-            .metadata
-            .get("sessionTitle")
-            .is_some_and(|old| old == title)
-        {
-            return Ok(());
+        if !edit(&mut header)? {
+            return Ok(true);
         }
-        header.metadata.insert("sessionTitle".into(), title.into());
         replace_journal(&path, move |writer| {
             serde_json::to_writer(&mut *writer, &JournalEntry::Header(header))
                 .map_err(std::io::Error::other)?;
@@ -1887,7 +1931,8 @@ impl JournalStore {
             // Release the checked source handle before the Windows replace.
             drop(reader);
             Ok(())
-        })
+        })?;
+        Ok(true)
     }
 
     fn open_catalog_file(&self, id: &str) -> Result<Option<fs::File>, AgentError> {
@@ -5535,6 +5580,48 @@ mod tests {
         ));
         let lines = fs::read_to_string(fresh.path_for(&id).unwrap()).unwrap();
         assert!(lines.matches(ContextReading::JOURNAL_KEY).count() <= 2);
+    }
+
+    #[test]
+    fn moving_a_stopped_chat_preserves_the_account_title_and_every_transcript_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let backend = crash_backend();
+        let id = "move-chat";
+        let from = dir.path().join("모모-2");
+        let to = dir.path().join("모모");
+        let mut header = JournalHeader::new(id, backend);
+        header.cwd = Some(from.clone());
+        header
+            .metadata
+            .insert("accountId".into(), "same-account".into());
+        store.create_new(&header).unwrap();
+        store
+            .set_catalog_title(id, backend, "Conversation")
+            .unwrap();
+        let path = store.path_for(id).unwrap();
+        let suffix = b"unmodified transcript\r\nincluding a torn tail";
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(suffix)
+            .unwrap();
+        assert!(
+            store
+                .move_catalog_cwd(id, backend, dir.path(), &to)
+                .is_err()
+        );
+        for _ in 0..2 {
+            store.move_catalog_cwd(id, backend, &from, &to).unwrap();
+            let after = store.header(id).unwrap().unwrap();
+            assert_eq!(after.cwd.as_ref(), Some(&to));
+            assert_eq!(after.metadata["accountId"], "same-account");
+            assert_eq!(after.metadata["sessionTitle"], "Conversation");
+            assert!(std::fs::read(&path).unwrap().ends_with(suffix));
+        }
+        store.move_catalog_cwd(id, backend, &to, &from).unwrap();
+        assert_eq!(store.header(id).unwrap().unwrap().cwd, Some(from));
     }
 
     #[test]
