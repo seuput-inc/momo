@@ -18,8 +18,10 @@ import {
 const ROOT = join(import.meta.dirname, "..");
 
 interface WorkflowStep {
+	id?: string;
 	name?: string;
 	if?: string;
+	"continue-on-error"?: boolean;
 	uses?: string;
 	run?: string;
 	with?: Record<string, unknown>;
@@ -28,6 +30,7 @@ interface WorkflowStep {
 
 interface WorkflowJob {
 	name?: string;
+	if?: string;
 	"runs-on"?: string;
 	needs?: string | string[];
 	steps?: WorkflowStep[];
@@ -107,11 +110,17 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		}
 	});
 
-	it("keeps Wave-1 macOS burst <= 8 and starts the smoke where the two macOS Tauri runners finish", () => {
+	it("starts both Tauri hosts beside the native build without exceeding eight macOS runners (#1074)", () => {
 		let macWave1 = 0;
 		for (const job of Object.values(releaseWorkflow.jobs)) if (isWave1(job)) macWave1 += macRunners(job);
 		expect(macWave1).toBeLessThanOrEqual(8);
-		expect(releaseWorkflow.jobs["mac-smoke"]?.needs).toEqual(["prepare", "tauri"]);
+		const { jobs } = releaseWorkflow;
+		for (const job of ["mac", "mac-smoke", "bins-mac", "tauri"]) {
+			expect(jobs[job]?.needs, job).toBe("prepare");
+			expect(jobs[job]?.if, job).toBe("needs.prepare.outputs.release == 'true'");
+			expect(jobs.publish.needs, job).toContain(job);
+			expect(jobs.publish.if, job).toContain(`needs.${job}.result == 'success'`);
+		}
 	});
 
 	it("starts every later macOS job on a runner a macOS job it needs gives back, so no burst passes wave 1's (#706)", () => {
@@ -128,10 +137,10 @@ describe("release.yml macOS critical path guards (#202)", () => {
 				names.reduce((sum, name) => sum + macRunners(jobs[name]), 0),
 				donor,
 			).toBeLessThanOrEqual(macRunners(jobs[donor]));
-		// `tauri`'s two macOS runners go to the smoke (147 s of test-host setup) and the native lint; the update gate,
-		// whose 25 s of setup ends long before `mac` (which needs bins-mac's binaries) can pass, takes bins-mac's.
+		// The two clippy checks use the runners freed by tauri when no CI run stood for the native checks.
+		expect(macRunners(jobs["native-mac-clippy"])).toBe(2);
 		expect(Object.fromEntries(takers)).toEqual({
-			tauri: ["mac-smoke", "native-mac-targets"],
+			tauri: ["native-mac-clippy"],
 			"bins-mac": ["release-update-mac"],
 		});
 	});
@@ -139,10 +148,11 @@ describe("release.yml macOS critical path guards (#202)", () => {
 	it("stages the test host once during packaging and only smokes the verified DMG (#668)", () => {
 		const jobs = releaseWorkflow.jobs;
 		expect(jobs["bins-mac-test"]).toBeUndefined();
-		for (const job of ["mac", "bins-mac", "tauri"]) expect(jobs[job]?.needs).toBe("prepare");
+		const release = jobs.mac.steps?.filter(step => step.uses === "./.github/actions/tauri-shell");
+		expect(release).toEqual([{ uses: "./.github/actions/tauri-shell" }]);
 		const steps = jobs["mac-smoke"]?.steps ?? [];
 		const hosts = steps.filter(step => step.uses === "./.github/actions/tauri-shell");
-		expect(hosts).toMatchObject([{ with: { "test-automation": "true" } }]);
+		expect(hosts).toEqual([{ uses: "./.github/actions/tauri-shell", with: { "test-automation": "true" } }]);
 		const join = steps.findIndex(step => step.uses === "./.github/actions/update-candidate");
 		expect(join).toBeGreaterThan(steps.indexOf(hosts[0]));
 		expect(steps[join]?.with).toMatchObject({ producer: "mac", path: expect.stringMatching(/\/mac-smoke-dmg$/) });
@@ -152,6 +162,27 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(smoke).toContain("tauri-release-automation-check.ts --expect-automation");
 		expect(smoke).toContain("bun scripts/tauri-native-smoke.ts");
 		expect(JSON.stringify(steps)).not.toContain("ci-wait-job.sh");
+	});
+
+	it("keeps distinct staged and Cargo caches for the shipping and WebDriver hosts, checking both on hits", () => {
+		const action = parse(
+			readFileSync(join(ROOT, ".github/actions/tauri-shell/action.yml"), "utf8"),
+		) as CompositeAction;
+		const steps = action.runs.steps;
+		const cache = steps.find(step => step.id === "shell-cache");
+		expect(cache?.with?.key).toContain("inputs.test-automation == 'true' && 'test-automation-no-lto' || 'release'");
+		expect(cache?.with?.key).toContain("steps.inputs.outputs.digest");
+		const toolchain = steps.find(step => step.uses === "./.github/actions/native-toolchain");
+		expect(toolchain?.with?.["shared-key"]).toContain(
+			"inputs.test-automation == 'true' && 'tauri-shell-automation-no-lto' || 'tauri-shell'",
+		);
+		const build = steps.find(step => step.run?.includes("bun run build:tauri -- $FLAG"));
+		for (const step of [toolchain, build]) expect(step?.if).toBe("steps.shell-cache.outputs.cache-hit != 'true'");
+		const check = steps.at(-1);
+		expect(check?.if).toBeUndefined();
+		expect(check?.["continue-on-error"]).toBeUndefined();
+		expect(check?.env?.TEST_AUTOMATION).toContain("inputs.test-automation");
+		expect(check?.run).toContain("bun run build:tauri -- --check $FLAG");
 	});
 });
 

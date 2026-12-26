@@ -23,7 +23,7 @@ import {
 import { cargoPath, rustcPath } from "./cargo";
 
 // #638: macOS arm64 runs momo-core's unit tests on the integration leg. #706: momo-agentctl's on a unit leg of their
-// own, every other lib crate's on a third, and clippy (targets) on a runner `tauri` gives back (native-mac-targets).
+// own and every other lib crate's on a third. Both clippy legs use the two macOS runners freed by `tauri`.
 
 const ROOT = join(import.meta.dirname, "..");
 const ACTION_DIR = join(ROOT, ".github/actions/native-check");
@@ -54,7 +54,7 @@ interface Job {
 	if?: string;
 	"runs-on"?: string;
 	steps?: Step[];
-	strategy?: { matrix?: { include?: MatrixEntry[] } };
+	strategy?: { "fail-fast"?: boolean; matrix?: { include?: MatrixEntry[] } };
 }
 
 const releaseWorkflow = parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as {
@@ -76,7 +76,6 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 		const mac = nativeMatrix.filter(entry => String(entry.os).startsWith("macos"));
 		// One unit leg built all nine crates' tests and linked momo-agentctl's last, 367-468 s in (9m08s, run 49635843880).
 		expect(mac.map(entry => [entry.name, entry.checks, entry["unit-crates"]])).toEqual([
-			["macos arm64 clippy (tests)", "clippy-lib-test", undefined],
 			["macos arm64 unit (remaining crates)", "unit", "!momo_core,momo_agentctl"],
 			["macos arm64 unit (agentctl)", "unit", "momo_agentctl"],
 			["macos arm64 integration", "integration", "momo_core"],
@@ -109,9 +108,18 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 		}
 	});
 
-	it("runs macOS clippy (targets) on a runner `tauri` gives back, gated by publish like every native leg", () => {
-		const late = releaseWorkflow.jobs["native-mac-targets"];
-		expect(late?.name).toBe("native (macos arm64 clippy (targets))");
+	it("requires both parallel macOS clippy checks on the runners freed by tauri before publication", () => {
+		const late = releaseWorkflow.jobs["native-mac-clippy"];
+		expect(late?.name).toBe(`native (${expr("matrix.name")})`);
+		expect(late?.strategy).toEqual({
+			"fail-fast": false,
+			matrix: {
+				include: [
+					{ name: "macos arm64 clippy (tests)", checks: "clippy-lib-test" },
+					{ name: "macos arm64 clippy (targets)", checks: "clippy-targets" },
+				],
+			},
+		});
 		expect(late?.["runs-on"]).toBe("macos-latest");
 		expect(late?.needs).toEqual(["prepare", "tauri"]);
 		// The lint needs nothing `tauri` makes: it waits for its runner, not for its verdict.
@@ -123,13 +131,13 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 		])
 			expect(late?.if).toContain(condition);
 		expect(late?.steps?.find(item => item.uses === "./.github/actions/native-check")?.with).toEqual({
-			checks: "clippy-targets",
+			checks: expr("matrix.checks"),
 		});
-		expect(nativeMatrix.some(entry => entry.checks === "clippy-targets")).toBe(false);
+		expect(nativeMatrix.some(entry => entry.checks?.startsWith("clippy-"))).toBe(false);
 		const publish = releaseWorkflow.jobs.publish;
-		expect(publish?.needs).toContain("native-mac-targets");
-		expect(publish?.if).toContain("needs.native.result == 'skipped' && needs.native-mac-targets.result == 'skipped'");
-		expect(publish?.if).toContain("needs.native.result == 'success' && needs.native-mac-targets.result == 'success'");
+		expect(publish?.needs).toContain("native-mac-clippy");
+		expect(publish?.if).toContain("needs.native.result == 'skipped' && needs.native-mac-clippy.result == 'skipped'");
+		expect(publish?.if).toContain("needs.native.result == 'success' && needs.native-mac-clippy.result == 'success'");
 	});
 
 	it("leaves each macOS unit leg only the libs its own tests link (the workspace's real crate graph)", () => {

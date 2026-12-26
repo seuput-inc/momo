@@ -60,7 +60,7 @@ export const REQUIRED_CI_JOBS = Object.freeze([...REQUIRED_CORE_CI_JOBS, ...REQU
 
 /**
  * What a release takes from the commit's own `dev` dispatch instead of compiling it: the job that builds and stores it
- * there, its artifacts (`<name>-<sha>`, kept by the install and memory actions), the `prepare` output naming the run,
+ * there, its artifacts (`<name>-<sha>` plus the source digest for core builds), the `prepare` output naming the run,
  * and what a release does without them.
  */
 export const CI_BUILDS = Object.freeze({
@@ -80,6 +80,13 @@ export const CI_BUILDS = Object.freeze({
 		without:
 			"builds the macOS memory binary, about 8 minutes on its longest path, when native/memory changed since the last release",
 	},
+	macCore: {
+		job: "mac / mac-smoke",
+		artifacts: ["macos-core"],
+		output: "mac_core_run",
+		name: "the macOS core build",
+		without: "rebuilds the macOS core on a cache miss, about 7 minutes on a cold runner before packaging",
+	},
 });
 
 export const ALLOWED_RUN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
@@ -92,7 +99,8 @@ export const ALLOWED_OPTIONAL_JOB_CONCLUSIONS = Object.freeze(["success", "skipp
 /** The only files a release commit may change for its parent's CI run to stand for it. */
 export const RELEASE_ONLY_FILES = Object.freeze(["CHANGELOG.md", "package.json"]);
 
-/** @typedef {{ windowsRunId?: number; windowsReason?: string; macMemoryRunId?: number; macMemoryReason?: string }} BuildSources */
+/** @typedef {keyof typeof CI_BUILDS} BuildKind */
+/** @typedef {Partial<Record<`${BuildKind}RunId`, number> & Record<`${BuildKind}Reason`, string>>} BuildSources */
 
 const MAX_JOBS_PER_PAGE = 100;
 const DEFAULT_MAX_CANDIDATES = 5;
@@ -343,7 +351,16 @@ async function reuseProblem(run, build, { sha, readRun }) {
 	const kept = listOf(await readRun(run, "artifacts?per_page=100"), "artifacts").filter(
 		artifact => isObject(artifact) && typeof artifact.name === "string" && artifact.expired === false,
 	);
-	const missing = build.artifacts.filter(name => !kept.some(artifact => artifact.name.startsWith(`${name}-${sha}`)));
+	// Only the target runner can compute its native digest. Require a complete one here and download
+	// by the exact locally computed name there, then verify the build record and both binaries.
+	const missing = build.artifacts.filter(name => {
+		const prefix = `${name}-${sha}`;
+		return !kept.some(({ name: artifact }) =>
+			name.endsWith("-core")
+				? artifact.startsWith(`${prefix}-`) && /^[a-f0-9]{64}$/.test(artifact.slice(prefix.length + 1))
+				: artifact === prefix,
+		);
+	});
 	return missing.length === 0
 		? ""
 		: `run ${run.id} holds no unexpired ${missing.join(" or ")} artifact for this commit`;
@@ -630,7 +647,7 @@ export function readiness(sha, result) {
 	return {
 		ready: true,
 		lines: [
-			`READY ${sha}: ci.yml run ${result.runId} covers the test groups, ${builds.join(", ")}. The Tauri hosts carry the version, so every release compiles them, in under 5 minutes.`,
+			`READY ${sha}: ci.yml run ${result.runId} covers the test groups, ${builds.join(", ")}. The release stages the shipping and test Tauri hosts in parallel.`,
 		],
 	};
 }
