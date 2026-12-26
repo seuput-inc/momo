@@ -129,7 +129,6 @@ fn empty_image_pool_never_uses_an_api_key_or_an_unrelated_custom_endpoint() {
     assert!(
         prepared
             .save(
-                root,
                 b"invalid".to_vec(),
                 &accounts[0],
                 "test",

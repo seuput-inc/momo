@@ -331,6 +331,10 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
             "momo_generate_image",
             json!({"prompt":"test","output_path":"../escape.png"}),
         ),
+        (
+            "momo_generate_sound",
+            json!({"prompt":"test","output_path":"../escape.wav"}),
+        ),
     ] {
         assert!(
             host_tools(true)
@@ -361,14 +365,13 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
             .unwrap();
         assert_eq!(schema.input_schema, public["parameters"]);
         // The CLI adapters receive the same schema through MCP tools/list.
-        if name == "momo_ptc" {
-            let mcp = super::available_host_tools()
-                .into_iter()
-                .find(|tool| tool.name == name)
-                .unwrap();
-            assert_eq!(json!(mcp)["inputSchema"], public["parameters"]);
-        }
-        if name != "momo_generate_image" {
+        let mcp = super::available_host_tools()
+            .into_iter()
+            .find(|tool| tool.name == name)
+            .unwrap();
+        assert_eq!(json!(mcp)["inputSchema"], public["parameters"]);
+        let media = matches!(name, "momo_generate_image" | "momo_generate_sound");
+        if !media {
             assert_eq!(schema.input_schema, TOOLS["arguments"][name]);
         }
         let call = serde_json::from_value(
@@ -376,7 +379,7 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
         )
         .unwrap();
         let answer = control.native_tool(&tab, lane, session, &call).await;
-        if name == "momo_generate_image" {
+        if media {
             assert!(
                 answer.is_error && answer.text.contains("working folder"),
                 "{}",

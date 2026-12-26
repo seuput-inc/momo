@@ -317,17 +317,8 @@ pub fn build_codex_exec_command(
         args.push("-c".to_owned());
         args.push(format!("service_tier={}", toml_basic_string(tier)));
     }
-    if scoped && !spec.disable_tools {
-        let servers = match codex_home(&spec.env) {
-            Some(home) => super::codex_config::configured_mcp_servers(&home)
-                .map_err(|message| AgentError::InvalidSpec { message })?,
-            None => Default::default(),
-        };
-        let mut servers = servers;
-        servers.remove("momo");
-        if let Some(off) = super::codex_config::mcp_servers_off_override(&servers) {
-            args.extend(["-c".to_owned(), off]);
-        }
+    if scoped || spec.disable_tools {
+        disable_configured_servers(&mut args, &spec.env, !spec.disable_tools)?;
     }
     if spec.disable_tools {
         // A session whose model may use no tool (`SessionSpec::disable_tools`: automatic titles, prompt suggestions)
@@ -337,17 +328,7 @@ pub fn build_codex_exec_command(
         // refuses a name the installed Codex does not know (Codex 0.172.0: `Unknown feature flag`), while an unknown
         // config key is only ignored, so the list holds across versions. What Codex 0.172 cannot switch off (its JavaScript `exec` cell,
         // `apply_patch`, the clock, asking the user, sub-agents) runs under the read-only sandbox in the empty scratch
-        // folder. `-c mcp_servers={}` merges into the user's servers instead of clearing them, so each server the
-        // account's config.toml declares is turned off by name (`codex mcp list` then shows every one disabled).
-        // A config.toml that cannot be read or followed fails the session: it never runs with servers left on.
-        let servers = match codex_home(&spec.env) {
-            Some(home) => super::codex_config::configured_mcp_servers(&home)
-                .map_err(|message| AgentError::InvalidSpec { message })?,
-            None => Default::default(),
-        };
-        if let Some(off) = super::codex_config::mcp_servers_off_override(&servers) {
-            args.extend(["-c".to_owned(), off]);
-        }
+        // folder. An unreadable config fails the session before any of its servers can start.
         args.extend(["-c".to_owned(), "web_search=\"disabled\"".to_owned()]);
         for feature in CODEX_TOOL_FEATURES_OFF {
             args.extend(["-c".to_owned(), format!("features.{feature}=false")]);
@@ -392,6 +373,55 @@ pub fn build_codex_exec_command(
     args.push("-".to_owned());
 
     Ok(CliCommandSpec::new(binary, args, is_windows))
+}
+
+/// Codex merges `-c mcp_servers={}` into the user's table. Turn off each configured
+/// server by name, retaining Momo only for scoped sessions that use its tools.
+fn disable_configured_servers(
+    args: &mut Vec<String>,
+    env: &BTreeMap<String, String>,
+    keep_momo: bool,
+) -> Result<(), AgentError> {
+    if let Some(home) = codex_home(env) {
+        let mut servers = super::codex_config::configured_mcp_servers(&home)
+            .map_err(|message| AgentError::InvalidSpec { message })?;
+        if keep_momo {
+            servers.remove("momo");
+        }
+        if let Some(off) = super::codex_config::mcp_servers_off_override(&servers) {
+            args.extend(["-c".to_owned(), off]);
+        }
+    }
+    Ok(())
+}
+
+/// A private app-server for built-in ChatGPT connectors. Never attach to a chat's
+/// server or pass its MCP lease, workspace, user MCP servers or instructions.
+pub(crate) async fn isolated_apps_server(
+    pool: &Arc<CodexSharedServerPool>,
+    account_id: &str,
+    scratch: &Path,
+    process_tag: Option<&str>,
+) -> Result<Arc<CodexServerLease>, AgentError> {
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let mut spec = SessionSpec::new(scratch.to_string_lossy(), scratch);
+    spec.account_id = Some(account_id.to_owned());
+    if let Some(tag) = process_tag {
+        spec.env
+            .insert(crate::procs::SESSION_TAG_ENV.to_owned(), tag.to_owned());
+    }
+    spec.env = resolve_effective_cli_env(backend, &spec)?;
+    spec.extra_args = vec!["--forced-login-method".into(), "chatgpt".into()];
+    disable_configured_servers(&mut spec.extra_args, &spec.env, false)?;
+    // Keep the executable until spawn_cli_child has its own hold on it.
+    let (binary, windows, _hold) = crate::agent::cli_manager::resolve_or_install(
+        backend,
+        CliBinary::Host.resolve(backend),
+        false,
+    )
+    .await?;
+    let key = CodexServerKey::from_spec(binary, windows, &spec, pool.pool_revision());
+    pool.acquire(key, None).await
 }
 
 /// The Codex features a tool-less session (`SessionSpec::disable_tools`) turns off (`-c features.<name>=false`), each

@@ -53,6 +53,9 @@ use crate::agent::types::{
 static NEXT_SERVER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
 
+/// A synchronous Sound call can outlive the startup handshake.
+pub(crate) const MCP_TOOL_TIMEOUT: Duration = Duration::from_secs(16 * 60);
+
 /// How many parents [`CodexSharedServer::root_of`] follows before it gives a thread up.
 const MAX_SUBAGENT_DEPTH: usize = 16;
 
@@ -261,6 +264,8 @@ impl CodexSharedServer {
             std::time::Duration::from_millis(250)
         } else if method == "turn/steer" {
             STEER_TIMEOUT
+        } else if method == "mcpServer/tool/call" {
+            MCP_TOOL_TIMEOUT
         } else {
             APP_SERVER_HANDSHAKE_TIMEOUT
         };
