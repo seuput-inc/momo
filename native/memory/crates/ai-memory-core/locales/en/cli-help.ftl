@@ -273,6 +273,7 @@ cli-help-root-hook-capture-assistant-help = { "Opt in to assistant/Stop capture:
 cli-help-root-hook-drain-about = { "Hidden hook spool drainer used by native session-end hooks" }
 cli-help-root-service-host-about = { "Hidden Windows background host the logon entry `setup` installs starts: it runs `serve` with no console window and restarts it after a failure" }
 cli-help-root-service-host-supervise-help = { "Run the supervisor in this process instead of starting it detached" }
+cli-help-root-service-host-stop-help = { "Stop only this data directory's supervised processes. Leave registry changes to the caller" }
 cli-help-root-render-plugins-about = { "Generate the marketplace plugins under `plugins/` and their catalogs (maintainer tool: `bin/release` and the drift test call it)" }
 cli-help-root-render-plugins-out-help = { "Repository root to write `plugins/` and the catalogs under" }
 cli-help-root-install-mcp-about = { "Print MCP server registration snippets for any supported client. Current values are listed under `--client`; see docs/mcp-install.md for the full guide" }

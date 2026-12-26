@@ -12,7 +12,7 @@ mod slow {
 
     use serde_json::json;
 
-    use crate::e2e_support::{hermetic, run_cli, session_count, start_serve};
+    use crate::e2e_support::{ServerGuard, hermetic, run_cli, session_count, start_serve};
 
     const BIN: &str = env!("CARGO_BIN_EXE_ai-memory");
 
@@ -54,12 +54,13 @@ mod slow {
         run_cli(&args, data_dir, home, Some(repo), base)
     }
 
-    #[tokio::test]
-    async fn show_and_forget_accept_optional_md_without_hiding_exact_paths() {
-        let data_dir = tempfile::tempdir().expect("data dir");
-        let home = tempfile::tempdir().expect("home");
-        let client = reqwest::Client::new();
-        let (_server, base) = start_serve(&client, &data_dir.path().join("serve.log"), |port| {
+    // Momo ships with the profile off. These tests opt in on their own server.
+    async fn start_profile_server(
+        client: &reqwest::Client,
+        data_dir: &Path,
+        home: &Path,
+    ) -> (ServerGuard, String) {
+        start_serve(client, &data_dir.join("serve.log"), |port| {
             let mut cmd = hermetic(BIN);
             cmd.args([
                 "serve",
@@ -69,12 +70,21 @@ mod slow {
                 &format!("127.0.0.1:{port}"),
                 "--no-watcher",
             ])
-            .env("AI_MEMORY_DATA_DIR", data_dir.path())
-            .env("AI_MEMORY_HOME", home.path())
-            .env("AI_MEMORY_EMBEDDING_PROVIDER", "none");
+            .env("AI_MEMORY_DATA_DIR", data_dir)
+            .env("AI_MEMORY_HOME", home)
+            .env("AI_MEMORY_EMBEDDING_PROVIDER", "none")
+            .env("AI_MEMORY_PROFILE__ENABLED", "auto");
             cmd
         })
-        .await;
+        .await
+    }
+
+    #[tokio::test]
+    async fn show_and_forget_accept_optional_md_without_hiding_exact_paths() {
+        let data_dir = tempfile::tempdir().expect("data dir");
+        let home = tempfile::tempdir().expect("home");
+        let client = reqwest::Client::new();
+        let (_server, base) = start_profile_server(&client, data_dir.path(), home.path()).await;
         let run =
             |args: &[&str]| run_cli(args, data_dir.path(), home.path(), Some(home.path()), &base);
         for (path, body) in [
@@ -140,24 +150,7 @@ mod slow {
         let data_dir = tempfile::tempdir().expect("data dir");
         let home = tempfile::tempdir().expect("home");
         let client = reqwest::Client::new();
-        let (server, base) = start_serve(&client, &data_dir.path().join("serve.log"), |port| {
-            let mut cmd = hermetic(BIN);
-            cmd.args([
-                "serve",
-                "--transport",
-                "http",
-                "--bind",
-                &format!("127.0.0.1:{port}"),
-                "--no-watcher",
-            ])
-            .env("AI_MEMORY_DATA_DIR", data_dir.path())
-            .env("AI_MEMORY_HOME", home.path())
-            .env("AI_MEMORY_EMBEDDING_PROVIDER", "none")
-            // Momo ships the profile off; this test is about the profile, so it turns it on.
-            .env("AI_MEMORY_PROFILE__ENABLED", "auto");
-            cmd
-        })
-        .await;
+        let (server, base) = start_profile_server(&client, data_dir.path(), home.path()).await;
 
         say(&client, &base, "alpha", 1, "I prefer tabs over spaces.").await;
         // Worded differently: the same sentence in two projects at once
@@ -230,22 +223,7 @@ mod slow {
         let data_dir = tempfile::tempdir().expect("data dir");
         let home = tempfile::tempdir().expect("home");
         let client = reqwest::Client::new();
-        let (server, base) = start_serve(&client, &data_dir.path().join("serve.log"), |port| {
-            let mut cmd = hermetic(BIN);
-            cmd.args([
-                "serve",
-                "--transport",
-                "http",
-                "--bind",
-                &format!("127.0.0.1:{port}"),
-                "--no-watcher",
-            ])
-            .env("AI_MEMORY_DATA_DIR", data_dir.path())
-            .env("AI_MEMORY_HOME", home.path())
-            .env("AI_MEMORY_EMBEDDING_PROVIDER", "none");
-            cmd
-        })
-        .await;
+        let (server, base) = start_profile_server(&client, data_dir.path(), home.path()).await;
         run_cli(
             &[
                 "write-page",
