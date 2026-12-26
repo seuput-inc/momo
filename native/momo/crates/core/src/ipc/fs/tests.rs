@@ -1,9 +1,33 @@
 use super::*;
-use crate::ipc::Caller;
+use crate::ipc::{self, Caller};
+use crate::server::Events;
 use tempfile::tempdir;
 
 // A complete 1×1 PNG, as the shell returns it.
 const PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+// Even a file_preview of an upload can ask the process-wide shell for a thumbnail.
+// Start detached and remove any mock before unlocking, including on a failed assertion.
+struct ShellGuard {
+    _lock: tokio::sync::MutexGuard<'static, ()>,
+}
+
+async fn isolated_shell() -> ShellGuard {
+    let guard = ShellGuard {
+        _lock: ipc::TEST_LOCK.lock().await,
+    };
+    ipc::test_shell(None);
+    guard
+}
+
+impl Drop for ShellGuard {
+    fn drop(&mut self) {
+        // The port registry holds its own reference, even after the shell is detached.
+        if let Some(port) = ipc::windows::SHELL.send_replace(None) {
+            port.close();
+        }
+    }
+}
 
 fn ctx(profile: &std::path::Path) -> IpcContext {
     IpcContext {
@@ -54,7 +78,7 @@ async fn desktop_phone_and_paired_host_read_the_same_report_image() {
             .unwrap();
         assert_eq!(direct["dataUrl"], expected);
     }
-    let (events, _tx, _rx) = crate::server::Events::capture();
+    let (events, _tx, _rx) = Events::capture();
     let peer = |params| {
         serve_peer(
             workspace::READ_IMAGE,
@@ -75,6 +99,7 @@ async fn desktop_phone_and_paired_host_read_the_same_report_image() {
 
 #[tokio::test]
 async fn a_missing_image_tab_never_reads_a_matching_path_on_the_relay() {
+    let _guard = ipc::TEST_LOCK.lock().await;
     let profile = tempdir().unwrap();
     let file = profile.path().join("shot.png");
     std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
@@ -98,6 +123,7 @@ async fn a_missing_image_tab_never_reads_a_matching_path_on_the_relay() {
 
 #[tokio::test]
 async fn a_detached_tab_never_streams_a_matching_path_on_the_relay() {
+    let _guard = ipc::TEST_LOCK.lock().await;
     let profile = tempdir().unwrap();
     let file = profile.path().join("clip.webm");
     std::fs::write(&file, b"\x1aE\xdf\xa3webm").unwrap();
@@ -158,7 +184,7 @@ async fn a_models_side_file_is_read_only_from_the_models_own_folder() {
             assert_eq!(data.unwrap().is_empty(), code.is_some(), "{path}");
 
             let params = json!({"path":path,"offset":0,"length":64,"beside":model});
-            let events = crate::server::Events::capture().0;
+            let events = Events::capture().0;
             let cwd = Some(root.to_string_lossy().into_owned());
             let there = peer::serve("host.fs.readRange", cwd, params, 1, &ctx, events)
                 .await
@@ -192,6 +218,7 @@ async fn image_conversion_rejects_an_incomplete_attachment_before_starting_a_wor
 
 #[tokio::test]
 async fn local_fs_channels_need_no_main_port_and_use_the_resolved_workspace() {
+    let _guard = isolated_shell().await;
     let profile = tempdir().unwrap();
     let ctx = ctx(profile.path());
     let request = |p: Value| {
@@ -261,6 +288,7 @@ async fn local_fs_channels_need_no_main_port_and_use_the_resolved_workspace() {
 
 #[tokio::test]
 async fn a_groups_files_are_read_and_never_changed_whatever_tab_shows() {
+    let _guard = isolated_shell().await;
     let profile = tempdir().unwrap();
     let ctx = ctx(profile.path());
     let folder = profile.path().join("room-files/room/one");
@@ -292,6 +320,7 @@ async fn a_groups_files_are_read_and_never_changed_whatever_tab_shows() {
 /// files at all. A page of a paired computer's connection that names a window of this one may not.
 #[tokio::test]
 async fn a_bots_files_are_asked_of_the_computer_the_bot_is_on() {
+    let _guard = ipc::TEST_LOCK.lock().await;
     let profile = tempdir().unwrap();
     let desktop = ctx(profile.path());
     let mut phone = desktop.clone();
@@ -323,6 +352,7 @@ async fn a_bots_files_are_asked_of_the_computer_the_bot_is_on() {
 #[tokio::test]
 async fn nothing_outside_the_groups_files_is_reached_through_them() {
     use base64::Engine;
+    let _guard = isolated_shell().await;
     let profile = tempdir().unwrap();
     let ctx = ctx(profile.path());
     let folder = profile.path().join("room-files/room/one");
@@ -412,6 +442,7 @@ async fn nothing_outside_the_groups_files_is_reached_through_them() {
 #[tokio::test]
 async fn a_file_not_posted_yet_is_read_only_by_the_device_that_attached_it() {
     use crate::web::uploads::{self, LOCAL_DEVICE, Limits};
+    let _guard = isolated_shell().await;
     let profile = tempdir().unwrap();
     let desktop = ctx(profile.path());
     let mut phone = desktop.clone();
@@ -488,14 +519,11 @@ async fn a_file_not_posted_yet_is_read_only_by_the_device_that_attached_it() {
 
 #[tokio::test]
 async fn open_uses_the_shell_and_reveals_launchers_and_unassociated_files() {
-    use crate::ipc::windows;
-    use crate::server::Events;
-    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let _guard = isolated_shell().await;
     let dir = tempdir().unwrap();
     let ctx = ctx(dir.path());
     let (events, _tx, mut frames) = Events::capture();
-    windows::attach(&events).unwrap();
-    let port = windows::SHELL.borrow().clone().unwrap();
+    let port = ipc::test_shell(Some(&events)).unwrap();
     for (name, methods) in [
         ("code.exe", vec!["shell.revealPath"]),
         ("data.txt", vec!["shell.openPath", "shell.revealPath"]),
@@ -507,19 +535,17 @@ async fn open_uses_the_shell_and_reveals_launchers_and_unassociated_files() {
             vec![json!(file), json!("~this-computer")],
         ));
         for method in methods {
-            let frame = frames.recv().await.unwrap();
-            let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(event["data"]["method"], method);
-            assert_eq!(event["data"]["args"]["path"], json!(file));
+            let ask = next_ask(&mut frames).await;
+            assert_eq!(ask["method"], method);
+            assert_eq!(ask["args"]["path"], json!(file));
             crate::ports::apply_answer(
                 &port,
-                event["data"]["ask"].as_u64().unwrap(),
+                ask["ask"].as_u64().unwrap(),
                 Ok(r#"{"error":"no association"}"#),
             );
         }
         assert_eq!(action.await.unwrap().unwrap(), Some(json!({"ok":true})));
     }
-    windows::SHELL.send_replace(None);
 }
 
 #[test]
@@ -601,9 +627,7 @@ fn upload_reads_exactly_the_referenced_slice() {
 
 #[tokio::test]
 async fn native_file_actions_use_the_checked_source_and_the_callers_window() {
-    use crate::ipc::windows;
-    use crate::server::Events;
-    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let _guard = isolated_shell().await;
     let dir = tempdir().unwrap();
     let ctx = ctx(dir.path());
     let root = dir.path().join("notes");
@@ -611,8 +635,7 @@ async fn native_file_actions_use_the_checked_source_and_the_callers_window() {
     let file = root.join("note.txt");
     std::fs::write(&file, b"note").unwrap();
     let (events, _tx, mut frames) = Events::capture();
-    windows::attach(&events).unwrap();
-    let port = windows::SHELL.borrow().clone().unwrap();
+    let port = ipc::test_shell(Some(&events)).unwrap();
 
     let save = |caller| {
         save_copy(
@@ -626,14 +649,10 @@ async fn native_file_actions_use_the_checked_source_and_the_callers_window() {
     assert_eq!(save(agent).await.unwrap().0.unwrap()["ok"], false);
     assert!(frames.try_recv().is_err());
     let copy = tokio::spawn(save(ctx.clone()));
-    let frame = frames.recv().await.unwrap();
-    let ask: Value = serde_json::from_slice(frame.parts().0).unwrap();
-    assert_eq!(ask["data"]["method"], "fs.saveDestination");
-    assert_eq!(
-        ask["data"]["args"],
-        json!({"wc":406,"defaultPath":"note.txt"})
-    );
-    crate::ports::apply_answer(&port, ask["data"]["ask"].as_u64().unwrap(), Ok("null"));
+    let ask = next_ask(&mut frames).await;
+    assert_eq!(ask["method"], "fs.saveDestination");
+    assert_eq!(ask["args"], json!({"wc":406,"defaultPath":"note.txt"}));
+    crate::ports::apply_answer(&port, ask["ask"].as_u64().unwrap(), Ok("null"));
     assert_eq!(
         copy.await.unwrap().unwrap(),
         (Some(json!({"ok":false,"cancelled":true})), None)
@@ -643,16 +662,15 @@ async fn native_file_actions_use_the_checked_source_and_the_callers_window() {
         ctx,
         vec![json!({"tabId":"~scratch","mutation":{"op":"trash","path":"note.txt"}})],
     ));
-    let frame = frames.recv().await.unwrap();
-    let ask: Value = serde_json::from_slice(frame.parts().0).unwrap();
-    assert_eq!(ask["data"]["method"], "shell.trashItem");
+    let ask = next_ask(&mut frames).await;
+    assert_eq!(ask["method"], "shell.trashItem");
     assert_eq!(
-        ask["data"]["args"],
+        ask["args"],
         json!({"path":files::disk::spelled(&file.canonicalize().unwrap())})
     );
     crate::ports::apply_answer(
         &port,
-        ask["data"]["ask"].as_u64().unwrap(),
+        ask["ask"].as_u64().unwrap(),
         Err(("refused", Some("failed"))),
     );
     assert_eq!(
@@ -660,7 +678,6 @@ async fn native_file_actions_use_the_checked_source_and_the_callers_window() {
         Some(json!({"ok":false,"error":"refused"}))
     );
     assert_eq!(std::fs::read(file).unwrap(), b"note");
-    windows::SHELL.send_replace(None);
 }
 
 #[test]
@@ -684,9 +701,7 @@ async fn next_ask(frames: &mut tokio::sync::mpsc::UnboundedReceiver<crate::wire:
 
 #[tokio::test]
 async fn a_file_without_a_picture_gets_the_computers_thumbnail_and_one_it_cannot_draw_waits() {
-    use crate::ipc::windows;
-    use crate::server::Events;
-    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let _guard = isolated_shell().await;
     let dir = tempdir().unwrap();
     let ctx = ctx(dir.path());
     let root = dir.path().join("notes");
@@ -699,14 +714,12 @@ async fn a_file_without_a_picture_gets_the_computers_thumbnail_and_one_it_cannot
         |path: &str| file_preview(ctx.clone(), vec![json!({"tabId":"~scratch","path":path})]);
 
     // No shell attached (a core without one): the card goes without a picture, and nothing is remembered.
-    windows::SHELL.send_replace(None);
     let plain = card("deck.ppt").await.unwrap().unwrap();
     assert_eq!(plain["ok"], true, "{plain}");
     assert!(plain["thumbnailDataUrl"].is_null());
 
     let (events, _tx, mut frames) = Events::capture();
-    windows::attach(&events).unwrap();
-    let port = windows::SHELL.borrow().clone().unwrap();
+    let port = ipc::test_shell(Some(&events)).unwrap();
     let drawn = tokio::spawn(card("deck.ppt"));
     let ask = next_ask(&mut frames).await;
     assert_eq!(ask["method"], "fs.osThumbnail");
@@ -755,12 +768,12 @@ async fn a_file_without_a_picture_gets_the_computers_thumbnail_and_one_it_cannot
         frames.try_recv().is_err(),
         "an answer without a picture is a miss"
     );
-    windows::SHELL.send_replace(None);
 }
 
 #[tokio::test]
 async fn model_ranges_keep_workspace_checks_and_leave_whole_binary_limits_alone() {
     use std::io::{Seek, Write};
+    let _guard = ipc::TEST_LOCK.lock().await;
     let profile = tempdir().unwrap();
     let ctx = ctx(profile.path());
     let root = profile.path().join("notes");

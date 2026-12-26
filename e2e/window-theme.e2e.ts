@@ -84,21 +84,24 @@ for (const scheme of ["light", "dark"] as const) {
 			expect(expected.prefersDark).toBe(scheme === "dark");
 			expect(expected.bg).toBe(windowBackground[scheme]);
 
-			// The theme pre-paint gives the new document, before the renderer has read any preference.
+			// WebView2 installs window.omp before parsing the head. At "interactive" the blocking
+			// pre-paint.js has run but the renderer modules cannot yet have corrected a missing or wrong theme.
 			await app.context().addInitScript(() => {
-				new MutationObserver((_records, observer) => {
-					const theme = document.documentElement?.dataset.theme;
-					if (!theme) return;
-					Reflect.set(window, "__prePaintTheme", theme);
-					observer.disconnect();
-				}).observe(document, { attributes: true, childList: true, subtree: true, attributeFilter: ["data-theme"] });
+				document.addEventListener(
+					"readystatechange",
+					() => {
+						if (document.readyState === "interactive")
+							Reflect.set(window, "__prePaintTheme", document.documentElement.dataset.theme ?? null);
+					},
+					{ once: true },
+				);
 			});
 			expect(await first.evaluate(() => window.omp.sessions.openInNewWindow({}))).toBe(true);
 			await expect.poll(() => app.windows().length, { timeout: 30_000 }).toBe(2);
 			const second = app.windows().find(page => page !== first);
 			if (!second) throw new Error("The new window has no page");
 			second.on("pageerror", error => errors.push(error.message));
-			await second.waitForFunction(() => window.omp?.rpc != null);
+			await second.waitForFunction(() => window.omp?.rpc != null && "__prePaintTheme" in window);
 			expect(await second.evaluate(() => Reflect.get(window, "__prePaintTheme"))).toBe(scheme);
 			await expect.poll(() => surfaces(second), { timeout: 30_000 }).toEqual(expected);
 			if (process.platform === "win32") {
