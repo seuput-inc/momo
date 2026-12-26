@@ -9,13 +9,13 @@
  */
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { ArrowDown, ArrowUp, ChevronDown, PanelRight, Pencil, Plus, Square, Trash2, UsersRound } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, PanelRight, Plus, UsersRound } from "lucide-react";
 import { type ReactNode, type RefObject, useMemo, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { roomKey, roomUnread, toRoom } from "../../../lib/rooms";
+import { roomKey, roomUnread } from "../../../lib/rooms";
 import { sessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
@@ -24,18 +24,12 @@ import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
 import { useTabsStore } from "../../../stores/tabs";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { BotWorkCounts } from "../../bots/BotWorkCounts";
-import { openBotDialog, toastFailure } from "../../bots/bot-launch";
+import { openBotDialog } from "../../bots/bot-launch";
 import { openRoomPage } from "../../bots/bot-page";
 import { keepUnshownOrder } from "../../bots/bot-view";
 import { DeleteGroup } from "../../bots/rooms/DeleteGroup";
-import {
-	GroupFaces,
-	memberChat,
-	roomAnswering,
-	roomAway,
-	roomPreview,
-	useGroupWork,
-} from "../../bots/rooms/room-faces";
+import { groupCommands } from "../../bots/rooms/group-commands";
+import { GroupFaces, memberChat, roomAway, roomPreview, useGroupWork } from "../../bots/rooms/room-faces";
 import { anchorFromEvent, Collapse, ContextMenu, type ContextMenuItem, IconButton, ListRow } from "../../common";
 import type { SidebarBotEntry } from "./SidebarBots";
 import { SidebarFoldButton } from "./SidebarFoldButton";
@@ -210,29 +204,11 @@ export function SidebarBotGroups({
 	);
 	const items = (room: Room): ContextMenuItem[] => {
 		const away = roomAway(room, hosts);
-		const reason = away && t("bots.groups.away", { device: away });
+		const { edit, stop, remove } = groupCommands(room, away, t, () => setDeleting(room));
 		return [
 			{ id: "open", label: t("bots.groups.open"), icon: PanelRight, onSelect: () => openRoomPage(room) },
-			{
-				id: "edit",
-				label: t("bots.groups.edit"),
-				icon: Pencil,
-				disabled: away !== undefined,
-				disabledReason: reason,
-				onSelect: () => openBotDialog({ kind: "group", room: roomKey(room) }),
-			},
-			{
-				id: "stop",
-				label: t("bots.groups.stop"),
-				icon: Square,
-				disabled: roomAnswering(room).size === 0 || away !== undefined,
-				disabledReason: reason,
-				onSelect: () =>
-					void useBotsStore
-						.getState()
-						.command({ action: "roomStop", ...toRoom(room) })
-						.catch(toastFailure(t("bots.groups.stopFailed"))),
-			},
+			edit,
+			stop,
 			{
 				id: "up",
 				label: t("bots.menu.moveUp"),
@@ -248,16 +224,7 @@ export function SidebarBotGroups({
 				disabled: filtering || keys.at(-1) === roomKey(room),
 				onSelect: () => lane.move(roomKey(room), 1),
 			},
-			{
-				id: "delete",
-				label: t("bots.groups.delete"),
-				icon: Trash2,
-				disabled: away !== undefined,
-				disabledReason: reason,
-				danger: true,
-				separatorBefore: true,
-				onSelect: () => setDeleting(room),
-			},
+			remove,
 		];
 	};
 	return (
