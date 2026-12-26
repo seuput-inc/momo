@@ -2152,6 +2152,8 @@ export interface IpcTabInfo {
 	sessionId?: string;
 	/** This conversation's provisional CLI id, when the host confirmed it during restore. */
 	previousPendingId?: string;
+	/** The previous id when the provider continued this same live transcript in a new conversation. */
+	continuedFromId?: string;
 	/** Null explicitly clears the previous session's cached title. */
 	title?: string | null;
 	/**

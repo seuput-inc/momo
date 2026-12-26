@@ -1104,6 +1104,11 @@ impl AgentTranscriptBridge {
                 Some(anchor) => json!(format!("{OLDER_THAN}{anchor}")),
                 None => json!(format!("{version}:b:{start}")),
             };
+            // The newest turn may fill the page alone. A viewer that already holds its
+            // immediate predecessor can keep that history without reading the turn again.
+            if let Some(id) = self.history[start - 1]["entryId"].as_str() {
+                page["previousEntryId"] = Value::from(id);
+            }
         }
         if !back && end < total {
             page["nextCursor"] = json!(format!("{version}:f:{end}"));
@@ -11663,13 +11668,17 @@ the task"
         bridge
             .history
             .push(json!({"role":"assistant","content":[{"type":"toolCall","id":"x"}]}));
-        bridge.history.push(json!({"role":"toolResult","toolCallId":"x","content":[{"text":"x".repeat(crate::sessions::transcript::PAGE_BUDGET)}]}));
+        bridge.history.push(json!({
+            "role":"toolResult", "toolCallId":"x", "entryId":"result",
+            "content":[{"text":"x".repeat(crate::sessions::transcript::PAGE_BUDGET)}]
+        }));
         bridge.record_user_message("tab", "latest", &[], None, 3);
 
         let tail = bridge
             .transcript_page(&json!({"fromEnd":true,"limit":200}))
             .unwrap();
         assert_eq!(tail["startIndex"], 4);
+        assert_eq!(tail["previousEntryId"], "result");
         let older = bridge
             .transcript_page(&json!({"cursor":tail["prevCursor"]}))
             .unwrap();
@@ -11678,6 +11687,7 @@ the task"
             .transcript_page(&json!({"cursor":older["prevCursor"]}))
             .unwrap();
         assert!(first.get("prevCursor").is_none());
+        assert!(first.get("previousEntryId").is_none());
         let all: Vec<_> = [first, older, tail]
             .into_iter()
             .flat_map(|mut page| page["messages"].take().as_array().unwrap().clone())

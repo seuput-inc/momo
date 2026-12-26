@@ -170,6 +170,7 @@ impl Ctx {
             let owner_win = self.with(|pool| {
                 let entry = pool.entry_mut(tab)?;
                 entry.resume_handle = None;
+                entry.continued_from = None;
                 Some(entry.win_id)
             });
             let Some(win) = owner_win else {
@@ -191,6 +192,24 @@ impl Ctx {
                 && crate::schedules::rules::native_session_id(&handle.native_id)
                 && entry.session_file.as_ref() != Some(&handle.native_id))
             .then(|| handle.native_id.clone());
+            // A later update of the same handle (e.g. a title) keeps the transition
+            // for viewers catching up from the tab list. Another file supersedes it.
+            if let Some(next) = &file {
+                entry.continued_from = payload["continuedFromId"]
+                    .as_str()
+                    .filter(|&old| {
+                        !entry.moving_runtime()
+                            && entry.session_change.is_none()
+                            && entry.session_file.as_deref() == Some(old)
+                            && !crate::agent::journal::is_pending_native_id(old)
+                            && entry.resume_handle.as_ref().is_some_and(|prior| {
+                                prior.native_id == old
+                                    && prior.backend == handle.backend
+                                    && prior.account_id() == handle.account_id()
+                            })
+                    })
+                    .map(|old| (old.to_owned(), next.clone()));
+            }
             entry.resume_handle = Some(handle);
             Some((entry.win_id, file))
         });

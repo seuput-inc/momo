@@ -2962,6 +2962,85 @@ describe("hydrateSession streaming reconcile (F-HYDRATE)", () => {
 		},
 	);
 
+	it.each(["echo", "delivery", "viewer", "commit during read"])(
+		"keeps the previous turn above a one-prompt tail while the agent thinks (%s)",
+		async stage => {
+			const { commandForTab } = installTabRoutedMockOmp();
+			const tab = `clipped-${stage}`;
+			seedReadyTab(tab);
+			const store = sessionRuntimeStore<MessagesStore>(tab, "messages")!;
+			const previous: AgentMessage[] = [
+				{ role: "user", content: "previous question", entryId: "s1:e-3" },
+				{ role: "assistant", content: "previous answer", entryId: "s1:e-4" },
+			];
+			const prompt: AgentMessage = { role: "user", content: "when will it finish?", entryId: "s1:e-5" };
+			const waiting = stage === "commit during read";
+			store.setState({ messages: waiting ? [] : previous, historyRead: true, prevCursor: "before-question" });
+			if (stage === "echo" || stage === "delivery")
+				store.getState().appendLiveMessage({
+					role: "user",
+					content: prompt.content,
+					optimistic: true,
+					optimisticAfterEntryId: previous.at(-1)?.entryId,
+				});
+			store.getState().applyEvents([{ type: "agent_start" }, { type: "turn_start" }]);
+			if (stage === "delivery" || stage === "viewer")
+				store.getState().applyEvents([{ type: "message_end", message: prompt }]);
+			const original = commandForTab.getMockImplementation()!;
+			commandForTab.mockImplementation(async (tabId, command) => {
+				if (command.type === "get_state") return success({ sessionId: "s1", isStreaming: true, messageCount: 5 });
+				// A large previous turn exhausts the native page budget just above the prompt.
+				if (command.type === "get_transcript_page")
+					return success({
+						messages: [prompt],
+						totalMessages: 5,
+						startIndex: 4,
+						prevCursor: "before-prompt",
+						previousEntryId: "s1:e-4",
+					});
+				return original(tabId, command);
+			});
+
+			const hydration = hydrateTabSession(tab);
+			// A viewer can receive the previous turn's end before the new prompt's live echo.
+			if (waiting) store.getState().applyEvents([{ type: "agent_end", messages: previous }]);
+			await hydration;
+
+			const { messages, liveMessages, prevCursor } = store.getState();
+			expect(transcriptRows(messages, liveMessages)).toEqual([...previous, prompt]);
+			expect(prevCursor).toBe("before-question");
+			expect(commandForTab.mock.calls.filter(([, command]) => command.type === "get_transcript_page")).toHaveLength(
+				1,
+			);
+		},
+	);
+
+	it.each(["gap", "seed"])("does not join a one-prompt page across a %s", async stage => {
+		const { commandForTab } = installTabRoutedMockOmp();
+		seedReadyTab("t-gap");
+		const store = sessionRuntimeStore<MessagesStore>("t-gap", "messages")!;
+		store.setState({
+			messages: [{ role: "assistant", entryId: "old", content: "earlier" }],
+			historyRead: stage !== "seed",
+		});
+		const prompt: AgentMessage = { role: "user", content: "next", entryId: "new" };
+		const original = commandForTab.getMockImplementation()!;
+		commandForTab.mockImplementation(async (tabId, command) =>
+			command.type === "get_transcript_page"
+				? success({
+						messages: [prompt],
+						totalMessages: 4,
+						startIndex: 3,
+						prevCursor: "before-new",
+						previousEntryId: stage === "gap" ? "missing" : "old",
+					})
+				: original(tabId, command),
+		);
+		await hydrateTabSession("t-gap");
+		expect(store.getState().messages).toEqual([prompt]);
+		expect(store.getState().prevCursor).toBe("before-new");
+	});
+
 	it("retains loaded older history and its cursor when a tail-only rehydrate reconciles live ids", async () => {
 		const { commandForTab } = installTabRoutedMockOmp();
 		seedReadyTab("t-retained");

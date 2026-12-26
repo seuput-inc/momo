@@ -86,6 +86,7 @@ Object.defineProperties(HTMLElement.prototype, {
 // Loaded after the DOM above is installed: react-dom and the transcript's modules read it as they load.
 const { createRoot } = await import("react-dom/client");
 const { ChatStream } = await import("./ChatStream");
+const { useTabsStore } = await import("../../stores/tabs");
 
 const OLDER: AgentMessage = { role: "user", content: "older question", timestamp: 1, entryId: "older" };
 const TAIL: AgentMessage[] = [
@@ -107,13 +108,13 @@ const pagesAsked = () => command.mock.calls.flatMap(([sent]) => (sent.type === "
 let root: Root | undefined;
 
 /** A session's newest page on screen, following its tail, with a page of older history above it. */
-async function mountTranscript(messages = TAIL): Promise<HTMLElement> {
+async function mountTranscript(messages = TAIL, runtime: SessionRuntime | null = null): Promise<HTMLElement> {
 	Object.assign(window, { omp: { rpc: { command } } });
 	useMessagesStore.setState({ messages, prevCursor: messages === TAIL ? "page-above" : undefined });
 	const host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
-	return showTab(null);
+	return showTab(runtime);
 }
 
 async function showTab(runtime: SessionRuntime | null) {
@@ -174,6 +175,7 @@ afterEach(async () => {
 	command.mockClear();
 	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
+	useTabsStore.setState({ tabs: [] });
 });
 
 describe("older history at the top of a transcript", () => {
@@ -272,6 +274,38 @@ describe("following the latest message", () => {
 		expect(lastRows(scroller).every((row, i) => row === shown[i])).toBe(true);
 		await paint();
 		expect(lastRows(scroller).every((row, i) => row === shown[i])).toBe(true);
+	});
+
+	it.each(["state", "status"])("keeps the reader's place on a provider continuation (%s first)", async first => {
+		const runtime: SessionRuntime = { tabId: "home", command, stores: new Map() };
+		const tab = {
+			id: runtime.tabId,
+			cwd: "/work",
+			kind: "agent",
+			status: "running",
+			unreadDone: false,
+			backend: { kind: "provider_cli", provider: "antigravity" },
+		} as const;
+		useTabsStore.setState({ tabs: [{ ...tab, sessionId: "full" }] });
+		useSessionStore.setState({ sessionId: "full" });
+		const scroller = await mountTranscript(historyRows, runtime);
+		await fire(scroller, "wheel", { deltaY: -120 });
+		await scrollTo(scroller, 1600);
+		const shown = scroller.querySelector("[data-row-key]");
+		expect(shown).not.toBeNull();
+		const state = () => useSessionStore.setState({ sessionId: "next", isStreaming: true });
+		const status = () => useTabsStore.setState({ tabs: [{ ...tab, sessionId: "next", continuedFromId: "full" }] });
+		for (const deliver of first === "state" ? [state, status] : [status, state]) {
+			await act(async () => deliver());
+			await paint();
+			expect(shown?.isConnected).toBe(true);
+			expect(scroller.scrollTop).toBe(1600);
+		}
+		await act(async () => {
+			useTabsStore.setState({ tabs: [{ ...tab, sessionId: "unrelated" }] });
+			useSessionStore.setState({ sessionId: "unrelated" });
+		});
+		expect(scroller.isConnected).toBe(false);
 	});
 
 	it.each([true, false])("restores the tab after many new rows with pinned=%s", async pinned => {
