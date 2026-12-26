@@ -82,7 +82,7 @@ pub struct RoomAsk {
 }
 
 impl RoomAsk {
-    fn new(room: &str, seq: u64, bot: &str) -> RoomAsk {
+    pub(super) fn new(room: &str, seq: u64, bot: &str) -> RoomAsk {
         RoomAsk {
             room: room.to_owned(),
             seq,
@@ -608,7 +608,7 @@ impl AgentControl {
         };
         let question = |room: &RoomRecord| -> R<Value> {
             let members = self.room_members_of(room);
-            let Some(text) = ask_text(room, ask.seq, bot, &members, &place) else {
+            let Some(prompt) = ask_text(room, ask.seq, bot, &members, &place) else {
                 return fail("Its question is no longer kept.");
             };
             let mut question = json!({
@@ -618,7 +618,8 @@ impl AgentControl {
                 "room": room.id,
                 "roomName": room.name,
                 "mailId": ask.mail_id(),
-                "text": text,
+                "text": prompt.text,
+                "roomRoster": prompt.roster,
                 "chat": room.threads.get(&bot.id),
                 "whole": !room.seen.contains_key(&bot.id),
             });
@@ -979,30 +980,37 @@ impl AgentControl {
         };
         let members = self.room_members_of(&room);
         let place = |file: &RoomFile| self.room_file_path(file);
-        let Some(mut text) = ask_text(&room, ask.seq, member, &members, &place) else {
+        let Some(mut prompt) = ask_text(&room, ask.seq, member, &members, &place) else {
             return fail("Its question is no longer kept.");
         };
         let files = room.question_files(ask.seq, &member.id);
         let paths: Vec<String> = files.into_iter().filter_map(place).collect();
         let media = self.room_media(&paths, &chat).await;
-        text.push_str(&media.note);
+        prompt.text.push_str(&media.note);
         let mut mail = room_mail(
             &ask.mail_id(),
             &format!("the group {}", room.name),
-            &text,
+            &prompt.text,
             self.now(),
         );
-        mail.instruction = Some(Self::room_instruction(&room, ask.seq, member, &members));
+        mail.instruction = Some(Self::room_instruction(
+            &room,
+            member,
+            &members,
+            &prompt.open,
+        ));
         mail.attachments.clone_from(&media.set);
         let mut details = session_mail_details(&mail, &chat);
         details[ASK_FIELD] = json!(ask);
+        let content = mail_text(&mail);
+        prompt.roster.attach(&mail, &content, &mut details, None);
         let kept = OutboxMail {
             id: mail.id.clone(),
             session_path: chat,
             device: None,
             from: None,
             from_device: None,
-            content: mail_text(&mail),
+            content,
             details,
             delivery: WAKING,
             attachments: media.set,
@@ -1240,16 +1248,15 @@ impl AgentControl {
     /// How a room chat answers, and whether it may still call another member.
     fn room_instruction(
         room: &RoomRecord,
-        seq: u64,
         member: &Member,
         members: &[Member],
+        open: &[Member],
     ) -> String {
         let mut text = "Momo posts your final reply in this room. End with a line NO_REPLY when you have nothing to add.".to_owned();
         let others = members.iter().filter(|other| other.id != member.id).count();
         if others == 0 {
             return text;
         }
-        let open = available_members(room, seq, member, members);
         if open.is_empty() {
             text.push_str(" Leave out @names: this answer asks no other member.");
             return text;

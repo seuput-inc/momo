@@ -852,11 +852,17 @@ pub struct TurnInput {
     /// Only local assembly knows the boundary, never a wire request.
     #[serde(skip)]
     pub memory_start: Option<usize>,
-    /// Previously delivered reference data, for Direct API's stateless requests
-    /// and an Antigravity chat that goes on in a new conversation. Scoped to
-    /// the live runtime and never serialized.
+    /// Current complete reference data for a stateless request or a new
+    /// Antigravity conversation. Scoped to this runtime and never serialized.
     #[serde(skip)]
     pub prior_memory: Option<String>,
+    /// Only the live conversation needs the edit relative to its last receipt.
+    #[serde(skip)]
+    pub live_memory_patch: Option<String>,
+    /// The assembler's reference offset and original roster for a context
+    /// change between assembly and submission. Never accepted from the wire.
+    #[serde(skip)]
+    pub(crate) room_roster: Option<Box<(usize, String)>>,
     /// Separately replaceable inventory and the following per-turn guidance.
     #[serde(skip)]
     pub capabilities_start: Option<usize>,
@@ -909,6 +915,8 @@ impl TurnInput {
             system_prompt: None,
             memory_start: None,
             prior_memory: None,
+            live_memory_patch: None,
+            room_roster: None,
             capabilities_start: None,
             turn_context_start: None,
             speed: None,
@@ -1734,12 +1742,16 @@ mod tests {
     #[test]
     fn instruction_offsets_are_only_set_locally() {
         let wire: TurnInput = serde_json::from_value(json!({
-            "prompt":"go","memoryStart":1,"capabilitiesStart":2,"turnContextStart":3
+            "prompt":"go","memoryStart":1,"capabilitiesStart":2,"turnContextStart":3,
+            "roomRoster":[0,"untrusted"],"priorMemory":"untrusted","liveMemoryPatch":"untrusted"
         }))
         .unwrap();
         assert_eq!(wire.memory_start, None);
         assert_eq!(wire.capabilities_start, None);
         assert_eq!(wire.turn_context_start, None);
+        assert_eq!(wire.room_roster, None);
+        assert_eq!(wire.prior_memory, None);
+        assert_eq!(wire.live_memory_patch, None);
     }
 
     #[test]

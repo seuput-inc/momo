@@ -5,6 +5,7 @@ use crate::agent::journal::{JournalEntry, SessionMail};
 use crate::agentctl::journal::attachments::AttachmentStore;
 use crate::relock::Relock;
 use sha2::{Digest, Sha256};
+use std::ops::Range;
 
 fn fault(error: impl std::fmt::Display) -> Fault {
     Fault::new("mail_unavailable", error.to_string())
@@ -36,6 +37,26 @@ fn parts(content: &Value) -> Result<(String, Vec<Value>), Fault> {
 /// Prefix budget, including the receipts that prevent another delivery after a restart.
 /// The waking message has first claim. Never shorten the person's own words.
 const MAIL_BYTES: usize = 32 * 1024;
+
+pub(super) struct RosterReceipt {
+    mail: String,
+    version: String,
+}
+
+fn roster_range(text: &str, details: &Value) -> Option<Range<usize>> {
+    let roster = &details["roomRoster"];
+    let start = usize::try_from(roster["start"].as_u64()?).ok()?;
+    let end = usize::try_from(roster["end"].as_u64()?).ok()?;
+    (text.get(start..end)?.starts_with("Members:\n- ") && text[..start].ends_with("\n\n"))
+        .then_some(start..end)
+}
+
+/// In a long room wake reserve the roster before taking the two excerpts.
+/// Derive its new offset from the original, never by matching owner text.
+fn room_head(text: &str, range: &Range<usize>) -> usize {
+    let room = MAIL_BYTES.saturating_sub(range.len()) / 3;
+    text.floor_char_boundary((range.start - 2).min(MAIL_BYTES / 4).min(room))
+}
 
 fn priority(note: &SessionMail) -> bool {
     if !matches!(note.details["kind"].as_str(), Some("note" | "progress")) {
@@ -88,6 +109,78 @@ impl BatchNote {
 }
 
 impl AgentBackend {
+    /// Only change the model input at the start of the actual turn. Queued
+    /// wakes, display rows and idempotent journal retries keep the full mail.
+    pub(super) fn prepare_roster(
+        &self,
+        input: &mut TurnInput,
+        previous: Option<&RosterReceipt>,
+    ) -> Option<RosterReceipt> {
+        let key = self.turn_state.relock().active_turn_id.clone()?;
+        if !key.starts_with("momo-mail:") {
+            return None;
+        }
+        let marker = format!("[{key}]\n");
+        let content = input.prompt.strip_prefix(&marker)?;
+        let row = self
+            .transcript
+            .history
+            .iter()
+            .rev()
+            .find(|row| row["customType"] == "momo.mail" && row["entryId"] == key)?;
+        let details = &row["details"];
+        let session = &self.resume_handle.as_ref()?.native_id;
+        let ask = details.get("roomAsk").or_else(|| details.get("roomAway"))?;
+        let room = ask["room"].as_str().filter(|room| !room.is_empty())?;
+        if details["itemSession"] != *session
+            || details["from"] != "momo"
+            || details["kind"] != "question"
+            || ask["bot"] != self.bot.as_ref()?.id
+        {
+            return None;
+        }
+        let roster = &details["roomRoster"];
+        let original = row["content"].as_str().or_else(|| {
+            row["content"]
+                .as_array()?
+                .iter()
+                .find_map(|block| block["text"].as_str())
+        })?;
+        let range = roster_range(original, details)?;
+        let body = &original[range.clone()];
+        let start = if content.starts_with(&original[..range.end]) {
+            range.start
+        } else {
+            let head = room_head(original, &range);
+            if !content.starts_with(&original[..head]) || !content[head..].starts_with("\n\n") {
+                return None;
+            }
+            head + 2
+        };
+        let end = start + body.len();
+        if content.get(start..end) != Some(body) {
+            return None;
+        }
+        let version = crate::sha256_hex(
+            &serde_json::to_vec(&(
+                roster["version"].as_str().filter(|s| !s.is_empty())?,
+                room,
+                &ask["bot"],
+                session,
+                self.backend,
+                &self.account_id,
+                self.approval_setting_value(),
+                body,
+            ))
+            .ok()?,
+        );
+        let mail = details["id"].as_str()?.to_owned();
+        if previous.is_some_and(|held| held.version == version && roster["previous"] == held.mail) {
+            input.abbreviate_roster(marker.len() + start..marker.len() + end);
+        }
+        Some(RosterReceipt { mail, version })
+    }
+
     /// Stock blocks carry bytes, not paths on the receiving computer. Reuse the attachment
     /// store, refreshing its grace period even on a restored turn or a paired delivery.
     fn keep_mail_file(&self, bytes: Vec<u8>) -> Result<PathBuf, Fault> {
@@ -100,11 +193,24 @@ impl AgentBackend {
 
     /// Only for a single decision or list of paths larger than the entire batch.
     /// Keep both ends (including the verdict) and a readable copy of the complete report.
-    fn oversized_report(&self, text: &str) -> Result<String, Fault> {
+    fn oversized_report(&self, text: &str, wake: Option<(&Value, usize)>) -> Result<String, Fault> {
         let path = self.keep_mail_file(text.as_bytes().to_vec())?;
+        let link = format!("\n[Full report: {}]\n", path.display());
+        if let Some((details, budget)) = wake
+            && let Some(range) = roster_range(text, details)
+        {
+            let head = &text[..room_head(text, &range)];
+            let roster = &text[range.clone()];
+            if let Some(left) = budget.checked_sub(head.len() + 2 + roster.len() + link.len()) {
+                let tail = &text[range.end..];
+                let from = tail.len().saturating_sub(left.min(MAIL_BYTES / 4));
+                let tail = &tail[tail.ceil_char_boundary(from)..];
+                return Ok(format!("{head}\n\n{roster}{link}{tail}"));
+            }
+        }
         let head = &text[..text.floor_char_boundary(MAIL_BYTES / 4)];
         let tail = &text[text.ceil_char_boundary(text.len() - MAIL_BYTES / 4)..];
-        Ok(format!("{head}\n[Full report: {}]\n{tail}", path.display()))
+        Ok(format!("{head}{link}{tail}"))
     }
 
     fn limit_pictures(
@@ -172,7 +278,7 @@ impl AgentBackend {
             prefix(&note.key, &paths, &refs)
         };
         if minimum.len() > MAIL_BYTES {
-            let summary = self.oversized_report(&format!("{body}{refs}"))?;
+            let summary = self.oversized_report(&format!("{body}{refs}"), None)?;
             text = prefix(&note.key, &summary, "");
             minimum.clone_from(&text);
         }
@@ -218,7 +324,7 @@ impl AgentBackend {
             .as_deref()
             .is_some_and(|id| id.starts_with("momo-mail:"))
         {
-            MAIL_BYTES.saturating_sub(input.prompt.len())
+            MAIL_BYTES.saturating_sub(input.full_prompt_len())
         } else {
             MAIL_BYTES
         };
@@ -276,7 +382,7 @@ impl AgentBackend {
             prefix.push_str(&note.text);
             input.attachments.extend(note.images);
         }
-        input.prompt.insert_str(0, &prefix);
+        input.prepend_mail(&prefix);
     }
 
     pub(in crate::sidecar) fn restore_mail(
@@ -747,8 +853,9 @@ impl AgentBackend {
                 let (inline, refs) =
                     self.limit_pictures(pictures, &mut PictureBudget::default())?;
                 text.push_str(&refs);
-                if text.starts_with("<momo-mail ") && text.len() + key.len() + 3 > MAIL_BYTES {
-                    text = self.oversized_report(&text)?;
+                let budget = MAIL_BYTES - key.len() - 3;
+                if text.starts_with("<momo-mail ") && text.len() > budget {
+                    text = self.oversized_report(&text, Some((details, budget)))?;
                 }
                 let images: Vec<_> = inline.iter().map(attachments::image_block).collect();
                 let prompt = json!({"type":"prompt", "turnId":key, "message":format!("[{key}]\n{text}"), "images":images});
@@ -807,6 +914,153 @@ mod tests {
         lane.registry = Some(Arc::new(AdapterRegistry::with_local_tools_in(dir)));
         lane.accounts_override = Some(crate::accounts::registry_for_dir(dir));
         lane
+    }
+
+    fn room_turn(
+        lane: &mut AgentBackend,
+        member: usize,
+        seq: u64,
+        fresh: bool,
+        delivered: bool,
+    ) -> String {
+        let session = &lane.resume_handle.as_ref().unwrap().native_id;
+        let (content, details) = AgentControl::test_room_mail(member, seq, session);
+        let key = format!(
+            "momo-mail:{}",
+            crate::sha256_hex(details["id"].as_str().unwrap().as_bytes())
+        );
+        let mail = SessionMail {
+            key: key.clone(),
+            details,
+            content: json!([{"type":"text","text":content}]),
+            timestamp: seq,
+            wake: true,
+            accepted: false,
+            folded: false,
+        };
+        lane.show_mail(&mail, &mail);
+        lane.begin_turn(Some(key.clone()));
+        let raw = format!("[{key}]\n{content}");
+        let (input, _) = lane.prepare_input("roster-test", raw.clone(), fresh);
+        let meta = &mail.details["roomRoster"];
+        let start = key.len() + 3 + meta["start"].as_u64().unwrap() as usize;
+        let end = key.len() + 3 + meta["end"].as_u64().unwrap() as usize;
+        assert!(raw[start..end].starts_with("Members:\n- Member 01"));
+        assert!(input.prompt.starts_with(&raw[..start]));
+        assert!(input.prompt.ends_with(&raw[end..]));
+        assert!(input.prompt.contains("Members:\n- keep this"));
+        assert_eq!(
+            lane.transcript.history.last().unwrap()["content"],
+            mail.content
+        );
+        lane.settle_turn(&AgentEvent::TurnFinished {
+            turn_id: Some(key),
+            reason: if delivered {
+                TurnFinishReason::Completed
+            } else {
+                TurnFinishReason::Interrupted
+            },
+            resume_handle: None,
+        });
+        input.prompt[start..input.prompt.len() - (raw.len() - end)].to_owned()
+    }
+
+    fn room_lane(dir: &std::path::Path, member: usize) -> AgentBackend {
+        let mut lane = lane(dir);
+        lane.bot = Some(super::super::super::bot_rules::BotRules {
+            id: format!("bot-{}", member + 1),
+            name: format!("Member {:02}", member + 1),
+            folder: dir.to_str().unwrap().into(),
+            first_run: false,
+        });
+        lane
+    }
+
+    #[test]
+    fn repeated_group_roster_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut before = 0;
+        let mut after = 0;
+        for member in 0..32 {
+            let mut lane = room_lane(dir.path(), member);
+            let full = room_turn(&mut lane, member, 1, true, true);
+            assert_eq!(full.matches("- Member ").count(), 32);
+            let short = room_turn(&mut lane, member, 2, false, true);
+            assert_eq!(short, context_compiler::BUDGETS.roster_reference);
+            before += full.len();
+            after += short.len();
+        }
+        assert!(after * 10 <= before, "{before} -> {after}");
+    }
+
+    #[test]
+    fn an_oversized_group_question_keeps_the_full_roster_until_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = room_lane(dir.path(), 0);
+        let session = lane.resume_handle.as_ref().unwrap().native_id.clone();
+        for seq in 1..=3 {
+            let (mut content, mut details) = AgentControl::test_room_mail(0, seq, &session);
+            let original = roster_range(&content, &details).unwrap();
+            let body = content[original.clone()].to_owned();
+            let question = "가".repeat(14_000);
+            content.insert_str(original.start - 2, &question);
+            details["roomRoster"]["start"] = json!(original.start + question.len());
+            details["roomRoster"]["end"] = json!(original.end + question.len());
+            let key = format!("momo-mail:{seq}");
+            let budget = MAIL_BYTES - key.len() - 3;
+            let short = lane
+                .oversized_report(&content, Some((&details, budget)))
+                .unwrap();
+            assert!(short.len() <= budget);
+            assert!(short.contains("Preserve this instruction."));
+            assert!(short.contains(&body));
+            let mail = SessionMail {
+                key: key.clone(),
+                details,
+                content: json!(content),
+                timestamp: seq,
+                wake: true,
+                accepted: false,
+                folded: false,
+            };
+            lane.show_mail(&mail, &mail);
+            lane.begin_turn(Some(key.clone()));
+            let (input, _) = lane.prepare_input("test", format!("[{key}]\n{short}"), false);
+            assert_eq!(input.prompt.contains(&body), seq != 2);
+            lane.settle_turn(&AgentEvent::TurnFinished {
+                turn_id: Some(key),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            });
+            if seq == 2 {
+                lane.context_compacted(seq);
+            }
+        }
+    }
+
+    #[test]
+    fn room_rosters_follow_only_successful_turns_of_the_same_live_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = room_lane(dir.path(), 0);
+        let full = room_turn(&mut lane, 0, 1, false, true);
+        assert!(full.contains("You lead:"));
+        let next = |lane: &mut AgentBackend, seq| room_turn(lane, 0, seq, false, true);
+        let reference = &context_compiler::BUDGETS.roster_reference;
+        assert_eq!(next(&mut lane, 2), *reference);
+        assert_eq!(room_turn(&mut lane, 0, 3, false, false), *reference);
+        assert_eq!(next(&mut lane, 4), full);
+        lane.context_compacted(42);
+        assert_eq!(next(&mut lane, 5), full);
+        assert_eq!(next(&mut lane, 6), *reference);
+        assert_eq!(room_turn(&mut lane, 0, 7, true, true), full);
+        lane.resume_handle = Some(ResumeHandle::new(lane.backend, "new-session"));
+        assert_eq!(next(&mut lane, 8), full);
+        lane.set_approval_setting("always-ask");
+        assert_eq!(next(&mut lane, 9), full);
+        assert_eq!(next(&mut lane, 10), *reference);
+        // A missing turn or a restarted runtime has no matching receipt.
+        assert_eq!(next(&mut lane, 12), full);
+        assert_eq!(next(&mut room_lane(dir.path(), 0), 13), full);
     }
 
     fn report(index: u8, kind: &str, text: &str, png: &[u8]) -> SessionMail {

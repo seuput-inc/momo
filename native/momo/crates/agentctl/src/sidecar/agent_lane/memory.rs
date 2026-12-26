@@ -1,25 +1,28 @@
 //! Only a delivered turn can advance the baseline. A send racing with a
 //! reset may fill its own receipt, never the replacement lane's receipt.
+use super::super::handoff::{MemoryRead, Recovery};
 use super::*;
 use crate::agentctl::trace::{Decision, PrefixHash};
 use std::sync::OnceLock;
 
 struct Delivered {
     cursor: Value,
-    // Stateless APIs need the same bounded notes on their next wire request, and an agy chat when it goes on in a new
-    // conversation that never got them.
-    // Keep them out of conversation history, journals and provider metadata.
-    replay: String,
+    // Only the latest bounded snapshot, never a chain of previous edits.
+    replay: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Memory {
     held: Option<Delivered>,
     pending: Option<Arc<OnceLock<Delivered>>>,
+    // The roster lives exactly as long as this lane's uncompacted context.
+    roster: Option<mail::RosterReceipt>,
+    pending_roster: Option<mail::RosterReceipt>,
 }
 
 impl Memory {
     pub(super) fn finish(&mut self, delivered: bool) {
+        self.roster = self.pending_roster.take().filter(|_| delivered);
         if let Some(pending) = self.pending.take() {
             self.held = Arc::into_inner(pending)
                 .and_then(OnceLock::into_inner)
@@ -28,48 +31,36 @@ impl Memory {
     }
 }
 
+enum Replay {
+    Never,
+    EveryRequest,
+    OnRollover,
+}
+
 pub(super) struct Request {
-    recovery: super::super::handoff::Recovery,
+    recovery: Recovery,
     bot: String,
     previous: Option<Delivered>,
     receipt: Arc<OnceLock<Delivered>>,
-    /// The backend is told what earlier turns delivered too ([`TurnInput::prior_memory`]).
-    replays: bool,
+    replay: Replay,
 }
 
 pub(super) struct Prepared {
     request: Request,
-    folder: String,
-    update: Value,
+    read: MemoryRead,
 }
 
 impl Request {
-    fn read(mut self) -> Option<Prepared> {
-        let cursor = self.previous.as_ref().map(|held| &held.cursor);
-        let (folder, mut update) = self.recovery.read_memory(&self.bot, cursor)?;
-        if self.replays && update["snapshot"] == false {
-            let bytes = update["note"].as_str().map_or(0, |note| note.len() + 2);
-            // Replaying the old snapshot alongside a removal would put the
-            // withdrawn or expired text back into a fresh request.
-            if update["removed"]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty())
-                || self.previous.as_ref()?.replay.len() + bytes > context_compiler::BUDGETS.memory
-            {
-                let (current, full) = self.recovery.read_memory(&self.bot, None)?;
-                if current != folder {
-                    return None;
-                }
-                update = full;
-            }
-        }
-        if !self.replays || update["snapshot"] != false {
-            self.previous = None;
-        }
+    fn read(self) -> Option<Prepared> {
+        let cursor = self
+            .previous
+            .as_ref()
+            .filter(|held| matches!(self.replay, Replay::Never) || held.replay.is_some())
+            .map(|held| &held.cursor);
+        let read = self.recovery.read_memory(&self.bot, cursor)?;
         Some(Prepared {
             request: self,
-            folder,
-            update,
+            read,
         })
     }
 }
@@ -83,34 +74,40 @@ pub(super) async fn prepare(request: Option<Request>) -> Option<Prepared> {
 
 impl Prepared {
     pub(super) fn inject(self, input: &mut TurnInput) {
-        let Self {
-            request,
-            folder,
-            mut update,
-        } = self;
+        let Self { request, read } = self;
         // A queued send can outlive a permission change or a bot move.
         // Discard the replay and the receipt along with the note in that case.
-        if request.recovery.memory_folder(&request.bot).as_ref() != Some(&folder) {
+        if request.recovery.memory_folder(&request.bot).as_ref() != Some(&read.folder) {
             return;
         }
-        let Request {
-            previous,
-            receipt,
-            replays,
+        let MemoryRead {
+            mut update,
+            after_patch,
             ..
-        } = request;
-        input.prior_memory = previous.map(|held| held.replay);
-        let mut replay = input.prior_memory.clone().unwrap_or_default();
-        if let Some(note) = update["note"].as_str() {
-            context_compiler::append_turn_context(input, note);
-            if replays {
-                if !replay.is_empty() {
-                    replay.push_str("\n\n");
-                }
-                replay.push_str(note);
+        } = read;
+        let note = update["note"].as_str();
+        let replay = if matches!(request.replay, Replay::Never) || update["snapshot"] == true {
+            if let Some(note) = note {
+                context_compiler::append_turn_context(input, note);
             }
-        }
-        let _ = receipt.set(Delivered {
+            match request.replay {
+                Replay::Never => None,
+                _ => note.map(str::to_owned),
+            }
+        } else {
+            // A live conversation gets only the patch. A stateless request
+            // or a rollover needs exactly one complete, current snapshot.
+            if matches!(request.replay, Replay::OnRollover) {
+                input.live_memory_patch = note.map(str::to_owned);
+            }
+            input.prior_memory = if note.is_some() {
+                after_patch
+            } else {
+                request.previous.and_then(|held| held.replay)
+            };
+            input.prior_memory.clone()
+        };
+        let _ = request.receipt.set(Delivered {
             cursor: update["cursor"].take(),
             replay,
         });
@@ -125,8 +122,11 @@ impl AgentBackend {
         fresh: bool,
     ) -> (TurnInput, Option<Request>) {
         let (sections, stable) = self.instruction_sections(false);
-        let input =
+        let mut input =
             context_compiler::standing(text, sections.iter().map(|s| s.text.as_str()), stable);
+        let held = std::mem::take(&mut self.memory);
+        self.memory.pending_roster =
+            self.prepare_roster(&mut input, held.roster.as_ref().filter(|_| !fresh));
         let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());
         let owner = crate::agentctl::service::native_lane(tab, self.backend, session);
         if let Some((control, _)) = &owner {
@@ -152,7 +152,7 @@ impl AgentBackend {
                 }
             });
         }
-        let previous = std::mem::take(&mut self.memory).held.filter(|_| !fresh);
+        let previous = held.held.filter(|_| !fresh);
         let request = (|| {
             let bot = self.bot.as_ref()?.id.clone();
             let session = owner?.1.session_path?;
@@ -171,11 +171,13 @@ impl AgentBackend {
                 bot,
                 previous,
                 receipt,
-                replays: matches!(
-                    self.backend,
-                    BackendId::DirectApi(_)
-                        | BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
-                ),
+                replay: match self.backend {
+                    BackendId::DirectApi(_) => Replay::EveryRequest,
+                    BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity) => {
+                        Replay::OnRollover
+                    }
+                    _ => Replay::Never,
+                },
             })
         })();
         (input, request)
@@ -264,6 +266,44 @@ mod tests {
                 name: "Ada".into(),
                 first_run: false,
             });
+            if matches!(
+                backend,
+                BackendId::DirectApi(_) | BackendId::ProviderCli(Antigravity)
+            ) {
+                let mut active = "Owner: preserve this undated note.\n- 2026-01-01 Rule: Always keep the build cache.\n- 2026-01-02 Prefers: use the local test database.".to_owned();
+                std::fs::write(&path, &active).unwrap();
+                turn(&mut lane, true, true).await;
+                for n in 1..=32 {
+                    active.push_str(&format!("\n- 2026-01-03 Fact(task-{n}): ready"));
+                    std::fs::write(&path, &active).unwrap();
+                    turn(&mut lane, false, true).await;
+                }
+                let same = turn(&mut lane, false, true).await;
+                let replay = same.prior_memory.as_deref().unwrap();
+                assert_eq!(replay, bot_rules::quoted_memory(Some(&active)));
+                assert_eq!(replay.matches("Fact(task-").count(), 32);
+                assert!(replay.len() <= context_compiler::BUDGETS.memory);
+                let active = "Owner: keep me\n- 2026-01-01 Rule: Always preserve me\n- 2025-01-01 Fact(task-1): withdrawn\n- 2025-01-02 Fact(task-1): temporary [expires=2025-01-03]\ntoken=hidden_key";
+                std::fs::write(&path, active).unwrap();
+                for _ in 0..2 {
+                    let clean = turn(&mut lane, false, true).await;
+                    let (wire, end) = context_compiler::direct_system(&clean).unwrap();
+                    let wire = &wire[end..];
+                    assert!(
+                        wire.contains("Owner: keep me")
+                            && wire.contains("Rule: Always preserve me")
+                    );
+                    for stale in ["Fact(task-", "withdrawn", "temporary", "hidden_key"] {
+                        assert!(!wire.contains(stale), "{stale}");
+                    }
+                }
+                std::fs::remove_file(&path).unwrap();
+                for _ in 0..2 {
+                    let clear = turn(&mut lane, false, true).await;
+                    let (wire, _) = context_compiler::direct_system(&clear).unwrap();
+                    assert!(wire.contains("(empty)") && !wire.contains("keep me"));
+                }
+            }
             let cursor = ctl.decision_trace_since(0).last().map_or(0, |r| r.sequence);
             let base = "private 메모 🚀 ".repeat(32);
             let old = "- 2026-01-01 Fact(mode): solo";
@@ -285,7 +325,16 @@ mod tests {
                 BackendId::DirectApi(_) | BackendId::ProviderCli(Antigravity)
             ) {
                 assert_eq!(wire.matches(&base).count(), 1);
-                assert!(second.prior_memory.is_none());
+                let active = format!("{base}\n{new}\ntoken=[redacted]");
+                assert_eq!(
+                    second.prior_memory,
+                    Some(bot_rules::quoted_memory(Some(&active)))
+                );
+                assert!(!wire.contains("Remove old indices"));
+                if backend == BackendId::ProviderCli(Antigravity) {
+                    let patch = second.live_memory_patch.as_deref().unwrap();
+                    assert!(patch.contains("\"removed\":[1]") && !patch.contains(old));
+                }
             } else {
                 assert!(
                     delta.contains("\"removed\":[1]") && !delta.contains(&base),
@@ -310,15 +359,30 @@ mod tests {
             )
             .unwrap();
             let addition = turn(&mut lane, false, true).await;
-            assert!(
-                addition
-                    .system_prompt
-                    .as_deref()
-                    .unwrap()
-                    .contains("\"text\":\"extra\"")
-            );
+            let (with_addition, _) = context_compiler::direct_system(&addition).unwrap();
+            assert_eq!(with_addition.matches("extra").count(), 1);
+            if matches!(
+                backend,
+                BackendId::DirectApi(_) | BackendId::ProviderCli(Antigravity)
+            ) {
+                assert_eq!(with_addition.matches(&base).count(), 1);
+                assert!(!with_addition.contains("Remove old indices"));
+                if backend == BackendId::ProviderCli(Antigravity) {
+                    let patch = addition.live_memory_patch.as_deref().unwrap();
+                    assert!(patch.contains("\"text\":\"extra\"") && !patch.contains(&base));
+                }
+            } else {
+                assert!(
+                    addition
+                        .system_prompt
+                        .as_deref()
+                        .unwrap()
+                        .contains("\"text\":\"extra\"")
+                );
+            }
             assert!(!json!(addition).to_string().contains(&base));
             let same = turn(&mut lane, false, true).await;
+            assert!(same.live_memory_patch.is_none());
             let (wire, _) = context_compiler::direct_system(&same).unwrap();
             assert!(!wire.contains(old));
             if matches!(
