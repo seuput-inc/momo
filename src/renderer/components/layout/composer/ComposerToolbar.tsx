@@ -29,7 +29,6 @@ import {
 	Plus,
 	Sparkles,
 	Square,
-	Zap,
 } from "lucide-react";
 import { type ChangeEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef } from "react";
 import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
@@ -53,6 +52,7 @@ import { pickerLevels } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
 import { OmpMark } from "../../agent-backends/OmpMark";
 import { Badge, Button, IconButton, MenuButton, Tooltip } from "../../common";
+import { ModelSpeedIcon, speedNameKey } from "../../settings/ModelLabel";
 import { ProviderMark } from "../../settings/providers/ProviderMark";
 import { chatModelLabel, stockModelCompany } from "../../settings/providers/provider-marks";
 import { ComposerSend } from "./ComposerLive";
@@ -270,7 +270,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const ultrafastEnabled = useModelStore(s => s.ultrafastEnabled);
 	const chipSpeed =
 		hasActiveModel && !noRegisteredAccounts && fastModeEnabled ? (ultrafastEnabled ? "ultrafast" : "fast") : null;
-	const speedLine = chipSpeed ? t(chipSpeed === "ultrafast" ? "input.ultrafast.on" : "input.fast.on") : null;
+	const speedLine = chipSpeed ? t(speedNameKey(chipSpeed)) : null;
 	const chipIcon: ReactNode | null = accountsPending ? (
 		<Cpu aria-hidden className="size-(--sc-icon-md)" />
 	) : noRegisteredAccounts ? (
@@ -541,14 +541,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 								· {thinkingName}
 							</span>
 						)}
-						{chipSpeed && (
-							<Zap
-								aria-hidden
-								className="omp-composer-speed size-(--sc-icon-sm) shrink-0 text-(--sc-accent)"
-								data-model-speed={chipSpeed}
-								fill={chipSpeed === "ultrafast" ? "currentColor" : "none"}
-							/>
-						)}
+						{chipSpeed && <ModelSpeedIcon className="omp-composer-speed" speed={chipSpeed} />}
 						<span className="sr-only">
 							{noRegisteredAccounts
 								? t("input.connectAccount")

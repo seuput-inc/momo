@@ -83,6 +83,106 @@ fn peer_feed(host: &AgentControl, since: Option<&Value>) -> Value {
 }
 
 #[tokio::test]
+async fn setup_and_queued_branches_are_live_until_they_finish_on_both_boards() {
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    world["tabs"][3]["setupPending"] = json!(true);
+    let (host, _) = rig(
+        world.clone(),
+        Caps::default(),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    own_rows(&host, &root, "New worker");
+    host.bots().change("b", |bot| {
+        bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+            session: "/s/work.jsonl".into(),
+            branch: Some("momo/agent/setup".into()),
+            ..Default::default()
+        });
+    });
+    let home = json!({"protocol":2, "action":"botHome", "bot":"b", "device":null});
+    let detail = json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"});
+    let mut feed = peer_feed(&host, None);
+    for (step, (status, wait, startup, link)) in [
+        ("ready", None, "starting", "working"),
+        ("starting", Some("queued"), "queued", "waiting"),
+        ("starting", Some("slow"), "starting", "working"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if step > 0 {
+            world["tabs"][3]["setupPending"] = json!(false);
+            world["tabs"][3]["status"] = json!(status);
+            world["tabs"][3]["startWait"] = json!(wait);
+            crate::ports::apply_state(host.host.port(), step as u64, &world.to_string()).unwrap();
+            feed = peer_feed(&host, Some(&feed["version"]));
+        }
+        let local = host.items_query(home.clone()).await.unwrap();
+        for worker in [&local["workers"][0], &feed["bots"][0]["workers"][0]] {
+            assert_eq!(worker["state"], "working");
+            assert_eq!(worker["startup"], startup);
+        }
+        assert_eq!(feed["open"][0]["startup"], startup);
+        assert_eq!(feed["open"][0]["live"], true);
+        assert!(feed["open"][0].get("workerDone").is_none());
+        let item = &host.items_answer_from(&detail).await.unwrap()["item"];
+        assert_eq!(item["startup"], startup);
+        assert_eq!(item["links"][0]["state"], link);
+    }
+    world["tabs"][3]["status"] = json!("ready");
+    world["tabs"][3]["startWait"] = Value::Null;
+    crate::ports::apply_state(host.host.port(), 3, &world.to_string()).unwrap();
+    let idle = peer_feed(&host, Some(&feed["version"]));
+    assert_eq!(idle["bots"][0]["workers"][0]["state"], "idle");
+    assert!(idle["open"][0].get("startup").is_none());
+}
+
+#[tokio::test]
+async fn only_the_latest_current_review_passes_on_summary_and_detail() {
+    let root = Scratch::new();
+    let (host, _) = rig(
+        bot_world("demo"),
+        Caps::default(),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    own_rows(&host, &root, "Review");
+    let caller = host.host.state().tabs[3].clone();
+    let detail = json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"});
+    for (report, decision, passed) in [
+        ("r1", "APPROVE", true),
+        ("r2", "CHANGES_REQUESTED", false),
+        ("r3", "APPROVE", true),
+        ("r4", "pending", false),
+        ("r5", "APPROVE", true),
+    ] {
+        host.item_worker_report(&caller, "review", decision, report, None)
+            .await
+            .unwrap();
+        let feed = peer_feed(&host, None);
+        let detail = host.items_answer_from(&detail).await.unwrap();
+        for item in [&feed["open"][0], &detail["item"]] {
+            assert_eq!(
+                item.get("reviewPassed").and_then(Value::as_bool),
+                passed.then_some(true)
+            );
+        }
+        assert!(feed["open"][0].get("evidence").is_none());
+    }
+    host.items()
+        .change("collision", |item| {
+            item.done_means = Some("New requirement".into());
+            item.version += 1;
+        })
+        .unwrap();
+    assert!(
+        peer_feed(&host, None)["open"][0]
+            .get("reviewPassed")
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_paired_worker_finishes_after_receipt_and_wakes_its_sleeping_bot_once() {
     use crate::agentctl::journal::send_outbox::OutboxSend;
     use crate::agentctl::service::JournalFile;
@@ -775,7 +875,7 @@ async fn live_rows_read_the_linked_cli_worker_on_the_serving_host() {
             }
             assert_eq!(args["tabId"], "work1");
             let data = match args["command"]["type"].as_str()? {
-                "get_state" => json!({"model":null}),
+                "get_state" => json!({"model":null,"fastModeEnabled":true}),
                 "get_transcript_page" => json!({"messages":[
                     {"role":"user","content":"Test the changes"},
                     {"role":"assistant","model":"claude-opus-5-5","content":[
@@ -794,7 +894,7 @@ async fn live_rows_read_the_linked_cli_worker_on_the_serving_host() {
     let mut local = query.clone();
     local["device"] = Value::Null;
     let expected = json!({"protocol":2,"live":[{
-        "item":"collision","tool":"Bash","detail":"cargo test","model":"claude_code/claude-opus-5-5"
+        "item":"collision","tool":"Bash","detail":"cargo test","model":"claude_code/claude-opus-5-5","speed":"fast"
     }]});
     assert_eq!(host.items_query(local).await.unwrap(), expected);
     assert_eq!(host.items_answer_from(&query).await.unwrap(), expected);
@@ -1571,6 +1671,8 @@ async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_pe
             let data = match args["command"]["type"].as_str()? {
                 "get_state" => json!({
                     "model": {"provider": "anthropic", "id": "claude-opus-5-5"},
+                    "fastModeActive": true,
+                    "ultrafastEnabled": true,
                     "todoPhases": [{
                         "name": "Plan",
                         "tasks": [
@@ -1636,6 +1738,7 @@ async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_pe
     assert_eq!(w["live"]["tool"], "Bash");
     assert_eq!(w["live"]["detail"], "cargo test");
     assert_eq!(w["live"]["model"], "anthropic/claude-opus-5-5");
+    assert_eq!(w["live"]["speed"], "ultrafast");
     assert_eq!(w["live"]["progress"], "1/2");
 
     assert_eq!(local["live"].as_array().unwrap().len(), 1);
@@ -1643,6 +1746,7 @@ async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_pe
     assert_eq!(local["live"][0]["session"], "/s/work.jsonl");
     assert_eq!(local["live"][0]["progress"], "1/2");
     assert_eq!(local["live"][0]["model"], "anthropic/claude-opus-5-5");
+    assert_eq!(local["live"][0]["speed"], "ultrafast");
 
     assert_eq!(local["routines"].as_array().unwrap().len(), 1);
     assert_eq!(local["routines"][0]["id"], "sched-report");
@@ -2010,7 +2114,9 @@ async fn omp_item_rate_combines_open_output_with_journal_usage_only_on_the_live_
                 return None;
             }
             let data = match args["command"]["type"].as_str()? {
-                "get_state" => json!({"isStreaming":true, "tokensPerSecond":null}),
+                "get_state" => {
+                    json!({"isStreaming":true, "tokensPerSecond":null, "fastModeActive":false, "fastModeEnabled":true})
+                }
                 "get_session_stats" => {
                     json!({"history":{"totalTokens":7800000},"tokens":{"total":150}})
                 }
@@ -2025,6 +2131,7 @@ async fn omp_item_rate_combines_open_output_with_journal_usage_only_on_the_live_
         .await
         .unwrap();
     assert_eq!(home["live"][0]["usageTotal"], 7_800_042);
+    assert!(home["live"][0].get("speed").is_none());
     assert_eq!(home["live"][0]["tokensPerSecond"], 21.0);
     assert_eq!(home["live"][0]["estimatedRate"], true);
     let tab = host.host.state().tabs[3].clone();
@@ -2050,6 +2157,7 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
             )),
             phase: Some("tool_running".into()),
             model: Some("antigravity/gemini-2.5-pro".into()),
+            speed: crate::agent::SpeedMode::Fast,
             complete: true,
             total_tokens: 142_250,
             pending_tokens: 50,
@@ -2095,6 +2203,7 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
         .await
         .unwrap();
     assert_eq!(live["live"][0]["usageTotal"], 142_300);
+    assert_eq!(live["live"][0]["speed"], "fast");
     assert_eq!(live["live"][0]["tokensPerSecond"], 61.5);
     assert_eq!(live["live"][0]["estimatedRate"], true);
     let tab = host.host.state().tabs[3].clone();
@@ -2103,6 +2212,7 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
     responder.abort();
 
     assert_eq!(home["workers"][0]["live"]["tool"], "run_command");
+    assert_eq!(home["workers"][0]["live"]["speed"], "fast");
     assert_eq!(home["workers"][0]["live"]["detail"], "Run core tests");
     assert_eq!(home["workers"][0]["live"]["phase"], "tool_running");
     assert_eq!(

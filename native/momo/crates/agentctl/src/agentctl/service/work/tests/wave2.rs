@@ -1505,6 +1505,16 @@ async fn planned_context_distinguishes_queued_assigned_blocked_snoozed_and_ready
     let queued = control.run("bot1", "momo_session_open", args, call).await;
     assert!(queued.text.contains("Queued"), "{}", queued.text);
     settled_pass(&control).await;
+    let feed = control
+        .items_query_from(&json!({"protocol":2, "action":"itemsFeed"}))
+        .unwrap();
+    let queued_row = feed["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["number"] == 2)
+        .unwrap();
+    assert_eq!(queued_row["startup"], "queued");
     let latest = || bot_calls(&asked).last().unwrap().0["items"].clone();
     assert_eq!(
         latest(),

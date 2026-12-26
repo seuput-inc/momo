@@ -13,6 +13,7 @@ use super::text::{
 use super::types::{
     ControlDevice, ControlTab, SessionStateInfo, StoredWork, TabStatus, running_agent_count,
 };
+use crate::agent::SpeedMode;
 use crate::agentctl::rules::pickup::{PickupFacts, PickupReport, pickup_of};
 
 /// `SessionState`: a session as its omp says it now.
@@ -34,6 +35,7 @@ pub struct LiveWorkerInfo {
     /// `starting`, `cancelling`) when known from the lane or `get_state`.
     pub phase: Option<String>,
     pub model: Option<String>,
+    pub speed: SpeedMode,
     pub progress: Option<String>,
     pub elapsed: Option<u64>,
     pub total_tokens: u64,
@@ -46,6 +48,7 @@ impl LiveWorkerInfo {
             && self.detail.is_none()
             && self.phase.is_none()
             && self.model.is_none()
+            && self.speed.is_standard()
             && self.progress.is_none()
             && self.elapsed.is_none()
             && self.total_tokens == 0
@@ -65,6 +68,9 @@ impl LiveWorkerInfo {
         }
         if let Some(model) = &self.model {
             obj.insert("model".into(), json!(model));
+        }
+        if !self.speed.is_standard() {
+            obj.insert("speed".into(), json!(self.speed));
         }
         if let Some(progress) = &self.progress {
             obj.insert("progress".into(), json!(progress));
@@ -411,6 +417,7 @@ impl AgentControl {
             }
             info.phase = snap.phase.as_deref().and_then(active_turn_phase);
             info.model = snap.model.clone();
+            info.speed = snap.speed;
             info.total_tokens = snap.total_tokens.saturating_add(snap.pending_tokens);
             info.output_rate = snap.output_rate;
             if snap.complete {
@@ -440,6 +447,16 @@ impl AgentControl {
         }
         let parsed_state =
             state.and_then(|data| serde_json::from_value::<SessionStateInfo>(data).ok());
+        if let Some(state) = &parsed_state {
+            // Older hosts only report enabled. An explicit inactive tier wins over a saved preference.
+            info.speed = match state.fast_mode_active {
+                Some(false) => SpeedMode::Standard,
+                _ if state.ultrafast_enabled => SpeedMode::Ultrafast,
+                Some(true) => SpeedMode::Fast,
+                None if state.fast_mode_enabled => SpeedMode::Fast,
+                None => SpeedMode::Standard,
+            };
+        }
         info.progress = parsed_state
             .as_ref()
             .and_then(|state| todo_progress(&state.todo_phases));
@@ -622,7 +639,7 @@ impl AgentControl {
                 one_line(&ask_title(&ask.request), 120)
             );
         }
-        if tab.setup_pending && !matches!(tab.status, TabStatus::Error | TabStatus::Exited) {
+        if tab.setting_up_worktree() {
             return "starting (worktree setup)".to_owned();
         }
         match tab.status {

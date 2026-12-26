@@ -667,8 +667,9 @@ pub(super) fn read_facts(
     item: &ItemRecord,
     bot: Option<&BotRecord>,
     mut session: impl FnMut(usize, &str),
-) -> (Option<f64>, Option<String>) {
+) -> (Option<f64>, Option<String>, Option<&'static str>) {
     let mut working = false;
+    let mut startup = None;
     let mut all_limited = true;
     let mut earliest = f64::INFINITY;
     for (index, link) in item
@@ -679,6 +680,7 @@ pub(super) fn read_facts(
     {
         let status = match item_link_tab(state, item, &link.target) {
             Some(tab) => {
+                startup = tab.worker_startup().or(startup);
                 if let Some(retry) = tab.scheduled_retry.as_ref().filter(|retry| retry.limit) {
                     earliest = earliest.min(retry.at);
                 } else {
@@ -693,6 +695,7 @@ pub(super) fn read_facts(
         session(index, status);
     }
     if !working && let Some(tab) = item.work.as_ref().and_then(|work| work_tab(state, work)) {
+        startup = tab.worker_startup();
         if let Some(retry) = tab.scheduled_retry.as_ref().filter(|retry| retry.limit) {
             earliest = earliest.min(retry.at);
         } else {
@@ -702,7 +705,7 @@ pub(super) fn read_facts(
     }
     let stale = bot.and_then(|bot| stale_at(item, bot.stale_days?, working));
     let limit = (all_limited && earliest.is_finite()).then(|| iso(earliest.max(0.0) as u64));
-    (stale, limit)
+    (stale, limit, startup)
 }
 
 /// Only fields projected by `bot_context` warrant another pass over the chats.
@@ -843,7 +846,7 @@ impl AgentControl {
     ) -> ItemRecord {
         // v1 strips authority-only work/mail and caps events to EVENTS_KEPT.
         let mut read = item.v1();
-        let (stale, limit) = read_facts(state, item, bot, |index, status| {
+        let (stale, limit, _) = read_facts(state, item, bot, |index, status| {
             read.links[index].state = Some(status.to_owned());
         });
         read.stale = stale.filter(|at| now >= *at).map(|_| true);
@@ -2647,6 +2650,13 @@ fn settle_status(
 
 /// A linked session's state as its tab shows it now.
 pub(super) fn session_state(tab: &ControlTab) -> &'static str {
+    if let Some(startup) = tab.worker_startup() {
+        return if startup == "queued" {
+            "waiting"
+        } else {
+            "working"
+        };
+    }
     if tab.busy || tab.resuming {
         return "working";
     }

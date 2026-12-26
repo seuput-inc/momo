@@ -12,6 +12,8 @@ const question = {
 };
 const row = {
 	usageTotal: 42,
+	startup: "queued",
+	reviewPassed: true,
 	id: "i1",
 	bot: "one",
 	number: 1,
@@ -60,6 +62,8 @@ const worker = {
 	itemNumber: 1,
 	itemTitle: "Item 1",
 	holdsItem: true,
+	reviewer: true,
+	startup: "starting",
 	live: {
 		usageTotal: 1,
 		tokensPerSecond: 2.5,
@@ -68,6 +72,7 @@ const worker = {
 		detail: "ls",
 		phase: "run",
 		model: "p/m",
+		speed: "fast",
 		progress: "1/2",
 		elapsed: 10,
 	},

@@ -26,6 +26,7 @@ import {
 	keepUnshownOrder,
 	NO_ITEM_WORKERS,
 	reorderKeys,
+	rowSession,
 	sortBots,
 } from "./bot-view";
 
@@ -1052,13 +1053,45 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		expect(itemWorkerIndex([first, plain])(item)).toEqual({ worker: plain, reviewer: undefined, guests: [] });
 	});
 
-	it("counts a reviewed item once, as one waiting for its merge", () => {
+	it("keeps startup and the queue out of review even with an idle branch and a previous pass", () => {
+		for (const startup of ["starting", "queued"] as const) {
+			const item = row({ reviewPassed: true, startup });
+			const worker = { ...built, startup };
+			expect(itemWork(item, { worker }, true)).toBe(startup);
+			expect(itemWork(item, { worker: built }, false)).toBe(startup);
+			expect(botWorkCounts([item], [worker]).counts).toMatchObject({
+				review: 0,
+				working: Number(startup === "starting"),
+				waiting: Number(startup === "queued"),
+			});
+		}
+		expect(itemWork(row({}), { worker: built }, { phase: "starting" })).toBe("starting");
+		expect(botWorkCounts([row({ status: "planned", startup: "queued" })]).counts).toMatchObject({
+			planned: 0,
+			waiting: 1,
+		});
+	});
+
+	it("uses the current verdict and the session actually reviewing the work", () => {
+		const item = row({ reviewPassed: true });
+		expect(itemWork(item, { worker: built }, false)).toBe("merge");
+		const reviewer = worker("look", { state: "working" });
+		expect(itemWork(item, { worker: built, reviewer }, true)).toBe("reviewing");
+		const assigned = { ...reviewer, reviewer: true as const };
+		expect(itemWork(item, { worker: assigned }, true)).toBe("reviewing");
+		expect(rowSession("reviewing", { worker: assigned, guests: [] }, undefined).worker).toBe(assigned);
+		const queued = { ...reviewer, startup: "queued" as const };
+		expect(itemWork(item, { worker: built, reviewer: queued }, true)).toBe("queued");
+		expect(rowSession("queued", { worker: built, reviewer: queued, guests: [] }, undefined).worker).toBe(queued);
+	});
+
+	it("counts an active review once, apart from completed reviews", () => {
 		const look = worker("/s/look.jsonl", { state: "working" });
 		const linked = row({ links: [...row({}).links, { kind: "session", ref: look.session, state: "working" }] });
 		for (const item of [row({}), linked]) {
-			const { counts, reviewOnly } = botWorkCounts([item], [built, look]);
+			const { counts, details } = botWorkCounts([item], [built, look]);
 			expect(counts).toEqual({ needs_you: 0, review: 1, working: 0, waiting: 0, planned: 0 });
-			expect(reviewOnly).toBe(0);
+			expect(details).toMatchObject({ reviewing: 1, merge: 0 });
 		}
 		// Its item closed: the session still at work counts by itself.
 		expect(botWorkCounts([row({ status: "done" })], [built, look]).counts.working).toBe(1);

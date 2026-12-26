@@ -3,10 +3,29 @@
  * only where two models would read alike, the muted suffix. The caller sets the tooltip (full name, `provider/id`).
  */
 
+import { Zap } from "lucide-react";
+import type { SpeedMode } from "../../../shared/orchestration";
 import { cx } from "../../lib/format";
 import { useModelStore } from "../../stores/model";
 import { ProviderMark } from "./providers/ProviderMark";
 import { type CompactModelLabel, chatModelLabel } from "./providers/provider-marks";
+
+type PrioritySpeed = Exclude<SpeedMode, "standard">;
+
+export function speedNameKey(speed: PrioritySpeed) {
+	return speed === "ultrafast" ? "input.ultrafast.on" : "input.fast.on";
+}
+
+export function ModelSpeedIcon({ speed, className }: { speed: PrioritySpeed; className?: string }) {
+	return (
+		<Zap
+			aria-hidden
+			className={cx("size-(--sc-icon-sm) shrink-0 text-(--sc-accent)", className)}
+			data-model-speed={speed}
+			fill={speed === "ultrafast" ? "currentColor" : "none"}
+		/>
+	);
+}
 
 /** A paired tab can report its current model before its catalog arrives. */
 export function ChatModelLabel({ provider, id }: { provider: string; id: string }) {

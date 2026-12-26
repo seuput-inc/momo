@@ -315,6 +315,27 @@ pub struct ScheduledRetry {
 }
 
 impl ControlTab {
+    pub(super) fn setting_up_worktree(&self) -> bool {
+        self.setup_pending && !matches!(self.status, TabStatus::Error | TabStatus::Exited)
+    }
+
+    /// A branch can already exist before the worker gets its first turn.
+    pub(super) fn worker_startup(&self) -> Option<&'static str> {
+        if self.setting_up_worktree() {
+            return Some("starting");
+        }
+        match self.status {
+            TabStatus::Starting | TabStatus::Restarting | TabStatus::Waiting => {
+                Some(if self.start_wait == Some(StartWait::Queued) {
+                    "queued"
+                } else {
+                    "starting"
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn recovering(&self) -> bool {
         self.resuming
             || self.cut_off.is_some()
@@ -790,6 +811,12 @@ pub struct ActiveToolBrief {
 pub struct SessionStateInfo {
     #[serde(default)]
     pub model: Option<ModelInfo>,
+    #[serde(default)]
+    pub fast_mode_active: Option<bool>,
+    #[serde(default)]
+    pub fast_mode_enabled: bool,
+    #[serde(default)]
+    pub ultrafast_enabled: bool,
     #[serde(default)]
     pub is_streaming: bool,
     #[serde(default)]

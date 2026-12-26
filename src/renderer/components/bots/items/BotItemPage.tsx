@@ -76,7 +76,7 @@ import { openBotChat } from "../bot-launch";
 import { botChatHome, itemWorkerIndex } from "../bot-view";
 import { heldAnswers, holdAnswers } from "./held-answers";
 import { AnswerSendButton, ItemAnswerEditor } from "./ItemAnswerEditor";
-import { ItemReviewBadge, ItemStatusIcon, itemIndicator, statusName } from "./ItemStatusIcon";
+import { ItemStatusIcon, ItemWorkBadge, itemIndicator, statusName } from "./ItemStatusIcon";
 import {
 	answersText,
 	type DecisionAnswer,
@@ -270,7 +270,11 @@ export function BotItemPage({
 					<div className="flex min-w-0 flex-wrap items-center gap-1">
 						<span className="mr-1 flex items-center gap-1.5 text-sc-sm" data-bot-item-status={item.status}>
 							<ItemStatusIcon live={indicator.live} status={indicator.status} />
-							{indicator.badge ? <ItemReviewBadge label={indicator.badge} /> : indicator.label}
+							{indicator.badge ? (
+								<ItemWorkBadge label={indicator.badge} status={indicator.status} />
+							) : (
+								indicator.label
+							)}
 						</span>
 						{"events" in item &&
 							item.links.map(link => (

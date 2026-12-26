@@ -6,7 +6,7 @@
  */
 
 import { type BotRowOwners, botFolderOf, botRowOwners } from "../../../shared/bot-row-owners";
-import { type Bot, type BotWorker, type BotWorkerLive, linkedWorkerIndex } from "../../../shared/bots";
+import { type Bot, type BotWorker, type BotWorkerLive, linkedWorkerIndex, reviewPassed } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
 import { isNativeSessionId } from "../../../shared/native-session";
@@ -132,7 +132,7 @@ export function botsLive(bots: readonly Bot[], items: readonly ListedItem[]): bo
 
 /** Whether a working item's linked worker reported `done` and is now idle, awaiting coordinator review/close. */
 export function itemWorkerDone(item: ListedItem): boolean {
-	if (item.status !== "working" || itemLive(item)) return false;
+	if (item.status !== "working" || item.startup || itemLive(item)) return false;
 	if (!("events" in item)) return item.workerDone === true;
 	return (
 		item.links.some(link => link.kind === "session" && link.state === "done") &&
@@ -221,8 +221,11 @@ export function itemWorkerIndex<W extends BotWorker>(workers: readonly W[]) {
 
 /** An idle worker can have a branch awaiting review even before its report reaches the item feed. */
 export function workerMark(worker: BotWorker | undefined) {
-	if (worker?.state === "working") return "working";
-	if (worker?.state === "idle" && worker.branch) return "review";
+	if (!worker || worker.state === "closed") return undefined;
+	if (worker.startup) return worker.startup;
+	if (worker.live?.phase === "starting") return "starting";
+	if (worker.state === "working") return worker.reviewer ? "reviewing" : "working";
+	if (worker.state === "idle" && worker.branch) return "review";
 	return undefined;
 }
 
@@ -231,14 +234,40 @@ export function workerMark(worker: BotWorker | undefined) {
 export function itemWork(
 	item: ListedItem,
 	{ worker, reviewer }: Pick<ItemWorkers, "worker" | "reviewer">,
-	live: boolean,
+	live: boolean | Pick<BotWorkerLive, "phase"> | undefined,
 ): HomeWork | undefined {
 	const mark = workerMark(worker);
+	if (mark === "starting" || mark === "queued") return mark;
+	if (typeof live === "object" && live.phase === "starting") return "starting";
+	if (mark === "reviewing") return mark;
 	if (mark === "working") return "running";
+	const other = workerMark(reviewer);
+	if (other === "starting" || other === "queued") return other;
 	if (reviewer?.state === "working") return "reviewing";
+	if (item.startup) return item.startup;
 	if (live) return "running";
+	if (mark === "review" && reviewPassed(item)) return "merge";
 	if (mark === "review" || itemWorkerDone(item)) return "review";
 	return undefined;
+}
+
+/** A queued item can still be Planned before it receives its first tab. */
+export function listedItemWork(item: ListedItem, workers: ItemWorkers): HomeWork | undefined {
+	if (item.status === "working") return itemWork(item, workers, itemLive(item));
+	if (item.status === "planned" || item.status === "waiting") return item.startup;
+	return undefined;
+}
+
+/** A reviewer can be the assignment itself or another session examining it. */
+export function workTarget<W extends BotWorker>(work: HomeWork | undefined, { worker, reviewer }: ItemWorkers<W>) {
+	if (work === "reviewing") return worker?.reviewer ? worker : reviewer;
+	if (work === "starting" || work === "queued") {
+		if (workerMark(worker) === work) return worker;
+		if (workerMark(reviewer) === work) return reviewer;
+		// An open waiting for its own tab has no action on a previous worker.
+		return undefined;
+	}
+	return worker;
 }
 
 /** The one session a working row speaks for and what that session does now. */
@@ -260,10 +289,11 @@ type RowReading = Omit<BotWorkerLive, "elapsed"> & { since?: number };
  */
 export function rowSession<W extends BotWorker & { live?: RowReading }>(
 	work: HomeWork | undefined,
-	{ worker, reviewer, several }: ItemWorkers<W>,
+	workers: ItemWorkers<W>,
 	line: (RowReading & { session?: string }) | undefined,
 ): ItemRowSession<W> {
-	const target = work === "reviewing" ? reviewer : worker;
+	const { several } = workers;
+	const target = workTarget(work, workers);
 	const runs = target?.state === "working";
 	const own =
 		line?.session === undefined ? !several : line.session === target?.session || line.session === target?.tabId;
@@ -281,7 +311,16 @@ export function rowSession<W extends BotWorker & { live?: RowReading }>(
  * naming an item outside the feed must not bring an archived item back as standalone work. */
 export function botWorkCounts(items: readonly ListedItem[], workers: readonly BotWorker[] = []) {
 	const counts = { needs_you: 0, review: 0, working: 0, waiting: 0, planned: 0 };
-	let reviewOnly = 0;
+	const details = { starting: 0, queued: 0, reviewing: 0, merge: 0 };
+	function count(work: HomeWork | "working") {
+		if (work === "running" || work === "working") counts.working++;
+		else {
+			if (work !== "review") details[work]++;
+			if (work === "starting") counts.working++;
+			else if (work === "queued") counts.waiting++;
+			else counts.review++;
+		}
+	}
 	const findWorker = workers.length ? itemWorkerIndex(workers) : undefined;
 	const linkedTo = linkedWorkerIndex(workers);
 	const linked = new Set<BotWorker>();
@@ -291,23 +330,16 @@ export function botWorkCounts(items: readonly ListedItem[], workers: readonly Bo
 		if (item.closedAt || item.status === "done" || item.status === "canceled") continue;
 		const found = findWorker?.(item, refs) ?? NO_ITEM_WORKERS;
 		for (const guest of found.guests) linked.add(guest);
-		if (item.status === "working") {
-			const work = itemWork(item, found, itemLive(item));
-			if (work === "review" || work === "reviewing") {
-				counts.review++;
-				if (work === "review" && !found.worker?.branch) reviewOnly++;
-				continue;
-			}
-		}
-		counts[item.status]++;
+		const work = listedItemWork(item, found);
+		if (work) count(work);
+		else counts[item.status]++;
 	}
 	for (const worker of workers) {
 		if (worker.itemId || worker.itemNumber || linked.has(worker)) continue;
 		const mark = workerMark(worker);
-		if (mark) counts[mark]++;
+		if (mark) count(mark);
 	}
-	// A standalone worker gets the review mark only when it has a branch.
-	return { counts, reviewOnly };
+	return { counts, details };
 }
 
 /** The bot face includes its chats as well as their workers. Older item feeds may only report a live link. */

@@ -1,9 +1,7 @@
-/**
- * What an open item's worker is at, as far as the order goes: finished with a branch to review and merge, under review
- * by another session now, or at work now. An item with none of them (no worker, or one queued or idle without a
- * branch) has none.
- */
-export type HomeWork = "review" | "reviewing" | "running";
+import type { WorkerStartup } from "../../../shared/bots";
+
+/** The worker's display state, independent of the item's stored status. */
+export type HomeWork = WorkerStartup | "review" | "reviewing" | "merge" | "running";
 
 /**
  * A bot Home lists items in this order (#899): needs you, running workers, other work in progress, items awaiting
@@ -23,8 +21,10 @@ type Ordered = { id: string; number: number; status: string };
 export function homeItemRank(status: string, work?: HomeWork): number {
 	if (status === "done" || status === "canceled") return CLOSED_RANK;
 	if (status === "needs_you") return 0;
-	// A review is a step of the same stage: the row keeps its place while one runs.
-	return GROUP_RANK.get(work === "reviewing" ? "review" : (work ?? status)) ?? GROUPS.length;
+	// Keep a row in place throughout review, including after approval.
+	if (work === "reviewing" || work === "merge") work = "review";
+	if (work === "starting") work = "running";
+	return GROUP_RANK.get(work === "queued" ? "waiting" : (work ?? status)) ?? GROUPS.length;
 }
 
 const byId = (a: Ordered, b: Ordered): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

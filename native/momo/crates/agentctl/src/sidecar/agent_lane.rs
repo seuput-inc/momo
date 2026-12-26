@@ -3658,6 +3658,7 @@ impl AgentBackend {
         super::LaneLiveSnapshot {
             tool,
             model,
+            speed: self.speed,
             complete: true,
             total_tokens: self.session_tokens,
             pending_tokens: self.output_rate.pending_tokens(),
@@ -13470,6 +13471,7 @@ the task"
         )
         .with_account(None, None, BTreeMap::new());
         assert_eq!(restored.speed, SpeedMode::Fast);
+        assert_eq!(restored.live_snapshot().speed, SpeedMode::Fast);
         let clamped = AgentBackend::new(
             backend_id,
             Some("claude-sonnet-4-6".into()),
@@ -13478,6 +13480,7 @@ the task"
         )
         .with_account(None, None, BTreeMap::new());
         assert_eq!(clamped.speed, SpeedMode::Standard);
+        assert_eq!(clamped.live_snapshot().speed, SpeedMode::Standard);
         // An unprefixed OpenRouter model gets its family only when its account is attached.
         let router = BackendId::DirectApi(DirectApiProvider::OpenRouter);
         let mut handle = ResumeHandle::new(router, "direct:router");

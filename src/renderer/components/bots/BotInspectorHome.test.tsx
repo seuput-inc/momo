@@ -932,13 +932,21 @@ describe("the bot Home's items in progress (#79)", () => {
 		const running = { ...runner, state: "working" as const, throwaway: true };
 		const lookup = {
 			...running,
+			live: { model: "openai/gpt-5.4", speed: "ultrafast" },
 			session: "/s/check.jsonl",
 			tabId: "check",
 			cwd: "/check",
 			branch: null,
 			title: "Check logs",
 		};
-		const plain = { ...lookup, session: "/s/plain.jsonl", tabId: "plain", title: "Write notes", throwaway: false };
+		const plain = {
+			...lookup,
+			live: { model: "openai/gpt-5.4" },
+			session: "/s/plain.jsonl",
+			tabId: "plain",
+			title: "Write notes",
+			throwaway: false,
+		};
 		window.omp.bots.itemsV2 = async (_host, request) =>
 			parseItemsV2Reply(request, {
 				protocol: 2,
@@ -952,8 +960,32 @@ describe("the bot Home's items in progress (#79)", () => {
 		const workers = [...document.querySelectorAll("[data-bot-worker]")];
 		expect(workers).toHaveLength(2);
 		expect(workers.find(worker => worker.textContent?.includes("Check logs"))?.textContent).toContain("Lookup");
+		expect(document.querySelectorAll("[data-bot-worker] [data-model-speed]")).toHaveLength(1);
+		expect(
+			document
+				.querySelector('[data-bot-worker] [aria-label="Ultrafast on"] [data-model-speed="ultrafast"]')
+				?.getAttribute("fill"),
+		).toBe("currentColor");
 		expect(workers.find(worker => worker.textContent?.includes("Write notes"))?.textContent).not.toContain("Lookup");
 		expect(row(linked.id)?.textContent).not.toContain("Lookup");
+	});
+
+	it.each([
+		["starting", "Preparing", "working"],
+		["queued", "Queued", "waiting"],
+	] as const)("shows %s even with a pre-existing branch and no live turn", async (startup, label, glyph) => {
+		const worker = { ...runner, state: "working" as const, startup };
+		const row = await show({ ...bot, workers: [worker] }, [{ ...linked, startup }]);
+		const line = row(linked.id);
+		expect(line?.getAttribute("data-inspector-item-state")).toBe(startup);
+		expect(line?.querySelector("[data-item-glyph]")?.getAttribute("data-item-glyph")).toBe(glyph);
+		expect(line?.querySelector("[data-row-hit]")?.getAttribute("aria-description")).toBe(label);
+		expect(line?.querySelector("[data-worker-badge]")?.textContent).toBe(label);
+		expect(
+			line?.querySelector(
+				'[data-bot-item-worker-done], [data-inspector-item-elapsed], [data-inspector-item-rate], button[aria-label="Stop"]',
+			),
+		).toBeNull();
 	});
 
 	it("keeps a distinct mark and accessible state for each row, pausing the live cues when hidden", async () => {
@@ -996,6 +1028,7 @@ describe("the bot Home's items in progress (#79)", () => {
 					tool: "Bash",
 					detail: "bun test src/renderer",
 					model: "anthropic/claude-opus-5-5",
+					speed: "fast",
 					elapsed: 194_000,
 					usageTotal: 142_300,
 					tokensPerSecond: 63.2,
@@ -1052,6 +1085,9 @@ describe("the bot Home's items in progress (#79)", () => {
 			);
 			expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe("Opus 5.5");
 			expect(line?.querySelector('[data-inspector-item-side] [data-provider-mark="anthropic"]')).not.toBeNull();
+			expect(
+				line?.querySelector('[data-inspector-item-side] [aria-label="Fast mode on"] [data-model-speed="fast"]'),
+			).not.toBeNull();
 			expect(line?.querySelector("[data-inspector-item-side] [title]")?.getAttribute("title")).toBe(
 				"claude-opus-5-5",
 			);
@@ -1068,6 +1104,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			// Its plan progress, once the host reports it, takes the model's place and the clock ticks forward.
 			await act(async () => vi.advanceTimersByTimeAsync(1000));
 			expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 15s");
+			expect(line?.querySelector("[data-model-speed]")).toBeNull();
 			expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe("1/2");
 
 			expect(line?.querySelector("[data-inspector-item-tokens]")?.textContent).toBe("159.4k");
@@ -1384,9 +1421,7 @@ describe("the bot Home's items in progress (#79)", () => {
 				await act(async () => vi.advanceTimersByTimeAsync(1_000));
 				await show755();
 				expect(row(built.id)?.getAttribute("data-inspector-item-state")).toBe("review");
-				expect(row(built.id)?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe(
-					"Ready to review and merge",
-				);
+				expect(row(built.id)?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("Pending review");
 				expect(document.querySelector("[data-inspector-item-elapsed], [data-particles]")).toBeNull();
 				expect(document.querySelector("[data-bot-worker]")).toBeNull();
 				expect(openItemIds()).toEqual([built.id, merge.id, planned.id]);
@@ -2052,7 +2087,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			);
 			expect(openItemIds()).toEqual([inProgress.id, idle.id, waiting.id]);
 			expect(row(idle.id)?.getAttribute("data-inspector-item-state")).toBe("review");
-			expect(activity()).toBe("Worker done · Pending review");
+			expect(activity()).toBe("Pending review");
 			expect(row(idle.id)?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe(activity());
 			expect(row(idle.id)?.querySelector('[data-item-glyph="review"]')).not.toBeNull();
 			expect(row(idle.id)?.querySelector("[data-inspector-item-elapsed], [data-particles]")).toBeNull();
@@ -2068,10 +2103,10 @@ describe("the bot Home's items in progress (#79)", () => {
 		const line = row("work-2");
 		expect(line?.getAttribute("data-inspector-item-state")).toBe("review");
 		expect(line?.querySelector("[data-inspector-item-activity] [data-bot-item-worker-done]")?.textContent).toBe(
-			"Ready to review and merge",
+			"Pending review",
 		);
 		expect(line?.querySelector('[data-item-glyph="review"]')).not.toBeNull();
-		expect(line?.querySelector("[data-row-hit]")?.getAttribute("aria-description")).toBe("Ready to review and merge");
+		expect(line?.querySelector("[data-row-hit]")?.getAttribute("aria-description")).toBe("Pending review");
 		expect(line?.querySelector("[data-inspector-item-tokens]")?.textContent).toBe("18.4k");
 		expect(line?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
 		const buttons = [...(line?.querySelectorAll("button") ?? [])].map(
@@ -2368,6 +2403,67 @@ function ShownPageTab() {
 	return tab ? <PageTabView tab={tab} /> : null;
 }
 const shownView = () => usePageTabs.getState().tabs.find(tab => tab.id === useUiStore.getState().pageTab)?.view;
+
+it("reads live models once for both lists on the board and keeps idle, approved and starting workers distinct", async () => {
+	const workers: BotWorker[] = ["fast", "standard", "starting", "approved"].map((title, i) => ({
+		session: `/s/${title}`,
+		title,
+		cwd: `/w/${title}`,
+		branch: title,
+		since: AT,
+		itemId: title,
+		itemNumber: i + 1,
+		itemTitle: title,
+		state: i === 3 ? "idle" : "working",
+		...(i === 2 && { startup: "starting" as const }),
+	}));
+	const owner = { ...bot, workers };
+	const items = workers.map(({ session, title }, i) =>
+		item(title, i + 1, {
+			title,
+			links: [{ kind: "session", ref: session }],
+			...(i === 3 && { reviewPassed: true as const }),
+		}),
+	);
+	useBotsStore.setState({ hostLive: () => true, state: { bots: [owner], items } });
+	let reads = 0;
+	window.omp.bots.itemsV2 = async (_host, request) => {
+		if (request.action !== "botHome")
+			return projectLegacyItemsV2(request, { version: "board.1", state: { bots: [owner], items } });
+		reads++;
+		return parseItemsV2Reply(request, {
+			protocol: 2,
+			bot: bot.id,
+			workers: workers.map((worker, i) =>
+				i < 2 ? { ...worker, live: { model: "openai/gpt-5.4", ...(i === 0 && { speed: "fast" }) } } : worker,
+			),
+			live: [],
+			routines: [],
+			identity: { soulExists: true, memoryExists: false },
+		});
+	};
+	openBotPage(bot.id);
+	const tab = usePageTabs.getState().tabs[0];
+	// PageTabArea keeps bot tabs mounted behind the active session.
+	useUiStore.setState({ destination: "session" });
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<PageTabView tab={tab} />
+			</I18nProvider>,
+		),
+	);
+	expect(reads).toBe(0);
+	await act(async () => useUiStore.setState({ destination: "tab", pageTab: tab.id }));
+	expect(reads).toBe(1);
+	for (const selector of ["[data-bot-item]", "[data-bot-worker]"]) {
+		expect(document.querySelectorAll(`${selector} [data-model-name]`)).toHaveLength(2);
+		expect(document.querySelectorAll(`${selector} [data-model-speed="fast"]`)).toHaveLength(1);
+		const labels = [...document.querySelectorAll(selector)].map(row => row.textContent).join(" ");
+		expect(labels).toContain("Preparing");
+		expect(labels).toContain("Pending merge");
+	}
+});
 
 it("opens a bot on Items with only Items and Settings, and Chats while it has no home chat (#1019)", async () => {
 	expect(botPageTab("activity")).toBe("items");

@@ -26,7 +26,8 @@ import {
 	Trash2,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { type Bot, type BotFile, type BotMemoryRow, workerKey } from "../../../shared/bots";
+import { useShallow } from "zustand/react/shallow";
+import { type Bot, type BotFile, type BotMemoryRow, type BotWorker, workerKey } from "../../../shared/bots";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { formatClock } from "../../lib/format";
@@ -35,13 +36,15 @@ import { openExternal } from "../../lib/open-external";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
 import { openSettingsOf } from "../../lib/settings-device";
+import { listedBotItems, useBotsStore } from "../../stores/bots";
 import { toast, toastError } from "../../stores/toast";
 import { Badge, Banner, Button, ConfirmDialog, IconButton, ListRow, Modal, SectionLabel, Spinner } from "../common";
 import { automationName, type BotAutomation, botAutomations, useSchedulesOf } from "./bot-automations";
 import { toastFailure, useBusy, useShowMore } from "./bot-kit";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
+import { itemWorkerIndex } from "./bot-view";
 import { canOpenWorker, openBotWorker, workerDisplayTitle } from "./bot-workers";
-import { ItemStatusIcon, WorkerStatusIcon } from "./items/ItemStatusIcon";
+import { ItemStatusIcon, itemIndicator, WorkerStatusIcon, workerStateName } from "./items/ItemStatusIcon";
 import {
 	lastTidy,
 	legacyRun,
@@ -52,6 +55,7 @@ import {
 	undoMemoryRow,
 	withUndone,
 } from "./memory-lines";
+import { WorkerModel } from "./WorkerModel";
 
 const ROWS = 5;
 
@@ -236,30 +240,46 @@ export function Workers({ bot }: { bot: Bot }) {
 	const unresolved = useMemo(() => workers.filter(w => w.itemNumber === undefined), [workers]);
 	const itemTitle = useWorkerItemTitles(bot, unresolved);
 	const { shown, more } = useShowMore(workers, ROWS);
+	const items = useBotsStore(useShallow(s => listedBotItems(s.state, bot.device, bot.id).slice()));
+	const phases = new Map<BotWorker, ReturnType<typeof itemIndicator>>();
+	const find = itemWorkerIndex(bot.workers ?? []);
+	for (const item of items) {
+		if (item.status !== "working") continue;
+		const indicator = itemIndicator(item, find(item), t);
+		if (indicator.worker && indicator.badge) phases.set(indicator.worker, indicator);
+	}
 	if (workers.length === 0) return null;
 	return (
 		<Section count={workers.length} hook="bot-workers" label={t("bots.workers.title")}>
-			{shown.map(worker => (
-				<ListRow
-					rowProps={{ "data-bot-worker": worker.state }}
-					description={
-						<span className="flex min-w-0 items-center gap-1">
-							{worker.branch && <GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0" />}
-							<span className="truncate">{worker.branch ?? worker.cwd}</span>
-						</span>
-					}
-					key={workerKey(worker)}
-					leading={<WorkerStatusIcon worker={worker} />}
-					meta={
-						<Badge size="xs" variant={worker.state === "closed" ? "muted" : "default"}>
-							{t(`bots.workers.state.${worker.state}`)}
-						</Badge>
-					}
-					onClick={canOpenWorker(worker, bot) ? () => openBotWorker(worker, bot) : undefined}
-					size="sm"
-					title={workerDisplayTitle(worker, itemTitle(worker), t("bots.chats.untitled"))}
-				/>
-			))}
+			{shown.map(worker => {
+				const phase = phases.get(worker);
+				return (
+					<ListRow
+						rowProps={{ "data-bot-worker": worker.state }}
+						description={
+							<span className="flex min-w-0 items-center gap-1">
+								{worker.branch && <GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0" />}
+								<span className="truncate">{worker.branch ?? worker.cwd}</span>
+								{worker.state === "working" && !worker.startup && worker.live?.model && (
+									<span className="max-w-1/2 min-w-0 shrink-0">
+										<WorkerModel model={worker.live.model} speed={worker.live.speed} />
+									</span>
+								)}
+							</span>
+						}
+						key={workerKey(worker)}
+						leading={phase ? <ItemStatusIcon live status={phase.status} /> : <WorkerStatusIcon worker={worker} />}
+						meta={
+							<Badge size="xs" variant={worker.state === "closed" ? "muted" : "default"}>
+								{phase?.label ?? workerStateName(worker, t)}
+							</Badge>
+						}
+						onClick={canOpenWorker(worker, bot) ? () => openBotWorker(worker, bot) : undefined}
+						size="sm"
+						title={workerDisplayTitle(worker, itemTitle(worker), t("bots.chats.untitled"))}
+					/>
+				);
+			})}
 			{more}
 		</Section>
 	);
