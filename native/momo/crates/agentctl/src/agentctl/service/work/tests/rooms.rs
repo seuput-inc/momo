@@ -3,6 +3,7 @@
 mod files;
 mod model;
 mod paired;
+mod recovery;
 mod reviews;
 mod shared;
 

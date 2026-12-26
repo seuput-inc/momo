@@ -28,6 +28,13 @@ pub const FILES_MAX: usize = 20;
 pub const FILES_FOLDER: &str = "room-files";
 /// Members a group holds, at most (Orca's `BotGroupCreate.botIds`).
 pub const MEMBERS_MAX: usize = 32;
+/// Only a recent, explicitly open question may start work after a restart or a lost link.
+const RECOVERY_MS: f64 = 60.0 * 60_000.0;
+pub const TOO_OLD: &str = "This request is too old to resume. Ask again.";
+
+pub(crate) fn recent_request(at: f64, now: f64) -> bool {
+    (0.0..=RECOVERY_MS).contains(&(now - at))
+}
 
 /// One member asked to reply to a post.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -48,6 +55,18 @@ pub struct RoomTurn {
     /// It posted with `momo_room` in this turn, so its final words are not posted again.
     #[serde(skip_serializing_if = "is_false")]
     pub posted: bool,
+    /// Handed off to a chat or a paired host. A quit here must not turn this into a new question.
+    #[serde(skip_serializing_if = "is_false")]
+    pub awaiting_receipt: bool,
+    /// One automatic attempt, including across a second relaunch.
+    #[serde(skip_serializing_if = "is_false")]
+    pub retried: bool,
+    /// Only this launch: the original chat or the paired host may still be coming back.
+    #[serde(skip)]
+    pub restored: bool,
+    /// A new question addressed to a host known to be offline fails at once. Pending work waits for the link.
+    #[serde(skip)]
+    pub offline: bool,
     /// A paired computer's bot asked on its own: by itself (a report to the leader), or by a post outside its turn. It is
     /// asked only as a post from that computer would be (`asked_admitted`).
     #[serde(skip_serializing_if = "is_false")]
@@ -60,6 +79,16 @@ pub struct RoomTurn {
 impl RoomTurn {
     pub fn open(&self) -> bool {
         self.state == "asked"
+    }
+
+    /// A launch that missed the receipt must first observe the original chat or ask its host.
+    pub fn with_member(&self) -> bool {
+        self.delivered || self.posted || self.restored && self.awaiting_receipt
+    }
+
+    pub fn recent(&self, now: f64) -> bool {
+        self.at.as_bytes().get(4) == Some(&b'-')
+            && crate::clock::parse_iso(&self.at).is_some_and(|at| recent_request(at, now))
     }
 }
 
@@ -314,17 +343,37 @@ impl Rooms {
     /// Loads `file` (None: memory only); a record without an id or a name is left out. A question an older Momo put in
     /// a home chat is not followed here: its turn reads stopped.
     pub fn new(file: Option<PathBuf>) -> Rooms {
-        let rooms = file
-            .as_deref()
-            .map(read_array)
-            .unwrap_or_default()
+        let clock = super::system_clock();
+        Self::at(file, clock())
+    }
+
+    pub(crate) fn at(file: Option<PathBuf>, now: f64) -> Rooms {
+        let rows = file.as_deref().map(read_array).unwrap_or_default();
+        let count = rows.len();
+        let mut closed = false;
+        let rooms = rows
             .into_iter()
             .filter_map(|room| serde_json::from_value::<RoomRecord>(room).ok())
             .filter(|room| !room.id.is_empty() && !room.name.is_empty())
             .map(|mut room| {
-                for message in room.messages.iter_mut().filter(|message| message.root == 0) {
+                for message in &mut room.messages {
                     for turn in message.turns.iter_mut().filter(|turn| turn.open()) {
-                        turn.state = "stopped".to_owned();
+                        if message.root == 0 {
+                            turn.state = "stopped".to_owned();
+                        } else if turn.recent(now) {
+                            turn.restored = true;
+                            // A post proves acceptance even when it beat the receipt.
+                            turn.delivered |= turn.posted;
+                        } else if turn.posted {
+                            turn.state = "replied".to_owned();
+                        } else {
+                            turn.state = "failed".to_owned();
+                            turn.error = Some(TOO_OLD.to_owned());
+                        }
+                        if !turn.open() {
+                            turn.awaiting_receipt = false;
+                            closed = true;
+                        }
                     }
                 }
                 // What an older Momo kept counts as read: it never said otherwise.
@@ -333,6 +382,10 @@ impl Rooms {
             })
             .collect();
         let rooms = Rooms { file, rooms };
+        // A clock correction must not resurrect expired turns. Never replace a partially readable journal.
+        if closed && rooms.rooms.len() == count {
+            rooms.save();
+        }
         rooms.sweep_files();
         rooms
     }

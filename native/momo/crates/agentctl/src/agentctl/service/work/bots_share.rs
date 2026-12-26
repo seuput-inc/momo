@@ -14,11 +14,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::super::types::RunOutcome;
 use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::{read_array, stringify, write_text};
+use crate::agentctl::journal::rooms::recent_request;
+use crate::agentctl::journal::{Clock, read_array, stringify, write_text};
 
 // Between whole seeds, a crash can recover this much of the compact feed. Past it the host
 // must reconnect unless a clean disconnect saved the latest seed; a warm delta never checkpoints.
@@ -742,7 +744,7 @@ impl Copies {
 }
 
 /// A group on a paired device that asked one of this computer's bots (`roomAsk`): the bot's post to it goes back there.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AskedRoom {
     pub bot: String,
     pub room: String,
@@ -761,19 +763,38 @@ const QUIET_MS: f64 = 3_000.0;
 const QUIET_LOST_MS: f64 = 60_000.0;
 
 /// One question of a device's group to a bot of this computer, and what became of it in the chat it went to.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AskedTurn {
     /// The question's mail, by which the device knows it.
     pub mail: String,
     pub chat: String,
     /// `chat` is the bot's own for that group, not its home chat (`AwayAsk`).
     pub room_chat: bool,
+    pub at: f64,
+    /// A relaunch waits for the device that owns the question to confirm that it is still open.
+    #[serde(skip)]
+    pub restored: bool,
+    pub retried: bool,
+    pub collect_posts: bool,
+    /// The room owner may have missed the one-way post event. Return the same ids on its status read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub posts: Vec<Value>,
+    /// Its final receipt must survive loss of the response too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
     /// The chat's last outcome when it was handed over, or as `look` last saw it.
+    #[serde(skip)]
     pub last: Option<RunOutcome>,
+    /// The first outcome in a restored tab can belong to the preceding question.
+    #[serde(skip)]
+    pub observed: bool,
     /// How many of its turns can still be the one that answers: one handed over while a turn ran reads it in that
     /// turn or in the next.
+    #[serde(skip)]
     pub turns: u8,
     /// The turn that runs until another outcome shows is surely this question's: the chat was idle at the hand-over.
+    #[serde(skip)]
     pub own: bool,
     /// It is or was handed to the chat's tab; until then it only waits in the outbox.
     pub sent: bool,
@@ -783,8 +804,10 @@ pub struct AskedTurn {
     /// The bot posted for it, in the turn that runs until `changed`.
     pub posted: bool,
     /// An outcome came since it was handed over (or since its last post).
+    #[serde(skip)]
     pub changed: bool,
     /// Since when the chat is idle.
+    #[serde(skip)]
     pub quiet: Option<f64>,
     pub over: bool,
 }
@@ -798,8 +821,20 @@ pub enum Fate {
 }
 
 impl AskedTurn {
+    pub(super) fn needs_confirmation(&self) -> bool {
+        self.restored || self.room_chat && self.collect_posts && !self.taken
+    }
+
+    pub(super) fn recent(&self, now: f64) -> bool {
+        recent_request(self.at, now)
+    }
+
     /// Sees the chat's last outcome: another one than before is a turn that ended.
     pub fn look(&mut self, last: Option<&RunOutcome>) {
+        if self.restored && !self.observed {
+            self.observed = true;
+            self.last = last.cloned();
+        }
         if self.sent && self.last.as_ref() != last {
             self.last = last.cloned();
             self.turns = self.turns.saturating_sub(1);
@@ -841,18 +876,63 @@ impl AskedTurn {
 pub struct Across {
     pub share: Share,
     pub copies: Copies,
-    /// Kept for this run only: a bot asked again after a relaunch is remembered again.
+    /// Routes and receipts, never the remote room or the question's contents.
     pub asked: Vec<AskedRoom>,
+    asked_file: Option<PathBuf>,
+    clock: Clock,
 }
 
 impl Across {
     /// A new run's (its versions start a new epoch), over the copies kept in `file`.
-    pub fn started(file: Option<PathBuf>) -> Across {
+    pub fn started(file: Option<PathBuf>, clock: Clock) -> Across {
+        let asked_file = file
+            .as_ref()
+            .map(|path| path.with_file_name("room-asks.json"));
+        let now = clock();
+        let asked = asked_file
+            .as_deref()
+            .map(read_array)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| {
+                let mut room: AskedRoom = serde_json::from_value(row).ok()?;
+                room.turns.retain_mut(|turn| {
+                    turn.restored = true;
+                    turn.turns = u8::from(turn.sent && !turn.over && !turn.stopped);
+                    turn.room_chat && turn.recent(now)
+                });
+                (!room.turns.is_empty()).then_some(room)
+            })
+            .collect();
         Across {
             share: Share::new(super::bots::new_id("bots")),
             copies: Copies::load(file),
-            asked: Vec::new(),
+            asked,
+            asked_file,
+            clock,
         }
+    }
+
+    pub(super) fn save_asked(&self) {
+        let Some(file) = &self.asked_file else { return };
+        let now = (self.clock)();
+        let mut rooms = self.asked.clone();
+        rooms.retain_mut(|room| {
+            room.turns.retain(|turn| turn.room_chat && turn.recent(now));
+            !room.turns.is_empty()
+        });
+        if let Ok(text) = serde_json::to_string(&rooms)
+            && let Err(error) = write_text(file, &text, Some(0o600))
+        {
+            eprintln!("[rooms] paired receipts not saved: {error}");
+        }
+    }
+
+    pub(super) fn asked_by(&self, bot: &str, room: &str) -> Option<&str> {
+        self.asked
+            .iter()
+            .find(|item| item.bot == bot && item.room == room)
+            .map(|item| item.device.as_str())
     }
 
     /// The questions to `bot` go by the names their chats have now: a provider confirms a new chat's id late.
@@ -975,7 +1055,14 @@ impl Across {
     /// Remembers that `asked.device`'s group asked `asked.bot` (its name and the device's as they are now) the question
     /// `mail`, which goes to `chat`, its home chat or one for that group (`room_chat`). The same question asked again is
     /// the one known.
-    pub fn remember(&mut self, asked: AskedRoom, mail: &str, chat: &str, room_chat: bool) {
+    pub fn remember(
+        &mut self,
+        asked: AskedRoom,
+        mail: &str,
+        chat: &str,
+        room_chat: bool,
+        collect_posts: bool,
+    ) {
         let at = self
             .asked
             .iter()
@@ -985,6 +1072,8 @@ impl Across {
         if !asked.turns.iter().any(|known| known.mail == mail) {
             asked.turns.push(AskedTurn {
                 mail: mail.to_owned(),
+                collect_posts,
+                at: (self.clock)(),
                 chat: chat.to_owned(),
                 room_chat,
                 ..AskedTurn::default()
@@ -993,6 +1082,7 @@ impl Across {
             asked.turns.drain(..old);
         }
         self.asked.push(asked);
+        self.save_asked();
     }
 }
 
@@ -1025,13 +1115,13 @@ mod tests {
                 device_name: "MacBook".into(),
                 turns: Vec::new(),
             };
-            across.remember(asked, mail, "/home", false);
+            across.remember(asked, mail, "/home", false, false);
             assert!(!across.hands_off("ada", "/none", None));
             let was = across.hand("ada", "room-b", mail, Some(&outcome(last)), busy);
             assert_eq!(was, Some(false));
         };
         let own = |across: &mut Across, mail: &str| across.turn("ada", "room-b", mail).unwrap().own;
-        let mut across = Across::started(None);
+        let mut across = Across::started(None, crate::agentctl::journal::system_clock());
         ask(&mut across, "one", 1, false);
         assert!(own(&mut across, "one"));
         assert!(across.turn("ada", "room-c", "one").is_none());

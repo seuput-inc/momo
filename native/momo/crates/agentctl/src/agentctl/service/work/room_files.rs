@@ -219,6 +219,9 @@ impl AgentControl {
                 });
                 let answer = match self.host.bots_on(device, &part).await {
                     Ok(answer) => answer,
+                    Err(error) if super::room_runs::uncertain_room_ask(&error) => {
+                        return Err(error);
+                    }
                     Err(error) => {
                         let why = error.message();
                         return fail(if why.contains("cannot roomFile") {

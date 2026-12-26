@@ -2393,8 +2393,8 @@ impl AgentControl {
         match action.as_str() {
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
             "roomFile" => return self.room_file_here(&request, device, device_name).await,
-            "roomAskState" => return self.room_ask_state(&request).await,
-            "roomAskStop" => return self.room_ask_stop(&request).await,
+            "roomAskState" => return self.room_ask_state(&request, device).await,
+            "roomAskStop" => return self.room_ask_stop(&request, device).await,
             BOT_MODEL => return self.group_model_here(&request).await,
             "kickoff" | "packageExport" | "packageImport" => {
                 return self.bot_across(&action, &request).await;

@@ -49,6 +49,7 @@ pub(super) struct Member {
     pub id: String,
     pub name: String,
     pub device: Option<String>,
+    pub offline: bool,
     /// What it is for, in one line (`SOUL.md`'s first paragraph).
     pub role: Option<String>,
 }
@@ -59,6 +60,7 @@ impl Member {
             id: bot.id.clone(),
             name: bot.name.clone(),
             device: None,
+            offline: false,
             role: specialty(Path::new(&bot.folder)),
         }
     }
@@ -69,6 +71,7 @@ impl Member {
             id: text("id")?,
             name: text("name")?,
             device: Some(device.to_owned()),
+            offline: false,
             role: text("specialty").filter(|role| !role.is_empty()),
         })
     }
@@ -483,8 +486,11 @@ impl AgentControl {
             .filter_map(|member| {
                 let local = self.bots().find(member).map(Member::local);
                 local.or_else(|| {
-                    let (device, bot) = self.across().copies.bot(member)?;
-                    Member::remote(&device, &bot)
+                    let across = self.across();
+                    let (device, bot) = across.copies.bot(member)?;
+                    let mut member = Member::remote(&device, &bot)?;
+                    member.offline = !across.copies.host(&device)?.online;
+                    Some(member)
                 })
             })
             .collect()
@@ -743,9 +749,26 @@ impl AgentControl {
                     "id": new_id("post"),
                 });
                 let last = caller.last_run.as_ref();
+                let mut queued = false;
                 let answers = caller.session_path.as_deref().and_then(|chat| {
                     let mut across = self.across();
                     let now = across.answers(&bot.id, &asked.room, chat, last);
+                    // The one-way notice may be lost, even after send succeeds. Keep the very same
+                    // post for a device that also collects its replies on roomAskState.
+                    if let Some(mail) = &now
+                        && let Some(turn) = across.turn(&bot.id, &asked.room, mail)
+                        && turn.room_chat
+                        && !turn.stopped
+                        && !turn.over
+                    {
+                        if turn.collect_posts
+                            && turn.posts.len() < crate::agentctl::journal::rooms::MESSAGES_KEPT
+                        {
+                            turn.posts.push(json!({"id": post["id"], "text":text}));
+                            queued = true;
+                        }
+                        across.save_asked();
+                    }
                     now.or_else(|| across.answered(&bot.id, &asked.room, chat))
                 });
                 let elsewhere = answers.is_none() && self.speaks_for_a_group(&bot.id, caller);
@@ -755,7 +778,19 @@ impl AgentControl {
                         post["said"] = json!(if elsewhere { "elsewhere" } else { "unasked" });
                     }
                 }
-                if !self.host.room_post_to(&asked.device, &post).await? {
+                let sent = self.host.room_post_to(&asked.device, &post).await;
+                if queued
+                    && (matches!(sent, Ok(false))
+                        || sent
+                            .as_ref()
+                            .is_err_and(super::room_runs::uncertain_room_ask))
+                {
+                    return Ok(format!(
+                        "Queued for {} on {}.",
+                        asked.name, asked.device_name
+                    ));
+                }
+                if !sent? {
                     return fail(format!(
                         "{} is not connected: post again once it is.",
                         asked.device_name
@@ -840,6 +875,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             device: None,
+            offline: false,
             role: (id == "b2").then(|| "Reviews changes.".into()),
         };
         let members = [member("b1", "Ada"), member("b2", "Bo")];

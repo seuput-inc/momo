@@ -482,6 +482,7 @@ mod tests {
                 id: "bo".into(),
                 name: "Bo".into(),
                 device: None,
+                offline: false,
                 role: None,
             },
             ready: true,
