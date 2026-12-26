@@ -7,8 +7,7 @@ import { openBotTab } from "./bot-tab";
 import { exitApp } from "./harness";
 import { connectHost, freePort, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
-// Both windows show the bot's moving faces, and the trace would ask a runner without a GPU for a picture of every frame.
-// Keep the action trace and DOM snapshots, as remote-host-family.e2e.ts does.
+// Keep the action trace without recording a screencast of both WebViews on the Windows runner.
 if (process.platform === "win32") test.use({ trace: { mode: "retain-on-failure", screenshots: false } });
 
 const botState = (page: Page) => page.evaluate(() => window.omp.bots.command({ action: "get" }));
@@ -41,6 +40,8 @@ async function kickoffIds(file: string, folder: string) {
 
 async function showRoutine(page: Page, id: string) {
 	const pane = await openBotTab(page, id, "settings");
+	await expect(pane.locator("[data-bot-pane-header] [data-bot-face]")).toBeVisible();
+	await expect(page.locator("[data-face-live]")).toHaveCount(0);
 	return pane.locator("[data-bot-automations] .omp-list-row").filter({ hasText: label });
 }
 
@@ -58,6 +59,9 @@ test("creating a template bot writes only to the selected loopback profile (desk
 			return makeRemoteProfile(root, side, {
 				language: "en",
 				theme: "light",
+				// Both settings pages paint the same bot in the sidebar, tab, header and preview.
+				// Keep those faces still before the first mount, as in the renderer harness.
+				prefs: { botFaces: "rest" },
 				port,
 				env: { HOME: home, USERPROFILE: home, PI_CONFIG_DIR: "." },
 			});
@@ -139,11 +143,12 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		const hostRow = await showRoutine(host, bot.id);
 		await expect(hostRow.getByText("On", { exact: true })).toBeVisible(wait);
 		// From the bot's own row menu: the dialog starts on that bot's computer.
-		await client
-			.locator(`[data-bot-row="${bot.id}"]:visible`)
-			.first()
-			.dispatchEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 200 });
-		await client.getByRole("menuitem", { name: "New bot", exact: true }).click();
+		await client.locator(`[data-bot-row="${bot.id}"]:visible`).click({ button: "right" });
+		const menu = client.getByRole("menu", { name: `${name} actions`, exact: true });
+		const newBot = menu.getByRole("menuitem", { name: "New bot", exact: true });
+		// The fixed menu must place this item within reach without scrolling any container.
+		await expect(newBot).toBeInViewport({ ratio: 1 });
+		await newBot.click({ scroll: "none" });
 		await expect(computer).toHaveValue(device);
 		await input.fill(name);
 		await client.locator("[data-new-bot-create]").click();
