@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.47] - 2026-12-26
+
+채팅에서 봇에게 그룹을 만들거나 다른 봇을 초대해 달라고 할 수 있습니다.
+
+- **봇 그룹** — 그룹을 만든 봇이 기본 리더가 됩니다. 봇은 연결된 컴퓨터의 봇도 자신이 속한 그룹에 초대할 수 있습니다. 새 멤버는 그룹의 이전 대화를 읽을 수 있습니다.
+- **워커 시작** — 다른 작업에서 Rust 코드를 빌드하는 동안에도 새 워크트리에 패키지를 설치할 수 있어 워커가 더 빨리 시작됩니다.
+- **업데이트 배포** — 배포 시간을 10분 이내로 줄이기 위해 검증을 마친 macOS 빌드 결과를 재사용하고 배포용 앱과 테스트용 앱을 동시에 빌드합니다.
+
+<!-- en -->
+
+You can now ask a bot in chat to create a group or invite another bot.
+
+- **Bot groups** — The bot that creates a group leads it by default. Bots can invite others to their own group, including bots on connected computers. New members can read earlier messages in the group.
+- **Worker startup** — Workers can start sooner because Momo can install packages in a new worktree while a Rust build is running.
+- **Publishing updates** — To meet our 10-minute release target, we reuse verified macOS binaries and build the release and test versions of the app in parallel.
+
 ## [0.18.46] - 2026-12-26
 
 채팅에서 소리를 만들어 바로 듣고, 봇 그룹에서는 나에게 온 답과 봇끼리 주고받은 요청을 따로 볼 수 있습니다.
