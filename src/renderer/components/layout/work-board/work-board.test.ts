@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ExtensionUIRequest, SubagentSnapshot, TodoTask } from "../../../../shared/rpc-types";
 import type { AskKind } from "../../../lib/attention";
 import { translate } from "../../../lib/i18n";
-import { requestLabel } from "../../../lib/question-inbox";
+import { questionLabel, requestLabel } from "../../../lib/question-inbox";
 import type { UiTodoTask } from "../../../stores/todo";
 import {
 	boardCounts,
@@ -127,16 +127,24 @@ describe("requestLabel", () => {
 	const base = { type: "extension_ui_request" } as const;
 	const label = (request: ExtensionUIRequest) => requestLabel(request, translate);
 
-	it("names the tool of an approval", () => {
+	it.each([
+		["bash", "bash"],
+		["momo_ui", "momo_ui"],
+		["a2ui", "momo_ui"],
+		["mcp__momo__momo_a2ui", "momo_ui"],
+		["mcp__other__momo_a2ui", "mcp__other__momo_a2ui"],
+	])("labels local and paired approvals for %s consistently", (name, shown) => {
+		const headline = `Allow tool: ${name}`;
 		expect(
 			label({
 				...base,
 				id: "1",
 				method: "select",
-				title: "Allow tool: bash\nrm -rf build",
+				title: `${headline}\nDetails`,
 				options: ["Approve", "Deny"],
 			}),
-		).toBe("Allow bash?");
+		).toBe(`Allow ${shown}?`);
+		expect(questionLabel("approval", headline, translate)).toBe(`Allow ${shown}?`);
 	});
 
 	it("uses a prompt's title and an ask's first question", () => {

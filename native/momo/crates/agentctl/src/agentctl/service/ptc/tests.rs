@@ -1667,10 +1667,7 @@ async fn find_limits_serialized_hints_without_growing_host_schemas() {
         .map(|s| (s.name.as_str(), serde_json::to_vec(s).unwrap().len()))
         .collect();
     assert!(
-        sizes["momo_schedule"]
-            + sizes["momo_session_open"]
-            + sizes["momo_a2ui"]
-            + sizes["momo_bot"]
+        sizes["momo_schedule"] + sizes["momo_session_open"] + sizes["momo_ui"] + sizes["momo_bot"]
             <= 16_292
     );
     assert!(sizes["momo_find"] <= 445);

@@ -166,10 +166,12 @@ describe("a bot chat's Momo tool commands", () => {
 		);
 		const lines = control.map(name => `${name} --help`);
 		const every = toolCommandSession(lines, control);
+		const names = [...control, "momo_ui", "momo_a2ui"];
+		const calls = [...names, ...names.map(name => `mcp__momo__${name}`), "a2ui"];
 		for (const os of ["darwin", "linux", "win32"]) {
 			Object.defineProperty(process, "platform", { value: os });
 			for (const command of lines) expect(await bash(command, every), `${os}: ${command}`).toBeUndefined();
-			for (const toolName of [...control, ...control.map(name => `mcp__momo__${name}`), "a2ui", "momo_a2ui"])
+			for (const toolName of calls)
 				expect(await botWriteRefusal(root, { toolName, input: {} }, every as Session), toolName).toBeUndefined();
 		}
 	});

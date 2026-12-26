@@ -386,7 +386,7 @@ Bots can now find messages and links you shared before a conversation moved to a
 - **코드 변경 내역과 터치 조작** — 텍스트 교체 전후의 차이를 접거나 펼치고 파일 경로를 복사할 수 있습니다. 긴 변경 내역은 최대 160px 또는 화면 높이의 25% 중 더 작은 영역에서 스크롤합니다. 터치 화면에서는 높이 44px 이상의 작업 상자 헤더 전체를 눌러 펼칠 수 있고, 중간 너비의 창에서도 제목과 미리보기 공간을 확보했습니다. (#921)
 - **봇 상태 통계** — Claude Code의 누적 비용은 증가분만 더하고 세션을 재개할 때 이전 누적액을 복원합니다. Codex 재개 시 이미 집계한 토큰이 다시 더해지던 문제를 고쳤습니다. 세션 기록에 호출별 사용량과 시각을 보존합니다. 비용 정보가 없으면 `—`, 일부만 집계되면 `~$2.82`처럼 표시하고, 봇의 대화 항목은 ‘봇 채팅’으로 통일했습니다. (#922)
 - **봇 병렬 실행** — 모든 봇의 공통 규칙과 Ready 알림, 내장 스킬에서 서로 독립적인 준비 완료 항목을 같은 턴에 모두 병렬로 시작하도록 안내합니다. 작업을 미룰 때는 `snooze_until`을 안내하고, `after`는 먼저 병합해야 하거나 파일 충돌을 피해야 할 때만 쓰도록 했습니다. (#923)
-- **첨부 이미지** — 로컬과 페어링된 기기에서 A2UI `Image`가 확장자 없이 저장된 보고서 첨부 이미지를 불러오도록 고쳤습니다. 파일 시그니처로 PNG, JPEG, WebP, GIF를 확인합니다. 첨부 폴더의 심볼릭 링크와 Windows 정션, 폴더를 벗어나는 경로, 확장자 없는 SVG와 HTML은 계속 차단합니다. (#924)
+- **첨부 이미지** — 로컬과 페어링된 기기에서 채팅 카드의 `Image`가 확장자 없이 저장된 보고서 첨부 이미지를 불러오도록 고쳤습니다. 파일 시그니처로 PNG, JPEG, WebP, GIF를 확인합니다. 첨부 폴더의 심볼릭 링크와 Windows 정션, 폴더를 벗어나는 경로, 확장자 없는 SVG와 HTML은 계속 차단합니다. (#924)
 
 <!-- en -->
 
@@ -396,7 +396,7 @@ You can now follow work in a single chat timeline and expand just the steps you 
 - **Code changes and touch controls** — You can expand or collapse a text replacement diff and copy the file path. Long diffs scroll within the smaller of 160px and 25% of the window height. On touchscreens, you can tap the entire card header, which is at least 44px tall. Medium-width windows reserve space for the title and preview. (#921)
 - **Bot usage statistics** — Momo counts only increases in Claude Code’s cumulative cost and restores the previous total when a session resumes. We fixed double-counting of tokens when resuming Codex sessions. Session journals retain usage and timestamps for individual calls. The cost display shows `—` for missing prices and prefixes partial totals with a tilde, as in `~$2.82`. The breakdown now consistently uses “Bot chats”. (#922)
 - **Parallel work for bots** — Shared rules, Ready reminders and built-in skills now tell all bots to start every independent ready item in parallel in the same turn. Backlog reminders suggest `snooze_until` for deferred work. The guidance reserves `after` for required merges or file conflicts. (#923)
-- **Image attachments** — A2UI `Image` now loads report attachments saved without file extensions on local and paired devices. Momo checks file signatures for PNG, JPEG, WebP and GIF. It continues to block symbolic links and Windows junctions in the attachment store, paths that escape the store and extensionless SVG and HTML files. (#924)
+- **Image attachments** — The `Image` component in chat cards now loads report attachments saved without file extensions on local and paired devices. Momo checks file signatures for PNG, JPEG, WebP and GIF. It continues to block symbolic links and Windows junctions in the attachment store, paths that escape the store and extensionless SVG and HTML files. (#924)
 
 ## [0.18.26] - 2026-12-20
 
@@ -501,7 +501,7 @@ Momo가 에이전트의 역할과 작업에 맞춰 모델과 추론 강도를 �
 - **모델 자동 선택** — 다섯 백엔드에서 같은 기준으로 작업을 분류하고, 봇이 덧붙인 안내문은 난이도 판단에서 제외합니다. 간단한 일회성 확인에는 경량 모델을 우선합니다. Gemini Pro를 경량 모델로 잘못 분류하던 문제를 고치고 `task` 역할에 지정한 추론 강도를 유지합니다. (#888)
 - **명령 출력** — `git status`·`git log` 목록 조회나 `ls`, `find`, Cargo, Vitest, Biome 명령이 성공하면 긴 출력을 줄여 모델에 전달합니다. `bunx`·`npx`로 실행한 검사와 지원하는 명령끼리 `&&`로 연결한 경우도 포함합니다. 여러 줄에 걸친 진단은 그대로 보존합니다. (#889, #885)
 - **출력 다시 보기** — `rg`·`grep`·`cat` 결과는 같은 내용이 반복될 때만 링크로 대체하고, 새 출력을 임시 보관할 때 기존 링크를 보호합니다. `query`로 원문에서 검색어 앞뒤 줄을 함께 읽고 `stats`로 절약한 바이트 수를 확인할 수 있습니다. (#885, #889)
-- **도구 안내** — 모델에 보내는 내장 도구의 입력 형식과 공통 안내, A2UI 설명을 줄였습니다. 한국어 일반 단어나 워커의 보고 내용을 MCP 서버 이름으로 오인해 설치를 요청하던 문제도 고쳤습니다. (#890, #882)
+- **도구 안내** — 모델에 보내는 내장 도구의 입력 형식과 공통 안내, 카드 표시 도구 설명을 줄였습니다. 한국어 일반 단어나 워커의 보고 내용을 MCP 서버 이름으로 오인해 설치를 요청하던 문제도 고쳤습니다. (#890, #882)
 - **봇 대화** — 자동 제목이 뒤늦게 도착해도 편집 중인 이름을 유지하고, 재시작 후에도 닫은 대화의 제목을 복원합니다. 검색 결과에서 이전 대화를 구분해 표시하고, 기록이 비어 있으면 안내와 재시도 버튼을 보여 줍니다. 대화 상자의 키보드 포커스도 바로잡았습니다. (#882)
 - **대화 삭제** — 우클릭과 `⋯` 메뉴 모두 실행 직전에 대상 대화가 바뀌었는지 확인합니다. 대화를 삭제해도 다른 봇이 아직 메시지를 쓰지 않은 대화나 다른 백엔드의 기록은 보존합니다. (#882)
 - **로그와 릴리즈 검사** — 로그를 구독한 창에만 새 로그를 보냅니다. 릴리즈 전에 도구 관련 테스트 파일 229개를 모두 검사하도록 하고 Linux에서 Git 테스트가 간헐적으로 실패하던 문제를 고쳤습니다. (#887)
@@ -513,7 +513,7 @@ Momo now chooses a model and reasoning effort based on the role and task, and ca
 - **Automatic model selection** — All five backends classify tasks the same way and exclude instructions added by the bot when judging difficulty. Simple one-off checks favor lightweight models. Momo now classifies Gemini Pro correctly and keeps the reasoning effort you set for the `task` role. (#888)
 - **Command output** — Momo shortens long, successful listings from `git status`, `git log`, `ls` and `find`, as well as successful Cargo, Vitest and Biome output. This includes checks run with `bunx` or `npx` and `&&` chains where every step is supported. Multiline diagnostics stay intact. (#889, #885)
 - **Revisiting output** — Momo links `rg`, `grep` and `cat` results only on exact repeats and protects existing links when saving temporary copies. Use `query` to find matching lines with context in the original output and `stats` to see how many bytes were saved. (#885, #889)
-- **Tool instructions** — Shortened the built-in tool schemas, shared instructions and A2UI descriptions sent to the model. Ordinary Korean words and text in worker reports no longer trigger false prompts to install MCP servers. (#890, #882)
+- **Tool instructions** — Shortened the built-in tool schemas, shared instructions and chat card descriptions sent to the model. Ordinary Korean words and text in worker reports no longer trigger false prompts to install MCP servers. (#890, #882)
 - **Bot chats** — A late automatic title no longer overwrites a name you’re editing. Closed chats keep their titles after a restart. Search results label previous chats, empty histories offer an explanation and a retry button, and dialogs handle keyboard focus correctly. (#882)
 - **Chat deletion** — Both the right-click and `⋯` menus check that the target chat hasn’t changed before acting. Deleting a chat preserves other bots’ chats with no messages yet and records from other backends. (#882)
 - **Logs and release checks** — Only windows following a log receive new lines. Releases now require all 229 tooling test files to pass. Fixed an intermittent Git test failure on Linux. (#887)
@@ -989,7 +989,7 @@ You can now connect MCP servers and review and install skills in Momo, and bots 
 - **완료된 봇 워커 정리** — 작업이 끝난 봇 워커 세션이 사이드바에 계속 쌓이던 문제를 고쳤습니다. Git 저장소가 아닌 폴더, Windows, 재시작 후 복원된 세션, 탭이 이미 닫힌 저장 세션에서도 완료된 작업의 워커를 안전하게 닫고 정리합니다. 사람이 입력한 세션, 외부 워크트리, 아직 병합되지 않은 작업은 그대로 둡니다. (#602)
 - **사용량 계정 목록** — 사용량 팝오버 오른쪽의 계정 목록을 더 촘촘하게 바꿨습니다. 데스크톱에서는 2열, 모바일에서는 한 행에 맞춰 계정 4~6개를 스크롤 없이 볼 수 있고, Antigravity 항목도 2열로 정렬합니다. (#599)
 - **Google AI Ultra 사용량과 업데이트 표시** — Momo가 설치하고 업데이트하는 검증된 `omp` 버전을 19.6.0으로 올렸습니다. 이전 버전을 쓰던 컴퓨터도 자동으로 19.6.0을 받아 Google AI Ultra 사용량을 바로 읽습니다. 업데이트해야 사용량을 읽을 수 있는 계정은 사용량 팝오버, 계정 목록, 설정 › 계정, 상태 표시줄에서 막연한 "새로고침 실패" 대신 "업데이트 필요"로 표시하고, 툴팁에서 자세한 이유를 보여 줍니다. (#603)
-- **A2UI 카드 정렬** — `Row` 안의 `Stat`, `Model3D`, `Card`, `Image`가 같은 폭으로 나란히 정렬됩니다. 좁은 화면에서는 2×2 또는 한 열로 쌓이고, 버튼은 36px 터치 영역을 갖추며, 3D 미리보기 정보는 두 줄로 간결하게 표시합니다. (#604)
+- **채팅 카드 정렬** — `Row` 안의 `Stat`, `Model3D`, `Card`, `Image`가 같은 폭으로 나란히 정렬됩니다. 좁은 화면에서는 2×2 또는 한 열로 쌓이고, 버튼은 36px 터치 영역을 갖추며, 3D 미리보기 정보는 두 줄로 간결하게 표시합니다. (#604)
 - **Windows 테스트 안정화** — 간헐적으로 실패하던 Windows E2E 테스트 2개의 타이밍 문제를 근본적으로 고쳤습니다. (#601)
 
 <!-- en -->
@@ -1001,7 +1001,7 @@ Image generation now runs through an `Image generation` role in orchestration us
 - **Finished bot workers** — Fixed finished bot worker sessions piling up in the sidebar. Momo now closes and cleans up workers of completed items in folders without Git, on Windows, after a restart and for saved sessions whose tab was already closed. Sessions you typed in, external worktrees and unmerged work stay untouched. (#602)
 - **Usage account list** — The account list on the right of the usage popover is now more compact: two columns on desktop and a tighter row on mobile show four to six accounts without scrolling, and Antigravity entries line up in two columns. (#599)
 - **Google AI Ultra usage and update status** — Momo now installs and updates to the tested `omp` 19.6.0. Computers on an older version get 19.6.0 automatically and read Google AI Ultra usage right away. Accounts that need an update to show their usage now read "Update required" instead of a vague "Refresh failed" in the usage popover, the account list, Settings › Accounts and the status bar, with the full reason in the tooltip. (#603)
-- **A2UI layout** — `Stat`, `Model3D`, `Card` and `Image` inside a `Row` now share the width evenly. On narrow screens they stack as a 2×2 grid or a single column, buttons keep a 36px touch target, and the 3D preview shows its details in two compact lines. (#604)
+- **Chat card layout** — `Stat`, `Model3D`, `Card` and `Image` inside a `Row` now share the width evenly. On narrow screens they stack as a 2×2 grid or a single column, buttons keep a 36px touch target, and the 3D preview shows its details in two compact lines. (#604)
 - **Windows tests** — Fixed the timing behind two intermittent Windows E2E test failures. (#601)
 
 ## [0.16.1] - 2026-12-14
@@ -1009,7 +1009,7 @@ Image generation now runs through an `Image generation` role in orchestration us
 Momo를 다시 시작해도 대화별로 선택한 모델이 유지되고, 하위 작업이 진행 중일 때는 상위 대화의 입력창에도 작업 표시가 나타납니다.
 
 - **모델 선택** — 모델 목록에서 `@default`를 제거했습니다. 재시작하거나 대화를 복원할 때 선택한 모델을 유지하고 `Unknown model ID: @default (-32602)` 오류가 발생하던 문제를 고쳤습니다. (#592)
-- **이미지** — A2UI로 이미 표시한 이미지는 같은 답변 하단에 파일 카드로 다시 표시하지 않습니다. (#593)
+- **이미지** — 카드에 이미 표시한 이미지는 같은 답변 하단에 파일 카드로 다시 표시하지 않습니다. (#593)
 - **작업 표시** — 자식 세션, 봇, 원격 워커, 서브에이전트가 작업하는 동안 상위 대화의 입력창에서 작업 애니메이션이 사라지던 문제를 고쳤습니다. (#594)
 - **Google Gemini Ultra 사용량** — 이전 버전의 omp에서 Gemini Ultra 사용량만 조회되지 않으면 `omp` 19.6.0 이상으로 업데이트하라는 안내가 나타납니다. 여러 계정을 함께 쓸 때 다른 계정의 사용량은 그대로 표시합니다. (#595)
 - **봇 사이드바** — 봇 대화의 오른쪽 사이드바에서 작업, 파일 탐색기, 에이전트, Git 변경, 검사, 터미널, 미리보기를 바로 열 수 있습니다. 모바일에서는 메뉴를 정확히 누를 수 있도록 터치 영역을 조정했습니다. (#597)
@@ -1019,7 +1019,7 @@ Momo를 다시 시작해도 대화별로 선택한 모델이 유지되고, 하�
 Momo now remembers each chat’s model after a restart and shows when delegated work is still running in the parent chat’s composer.
 
 - **Model selection** — Removed `@default` from the model picker. Restarting Momo or restoring a chat now keeps your selected model and avoids the `Unknown model ID: @default (-32602)` error. (#592)
-- **Images** — Images shown in an A2UI card no longer appear again as file cards at the bottom of the same reply. (#593)
+- **Images** — Images shown in a chat card no longer appear again as file cards at the bottom of the same reply. (#593)
 - **Work indicator** — Fixed an issue where the animation in the parent chat’s composer disappeared while child sessions, bots, remote workers or subagents were still working. (#594)
 - **Google Gemini Ultra usage** — When only Gemini Ultra usage is missing on an older version of `omp`, Momo suggests updating to 19.6.0 or later. Usage for your other accounts stays visible. (#595)
 - **Bot sidebar** — Open Work, File Explorer, Agents, Git Changes, Checks, Terminal and Preview directly from the right sidebar in a bot chat. Adjusted touch targets on mobile to make each menu easier to tap. (#597)
@@ -1028,7 +1028,7 @@ Momo now remembers each chat’s model after a restart and shows when delegated 
 
 이제 대화에서 3D 모델을 돌려 보고 구조와 치수를 확인하거나 애니메이션을 재생할 수 있습니다.
 
-- **3D 모델 뷰어** — `momo_a2ui`의 `Model3D`가 확장자로 7가지 형식(`.glb`, `.gltf`, `.obj`와 `.mtl`, `.fbx`, `.stl`, `.ply`, `.dae`)을 구분합니다. 첫 화면 번들에 3D 엔진과 로더를 추가하지 않고 모델을 열 때 필요한 코드만 불러옵니다. 로컬·페어링 기기·모바일에서 기존 파일 경로(`fs.readBinary`·`/blob`)로 읽어 메모리에서 해석합니다. 외부 요청 없이 모델 폴더에서 텍스처와 동반 파일을 읽고, Windows 절대 경로가 남아 있으면 같은 이름의 파일을 찾습니다. (#586)
+- **3D 모델 뷰어** — 채팅 카드의 `Model3D`가 확장자로 7가지 형식(`.glb`, `.gltf`, `.obj`와 `.mtl`, `.fbx`, `.stl`, `.ply`, `.dae`)을 구분합니다. 첫 화면 번들에 3D 엔진과 로더를 추가하지 않고 모델을 열 때 필요한 코드만 불러옵니다. 로컬·페어링 기기·모바일에서 기존 파일 경로(`fs.readBinary`·`/blob`)로 읽어 메모리에서 해석합니다. 외부 요청 없이 모델 폴더에서 텍스처와 동반 파일을 읽고, Windows 절대 경로가 남아 있으면 같은 이름의 파일을 찾습니다. (#586)
 - **시점과 표시** — 마우스나 터치로 360° 회전하고 확대·축소할 수 있습니다. 정면·후면·좌우·상단·사선(¾) 시점과 초기화, 전체 화면, 배경 전환, PNG 저장을 지원합니다. PBR·Unlit·와이어프레임·노멀 모드를 전환하고 경계 상자·격자·축·스켈레톤을 겹쳐 볼 수 있습니다. (#586)
 - **애니메이션과 치수** — 클립을 골라 재생하거나 일시 정지하고, 타임라인을 드래그하거나 속도(0.25~2배)를 바꿀 수 있습니다. 화면에 삼각형·정점·메시·재질·본 개수와 너비×높이×깊이를 표시합니다. 단위가 정해진 모델은 미터로 표시합니다. (#586)
 - **Windows CI** — 테스트에서 전역 CLI 잠금 대기를 추적하고 마지막 실행 양보 시점의 경합을 해결해 테스트 결과를 더 일관되게 만들었습니다. (#589)
@@ -1037,7 +1037,7 @@ Momo now remembers each chat’s model after a restart and shows when delegated 
 
 You can now rotate 3D models, inspect their structure and dimensions, and play animations right in chat.
 
-- **3D model viewer** — The new `Model3D` viewer in `momo_a2ui` recognizes seven formats by extension (`.glb`, `.gltf`, `.obj` with `.mtl`, `.fbx`, `.stl`, `.ply`, `.dae`). It loads the engine and required format loaders on demand, adding no engine or loader bytes to the initial bundle. On local, paired and mobile devices, it reads files through `fs.readBinary` and `/blob` and parses them in memory. Textures and companion files come from the model folder without external requests. For absolute Windows texture paths, it also looks for a matching filename there. (#586)
+- **3D model viewer** — The new `Model3D` viewer in chat cards recognizes seven formats by extension (`.glb`, `.gltf`, `.obj` with `.mtl`, `.fbx`, `.stl`, `.ply`, `.dae`). It loads the engine and required format loaders on demand, adding no engine or loader bytes to the initial bundle. On local, paired and mobile devices, it reads files through `fs.readBinary` and `/blob` and parses them in memory. Textures and companion files come from the model folder without external requests. For absolute Windows texture paths, it also looks for a matching filename there. (#586)
 - **Views and overlays** — Orbit 360° and zoom with a mouse or touch. Choose front, back, left, right, top or three-quarter views, reset the camera, go full screen, change the background or save a PNG. Switch between PBR, unlit, wireframe and normal views and overlay the bounding box, grid, axes or rig skeleton. (#586)
 - **Animation and dimensions** — Select a clip, play or pause it, scrub the timeline and adjust speed from 0.25× to 2×. The on-screen display shows triangle, vertex, mesh, material and bone counts plus width × height × depth, in meters when the model defines its units. (#586)
 - **Windows CI** — Tests now track waits for global CLI locks and handle a race at the final yield, making results more consistent. (#589)
@@ -1164,7 +1164,7 @@ Momo previously rejected `momo-journal:` virtual sessions and native session IDs
 
 - **계정과 사용량** — Google 계정을 한곳에 모으고 Antigravity와 Gemini를 라벨로 구분했습니다. `+ 계정 추가` 선택지를 네 개로 줄이고 omp의 주요 공급자를 Claude, Gemini, GPT, OpenRouter로 정리했습니다. 로컬 추론 엔진 자동 탐지를 제거했습니다. omp 계정별 사용 한도를 막대로 표시하고 로그인 후 연결 시간을 줄였습니다. (#511, #519, #530, #512)
 - **모델 설정** — 입자가 움직이는 슬라이더나 두 열로 된 `사고 수준 ⇅` 목록에서 추론 강도를 고르고 `⚡`로 빠른 모드를 켤 수 있습니다. 오케스트레이션 설정을 다섯 열로 정렬하고 역할 기호와 omp 로고(`OmpMark`)를 복원했습니다. (#517, #513)
-- **채팅** — 작업 중 Enter를 누르면 추가 지시가 즉시 전달됩니다. 입력창 아래 ponytail 표시를 없애고 자동 스크롤을 고쳤습니다. 원격 호스트의 로컬 이미지와 Antigravity의 `momo_a2ui` 카드가 대화에 표시됩니다. (#514, #515, #526, #527, #529)
+- **채팅** — 작업 중 Enter를 누르면 추가 지시가 즉시 전달됩니다. 입력창 아래 ponytail 표시를 없애고 자동 스크롤을 고쳤습니다. 원격 호스트의 로컬 이미지와 Antigravity의 대화형 카드가 대화에 표시됩니다. (#514, #515, #526, #527, #529)
 - **봇과 탭** — 봇 아바타(`BotFace`)를 무광 점토 질감의 3D로 새로 디자인했습니다. 할 일 목록에서 실시간 `tok/s`를 확인할 수 있고 토큰 처리 속도와 누적 사용량에 따라 배경 입자가 달라집니다. 수동 병합 버튼을 없앴습니다. 상단 탭을 끌어 순서를 바꾸거나 여러 탭을 선택해 한 번에 닫을 수 있습니다. (#525, #532, #516, #523, #531, #524)
 - **작업 위임** — 워커를 비동기로 즉시 시작하고 작업 배정을 한 번에 확정합니다. 끝난 작업의 워크트리를 바로 회수하고 재시작 후에도 진행 중인 작업을 복원합니다. 대기가 끝나면 ‘하위 세션 대기’ 표시가 사라집니다. 초가 바뀌는 순간에도 워크트리 테스트가 안정적으로 실행되도록 했습니다. (#528, #510)
 - **기본 스킬** — Matt 스킬 모음을 1.3.2로 업데이트했습니다.
@@ -1175,7 +1175,7 @@ Each model now appears once, and Momo automatically switches to another availabl
 
 - **Accounts and usage** — Google accounts are grouped together with Antigravity and Gemini labels. Add account now offers four choices. The omp picker highlights Claude, Gemini, GPT and OpenRouter. Momo no longer scans for local inference engines. Each omp account has a quota bar, and sign-in finishes sooner. (#511, #519, #530, #512)
 - **Model controls** — Choose a reasoning level with an animated particle slider or a two-column list, and toggle fast mode with ⚡. Orchestration controls now line up in five columns with restored role symbols and the omp logo. (#517, #513)
-- **Chat** — Enter sends steering instructions immediately during a run. We removed the ponytail indicator below the composer and fixed automatic scrolling. Remote sessions now display images from the host inline, and Antigravity chats show `momo_a2ui` cards again. (#514, #515, #526, #527, #529)
+- **Chat** — Enter sends steering instructions immediately during a run. We removed the ponytail indicator below the composer and fixed automatic scrolling. Remote sessions now display images from the host inline, and Antigravity chats show inline cards again. (#514, #515, #526, #527, #529)
 - **Bots and tabs** — Bot avatars have a new matte clay 3D look. Task rows show live `tok/s` with background particles reflecting token speed and total usage. We removed the manual merge button. Drag tabs to reorder them or select several to close together. (#525, #532, #516, #523, #531, #524)
 - **Delegation** — Workers start immediately in the background. Momo assigns work atomically, reclaims worktrees as soon as tasks finish, restores active work after restart and clears the waiting indicator when child sessions finish. Worktree tests now use a fixed time to avoid failures at second boundaries. (#528, #510)
 - **Built-in skills** — Updated the Matt skill pack to 1.3.2.
@@ -1230,7 +1230,7 @@ The Momo desktop app now runs on Rust and Tauri without a Node.js runtime.
 
 작업 중에도 추가 지시를 바로 전달하고, 현재 턴이 끝나면 사용할 모델과 추론 강도를 미리 선택할 수 있습니다.
 
-- **다크·라이트 테마** — 배경부터 팝업까지 여섯 단계의 명암으로 구분하고, 공통 버튼과 채팅 안의 A2UI 카드에 피치색 강조와 일관된 상태별 색상을 적용했습니다. 컨텍스트 사용량은 링으로 표시하며, 모바일에서 드롭다운은 하단 시트 위에 열립니다. (#465, #466)
+- **다크·라이트 테마** — 배경부터 팝업까지 여섯 단계의 명암으로 구분하고, 공통 버튼과 채팅 카드에 피치색 강조와 일관된 상태별 색상을 적용했습니다. 컨텍스트 사용량은 링으로 표시하며, 모바일에서 드롭다운은 하단 시트 위에 열립니다. (#465, #466)
 - **추가 지시와 모델 전환** — 작업 중 보낸 메시지는 대기열에 쌓이지 않고 진행 중인 턴에 바로 전달됩니다. 모델이나 추론 강도를 바꾸면 현재 턴은 기존 설정으로 마치고, 선택한 설정으로 자동 전환해 대화를 이어갑니다. (#462, #455)
 - **봇 할 일** — 작업 보드의 각 항목에서 실시간 토큰 처리 속도(`tok/s`)와 누적 토큰 사용량을 확인할 수 있습니다. (#464)
 - **데스크톱과 모바일** — 설정에서 기기를 바꿀 때 이전 기기의 정보가 섞이던 문제를 포함해 26건을 개선했습니다. 확장 입력창, 상하 분할 화면, 좁은 Windows 창의 제목 표시줄 배치를 바로잡고 이미지 확대, 텍스트 선택 막대, 대화상자 포커스 동작을 다듬었습니다. 모바일 웹에서 연결된 기기의 계정을 볼 때 표시되던 오류와 하단 시트에 드롭다운이 가리던 문제도 고쳤습니다. (#449, #450, #452, #453, #454)
@@ -1241,7 +1241,7 @@ The Momo desktop app now runs on Rust and Tauri without a Node.js runtime.
 
 You can send instructions while work is in progress and choose the model and reasoning effort to use when the current turn ends.
 
-- **Dark and light themes** — Six shades distinguish layers from the background to popovers. Shared controls and inline A2UI cards use peach accents and consistent colors for each status. A ring shows context usage, and mobile dropdowns open above bottom sheets. (#465, #466)
+- **Dark and light themes** — Six shades distinguish layers from the background to popovers. Shared controls and inline chat cards use peach accents and consistent colors for each status. A ring shows context usage, and mobile dropdowns open above bottom sheets. (#465, #466)
 - **Live instructions and model changes** — Messages go straight to the active turn without waiting in the queue. If you change the model or reasoning effort, the current turn finishes with its original settings and the conversation automatically continues with your new selection. (#462, #455)
 - **Bot tasks** — Each work board item shows its live token rate (`tok/s`) and total tokens used. (#464)
 - **Desktop and mobile** — The 26 improvements include keeping device details separate when switching devices in Settings, fixing layouts for the expanded composer, vertical splits and narrow Windows title bars, and refining image zoom, the text selection bar and dialog focus. We also fixed an error when viewing paired device accounts on the mobile web and made sure bottom sheets no longer cover dropdowns. (#449, #450, #452, #453, #454)
@@ -1273,7 +1273,7 @@ Bot coordinators can run their usual queries again, and the context meter shows 
 
 모든 에이전트 백엔드에서 채팅 안의 카드로 응답할 수 있고, 좁은 데스크톱 창에서도 휴대폰과 같은 입력창을 사용할 수 있습니다.
 
-- **인라인 카드** — OMP, Claude Code, Codex, Antigravity, Direct API에서 카드가 도구 목록에 접히지 않고 대화에 표시됩니다. `@a2ui/web_core`를 0.17.0으로 올리고 입력 검증, 선택지 필터링, 탭 전환, 아이콘·이미지 표시 등 카드 렌더링과 상호작용 문제 17건을 고쳤습니다. (#383, #384, #391, #392)
+- **인라인 카드** — OMP, Claude Code, Codex, Antigravity, Direct API에서 카드가 도구 목록에 접히지 않고 대화에 표시됩니다. 카드 표시 엔진을 0.17.0으로 올리고 입력 검증, 선택지 필터링, 탭 전환, 아이콘·이미지 표시 등 카드 렌더링과 상호작용 문제 17건을 고쳤습니다. (#383, #384, #391, #392)
 - **창과 입력창** — macOS 제목 표시줄에서 신호등 버튼, Momo 이름, 탭을 세로 중앙에 맞췄습니다. 좁은 데스크톱 창과 휴대폰에서 입력창 상태바와 시트가 같은 방식으로 배치되며, 워커 목록은 한 번만 표시됩니다. (#415, #416)
 - **봇 홈 채팅** — 다섯 백엔드 모두에서 홈 채팅은 프로젝트 코드 수정을 워커에게 맡기고 진행을 조율합니다. 첫 실행(`first_run`) 안내도 이 역할에 맞췄습니다. (#417)
 - **계정과 CLI 도구** — 설정 › 계정에서 같은 공급자의 로그인 방법을 한곳에 모으고 OAuth 공급자 ID 103개의 매핑을 바로잡았습니다. 설정 › 업데이트에서는 선택한 기기의 CLI 도구를 카드 하나에 표시하며, 설치된 OMP를 미설치로 표시하던 오류를 고쳤습니다. (#381, #382)
@@ -1284,7 +1284,7 @@ Bot coordinators can run their usual queries again, and the context meter shows 
 
 You can respond to cards directly in chat on every agent backend and use the mobile composer layout in narrow desktop windows.
 
-- **Inline cards** — OMP, Claude Code, Codex, Antigravity, and Direct API show cards directly in the conversation, including cards delivered through tool groups. We upgraded `@a2ui/web_core` to 0.17.0 and fixed 17 rendering and interaction issues, including input validation, choice filtering, tab switching, and icon and image display. (#383, #384, #391, #392)
+- **Inline cards** — OMP, Claude Code, Codex, Antigravity, and Direct API show cards directly in the conversation, including cards delivered through tool groups. We upgraded the card rendering engine to 0.17.0 and fixed 17 rendering and interaction issues, including input validation, choice filtering, tab switching, and icon and image display. (#383, #384, #391, #392)
 - **Window and composer layout** — The macOS title bar vertically centers the window controls, Momo name, and tabs. Narrow desktop windows and phones share the same composer status bar and sheet layout, and the worker list appears only once. (#415, #416)
 - **Bot home chats** — On all five backends, the home chat delegates project code edits to workers and coordinates their work. The first-run instructions (`first_run`) now reflect that role. (#417)
 - **Accounts and CLI tools** — Settings › Accounts groups sign-in methods by provider and correctly maps all 103 OAuth provider IDs. Settings › Updates shows one CLI tools card for the selected device and correctly recognizes an installed OMP. (#381, #382)
@@ -1458,7 +1458,7 @@ Non-OMP backends now get the context usage view, host tools and a bot's Look aro
 - **계정 자동 순환 · 한도 소진 시 턴 재개**: 계정 순환이 항상 켜지며 설정에서 `한도 순환`(기본)과 `소진 순환` 두 방식 중 고를 수 있습니다. 한 계정의 한도가 소진되면 Claude Code·Codex·Antigravity·Direct API 등 모든 백엔드에서 다른 계정으로 자동 전환해 끊긴 턴을 이어갑니다. 수동 계정 선택 바는 제거했습니다.
 - **봇 · 워커 자동 스케줄링과 자원 보호**: 이 컴퓨터의 워커 예산을 넘는 세션 열기는 공정 큐에서 기다렸다가 자리가 나면 스스로 시작하고, 완료 알림을 묶어 전달하며 호스트 요약을 봇에 보여 줍니다. RAM 기준 무거운 작업 슬롯 제한, cargo 빌드 자동 직렬화, 메모리 워치독, 끝난 워커 회수로 메모리 부족을 막습니다. 봇 홈을 로컬·원격 공통으로 중앙화했고, 페어링된 봇끼리의 메시징(`bot:이름@기기`)과 빈 `오류` 배너를 고쳤습니다.
 - **비OMP 세션 안정성**: Claude Code가 백그라운드 작업 뒤 다시 답할 때 탭이 영원히 실행 중으로 남던 좀비 세션을 고치고, 잃어버리거나 멈춘 턴을 끝내는 정체 워치독과 30분간 진척 없는 워커를 여는 쪽에 알리는 기능을 추가했습니다. 비OMP 탭에도 호스트 명령, 답변 언어·프로필, 승인, 사이드 메시지(aside)를 지원합니다.
-- **기타**: 페어링된 기기의 탭을 모두 Rust 코어에서 실행하도록 이관(R-D 컷오버)했고, A2UI 카탈로그에 Badge·Progress·Stat·Table·Code·Callout을 추가했습니다. 탭 바의 ×가 진행 중 작업을 숨기거나 삭제된 세션이 남거나 한 세션이 탭 두 개로 열리던 문제를 고쳤습니다.
+- **기타**: 페어링된 기기의 탭을 모두 Rust 코어에서 실행하도록 이관(R-D 컷오버)했고, 채팅 카드 구성 요소로 Badge·Progress·Stat·Table·Code·Callout을 추가했습니다. 탭 바의 ×가 진행 중 작업을 숨기거나 삭제된 세션이 남거나 한 세션이 탭 두 개로 열리던 문제를 고쳤습니다.
 
 <!-- en -->
 
@@ -1467,7 +1467,7 @@ Account rotation is now always on and moves an exhausted turn to another account
 - **Automatic account rotation & turn resume on exhausted quota**: Rotation is always on, with two modes in Settings: `quota` (default) and `drain`. When an account runs out, Claude Code, Codex, Antigravity and direct API tabs switch to another account and resume the cut-off turn. The manual account picker bar is gone.
 - **Automatic worker scheduling & resource guard**: A session opened beyond this computer's worker budget waits in a fair queue and starts by itself when a slot frees; completion wakes are batched and bots see a host digest. A RAM-based heavy slot cap, automatic cargo serialization, a memory watchdog and hibernation of finished workers prevent out-of-memory stalls. Bot home is centralized across local and paired computers, and messaging a paired bot (`bot:name@device`) and the empty `Error` banner are fixed.
 - **Non-OMP session reliability**: A Claude Code tab no longer stays running forever after a reply that follows a background task; a stall watchdog ends lost or stalled turns, and an opener hears when its worker shows no step for 30 minutes. Non-OMP tabs now get host commands, reply language and profile, approvals and asides.
-- **Also**: Every paired device tab now runs in the Rust core (R-D cutover), and the A2UI catalog gains Badge, Progress, Stat, Table, Code and Callout. The tab strip's × no longer hides live work, deleted sessions leave the strip, and a session opens in one tab only.
+- **Also**: Every paired device tab now runs in the Rust core (R-D cutover), and the chat card catalog gains Badge, Progress, Stat, Table, Code and Callout. The tab strip's × no longer hides live work, deleted sessions leave the strip, and a session opens in one tab only.
 
 ## [0.11.0] - 2026-12-07
 

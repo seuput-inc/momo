@@ -1,5 +1,5 @@
 /**
- * A2UI (docs/design/a2ui.md): the `a2ui` tool. The main agent sends A2UI v1.0 messages; they are checked here
+ * A2UI (docs/design/a2ui.md): the `momo_ui` tool. The main agent sends A2UI v1.0 messages; they are checked here
  * (a2ui-core.ts) and drawn by the renderer from the tool call itself. A surface with an event button waits for the
  * person through stock's blocking form channel (`ctx.ui.formDialog` with the marker form of a2ui-contracts.ts), so the
  * question's attention, first-answer rule, paired relay and phone are the ask form's.
@@ -12,7 +12,14 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { guard } from "../health";
 import { validateJsonSchemaValue } from "../omp/pi-ai";
-import { A2UI_ANSWER_FIELD, A2UI_TOOL, type A2uiError, type A2uiToolDetails, a2uiMarkerForm } from "./a2ui-contracts";
+import {
+	A2UI_ANSWER_FIELD,
+	A2UI_LEGACY_TOOL,
+	A2UI_TOOL,
+	type A2uiError,
+	type A2uiToolDetails,
+	a2uiMarkerForm,
+} from "./a2ui-contracts";
 import {
 	a2uiAnswer,
 	a2uiErrorText,
@@ -34,10 +41,12 @@ export function registerA2ui(pi: ExtensionAPI): void {
 	const z = pi.pi.z;
 	pi.registerTool({
 		name: A2UI_TOOL,
-		label: "A2UI",
+		// Stock carries deny and prompt policies over from the old key without advertising a second tool.
+		legacyName: A2UI_LEGACY_TOOL,
+		label: A2UI_TOOL,
 		description: a2uiToolDescription(),
 		parameters: z.object({
-			messages: z.array(z.record(z.string(), z.unknown())).describe("A2UI v1.0 messages, applied in order"),
+			messages: z.array(z.record(z.string(), z.unknown())).describe("v1.0 messages in order"),
 		}),
 		loadMode: "essential",
 		approval: "read",
@@ -51,7 +60,7 @@ export function registerA2ui(pi: ExtensionAPI): void {
 			if (ctx.agent.kind !== "main") throw new Error("Only the main agent shows surfaces to the person.");
 			const check = checkA2uiCall(
 				params.messages,
-				a2uiPriorCalls(ctx.sessionManager.getBranch(), A2UI_TOOL, toolCallId),
+				a2uiPriorCalls(ctx.sessionManager.getBranch(), toolCallId),
 				validateJsonSchemaValue,
 			);
 			if (check.errors.length > 0) return refused(check.errors);

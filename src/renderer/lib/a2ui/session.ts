@@ -1,7 +1,7 @@
 /**
  * A session's A2UI surfaces, folded from its transcript (docs/design/a2ui.md §2 › Streaming and replay).
  *
- * The transcript is the only state: the surfaces are the `a2ui` tool calls' `messages` in transcript order through
+ * The transcript is the only state: the surfaces are the `momo_ui` tool calls' `messages` in transcript order through
  * one web_core `MessageProcessor`, plus each answered call's submitted data model on top, so every view and every
  * reload rebuilds the same surfaces. `sync` applies only what is new, so what the person typed (the processor's data
  * model) survives a transcript that only grew; anything else rebuilds from scratch.
@@ -25,6 +25,7 @@ import {
 import { A2UI_LIMITS, A2UI_SIZE_MESSAGE, exceedsByteLimit } from "../../../../resources/gui-bridge/modes/a2ui-limits";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { toolEntryKey } from "../../stores/tools";
+import { translate } from "../i18n";
 import { createA2uiCatalog } from "./catalog";
 
 const ENVELOPE_KINDS = ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"] as const;
@@ -38,7 +39,7 @@ export interface A2uiAnswer {
 	[key: string]: unknown;
 }
 
-/** One `a2ui` tool call as the transcript holds it. */
+/** One `momo_ui` call as the transcript holds it. */
 export interface A2uiCall {
 	/** The stock call id; providers may reuse one within a session. */
 	id: string;
@@ -74,7 +75,7 @@ const messagesOf = (args: Record<string, unknown>): readonly unknown[] =>
 	Array.isArray(args.messages) ? args.messages : [];
 
 /**
- * The `a2ui` calls of a transcript in order, then the calls still streaming that the transcript does not hold yet. A
+ * The `momo_ui` calls of a transcript in order, then the calls still streaming that the transcript does not hold yet. A
  * result pairs with the newest call of its id that has none yet, because some providers reuse call ids. Each call is
  * keyed as the tools store keys it, so a card finds its call by the `toolCallId` it is given.
  */
@@ -135,7 +136,7 @@ function stepsOf(call: A2uiCall): Step[] {
 
 /** The surface an A2UI v1.0 envelope of an allowed kind names, or the reason it is not one. */
 function envelopeTarget(value: unknown): { surfaceId: string; kind: (typeof ENVELOPE_KINDS)[number] } | string {
-	if (!isObject(value) || value.version !== "1.0") return "not an A2UI v1.0 message";
+	if (!isObject(value) || value.version !== "1.0") return translate("a2ui.invalidMessage");
 	const kinds = ENVELOPE_KINDS.filter(kind => kind in value);
 	const kind = kinds[0];
 	if (kinds.length !== 1 || !kind || Object.keys(value).length !== 2) {

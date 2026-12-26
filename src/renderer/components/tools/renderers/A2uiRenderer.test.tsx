@@ -180,7 +180,7 @@ async function showReport(items: { id: string; component: string; [key: string]:
 	];
 	const report: AgentMessage = {
 		role: "assistant",
-		content: [{ type: "toolCall", id, name: "mcp__momo__momo_a2ui", arguments: { messages } }],
+		content: [{ type: "toolCall", id, name: "mcp__momo__momo_ui", arguments: { messages } }],
 		timestamp: 1,
 	};
 	const card = await show([report], { live: true, pending: false }, id);
@@ -410,7 +410,11 @@ describe("A2uiCard answers", () => {
 	});
 
 	it.each([
+		["momo_ui", { messages: MESSAGES }],
+		["momo_a2ui", { messages: MESSAGES }],
+		["mcp__momo__momo_ui", { messages: MESSAGES }],
 		["mcp__momo__momo_a2ui", { messages: MESSAGES }],
+		["call_mcp_tool", { ServerName: "momo", ToolName: "momo_ui", Arguments: { messages: MESSAGES } }],
 		["call_mcp_tool", { ServerName: "momo", ToolName: "momo_a2ui", Arguments: { messages: MESSAGES } }],
 	] as const)("matches %s to its surface marker and replays its text-only answer", async (name, args) => {
 		const mcpCall: AgentMessage = {

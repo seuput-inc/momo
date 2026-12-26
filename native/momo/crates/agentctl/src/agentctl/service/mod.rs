@@ -920,6 +920,7 @@ impl AgentControl {
                 is_error: true,
             };
         };
+        let tool = known_tool.name();
         let mut tabs = {
             let step = async {
                 let state = self.host.state();
@@ -1643,11 +1644,11 @@ impl AgentControl {
                 self.skill_tool(&caller, typed(parsed, tool)?).await
             }
             Tool::Room => self.room_tool(&caller, typed(parsed, tool)?).await,
-            Tool::A2ui => fail("momo_a2ui is handled directly by run_a2ui"),
+            Tool::A2ui => fail("momo_ui is handled directly by run_a2ui"),
         }
     }
 
-    /// Executes `momo_a2ui` for non-OMP sessions (MCP + Direct API): validates against Momo's A2UI
+    /// Executes `momo_ui` for non-OMP sessions (MCP + Direct API): validates against Momo's A2UI
     /// catalog and §4 caps, rejects outside/worker sessions, returns display-only immediately, and
     /// routes interactive surfaces through the tab's `extension_ui_request { method: "form" }` channel.
     async fn run_a2ui(
@@ -1666,8 +1667,7 @@ impl AgentControl {
                 code: "VALIDATION_FAILED".to_owned(),
                 surface_id: None,
                 path: "/messages".to_owned(),
-                message: "momo_a2ui can only be called from an active Momo chat session."
-                    .to_owned(),
+                message: "momo_ui can only be called from an active Momo chat session.".to_owned(),
             }]);
         }
         let state = self.host.state();
@@ -1687,7 +1687,7 @@ impl AgentControl {
                 code: "VALIDATION_FAILED".to_owned(),
                 surface_id: None,
                 path: "/messages".to_owned(),
-                message: "Only a main chat or bot chat shows surfaces to the person; worker sessions cannot call momo_a2ui."
+                message: "Only main chats and bot chats can show cards. Worker sessions cannot call momo_ui."
                     .to_owned(),
             }]);
         }
@@ -2091,14 +2091,15 @@ struct Audience {
     peer: bool,
 }
 
-/// The control tools (behind their switch) and the GUI tools (always offered) a service serves. `momo_a2ui` goes with
+/// The control tools (behind their switch) and the GUI tools (always offered) a service serves. `momo_ui` goes with
 /// the GUI tools whatever list main named it in: an inline card is the chat's own UI on every backend, not a control
 /// action, so turning the control tools off must not take it away (`gui_tools.rs`).
 fn split_host_tools(
     host_tools: Vec<crate::agent::ToolSchema>,
     gui_tools: Vec<crate::agent::ToolSchema>,
 ) -> (Vec<crate::agent::ToolSchema>, Vec<crate::agent::ToolSchema>) {
-    let is_a2ui = |tool: &crate::agent::ToolSchema| tool.name == a2ui::A2UI_MCP_TOOL;
+    // An older host may supply the former name in either list. Advertise only the local, current schema.
+    let is_a2ui = |tool: &crate::agent::ToolSchema| crate::agent::tools::is_momo_ui(&tool.name);
     let host: Vec<_> = host_tools
         .into_iter()
         .filter(|tool| !is_a2ui(tool))

@@ -71,7 +71,7 @@ export const A2UI_SHOWCASE: readonly unknown[] = [
 					id: "command",
 					component: "Code",
 					language: "bash",
-					code: "bun run build && bun run check:bundle\nbunx vitest run src/renderer/lib/a2ui/",
+					code: "bun run build\nbunx vitest run src/renderer/components/tools/ToolRegistry.test.tsx",
 				},
 				{
 					id: "note",

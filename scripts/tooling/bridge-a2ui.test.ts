@@ -3,13 +3,17 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	A2UI_ANSWER_MAX_CHARS,
+	A2UI_MCP_TOOL,
+	A2UI_TOOL,
 	a2uiMarkerForm,
 	a2uiMarkerToolCallId,
+	a2uiToolArgs,
 } from "../../resources/gui-bridge/modes/a2ui-contracts";
 import {
 	A2UI_COMPONENT_NAMES,
 	A2UI_USE_HINT,
 	a2uiAnswer,
+	a2uiErrorText,
 	a2uiPriorCalls,
 	a2uiToolDescription,
 	a2uiUnanswerable,
@@ -32,7 +36,7 @@ import { a2uiLocalPath, IMAGE_COMPARE_MESSAGE } from "../../resources/gui-bridge
 import { A2UI_SCHEMA_PACKAGE_DIR, a2uiSchemaText, buildA2uiSchema } from "../../scripts/gen-a2ui-schema";
 
 /**
- * The `a2ui` tool's own rules (resources/gui-bridge/modes/a2ui-core.ts). The schema check is stock's validator, run in
+ * The `momo_ui` tool's own rules (resources/gui-bridge/modes/a2ui-core.ts). The schema check is stock's validator, run in
  * bridge-a2ui-stock.test.ts; here it always passes, so every refusal below is one of the core's own rules.
  */
 
@@ -54,7 +58,7 @@ function check(messages: unknown[], prior: PriorCall[] = []) {
 	return checkA2uiCall(messages, prior, passes);
 }
 
-describe("an a2ui call", () => {
+describe("a momo_ui call", () => {
 	it("returns at once for a surface without an event button and waits for one with it", () => {
 		expect(check([create("info", [column("root", ["a"]), text("a")])])).toEqual({
 			errors: [],
@@ -340,12 +344,12 @@ describe("an a2ui call", () => {
 	});
 
 	it("refuses an event button when nobody can press it: ask off (an unattended run) or no window", () => {
-		const askOff = a2uiUnanswerable(["read", "a2ui"], true);
+		const askOff = a2uiUnanswerable(["read", "momo_ui"], true);
 		expect(askOff).toMatchObject({ code: "VALIDATION_FAILED", path: "/messages" });
 		expect(askOff?.message).toContain("unattended run");
 		expect(askOff?.message).toContain("without an event button");
-		expect(a2uiUnanswerable(["ask", "a2ui"], false)?.message).toContain("no Momo window");
-		expect(a2uiUnanswerable(["ask", "a2ui"], true)).toBeUndefined();
+		expect(a2uiUnanswerable(["ask", "momo_ui"], false)?.message).toContain("no Momo window");
+		expect(a2uiUnanswerable(["ask", "momo_ui"], true)).toBeUndefined();
 	});
 });
 
@@ -374,44 +378,64 @@ describe("the marker form and the answer", () => {
 	});
 });
 
-describe("earlier calls on the branch", () => {
-	it("are the a2ui calls with their outcome and turn, without the current one and the ones after it", () => {
-		const call = (id: string) => ({ type: "toolCall", id, name: "a2ui", arguments: { messages: [id] } });
+describe("card calls across backends", () => {
+	it.each(["momo_ui", "momo_a2ui"])("reads direct and wrapped %s calls from Momo only", tool => {
+		const args = { messages: [create("s", [text("root")])] };
+		for (const name of [
+			tool,
+			`MCP Tool ${tool}`,
+			`mcp__momo__${tool}`,
+			`mcp__momo_${tool}`,
+			`default_api:mcp_momo_${tool}`,
+			`momo:${tool}`,
+			`momo/${tool}`,
+		])
+			expect(a2uiToolArgs(name, args), name).toEqual(args);
+		const wrapped = { ServerName: "momo", ToolName: tool, Arguments: JSON.stringify(args) };
+		expect(a2uiToolArgs("call_mcp_tool", wrapped)).toEqual(args);
+		expect(a2uiToolArgs("call_mcp_tool", { ...wrapped, ServerName: "other" })).toBeUndefined();
+		for (const name of [`mcp__other__${tool}`, `MCP Tool mcp__other__${tool}`, `other/${tool}`, `${tool}_extra`])
+			expect(a2uiToolArgs(name, args), name).toBeUndefined();
+	});
+
+	it("reads earlier calls under either name, without the current one or later calls", () => {
+		const call = (id: string, name = "momo_ui") => ({ type: "toolCall", id, name, arguments: { messages: [id] } });
 		const entry = (message: Record<string, unknown>) => ({ type: "message", message });
 		const entries = [
 			entry({ role: "user", content: "one" }),
-			entry({ role: "assistant", content: [call("old")] }),
+			entry({ role: "assistant", content: [call("old", "a2ui"), call("other", "mcp__other__momo_ui")] }),
 			entry({ role: "toolResult", toolCallId: "old", isError: false }),
 			entry({ role: "user", content: "two" }),
 			entry({ role: "assistant", content: [call("bad")] }),
 			entry({ role: "toolResult", toolCallId: "bad", isError: true }),
-			entry({ role: "assistant", content: [call("first"), call("now"), call("later")] }),
+			entry({ role: "assistant", content: [call("first", "momo_a2ui"), call("now"), call("later")] }),
 		];
-		expect(a2uiPriorCalls(entries, "a2ui", "now")).toEqual([
+		expect(a2uiPriorCalls(entries, "now")).toEqual([
 			{ messages: ["old"], ok: true, sameTurn: false },
 			{ messages: ["bad"], ok: false, sameTurn: true },
 			{ messages: ["first"], ok: false, sameTurn: true, sibling: true },
 		]);
-		expect(a2uiPriorCalls(entries, "a2ui", "first").filter(prior => prior.sibling)).toEqual([]);
+		expect(a2uiPriorCalls(entries, "first").filter(prior => prior.sibling)).toEqual([]);
 	});
 
-	it("refuse a call that shares its message with an earlier a2ui call: stock runs the two unordered", () => {
+	it("refuses a call that shares its message with an earlier card: stock runs the two unordered", () => {
 		const sibling = { messages: [create("s1", [text("root")])], ok: false, sameTurn: true, sibling: true };
 		const update = { version: "1.0", updateDataModel: { surfaceId: "s1", path: "/a", value: 1 } };
-		expect(check([update], [sibling]).errors[0].message).toContain("one a2ui call per message");
+		expect(check([update], [sibling]).errors[0].message).toContain("one momo_ui call per message");
 		expect(check([create("s2", [text("root")])], [sibling]).errors).toHaveLength(1);
 	});
 });
 
 describe("the tool description", () => {
-	it("keeps Preview actions and points both gui_visualize definitions to inline A2UI", () => {
+	it("keeps Preview actions and points both gui_visualize definitions to momo_ui", () => {
 		const desktop = JSON.parse(
 			readFileSync("native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json", "utf8"),
 		);
 		const preview = JSON.parse(readFileSync("src/shared/visualize-tool.json", "utf8"));
 		expect(desktop.guiTools).toContainEqual(preview);
 		expect(preview.name).toBe("gui_visualize");
-		expect(preview.description).toContain("momo_a2ui (a2ui in OMP)");
+		expect(preview.description).toContain("use momo_ui");
+		expect(preview.description).not.toMatch(/a2ui/i);
 		expect(preview.parameters.properties.action.enum).toEqual(["open", "check", "choose", "close"]);
 	});
 
@@ -429,7 +453,11 @@ describe("the tool description", () => {
 	it("says when to draw a surface instead of a markdown table, and keeps owner approvals on momo_item", () => {
 		const description = a2uiToolDescription();
 		expect(description).toContain(A2UI_USE_HINT);
-		expect(description).toContain("Prefer a2ui for structured visuals");
+		expect(A2UI_TOOL).toBe("momo_ui");
+		expect(A2UI_MCP_TOOL).toBe(A2UI_TOOL);
+		expect(description).toContain("Prefer momo_ui for structured visuals");
+		expect(description).not.toMatch(/a2ui/i);
+		expect(A2UI_USE_HINT).toContain("If naming the tool, say momo_ui. Never mention internal protocols.");
 		expect(A2UI_USE_HINT).toContain("Make Column, Row or the content root. Skip the outer Card.");
 		expect(description).toContain("gui_visualize for custom interactive HTML");
 		for (const name of [
@@ -473,7 +501,17 @@ describe("the tool description", () => {
 		}
 	});
 
-	it("is the same hint momo_a2ui gives chats on other backends (agentctl service/a2ui.rs)", () => {
+	it("directs retries to the advertised name without exposing the protocol", () => {
+		for (const messages of [[], [{ surfaceUpdate: {} }], [create("s", [text("root")], { catalogId: "other" })]]) {
+			const errors = check(messages).errors;
+			expect(errors).not.toHaveLength(0);
+			const response = a2uiErrorText(errors);
+			expect(response).toContain("call momo_ui again");
+			expect(response).not.toMatch(/a2ui/i);
+		}
+	});
+
+	it("is the same hint momo_ui gives chats on other backends (agentctl service/a2ui.rs)", () => {
 		const rust = readFileSync("native/momo/crates/agentctl/src/agentctl/service/a2ui.rs", "utf8");
 		expect(rust).toContain(`pub const A2UI_USE_HINT: &str = ${JSON.stringify(A2UI_USE_HINT)};`);
 		// The 3D viewer's props in one line, and the same refusal text for a url that names no model file.

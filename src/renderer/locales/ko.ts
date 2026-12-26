@@ -925,6 +925,7 @@ export const ko: Record<string, string> = {
 	"a2ui.unsupported": "지원하지 않는 구성 요소: {type}",
 	"a2ui.updatedBelow": "아래에서 바뀌었어요",
 	"a2ui.notShown": "이 화면을 그리지 못했어요.",
+	"a2ui.invalidMessage": "지원하지 않는 카드 형식이에요.",
 	"a2ui.notWaiting": "에이전트가 여기서 답을 기다리고 있지 않아요",
 	"a2ui.filterOptions": "선택지 검색",
 	"a2ui.noMatchingOptions": "검색 결과가 없어요",

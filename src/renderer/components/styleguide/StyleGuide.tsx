@@ -1929,7 +1929,7 @@ export default function StyleGuide() {
 				<Section
 					id="a2ui"
 					intro="The release summary uses Badge, Progress, Stat, Table, Chart, Code and Callout alongside Card, Tabs and Button. The report uses ImageCompare, KeyValue, Steps, Gallery, FileTree and Accordion."
-					title="A2UI system components"
+					title="Chat components"
 				>
 					<div className="max-w-3xl" data-styleguide-a2ui>
 						<A2uiSurface messages={A2UI_SHOWCASE} onAction={() => {}} />

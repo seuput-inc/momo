@@ -1,10 +1,12 @@
-# A2UI in Momo
+# Inline visuals with `momo_ui`
 
 **Shipped in v0.18.30.** Chat tools, prompt controls and bot cards share 34 component types. The owner of each surface decides where its input goes. The [original design and experiments](https://github.com/seuput-inc/momo/blob/v0.18.30/docs/design/a2ui.md) record the earlier implementation stages.
 
-## 1. How the agent emits A2UI
+## 1. Showing a card in chat
 
-Use `momo_a2ui` for an inline visual or structured interaction. The [native GUI tool route](../../native/momo/crates/agentctl/src/agentctl/service/gui_tools.rs) serves Claude Code, Codex, Antigravity and Direct API. It checks the caller and any turn restrictions even when session control is disabled. The [OMP extension](../../resources/gui-bridge/modes/a2ui.ts) registers `a2ui` for the main agent. The [tool contracts](../../resources/gui-bridge/modes/a2ui-contracts.ts) recognize both names and MCP dispatcher envelopes.
+Use `momo_ui` for an inline visual or structured interaction. In a reply, describe the chart, form or other result. If the tool name matters, use only `momo_ui`. Keep internal protocol names out of replies.
+
+The [native GUI tool route](../../native/momo/crates/agentctl/src/agentctl/service/gui_tools.rs) serves Claude Code, Codex, Antigravity and Direct API. It checks the caller and any turn restrictions even when session control is disabled. The [OMP extension](../../resources/gui-bridge/modes/a2ui.ts) registers the same name for the main agent. Native dispatch still accepts the earlier name. The [tool contracts](../../resources/gui-bridge/modes/a2ui-contracts.ts) recognize earlier calls and MCP dispatcher envelopes so saved cards still work.
 
 A call has one ordered `messages` array. Each envelope carries `version: "1.0"` and one operation. Create a surface with a fresh ID and Momo's catalog ID, supply the components as a flat list rooted at `root`, then update the data model as needed. Children refer to component IDs. Bind values with `@path` or use the catalog's local `@call` functions. For example, this display-only call returns immediately.
 

@@ -277,10 +277,10 @@ fn large_host_schemas_fit_in_16_kib() {
         .iter()
         .map(|tool| (tool.name.as_str(), serde_json::to_vec(tool).unwrap().len()))
         .collect();
-    let large = sizes["momo_schedule"]
-        + sizes["momo_session_open"]
-        + sizes["momo_a2ui"]
-        + sizes["momo_bot"];
+    assert_eq!(sizes.len(), tools.len(), "each schema is offered once");
+    assert!(!sizes.contains_key("momo_a2ui"));
+    let large =
+        sizes["momo_schedule"] + sizes["momo_session_open"] + sizes["momo_ui"] + sizes["momo_bot"];
     println!(
         "{sizes:#?}\n{} tools, {} bytes including array delimiters",
         tools.len(),
@@ -319,6 +319,35 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
     .unwrap();
     crate::agent_hooks::install();
     let (control, tab) = momo_agent::hooks::native_host(lane, backend, session).unwrap();
+    // The MCP catalog lists one name. The socket accepts either only on the session's own lease.
+    let ui: Vec<_> = super::available_host_tools()
+        .into_iter()
+        .filter(|tool| crate::agent::tools::is_momo_ui(&tool.name))
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(ui, ["momo_ui"]);
+    for name in ["momo_ui", "momo_a2ui"] {
+        let args = json!({"messages":[{"version":"1.0","createSurface":{
+            "surfaceId":"status","components":[{"id":"root","component":"Text","text":"Ready"}]
+        }}]});
+        let shown = super::run_caller_gui_tool(&tab, Some(session), name, args)
+            .await
+            .expect("recognized GUI tool");
+        assert!(
+            !shown.is_error && shown.text.contains("status"),
+            "{}",
+            shown.text
+        );
+        let refused = super::run_caller_gui_tool(&tab, None, name, json!({}))
+            .await
+            .expect("recognized GUI tool");
+        assert!(
+            refused.is_error
+                && refused
+                    .text
+                    .starts_with("momo_ui failed: only a Momo session")
+        );
+    }
     for (name, args) in [
         (
             "momo_ptc",

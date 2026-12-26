@@ -930,6 +930,7 @@ export const en: Record<string, string> = {
 	"a2ui.unsupported": "Unsupported component: {type}",
 	"a2ui.updatedBelow": "Updated below",
 	"a2ui.notShown": "This view couldn't be drawn.",
+	"a2ui.invalidMessage": "This card uses an unsupported format.",
 	"a2ui.notWaiting": "The agent is not waiting for an answer here",
 	"a2ui.filterOptions": "Filter options",
 	"a2ui.noMatchingOptions": "No matching options",
