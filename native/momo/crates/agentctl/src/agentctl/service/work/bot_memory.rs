@@ -428,6 +428,87 @@ fn similarity(x: &BTreeSet<String>, y: &BTreeSet<String>) -> f64 {
     shared / (x.len() as f64 + y.len() as f64 - shared)
 }
 
+/// Match topics like 배포는 and 배포를. Keep this looser comparison out of
+/// the re-add guard and the owner's restore checks.
+fn related_terms(text: &str) -> BTreeSet<String> {
+    super::capabilities::terms(text)
+        .into_iter()
+        .map(|word| {
+            super::capabilities::PARTICLES
+                .iter()
+                .find_map(|suffix| {
+                    word.strip_suffix(suffix)
+                        .filter(|stem| stem.chars().nth(1).is_some())
+                })
+                .map(str::to_owned)
+                .unwrap_or(word)
+        })
+        .filter(|word| {
+            word.chars().nth(1).is_some()
+                && word.chars().any(char::is_alphabetic)
+                && !matches!(
+                    word.as_str(),
+                    "fact" | "lesson" | "use" | "us" | "now" | "사용" | "변경"
+                )
+        })
+        .collect()
+}
+
+/// Shared words are a prompt to review a decision, never evidence for removing it.
+/// Check the surviving file so the caller can name each exact line in an edit.
+fn add_related_hint(result: &mut Value, memory: &str, text: &str, added: &[String]) {
+    let incoming = fact_text(text);
+    let key = curator::fact_key(&incoming);
+    let wanted = related_terms(key.unwrap_or(&incoming));
+    let all = facts(memory);
+    let editable = editable_lines(memory, &all);
+    let mut counts = HashMap::new();
+    for fact in &all {
+        *counts.entry(fact.raw).or_insert(0) += 1;
+    }
+    let mut related = Vec::new();
+    for fact in &all {
+        if !editable.contains(&fact.index)
+            || counts[fact.raw] != 1
+            || added.iter().any(|s| s == fact.raw)
+        {
+            continue;
+        }
+        let existing_key = curator::fact_key(&fact.text);
+        let same = match (key, existing_key) {
+            (Some(a), Some(b)) if a != b => continue,
+            (Some(_), Some(_)) => true,
+            _ => fact.text == incoming,
+        };
+        let shared = wanted
+            .intersection(&related_terms(existing_key.unwrap_or(&fact.text)))
+            .count();
+        if same || shared > 0 {
+            related.push(((same, shared, fact.date, fact.index), fact.raw));
+        }
+    }
+    if related.is_empty() {
+        return;
+    }
+    related.sort_unstable_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+    // Never shorten a target. A clipped line would fail the exact-match check.
+    let lines: Vec<_> = related
+        .into_iter()
+        .map(|(_, line)| line)
+        .filter(|line| line.len() <= 512)
+        .take(3)
+        .collect();
+    let review = if lines.is_empty() {
+        "Use read to review long related lines in MEMORY.md."
+    } else {
+        result["related_existing"] = json!(lines);
+        "Review related_existing and keep the current value."
+    };
+    result["hint"] = json!(format!(
+        "{review} Use update or delete only for confirmed stale or redundant lines."
+    ));
+}
+
 /// How much of `line`'s key words `words` holds (1 when all); a word in a script written without spaces counts when
 /// the text holds it anywhere.
 pub fn coverage(line: &str, words: &str) -> f64 {

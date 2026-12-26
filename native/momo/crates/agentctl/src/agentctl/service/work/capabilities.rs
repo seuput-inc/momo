@@ -52,7 +52,7 @@ fn sort_key(entry: &Capability) -> (u8, &str, &str, &str) {
 }
 
 // Requests commonly attach Korean particles to English identifiers.
-const PARTICLES: &[&str] = &[
+pub(super) const PARTICLES: &[&str] = &[
     "에서", "으로", "도", "만", "까지", "부터", "을", "를", "이", "가", "과", "와", "로", "의",
     "에", "은", "는",
 ];

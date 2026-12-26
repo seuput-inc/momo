@@ -594,12 +594,11 @@ async fn momo_memory_edits_exact_facts_and_curates_without_changing_owner_rules(
             .iter()
             .any(|row| row["by"]["kind"] == "tidy")
     );
-    assert_eq!(
-        serde_json::from_str::<Value>(&call(add).await.text).unwrap()["changed"],
-        false
-    );
+    let duplicate = serde_json::from_str::<Value>(&call(add).await.text).unwrap();
+    assert_eq!(duplicate["changed"], false);
     let line = text.lines().last().unwrap();
     assert!(line.ends_with("Build with Rust"));
+    assert_eq!(duplicate["related_existing"], json!([line]));
     let updated = call(json!({"action":"update","line":line,"text":"Build with cargo"})).await;
     assert!(!updated.is_error, "{}", updated.text);
     for line in [line, "Owner note", "- 2026-01-01 Rule: no uploads"] {
@@ -615,6 +614,156 @@ async fn momo_memory_edits_exact_facts_and_curates_without_changing_owner_rules(
     for text in ["password=example12345", "one\ntwo", "2026-01-01 predated"] {
         assert!(call(json!({"action":"add","text":text})).await.is_error);
     }
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn momo_memory_reinstates_a_superseded_value_but_not_a_recently_archived_fact() {
+    let old = "- 2000-01-01 Fact(mode): solo";
+    let current = "- 2000-01-02 Fact(mode): team";
+    for action in [
+        json!({"action":"add","text":"Fact(mode): solo"}),
+        json!({"action":"update","line":current,"text":"Fact(mode): solo"}),
+    ] {
+        let root = Scratch::new();
+        let initial = format!("{current}\n{old}\n");
+        let (ctl, _, folder) = ada_with_memory(&root, &Turns::default(), &initial).await;
+        let call = |args| ctl.run("bot1", "momo_memory", args, None);
+        let edited = call(action).await;
+        assert!(!edited.is_error, "{}", edited.text);
+        let memory = read(&folder, "MEMORY.md");
+        assert!(read(&folder, "memory/archive.md").contains(old));
+        let visible = crate::sidecar::memory_lines(&memory);
+        assert_eq!(visible.len(), 1);
+        assert!(visible[0].ends_with("Fact(mode): solo"));
+        assert!(!visible[0].starts_with("- 2000-"));
+        // The re-add guard still applies once an archived fact is absent.
+        let removed = call(json!({"action":"delete", "line":visible[0]})).await;
+        assert!(!removed.is_error, "{}", removed.text);
+        let blocked = call(json!({"action":"add","text":"Fact(mode): solo"})).await;
+        assert!(
+            blocked.is_error && blocked.text.contains("recently archived"),
+            "{}",
+            blocked.text
+        );
+        ctl.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn momo_memory_add_suggests_editable_lines_without_rewriting_similar_decisions() {
+    let root = Scratch::new();
+    let protected = concat!(
+        "게임 모드는 고정\n",
+        "- 2026-12-14 Decided: 게임 모드는 대전\n",
+        "- 2026-12-14 Rule: 게임 모드는 싱글\n",
+        "- 2026-12-14 Prefers: 게임 모드는 협동\n",
+        "- 2026-12-14 게임 모드는 기본 password=hunter2\n\n",
+        "- 2026-12-14 게임 모드는 비공개\n",
+        "```\n- 2026-12-14 게임 모드는 예시\n```\n",
+        "- 2026-02-31 게임 모드는 미정\n",
+    );
+    let line = "* 2026-12-14 게임 모드는 개인전";
+    let deploy = "- 2026-12-14 배포는 금요일";
+    let initial = format!("{protected}{deploy}\n{line}\n");
+    let (ctl, _, folder) = ada_with_memory(&root, &Turns::default(), &initial).await;
+    let call = |args| ctl.run("bot1", "momo_memory", args, None);
+    let added = call(json!({"action":"add","text":"게임 모드를 단체전으로 변경"})).await;
+    assert!(!added.is_error, "{}", added.text);
+    let answer: Value = serde_json::from_str(&added.text).unwrap();
+    assert_eq!(answer["related_existing"], json!([line]));
+    let hint = answer["hint"].as_str().unwrap();
+    assert!(hint.contains("update") && hint.contains("delete"));
+    assert!(!added.text.contains("hunter2"));
+    let saved = read(&folder, "MEMORY.md");
+    assert!(saved.starts_with(&initial) && saved.contains("단체전"));
+    for target in protected.lines().filter(|l| !l.is_empty()) {
+        assert!(
+            call(json!({"action":"delete","line":target}))
+                .await
+                .is_error
+        );
+        assert!(
+            call(json!({"action":"update","line":target,"text":"replaced"}))
+                .await
+                .is_error
+        );
+    }
+    let deleted = call(json!({"action":"delete","line":answer["related_existing"][0]})).await;
+    assert!(!deleted.is_error, "{}", deleted.text);
+    assert_eq!(
+        read(&folder, "MEMORY.md"),
+        saved.replace(&format!("{line}\n"), "")
+    );
+    let changed = call(json!({"action":"add","text":"배포를 월요일로 변경"})).await;
+    let result: Value = serde_json::from_str(&changed.text).unwrap();
+    assert_eq!(result["related_existing"], json!([deploy]));
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn momo_memory_add_ranks_at_most_three_survivors_after_automatic_curation() {
+    let root = Scratch::new();
+    let initial = concat!(
+        "- 2000-01-01 Fact(game_mode): solo\n",
+        "- 2000-01-02 game mode: race\n",
+        "- 2000-01-05 game mode: rally\n",
+        "- 2000-01-03 game mode: arena\n",
+        "- 2000-01-04 game mode: survival\n",
+        "- 2000-01-06 Fact(game_mode_preview): enabled\n",
+    );
+    let (ctl, _, folder) = ada_with_memory(&root, &Turns::default(), initial).await;
+    let result = ctl
+        .run(
+            "bot1",
+            "momo_memory",
+            json!({"action":"add","text":"Fact(game_mode): team"}),
+            None,
+        )
+        .await;
+    assert!(!result.is_error, "{}", result.text);
+    let answer: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(answer["archived"], 1);
+    assert_eq!(
+        answer["related_existing"],
+        json!([
+            "- 2000-01-05 game mode: rally",
+            "- 2000-01-04 game mode: survival",
+            "- 2000-01-03 game mode: arena",
+        ])
+    );
+    assert!(read(&folder, "memory/archive.md").contains("Fact(game_mode): solo"));
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn momo_memory_add_never_suggests_an_ambiguous_or_shortened_target() {
+    let root = Scratch::new();
+    let repeated = "- 2000-01-01 Fact: release schedule Mondays\n";
+    let initial = format!(
+        "{}- 2000-01-02 Fact: maintenance window {}\n",
+        repeated.repeat(3),
+        "한".repeat(200)
+    );
+    let (ctl, _, _) = ada_with_memory(&root, &Turns::default(), &initial).await;
+    let call = |text| {
+        ctl.run(
+            "bot1",
+            "momo_memory",
+            json!({"action":"add","text":text}),
+            None,
+        )
+    };
+    let result = call("Fact: release schedule Fridays").await;
+    assert!(!result.is_error, "{}", result.text);
+    let answer: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(answer["archived"], 1);
+    assert!(answer.get("related_existing").is_none() && answer.get("hint").is_none());
+    let result = call("Fact: maintenance window Sundays").await;
+    assert!(!result.is_error, "{}", result.text);
+    let answer: Value = serde_json::from_str(&result.text).unwrap();
+    assert!(answer.get("related_existing").is_none() && !result.text.contains('한'));
+    assert!(answer["hint"].as_str().unwrap().contains("read"));
     ctl.host.port().close();
 }
 

@@ -326,22 +326,66 @@ fn identity(bot: &BotRules, soul: Option<&str>) -> String {
 /// Fingerprint only the redacted, bounded lines the model can actually see.
 pub(crate) fn memory_lines(memory: &str) -> Vec<String> {
     let words = section_text();
-    let mut lines = memory.trim_end().lines();
-    let mut loaded = crate::redact::secret_lines(
-        &lines
-            .by_ref()
-            .take(words.memory_cap)
-            .map(str::to_owned)
-            .collect::<Vec<_>>(),
-    );
-    let more = lines.count();
-    if more > 0 {
-        loaded.push(fill(&words.memory_more, &[("count", &more.to_string())]));
+    // Removing even one line before masking can separate a key from its BEGIN.
+    let raw = memory
+        .trim_end()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut masked = crate::redact::secret_lines(&raw);
+    let (mut order, pinned) =
+        crate::agentctl::service::AgentControl::memory_order(&masked.join("\n"));
+    let more = |n: usize| fill(&words.memory_more, &[("count", &n.to_string())]);
+    let max_note = more(order.len()).len() + 1;
+    let room = memory_room();
+    let mut bytes = 0;
+    let mut fence = 3;
+    let mut keep = 0;
+    // Choose a complete prefix in priority order. The longest '>' run sets
+    // both fences, independently of the order in which we show the lines.
+    for (i, &index) in order.iter().take(words.memory_cap).enumerate() {
+        let line = &masked[index];
+        let (body, width) = memory_body(line, room);
+        if matches!(body, std::borrow::Cow::Owned(_)) {
+            break;
+        }
+        fence = fence.max(width);
+        bytes += usize::from(i != 0) + line.len();
+        if bytes + 2 * fence > room {
+            break;
+        }
+        let omitted = order.len() - i - 1;
+        if omitted == 0
+            || bytes + 2 * fence + max_note <= room
+            || bytes + 2 * fence + 1 + more(omitted).len() <= room
+        {
+            keep = i + 1;
+        }
     }
-    let body = loaded.join("\n");
-    let (bounded, _) = memory_body(&body, memory_room());
-    if let std::borrow::Cow::Owned(bounded) = bounded {
-        return bounded.split('\n').map(str::to_owned).collect();
+    // When the owner's notes alone (or a single newest entry) exceed the
+    // budget, preserve the existing marked, UTF-8-safe preview.
+    let required = pinned.max(1).min(words.memory_cap).min(order.len());
+    if keep < required {
+        let body = order[..required]
+            .iter()
+            .map(|&i| masked[i].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return memory_body(&body, room)
+            .0
+            .split('\n')
+            .map(str::to_owned)
+            .collect();
+    }
+    let omitted = order.len() - keep;
+    order.truncate(keep);
+    order.sort_unstable();
+    let mut loaded: Vec<_> = order
+        .into_iter()
+        .map(|i| std::mem::take(&mut masked[i]))
+        .collect();
+    if omitted > 0 {
+        loaded.push(more(omitted));
     }
     loaded
 }
@@ -1006,6 +1050,80 @@ mod tests {
         assert!(lines[2].ends_with(&BUDGETS.truncated));
         assert_eq!(lines[1].len(), lines[3].len());
         assert!(!lines[2].contains(lines[3]));
+    }
+
+    #[test]
+    fn memory_line_limit_keeps_manual_rows_then_the_newest_facts_in_file_order() {
+        let mut text = String::from("# Memory\n- 2026-12-25 newest at the top\n");
+        for n in 0..200 {
+            text.push_str(&format!("- 2026-12-14 prior {n}\n"));
+        }
+        text.push_str("- 2026-12-24 newest at the end\nOwner note\n- 2026-01-01 oldest\n");
+        let lines = memory_lines(&text);
+        assert_eq!(lines.len(), memory_line_budget() + 1);
+        assert_eq!(lines[0], "# Memory");
+        assert_eq!(lines[1], "- 2026-12-25 newest at the top");
+        assert_eq!(lines[2], "- 2026-12-14 prior 4");
+        assert_eq!(lines[197], "- 2026-12-14 prior 199");
+        assert_eq!(lines[198], "- 2026-12-24 newest at the end");
+        assert_eq!(lines[199], "Owner note");
+        assert_eq!(lines[200], "(5 more lines in MEMORY.md not loaded)");
+    }
+
+    #[test]
+    fn blank_separators_and_the_omission_count_do_not_displace_memory() {
+        let spaced = format!("{}Owner note\n- 2026-01-01 current", "\n".repeat(205));
+        let lines = memory_lines(&spaced);
+        assert_eq!(lines.len(), 201);
+        assert_eq!(lines[198], "Owner note");
+        assert_eq!(lines[199], "- 2026-01-01 current");
+        let pinned = format!("owner {}", "a".repeat(memory_room() - 12));
+        let full = format!("- 2026-01-01 next\n{pinned}");
+        assert_eq!(memory_lines(&full), [pinned]);
+        assert!(quoted_memory(Some(&full)).len() <= BUDGETS.memory);
+    }
+
+    #[test]
+    fn memory_byte_limit_accounts_for_unicode_and_fences_before_dropping_oldest() {
+        for filler in ["가🎮".repeat(2300), ">".repeat(5600)] {
+            let text = format!(
+                "- 2026-12-14 {filler}\n- 2026-12-26 최신 결정\n\
+                 - 2026-12-25 second newest\n{}\n- 2026-12-01 oldest",
+                "오너 메모 ".repeat(25)
+            );
+            let lines = memory_lines(&text);
+            let quoted = quote_lines(&lines);
+            assert!(quoted.len() <= BUDGETS.memory);
+            assert!(quoted.contains("최신 결정\n- 2026-12-25 second newest\n오너 메모"));
+            assert!(!quoted.contains("2026-12-14") && !quoted.contains("oldest"));
+            assert_eq!(quoted_memory(Some(&text)), quoted);
+            assert_eq!(
+                quoted.lines().skip(2).take(lines.len()).collect::<Vec<_>>(),
+                lines
+            );
+        }
+    }
+
+    #[test]
+    fn masking_and_fact_parsing_cover_the_entire_file_before_limiting_it() {
+        let memory = format!(
+            "Fact(mode): pinned\n- 2024-01-03 Fact(mode): saved\n\
+             - 2024-01-02 Fact(mode): outdated\n- 2024-01-03 stale [expires=2024-01-03]\n\
+             ```\n- 2024-02-02 Fact(mode): example\n```\n{}\n\
+             - 2024-02-02 -----BEGIN PRIVATE KEY-----\n- 2026-12-25 secret body\n-----END PRIVATE KEY-----\n\
+             - 2026-12-26 recent password=hide-me",
+            (0..205)
+                .map(|n| format!("- 2024-01-01 entry {n}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let quote = quoted_memory(Some(&memory));
+        for keep in ["pinned", "saved", "example", "recent password=[redacted]"] {
+            assert!(quote.contains(keep), "{keep}");
+        }
+        for skip in ["outdated", "stale", "secret body", "hide-me"] {
+            assert!(!quote.contains(skip), "{skip}");
+        }
     }
 
     #[test]
