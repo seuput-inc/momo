@@ -378,7 +378,7 @@ pub fn dispatch(argv: &[String]) -> Option<i32> {
 
 fn checks_command(parsed: &Parsed) -> i32 {
     match parsed.form.action {
-        "status" => match pool(&[]) {
+        "status" => match hold_pool() {
             Ok(pool) => crate::board::status(&pool),
             Err(e) => {
                 eprintln!("momo: {e}");
@@ -479,15 +479,21 @@ fn usage(message: &str) -> i32 {
     EXIT_USAGE
 }
 
-/// The pool, judging the disk by the volumes `command` writes to (none: this folder and the temp folder).
-fn pool(command: &[String]) -> io::Result<Pool> {
+fn hold_pool() -> io::Result<Pool> {
     let mut pool = Pool::machine(&env)?;
     let here = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
-    pool.volumes = if command.is_empty() {
-        heavy::Volumes::of_hold(&here, &env)?
-    } else {
-        heavy::Volumes::of_work(&here, command, &env)
-    };
+    pool.volumes = heavy::Volumes::of_hold(&here, &env)?;
+    Ok(pool)
+}
+
+fn run_pool(command: &[String], install: bool) -> io::Result<Pool> {
+    let here = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let volumes = heavy::Volumes::of_work(&here, command, &env);
+    if install {
+        return Pool::install(&env, volumes);
+    }
+    let mut pool = Pool::machine(&env)?;
+    pool.volumes = volumes;
     Ok(pool)
 }
 
@@ -506,13 +512,13 @@ fn minutes(ms: u64) -> String {
     }
 }
 
-fn wait_line(w: &Waiting, size: usize, weight: usize) -> String {
+fn wait_line(w: &Waiting, size: usize, weight: usize, kind: &str) -> String {
     if let Some(reason) = w.pressure
         && w.ahead == 0
         && size.saturating_sub(w.holders.len()) >= weight
     {
         return format!(
-            "momo: waiting before starting heavy work: {}\n",
+            "momo: waiting before starting {kind} work: {}\n",
             reason.label()
         );
     }
@@ -530,7 +536,7 @@ fn wait_line(w: &Waiting, size: usize, weight: usize) -> String {
             })
             .collect();
         return format!(
-            "momo: waiting for disk space before starting heavy work: {}; work already running goes on\n",
+            "momo: waiting for disk space before starting {kind} work: {}; work already running goes on\n",
             disks.join(", ")
         );
     }
@@ -549,7 +555,7 @@ fn wait_line(w: &Waiting, size: usize, weight: usize) -> String {
         .collect();
     let (sep, pressure) = w.pressure.map_or(("", ""), |reason| ("; ", reason.label()));
     format!(
-        "momo: waiting for a heavy slot; {} ahead in the queue{sep}{pressure}; held by {}\n",
+        "momo: waiting for a {kind} slot; {} ahead in the queue{sep}{pressure}; held by {}\n",
         w.ahead,
         if holders.is_empty() {
             "nobody yet".into()
@@ -559,10 +565,9 @@ fn wait_line(w: &Waiting, size: usize, weight: usize) -> String {
     )
 }
 
-/// Takes slots for `command` (`label` names it in status), printing the wait line when it has to wait.
-fn take(weight: usize, command: &[String], label: &str) -> io::Result<heavy::Lease> {
-    let pool = pool(command)?;
-    let weight = if weight == 0 { pool.size } else { weight };
+/// Takes slots for `label`, printing the wait line when it has to wait.
+fn take(pool: Pool, all: bool, kind: &str, label: &str) -> io::Result<heavy::Lease> {
+    let weight = if all { pool.size } else { 1 };
     let lease = pool.acquire(
         weight,
         Owner {
@@ -574,11 +579,11 @@ fn take(weight: usize, command: &[String], label: &str) -> io::Result<heavy::Lea
             since: 0,
             weight,
         },
-        |w| eprint!("{}", wait_line(w, pool.size, weight)),
+        |w| eprint!("{}", wait_line(w, pool.size, weight, kind)),
     )?;
     if lease.has_slots() && lease.waited.as_secs() >= 1 {
         eprintln!(
-            "momo: heavy slot taken after {}",
+            "momo: {kind} slot taken after {}",
             minutes(lease.waited.as_millis() as u64)
         );
     }
@@ -592,6 +597,17 @@ fn held_by_ancestor() -> bool {
         .is_some_and(crate::sys::alive)
 }
 
+/// Only the managed dependency install gets a separate queue. A setup hook can also run a build,
+/// and --fresh-admission on its own still asks for a new machine lease.
+fn worktree_install(parsed: &Parsed, hook: Option<&str>) -> bool {
+    hook == Some("setup")
+        && parsed.has("fresh-admission")
+        && !parsed.has("all")
+        && matches!(parsed.positionals.as_slice(), [exe, run, script]
+            if std::path::Path::new(exe).file_stem().is_some_and(|s| s == "bun")
+                && run == "run" && script == "worktree:install")
+}
+
 fn run(parsed: &Parsed) -> i32 {
     let (fresh, all) = (parsed.has("fresh-admission"), parsed.has("all"));
     let command = &parsed.positionals;
@@ -599,6 +615,7 @@ fn run(parsed: &Parsed) -> i32 {
         return usage("run needs --heavy (run --heavy [--all] [--] CMD [ARG...])");
     }
     let line = command.join(" ");
+    let install = worktree_install(parsed, env("MOMO_HOOK").as_deref());
     // A managed install starts after checkout admission ended; never reuse the invoking session's lease.
     let lease = if !fresh && held_by_ancestor() {
         None
@@ -610,15 +627,16 @@ fn run(parsed: &Parsed) -> i32 {
             .flatten()
             .and_then(|path| std::fs::File::open(path).ok())
             .filter(|file| file.lock_shared().is_ok());
-        match take(if all { 0 } else { 1 }, command, &line) {
+        let kind = if install { "setup" } else { "heavy" };
+        match run_pool(command, install).and_then(|pool| take(pool, all, kind, &line)) {
             Ok(lease) => Some(lease),
             Err(e) => {
-                eprintln!("momo: cannot take a heavy slot: {e}");
+                eprintln!("momo: cannot take a {kind} slot: {e}");
                 return EXIT_FAILED;
             }
         }
     };
-    let code = run_holding(command, lease.as_ref());
+    let code = run_holding(command, lease.as_ref(), install);
     drop(lease);
     code
 }
@@ -692,13 +710,14 @@ pub fn stop_process(pid: u32, grace: std::time::Duration) {
 /// Runs `command` to its end while this process holds its slots; SIGTERM and SIGHUP sent to this process are passed
 /// on to it, so the holder never gives its slot back before the command ended. Its volumes are watched while it runs
 /// (`watch.rs`), and output going to a pipe or file (an agent, a log) is capped; a terminal sees all of it.
-fn run_holding(command: &[String], lease: Option<&heavy::Lease>) -> i32 {
+fn run_holding(command: &[String], lease: Option<&heavy::Lease>, install: bool) -> i32 {
     use std::io::IsTerminal;
     use std::process::Stdio;
     let mut child = child_command(&command[0]);
     child.args(&command[1..]);
     if let Some(lease) = lease {
-        if lease.has_slots() {
+        // An install lease cannot cover a nested build. Also clear any inherited machine holder.
+        if lease.has_slots() && !install {
             child.env(HELD_ENV, std::process::id().to_string());
         } else {
             child.env_remove(HELD_ENV);
@@ -823,7 +842,7 @@ fn heavy_command(parsed: &Parsed) -> i32 {
     match parsed.form.action {
         "limit" => {
             let limited = parsed.positional(0) == Some("auto");
-            match pool(&[]).and_then(|pool| pool.set_admission_limited(limited)) {
+            match hold_pool().and_then(|pool| pool.set_admission_limited(limited)) {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("momo: cannot set the heavy limit: {e}");
@@ -833,7 +852,7 @@ fn heavy_command(parsed: &Parsed) -> i32 {
         }
         "status" => {
             let json = parsed.has("json");
-            let pool = match pool(&[]) {
+            let pool = match hold_pool() {
                 Ok(p) => p,
                 Err(e) => {
                     return refuse(
@@ -926,7 +945,7 @@ fn heavy_command(parsed: &Parsed) -> i32 {
                 None
             } else {
                 let label = env("MOMO_HEAVY_LABEL").unwrap_or_else(|| "heavy hold".into());
-                match take(if all { 0 } else { 1 }, &[], &label) {
+                match hold_pool().and_then(|pool| take(pool, all, "heavy", &label)) {
                     Ok(lease) => Some(lease),
                     Err(e) => {
                         eprintln!("momo: cannot take a heavy slot: {e}");
@@ -996,12 +1015,20 @@ mod tests {
             low_disk: vec![],
             pressure: Some(heavy::WaitReason::HostLoad),
         };
-        let full = wait_line(&waiting, 1, 1);
+        let full = wait_line(&waiting, 1, 1, "heavy");
         assert!(full.starts_with("momo: waiting for a heavy slot;"));
         assert!(full.contains("high host load; held by builder"));
         assert_eq!(
-            wait_line(&waiting, 2, 1),
+            wait_line(&waiting, 2, 1, "heavy"),
             "momo: waiting before starting heavy work: high host load\n"
+        );
+        let install = Waiting {
+            pressure: Some(heavy::WaitReason::ReservedVolume),
+            ..waiting
+        };
+        assert_eq!(
+            wait_line(&install, 2, 1, "setup"),
+            "momo: waiting before starting setup work: write volume reserved by another job\n"
         );
     }
 
@@ -1075,6 +1102,32 @@ mod spec_tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn only_the_managed_worktree_install_uses_the_install_queue() {
+        let install = |hook, line| {
+            let parsed = parse_local("run", &words(line)).unwrap().unwrap();
+            worktree_install(&parsed, hook)
+        };
+        let setup = Some("setup");
+        let managed = "--heavy --fresh-admission -- bun run worktree:install";
+        assert!(install(setup, managed));
+        assert!(install(
+            setup,
+            "--heavy --fresh-admission -- /bin/bun.exe run worktree:install"
+        ));
+        assert!(!install(None, managed));
+        assert!(!install(Some("pre-merge"), managed));
+        for other in [
+            "--heavy -- bun run worktree:install",
+            "--heavy --all --fresh-admission -- bun run worktree:install",
+            "--heavy --fresh-admission -- cargo test",
+            "--heavy --fresh-admission -- bun run build",
+            "--heavy --fresh-admission -- bun run worktree:install other",
+        ] {
+            assert!(!install(setup, other), "{other}");
+        }
     }
 
     /// Example values for a form's positionals: each required one, and one optional one if it takes any.

@@ -571,7 +571,7 @@ impl Volumes {
         volumes.paths = paths;
         volumes.claims = Ok(writes);
         volumes.undeclared = Claim::Exclusive;
-        // Checkout and seed copy files; builds and install hooks take their own heavy slot.
+        // Checkout and seed copy files; the setup hook takes its own lease afterwards.
         volumes.wait_for_host_load = false;
         volumes
     }
@@ -623,7 +623,7 @@ impl Volumes {
 
 pub struct Pool {
     adaptive: bool,
-    /// The folder whose `admission-off` marker turns admission off: `dir`, or the machine pool's for `Pool::light`.
+    /// Worktree queues follow the machine pool's `admission-off` marker.
     switch: PathBuf,
     pub dir: PathBuf,
     pub size: usize,
@@ -817,8 +817,25 @@ impl Pool {
     /// minutes. It still waits on critical memory, growing swap and the disk floor, and the machine pool's
     /// `admission-off` switch still turns it off.
     pub fn light(env: &dyn Fn(&str) -> Option<String>) -> io::Result<Self> {
+        Self::worktree(env, "light")
+    }
+
+    /// A managed install has its own queue so a build's exclusive volume reservation cannot block it,
+    /// and a cold install cannot block the next checkout. Keep installs sharing a cache volume exclusive.
+    pub(crate) fn install(
+        env: &dyn Fn(&str) -> Option<String>,
+        mut volumes: Volumes,
+    ) -> io::Result<Self> {
+        let mut pool = Self::worktree(env, "install")?;
+        volumes.wait_for_host_load = false;
+        volumes.undeclared = Claim::Exclusive;
+        pool.volumes = volumes;
+        Ok(pool)
+    }
+
+    fn worktree(env: &dyn Fn(&str) -> Option<String>, name: &str) -> io::Result<Self> {
         let heavy = pool_dir(env);
-        let mut pool = Self::new(heavy.join("light"), cores())?;
+        let mut pool = Self::new(heavy.join(name), cores())?;
         pool.switch = heavy;
         Ok(pool)
     }
@@ -2073,23 +2090,67 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(checkout);
 
-        // Critical memory still holds a checkout.
+        // Critical memory still holds a checkout and the subsequent install.
         critical.store(true, Ordering::Relaxed);
-        let reason = std::cell::Cell::new(None);
-        let held = light.acquire_unless(
-            1,
-            owner("git.worktreeAdmit"),
-            false,
-            |w| reason.set(w.pressure),
-            &|| reason.get().is_some(),
-        );
-        assert!(held.is_err());
-        assert_eq!(reason.get(), Some(WaitReason::CriticalMemory));
+        let install = Pool::install(&env, light.volumes.clone()).unwrap();
+        for pool in [&light, &install] {
+            let reason = std::cell::Cell::new(None);
+            let held = pool.acquire_unless(
+                1,
+                owner("worktree"),
+                false,
+                |w| reason.set(w.pressure),
+                &|| reason.get().is_some(),
+            );
+            assert!(held.is_err());
+            assert_eq!(reason.get(), Some(WaitReason::CriticalMemory));
+        }
 
         // The machine pool's switch turns light admission off too.
         heavy.set_admission_limited(false).unwrap();
         assert!(!light.admission_limited().unwrap());
+        assert!(!install.admission_limited().unwrap());
         drop(build);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_managed_install_overlaps_a_build_and_checkout_but_reserves_its_cache_volumes() {
+        let (dir, mut heavy) = temp_pool(1);
+        let env = |key: &str| match key {
+            DIR_ENV => Some(dir.display().to_string()),
+            "BUN_INSTALL_CACHE_DIR" => Some(dir.join("bun").display().to_string()),
+            "electron_config_cache" => Some(dir.join("electron").display().to_string()),
+            _ => None,
+        };
+        let probe = heavy.volumes.probe.clone();
+        heavy.volumes = Volumes::of_work(&dir, &["cargo".into(), "test".into()], &env)
+            .with_probe(probe.clone());
+        let build = heavy.acquire(1, owner("cargo test"), |_| panic!()).unwrap();
+        let argv = ["bun".into(), "run".into(), "worktree:install".into()];
+        let volumes = Volumes::of_work(&dir, &argv, &env).with_probe(probe);
+        let install = Pool::install(&env, volumes).unwrap();
+        assert!(install.volumes.paths.contains(&dir.join("bun")));
+        assert!(install.volumes.paths.contains(&dir.join("electron")));
+        assert!(!install.volumes.wait_for_host_load);
+        let mut first = Some(
+            install
+                .acquire(1, owner("install"), |_| panic!("waited for cargo"))
+                .unwrap(),
+        );
+        let mut light = Pool::light(&env).unwrap();
+        light.volumes = synthetic_pool(&light.dir, 1).volumes;
+        let checkout = light
+            .acquire(1, owner("checkout"), |_| panic!("waited for install"))
+            .unwrap();
+        let second = install
+            .acquire(1, owner("another install"), |waiting| {
+                assert_eq!(waiting.pressure, Some(WaitReason::ReservedVolume));
+                drop(first.take().unwrap());
+            })
+            .unwrap();
+        assert!(first.is_none());
+        drop((build, checkout, second));
         fs::remove_dir_all(dir).unwrap();
     }
 

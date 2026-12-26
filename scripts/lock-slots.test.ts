@@ -1,8 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { gitSync, initRepo } from "../e2e/fixture/test-repos";
+import { withoutGitSelectors } from "../src/shared/git-env";
 import {
 	acquireHeavy,
 	acquireHold as acquireOptionalHold,
@@ -333,6 +336,61 @@ describe("the computer's heavy slots (the real momo, a temp pool)", () => {
 			timeout: 20_000,
 		});
 		expect(inside.status).toBe(0);
+	}, 60_000);
+
+	it("runs the managed install in the new worktree while a build holds the machine pool", async () => {
+		const locks = locksFor();
+		const primary = path.join(dir, "primary");
+		const worktree = path.join(dir, "new worktree");
+		await initRepo(primary);
+		gitSync(primary, "worktree", "add", "-q", "--detach", worktree, "HEAD");
+		// Exercise the supervisor's fallback to the main checkout's hook, with a local install probe.
+		const hook = process.platform === "win32" ? "worktree-setup.cmd" : "worktree-setup";
+		fs.mkdirSync(path.join(primary, ".momo"));
+		fs.copyFileSync(path.resolve(".momo", hook), path.join(primary, ".momo", hook));
+		fs.mkdirSync(path.join(worktree, "scripts"));
+		fs.writeFileSync(
+			path.join(worktree, "scripts", "worktree-install.ts"),
+			`import ${JSON.stringify(path.resolve("scripts/worktree-install.ts"))};`,
+		);
+		fs.writeFileSync(
+			path.join(worktree, "package.json"),
+			JSON.stringify({ scripts: { "worktree:install": "bun probe.ts" } }),
+		);
+		fs.writeFileSync(
+			path.join(worktree, "probe.ts"),
+			'await Bun.write("installed.json", JSON.stringify([process.env.MOMO_HEAVY_HELD, process.env.MOMO_WRITE_BYTES]));',
+		);
+		const build = await acquireHold(locks, "build", who("cargo"));
+		leases.push(build);
+		expect(build.heavyPid).toBeGreaterThan(0);
+		const worktreeHook = {
+			kind: "worker-setup",
+			primary,
+			worktree,
+			fromPrimary: true,
+			logDir: dir,
+			deadlineMs: Date.now() + 30_000,
+		};
+		await promisify(execFile)(nativeBinPath("momo-core"), ["--supervise"], {
+			cwd: worktree,
+			env: {
+				...withoutGitSelectors(locks.env),
+				HOME: dir,
+				USERPROFILE: dir,
+				BUN_INSTALL: path.join(dir, ".bun"),
+				BUN_INSTALL_CACHE_DIR: path.join(dir, "bun-cache"),
+				electron_config_cache: path.join(dir, "electron-cache"),
+				[HEAVY_HELD_ENV]: String(build.heavyPid),
+				MOMO_WRITE_BYTES: "stale checkout estimate",
+				MOMO_SETUP_CLI: nativeBinPath("momo"),
+				MOMO_SETUP_SPEC: JSON.stringify({ worktreeHook }),
+			},
+			timeout: 30_000,
+		});
+		expect((await heavyStatus(locks.env))?.slots[0]?.owner?.pid).toBe(build.heavyPid);
+		expect(JSON.parse(fs.readFileSync(path.join(worktree, "installed.json"), "utf8"))).toEqual([null, null]);
+		expect(gitSync(worktree, "config", "--local", "core.hooksPath")).toBe(".githooks");
 	}, 60_000);
 
 	it("gives the slot back when the lease is released, and shows the holder while it is held", async () => {
