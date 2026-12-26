@@ -13,7 +13,7 @@ mod aside;
 mod cache;
 mod cache_policy;
 mod care;
-pub use care::{bind_desktop, close_desktop, open_desktop};
+pub use care::{MIN_ARTIFACT_IDLE_MS, bind_desktop, close_desktop, open_desktop};
 pub mod cleanup;
 pub mod deferred;
 pub mod full;
@@ -232,7 +232,7 @@ pub fn register(registry: &mut Registry) {
         } = call.params()?;
         let scope = call.scope.clone();
         let git = Git::new(git, call.scope);
-        Reply::json(&facts::last_activity(&git, &worktree, activity, &scope).await?)
+        Reply::json(&facts::last_activity(&git, &worktree, activity.into(), &scope).await?)
     });
     handle!(registry, "disk.dropArtifacts", |call| async move {
         let DropParams { worktree, entries } = call.params()?;

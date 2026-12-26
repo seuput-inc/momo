@@ -689,13 +689,15 @@ impl AgentControl {
                 && !tab.session_held
                 && !tab.reconnecting
                 && matches!(tab.status, TabStatus::Error | TabStatus::Exited);
-            if cleanup.is_some()
-                && (tab.recovering()
-                    || tab.looked
-                    || tab.user_touched
-                    || !self.children_of(&tab.tab_id).is_empty())
-            {
-                continue;
+            if cleanup.is_some() {
+                if tab.recovering() || tab.looked || !self.children_of(&tab.tab_id).is_empty() {
+                    continue;
+                }
+                if tab.user_touched {
+                    // This tab and checkout belong to the person. Only their idle build output can go.
+                    self.reclaim_finished(tab);
+                    continue;
+                }
             }
             // A child restored after a relaunch is judged by its transcript: not started (asleep), or started and
             // not run yet this launch (no lastRun). One this launch opened waits for its first turn to end; an idle
@@ -925,6 +927,15 @@ impl AgentControl {
         tab: &ControlTab,
         standing: impl Fn(&ControlTab) -> bool,
     ) -> bool {
+        self.turn_changed(tab, |now| !now.user_touched && standing(now))
+    }
+
+    /// The common turn check. Retirement always requires untouched tabs. A cache pass can start after past input.
+    pub(super) fn turn_changed(
+        &self,
+        tab: &ControlTab,
+        standing: impl Fn(&ControlTab) -> bool,
+    ) -> bool {
         let state = self.host.state();
         !state.tabs.iter().any(|now| {
             now.tab_id == tab.tab_id
@@ -941,7 +952,6 @@ impl AgentControl {
                 && now.busy == tab.busy
                 && !now.setup_pending
                 && now.cut_off.is_none()
-                && !now.user_touched
                 && !now.hidden
                 && !now.recovering()
                 && now.close_turn == tab.close_turn

@@ -15,6 +15,8 @@ use std::time::SystemTime;
 use tokio::sync::watch;
 
 const PRESSURE_FREE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+/// Even a finished item may need another incremental build right away.
+pub const MIN_ARTIFACT_IDLE_MS: u64 = 2 * 3_600_000;
 const CHANNEL: &str = "disk-care:state";
 type Receipt = watch::Receiver<Option<Result<Value, Fault>>>;
 type SessionFiles = fn(PathBuf) -> crate::server::Closing<'static, Option<Vec<String>>>;
@@ -216,8 +218,12 @@ impl Desktop {
             if let Some(hooks) = HOOKS.get()
                 && !cfg!(windows)
             {
-                let hours = if trigger == "pressure" { 2 } else { 3 * 24 };
-                let cutoff = started.saturating_sub(hours * 3_600_000);
+                let idle = if trigger == "pressure" {
+                    MIN_ARTIFACT_IDLE_MS
+                } else {
+                    3 * 24 * 3_600_000
+                };
+                let cutoff = started.saturating_sub(idle);
                 let sweep = tokio::select! {
                     _ = self.scope.on_cancel() => return Err(Fault::cancelled()),
                     result = (hooks.artifacts)(self.scope.clone(), cutoff) => result,

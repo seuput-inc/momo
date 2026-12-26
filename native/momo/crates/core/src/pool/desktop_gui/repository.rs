@@ -4,7 +4,7 @@ pub(in crate::pool) mod retired;
 use super::{Fault, R, Value, desktop_launch, json};
 use crate::{
     git::{branches, project::default_git_runner, read, run::Git, worktree},
-    pool::{AutoCloseTurn, checkout, removing::Claim},
+    pool::{AutoCloseTurn, checkout, desktop_control, removing::Claim, state::Entry},
     server::{Events, Scope},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -529,20 +529,18 @@ async fn real_folders(mut paths: Vec<String>) -> Vec<String> {
     paths
 }
 
+fn folders(entry: &Entry) -> impl Iterator<Item = &str> {
+    let tree = entry.worktree.as_ref().and_then(|w| w["path"].as_str());
+    entry.cwd.as_deref().into_iter().chain(tree)
+}
+
 /// The folders each open tab but `except` uses.
 fn tab_folders(ctx: &super::Ctx, except: Option<&str>) -> Vec<Vec<String>> {
     ctx.with(|pool| {
         let local = pool.entries.iter().filter(|e| e.device.is_none());
         let local = local.filter(|e| except != Some(e.tab_id.as_str()));
         local
-            .map(|e| {
-                let tree = e.worktree.as_ref().and_then(|w| w["path"].as_str());
-                e.cwd
-                    .iter()
-                    .cloned()
-                    .chain(tree.map(str::to_owned))
-                    .collect()
-            })
+            .map(|e| folders(e).map(str::to_owned).collect())
             .collect()
     })
 }
@@ -773,6 +771,79 @@ pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Va
 /// Held by the one reclaim that runs.
 static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Working items hold incremental builds. An idle tab or a saved transcript still holds the checkout itself.
+struct BuildSweep<'a> {
+    ctx: &'a super::Ctx,
+    control: crate::agentctl::service::AgentControl,
+    working: crate::agentctl::service::work::BuildUsers,
+    occupied: Vec<String>,
+}
+
+impl<'a> BuildSweep<'a> {
+    async fn read(ctx: &'a super::Ctx) -> R<Self> {
+        let control = crate::agentctl::service::instance(desktop_control::PORT)?;
+        let working = control
+            .build_users()
+            .ok_or_else(|| Fault::new("items_unknown", "Cannot check worker assignments"))?;
+        // An index is only a way to locate known workers. A worktree needs no saved session of its own.
+        let catalog = if working.sessions.is_empty() {
+            json!([])
+        } else {
+            desktop_control::stored_sessions(ctx).await?
+        };
+        let held = control.working_folders(
+            &working,
+            catalog.as_array().ok_or_else(super::super::no_desktop)?,
+        );
+        let occupied = real_folders(held.into_iter().collect()).await;
+        Ok(Self {
+            ctx,
+            control,
+            working,
+            occupied,
+        })
+    }
+
+    fn current(&self) -> bool {
+        self.control.build_users().as_ref() == Some(&self.working)
+    }
+
+    /// Check the same turns on the pool thread before each move and at confirmation. An unfamiliar path means
+    /// a tab arrived or changed folders since we resolved the real names, so retry on a later pass.
+    fn idle(&self, inside: &HashMap<String, bool>) -> Option<Vec<AutoCloseTurn>> {
+        if !self.current() {
+            return None;
+        }
+        self.ctx.with(|pool| {
+            let mut turns = Vec::new();
+            for tab in pool.entries.iter().filter(|tab| tab.device.is_none()) {
+                let mut here = false;
+                for path in folders(tab) {
+                    here |= *inside.get(path)?;
+                }
+                if !here {
+                    continue;
+                }
+                let working = &self.working.sessions;
+                if working.contains(&tab.tab_id)
+                    || tab
+                        .session_file
+                        .as_ref()
+                        .is_some_and(|id| self.working.uses_session(id))
+                    || tab.former.as_ref().is_some_and(|(file, ids)| {
+                        Some(file) == tab.session_file.as_ref()
+                            && ids.iter().any(|id| working.contains(id))
+                    })
+                {
+                    return None;
+                }
+                turns.push(pool.idle_turn(tab)?);
+            }
+            Some(turns)
+        })
+    }
+}
+
 /// The checkout of a worker whose item is done or canceled stays while its branch is not landed here or it holds local
 /// changes. It keeps every file of that work and gives back what its project makes again (`judge_artifacts`). `tab`:
 /// the worker's own, at rest; any other tab in the checkout keeps it whole. An open that comes meanwhile waits for the
@@ -784,6 +855,11 @@ static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// worker had ended (`closeTurn`), and whether somebody looked, typed or opened the folder. At any change all of it goes
 /// back.
 pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value> {
+    let cutoff = momo_base::clock::now_ms().saturating_sub(crate::disk::MIN_ARTIFACT_IDLE_MS);
+    reclaim_before(ctx, args, cutoff).await
+}
+
+async fn reclaim_before(ctx: &super::Ctx, args: &Value, cutoff: u64) -> R<Value> {
     // No inventory of the folders processes work in: nothing shows the checkout is free.
     if cfg!(windows) {
         return Ok(Value::Null);
@@ -803,6 +879,7 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
     // or moved, so nothing waits between the last word and the deletion.
     let _turn = FREEING.lock().await;
     let primary = read::primary_root(&git, &tree.base_cwd).await?;
+    let users = BuildSweep::read(ctx).await?;
     let confirmed = {
         let _lock = checkout::lock(&primary).await;
         let (repo, path) = worktree::registered_linked(&git, &tree.path).await?;
@@ -812,11 +889,15 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
         {
             return Ok(Value::Null);
         }
-        let Ok(claim) = claim_beside(ctx, Path::new(&path), true, own).await else {
-            return Ok(Value::Null);
-        };
         let ask = args["ask"].as_u64();
-        let free = || {
+        let free = |turns: &[AutoCloseTurn]| {
+            // The worker pass may share the checkout only with its own tab, checked under the claim.
+            if turns
+                .iter()
+                .any(|here| own.is_none() || Some(here) != turn.as_ref())
+            {
+                return false;
+            }
             let rests = ctx.with(|pool| {
                 own.is_none_or(|tab| {
                     let entry = pool.entry(tab).zip(turn.as_ref());
@@ -825,23 +906,12 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
                     })
                 })
             });
-            rests && !claim.wanted() && ask.is_some_and(momo_agentctl::reclaim::still)
+            rests && ask.is_some_and(momo_agentctl::reclaim::still)
         };
-        if !free() {
-            return Ok(Value::Null);
-        }
-        let judged = crate::disk::judge_artifacts(&git, &repo, &path, None, &scope).await?;
-        #[cfg(test)]
-        tests::judged(&tree.path).await;
-        let Some(aside) = judged.and_then(|judged| judged.set_aside(&free)) else {
-            return Ok(Value::Null);
-        };
-        let Some(aside) = aside.settle(&scope).await? else {
-            return Ok(Value::Null);
-        };
-        #[cfg(test)]
-        tests::judged(&tree.path).await;
-        let Some(confirmed) = aside.confirm(&free) else {
+        let Some(confirmed) = users
+            .idle_artifacts(&git, &repo, &path, cutoff, &scope, &free)
+            .await?
+        else {
             return Ok(Value::Null);
         };
         confirmed
@@ -856,21 +926,56 @@ pub(in crate::pool) async fn reclaim(ctx: &super::Ctx, args: &Value) -> R<Value>
     Ok(json!({"bytes":bytes, "count":count}))
 }
 
-/// The build output of an idle checkout, out of it. The caller's claim lets nobody in meanwhile.
-async fn idle_artifacts(
-    git: &Git,
-    repo: &str,
-    checkout: &str,
-    cutoff: u64,
-    scope: &Scope,
-) -> R<Option<crate::disk::Confirmed>> {
-    let judged = crate::disk::judge_artifacts(git, repo, checkout, Some(cutoff), scope).await?;
-    let go = || !scope.cancelled();
-    let Some(aside) = judged.and_then(|judged| judged.set_aside(&go)) else {
-        return Ok(None);
-    };
-    let settled = aside.settle(scope).await?;
-    Ok(settled.and_then(|aside| aside.confirm(&go)))
+impl BuildSweep<'_> {
+    /// Caller holds the repository lock. Give way to a new open until the last check, then record the removal
+    /// of the subfolders so an open already on its way rechecks that its folder still exists.
+    async fn idle_artifacts(
+        &self,
+        git: &Git,
+        repo: &str,
+        checkout: &str,
+        cutoff: u64,
+        scope: &Scope,
+        allowed: &dyn Fn(&[AutoCloseTurn]) -> bool,
+    ) -> R<Option<crate::disk::Confirmed>> {
+        let held = |path: &str| crate::disk::cleanup_holds(checkout, path);
+        if self.occupied.iter().any(|path| held(path)) {
+            return Ok(None);
+        }
+        let Some(claim) = Claim::take(self.ctx, Path::new(checkout), true) else {
+            return Ok(None);
+        };
+        let claim = claim.inside();
+        let paths = open_folders(self.ctx);
+        let real = real_folders(paths.clone()).await;
+        let inside = paths
+            .into_iter()
+            .zip(real.iter().map(|p| held(p)))
+            .collect();
+        let Some(turns) = self.idle(&inside) else {
+            return Ok(None);
+        };
+        let go = || {
+            !scope.cancelled()
+                && !claim.wanted()
+                && allowed(&turns)
+                && self.idle(&inside).as_ref() == Some(&turns)
+        };
+        if !go() {
+            return Ok(None);
+        }
+        let judged = crate::disk::judge_artifacts(git, repo, checkout, cutoff, scope).await?;
+        #[cfg(test)]
+        tests::judged(checkout).await;
+        let Some(aside) = judged.and_then(|judged| judged.set_aside(&go)) else {
+            return Ok(None);
+        };
+        let settled = aside.settle(git, scope).await?;
+        #[cfg(test)]
+        tests::judged(checkout).await;
+        let commit = claim.commit(|| false);
+        Ok(settled.and_then(|aside| aside.confirm(&|| go() && commit())))
+    }
 }
 
 /// A disk-care run owns the scope. Work on the pool thread so the claim blocks
@@ -882,74 +987,78 @@ pub(crate) fn sweep_artifacts(
     use super::super::{DESKTOP, no_desktop, on_pool};
     Box::pin(async move {
         on_pool(Some(DESKTOP), move |ctx| {
-            Box::pin(async move {
-                let ctx = ctx.ok_or_else(no_desktop)?;
-                let events = ctx
-                    .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
-                    .ok_or_else(no_desktop)?;
-                let Some(runner) = default_git_runner().await else {
-                    return Ok((0, 0));
-                };
-                let git = Git::new(runner.clone(), scope.clone());
-                let home = momo_base::paths::momo_home();
-                let roots = workspace_roots(&home).await;
-                let repos = call(
-                    &events,
-                    "git.orphanRepositories",
-                    json!({"git":runner,"roots":roots}),
-                )
-                .await?;
-                let mut total = (0, 0);
-                for repo in repos
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    crate::disk::tree::live(&scope)?;
-                    let open = real_folders(open_folders(&ctx)).await;
-                    let found = call(
-                        &events,
-                        "git.orphanCandidates",
-                        json!({"git":runner,"primary":repo,"roots":roots,"open":open}),
-                    )
-                    .await?;
-                    for wt in found["candidates"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|row| row["path"].as_str())
-                    {
-                        crate::disk::tree::live(&scope)?;
-                        let aside = {
-                            let _lock = checkout::lock(repo).await;
-                            let Ok(claim) = claim_folder(&ctx, Path::new(wt)).await else {
-                                continue;
-                            };
-                            let _claim = claim.inside();
-                            idle_artifacts(&git, repo, wt, cutoff, &scope).await
-                        };
-                        let freed = match aside {
-                            Ok(Some(aside)) => aside.free(&scope).await,
-                            Ok(None) => continue,
-                            Err(error) => Err(error),
-                        };
-                        match freed {
-                            Ok((bytes, count)) => {
-                                total.0 += bytes;
-                                total.1 += count;
-                            }
-                            Err(e) => {
-                                eprintln!("[disk-care] kept build output in {wt}: {}", e.message)
-                            }
-                        }
-                    }
-                }
-                Ok(total)
-            })
+            Box::pin(async move { sweep_in(ctx.ok_or_else(no_desktop)?, scope, cutoff).await })
         })
         .await?
     })
+}
+
+async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<(u64, usize)> {
+    let events = ctx
+        .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
+        .ok_or_else(super::super::no_desktop)?;
+    let Some(runner) = default_git_runner().await else {
+        return Ok((0, 0));
+    };
+    let git = Git::new(runner.clone(), scope.clone());
+    let home = momo_base::paths::momo_home();
+    let roots = workspace_roots(&home).await;
+    let repos = call_in(
+        &events,
+        "git.orphanRepositories",
+        json!({"git":runner,"roots":roots}),
+        &scope,
+    )
+    .await?;
+    let mut total = (0, 0);
+    let mut users = BuildSweep::read(&ctx).await?;
+    for repo in repos
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        crate::disk::tree::live(&scope)?;
+        let found = call_in(
+            &events,
+            "git.orphanCandidates",
+            json!({"git":runner,"primary":repo,"roots":roots,"open":[]}),
+            &scope,
+        )
+        .await?;
+        for wt in found["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["path"].as_str())
+        {
+            crate::disk::tree::live(&scope)?;
+            if !users.current() {
+                users = BuildSweep::read(&ctx).await?;
+            }
+            let aside = {
+                let _lock = checkout::lock(repo).await;
+                users
+                    .idle_artifacts(&git, repo, wt, cutoff, &scope, &|_| true)
+                    .await
+            };
+            let freed = match aside {
+                Ok(Some(aside)) => aside.free(&scope).await,
+                Ok(None) => continue,
+                Err(error) => Err(error),
+            };
+            match freed {
+                Ok((bytes, count)) => {
+                    total.0 += bytes;
+                    total.1 += count;
+                }
+                Err(e) => {
+                    eprintln!("[disk-care] kept build output in {wt}: {}", e.message)
+                }
+            }
+        }
+    }
+    Ok(total)
 }
 
 async fn workspace_roots(home: &Path) -> Value {
@@ -1323,6 +1432,231 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
+    struct BuildControl(crate::agentctl::service::AgentControl);
+
+    #[cfg(unix)]
+    impl Drop for BuildControl {
+        fn drop(&mut self) {
+            self.0.host.port().close();
+            crate::agentctl::service::test_unregister(desktop_control::PORT);
+        }
+    }
+
+    #[cfg(unix)]
+    fn build_control(ctx: &super::super::Ctx) -> BuildControl {
+        use crate::agentctl::{
+            journal::system_clock,
+            service::{self, AgentControl, Files},
+        };
+        let desktop = ctx.with(|p| {
+            let desktop = p.desktop.as_ref().unwrap();
+            (desktop.events.clone(), desktop.profile.clone())
+        });
+        let state = serde_json::from_value(json!({"enabled":true,"tabs":[]})).unwrap();
+        let port = crate::ports::Port::open(&desktop.0, desktop_control::PORT, state).unwrap();
+        let files = Files {
+            items: Some(desktop.1.join("items.json")),
+            ..Default::default()
+        };
+        let control = AgentControl::new(
+            port,
+            Default::default(),
+            &files,
+            Default::default(),
+            system_clock(),
+        )
+        .unwrap();
+        service::test_register(desktop_control::PORT, control.clone());
+        BuildControl(control)
+    }
+
+    #[cfg(unix)]
+    async fn aged_reclaim(ctx: &super::super::Ctx, args: &Value) -> R<Value> {
+        desktop_control::LISTED
+            .scope(Box::new(|| json!([])), reclaim_before(ctx, args, u64::MAX))
+            .await
+    }
+
+    /// The daily sweep uses the real repository discovery, even with an empty session catalog. Neither a tab
+    /// the owner typed in nor a missing transcript should decide which build products can go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn idle_builds_go_even_with_owner_input_or_no_session_and_the_checkout_stays() {
+        use crate::agentctl::journal::items::ItemRecord;
+        use crate::git::{repo_at, sh};
+        use std::fs;
+        if !isolated("idle_builds_go_even_with_owner_input_or_no_session_and_the_checkout_stays") {
+            return;
+        }
+        let home = momo_base::paths::momo_home().canonicalize().unwrap();
+        let base = home.join("repo");
+        repo_at(&base);
+        let tree = momo_base::paths::workspaces_root(&home).join("repo/worker");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let path = tree.to_str().unwrap();
+        sh(
+            &base,
+            &["worktree", "add", "-qb", "momo/agent/worker", path],
+        );
+        fs::write(tree.join(".gitignore"), "target/\n.env\n*.db\n").unwrap();
+        fs::create_dir_all(tree.join("native/momo")).unwrap();
+        fs::write(tree.join("native/momo/Cargo.toml"), "[workspace]").unwrap();
+        fs::write(tree.join("source.rs"), "committed").unwrap();
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "not landed"]);
+        let tip = sh(&tree, &["rev-parse", "HEAD"]);
+        fs::write(tree.join("source.rs"), "modified").unwrap();
+        fs::write(tree.join("notes"), "untracked").unwrap();
+        fs::write(tree.join(".env"), "local").unwrap();
+        fs::write(tree.join("work.db"), "database").unwrap();
+        let target = tree.join("native/momo/target");
+        let build = || {
+            fs::create_dir_all(&target).unwrap();
+            fs::write(
+                target.join("CACHEDIR.TAG"),
+                "Signature: 8a477f597d28d172789f06886806bc55\n",
+            )
+            .unwrap();
+        };
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let control = build_control(&ctx);
+        let sweep = |cutoff| {
+            desktop_control::LISTED.scope(
+                Box::new(|| json!([])),
+                sweep_in(ctx.clone(), Scope::detached(), cutoff),
+            )
+        };
+        let status = sh(&tree, &["status", "--porcelain"]);
+        build();
+        assert_eq!(sweep(0).await.unwrap(), (0, 0));
+        assert!(target.exists());
+        assert_eq!(
+            sweep(u64::MAX).await.unwrap().1,
+            1,
+            "no session ever existed"
+        );
+        assert!(!target.exists());
+
+        another_tab(&ctx, &tree.join("src").to_string_lossy());
+        ctx.with(|pool| {
+            let tab = pool.entry_mut("other").unwrap();
+            tab.prompted = 1;
+            tab.touched = 1;
+            tab.seen_at = Some(4);
+            tab.session_file = Some("worker-session".into());
+        });
+        control
+            .0
+            .items()
+            .add(ItemRecord {
+                id: "item".into(),
+                bot: "bot".into(),
+                session: "home".into(),
+                status: "working".into(),
+                work: Some(
+                    serde_json::from_value(json!({
+                        "generation":1, "requestedBy":"home", "acceptedTab":"old-tab",
+                        "session":"worker-session", "effectKey":"worker"
+                    }))
+                    .unwrap(),
+                ),
+                ..Default::default()
+            })
+            .unwrap();
+        let change = |status: &str| {
+            control
+                .0
+                .items()
+                .change("item", |item| item.status = status.into())
+                .unwrap();
+        };
+        build();
+        assert_eq!(sweep(u64::MAX).await.unwrap(), (0, 0), "working item");
+        change("done");
+        let running =
+            |value| ctx.with(|pool| pool.entry_mut("other").unwrap().tracking.run.running = value);
+        running(true);
+        assert_eq!(
+            sweep(u64::MAX).await.unwrap(),
+            (0, 0),
+            "running in a ready tab"
+        );
+        running(false);
+        assert!(target.exists());
+        assert!(
+            claim_folder(&ctx, &tree).await.is_err(),
+            "the owner tab still holds the folder"
+        );
+
+        // The pool or the board becomes active while the folders are out of the checkout.
+        for restart in [true, false] {
+            let before = pause(path);
+            let moved = pause(path);
+            let resume = async {
+                before.0.await.unwrap();
+                before.1.send(()).unwrap();
+                moved.0.await.unwrap();
+                assert!(!target.exists());
+                if restart {
+                    running(true)
+                } else {
+                    change("working")
+                }
+                moved.1.send(()).unwrap();
+            };
+            let (result, ()) = tokio::join!(paused_at(path, sweep(u64::MAX)), resume);
+            assert_eq!(result.unwrap(), (0, 0));
+            assert!(target.exists());
+            running(false);
+            change("done");
+        }
+        for status in ["done", "canceled"] {
+            change(status);
+            build();
+            assert_eq!(sweep(u64::MAX).await.unwrap().1, 1, "{status}");
+            assert!(!target.exists());
+            assert!(ctx.with(|pool| pool.entry("other").unwrap().prompted == 1));
+        }
+        ctx.with(|pool| pool.entries.retain(|e| e.tab_id != "other"));
+        // An item can be reopened while its worker is still closed. The saved cwd can be a subfolder.
+        build();
+        change("working");
+        let saved = tree.join("native/momo");
+        let closed = desktop_control::LISTED.scope(
+            Box::new(move || json!([{"path":"worker-session","cwd":saved}])),
+            sweep_in(ctx.clone(), Scope::detached(), u64::MAX),
+        );
+        assert_eq!(closed.await.unwrap(), (0, 0));
+        assert!(target.exists());
+        change("done");
+        assert_eq!(sweep(u64::MAX).await.unwrap().1, 1);
+        assert!(!target.exists());
+
+        let git = crate::git::run::test_support::git();
+        let worker = branches::WorktreeRef {
+            path: path.into(),
+            branch: "momo/agent/worker".into(),
+            base_cwd: base.to_string_lossy().into_owned(),
+        };
+        assert!(
+            remove_worker(&git, &worker, None, &|| true)
+                .await
+                .unwrap()
+                .is_null()
+        );
+        assert_eq!(sh(&tree, &["status", "--porcelain"]), status);
+        assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), tip);
+        for (name, value) in [
+            ("source.rs", "modified"),
+            ("notes", "untracked"),
+            (".env", "local"),
+            ("work.db", "database"),
+        ] {
+            assert_eq!(fs::read_to_string(tree.join(name)).unwrap(), value);
+        }
+    }
+
     /// A done worker whose branch landed only on `test` keeps its tab and its checkout. The checkout gives back its build
     /// output all the same, but not while another tab or a removal is in it, and only one Momo made does.
     #[cfg(unix)]
@@ -1337,6 +1671,7 @@ mod tests {
         let base = root.join("repo");
         repo_at(&base);
         let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let _control = build_control(&ctx);
         let home = momo_base::paths::momo_home();
         let ours = momo_base::paths::workspaces_root(&home).join("repo/worker");
         std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
@@ -1356,19 +1691,26 @@ mod tests {
         another_tab(&ctx, ours.to_str().unwrap());
         let mut args = worker(&ours, "momo/agent/worker");
         // Which turn its worker had ended is not known: it can have begun another one.
-        assert!(reclaim(&ctx, &args).await.unwrap().is_null());
+        assert!(aged_reclaim(&ctx, &args).await.unwrap().is_null());
         args["closeTurn"] = ended_turn(&ctx, "other");
+        let recent = desktop_control::LISTED
+            .scope(Box::new(|| json!([])), reclaim(&ctx, &args))
+            .await;
+        assert!(
+            recent.unwrap().is_null(),
+            "a done item still gets the idle grace period"
+        );
 
         let mut stranger = args.clone();
         stranger["tab"] = Value::Null;
-        assert!(reclaim(&ctx, &stranger).await.unwrap().is_null());
+        assert!(aged_reclaim(&ctx, &stranger).await.unwrap().is_null());
         let real = disk::real(&ours).await.unwrap();
         let removal = Claim::take(&ctx, &real, true).unwrap();
-        assert!(reclaim(&ctx, &args).await.unwrap().is_null());
+        assert!(aged_reclaim(&ctx, &args).await.unwrap().is_null());
         drop(removal);
         assert!(ours.join("target/CACHEDIR.TAG").exists());
 
-        let freed = reclaim(&ctx, &args).await.unwrap();
+        let freed = aged_reclaim(&ctx, &args).await.unwrap();
         assert_eq!(freed["count"], 1, "{freed}");
         assert!(!ours.join("target").exists());
         assert_eq!(std::fs::read_to_string(ours.join(".env")).unwrap(), "KEY=1");
@@ -1381,7 +1723,7 @@ mod tests {
         let theirs = root.join("theirs");
         let mut args = worker(&theirs, "theirs");
         args["tab"] = Value::Null;
-        assert!(reclaim(&ctx, &args).await.unwrap().is_null());
+        assert!(aged_reclaim(&ctx, &args).await.unwrap().is_null());
         assert!(theirs.join("target/CACHEDIR.TAG").exists());
     }
 
@@ -1405,7 +1747,9 @@ mod tests {
         let base = root.path().canonicalize().unwrap().join("repo");
         repo_at(&base);
         let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
-        let home = momo_base::paths::momo_home();
+        let _control = build_control(&ctx);
+        // The shared sweep pauses at the canonical checkout name, including /private on macOS.
+        let home = momo_base::paths::momo_home().canonicalize().unwrap();
         let tree = momo_base::paths::workspaces_root(&home).join("repo/worker");
         std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
         let path = tree.to_str().unwrap();
@@ -1481,7 +1825,7 @@ mod tests {
                         go.send(()).unwrap();
                     }
                 };
-                let (kept, ()) = tokio::join!(reclaim(&ctx, &args), taken_up);
+                let (kept, ()) = tokio::join!(paused_at(path, aged_reclaim(&ctx, &args)), taken_up);
                 assert!(kept.unwrap().is_null(), "{what} at {stage}");
                 assert!(tag.exists(), "{what} at {stage}");
                 change(false);
@@ -1497,7 +1841,7 @@ mod tests {
                 change(true);
                 drop(deleting);
             };
-            let (kept, ()) = tokio::join!(reclaim(&ctx, &args), taken_up);
+            let (kept, ()) = tokio::join!(aged_reclaim(&ctx, &args), taken_up);
             assert!(kept.unwrap().is_null() && tag.exists(), "{what}");
             change(false);
         }
@@ -1527,12 +1871,13 @@ mod tests {
                 }
                 (way.unwrap(), tag.exists())
             };
-            let (kept, (way, whole)) = tokio::join!(reclaim(&ctx, &args), open);
+            let (kept, (way, whole)) =
+                tokio::join!(paused_at(path, aged_reclaim(&ctx, &args)), open);
             assert!(kept.unwrap().is_null() && whole, "at {stage}");
             assert!(matches!(way, removing::Way::Waited), "at {stage}");
         }
 
-        assert_eq!(reclaim(&ctx, &args).await.unwrap()["count"], 1);
+        assert_eq!(aged_reclaim(&ctx, &args).await.unwrap()["count"], 1);
         assert!(!tag.exists());
     }
 

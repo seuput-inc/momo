@@ -21,8 +21,12 @@ pub(super) use stored::LISTED;
 
 pub(super) use stored::profile;
 
+pub(super) async fn stored_sessions(ctx: &Ctx) -> R<Value> {
+    stored::list(ctx, &Value::Null).await
+}
+
 pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
-    let rows = stored::list(ctx, &Value::Null).await?;
+    let rows = stored_sessions(ctx).await?;
     rows.as_array()
         .ok_or_else(no_desktop)?
         .iter()

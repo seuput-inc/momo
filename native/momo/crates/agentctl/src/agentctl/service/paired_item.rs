@@ -109,6 +109,27 @@ pub(super) struct Receipts {
 }
 
 impl Receipts {
+    /// The owner on another computer knows the item's state. Protect its checkout even if the local
+    /// worker has no tab or catalog entry, including the gap between creating a tree and opening a tab.
+    pub(super) fn protect_builds(&self, users: &mut super::work::BuildUsers) -> Option<()> {
+        let rows = self.rows.as_ref()?;
+        // Accept appends generations in increasing order. Review the newest of each only, including aborts.
+        let mut seen = std::collections::HashSet::new();
+        for row in rows.iter().rev() {
+            if !seen.insert((&row.peer, &row.effect.item)) || row.aborted {
+                continue;
+            }
+            users.sessions.insert(row.tab.clone());
+            if let Some(path) = row.path() {
+                users.sessions.insert(path.to_owned());
+            }
+            if let Some((_, Some(tree))) = &row.worktree {
+                users.worktrees.insert(tree.path.clone());
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn new(profile_file: Option<&Path>) -> Self {
         let file = profile_file.map(|f| f.with_file_name("paired-item-opens.json"));
         let rows = file.as_deref().and_then(|f| match std::fs::read(f) {
@@ -886,6 +907,10 @@ mod tests {
             receipts.apply("A", &tab, tree(), |_| false).unwrap()["path"],
             "/host/tree"
         );
+        let mut users = crate::agentctl::service::work::BuildUsers::default();
+        receipts.protect_builds(&mut users).unwrap();
+        assert!(users.worktrees.contains("/host/tree"));
+        assert!(users.sessions.contains(&tab));
         assert!(
             receipts
                 .apply("A", &tab, Step::Open { session: None }, |_| false)

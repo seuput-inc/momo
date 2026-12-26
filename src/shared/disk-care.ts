@@ -1,19 +1,22 @@
 /**
- * Disk care: what Momo's automatic disk management reports (main `src/main/disk/`, Settings › Updates & about ›
- * This computer, the agent's `disk.*` app actions). Dependency-free: main, the renderer and the web page import it.
+ * Momo reports automatic disk management from `native/momo/crates/base/src/disk/care.rs` to
+ * Settings › Updates & about › This computer and the agent's `disk.*` app actions.
  *
  * Each computer keeps its own disk: a paired host runs its own disk care; this contract crosses no device link.
  */
 
-/** A worktree no one changed for this long loses the build output and dependencies its project can make again. */
+/**
+ * Normal idle period for regenerable worktree output and dependencies. A working item, running session or
+ * process keeps the build. Idle tabs, past input and missing session records do not decide cache eligibility.
+ * Removing the checkout itself has separate protections.
+ */
 export const DISK_CARE_ARTIFACT_IDLE_DAYS = 3;
 /**
- * Free bytes on Momo's volume under which disk care runs at once (`pressure`) and drops the build output of every
- * closed worktree idle `DISK_CARE_PRESSURE_IDLE_MS`, not only those idle `DISK_CARE_ARTIFACT_IDLE_DAYS`: twice the
- * heavy commands' 6 GiB start floor (`crates/checks/src/heavy.rs` `min_free`), so space comes back before builds wait.
+ * Below this much free space Momo runs disk care immediately with the shorter idle period.
+ * Twice the heavy commands' 6 GiB start floor (`crates/checks/src/heavy.rs` `min_free`).
  */
 export const DISK_CARE_PRESSURE_FREE_BYTES = 12 * 1024 ** 3;
-/** Under pressure, a worktree no one changed for this long (no tab, no process in it) loses its build output. */
+/** Minimum idle period under disk pressure and for finished workers (`MIN_ARTIFACT_IDLE_MS` in Rust). */
 export const DISK_CARE_PRESSURE_IDLE_MS = 2 * 60 * 60_000;
 
 /** Where Momo's disk goes, measured in allocated blocks (a copy-on-write clone counts in full). */

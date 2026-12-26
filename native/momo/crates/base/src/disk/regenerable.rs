@@ -7,6 +7,7 @@
 //! - `python-bytecode`: `__pycache__/` holding only `.pyc` files;
 //! - `build-tool-output`: the output directory of a build tool the package depends on and names in one of its
 //!   scripts (or a `--outDir`-style flag a script passes), as that tool's config sets it;
+//! - `momo-build`: Momo's build wrapper, subject to a full comparison with its output stamp in `aside`;
 //! - `next-output`: a `.next…` folder (`distDir` is often computed: `.next-dev`, `.next-e2e`) of a package that depends
 //!   on Next, holding a build manifest as Next itself writes it and, at its top, nothing Next does not write;
 //! - `gitignore-build-section`: the tracked `.gitignore` line that ignores it sits under a comment saying it is build
@@ -1325,6 +1326,31 @@ impl<S: Source> Evidence<S> {
         }
         if folder && name == "__pycache__" && self.source.only_bytecode(target) {
             return found("python-bytecode", format!("{target} holds only .pyc files"));
+        }
+        // Momo runs electron-vite from a script. Only the cache sweep verifies the stamp against every file.
+        if self.strict
+            && folder
+            && target == "out"
+            && [
+                "package.json",
+                "scripts/build-cache.ts",
+                "electron.vite.config.ts",
+            ]
+            .iter()
+            .all(|file| self.tracked.contains(*file))
+            && self
+                .source
+                .read_text("package.json")
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .is_some_and(|pkg| {
+                    pkg["name"] == "momo" && pkg["scripts"]["build"] == "bun scripts/build-cache.ts"
+                })
+        {
+            return found(
+                "momo-build",
+                "scripts/build-cache.ts writes out/.build-stamp.json".into(),
+            );
         }
         if folder {
             // The nearest package.json above the entry owns it (a monorepo package, else the root).

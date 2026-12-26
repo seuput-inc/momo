@@ -248,11 +248,16 @@ fn names(folder: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Cargo uses several different locks, including a separate one during `cargo check`.
+pub(crate) fn profile_lock(name: &str) -> bool {
+    name.starts_with(".cargo") && name.ends_with("lock")
+}
+
 /// A profile's lock files, of every name cargo has given them.
 fn locks(profile: &Path) -> Vec<PathBuf> {
     names(profile)
         .into_iter()
-        .filter(|name| name.starts_with(".cargo") && name.ends_with("lock"))
+        .filter(|name| profile_lock(name))
         .map(|name| profile.join(name))
         .collect()
 }
@@ -339,8 +344,16 @@ impl Folder {
     }
 }
 
-/// One of cargo's locks, held shared.
-struct Held(File);
+/// A profile lock held until the clone (shared) or cache removal (exclusive) has finished.
+pub(crate) struct Held(File);
+
+#[cfg(unix)]
+impl Held {
+    pub(crate) fn exclusive(file: File) -> io::Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
