@@ -23,14 +23,14 @@ const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 	// here — keeping cross-chunk imports one-way (no circular chunks).
 	[/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, "react"],
 	// Raw-HTML step of the markdown pipeline (rehype-raw + parse5), imported
-	// lazily by lib/markdown.tsx only for content that contains HTML.
+	// lazily by lib/markdown-pipeline.tsx only for content that contains HTML.
 	[
 		/[\\/]node_modules[\\/](rehype-raw|hast-util-raw|hast-util-from-parse5|hast-util-to-parse5|parse5|entities)[\\/]/,
 		"markdown-html",
 	],
-	// What only the two lazy passes above and below use of the hast tools, which the eager markdown rule would match.
+	// What only the two optional passes above and below use of the hast tools, which the markdown rule would match.
 	[/[\\/]node_modules[\\/](hastscript|hast-util-parse-selector|vfile-location|web-namespaces)[\\/]/, "hast-build"],
-	// KaTeX + rehype-katex, imported lazily by lib/markdown.tsx only for content with math.
+	// KaTeX + rehype-katex, imported lazily by lib/markdown-pipeline.tsx only for content with math.
 	[
 		/[\\/]node_modules[\\/](katex|rehype-katex|hast-util-from-html-isomorphic|hast-util-from-dom|hast-util-from-html|hast-util-to-text|hast-util-is-element|unist-util-find-after)[\\/]/,
 		"katex",
@@ -39,7 +39,7 @@ const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 	// Word, one JSZip reader for archives and every OOXML package.
 	[/[\\/]node_modules[\\/]docx-preview[\\/]/, "docx-preview"],
 	[/[\\/]node_modules[\\/]jszip[\\/]/, "jszip"],
-	// Markdown pipeline (eager: transcripts render on the first screen):
+	// Markdown pipeline (loaded with the first message, also used by the rich file viewer):
 	// react-markdown + the unified/remark/rehype/mdast/hast ecosystem.
 	[
 		/[\\/]node_modules[\\/](react-markdown|lowlight|remark-|rehype-|mdast-|hast-|hastscript|unist-|unified|micromark|vfile|devlop|trough|bail|extend|zwitch|ccount|comma-separated-tokens|space-separated-tokens|decode-named-character-reference|character-entities|property-information|html-url-attributes|trim-lines|markdown-table|longest-streak|is-plain-obj|estree-util-|estree-walker|stringify-entities|web-namespaces)/,
@@ -77,6 +77,8 @@ const RUNTIME_HELPER = /^\0(vite\/preload-helper|commonjsHelpers|commonjs-dynami
 
 /** The session list's module (components/layout/sidebar-chunk.ts loads it as a chunk of its own). */
 const SESSION_LIST_MODULE = resolve(__dirname, "src/renderer/components/layout/sidebar/Sidebar.tsx");
+/** The parser and renderers that a restored chat may need before the session list opens. */
+const MARKDOWN_MODULE = resolve(__dirname, "src/renderer/lib/markdown-pipeline.tsx");
 /** The app itself. Its own chunk stays the entry (`main-*`), which the build checks and the service worker follow. */
 const APP_MODULE = resolve(__dirname, "src/renderer/main.tsx");
 /**
@@ -116,13 +118,14 @@ const reexportsOnly = (body: readonly ModuleNode[]): boolean =>
 	);
 
 /**
- * The modules that define the `names` module `id` exports: through re-export-only modules to the ones with code, or
- * `id` itself (also when a name comes from `export *`, which this does not follow).
+ * Follow named re-exports through barrels. A module without import effects can also have its own code
+ * (lib/markdown.tsx); Rollup skips that code if the importer uses only the names it re-exports.
+ * Keep the module itself for local definitions and `export *`, which this does not follow.
  */
 function definersOf(id: string, names: readonly string[], getModuleInfo: Rollup.GetModuleInfo): string[] {
 	const info = getModuleInfo(id);
 	const ids = info && idsBySource(info);
-	if (!info?.ast || !ids || !reexportsOnly(info.ast.body)) return [id];
+	if (!info?.ast || !ids || (info.moduleSideEffects !== false && !reexportsOnly(info.ast.body))) return [id];
 	const missing = new Set(names);
 	const definers: string[] = [];
 	for (const node of info.ast.body) {
@@ -206,9 +209,15 @@ function chunkByModule({ getModuleIds, getModuleInfo }: Rollup.ManualChunkMeta):
 	const appModules = closure([app]);
 	const boot = closure(WEB_BOOT_MODULES.map(normalizePath));
 	const pairing = closure([normalizePath(PAIR_MODULE)]);
-	const sessionList = new Set(
-		[...closure([normalizePath(SESSION_LIST_MODULE)])].filter(id => !appModules.has(id) && !boot.has(id)),
-	);
+	const markdown = closure([normalizePath(MARKDOWN_MODULE)]);
+	const sessionList = new Set<string>();
+	for (const id of closure([normalizePath(SESSION_LIST_MODULE)])) {
+		if (appModules.has(id) || boot.has(id)) continue;
+		// Share the small controls (Checkbox, HoverCard) in app. Otherwise the first message imports the entire
+		// session list for them, or the session list needs a second request on a phone.
+		if (markdown.has(id)) appModules.add(id);
+		else sessionList.add(id);
+	}
 	const chunks = new Map<string, string>();
 	for (const id of getModuleIds()) {
 		const name = namedChunk(id, sessionList);
@@ -286,9 +295,9 @@ function woff2OnlyFonts(): Plugin {
 	};
 }
 
-/** Modules imported for their exports alone (KaTeX, the shared components): unused, they are left out. */
+/** Modules imported for their exports alone: unused, they are left out. */
 const NO_IMPORT_EFFECTS =
-	/[\\/]node_modules[\\/]katex[\\/]|[\\/]src[\\/]renderer[\\/]components[\\/]common[\\/][^\\/]+\.tsx?$/;
+	/[\\/]node_modules[\\/]katex[\\/]|[\\/]src[\\/]renderer[\\/](?:components[\\/]common[\\/][^\\/]+\.tsx?|lib[\\/]markdown\.tsx)$/;
 
 export default defineConfig({
 	// `window.omp` for the Tauri host's pages: one classic script (`tauri.js`, from src/preload/tauri.ts) the host
@@ -321,6 +330,10 @@ export default defineConfig({
 			pwaPlugin({
 				entry: resolve(__dirname, "src/renderer/web/sw.ts"),
 				sessionList: SESSION_LIST_MODULE,
+				offlineTranscript: [
+					MARKDOWN_MODULE,
+					resolve(__dirname, "src/renderer/components/tools/renderers/occasional-renderers.ts"),
+				],
 				dialogs: resolve(__dirname, "src/renderer/components/dialogs/OnDemandDialogs.tsx"),
 			}),
 		],
@@ -363,7 +376,7 @@ export default defineConfig({
 				},
 				// remark-math's unused HTML compiler (micromark-extension-math/lib/html)
 				// imports katex, and katex declares no `sideEffects`, so Rollup kept
-				// that bare import and loaded KaTeX with the eager markdown chunk.
+				// that bare import and loaded KaTeX with the first ordinary message.
 				// KaTeX has no import-time effects we rely on; it is included only
 				// where its exports are used (rehype-katex, loaded lazily).
 				// Nor does a shared component (components/common): one is included where it is used, with its stylesheet.

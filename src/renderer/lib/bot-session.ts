@@ -14,6 +14,11 @@ export type BotIdentity = Pick<Bot, "id" | "device"> & BotChatRegistry;
 
 export { registeredBotPath, replacementChat };
 
+/** The owning host resolves one Home for every viewer. */
+export function botChatHome(bot: Bot): string | null {
+	return bot.home;
+}
+
 /** Only the host can link different reopen IDs. A tab can be reused for a new chat between snapshots. */
 export function botTabPath(bot: BotIdentity, tab: SessionTab, options?: SessionPathMatchOptions): string | undefined {
 	if (

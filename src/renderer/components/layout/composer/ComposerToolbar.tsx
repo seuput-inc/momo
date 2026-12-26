@@ -62,7 +62,7 @@ import type { DictationPhase } from "./DictationOverlay";
 import { keepFocus } from "./keep-focus";
 import { RunChip } from "./RunChip";
 import { sendSlot } from "./send-slot";
-import { useThinkingLabel } from "./ThinkingControl";
+import { useThinkingLabel } from "./use-model-label";
 import { useStopHint } from "./use-stop-hint";
 
 /** Settings row of the stock `stt.enabled` switch; the + menu's Dictation item opens it while dictation is off (stock owns the setting, nothing here writes it). */

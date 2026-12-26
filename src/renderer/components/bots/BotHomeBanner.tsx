@@ -9,6 +9,7 @@
  */
 import type { Bot } from "../../../shared/bots";
 import { sameSessionPath } from "../../../shared/session-path-match";
+import { botChatHome } from "../../lib/bot-session";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -17,7 +18,6 @@ import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { Button } from "../common";
 import { BotAvatar } from "./BotAvatar";
 import { openBotPage } from "./bot-page";
-import { botChatHome } from "./bot-view";
 
 interface BotBannerChat {
 	cwd: string | null | undefined;

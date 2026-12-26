@@ -9,9 +9,11 @@
  */
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { I18nProvider } from "./i18n";
-import { MarkdownRenderer } from "./markdown";
+import { MarkdownRenderer, preloadMarkdownPipeline } from "./markdown";
+
+beforeAll(() => preloadMarkdownPipeline());
 
 function render(content: string, codeLineNumbers?: boolean): string {
 	return renderToStaticMarkup(

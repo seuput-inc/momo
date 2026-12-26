@@ -1,8 +1,9 @@
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
+import { preloadMarkdownPipeline } from "../../../lib/markdown";
 import { getToolHeader, getToolRenderer, preloadFileChangeRenderers, preloadOccasionalRenderers } from "../index";
 import { AstGrepRenderer } from "./AstGrepRenderer";
 import { WaitRenderer } from "./CoordinationRenderer";
@@ -17,6 +18,8 @@ import { ReadRenderer } from "./ReadRenderer";
 import { ThinkRenderer } from "./ThinkRenderer";
 import { WriteRenderer } from "./WriteRenderer";
 import { YieldRenderer } from "./YieldRenderer";
+
+beforeAll(() => preloadMarkdownPipeline());
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {

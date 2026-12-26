@@ -9,6 +9,7 @@ import { currentShellMode } from "./hooks/use-shell-mode";
 import { chromeLayout, chromeViewer } from "./lib/chrome-layout";
 import { lazyChunk, loadChunk, watchChunkFailures } from "./lib/chunk-load";
 import { getCurrentLanguage, I18nProvider, loadLocale } from "./lib/i18n";
+import { preloadRestoredMarkdown } from "./lib/markdown";
 import { loadMotionPlay } from "./lib/motion";
 import { installGlobalRuntimeErrorHandlers, reportRuntimeError } from "./lib/runtime-errors";
 import { chromePlatform } from "./lib/window-chrome";
@@ -126,7 +127,11 @@ void Promise.all([
 				<DesktopChrome viewer={viewer} />
 			))
 		: null,
-	Promise.allSettled([loadLocale(getCurrentLanguage()), sessionListBeforeFirstRender() ? loadSidebar() : null]),
+	Promise.allSettled([
+		loadLocale(getCurrentLanguage()),
+		sessionListBeforeFirstRender() ? loadSidebar() : null,
+		preloadRestoredMarkdown(),
+	]),
 ]).then(
 	([bar]) => render(bar),
 	error => {

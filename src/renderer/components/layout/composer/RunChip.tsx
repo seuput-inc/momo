@@ -10,7 +10,7 @@ import { useUiStore } from "../../../stores/ui";
 import { IconButton, Popover, Skeleton, Tooltip } from "../../common";
 import { APPROVAL_ICONS, ApprovalModeField, FullAccessConfirmDialog } from "./ApprovalControl";
 import { DelegationField, useDelegation } from "./DelegationField";
-import { useSpeedState } from "./ThinkingControl";
+import { useSpeedState } from "./use-model-label";
 
 // Warm the code off the first screen. The mounted sections still own their live reads.
 const RunSettings = idleChunk(

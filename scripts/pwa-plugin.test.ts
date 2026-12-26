@@ -70,6 +70,35 @@ describe("precache list", () => {
 		expect(urls.some(url => url.includes("pre-paint"))).toBe(false);
 	});
 
+	it("keeps the offline transcript and its static imports without preloading optional steps into the page", () => {
+		const markdown = "/repo/src/renderer/lib/markdown-pipeline.tsx";
+		const tools = "/repo/src/renderer/components/tools/renderers/occasional-renderers.ts";
+		const files = {
+			...bundle(),
+			"assets/main-ddd.js": chunk("assets/main-ddd.js", "main", {
+				dynamicImports: ["assets/markdown-pipeline-iii.js"],
+			}),
+			"assets/markdown-pipeline-iii.js": chunk("assets/markdown-pipeline-iii.js", "pipeline", {
+				moduleIds: [markdown],
+				imports: ["assets/react-bbb.js", "assets/markdown-eee.js"],
+				dynamicImports: ["assets/mermaid-fff.js"],
+			}),
+			"assets/tools-jjj.js": chunk("assets/tools-jjj.js", "tools", {
+				facadeModuleId: tools.replaceAll("/", "\\"),
+				imports: ["assets/react-bbb.js"],
+			}),
+		};
+		const empty = precacheCandidates(files, HTML);
+		expect(empty.some(entry => entry.url.includes("markdown"))).toBe(false);
+		expect(precacheCandidates(files, HTML, [markdown, tools])).toEqual([
+			...empty,
+			{ url: "/assets/markdown-pipeline-iii.js", size: 8 },
+			{ url: "/assets/markdown-eee.js", size: 50 },
+			{ url: "/assets/tools-jjj.js", size: 5 },
+		]);
+		expect(() => precacheCandidates(bundle(), HTML, [markdown])).toThrow("No chunk holds");
+	});
+
 	it("measures bytes and honors the byte and count caps", () => {
 		const candidates = precacheCandidates(bundle(), HTML);
 		expect(candidates.find(entry => entry.url === "/assets/main-ddd.js")?.size).toBe(1000);
@@ -140,12 +169,20 @@ describe("precache list", () => {
 
 describe("the service worker bundle", () => {
 	it("emits sw.js as one script with the build id and precache list baked in", async () => {
-		const plugin = pwaPlugin({ entry: path.join(import.meta.dirname, "..", "src", "renderer", "web", "sw.ts") });
+		const markdown = "/repo/src/renderer/lib/markdown-pipeline.tsx";
+		const plugin = pwaPlugin({
+			entry: path.join(import.meta.dirname, "..", "src", "renderer", "web", "sw.ts"),
+			offlineTranscript: [markdown],
+		});
 		const emitted: { fileName?: string; source?: string | Uint8Array }[] = [];
 		const hook = plugin.generateBundle;
 		const run = typeof hook === "function" ? hook : hook?.handler;
 		const files = {
 			...bundle(),
+			"assets/renderer-xxx.js": chunk("assets/renderer-xxx.js", "renderer", {
+				moduleIds: [markdown],
+				dynamicImports: ["assets/mermaid-fff.js"],
+			}),
 			"web.html": { type: "asset", fileName: "web.html", source: `<head>${HTML}</head>` } as Rollup.OutputAsset,
 		};
 		await run?.call(
@@ -157,11 +194,13 @@ describe("the service worker bundle", () => {
 		expect(emitted).toHaveLength(1);
 		expect(emitted[0]?.fileName).toBe("sw.js");
 		const code = String(emitted[0]?.source);
-		const id = buildIdOf(precacheCandidates(bundle(), HTML), `<head>${HTML}</head>`);
+		const id = buildIdOf(precacheCandidates(files, HTML, [markdown]), `<head>${HTML}</head>`);
 		expect(code).toContain(id);
 		// The page names the same build, which its host announces and the page compares (web-boot.ts).
 		expect(String(files["web.html"].source)).toContain(`<meta name="omp-build" content="${id}" />`);
 		expect(code).toContain("/assets/main-ddd.js");
+		expect(code).toContain("/assets/renderer-xxx.js");
+		expect(String(files["web.html"].source)).not.toContain("renderer-xxx.js");
 		expect(code).not.toContain("/assets/mermaid-fff.js");
 		expect(code).not.toMatch(/\b__SW_(BUILD|PRECACHE)__\b/);
 		expect(code).not.toMatch(/^\s*(import|export)\s/m);

@@ -1,7 +1,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, type Mock, vi } from "vitest";
 import { a2uiMarkerForm } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { ExtensionUIRequest, ExtensionUIResponse, RpcResponseSuccess } from "../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
@@ -12,6 +12,8 @@ import { useToastStore } from "../../stores/toast";
 import { advance, flush, requestFrame, useTimeoutClock } from "../../test-support/clock";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { AskDockSlot, BelowEditorDockSlot } from "./prompt/ask-dock";
+
+beforeAll(() => preloadMarkdownPipeline());
 
 const { document, window, Event, CustomEvent, HTMLElement, HTMLTextAreaElement, Node } =
 	parseHTML("<html><body></body></html>");
@@ -434,7 +436,6 @@ describe("ExtensionDialog ask", () => {
 	});
 
 	it("shows parenthesized prose in an ask card's paragraph as written, not as math", async () => {
-		await preloadMarkdownPipeline();
 		await mount();
 		await push({
 			type: "extension_ui_request",

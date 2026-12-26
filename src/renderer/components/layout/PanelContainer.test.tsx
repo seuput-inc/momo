@@ -16,7 +16,7 @@ import { splitForPlacement } from "../../../shared/split-layout";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { I18nProvider } from "../../lib/i18n";
 import { rememberRead, resetLastReadForTest } from "../../lib/last-read";
-import { MarkdownRenderer } from "../../lib/markdown";
+import { MarkdownRenderer, preloadMarkdownPipeline } from "../../lib/markdown";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { migrateDefaultPanelTab, PANEL_TABS, useUiStore } from "../../stores/ui";
@@ -43,7 +43,7 @@ vi.mock("./sidebar-chunk", async importOriginal => {
 
 // The views are a lazy chunk (PanelViews.tsx); the desktop has it before a panel mounts, and so do these tests.
 // The views and the docked column (the session list's chunk) are loaded before a panel mounts, as on the desktop.
-beforeAll(() => Promise.all([preloadPanelViews(), loadSidebar()]));
+beforeAll(() => Promise.all([preloadPanelViews(), loadSidebar(), preloadMarkdownPipeline()]));
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.defineProperties(window, {
