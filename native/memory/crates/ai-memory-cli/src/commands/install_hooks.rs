@@ -13599,9 +13599,6 @@ model = "gpt-5"
         assert!(generated.contains("async function drainHookQueue(): Promise<void>"));
         assert!(generated.contains("signal: timeoutSignal(HOOK_REQUEST_TIMEOUT_MS)"));
         assert!(generated.contains("await sleep(HOOK_INTER_REQUEST_DELAY_MS)"));
-        assert!(generated.contains("const policy = capturePolicy(payload"));
-        // #1843: the event name gates the `_ai_memory_file` field.
-        assert!(generated.contains("payload.cwd : undefined, event);"));
         assert!(generated.contains("if (policy.disposition === \"drop\") return;"));
         assert!(generated.contains("enqueueHook(event, url, policy.payload);"));
         assert!(generated.contains("const CAPTURE_POLICY_V1 = 1;"));
@@ -14578,6 +14575,10 @@ model = "gpt-5"
     fn opencode_plugin_uses_bounded_hook_queue() {
         let plugin = build_opencode_plugin("http://127.0.0.1:49374", Some("tok"), None, "denylist");
 
+        // #1843: the event name gates the `_ai_memory_file` field.
+        assert!(plugin.contains(
+            r#"const policy = capturePolicy(payload, typeof payload.cwd === "string" ? payload.cwd : undefined, event);"#
+        ));
         assert_generated_ts_uses_bounded_hook_queue(&plugin);
     }
 
@@ -14870,6 +14871,12 @@ model = "gpt-5"
         let extension =
             build_omp_extension("http://127.0.0.1:49374", Some("tok"), None, "denylist");
 
+        assert!(
+            extension.contains(
+                r#"const cwd = typeof payload.cwd === "string" ? payload.cwd : undefined;"#
+            )
+        );
+        assert!(extension.contains("const policy = capturePolicy(payload, cwd, event);"));
         assert_generated_ts_uses_bounded_hook_queue(&extension);
     }
 

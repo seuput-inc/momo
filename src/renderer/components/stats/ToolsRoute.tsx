@@ -4,11 +4,9 @@
  */
 
 import { useMemo } from "react";
-import { Bar } from "react-chartjs-2";
-import { baseChartOptions, compact, useChartThemeKey } from "../../lib/chart";
-import "../../lib/chart";
 import type { ToolRow, ToolsData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { baseChartOptions, compact, useChartThemeKey } from "../../lib/chart";
 import { formatUsd } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { Badge } from "../common";
@@ -105,9 +103,13 @@ export function ToolsRoute({ range }: { range: StatsRange }) {
 
 	return (
 		<RouteFrame empty={byTool.length === 0} query={query}>
-			<ChartBox height={Math.max(180, byTool.slice(0, 12).length * 26)} title={t("stats.tools.callVolume")}>
-				<Bar data={barChart} options={barOptions} />
-			</ChartBox>
+			<ChartBox
+				height={Math.max(180, byTool.slice(0, 12).length * 26)}
+				title={t("stats.tools.callVolume")}
+				data={barChart}
+				options={barOptions}
+				type="bar"
+			/>
 			<StatsTitle>{t("stats.tools.allTools")}</StatsTitle>
 			<StatTable columns={columns} keyFor={row => row.tool} rows={byTool} />
 		</RouteFrame>

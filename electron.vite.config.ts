@@ -36,7 +36,7 @@ const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 		"katex",
 	],
 	// Office previews (lazy-imported by the Files drawer viewers): docx-preview for
-	// Word, JSZip (its self-contained browser build) for every OOXML package.
+	// Word, one JSZip reader for archives and every OOXML package.
 	[/[\\/]node_modules[\\/]docx-preview[\\/]/, "docx-preview"],
 	[/[\\/]node_modules[\\/]jszip[\\/]/, "jszip"],
 	// Markdown pipeline (eager: transcripts render on the first screen):
@@ -50,8 +50,8 @@ const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 	// first diagram loaded all 5.5 MB; split, a sequence diagram loads 0.8 MB and a flowchart 2.5 MB, with elkjs
 	// (mermaid 12's default layout). elkjs and cytoscape (mindmap, architecture) stay in the build: leaving either out
 	// would redraw or break diagrams (15 Dec 2026).
-	// chart.js + react-chartjs-2.
-	[/[\\/]node_modules[\\/](chart\.js|react-chartjs-2|@kurkle)[\\/]/, "charts"],
+	// Chart.js and its color library.
+	[/[\\/]node_modules[\\/](chart\.js|@kurkle)[\\/]/, "charts"],
 	// xterm's WebGL renderer, imported lazily by lib/terminal-gpu.ts only where a terminal draws with a hardware GPU:
 	// named above xterm's rule, which would otherwise make every terminal load it.
 	[/[\\/]node_modules[\\/]@xterm[\\/]addon-webgl[\\/]/, "xterm-webgl"],
@@ -325,10 +325,13 @@ export default defineConfig({
 			}),
 		],
 		resolve: {
-			alias: {
-				"@renderer": resolve(__dirname, "src/renderer"),
-				"@shared": resolve(__dirname, "src/shared"),
-			},
+			alias: [
+				{ find: "@renderer", replacement: resolve(__dirname, "src/renderer") },
+				{ find: "@shared", replacement: resolve(__dirname, "src/shared") },
+				// JSZip's browser bundle already contains its own zipEntries and pako. Use the
+				// source entry so docx-preview and ooxml.ts share both with archive.ts.
+				{ find: /^jszip$/, replacement: "jszip/lib/index.js" },
+			],
 		},
 		build: {
 			// WKWebView, WebView2 and the paired browser load this bundle, not Electron's Chromium.

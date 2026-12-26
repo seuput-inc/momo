@@ -22,6 +22,7 @@ import {
 	a2uiToolArgs,
 	parseA2uiToolResult,
 } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import { A2UI_LIMITS, A2UI_SIZE_MESSAGE, exceedsByteLimit } from "../../../../resources/gui-bridge/modes/a2ui-limits";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { toolEntryKey } from "../../stores/tools";
 import { createA2uiCatalog } from "./catalog";
@@ -324,7 +325,11 @@ export class A2uiSession {
 			state.errors.push(...errors);
 			return;
 		}
-		const target = envelopeTarget(step.value);
+		// Streaming can reach web_core before either tool has checked the full call. Bound each new
+		// envelope before schema validation, without re-serializing earlier messages on every token.
+		const target = exceedsByteLimit([step.value], A2UI_LIMITS.messagesBytes)
+			? A2UI_SIZE_MESSAGE
+			: envelopeTarget(step.value);
 		if (typeof target === "string") {
 			state.errors.push({ version: "1.0", error: { code: "VALIDATION_FAILED", path: "/", message: target } });
 			return;

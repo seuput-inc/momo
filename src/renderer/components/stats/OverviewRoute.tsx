@@ -4,7 +4,8 @@
  */
 
 import { useMemo } from "react";
-import { Line } from "react-chartjs-2";
+import type { AgentTypeRow, OverviewData } from "../../../shared/stats-types";
+import { useStats } from "../../hooks/use-stats";
 import {
 	baseChartOptions,
 	bucketLabels,
@@ -14,9 +15,6 @@ import {
 	useChartThemeKey,
 	withAlpha,
 } from "../../lib/chart";
-import "../../lib/chart";
-import type { AgentTypeRow, OverviewData } from "../../../shared/stats-types";
-import { useStats } from "../../hooks/use-stats";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { DailyActivitySection } from "./DailyActivity";
@@ -123,9 +121,13 @@ export function OverviewRoute({ range }: { range: StatsRange }) {
 
 					<DailyActivitySection />
 
-					<ChartBox height={240} title={t("stats.overview.activity")}>
-						<Line data={activityChart} options={chartOptions} />
-					</ChartBox>
+					<ChartBox
+						height={240}
+						title={t("stats.overview.activity")}
+						data={activityChart}
+						options={chartOptions}
+						type="line"
+					/>
 
 					<StatsTitle>{t("stats.overview.byAgentType")}</StatsTitle>
 					<StatTable columns={agentColumns} keyFor={row => row.agentType} rows={data?.byAgentType ?? []} />

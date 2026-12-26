@@ -4,11 +4,9 @@
  */
 
 import { useMemo } from "react";
-import { Bar, Pie } from "react-chartjs-2";
-import { baseChartOptions, chartColors, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
-import "../../lib/chart";
 import type { ProviderRow, ProvidersData, ProviderWindowsData, WindowInsight } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { baseChartOptions, chartColors, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
 import { formatUsd } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import {
@@ -146,14 +144,22 @@ export function ProvidersRoute({ range }: { range: StatsRange }) {
 		<RouteFrame empty={providers.length === 0} query={query}>
 			<div className="grid gap-3 xl:grid-cols-2">
 				<div>
-					<ChartBox height={230} title={t("stats.providers.tokenShare")}>
-						<Pie data={pie} options={pieOptions} />
-					</ChartBox>
+					<ChartBox
+						height={230}
+						title={t("stats.providers.tokenShare")}
+						data={pie}
+						options={pieOptions}
+						type="pie"
+					/>
 				</div>
 				<div>
-					<ChartBox height={230} title={t("stats.providers.peakBurn")}>
-						<Bar data={hourly} options={hourlyOptions} />
-					</ChartBox>
+					<ChartBox
+						height={230}
+						title={t("stats.providers.peakBurn")}
+						data={hourly}
+						options={hourlyOptions}
+						type="bar"
+					/>
 				</div>
 			</div>
 			<StatsTitle>{t("stats.providers")}</StatsTitle>

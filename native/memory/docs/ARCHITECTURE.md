@@ -1085,8 +1085,8 @@ recover                     pending-writes       embed
 generate-auth-token         setup-agent          bootstrap
 install-instructions        install-skills       reorg
 purge-project               rename-project       move-project
-merge-project               move-session          uninstall
-upgrade                     auth                  user
+merge-project               move-session         uninstall
+auth                        user
 completions                 handoffs             purge-session
 compact                     api-key              export-okf
 message                     doctor               backfill
@@ -1137,7 +1137,7 @@ logic, so the plugin is a fourth front door that adds nothing to the trust
 surface. The origin lets `hook` drop a plugin copy that a Claude settings-file
 hook already delivers and skip folderless sessions
 (`commands/plugin_origin.rs`). `setup` and the `run` auto-wire leave an agent
-with an enabled plugin unwired; `doctor`, `upgrade` and `uninstall` read the
+with an enabled plugin unwired. `doctor` and `uninstall` read the
 user-level plugin install (`commands/agent_plugins.rs`).
 
 `auth enable` turns on the root bearer for an install created before

@@ -33,11 +33,11 @@
 				},
 				"createSurface": {
 					"type": "object",
-					"description": "Signals the renderer to create a new surface and begin rendering it. Creating a surface implicitly instantiates the canonical 'Surface' container component ('common_types.json#/$defs/Surface') with 'child': 'root'. It is an error to try to create a surface with an existing ID without first deleting it; surfaceId MUST be globally unique for the renderer's lifetime. The component tree and initial data model may be provided inline via 'components' and 'dataModel', or sent later in 'updateComponents' and/or 'updateDataModel' messages for the same surfaceId.",
+					"description": "Signals the renderer to create a new surface and begin rendering it. Creating a surface implicitly instantiates the canonical 'Surface' container component ('common_types.json#/$defs/Surface') with 'child': 'root'. It is an error to create a surface with a surfaceId that is currently active without first deleting it; a surfaceId may be reused after deleteSurface. The component tree and initial data model may be provided inline via 'components' and 'dataModel', or sent later in 'updateComponents' and/or 'updateDataModel' messages for the same surfaceId.",
 					"properties": {
 						"surfaceId": {
 							"type": "string",
-							"description": "The unique identifier for the UI surface to be rendered. It must be globally unique for the renderer's lifetime."
+							"description": "The unique identifier for the UI surface to be rendered. It must be unique among active surfaces on the renderer."
 						},
 						"catalogId": {
 							"type": "string",
@@ -79,23 +79,27 @@
 			"additionalProperties": false
 		},
 		"Component": {
-			"description": "A UI component for the surface, combining baseline envelope properties with the catalog component definition.",
+			"description": "A UI component for the surface, combining baseline envelope properties with a component definition validated against its resolved catalog (via @catalogId or the surface default catalogId).",
 			"allOf": [
 				{
 					"$ref": "#/$defs/ComponentCommon"
 				},
 				{
-					"$ref": "#/$defs/catalog_anyComponent"
-				},
-				{
 					"type": "object",
 					"properties": {
 						"component": {
+							"type": "string",
 							"not": {
 								"const": "Surface"
 							}
 						}
-					}
+					},
+					"required": [
+						"component"
+					]
+				},
+				{
+					"$ref": "#/$defs/catalog_anyComponent"
 				}
 			],
 			"unevaluatedProperties": false
@@ -120,7 +124,7 @@
 					"properties": {
 						"surfaceId": {
 							"type": "string",
-							"description": "The unique identifier for the UI surface to be updated. It must be globally unique for the renderer's lifetime."
+							"description": "The unique identifier for the UI surface to be updated."
 						},
 						"components": {
 							"$ref": "#/$defs/ComponentsList"
@@ -151,7 +155,7 @@
 					"properties": {
 						"surfaceId": {
 							"type": "string",
-							"description": "The unique identifier for the UI surface this data model update applies to. It must be globally unique for the renderer's lifetime."
+							"description": "The unique identifier for the UI surface this data model update applies to."
 						},
 						"path": {
 							"type": "string",
@@ -182,11 +186,11 @@
 				},
 				"deleteSurface": {
 					"type": "object",
-					"description": "Signals the renderer to delete the surface identified by 'surfaceId'. The createSurface message MUST have been previously sent for this surfaceId.",
+					"description": "Signals the renderer to delete the surface identified by 'surfaceId'. Deleting an unknown or already-deleted surfaceId is a no-op.",
 					"properties": {
 						"surfaceId": {
 							"type": "string",
-							"description": "The unique identifier for the UI surface to be deleted. It must be globally unique for the renderer's lifetime."
+							"description": "The unique identifier for the UI surface to be deleted."
 						}
 					},
 					"required": [
@@ -263,7 +267,8 @@
 		},
 		"ComponentId": {
 			"type": "string",
-			"description": "The unique identifier for a component, used for both definitions and references within the same surface."
+			"description": "The unique identifier for a component, used for both definitions and references within the same surface.",
+			"pattern": "^[\\p{XID_Start}_][\\p{XID_Continue}]*$"
 		},
 		"CallId": {
 			"type": "string",
@@ -528,7 +533,7 @@
 		},
 		"FunctionCall": {
 			"type": "object",
-			"description": "Invokes a named function, combining common function properties with the catalog function definition.",
+			"description": "Invokes a named function, either a reserved system function (such as @index) or a catalog/agent function validated against its resolved catalog.",
 			"allOf": [
 				{
 					"$ref": "#/$defs/FunctionCommon"
@@ -536,10 +541,10 @@
 				{
 					"oneOf": [
 						{
-							"$ref": "#/$defs/catalog_anyFunction"
+							"$ref": "#/$defs/IndexSystemFunction"
 						},
 						{
-							"$ref": "#/$defs/IndexSystemFunction"
+							"$ref": "#/$defs/catalog_anyFunction"
 						}
 					]
 				}
@@ -563,7 +568,7 @@
 				},
 				"message": {
 					"type": "string",
-					"description": "Optional fallback error message."
+					"description": "Optional error message. Overrides the default message returned by a condition function call; used as a fallback when a @path-bound ValidationResult omits message."
 				}
 			},
 			"required": [
@@ -661,7 +666,7 @@
 					"description": "The unique ID matching the initiating function call."
 				},
 				"value": {
-					"description": "The return value of the function."
+					"description": "The return value of the function. For functions with returnType 'void', set value to null."
 				},
 				"error": {
 					"type": "object",
@@ -2427,7 +2432,7 @@
 		},
 		"catalog_function_length": {
 			"type": "object",
-			"description": "Checks string length constraints.",
+			"description": "Checks string or array length constraints.",
 			"returnType": "validationResult",
 			"properties": {
 				"@call": {
@@ -2437,7 +2442,20 @@
 					"type": "object",
 					"properties": {
 						"value": {
-							"$ref": "#/$defs/DynamicString"
+							"oneOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "array"
+								},
+								{
+									"$ref": "#/$defs/DataBinding"
+								},
+								{
+									"$ref": "#/$defs/FunctionCall"
+								}
+							]
 						},
 						"min": {
 							"type": "integer",

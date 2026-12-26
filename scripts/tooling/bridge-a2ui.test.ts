@@ -80,6 +80,20 @@ describe("an a2ui call", () => {
 		expect(check([create("s1", [text("root")])], [made, deleted]).errors).toEqual([]);
 	});
 
+	it("checks Unicode definitions and references even with an older stock validator", () => {
+		const messages = [create("s", [column("root", ["요약_1"]), text("요약_1")])];
+		const legacy: SchemaValidate = (schema, value, root) => {
+			// Before 19.8.9 stock would compile this pattern without the Unicode flag.
+			expect(root).not.toHaveProperty("$defs.ComponentId.pattern");
+			return passes(schema, value, root);
+		};
+		expect(checkA2uiCall(messages, [], legacy).errors).toEqual([]);
+		expect(check([create("s", [column("root", ["1요약"])])]).errors[0]).toMatchObject({
+			code: "VALIDATION_FAILED",
+			path: "/messages/0/createSurface/components/0/children/0",
+		});
+	});
+
 	it("needs one root, resolvable children, no cycles and bounded size and depth", () => {
 		expect(check([create("s", [text("a")])]).errors[0].message).toContain('"root"');
 		expect(check([create("s", [column("root", ["missing"])])]).errors[0].message).toContain('"missing"');
