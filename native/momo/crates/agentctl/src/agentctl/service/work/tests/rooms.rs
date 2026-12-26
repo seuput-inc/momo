@@ -681,8 +681,7 @@ async fn only_a_new_addressed_task_follows_a_tool_post() {
     assert!(team.is_quiet());
 }
 
-#[tokio::test]
-async fn a_room_reply_with_a_trailing_task_is_two_posts_in_one_chain() {
+async fn check_owner_answer_and_task(reply: &str, answer: &str, task: &str) {
     let root = Scratch::new();
     let team = Team::new(&root, &["스풋게임즈", "RNGAN"]).await;
     let question = "진행 상황은?\n\n@스풋게임즈 확인해 주세요.";
@@ -692,10 +691,7 @@ async fn a_room_reply_with_a_trailing_task_is_two_posts_in_one_chain() {
         chat.question(&team.mail(1, &team.ids["스풋게임즈"]));
         chat.shows(ui::card("result"));
     });
-    let answer = "첫 점검을 마쳤습니다.\n\n세부 내용입니다.";
-    let task = "@RNGAN 남은 항목을 점검해 회신해 주세요.";
-    team.says("스풋게임즈", &format!("{answer}\n\n{task}"))
-        .await;
+    team.says("스풋게임즈", reply).await;
     let room = team.record();
     assert_eq!(room.messages.len(), 3);
     assert_eq!(room.messages[0].text, question);
@@ -710,12 +706,55 @@ async fn a_room_reply_with_a_trailing_task_is_two_posts_in_one_chain() {
     assert_eq!((owner.root, owner.hops), (1, 1));
     assert_eq!((handoff.root, handoff.hops), (1, 1));
     assert_eq!(team.turns()[0], ["스풋게임즈:replied"]);
+    assert_eq!(team.turn_of(1).handed, 1);
     assert_eq!(team.asked_last(), ["RNGAN"]);
     team.working(&["RNGAN"], 1).await;
+    assert_eq!(team.questions("RNGAN").len(), 1);
     let asked = &team.questions("RNGAN")[0];
     assert!(asked.contains(&format!("스풋게임즈: {task}")), "{asked}");
     team.says("RNGAN", "NO_REPLY").await;
     assert!(team.is_quiet());
+}
+
+#[tokio::test]
+async fn a_room_reply_with_a_trailing_task_is_two_posts_in_one_chain() {
+    let answer = "첫 점검을 마쳤습니다.\n\n세부 내용입니다.";
+    let task = "@RNGAN 남은 항목을 점검해 회신해 주세요.";
+    check_owner_answer_and_task(&format!("{answer}\n\n{task}"), answer, task).await;
+}
+
+#[tokio::test]
+async fn a_task_between_two_parts_of_the_owners_answer_keeps_the_card_with_the_answer() {
+    let lead = "구버전 기록을 수정했습니다.";
+    let task = "@RNGAN 최신 dev 코드를 검색해 주세요(마지막에 @스풋게임즈로 회신).";
+    let tail = "어느 쪽이 가장 좋으실까요?\n1. 안 1\n2. 안 2\n3. 안 3";
+    let reply = format!("{lead}\n\n{task}\n\n---\n\n{tail}");
+    check_owner_answer_and_task(&reply, &format!("{lead}\n\n{tail}"), task).await;
+}
+
+#[tokio::test]
+async fn a_leading_task_keeps_its_list_and_only_posts_an_owner_answer_after_a_rule() {
+    let task = "@Bo review both.\n\n1. Read this.\n2. Read that.\n\n- Report back.";
+    for tail in ["", "\n\n***\n\nPick one."] {
+        let root = Scratch::new();
+        let team = Team::new(&root, &["Ada", "Bo"]).await;
+        team.post("Progress?").await;
+        team.working(&["Ada"], 1).await;
+        team.says("Ada", &format!(" \n\n  {task}{tail}")).await;
+        let posts = team.record().messages;
+        if tail.is_empty() {
+            assert_eq!(posts.len(), 2);
+        } else {
+            assert_eq!(posts.len(), 3);
+            assert_eq!(posts[1].text, "Pick one.");
+            assert!(posts[1].turns.is_empty());
+        }
+        assert_eq!(team.last().text, task);
+        assert_eq!(team.asked_last(), ["Bo"]);
+        team.working(&["Bo"], 1).await;
+        team.says("Bo", "NO_REPLY").await;
+        assert!(team.is_quiet());
+    }
 }
 
 #[tokio::test]
@@ -726,7 +765,7 @@ async fn a_bots_reply_to_a_bot_keeps_the_context_with_its_task() {
     team.working(&["Ada"], 1).await;
     team.says("Ada", "@Bo check the report.").await;
     team.working(&["Bo"], 1).await;
-    let task = "The report has two sections.\n\n@Cy check the second.";
+    let task = "The report has two sections.\n\n@Cy check the second.\n\n---\n\nSend details.";
     team.says("Bo", task).await;
     assert_eq!(team.record().messages.len(), 3);
     assert_eq!(team.last().text, task);
@@ -769,19 +808,20 @@ async fn a_paired_members_mixed_post_is_split_once_even_on_retry() {
     team.until("Rex has the question", |team| team.turns_delivered())
         .await;
     let mut answer = json!({ "mailId": team.mail(1, "bot-rex") });
+    let tasks = "@Ada check.\n\n---\n\n@Bo verify with @Ada.";
+    let mixed = format!("In progress.\n\n{tasks}\n\n___\n\nWhich option?");
     for _ in 0..3 {
-        team.rex_posts("In progress.\n\n@Ada @Bo check.", "p1", answer.clone())
-            .await;
+        team.rex_posts(&mixed, "p1", answer.clone()).await;
         // A delayed receipt can add a missing card to the same post. Replaying it is idempotent.
         answer["uiMessages"] = json!([ui::card("result")]);
     }
     let room = team.record();
     assert_eq!(room.messages.len(), 3);
-    assert_eq!(room.messages[1].text, "In progress.");
+    assert_eq!(room.messages[1].text, "In progress.\n\nWhich option?");
     assert!(room.messages[1].turns.is_empty());
     assert_eq!(room.messages[1].ui_messages, [ui::card("result")]);
     assert!(team.last().ui_messages.is_empty());
-    assert_eq!(team.last().text, "@Ada @Bo check.");
+    assert_eq!(team.last().text, tasks);
     assert_eq!(team.last().id, "p1");
     assert_eq!(team.asked_last(), ["Ada", "Bo"]);
     assert_eq!(team.turn_of(1).handed, 2);

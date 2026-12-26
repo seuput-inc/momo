@@ -62,50 +62,125 @@ fn ends_name(rest: &str) -> bool {
             .any(|particle| rest.strip_prefix(particle).is_some_and(word_ends))
 }
 
-/// Lowercase prose and the original byte offsets of its @ signs. Both quoting code and changing case can move them.
-fn spoken(text: &str) -> (String, Vec<usize>) {
+/// Fences and horizontal rules start with at least three marks, indented up to three spaces.
+fn marker(line: &str) -> Option<(char, usize, &str)> {
+    let plain = line.trim_start_matches(' ');
+    let mark = plain.chars().next()?;
+    if line.len() - plain.len() > 3 || !matches!(mark, '`' | '~' | '-' | '*' | '_') {
+        return None;
+    }
+    let rest = plain.trim_start_matches(mark);
+    let width = plain.len() - rest.len();
+    (width >= 3).then_some((mark, width, rest.trim()))
+}
+
+/// Blank code byte for byte so mentions and dividers can both use the original offsets.
+fn spoken(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut offsets = Vec::new();
-    let mut keep = |out: &mut String, prose: &str, start: usize| {
-        out.push_str(prose);
-        offsets.extend(prose.match_indices('@').map(|(at, _)| start + at));
-    };
+    let mut lines = text.split_inclusive('\n');
+    let mut at = 0;
+    while let Some(line) = lines.next() {
+        let start = at;
+        at += line.len();
+        let Some((mark @ ('`' | '~'), width, info)) = marker(line) else {
+            continue;
+        };
+        if mark == '`' && info.contains('`') {
+            continue;
+        }
+        inline_prose(&text[out.len()..start], &mut out);
+        for line in lines.by_ref() {
+            at += line.len();
+            if let Some((end, run, "")) = marker(line)
+                && end == mark
+                && run >= width
+            {
+                break;
+            }
+        }
+        out.extend(std::iter::repeat_n(' ', at - start));
+    }
+    inline_prose(&text[out.len()..], &mut out);
+    out
+}
+
+fn inline_prose(text: &str, out: &mut String) {
     let mut rest = text;
     while let Some(open) = rest.find('`') {
-        keep(&mut out, &rest[..open], text.len() - rest.len());
+        out.push_str(&rest[..open]);
         let ticks = rest[open..].len() - rest[open..].trim_start_matches('`').len();
         let body = &rest[open + ticks..];
         // A run of the same length closes it; without one the ticks are plain text.
         let mut from = 0;
         let close = loop {
             let Some(at) = body[from..].find('`').map(|at| at + from) else {
-                break None;
+                break 0;
             };
             let run = body[at..].len() - body[at..].trim_start_matches('`').len();
             if run == ticks {
-                break Some(at + run);
+                break at + run;
             }
             from = at + run;
         };
-        out.push(' ');
-        rest = &body[close.unwrap_or(0)..];
+        out.extend(std::iter::repeat_n(' ', ticks + close));
+        rest = &body[close..];
     }
-    keep(&mut out, rest, text.len() - rest.len());
-    (out.to_lowercase(), offsets)
+    out.push_str(rest);
+}
+
+/// A direct request and the owner's words on either side, as written in the reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Task<'a> {
+    pub lead: &'a str,
+    pub text: &'a str,
+    tail: &'a str,
+}
+
+impl<'a> Task<'a> {
+    fn new(text: &'a str, prose: &str, start: usize, last_call: usize) -> Self {
+        let mut task = Self {
+            lead: text[..start].trim_end(),
+            text: &text[start..],
+            tail: "",
+        };
+        // A rule between two calls belongs to the brief. Only the first one after the last
+        // real mention can return to the owner. Leave subsequent rules in the owner's text.
+        let mut at = last_call;
+        for line in text[last_call..].split_inclusive('\n') {
+            let next = at + line.len();
+            if matches!(marker(line), Some(('-' | '*' | '_', _, ""))) && &prose[at..next] == line {
+                let tail = text[next..].trim();
+                if !tail.is_empty() && !tail.starts_with('@') {
+                    task.text = text[start..at].trim_end();
+                    task.tail = tail;
+                }
+                break;
+            }
+            at = next;
+        }
+        task
+    }
+
+    pub fn owner_text(self) -> String {
+        match (self.lead, self.tail) {
+            ("", text) | (text, "") => text.to_owned(),
+            (lead, tail) => format!("{lead}\n\n{tail}"),
+        }
+    }
 }
 
 /// Who a post calls by `@`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Mentions {
+pub struct Mentions<'a> {
     /// `@all` / `@전체`.
     pub everyone: bool,
     /// The named members' places in the list, in that list's order.
     pub members: Vec<usize>,
-    /// Where a task addressed directly to a member starts, if the first call starts a paragraph.
-    pub task_start: Option<usize>,
+    /// Only the first call at a paragraph boundary can start a task.
+    pub task: Option<Task<'a>>,
 }
 
-impl Mentions {
+impl Mentions<'_> {
     pub fn any(&self) -> bool {
         self.everyone || !self.members.is_empty()
     }
@@ -113,15 +188,19 @@ impl Mentions {
 
 /// The members of `names` that `text` calls. At each `@` the longest name wins (`@Ada Lovelace` is not Ada), a member
 /// named like the everyone address is that member, and an `@` inside a word (an e-mail address) calls nobody.
-pub fn mentions(text: &str, names: &[&str]) -> Mentions {
-    let (prose, offsets) = spoken(text);
+pub fn mentions<'a>(text: &'a str, names: &[&str]) -> Mentions<'a> {
+    let plain = spoken(text);
+    // Changing case can move an @ sign. Pair it with its place in the original text.
+    let offsets = plain.match_indices('@').map(|(at, _)| at);
+    let prose = plain.to_lowercase();
     let lowered: Vec<String> = names
         .iter()
         .map(|name| name.trim().to_lowercase())
         .collect();
     let mut found = Mentions::default();
     let mut named = vec![false; names.len()];
-    let mut first = true;
+    let mut task_start = None;
+    let mut last_call = None;
     for ((at, _), original) in prose.match_indices('@').zip(offsets) {
         if prose[..at]
             .chars()
@@ -144,8 +223,7 @@ pub fn mentions(text: &str, names: &[&str]) -> Mentions {
         } else {
             continue;
         };
-        if first {
-            first = false;
+        if last_call.replace(original).is_none() {
             // An inline mention, a Korean particle or a bare name is too ambiguous to split a post.
             let before = &text[..original];
             let after = &rest[name.len()..];
@@ -154,13 +232,16 @@ pub fn mentions(text: &str, names: &[&str]) -> Mentions {
             let blank_line = before
                 .strip_suffix('\n')
                 .is_some_and(|s| s.trim_end_matches([' ', '\t', '\r']).ends_with('\n'));
-            if (before.is_empty() || blank_line)
+            if (before.trim().is_empty() || blank_line)
                 && task.starts_with(char::is_whitespace)
                 && !task.trim().is_empty()
             {
-                found.task_start = Some(original);
+                task_start = Some(original);
             }
         }
+    }
+    if let (Some(start), Some(last)) = (task_start, last_call) {
+        found.task = Some(Task::new(text, &plain, start, last));
     }
     found.members = (0..names.len()).filter(|&index| named[index]).collect();
     found
@@ -176,7 +257,7 @@ pub fn leader(mode: &str, ids: &[&str]) -> Option<usize> {
 
 /// The members (by place) an owner's post asks: exactly those it mentions, everyone on `@all`; with no mention, who
 /// the group's mode names (`all`, `mentions`: nobody, `bot:<id>`: its `leader`).
-pub fn repliers(mode: &str, ids: &[&str], called: &Mentions) -> Vec<usize> {
+pub fn repliers(mode: &str, ids: &[&str], called: &Mentions<'_>) -> Vec<usize> {
     if called.everyone {
         return (0..ids.len()).collect();
     }
@@ -218,7 +299,7 @@ impl Chain {
 pub fn handoffs(
     count: usize,
     author: Option<usize>,
-    called: &Mentions,
+    called: &Mentions<'_>,
     chain: &Chain,
 ) -> Vec<usize> {
     let named: Vec<usize> = if called.everyone {
@@ -303,7 +384,13 @@ mod tests {
 
     #[test]
     fn quoted_code_calls_nobody() {
-        for text in ["`@Ada`", "```\n@Ada @all\n```", "``a ` @Ada``"] {
+        for text in [
+            "`@Ada`",
+            "```\n@Ada @all\n```",
+            "``a ` @Ada``",
+            "~~~md\n@Ada @all",
+            "  ````md\n```\n@Ada @all\n````",
+        ] {
             assert!(!mentions(text, &["Ada"]).any(), "{text}");
         }
         assert_eq!(named("a ` stray tick @Ada", &["Ada"]), [0]);
@@ -311,13 +398,55 @@ mod tests {
     }
 
     #[test]
+    fn a_fenced_example_neither_calls_a_member_nor_ends_the_task() {
+        for fence in ["```", "~~~"] {
+            let example = format!("{fence}md\n\n@Bo example\n---\nexample only\n{fence}");
+            let lead = format!("İstanbul.\n\n{example}");
+            let task = format!("@Ada check this:\n\n{example}\n\nReport back.");
+            let tail = format!("Which one?\n\n{example}");
+            let text = format!("{lead}\n\n{task}\n\n---\n\n{tail}");
+            let found = mentions(&text, &["Ada", "Bo"]);
+            assert_eq!(found.members, [0], "{text}");
+            let parts = found.task.unwrap();
+            assert_eq!(parts.lead, lead);
+            assert_eq!(parts.text, task);
+            assert_eq!(parts.tail, tail);
+        }
+    }
+
+    #[test]
+    fn a_divider_between_calls_stays_with_both_tasks() {
+        let tasks = "@Ada check.\n\n---\n\n@Bo verify.";
+        let names = ["Ada", "Bo"];
+        assert_eq!(mentions(tasks, &names).task.unwrap().text, tasks);
+        for divider in ["---", "***", "___"] {
+            let text = format!(
+                "Progress.\n\n{tasks}\r\n\r\n  {divider}  \r\n\r\nPick one.\n\n---\n\nMore."
+            );
+            let found = mentions(&text, &names);
+            assert_eq!(found.members, [0, 1]);
+            let task = found.task.unwrap();
+            assert_eq!(task.text, tasks);
+            assert_eq!(task.owner_text(), "Progress.\n\nPick one.\n\n---\n\nMore.");
+        }
+    }
+
+    #[test]
+    fn a_task_alone_keeps_its_paragraphs_without_an_empty_owner_answer() {
+        let task =
+            "@Bo review both.\n\n1. Read this.\n2. Read that.\n\n- Send details.\n- Report back.";
+        for padding in ["", "  ", " \r\n\r\n", "\n\n  "] {
+            let text = format!("{padding}{task}");
+            let parts = mentions(&text, &["Bo"]).task.unwrap();
+            assert_eq!(parts.text, task);
+            assert!(parts.owner_text().is_empty());
+        }
+    }
+
+    #[test]
     fn only_a_first_call_addressed_at_a_paragraph_boundary_starts_a_task() {
         let names = ["Ada", "Ada Lovelace", "Bo", "에이다"];
-        let task = |text: &str| {
-            mentions(text, &names)
-                .task_start
-                .map(|at| text[at..].to_owned())
-        };
+        let task = |text: &str| mentions(text, &names).task.map(|task| task.text.to_owned());
         for call in [
             "@aDA Lovelace, check",
             "@Bo: check",
