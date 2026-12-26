@@ -195,8 +195,9 @@ describe("protocol 2 across host versions", () => {
 			messages: [
 				{ ...plain.messages[0], root: 1, attachments },
 				{ ...plain.messages[0], id: "m2", seq: 2, root: 1, author: "far", name: "Far", uiMessages },
+				{ ...plain.messages[0], id: "m3", seq: 3, author: "far", text: "A🍑B", uiMessages, uiOffsets: [3] },
 			],
-			lastSeq: 2,
+			lastSeq: 3,
 		};
 		const seed = {
 			protocol: 2,

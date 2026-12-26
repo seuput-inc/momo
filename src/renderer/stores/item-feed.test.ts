@@ -319,9 +319,14 @@ it("restores a paired group's card-only reply and replaces it once when its host
 	expect(rooms()).toEqual([{ ...room, device: "desk" }]);
 	version = "desk.2";
 	uiMessages[0].createSurface.components[0].url = "C:/finished.png";
+	room.messages[0] = { ...room.messages[0], text: "A\n\nB", uiOffsets: [1] };
 	restored.ensureBots();
 	await settleFeed();
 	expect(rooms()).toEqual([{ ...room, device: "desk" }]);
+	(await import("../lib/snapshot-cache")).snapshots().flush();
+	vi.resetModules();
+	const again = await import("./bots");
+	expect(again.useBotsStore.getState().state.rooms).toEqual([{ ...room, device: "desk" }]);
 });
 
 it("lists every computer's groups and sends a change to the one that keeps the group", async () => {

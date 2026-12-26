@@ -481,6 +481,7 @@ impl AgentControl {
         if done {
             turn.over = true;
             turn.pending_ui.clear();
+            turn.pending_layout = Default::default();
             turn.result = Some(result.clone());
             if let Some(outbox) = self.host.outbox() {
                 outbox.discard(mail);
@@ -576,12 +577,16 @@ impl AgentControl {
             && self.still_asked_in(&bot.id, chat, true)
         {
             let ui = match tab {
-                Some(tab) => self.room_ui(&tab, &known.mail, &known.pending_ui).await,
-                None => super::room_ui::RoomUi::saved(known.pending_ui.clone()),
+                Some(tab) => {
+                    self.room_ui(&tab, &known.mail, &known.pending_ui, &known.pending_layout)
+                        .await
+                }
+                None => super::room_ui::RoomUi::saved(
+                    known.pending_ui.clone(),
+                    known.pending_layout.clone(),
+                ),
             };
-            if !ui.messages.is_empty() {
-                result["uiMessages"] = Value::Array(ui.messages);
-            }
+            ui.put(&mut result);
         }
         result
     }
@@ -607,6 +612,7 @@ impl AgentControl {
             turn.stopped = true;
             turn.posts.clear();
             turn.pending_ui.clear();
+            turn.pending_layout = Default::default();
             across.save_asked();
         }
         if let Some(outbox) = self.host.outbox() {

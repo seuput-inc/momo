@@ -566,6 +566,59 @@ const surface = (components: unknown[], surfaceId = "report") => ({
 });
 
 describe("a bot's inline cards", () => {
+	const order = () => $$(".omp-room-text p, [data-a2ui-surface]").map(node => node.textContent);
+	const label = (text: string) => ({ id: "root", component: "Text", text });
+	const first = surface([label("First")], "one");
+	const second = surface([label("Second")], "two");
+
+	it("draws the text and cards in the order written, including UTF-16 offsets and a separate hand-off", async () => {
+		const message = {
+			...post(1, "ada", "한🍑\n\n중간\n\n끝"),
+			uiMessages: [first, second],
+			uiOffsets: [3, 7],
+		};
+		const task = post(2, "ada", "@Rex check\nline two\nline three", [turn("rex", "replied")]);
+		await draw(<BotRoom room={room({ messages: [message, task] })} />);
+		await flush();
+		expect(order().slice(0, 5)).toEqual(["한🍑", "First", "중간", "Second", "끝"]);
+		expect($$("[data-a2ui-surface]")).toHaveLength(2);
+		expect($('[data-bot-room-post="1"] [data-folded]')).toBeNull();
+		expect($('[data-bot-room-post="2"] [data-folded]')).not.toBeNull();
+	});
+
+	it("moves a surface to its last update, keeps all its data, and removes deleted surfaces only", async () => {
+		const message = {
+			...post(1, "ada", "A\n\nB\n\nC"),
+			uiMessages: [
+				first,
+				second,
+				{
+					version: "1.0",
+					updateComponents: { surfaceId: "one", components: [{ ...label(""), text: { "@path": "/value" } }] },
+				},
+				{ version: "1.0", updateDataModel: { surfaceId: "one", value: { value: "Updated" } } },
+			],
+			uiOffsets: [0, 1, 4, 4],
+		};
+		await draw(<BotRoom room={room({ messages: [message] })} />);
+		expect(order()).toEqual(["A", "Second", "B", "Updated", "C"]);
+		const deleted = {
+			...message,
+			uiMessages: [...message.uiMessages, { version: "1.0", deleteSurface: { surfaceId: "two" } }],
+			uiOffsets: [...message.uiOffsets, 7],
+		};
+		await draw(<BotRoom room={room({ messages: [deleted] })} />);
+		expect(order()).toEqual(["A", "B", "Updated", "C"]);
+	});
+
+	it("keeps the old text then cards fallback for absent or inconsistent positions", async () => {
+		for (const uiOffsets of [undefined, [1], [3, 1], [1, 10], [2, 3]]) {
+			const message = { ...post(1, "ada", "A🍑B"), uiMessages: [first, second], uiOffsets };
+			await draw(<BotRoom room={room({ messages: [message] })} />);
+			expect(order()).toEqual(["A🍑B", "First", "Second"]);
+		}
+	});
+
 	it("replays a card-only post and its updates once, independently of the next post and its hand-off", async () => {
 		const report = {
 			...post(1, "ada", ""),
@@ -631,7 +684,7 @@ describe("a bot's inline cards", () => {
 				{ id: "label", component: "Text", text: "Send report" },
 			]),
 		];
-		await draw(<BotRoom room={room({ messages: [{ ...post(1, "ada", "OK"), uiMessages }] })} />);
+		await draw(<BotRoom room={room({ messages: [{ ...post(1, "ada", "OK"), uiMessages, uiOffsets: [0] }] })} />);
 		const action = $("[data-a2ui-action]");
 		expect(action?.getAttribute("aria-disabled")).toBe("true");
 		await click(action);
@@ -832,7 +885,7 @@ describe("the files a bot writes of", () => {
 		const root = { id: "root", component: "Column", children: parts.map(part => part.id) };
 		const made = mixed(
 			[
-				{ ...post(1, "win", ""), uiMessages: [surface([root, ...parts])] },
+				{ ...post(1, "win", "Before\n\nAfter"), uiMessages: [surface([root, ...parts])], uiOffsets: [6] },
 				{ ...post(2, "ada", "OK"), uiMessages: [surface([{ id: "root", component: "Image", url: "here.png" }])] },
 			],
 			{ device: "group-host" },

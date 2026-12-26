@@ -467,6 +467,8 @@ export interface RoomMessage {
 	text: string;
 	/** The bot turn's accepted momo_ui messages, replayed in order within this post. */
 	uiMessages?: unknown[];
+	/** One UTF-16 offset in text per uiMessages entry. Older posts put all cards after the text. */
+	uiOffsets?: number[];
 	/** The files the owner attached. */
 	attachments?: RoomFile[];
 	/** The members it asked to reply. */

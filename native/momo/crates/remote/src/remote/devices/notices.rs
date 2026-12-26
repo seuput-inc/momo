@@ -44,7 +44,7 @@ pub const ITEMS_V2_CHANGED: &str = "host.bots.itemsV2Changed";
 /// The host asks whether this computer, an item's owner, grants its managed worker (`host.item.check`: `{ request,
 /// tab, check }`); main answers `host.item.verdict`.
 pub const ITEM_CHECK_EVENT: &str = "host.item.check";
-/// The host's bot posted in this computer's group (`{ room, bot, text, id, mailId?, said?, uiMessages? }`).
+/// The host's bot posted in this computer's group (`{ room, bot, text, id, mailId?, said?, uiMessages?, uiOffsets? }`).
 pub const BOTS_ROOM_EVENT: &str = "host.bots.roomPost";
 /// The same byte limit as one momo_ui call. The receiving service checks the catalog and references.
 pub const ROOM_UI_MAX_BYTES: usize = 256 * 1024;
@@ -176,6 +176,27 @@ fn item_check(data: &Value) -> Option<Value> {
     Some(json!({"request": request, "tab": tab, "check": checked}))
 }
 
+/// Validate optional card positions for a notice, a collected post or a group snapshot.
+/// Each envelope has one position in the original text. Never split a surrogate pair.
+pub fn room_ui_offsets(post: &Value) -> Option<Vec<usize>> {
+    let offsets = post["uiOffsets"].as_array()?;
+    if offsets.is_empty() || offsets.len() != post["uiMessages"].as_array()?.len() {
+        return None;
+    }
+    let mut chars = post["text"].as_str()?.chars();
+    let mut at = 0;
+    offsets
+        .iter()
+        .map(|value| {
+            let offset = usize::try_from(value.as_u64()?).ok()?;
+            while at < offset {
+                at += chars.next()?.len_utf16();
+            }
+            (at == offset).then_some(offset)
+        })
+        .collect()
+}
+
 /// `mailId` is the question it answers, `said` `elsewhere` or `unasked` that it answers none.
 /// Only a question's answer can carry cards. A bad card does not cost the post its text.
 fn room_post(data: &Value) -> Option<Value> {
@@ -202,6 +223,9 @@ fn room_post(data: &Value) -> Option<Value> {
     }
     if let Some(messages) = ui {
         post["uiMessages"] = messages.clone();
+        if let Some(offsets) = room_ui_offsets(data) {
+            post["uiOffsets"] = json!(offsets);
+        }
     }
     if let Some(said) = data.get("said") {
         post["said"] = (said == "elsewhere" || said == "unasked").then(|| said.clone())?;
@@ -987,6 +1011,27 @@ mod tests {
             let mut bad = post.clone();
             bad[key] = value;
             assert_eq!(notice(BOTS_ROOM_EVENT, &bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn room_positions_require_one_ordered_character_boundary_per_envelope() {
+        let mut post = json!({"room":"r","bot":"b","id":"p","mailId":"ask","text":"한🍑B",
+            "uiMessages":[{"x":1},{"x":2}], "uiOffsets":[1,3]});
+        assert_eq!(notice(BOTS_ROOM_EVENT, &post).unwrap().1, post);
+        for bad in [
+            json!(null),
+            json!([1]),
+            json!([3, 1]),
+            json!([1, 2]),
+            json!([0, 5]),
+            json!([0, "x"]),
+        ] {
+            post["uiOffsets"] = bad;
+            let kept = notice(BOTS_ROOM_EVENT, &post).unwrap().1;
+            assert!(kept.get("uiOffsets").is_none());
+            assert_eq!(kept["uiMessages"], post["uiMessages"]);
+            assert_eq!(kept["text"], post["text"]);
         }
     }
 
