@@ -183,6 +183,8 @@ export class ItemFeed {
 				old.stale !== row.stale ||
 				old.live !== row.live ||
 				old.workerDone !== row.workerDone ||
+				old.startup !== row.startup ||
+				old.reviewPassed !== row.reviewPassed ||
 				old.snoozedUntil !== row.snoozedUntil ||
 				old.closedAt !== row.closedAt ||
 				old.question?.id !== row.question?.id ||

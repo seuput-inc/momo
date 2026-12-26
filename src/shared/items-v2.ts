@@ -15,8 +15,11 @@ import {
 	type Item,
 	linkedWorkerIndex,
 	type RemoteBots,
+	reviewPassed,
+	WORKER_STARTS,
 } from "./bots";
 import { activityAt, othersLast } from "./item-activity";
+import { SpeedModeSchema } from "./orchestration-schema";
 import { APPROVAL_MODES } from "./tool-approval";
 
 const text = z.string();
@@ -136,8 +139,11 @@ const tokenMeter = {
 	tokensPerSecond: z.optional(z.number().check(z.nonnegative())),
 	estimatedRate: z.optional(z.boolean()),
 };
+const startup = z.optional(z.enum(WORKER_STARTS));
 const fields = {
 	usageTotal: tokenMeter.usageTotal,
+	startup,
+	reviewPassed: z.optional(z.literal(true)),
 	id: key,
 	bot: key,
 	number,
@@ -226,15 +232,15 @@ export type ListedBotsState = Omit<BotsState, "items" | "remote"> & {
 const isClosed = (row: { status: string }) => row.status === "done" || row.status === "canceled";
 const open = summary.check(z.refine(r => !isClosed(r)));
 const counts = z.record(key, z.object({ openCount: nat, closedTotal: nat, archiveRevision: nat }));
-const workerLive = z.object({
+const activity = {
 	...tokenMeter,
 	tool: optionalText,
 	detail: optionalText,
-	phase: optionalText,
 	model: optionalText,
-	progress: optionalText,
+	speed: z.optional(SpeedModeSchema),
 	elapsed: z.optional(nat),
-});
+};
+const workerLive = z.object({ ...activity, phase: optionalText, progress: optionalText });
 const worker = z.object({
 	session: text,
 	device: optionalText,
@@ -246,12 +252,14 @@ const worker = z.object({
 	worktree: z.optional(z.nullable(text)),
 	since: text,
 	state: z.enum(["working", "idle", "closed"]),
+	startup,
 	tabId: optionalText,
 	throwaway: z.optional(z.boolean()),
 	itemId: optionalText,
 	itemNumber: z.optional(number),
 	itemTitle: optionalText,
 	holdsItem: z.optional(z.literal(true)),
+	reviewer: z.optional(z.literal(true)),
 	live: z.optional(workerLive),
 });
 // One damaged link in a saved seed must not discard the bot or the whole launch cache.
@@ -411,21 +419,7 @@ const reply = {
 	}),
 	itemsLive: z.object({
 		...meta,
-		live: z.array(
-			z.object({
-				...tokenMeter,
-				/** The item in progress (its id). */
-				item: key,
-				/** The tool its worker's running turn calls now, else the last it called; absent before the first. */
-				tool: optionalText,
-				/** What that call works on, in a few words: its intent, command, file, pattern or address. */
-				detail: optionalText,
-				/** What the worker runs on: `provider/id`. */
-				model: optionalText,
-				/** How long its turn has run (ms, by its host's clock). */
-				elapsed: z.optional(nat),
-			}),
-		),
+		live: z.array(z.object({ ...activity, item: key })),
 	}),
 	botHome: z.object({
 		...meta,
@@ -528,7 +522,7 @@ function summarize({
 	events,
 	description: _description,
 	doneMeans: _doneMeans,
-	evidence: _evidence,
+	evidence,
 	closeNote: _closeNote,
 	...row
 }: LegacyItem): ItemSummary {
@@ -551,6 +545,7 @@ function summarize({
 		sessionLinks: links.filter(l => l.kind === "session").map(l => l.ref),
 		...(live ? { live: true as const } : {}),
 		...(workerDone ? { workerDone: true as const } : {}),
+		...(row.status === "working" && reviewPassed({ evidence }) && { reviewPassed: true as const }),
 		lastEvent,
 		othersLast: othersLast(events),
 	};

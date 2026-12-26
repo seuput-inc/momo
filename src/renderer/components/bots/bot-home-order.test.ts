@@ -20,6 +20,12 @@ describe("a bot Home's item order (#323)", () => {
 		).toEqual(["w", "p", "d", "x"]);
 	});
 
+	it("ranks setup with active work, queued opens with waits and approval with review", () => {
+		expect(homeItemRank("working", "starting")).toBe(homeItemRank("working", "running"));
+		expect(homeItemRank("planned", "queued")).toBe(homeItemRank("waiting"));
+		expect(homeItemRank("working", "merge")).toBe(homeItemRank("working", "review"));
+	});
+
 	it("lists running workers first, then other work in progress, then items under or awaiting review (#899)", () => {
 		const work: Record<string, HomeWork> = {
 			"316": "review",

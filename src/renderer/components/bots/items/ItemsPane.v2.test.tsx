@@ -162,9 +162,7 @@ it("keeps a reported worker in review on the paired list and detail until a sess
 	const mark = (where: string) =>
 		document.querySelector(`${where} [data-item-glyph]`)?.getAttribute("data-item-glyph");
 	expect(mark(row)).toBe("review");
-	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)?.textContent).toBe(
-		"Worker done · Pending review",
-	);
+	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)?.textContent).toBe("Pending review");
 	expect(itemsV2).not.toHaveBeenCalled();
 	await click('[data-bot-item-open="i"]');
 	const detail = '[data-bot-item-status="working"]';
@@ -181,7 +179,26 @@ it("keeps a reported worker in review on the paired list and detail until a sess
 	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)).toBeNull();
 });
 
-it("says a cross review on its item's row and page, then returns both to the merge it waits for (#762)", async () => {
+it.each([
+	["starting", "Preparing"],
+	["queued", "Queued"],
+	["merge", "Pending merge"],
+] as const)("shows %s on the paired list and item page", async (phase, label) => {
+	const startup = phase === "merge" ? undefined : phase;
+	remote.workers = [
+		{ session: "/worker", title: "Build", cwd: "/w/7", branch: "feature", since: at, state: "idle", startup },
+	];
+	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
+	item.reviewPassed = true;
+	item.startup = startup;
+	publish();
+	await mount();
+	expect(document.querySelector('[data-bot-item="7"] [data-worker-badge]')?.textContent).toBe(label);
+	await click('[data-bot-item-open="i"]');
+	expect(document.querySelector('[data-bot-item-status="working"] [data-worker-badge]')?.textContent).toBe(label);
+});
+
+it("shows a cross review on the row and page and waits for a verdict when the reviewer stops (#762)", async () => {
 	const build = {
 		session: "/worker",
 		title: "Build",
@@ -190,7 +207,14 @@ it("says a cross review on its item's row and page, then returns both to the mer
 		since: at,
 		state: "idle" as const,
 	};
-	const look = { session: "/look", title: "Cross review", cwd: "/w/7", branch: null, since: at };
+	const look = {
+		session: "/look",
+		title: "Cross review",
+		cwd: "/w/7",
+		branch: null,
+		since: at,
+		live: { model: "openai/gpt-5.4", speed: "fast" as const },
+	};
 	const review = async (state: "working" | "idle") => {
 		remote.workers = [build, { ...look, state }];
 		await mount();
@@ -204,14 +228,16 @@ it("says a cross review on its item's row and page, then returns both to the mer
 	];
 	const row = '[data-bot-item="7"]';
 	expect(said(row)).toEqual(["reviewing", "Reviewing"]);
+	expect(document.querySelector(`${row} [aria-label="Fast mode on"]`)).not.toBeNull();
 	await review("idle");
-	expect(said(row)).toEqual(["review", "Ready to review and merge"]);
+	expect(document.querySelector(`${row} [data-model-speed]`)).toBeNull();
+	expect(said(row)).toEqual(["review", "Pending review"]);
 	await review("working");
 	await click('[data-bot-item-open="i"]');
 	const page = '[data-bot-item-status="working"]';
 	expect(said(page)).toEqual(["reviewing", "Reviewing"]);
 	await review("idle");
-	expect(said(page)).toEqual(["review", "Ready to review and merge"]);
+	expect(said(page)).toEqual(["review", "Pending review"]);
 });
 
 it("uses the danger color for a failed session mark", () => {
@@ -243,7 +269,7 @@ it("distinguishes an idle branch from a completed item or failed session on its 
 		);
 	await show();
 	expect(document.querySelector('[data-bot-item-status] [data-item-glyph="review"]')).not.toBeNull();
-	expect(document.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("Ready to review and merge");
+	expect(document.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("Pending review");
 	expect(document.querySelector('[data-bot-item-link="session"] [data-item-glyph="failed"]')).not.toBeNull();
 	for (const status of ["done", "canceled"] as const) {
 		item = { ...item, status, closedAt: at };

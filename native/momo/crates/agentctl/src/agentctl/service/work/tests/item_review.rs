@@ -210,6 +210,36 @@ fn spawns(asked: &Asked) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_review_assignment_is_identified_even_when_it_owns_the_branch() {
+    let root = Scratch::new();
+    let (control, _, folder, bot, _) =
+        assigned_closing(&root, ClosesAt::default(), json!({ "model": "review" })).await;
+    show(
+        &control,
+        &world(
+            &folder,
+            json!({ "busy": true, "status": "running" }),
+            json!({}),
+        ),
+    );
+    let feed = control
+        .items_query_from(&json!({ "protocol": 2, "action": "itemsFeed" }))
+        .unwrap();
+    let board = home(&control, &bot).await;
+    for workers in [&feed["bots"][0]["workers"], &board["workers"]] {
+        let row = workers
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["session"] == WORK)
+            .unwrap();
+        assert_eq!(row["holdsItem"], true);
+        assert_eq!(row["reviewer"], true);
+        assert_eq!(row["state"], "working");
+    }
+}
+
+#[tokio::test]
 async fn a_review_joins_the_item_beside_the_finished_worker_that_holds_it() {
     let root = Scratch::new();
     let (control, asked, folder, bot, item) = assigned(&root).await;

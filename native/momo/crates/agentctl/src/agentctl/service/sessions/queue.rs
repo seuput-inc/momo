@@ -160,6 +160,29 @@ pub(in crate::agentctl::service) fn queued_items(bot: &str) -> HashSet<String> {
     ids
 }
 
+/// Live receipts cover the interval before a queued worker even has a tab.
+/// Once admitted the open itself takes precedence until its first prompt is sent.
+pub(in crate::agentctl::service) fn item_starts(
+    control: &AgentControl,
+) -> BTreeMap<String, &'static str> {
+    let mut starts: BTreeMap<_, _> = journal(control)
+        .relock()
+        .pending
+        .values()
+        .filter(|receipt| receipt.live)
+        .filter_map(|receipt| Some((receipt.item.clone()?, "queued")))
+        .collect();
+    starts.extend(
+        control
+            .mem()
+            .item_opens
+            .keys()
+            .cloned()
+            .map(|id| (id, "starting")),
+    );
+    starts
+}
+
 /// Board readiness is independent of the host's current worker budget.
 pub(in crate::agentctl::service) struct Planned {
     pub snoozed: bool,
@@ -551,6 +574,7 @@ impl AgentControl {
             })
             .collect();
         if !receipts.is_empty() {
+            let has_items = receipts.iter().any(|(_, receipt)| receipt.item.is_some());
             // Take this lock only after the budget has consulted the host.
             // A chat reading the journal can already hold the items lock.
             let mut book = ledger.relock();
@@ -559,6 +583,9 @@ impl AgentControl {
             drop(queue);
             book.save();
             drop(book);
+            if has_items {
+                self.items_v2_changed(true, true);
+            }
             if bot.is_some() {
                 self.schedule_bots_tick();
             }
@@ -898,6 +925,9 @@ impl AgentControl {
                 let mut book = ledger.relock();
                 book.pending.remove(&queued.ticket);
                 book.save();
+            }
+            if queued.receipt.item.is_some() {
+                self.items_v2_changed(true, true);
             }
             self.schedule_bots_tick();
         }

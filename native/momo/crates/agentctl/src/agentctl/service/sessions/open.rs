@@ -133,8 +133,10 @@ impl OpeningItem<'_> {
 
 impl Drop for OpeningItem<'_> {
     fn drop(&mut self) {
-        if let Some(flight) = self.control.mem().item_opens.remove(self.id) {
+        let flight = self.control.mem().item_opens.remove(self.id);
+        if let Some(flight) = flight {
             flight.settle(());
+            self.control.items_v2_changed(true, true);
         }
     }
 }
@@ -1220,6 +1222,9 @@ impl AgentControl {
         // so every other bot's Home (`open_home_chat`) and paired `homeChat` keeps answering. The assigning chat is
         // checked again under the lock once it returns.
         drop(assignment);
+        if opening_item.is_some() {
+            self.items_v2_changed(true, true);
+        }
         ptc::check_write(self)?;
         if retry_rollback
             && let (Some(open), Some(device)) = (&opening_item, paired_device.as_deref())

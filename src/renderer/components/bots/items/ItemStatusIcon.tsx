@@ -1,17 +1,22 @@
-/** Review and reviewing belong to an open item. They are display states only, never a stored status. */
+/** Worker phases are display states only. They never change an item's stored status. */
 import { useRef } from "react";
 import type { BotWorker, ItemStatus } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { useNearViewport } from "../../../hooks/use-near-viewport";
 import type { useT } from "../../../lib/i18n";
 import { Badge, StatusDot, useWindowVisible, WorkingArc } from "../../common";
-import { type ItemWorkers, itemLive, itemWork, NO_ITEM_WORKERS, workerMark } from "../bot-view";
+import type { HomeWork } from "../bot-home-order";
+import { type ItemWorkers, listedItemWork, NO_ITEM_WORKERS, workerMark, workTarget } from "../bot-view";
 import "./item-status.css";
 
-type Mark = ItemStatus | "review" | "reviewing" | "failed";
+type Phase = Exclude<HomeWork, "running">;
+type Mark = ItemStatus | Phase | "failed";
+
+const phaseGlyph = { starting: "working", queued: "waiting", merge: "review" } as const;
 
 /** The row supplies the accessible name. History, snoozed items and inactive work keep a still pose. */
 export function ItemStatusIcon({ status, live, muted }: { status: Mark; live?: boolean; muted?: boolean }) {
+	if (status === "starting" || status === "queued" || status === "merge") status = phaseGlyph[status];
 	if (
 		live &&
 		!muted &&
@@ -31,7 +36,7 @@ export function ItemStatusIcon({ status, live, muted }: { status: Mark; live?: b
 
 // As with the row's particle field, run loops only in the visible part of a visible window.
 // Static rows (in particular the entire archive) need no observers.
-function LiveMark({ status }: { status: Mark }) {
+function LiveMark({ status }: { status: keyof typeof shapes | "reviewing" }) {
 	const ref = useRef<HTMLSpanElement>(null);
 	const visible = useWindowVisible();
 	const near = useNearViewport(ref, { continuous: true, margin: "0px" });
@@ -97,7 +102,7 @@ const shapes = {
 	),
 };
 
-function Glyph({ status }: { status: Mark }) {
+function Glyph({ status }: { status: keyof typeof shapes | "reviewing" }) {
 	return (
 		<svg
 			aria-hidden
@@ -120,39 +125,56 @@ export function WorkerStatusIcon({ worker }: { worker: BotWorker }) {
 	return status ? <ItemStatusIcon live status={status} /> : <StatusDot decorative tone="neutral" />;
 }
 
-export function reviewName(merge: boolean, t: ReturnType<typeof useT>) {
-	return t(merge ? "bots.inspector.itemReview" : "bots.items.status.workerDone");
+const phaseNames = {
+	starting: "bots.inspector.itemStarting",
+	queued: "bots.inspector.itemQueued",
+	review: "bots.inspector.itemReview",
+	reviewing: "bots.inspector.itemReviewing",
+	merge: "bots.inspector.itemMerge",
+};
+
+export function workName(phase: Phase, t: ReturnType<typeof useT>) {
+	return t(phaseNames[phase]);
 }
 
-/** The grouped list and the detail view retain the item's own status. Only Working can show its review substates;
- * `badge` is the words of one. */
+/** Keep unknown states from older snapshots from surfacing as untranslated keys. */
+export function workerStateName(worker: BotWorker, t: ReturnType<typeof useT>) {
+	const phase = workerMark(worker);
+	if (phase === "starting" || phase === "queued" || phase === "reviewing") return workName(phase, t);
+	return worker.state === "working" || worker.state === "idle" || worker.state === "closed"
+		? t(`bots.workers.state.${worker.state}`)
+		: null;
+}
+
+/** The same worker supplies the list and detail with their glyph, badge and model. */
 export function itemIndicator(
 	item: ListedItem,
 	workers: ItemWorkers | undefined,
 	t: ReturnType<typeof useT>,
-): { status: Mark; live: boolean; label: string; badge?: string } {
+): { status: Mark; live: boolean; label: string; badge?: string; worker?: BotWorker } {
 	const found = workers ?? NO_ITEM_WORKERS;
-	const work = item.status === "working" ? itemWork(item, found, itemLive(item)) : undefined;
-	if (work === "review" || work === "reviewing") {
-		const label = work === "review" ? reviewName(!!found.worker?.branch, t) : t("bots.inspector.itemReviewing");
-		return { status: work, live: true, label, badge: label };
+	const work = listedItemWork(item, found);
+	const worker = work && workTarget(work, found);
+	if (work && work !== "running") {
+		const label = workName(work, t);
+		return { status: work, live: true, label, badge: label, worker };
 	}
 	return {
 		status: item.status,
+		worker,
 		live: item.status !== "working" || work === "running",
 		label: statusName(item.status, t),
 	};
 }
 
-export function ItemReviewBadge({ label }: { label: string }) {
+export function ItemWorkBadge({ label, status }: { label: string; status: Mark }) {
 	return (
 		<Badge
-			className="@min-[480px]/items:shrink-0"
-			data-bot-item-worker-done
+			data-worker-badge={status}
+			data-bot-item-worker-done={status === "review" || status === "reviewing" || status === "merge" || undefined}
 			size="xs"
 			variant="info"
 			title={label}
-			truncate
 		>
 			{label}
 		</Badge>

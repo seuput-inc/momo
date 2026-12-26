@@ -757,10 +757,9 @@ impl OmpLiveState {
             tool,
             phase: self.phase.map(str::to_owned),
             model: self.model.clone(),
-            complete: false,
-            total_tokens: 0,
             pending_tokens: self.output_rate.pending_tokens(),
             output_rate: self.output_rate.read(),
+            ..Default::default()
         }
     }
 }

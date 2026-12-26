@@ -2,7 +2,7 @@
 //! version chain contains a paired host's rows.
 
 use crate::relock::Relock;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
@@ -12,6 +12,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::js::{one_line, trim};
+use super::super::sessions::queue::item_starts;
 use super::super::state::{BackgroundTaskInfo, LiveWorkerInfo};
 use super::super::types::{
     ControlTab, DeviceState, Schedule, ScheduleEvent, ScheduleFrequency, ScheduleRun,
@@ -23,7 +24,9 @@ use super::bots::{BotView, collect_worker_items, new_id, validate_item_batch, wo
 use super::item_project::item_project;
 use super::items::{item_sessions, item_store_error, read_facts, session_state, work_tab};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
-use crate::agentctl::journal::items::{HistoryCursor, ItemRecord, Items, STATUSES, parse_iso};
+use crate::agentctl::journal::items::{
+    EvidenceSource, EvidenceStatus, HistoryCursor, ItemRecord, Items, STATUSES, parse_iso,
+};
 use crate::routines::sidebar_projects::listed;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
@@ -370,6 +373,7 @@ fn dynamic_stamp(state: &HostState, bots: &[BotRecord], rosters: u64) -> u64 {
             &tab.session_path,
             &tab.device,
             tab.busy,
+            tab.worker_startup(),
             session_state(tab),
             tab.title.as_str(),
             tab.worktree.as_ref().map(|w| (&w.branch, &w.path)),
@@ -464,6 +468,7 @@ fn decorate(
     state: &HostState,
     now: f64,
     detail: bool,
+    starts: &BTreeMap<String, &'static str>,
 ) -> f64 {
     if let Some(project) = item_project(item, bot, state, &listed()) {
         row["project"] = Value::String(project.name);
@@ -480,19 +485,41 @@ fn decorate(
     }
     let mut live = false;
     let mut any_session_done = false;
-    let (stale, limit) = read_facts(state, item, bot, |index, status| {
+    let (stale, limit, startup) = read_facts(state, item, bot, |index, status| {
         if detail {
             row["links"][index]["state"] = json!(status);
-        } else if matches!(status, "working" | "waiting") {
+        }
+        if matches!(status, "working" | "waiting") {
             live = true;
-            row["live"] = Value::Bool(true);
         } else if status == "done" {
             any_session_done = true;
         }
     });
+    if !detail && live {
+        row["live"] = Value::Bool(true);
+    }
+    let startup = startup.or_else(|| starts.get(&item.id).copied().filter(|_| !live));
+    if item.is_open()
+        && let Some(startup) = startup
+    {
+        row["startup"] = json!(startup);
+    }
+    // A review's last entry is its verdict. A later stale, unknown or failed
+    // verdict supersedes any earlier pass, including after a new assignment.
+    if item.status == "working"
+        && item
+            .evidence
+            .iter()
+            .rev()
+            .find(|row| row.source == EvidenceSource::Review)
+            .is_some_and(|row| row.status == EvidenceStatus::Passed)
+    {
+        row["reviewPassed"] = Value::Bool(true);
+    }
     if !detail
         && item.status == "working"
         && !live
+        && startup.is_none()
         && any_session_done
         && item
             .events
@@ -520,6 +547,7 @@ fn decorate_rows(
     bots: &[BotRecord],
     state: &HostState,
     now: f64,
+    starts: &BTreeMap<String, &'static str>,
 ) -> R<f64> {
     let mut expires = f64::INFINITY;
     for row in rows.as_array_mut().ok_or_else(invalid)? {
@@ -528,7 +556,7 @@ fn decorate_rows(
             .and_then(|id| items.get(id))
             .ok_or_else(invalid)?;
         let bot = bots.iter().find(|bot| bot.id == item.bot);
-        expires = expires.min(decorate(row, item, bot, state, now, false));
+        expires = expires.min(decorate(row, item, bot, state, now, false, starts));
     }
     Ok(expires)
 }
@@ -1078,6 +1106,11 @@ impl AgentControl {
         }
         let state = self.host.state();
         let now = self.now();
+        let starts = if matches!(query, Query::Detail { .. }) {
+            item_starts(self)
+        } else {
+            BTreeMap::new()
+        };
         let bots = self.bots();
         let items = self.items();
         let own = |id: &str| {
@@ -1101,6 +1134,7 @@ impl AgentControl {
                     std::slice::from_ref(bot),
                     &state,
                     now,
+                    &starts,
                 )?;
                 page
             }
@@ -1118,7 +1152,15 @@ impl AgentControl {
                     .as_str()
                     .and_then(|id| items.get(id))
                     .ok_or_else(invalid)?;
-                decorate(&mut detail["item"], item, Some(bot), &state, now, true);
+                decorate(
+                    &mut detail["item"],
+                    item,
+                    Some(bot),
+                    &state,
+                    now,
+                    true,
+                    &starts,
+                );
                 let mut evidence = item.evidence.clone();
                 drop(items);
                 drop(bots);
@@ -1159,6 +1201,7 @@ impl AgentControl {
         };
         // Before the bots' lock: the groups have their own.
         let rosters = self.rosters_stamp();
+        let starts = item_starts(self);
         let bots = self.bots();
         let stamp = dynamic_stamp(state, bots.all(), rosters);
         let mut items = self.items();
@@ -1174,7 +1217,7 @@ impl AgentControl {
         let mut answer = items.feed_rows(base);
         let seed = answer.get("open").is_some();
         let field = if seed { "open" } else { "set" };
-        let expiry = decorate_rows(&mut answer[field], &items, bots.all(), state, now)?;
+        let expiry = decorate_rows(&mut answer[field], &items, bots.all(), state, now, &starts)?;
         let worker_items = if seed {
             collect_worker_items(&items, bots.all(), &state.tabs)
         } else {
@@ -1223,7 +1266,7 @@ impl AgentControl {
             .tell("itemsV2Changed", &json!({"localOnly":true}));
     }
 
-    pub(super) fn items_v2_changed(&self, metadata: bool, bot_homes: bool) {
+    pub(in crate::agentctl::service) fn items_v2_changed(&self, metadata: bool, bot_homes: bool) {
         if metadata {
             let mut views = self.items_feed.relock();
             views.local.stamp = None;

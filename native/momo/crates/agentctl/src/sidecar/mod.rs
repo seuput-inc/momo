@@ -1023,6 +1023,7 @@ pub struct LaneLiveSnapshot {
     pub phase: Option<String>,
     /// Current model (`provider/id`).
     pub model: Option<String>,
+    pub speed: crate::agent::SpeedMode,
     /// A complete snapshot needs no further state or plan RPC.
     pub complete: bool,
     /// Committed session usage. Only this counter may be saved on an item link.

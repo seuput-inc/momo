@@ -13,6 +13,7 @@ import type { BotAppearance } from "./bot-avatar";
 import type { BotDecisionTrace } from "./bot-decision-trace";
 import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
+import type { SpeedMode } from "./orchestration";
 import type { ModelRolesResult } from "./rpc-types";
 import type { ScheduleEvent, ScheduleFrequency } from "./schedules";
 import type { HubSkill, SkillHubAnswer, SkillHubParams, SkillPreview } from "./skills-hub";
@@ -132,6 +133,8 @@ export interface BotWorkerLive {
 	phase?: string;
 	/** What the worker runs on: `provider/id`. */
 	model?: string;
+	/** Active serving tier, omitted for standard speed and by older hosts. */
+	speed?: SpeedMode;
 	/** Plan progress (`"done/total"`) from the worker's `todoPhases`. */
 	progress?: string;
 	/** How long its turn has run (ms, by its host's clock). */
@@ -140,6 +143,8 @@ export interface BotWorkerLive {
 
 /** Mirrors WorkerOrigin in agentctl/journal/bots.rs. */
 export const BOT_WORKER_ORIGINS = ["opened", "handed", "observed"] as const;
+export const WORKER_STARTS = ["starting", "queued"] as const;
+export type WorkerStartup = (typeof WORKER_STARTS)[number];
 
 /** One session linked to a bot's chat and what its tab does now. */
 export interface BotWorker {
@@ -159,6 +164,7 @@ export interface BotWorker {
 	/** When the bot was first seen with it (ISO). */
 	since: string;
 	state: "working" | "idle" | "closed";
+	startup?: WorkerStartup;
 	/** The tab holding it on the bot's host, while one does. */
 	tabId?: string;
 	/** The host opened this tab for a one-off lookup. Older hosts omit it. */
@@ -169,6 +175,8 @@ export interface BotWorker {
 	itemTitle?: string;
 	/** That item's reservation is this worker's: the item is its work, whoever else the item links. Absent from older hosts. */
 	holdsItem?: true;
+	/** The assignment itself is a review. */
+	reviewer?: true;
 	/** Live turn activity while running, populated by `botHome`. */
 	live?: BotWorkerLive;
 }
@@ -315,9 +323,16 @@ export interface ItemEvent {
 	state?: string;
 }
 
+/** Older hosts send review evidence only on full items. The last verdict supersedes earlier passes. */
+export function reviewPassed(item: { reviewPassed?: true; evidence?: ItemEvidence[] }): boolean {
+	return item.reviewPassed ?? item.evidence?.findLast(row => row.source === "review")?.status === "passed";
+}
+
 export interface Item {
 	/** Last recorded total across the item's linked worker sessions. */
 	usageTotal?: number;
+	startup?: WorkerStartup;
+	reviewPassed?: true;
 	id: string;
 	bot: string;
 	/** Per bot, from 1. */

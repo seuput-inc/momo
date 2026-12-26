@@ -8,9 +8,11 @@
 import { House, Settings2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Bot } from "../../../shared/bots";
+import { useBotHome } from "../../hooks/use-bot-home";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { refreshBots, useBotsStore } from "../../stores/bots";
+import { pageTabId, useShownPageTab } from "../../stores/page-tabs";
 import { toastError } from "../../stores/toast";
 import { Banner, Button, IconButton, Input, LinkButton } from "../common";
 import { BotActionsMenu, setBotPaused } from "./BotActionsMenu";
@@ -24,6 +26,7 @@ import { openBotHome } from "./bot-launch";
 import { type BotPageTab, botPageKey } from "./bot-page";
 import type { BotFacts } from "./bot-view";
 import { ItemsPane } from "./items/ItemsPane";
+import { useItemsUi } from "./items/item-store";
 
 export function BotPane({
 	bot,
@@ -143,24 +146,7 @@ export function BotPane({
 				onChange={onTab}
 			/>
 			<div className="flex min-h-0 flex-1 flex-col" role="tabpanel">
-				{tab === "items" && (
-					<ItemsPane
-						bots={[bot]}
-						group={false}
-						owner={botPageKey(bot.id, bot.device)}
-						beforeList={
-							<div className="flex flex-col gap-4 px-4 pt-4 empty:hidden">
-								<BotFirstScreen bot={bot} />
-								<NeedsYou bot={bot} />
-							</div>
-						}
-						afterList={
-							<div className="flex flex-col gap-4 p-4 empty:hidden">
-								<Workers bot={bot} />
-							</div>
-						}
-					/>
-				)}
+				{tab === "items" && <BotPageItems bot={bot} />}
 				{/* Items scrolls its own list; these two are as tall as they are, as in the side panel. */}
 				{tab !== "items" && (
 					<div className="min-h-0 flex-1 overflow-y-auto" data-bot-pane-scroll key={tab}>
@@ -173,5 +159,34 @@ export function BotPane({
 				)}
 			</div>
 		</div>
+	);
+}
+
+/** Read live models once for the visible list and its Workers section, including on a paired host. */
+function BotPageItems({ bot }: { bot: Bot }) {
+	const owner = botPageKey(bot.id, bot.device);
+	const visible = useShownPageTab() === pageTabId("bot", owner);
+	const inspecting = useItemsUi(s => Boolean(s.open[owner]));
+	const online = useBotsStore(s => s.hostLive(bot.device));
+	const running = bot.workers?.some(w => w.state === "working" && !w.startup) ?? false;
+	const home = useBotHome(bot, { online, active: visible && running && !inspecting, hasRunningWork: running });
+	const board = home.fresh && home.authoritative ? { ...bot, workers: [...home.workers] } : bot;
+	return (
+		<ItemsPane
+			bots={[board]}
+			group={false}
+			owner={owner}
+			beforeList={
+				<div className="flex flex-col gap-4 px-4 pt-4 empty:hidden">
+					<BotFirstScreen bot={bot} />
+					<NeedsYou bot={bot} />
+				</div>
+			}
+			afterList={
+				<div className="flex flex-col gap-4 p-4 empty:hidden">
+					<Workers bot={board} />
+				</div>
+			}
+		/>
 	);
 }

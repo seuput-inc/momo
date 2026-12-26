@@ -37,8 +37,9 @@ import {
 } from "../../common";
 import { botPageKey } from "../bot-page";
 import { type ItemWorkers, itemWorkerIndex } from "../bot-view";
+import { WorkerModel } from "../WorkerModel";
 import { ItemProjectMark } from "./ItemProjectMark";
-import { ItemReviewBadge, ItemStatusIcon, itemIndicator } from "./ItemStatusIcon";
+import { ItemStatusIcon, ItemWorkBadge, itemIndicator } from "./ItemStatusIcon";
 import { ArchiveReader, type ArchiveSlice } from "./item-archive";
 import {
 	filterItems,
@@ -415,8 +416,9 @@ function ItemRow({
 	const t = useT();
 	const closed = isClosed(item.status);
 	const snoozed = isSnoozed(item, now);
-	const { status, live, label, badge } = itemIndicator(item, workers, t);
-	const review = snoozed ? undefined : badge;
+	const { status, live, label, badge, worker } = itemIndicator(item, workers, t);
+	const phase = snoozed ? undefined : badge;
+	const activity = !snoozed && (status === "working" || status === "reviewing") ? worker?.live : undefined;
 	const toned = badge !== undefined || status === "working" || status === "needs_you";
 	const tone = toned && !muted ? status : undefined;
 	const tip =
@@ -431,7 +433,7 @@ function ItemRow({
 	return (
 		<div data-bot-item={item.number} role="listitem">
 			<ListRow
-				buttonProps={{ "data-bot-item-open": item.id, "aria-description": review ? undefined : label }}
+				buttonProps={{ "data-bot-item-open": item.id, "aria-description": phase ? undefined : label }}
 				className="min-h-8"
 				rowProps={{ "data-item-tone": tone }}
 				leading={
@@ -469,7 +471,7 @@ function ItemRow({
 							<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">#{item.number}</span>
 							<span className={cx("min-w-0 truncate", tone && "font-medium")}>{item.title}</span>
 						</span>
-						{(item.project || review) && (
+						{(item.project || phase || activity?.model) && (
 							<span className="flex min-w-0 max-w-full items-center gap-1.5">
 								{item.project && (
 									<Badge
@@ -482,7 +484,12 @@ function ItemRow({
 										{item.project}
 									</Badge>
 								)}
-								{review && <ItemReviewBadge label={review} />}
+								{phase && <ItemWorkBadge label={phase} status={status} />}
+								{activity?.model && (
+									<span className="max-w-40 min-w-0 text-sc-xs text-(--sc-text-secondary)">
+										<WorkerModel model={activity.model} speed={activity.speed} />
+									</span>
+								)}
 							</span>
 						)}
 					</span>

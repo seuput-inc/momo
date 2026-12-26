@@ -68,6 +68,37 @@ describe("protocol 2 across host versions", () => {
 		}
 	});
 
+	it("preserves serving speed and startup on paired replies without requiring them from old hosts", () => {
+		const home = { protocol: 2, action: "botHome", bot: bot.id } as const;
+		const compact = { ...home, action: "itemsLive" } as const;
+		const live = [{ item: "i1", model: "openai/gpt-5.4", speed: "fast" }];
+		const worker = { session: "a", title: "", cwd: "/w", branch: null, since: at, state: "working" };
+		const workers = [
+			worker,
+			{ ...worker, session: "b", startup: "starting", reviewer: true },
+			{ ...worker, session: "c", live: { speed: "ultrafast", model: "openai/gpt-5.4" } },
+		];
+		const reply = { ...projectLegacyItemsV2(home, old([])), live, workers };
+		expect(parseItemsV2Reply(home, reply)).toMatchObject({ live, workers });
+		expect(parseItemsV2Reply(compact, { protocol: 2, live }).live).toEqual(live);
+		expect(() => parseItemsV2Reply(home, { ...reply, live: [{ item: "i1", speed: "unknown" }] })).toThrow();
+	});
+
+	it("projects only the last valid approval from a legacy detail into a paired summary", () => {
+		const pass = { report: "one", source: "review", command: "APPROVE", status: "passed", generation: 1 };
+		const rows = [
+			{ ...item(1), evidence: [pass], status: "working" },
+			{ ...item(2), evidence: [pass, { ...pass, report: "two", status: "failed" }], status: "working" },
+			{ ...item(3), status: "planned", startup: "queued" },
+		];
+		const seed = parseItemsV2Reply(feed, projectLegacyItemsV2(feed, old(rows)));
+		if (seed.kind !== "seed") throw new Error("Expected seed");
+		expect(seed.open.find(row => row.id === "i1")?.reviewPassed).toBe(true);
+		expect(seed.open.find(row => row.id === "i2")?.reviewPassed).toBeUndefined();
+		expect(seed.open.find(row => row.id === "i3")?.startup).toBe("queued");
+		expect(seed.open.every(row => !("evidence" in row))).toBe(true);
+	});
+
 	it("restores observed worker links in a cached itemsFeed seed and botHome (#943)", () => {
 		const worker = { session: "old", title: "", cwd: "/w", branch: null, since: at, state: "idle" };
 		const workers = [

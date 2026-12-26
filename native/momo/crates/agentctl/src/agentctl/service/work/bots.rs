@@ -3043,6 +3043,7 @@ pub(super) struct WorkerItem {
     title: String,
     /// The item's reservation is this session's or tab's: the item is its work.
     held: bool,
+    review: bool,
 }
 
 /// A bot's linked sessions: for each computer (`None` is this one), the item each session or tab there is linked to.
@@ -3097,14 +3098,15 @@ pub(super) fn collect_worker_items(
                     let held = items
                         .get(&id)
                         .and_then(|item| item.work.as_ref())
-                        .is_some_and(|work| {
+                        .filter(|work| {
                             work.authorized() && work.device == device && work.names(&name)
                         });
                     let item = WorkerItem {
                         id,
                         number,
                         title,
-                        held,
+                        held: held.is_some(),
+                        review: held.is_some_and(|work| work.review),
                     };
                     (name, item)
                 });
@@ -3126,14 +3128,18 @@ pub(super) fn worker_json(
     item_links: Option<&WorkerItems>,
 ) -> Value {
     let tab = worker_tab(worker, tabs);
+    let startup = tab.and_then(ControlTab::worker_startup);
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
     value["state"] = json!(match tab {
         // A restored worker is already continuing before its first agent_start.
         // Calling it idle here invites a second dispatch while it is starting.
-        Some(tab) if tab.busy || tab.resuming => "working",
+        Some(tab) if tab.busy || tab.resuming || startup.is_some() => "working",
         Some(_) => "idle",
         None => "closed",
     });
+    if let Some(startup) = startup {
+        value["startup"] = json!(startup);
+    }
     if let Some(tab) = tab {
         value["tabId"] = json!(tab.tab_id);
         if let Some(reason) = &tab.cut_off {
@@ -3168,8 +3174,11 @@ pub(super) fn worker_json(
             value["itemId"] = json!(item.id);
             value["itemNumber"] = json!(item.number);
             value["itemTitle"] = json!(item.title);
-            if known().any(|one| one.id == item.id && one.held) {
+            if let Some(held) = known().find(|one| one.id == item.id && one.held) {
                 value["holdsItem"] = json!(true);
+                if held.review {
+                    value["reviewer"] = json!(true);
+                }
             }
         }
     }

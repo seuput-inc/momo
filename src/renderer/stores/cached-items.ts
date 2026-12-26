@@ -16,8 +16,10 @@ import {
 	ITEM_LINK_KINDS,
 	ITEM_LINK_STATES,
 	ITEM_STATUSES,
+	WORKER_STARTS,
 } from "../../shared/bots";
 import type { ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
+import { SPEED_MODES } from "../../shared/orchestration";
 import { APPROVAL_MODES } from "../../shared/tool-approval";
 
 type Check = (value: unknown) => boolean;
@@ -77,8 +79,11 @@ const question = shape({
 	recommended: maybeNat,
 	decisions: maybe(list(shape({ question: text, options: texts, recommended: maybeNat, multi: maybeFlag }))),
 });
+const startup = maybe(is(...WORKER_STARTS));
 const row: Fields = {
 	...usage,
+	startup,
+	reviewPassed: maybeTrue,
 	id: key,
 	bot: key,
 	number: positive,
@@ -123,12 +128,14 @@ const worker = shape({
 	worktree: maybe(orNull(text)),
 	since: text,
 	state: is("working", "idle", "closed"),
+	startup,
 	tabId: maybeText,
 	throwaway: maybeFlag,
 	itemId: maybeText,
 	itemNumber: maybe(positive),
 	itemTitle: maybeText,
 	holdsItem: maybeTrue,
+	reviewer: maybeTrue,
 	live: maybe(
 		shape({
 			...usage,
@@ -138,6 +145,7 @@ const worker = shape({
 			detail: maybeText,
 			phase: maybeText,
 			model: maybeText,
+			speed: maybe(is(...SPEED_MODES)),
 			progress: maybeText,
 			elapsed: maybeNat,
 		}),

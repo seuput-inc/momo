@@ -1,6 +1,5 @@
 /**
- * What bots have at hand as icons with counts: what needs the person, waits for its merge, is worked on, waits and is
- * planned. A bot's sidebar row reads its own, a group's row all of its members' together.
+ * A bot's sidebar row reads its own counts, a group's row all of its members' together.
  */
 import { type ReactNode, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -8,9 +7,9 @@ import type { Bot } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { listedBotItems, useBotsStore } from "../../stores/bots";
 import { botsLive, botWorkCounts } from "./bot-view";
-import { ItemStatusIcon, reviewName, statusName } from "./items/ItemStatusIcon";
+import { ItemStatusIcon, statusName, workName } from "./items/ItemStatusIcon";
 
-const WORK_ORDER = ["needs_you", "review", "working", "waiting", "planned"] as const;
+const WORK_ORDER = ["working", "needs_you", "review", "waiting", "planned"] as const;
 type Counts = Record<(typeof WORK_ORDER)[number], number>;
 
 export interface BotWork {
@@ -30,25 +29,29 @@ export function useBotWork(bots: readonly Bot[]): BotWork {
 	const items = useBotsStore(useShallow(s => bots.flatMap(bot => listedBotItems(s.state, bot.device, bot.id))));
 	return useMemo(() => {
 		const counts: Counts = { needs_you: 0, review: 0, working: 0, waiting: 0, planned: 0 };
-		let reviewOnly = 0;
+		const details = { starting: 0, queued: 0, reviewing: 0, merge: 0 };
 		for (const bot of bots) {
 			const own = items.filter(item => item.bot === bot.id && item.device === bot.device);
 			const work = botWorkCounts(own, bot.workers);
 			for (const status of WORK_ORDER) counts[status] += work.counts[status];
-			reviewOnly += work.reviewOnly;
+			for (const key of ["starting", "queued", "reviewing", "merge"] as const) details[key] += work.details[key];
 		}
 		const active = WORK_ORDER.filter(status => counts[status] > 0);
-		// One review glyph, with the two kinds of work distinguished in the description.
-		const label = active
-			.flatMap(status => {
-				if (status !== "review") return `${statusName(status, t)} ${counts[status]}`;
-				const merge = counts.review - reviewOnly;
-				const labels = [];
-				if (merge) labels.push(`${reviewName(true, t)} ${merge}`);
-				if (reviewOnly) labels.push(`${reviewName(false, t)} ${reviewOnly}`);
-				return labels;
-			})
-			.join(" · ");
+		// Keep one line at the sidebar's minimum width. Describe each phase under its own glyph.
+		const words: string[] = [];
+		function add(label: string, count: number) {
+			if (count) words.push(`${label} ${count}`);
+		}
+		add(t("bots.workers.state.working"), counts.working - details.starting);
+		add(workName("starting", t), details.starting);
+		add(statusName("needs_you", t), counts.needs_you);
+		add(workName("review", t), counts.review - details.reviewing - details.merge);
+		add(workName("reviewing", t), details.reviewing);
+		add(workName("merge", t), details.merge);
+		add(workName("queued", t), details.queued);
+		add(statusName("waiting", t), counts.waiting - details.queued);
+		add(statusName("planned", t), counts.planned);
+		const label = words.join(" · ");
 		return { counts, active, live: botsLive(bots, items), label };
 	}, [bots, items, t]);
 }

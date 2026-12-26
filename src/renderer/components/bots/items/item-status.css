@@ -5,13 +5,16 @@
 
 /* Each row keeps its hover, selected and focus surfaces. The narrow inset mark and wash
    use the same ink as the glyph and do not affect the width of the title or actions. */
-[data-item-tone^="review"], [data-item-glyph^="review"], [data-bot-item-worker-done] {
+[data-item-tone^="review"], [data-item-tone="merge"], [data-item-glyph^="review"], [data-bot-item-worker-done] {
 	--item-ink: var(--bot-review, var(--sc-info));
 	--particle-color: var(--bot-review, var(--sc-info));
 }
-[data-item-tone="working"], [data-item-glyph="working"] {
+[data-item-tone="working"], [data-item-glyph="working"], [data-item-tone="starting"], [data-worker-badge="starting"] {
 	--item-ink: var(--sc-working);
 	--particle-color: var(--sc-working);
+}
+[data-item-tone="queued"], [data-worker-badge="queued"] {
+	--item-ink: var(--sc-info);
 }
 [data-item-tone="needs_you"], [data-item-glyph="needs_you"] {
 	--item-ink: var(--sc-attention);
@@ -29,7 +32,7 @@
 	opacity: 0.75;
 	pointer-events: none;
 }
-[data-bot-item-worker-done] {
+[data-worker-badge] {
 	color: color-mix(in srgb, var(--item-ink) 65%, var(--sc-text));
 	/* Keep a single wash even on selected or hovered rows. */
 	background: color-mix(in srgb, var(--item-ink) 23%, var(--sc-surface-canvas));
