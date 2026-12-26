@@ -4525,7 +4525,7 @@ fn refuses_the_plans_a_context_cannot_run() {
     .unwrap();
     assert_eq!(
         arm.download.unwrap().sha256,
-        "0f21e681bd33e006e0348dfa1a2be6769efd77e3bfdb247320314facde23a46c"
+        "6f417e0941afd7fb2db81ffea2984bb77b8df23e595cb183bc38fb3b6d43e30e"
     );
     let quoted = plans::build_plan(
         "git",

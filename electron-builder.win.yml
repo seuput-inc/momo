@@ -12,7 +12,7 @@ directories:
 electronDist: resources/momo-tauri/win32-x64
 afterExtract: scripts/after-pack.cjs
 # Custom electronDist supplies the engine; this version labels the packager's runtime cache.
-electronVersion: 2.12.6
+electronVersion: 2.12.7
 # No native add-on is rebuilt: the app's dependencies are bundled into out/ and node_modules is not packed.
 npmRebuild: false
 # electron-builder validates an app entry even with a custom engine. Point it at the actual Tauri document.

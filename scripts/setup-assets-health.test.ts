@@ -28,7 +28,7 @@ const SHIPPED = Object.entries(agentDesktopPin.targets).map(([key, target]) => (
 
 const bytes = new TextEncoder().encode("PortableGit bytes");
 const sha = createHash("sha256").update(bytes).digest("hex");
-const asset: PinnedAsset = { label: "PortableGit 2.56.0.2 (x64)", url: "https://example.test/git.7z.exe", sha256: sha };
+const asset: PinnedAsset = { label: "PortableGit 2.56.1.2 (x64)", url: "https://example.test/git.7z.exe", sha256: sha };
 const noWait = async () => {};
 
 /** The mirrors started by a test (the core reads every address from one), closed after it. */
@@ -71,8 +71,8 @@ describe("pinnedAssets", () => {
 		const { assets, failures } = await pinnedAssets({ mirror: (await listings()).url });
 		expect(failures).toEqual([]);
 		expect(assets).toEqual([
-			{ label: "PortableGit 2.56.0.2 (x64)", url: PORTABLE_GIT.x64.url, sha256: PORTABLE_GIT.x64.sha256 },
-			{ label: "PortableGit 2.56.0.2 (arm64)", url: PORTABLE_GIT.arm64.url, sha256: PORTABLE_GIT.arm64.sha256 },
+			{ label: "PortableGit 2.56.1.2 (x64)", url: PORTABLE_GIT.x64.url, sha256: PORTABLE_GIT.x64.sha256 },
+			{ label: "PortableGit 2.56.1.2 (arm64)", url: PORTABLE_GIT.arm64.url, sha256: PORTABLE_GIT.arm64.sha256 },
 			{
 				label: "Node.js v24.11.0 (macOS arm64)",
 				url: "https://nodejs.org/dist/v24.11.0/node-v24.11.0-darwin-arm64.tar.gz",
@@ -123,8 +123,8 @@ describe("pinnedAssets", () => {
 			).url,
 		});
 		expect(assets.map(entry => entry.label)).toEqual([
-			"PortableGit 2.56.0.2 (x64)",
-			"PortableGit 2.56.0.2 (arm64)",
+			"PortableGit 2.56.1.2 (x64)",
+			"PortableGit 2.56.1.2 (arm64)",
 			...SHIPPED.map(entry => entry.label),
 		]);
 		expect(failures).toEqual([
@@ -177,7 +177,7 @@ describe("healthReport", () => {
 				[
 					{ asset, result: { ok: true, bytes: 10 } },
 					{
-						asset: { ...asset, label: "PortableGit 2.56.0.2 (arm64)" },
+						asset: { ...asset, label: "PortableGit 2.56.1.2 (arm64)" },
 						result: { ok: false, error: "answered 404" },
 					},
 				],
@@ -190,7 +190,7 @@ describe("healthReport", () => {
 				"",
 				"Machine setup downloads these assets at first launch. A broken download prevents installation.",
 				"",
-				"- PortableGit 2.56.0.2 (arm64): answered 404 (https://example.test/git.7z.exe)",
+				"- PortableGit 2.56.1.2 (arm64): answered 404 (https://example.test/git.7z.exe)",
 				"- GitHub CLI lookup (macOS arm64): GitHub lists no GitHub CLI release",
 				"",
 				"Run: https://github.com/o/r/actions/runs/1",

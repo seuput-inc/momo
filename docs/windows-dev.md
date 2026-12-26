@@ -5,9 +5,9 @@ Momo runs as a Tauri 2 desktop application using the system WebView2 runtime. Th
 ## Setup
 
 1. Install [Git for Windows](https://git-scm.com/download/win) with Git Bash for POSIX scripts. Enable Windows **Developer Mode** before cloning so Git and tests can create symbolic links. The repository's [attributes](../.gitattributes) keep source files at LF.
-2. Install [Bun](https://bun.sh) (CI pins 1.4.4) and Node.js. Put `bun`, `bunx` and `node` on PATH. Playwright workers use Node. On Node 24 use 24.16 or newer. [Global setup](../e2e/global-setup.ts) warns about intermittent worker exits with `0xC0000409` on earlier 24.x builds.
-3. Install [rustup](https://rustup.rs), Visual Studio Build Tools with Desktop development with C++ and a Windows SDK, and the WebView2 runtime. Use the `x86_64-pc-windows-msvc` toolchain. The [workspace pin](../native/momo/rust-toolchain.toml) selects Rust 1.100.0, rustfmt and Clippy.
-4. Install the stock omp agent for development and real-agent tests. Match [the version CI uses](../src/shared/omp-tested.json). For Momo v0.18.30 that is omp 19.6.0. The packaged app can install it during machine setup.
+2. Install [Bun](https://bun.sh) (CI pins 1.4.5) and Node.js. Put `bun`, `bunx` and `node` on PATH. Playwright workers use Node. On Node 24 use 24.16 or newer. [Global setup](../e2e/global-setup.ts) warns about intermittent worker exits with `0xC0000409` on earlier 24.x builds.
+3. Install [rustup](https://rustup.rs), Visual Studio Build Tools with Desktop development with C++ and a Windows SDK, and the WebView2 runtime. Use the `x86_64-pc-windows-msvc` toolchain. The [workspace pin](../native/momo/rust-toolchain.toml) selects Rust 1.100.1, rustfmt and Clippy.
+4. Install the stock omp agent for development and real-agent tests. Match [the version CI uses](../src/shared/omp-tested.json). The packaged app can install it during machine setup.
 
 In PowerShell, start a checkout with
 

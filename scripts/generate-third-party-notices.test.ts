@@ -32,36 +32,43 @@ function entries(section: string, text: string): number {
 }
 
 describe("the committed crate lists", () => {
+	// Exercise missing and unreferenced texts independently of which crates share a license in Cargo.lock.
+	const numbered = formatCrateList({
+		preamble: ["Test crate list"],
+		crates: [
+			{ entry: "first", texts: [1, 2] },
+			{ entry: "second", texts: [1, 3] },
+			{ entry: "third", texts: [1, 3] },
+		],
+		texts: ["Common license", "First notice", "Shared notice"],
+		unlicensed: [],
+	});
+
 	it("read back to the very files", () => {
 		for (const name of names) expect(formatCrateList(committedCrateList(name)), name).toBe(committed(name));
 	});
 
 	it("refuse a list that does not read back to the file", () => {
-		const file = committed("preview");
-		const last = file.lastIndexOf("\n[27]\n");
+		const last = numbered.lastIndexOf("\n[3]\n");
 		expect(last).toBeGreaterThan(0);
 		// The last text gone: a crate still names it.
-		expect(() => parseCrateList(`${file.slice(0, last)}\n`)).toThrow(/crate list/);
+		expect(() => parseCrateList(`${numbered.slice(0, last)}\n`)).toThrow(/crate list/);
 		// A crate naming a text the list lacks.
-		expect(file).toMatch(/ \[1,2\]\n/);
-		expect(() => parseCrateList(file.replace(/ \[1,2\]\n/, " [1,28]\n"))).toThrow(/crate list/);
+		expect(() => parseCrateList(numbered.replace(" [1,2]", " [1,2,4]"))).toThrow(/crate list/);
 	});
 
 	it("refuse a text number that is not one of the list's texts", () => {
 		// Numbers start at 1: a [0] would name no text at all.
-		expect(() => parseCrateList(committed("preview").replace(/ \[1,2\]\n/, " [0,1,2]\n"))).toThrow(/crate line/);
+		expect(() => parseCrateList(numbered.replace(" [1,2]", " [0,1,2]"))).toThrow(/crate line/);
 	});
 
 	it("refuse a text no crate ships, in the middle or at the end", () => {
-		const file = committed("preview");
-		// base64 alone ships [2]; windows-link and windows-sys alone ship [27], the last.
-		expect(file.match(/ \[(\d+,)*2(,\d+)*\]\n/g)).toEqual([" [1,2]\n"]);
-		expect(file.match(/ \[(\d+,)*27(,\d+)*\]\n/g)).toEqual([" [26,27]\n", " [26,27]\n"]);
-		expect(() => parseCrateList(file.replace(/ \[1,2\]\n/, " [1]\n"))).toThrow(/no crate ships text \[2\]/);
-		// Without a crate naming it, the last text would otherwise be read as the end of [26].
-		expect(() => parseCrateList(file.replaceAll(" [26,27]\n", " [26]\n"))).toThrow(/\[26\]/);
+		expect(parseCrateList(numbered.replace(" [1,3]", " [1]")).texts).toHaveLength(3);
+		expect(() => parseCrateList(numbered.replace(" [1,2]", " [1]"))).toThrow(/no crate ships text \[2\]/);
+		// Without a crate naming it, the last text would otherwise be read as the end of [2].
+		expect(() => parseCrateList(numbered.replaceAll(" [1,3]", " [1]"))).toThrow(/\[2\]/);
 		// The same for a numbered text after the last one.
-		expect(() => parseCrateList(`${file}\n[28]\n\nUnshipped text\n\n${THIN}\n`)).toThrow(/\[27\]/);
+		expect(() => parseCrateList(`${numbered}\n[4]\n\nUnshipped text\n\n${THIN}\n`)).toThrow(/\[3\]/);
 	});
 
 	it("refuse an unlicensed list that differs from the crates that ship no text", () => {
