@@ -589,6 +589,190 @@ async fn a_group_an_older_page_reads_still_names_its_limits() {
 }
 
 #[tokio::test]
+async fn a_room_reply_can_post_the_owners_answer_then_finish_with_the_task() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("How is the audit going?").await;
+    team.working(&["Ada"], 1).await;
+    let prompt = &team.questions("Ada")[0];
+    assert!(
+        prompt.contains("first use momo_room") && prompt.contains("without @names"),
+        "{prompt}"
+    );
+    let answer = "Two checks passed.\n\nOne remains.";
+    let task = "@Bo check the last one and report back.";
+    let post = json!({ "action": "post", "room": team.room, "text": answer });
+    let receipt = team.tool(&team.thread("Ada"), post).await;
+    assert!(
+        receipt.contains("start your final reply with @Name"),
+        "{receipt}"
+    );
+    assert_eq!(team.turns()[0], ["Ada:asked"]);
+    assert!(team.last().turns.is_empty());
+    assert!(team.questions("Bo").is_empty());
+
+    team.says("Ada", task).await;
+    let room = team.record();
+    assert_eq!(room.messages.len(), 3);
+    assert_eq!(team.turns()[0], ["Ada:replied"]);
+    assert_eq!(room.messages[0].turns[0].handed, 1);
+    let (owner, handoff) = (&room.messages[1], &room.messages[2]);
+    assert_eq!(owner.text, answer);
+    assert!(owner.turns.is_empty());
+    assert_eq!(handoff.text, task);
+    assert_eq!((owner.root, owner.hops), (1, 1));
+    assert_eq!((handoff.root, handoff.hops), (1, 1));
+    assert_eq!(team.asked_last(), ["Bo"]);
+    team.working(&["Bo"], 1).await;
+    team.settles().await;
+    assert_eq!(team.questions("Bo").len(), 1);
+    assert_eq!(team.record().messages.len(), 3);
+    team.says("Bo", "All done.").await;
+    team.working(&["Ada"], 2).await;
+    // Bo already heard from Ada in this chain. Neither the receipt nor another @Bo reopens it.
+    let post = json!({ "action": "post", "room": team.room, "text": "All three passed." });
+    let receipt = team.tool(&team.thread("Ada"), post).await;
+    assert!(!receipt.contains("@Name"), "{receipt}");
+    team.says("Ada", "@Bo check again.").await;
+    assert_eq!(team.last().text, "All three passed.");
+    assert_eq!(team.questions("Bo").len(), 1);
+    assert!(team.is_quiet());
+}
+
+#[tokio::test]
+async fn only_a_new_addressed_task_follows_a_tool_post() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    for (n, (post, last)) in [
+        ("Done.", "Done."),
+        ("Done.", "Posted. Ask @Bo later."),
+        ("Done.", "@Unknown thanks."),
+        ("Done.", "@Ada checking."),
+        ("Done.", "@Bo check.\nNO_REPLY"),
+        ("@Bo check.", "@Bo check."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        team.post("Progress?").await;
+        team.working(&["Ada"], n + 1).await;
+        let args = json!({ "action": "post", "room": team.room, "text": post });
+        team.tool(&team.thread("Ada"), args).await;
+        team.says("Ada", last).await;
+        assert_eq!(team.record().messages.len(), 2 * (n + 1), "{last}");
+        assert_eq!(team.last().text, post);
+        assert_eq!(team.turns()[2 * n], ["Ada:replied"]);
+    }
+    team.working(&["Bo"], 1).await;
+    team.says("Bo", "NO_REPLY").await;
+    assert_eq!(team.questions("Bo").len(), 1);
+    assert!(team.is_quiet());
+}
+
+#[tokio::test]
+async fn a_room_reply_with_a_trailing_task_is_two_posts_in_one_chain() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["스풋게임즈", "RNGAN"]).await;
+    let question = "진행 상황은?\n\n@스풋게임즈 확인해 주세요.";
+    team.post(question).await;
+    team.working(&["스풋게임즈"], 1).await;
+    let answer = "첫 점검을 마쳤습니다.\n\n세부 내용입니다.";
+    let task = "@RNGAN 남은 항목을 점검해 회신해 주세요.";
+    team.says("스풋게임즈", &format!("{answer}\n\n{task}"))
+        .await;
+    let room = team.record();
+    assert_eq!(room.messages.len(), 3);
+    assert_eq!(room.messages[0].text, question);
+    let (owner, handoff) = (&room.messages[1], &room.messages[2]);
+    assert_eq!(owner.text, answer);
+    assert!(owner.turns.is_empty());
+    assert_eq!(handoff.text, task);
+    assert_ne!(owner.id, handoff.id);
+    assert_eq!(owner.author, handoff.author);
+    assert_eq!((owner.root, owner.hops), (1, 1));
+    assert_eq!((handoff.root, handoff.hops), (1, 1));
+    assert_eq!(team.turns()[0], ["스풋게임즈:replied"]);
+    assert_eq!(team.asked_last(), ["RNGAN"]);
+    team.working(&["RNGAN"], 1).await;
+    let asked = &team.questions("RNGAN")[0];
+    assert!(asked.contains(&format!("스풋게임즈: {task}")), "{asked}");
+    team.says("RNGAN", "NO_REPLY").await;
+    assert!(team.is_quiet());
+}
+
+#[tokio::test]
+async fn a_bots_reply_to_a_bot_keeps_the_context_with_its_task() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    team.post("Can you check the report?").await;
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "@Bo check the report.").await;
+    team.working(&["Bo"], 1).await;
+    let task = "The report has two sections.\n\n@Cy check the second.";
+    team.says("Bo", task).await;
+    assert_eq!(team.record().messages.len(), 3);
+    assert_eq!(team.last().text, task);
+    assert_eq!(team.asked_last(), ["Cy"]);
+    team.working(&["Cy"], 1).await;
+    team.says("Cy", "NO_REPLY").await;
+    assert!(team.is_quiet());
+}
+
+#[tokio::test]
+async fn a_paired_leader_can_post_an_answer_then_a_task_in_the_same_turn() {
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (room, host) = (&three.mac, &three.mini);
+    room.post("Progress?").await;
+    let (chat, prompt) = three.asked("Rex").await;
+    assert!(prompt.contains("post twice in order"), "{prompt}");
+    host.change_chat(&chat, |chat| chat.busy = true);
+    let post = json!({ "action": "post", "room": room.room, "text": "Almost done." });
+    host.tool(&chat, post).await;
+    assert!(room.turn_of(1).open());
+    assert!(room.last().turns.is_empty());
+    host.answers(&chat, "@Uma finish the audit.").await;
+    let (_, prompt) = three.asked("Uma").await;
+    assert!(prompt.contains("Rex: @Uma finish the audit."), "{prompt}");
+    room.until("Rex replied", |team| team.turn_of(1).state == "replied")
+        .await;
+    assert_eq!(room.record().messages.len(), 3);
+    assert_eq!(room.asked_last(), ["Uma"]);
+    assert_eq!(room.turn_of(1).handed, 1);
+}
+
+#[tokio::test]
+async fn a_paired_members_mixed_post_is_split_once_even_on_retry() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.rex(&["Ada", "Bo", "Rex"]).await;
+    team.host_says(1, json!({ "over": false }));
+    team.post("@Rex status?").await;
+    team.until("Rex has the question", |team| team.turns_delivered())
+        .await;
+    let answer = json!({ "mailId": team.mail(1, "bot-rex") });
+    for _ in 0..2 {
+        team.rex_posts("In progress.\n\n@Ada @Bo check.", "p1", answer.clone())
+            .await;
+    }
+    let room = team.record();
+    assert_eq!(room.messages.len(), 3);
+    assert_eq!(room.messages[1].text, "In progress.");
+    assert!(room.messages[1].turns.is_empty());
+    assert_eq!(team.last().text, "@Ada @Bo check.");
+    assert_eq!(team.last().id, "p1");
+    assert_eq!(team.asked_last(), ["Ada", "Bo"]);
+    assert_eq!(team.turn_of(1).handed, 2);
+    assert!(team.turn_of(1).open());
+    team.host_says(1, json!({ "over": true, "state": "passed" }));
+    team.working(&["Ada", "Bo"], 1).await;
+    team.until("Rex replied", |team| team.turn_of(1).state == "replied")
+        .await;
+    assert_eq!(team.questions("Ada").len(), 1);
+    assert_eq!(team.questions("Bo").len(), 1);
+}
+
+#[tokio::test]
 async fn a_turns_own_posts_share_its_hand_offs_and_its_last_words_are_not_posted_twice() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo", "Cy", "Di"]).await;

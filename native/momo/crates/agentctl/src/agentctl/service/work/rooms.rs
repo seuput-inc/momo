@@ -7,7 +7,7 @@
 //!   `room_files.rs`) asks exactly the members it @mentions, everyone on `@all` / `@전체`, and with no mention who the
 //!   reply mode names (`rules::rooms`). They are asked together, each in its own chat for the room (`room_runs.rs`),
 //!   with the room's posts since that chat last read it (`CONTEXT_MAX` characters, the oldest dropped first).
-//! - A member's answer is its turn's last words; `momo_room {"action":"post"}` posts at any other time. A member it
+//! - A member can post its answer to the owner with `momo_room` and hand off in its final words. A member it
 //!   @mentions is asked next, once per caller after one owner post (`rules::rooms::Chain`), so bots never call each
 //!   other forever. One that asks nobody goes to the group's leader, whose own goes to the owner alone.
 //! - A member's question to the owner on one of its items goes to the group's leader first (`room_reviews.rs`).
@@ -25,7 +25,7 @@ use super::bots::new_id;
 use super::bots_share::AskedRoom;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
-use super::room_runs::{Said, asked_by, goes_on};
+use super::room_runs::{Said, asked_by, available_members, goes_on};
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{FILES_MAX, MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
@@ -141,8 +141,8 @@ fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
     }
     if leads(bot) && members.len() > 1 {
         lines.push(
-            "You lead: do your own part yourself, and give a part that fits another member's role to it by writing \
-             @its name and the task in your answer. A member's answer, and anything else it posts without an @name, \
+            "You lead: do your own part and send work that fits another member's role in a separate message \
+             starting with @Name. A member's answer, and anything else it posts without an @name, \
              comes to you by itself. What you post without an @name is for the owner and asks nobody."
                 .to_owned(),
         );
@@ -632,19 +632,12 @@ impl AgentControl {
                     (None, false) => Said::Unasked,
                 };
                 let handed = self.member_post(&room.id, &bot, text, None, said)?;
-                let leads = (said == Said::During)
-                    .then(|| self.report_waits(&room.id, &bot.id))
-                    .flatten();
                 Ok(match handed.len() {
                     0 if said == Said::Elsewhere => format!(
                         "Posted in {}. A post from another group's question asks nobody.",
                         room.name
                     ),
-                    0 if leads.is_some() => format!(
-                        "Posted in {}. {} leads and gets your last post once this turn ends.",
-                        room.name,
-                        leads.unwrap_or_default()
-                    ),
+                    0 if said == Said::During => self.room_receipt(&room, &bot),
                     0 => format!("Posted in {}.", room.name),
                     _ => format!(
                         "Posted in {}; asked {} to answer.",
@@ -661,14 +654,34 @@ impl AgentControl {
         }
     }
 
-    /// The name of the leader that gets what `bot` posted in the turn it still runs for the room.
-    fn report_waits(&self, room_id: &str, bot: &str) -> Option<String> {
-        let room = self.rooms().find(room_id).cloned()?;
-        let posted = room.open_turns(Some(bot)).any(|(_, turn)| turn.posted);
+    /// After an unaddressed post, say what goes to the leader and how to finish this turn without a duplicate.
+    fn room_receipt(&self, room: &RoomRecord, bot: &Member) -> String {
+        let mut receipt = format!("Posted in {}.", room.name);
+        let Some(room) = self.rooms().find(&room.id).cloned() else {
+            return receipt;
+        };
+        let Some((ask, turn)) = room.open_turns(Some(&bot.id)).find(|(_, turn)| turn.posted) else {
+            return receipt;
+        };
         let members = self.room_members_of(&room);
         let ids: Vec<&str> = members.iter().map(|member| member.id.as_str()).collect();
-        let lead = &members[leader(&room.reply_mode, &ids)?];
-        (posted && lead.id != bot).then(|| lead.name.clone())
+        if let Some(at) = leader(&room.reply_mode, &ids)
+            && members[at].id != bot.id
+        {
+            receipt.push_str(&format!(
+                " {} leads and gets your last post when the turn ends unless it asks another member.",
+                members[at].name
+            ));
+        }
+        if bot.device.is_none()
+            && turn.handed == 0
+            && !available_members(&room, ask.seq, bot, &members).is_empty()
+        {
+            receipt.push_str(
+                " To ask an available member, start your final reply with @Name and give only the task. Otherwise end with NO_REPLY."
+            );
+        }
+        receipt
     }
 
     /// Where a post of the chat `caller` comes from, a chat of paired host `device`'s bot that this computer holds and
