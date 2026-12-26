@@ -372,7 +372,9 @@ impl AgentControl {
         // custom path, a link, a replacement directory or a folder shared with another bot.
         let legacy = old.is_some()
             && bot.managed_folder.is_none()
-            && path.parent() != Some(root)
+            && path
+                .parent()
+                .is_some_and(|parent| parent != root && !same_directory(parent, root))
             && crate::paths::managed_bot_roots(root).iter().any(|base| {
                 crate::paths::real_bots_root(base).is_ok() && unmovable(base, &bot.folder).is_none()
             })

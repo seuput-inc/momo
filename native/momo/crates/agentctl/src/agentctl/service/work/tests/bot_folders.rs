@@ -273,6 +273,47 @@ async fn an_explicit_project_is_never_moved_or_deleted_even_if_inside_the_manage
 }
 
 #[tokio::test]
+async fn removing_a_nested_custom_bot_first_never_grants_ownership_of_its_project() {
+    for through_alias in [false, true] {
+        let root = Scratch::new();
+        let (control, _) = host(&root, json!([]));
+        let parent = control.create_bot("Ada", None, None).unwrap();
+        let project = Path::new(&parent.folder).join("chosen");
+        write(&project, "private.txt");
+        let alias = root.0.join("elsewhere");
+        let custom = if through_alias {
+            link(&project, &alias);
+            &alias
+        } else {
+            &project
+        };
+        let child = control.create_bot("Child", custom.to_str(), None).unwrap();
+        assert!(
+            confirm(&control, &child.id)
+                .await
+                .get("deleteFolder")
+                .is_none()
+        );
+        drop(control);
+
+        let (again, _) = host(&root, json!([]));
+        let (updated, _) = again.rename_bot(&parent, "Bea").await.unwrap();
+        assert_eq!(updated.folder, parent.folder);
+        assert!(
+            confirm(&again, &parent.id)
+                .await
+                .get("deleteFolder")
+                .is_none()
+        );
+        again.bots_tick().await;
+        assert_eq!(
+            fs::read_to_string(project.join("private.txt")).unwrap(),
+            "private.txt"
+        );
+    }
+}
+
+#[tokio::test]
 async fn deletion_cannot_be_replayed_on_a_replacement_or_a_shared_tree() {
     let root = Scratch::new();
     let (control, _) = host(&root, json!([]));

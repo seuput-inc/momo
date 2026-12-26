@@ -235,6 +235,10 @@ impl Folder {
             .folder_identity
             .as_ref()
             .is_some_and(|expected| *expected != folder.identity)
+            || Receipts::load(bots)
+                .ok()?
+                .protected
+                .contains(&folder.identity)
         {
             return None;
         }
@@ -410,14 +414,18 @@ impl AgentControl {
             }
             self.remove_bot_config(&bot.id)?;
             let folder = Folder::read(root, Path::new(&bot.folder)).or_else(|| {
-                // A chosen alias may point back inside this root. Resolving it can
-                // only add protection, never grant permission to delete the target.
+                // A custom folder (or an alias to it) can be *inside* another bot.
+                // Protect the entire managed child so deleting the custom registration
+                // first cannot grant permission to remove its contents later.
                 if delete.is_some() {
                     return None;
                 }
                 let real = Path::new(&bot.folder).canonicalize().ok()?;
-                (real.parent()? == root.canonicalize().ok()?)
-                    .then(|| Folder::read(root, &root.join(real.file_name()?)))?
+                let relative = real.strip_prefix(root.canonicalize().ok()?).ok()?;
+                let Component::Normal(child) = relative.components().next()? else {
+                    return None;
+                };
+                Folder::read(root, &root.join(child))
             });
             if let Some(folder) = folder {
                 let mut receipts = Receipts::load(&bots)?;
