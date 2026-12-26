@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.18.46] - 2026-12-26
+
+채팅에서 소리를 만들어 바로 듣고, 봇 그룹에서는 나에게 온 답과 봇끼리 주고받은 요청을 따로 볼 수 있습니다.
+
+- **소리 만들기** — OpenAI Sound를 쓸 수 있는 ChatGPT 구독 계정을 연결하면 어느 채팅에서나 효과음, 주변 소리, 배경 음악, 대사를 읽는 음성을 만들 수 있습니다. 결과는 WAV 파일로 저장하고 채팅에서 바로 재생합니다. 생성에 쓰는 계정이 바뀌어도 사용 기록이 남습니다.
+- **한눈에 보는 통계** — `통계`에서 모든 세션의 활동과 사용량을 모아 봅니다. 요청 수, 토큰, 비용을 전환하며 추이를 보고 자주 쓴 모델과 도구, 프로젝트별 비용을 확인하세요. 지금 연 대화의 통계와 컨텍스트는 `/context`나 `/session info`로 여는 `세션 정보`에 있습니다.
+- **이전 메시지** — 새 메시지를 보내거나 대화를 이어갈 때 보고 있던 이전 메시지가 사라지거나 스크롤 위치가 바뀌던 문제를 고쳤습니다.
+- **봇 그룹의 답변** — 봇이 다른 멤버에게 일을 맡겨도 나에게 쓴 답이 온전히 남습니다. Momo를 다시 열거나 연결이 돌아오면 중간에 끊긴 요청을 찾아 이어가고, 복구할 수 없으면 그룹에 알려 줍니다.
+- **답변 속 자료** — 봇 그룹에서도 표, 차트, 사진과 파일이 해당 답변에 붙어 있습니다. 연결된 컴퓨터에서 보낸 자료도 다시 열어 볼 수 있습니다. 채팅에 자료를 표시하는 도구의 이름은 `momo_ui`로 통일했고, 이전 대화의 카드도 그대로 열립니다.
+- **그룹에서 일하는 봇** — 메시지를 보낸 봇과 받는 봇의 얼굴이 한 줄에 함께 보입니다. 휴대폰에서는 입력창 위에서 그룹 전체의 할일을 열 수 있고, 버튼 하나로 메시지를 보내거나 답변을 멈출 수 있습니다.
+- **봇 폴더** — 봇 이름을 바꾸면 Momo가 만든 전용 폴더 이름도 바뀌고 대화, 루틴, 실행 설정이 함께 옮겨집니다. 봇을 삭제하기 전에 지워질 대화 수와 전용 폴더의 내용까지 영구 삭제되는지 확인할 수 있습니다. 연결된 컴퓨터에서도 직접 지정한 프로젝트와 공유 폴더는 남겨 둡니다.
+- **봇의 기억** — 결정을 바꾸면 봇이 관련된 예전 메모를 찾아 최신 내용을 우선합니다. 봇이 직접 고칠 수 없는 규칙과 충돌하면 어느 부분을 확인해야 하는지 알려 줍니다.
+- **작업과 계정 상태** — 워커의 모델 옆에 빠른 모드 표시가 붙고, 할일에서 준비 중, 검토 대기, 검토 중, 병합 대기를 구분할 수 있습니다. 설정의 계정 목록에서는 정상 상태 표시와 모델 수를 덜어내 다시 로그인해야 하는 계정이 더 잘 보입니다.
+- **디스크 정리** — 워크트리와 작업 기록을 남겨 두고 오래 쓰지 않은 빌드 결과만 정리할 수 있습니다. 봇은 시스템 임시 폴더에서 오래된 파일의 출처와 사용 여부를 확인한 뒤 더 이상 쓰지 않는 파일을 별도 질문 없이 정리할 수 있습니다.
+- **설치와 도구** — Windows 설치용 Git, Bun과 Rust 빌드 도구, 앱 라이브러리와 라이선스 고지를 갱신했습니다. 차트와 ZIP 파일을 다루는 중복 코드를 줄이고 메모리 명령줄 도움말을 보완했습니다.
+
+<!-- en -->
+
+You can now create and play sounds in chat, and bot groups show replies to you separately from requests between bots.
+
+- **Making sounds** — Connect a ChatGPT subscription with access to OpenAI Sound to create sound effects, ambience, background music and spoken lines in any chat. Momo saves each result as a WAV file you can play in the conversation. Usage history stays intact when Momo switches accounts.
+- **Stats at a glance** — `Stats` brings together activity and usage across all sessions. Switch between requests, tokens and cost to see trends, your most-used models and tools, and costs by project. For the current chat’s figures and context, open `Session info` with `/context` or `/session info`.
+- **Earlier messages** — Fixed earlier messages disappearing or the view jumping when you sent a new message or continued a chat.
+- **Bot group replies** — You get the full reply even when the bot also asks another member to do something. After a restart or a lost connection, Momo checks for interrupted requests and resumes them or lets the group know if it can’t.
+- **Cards in replies** — Tables, charts, pictures and files stay with the group reply they belong to. You can reopen material from connected computers too. The tool for showing cards in chat now goes by `momo_ui`. Cards in older conversations still work.
+- **Working in a group** — The sender and the bots they addressed appear together on one line with their pictures. On a phone, open the whole group’s items above the message box and use one button to send or stop.
+- **Bot folders** — Renaming a bot also renames its dedicated Momo folder and moves its chats, routines and launch settings with it. Before you delete a bot, Momo shows how many chats will be deleted and whether the folder and its contents will be permanently removed. Shared folders and projects you chose yourself stay in place, including on connected computers.
+- **Bot memory** — When you change a decision, the bot checks related notes and gives the latest decision priority. If a rule the bot can’t edit conflicts with it, the bot points out what needs your attention.
+- **Work and account status** — Workers show a speed icon next to their model when fast mode is on. You can tell when an item is being prepared, waiting for review, under review or waiting to merge. Account settings hide routine status badges and model counts so it’s easier to spot accounts that need a new sign-in.
+- **Disk cleanup** — Momo can reclaim unused build files while keeping the worktree and its history. Bots can clean up old system temporary files without asking once they’ve verified where the files came from and that they’re no longer in use.
+- **Setup and tools** — Updated the copy of Git installed on Windows, the Bun and Rust build tools, app libraries and license notices. We also reduced duplicate code for charts and ZIP files and improved the memory command-line help.
+
 ## [0.18.45] - 2026-12-26
 
 바꾸기 전과 후의 이미지를 채팅에서 겹쳐 비교할 수 있고, 휴대폰에서 Momo가 더 빨리 열립니다.
