@@ -171,7 +171,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 				device: deletedBot.device,
 				deleted: reply.deleted ?? [],
 			});
-			if (!deletedBot.device) useSidebarPrefs.getState().forgetWorkspace(deletedBot.folder);
+			if (!deletedBot.device && request.action === "delete" && request.expected.deleteFolder === deletedBot.folder)
+				useSidebarPrefs.getState().forgetWorkspace(deletedBot.folder);
 		}
 		// A lost follow-up read does not undo the owner's confirmed write; it is read again later.
 		// A new group is on the computer its reply names.
@@ -233,6 +234,41 @@ function publish() {
 	useBotsStore.setState({ state: indexed });
 }
 
+/** A closed tab has no status stream. Follow only paths confirmed by both snapshots of its own host. */
+function moveClosedBotTabs(previous: Bot[], current: Bot[], device: string | undefined) {
+	const { closedTabs } = useTabsStore.getState();
+	if (!closedTabs.length || !previous.length) return;
+	const options = sessionPathOptionsForDevice(device);
+	let changed = false;
+	const next = closedTabs.map(entry => {
+		if (entry.device !== device) return entry;
+		const old = previous.find(
+			bot =>
+				sameSessionPath(entry.cwd.normalize("NFC"), bot.folder.normalize("NFC"), options) &&
+				registeredBotPath(bot, entry.sessionPath, options),
+		);
+		const bot = old && current.find(candidate => candidate.id === old.id);
+		if (!bot || entry.cwd === bot.folder) return entry;
+		const sessionPath = registeredBotPath(bot, entry.sessionPath, options);
+		if (
+			!sessionPath ||
+			(sessionPath !== entry.sessionPath && (isNativeSessionId(sessionPath) || isNativeSessionId(entry.sessionPath)))
+		)
+			return entry;
+		const handle = entry.resumeHandle;
+		changed = true;
+		return {
+			...entry,
+			cwd: bot.folder,
+			sessionPath,
+			...(handle && typeof handle === "object" && "cwd" in handle
+				? { resumeHandle: { ...handle, cwd: bot.folder } }
+				: {}),
+		};
+	});
+	if (changed) useTabsStore.setState({ closedTabs: next });
+}
+
 function readFeed(device: string | null, force: boolean): Promise<void> {
 	const prior = reads.get(device);
 	if (prior) {
@@ -266,7 +302,9 @@ function readFeed(device: string | null, force: boolean): Promise<void> {
 					if (previous && incoming && previous[1] === incoming[1] && Number(previous[2]) > Number(incoming[2]))
 						return;
 					if (next.kind === "seed") {
+						const previousBots = feed.bots;
 						feed.seed(next, ++revision, true);
+						moveClosedBotTabs(previousBots, feed.bots, device ?? undefined);
 						if (device === null) {
 							mirrored = next.remote ?? [];
 							discover(false);

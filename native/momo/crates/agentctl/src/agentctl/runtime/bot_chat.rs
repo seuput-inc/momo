@@ -104,23 +104,15 @@ fn deleted_path(state: &HostState, path: &str) -> bool {
 /// Main resolves a tab's cwd before spawn. Accept Windows and macOS system spellings
 /// without following any user-controlled symlink or changing a journal path or stock ID.
 pub fn same_bot_cwd(left: &str, right: &str) -> bool {
-    fn system_spelling(path: &str) -> &str {
-        if cfg!(target_os = "macos")
-            && let Some(short) = path
-                .strip_prefix("/private")
-                .filter(|suffix| suffix.starts_with('/'))
-            && matches!(short.split('/').nth(1), Some("tmp" | "var" | "etc"))
-            && !short.split('/').any(|part| part == "..")
-        {
-            return short;
-        }
-        path
-    }
+    use crate::agentctl::bot_folder::system_spelling;
     if left == right {
         return true;
     }
     if left.starts_with('/') && !left.starts_with("//") {
-        return system_spelling(left) == system_spelling(right);
+        let left = system_spelling(left);
+        let right = system_spelling(right);
+        return left == right
+            || (cfg!(target_os = "macos") && crate::paths::nfc(left) == crate::paths::nfc(right));
     }
     if let Some(key) = windows_session_path(left) {
         return windows_session_path(right).as_ref() == Some(&key);

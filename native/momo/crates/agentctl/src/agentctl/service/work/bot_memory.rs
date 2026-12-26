@@ -1410,7 +1410,10 @@ impl AgentControl {
             let chats: Vec<&ControlTab> = state
                 .tabs
                 .iter()
-                .filter(|tab| tab.device.is_none() && tab.cwd == bot.folder)
+                .filter(|tab| {
+                    tab.device.is_none()
+                        && crate::agentctl::runtime::same_bot_cwd(&tab.cwd, &bot.folder)
+                })
                 .collect();
             if chats.iter().any(|tab| tab.busy) {
                 continue;
@@ -1569,6 +1572,14 @@ impl AgentControl {
         lines: &[String],
         at: f64,
     ) -> Option<String> {
+        let _lifecycle = self.bot_moves.try_read().ok()?;
+        if self
+            .bots()
+            .find(&bot.id)
+            .is_none_or(|now| now.folder != bot.folder || now.moving.is_some())
+        {
+            return None;
+        }
         let _queue = self.memory_queue.relock();
         let folder = Self::memory_folder(bot);
         let today = &crate::aimemory::value::iso(at.max(0.0) as u64)[..10];

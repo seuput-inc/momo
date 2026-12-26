@@ -127,6 +127,7 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
                 .await?;
         }
         "bots.hostedTabs"
+        | "bots.folderIdle"
         | "bots.closeHosted"
         | "bots.closeNative"
         | "bots.cleanupSession"

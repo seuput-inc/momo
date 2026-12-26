@@ -21,6 +21,25 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             .ok_or_else(changed)
     };
     match method {
+        "bots.folderIdle" => {
+            let folder = args["folder"].as_str().ok_or_else(changed)?;
+            let occupied = ctx.with(|pool| {
+                pool.entries.iter().any(|entry| {
+                    entry.device.is_none()
+                        && !entry.hosted_view
+                        && entry
+                            .cwd
+                            .as_deref()
+                            .is_some_and(|cwd| bot_folder::inside(cwd, folder))
+                })
+            });
+            if occupied {
+                return Err(Fault::new(
+                    "bot_folder",
+                    "A chat still uses the bot folder.",
+                ));
+            }
+        }
         // Paired computers' own tabs live in this pool under HOST. A viewer
         // of an ordinary window's session must never create a second row.
         "bots.hostedTabs" => {

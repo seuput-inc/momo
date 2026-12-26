@@ -23,6 +23,23 @@ pub(super) fn sql(error: rusqlite::Error) -> io::Error {
     io::Error::new(kind, error)
 }
 
+/// A paired worker can have the same address on another computer. Only local
+/// destinations and the local origin of each held message follow this session.
+fn addresses(row: &ItemRecord, session: &str) -> bool {
+    row.session == session
+        || row
+            .links
+            .iter()
+            .any(|link| link.kind == "session" && link.target == session)
+        || row.work.as_ref().is_some_and(|work| {
+            work.requested_by == session
+                || (work.device.is_none() && work.session.as_deref() == Some(session))
+        })
+        || row.mail.values().any(|mail| {
+            mail.sender == session || (mail.device.is_none() && mail.session == session)
+        })
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -292,6 +309,32 @@ impl Items {
         Ok(())
     }
 
+    fn queued_for(&self, session: &str) -> io::Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM item_mail WHERE session=?1)",
+                [session],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    /// A backend switch is already final when it notifies consumers. A folder move
+    /// can still be reversed if a consumer couldn't persist the new address.
+    pub(crate) fn still_addresses(&self, session: &str) -> io::Result<bool> {
+        if self.items.iter().any(|row| addresses(row, session)) || self.queued_for(session)? {
+            return Ok(true);
+        }
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM question_history
+             WHERE json_extract(entry_json,'$.session')=?1)",
+                [session],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
     /// A provider may confirm a provisional id or receive a model handoff. Only rows bound to that exact
     /// host-assigned identity move. Unrelated workers and devices keep their own routing.
     /// Returns whether any item changed.
@@ -299,20 +342,10 @@ impl Items {
         let mut changes: Vec<_> = self
             .items
             .iter()
-            .filter(|row| {
-                row.session == old
-                    || row
-                        .links
-                        .iter()
-                        .any(|link| link.kind == "session" && link.target == old)
-                    || row.work.as_ref().is_some_and(|w| {
-                        w.requested_by == old
-                            || (w.device.is_none() && w.session.as_deref() == Some(old))
-                    })
-            })
+            .filter(|row| addresses(row, old))
             .cloned()
             .collect();
-        if changes.is_empty() || old == new {
+        if old == new || (changes.is_empty() && !self.queued_for(old).map_err(|e| e.to_string())?) {
             return Ok(false);
         }
         if self.file.is_none() {

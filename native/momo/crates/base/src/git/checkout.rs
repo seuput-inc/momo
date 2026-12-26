@@ -4,11 +4,10 @@
 use std::collections::HashSet;
 use std::pin::Pin;
 
-use icu_normalizer::ComposingNormalizerBorrowed;
-
 use super::read::native;
 use super::run::Git;
 use crate::fs::order::js_trim;
+use crate::paths::nfc;
 use crate::run::Opts;
 use crate::server::Fault;
 
@@ -25,12 +24,6 @@ fn is_sep(c: char) -> bool {
 
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
-}
-
-fn nfc(text: &str) -> String {
-    ComposingNormalizerBorrowed::new_nfc()
-        .normalize(text)
-        .into_owned()
 }
 
 /// node's `path.normalize` for the paths here (relative, or rooted; a Windows drive prefix kept as it is).

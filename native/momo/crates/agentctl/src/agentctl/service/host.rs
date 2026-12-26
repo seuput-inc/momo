@@ -1492,17 +1492,12 @@ impl Host {
         .await
     }
 
-    /// `bots.release(folder)`: before a bot's folder moves, main stops the omp of every tab of this computer in
-    /// `folder` and answers once each has exited (Windows refuses to rename a folder a process runs in);
-    /// `relocate_bot` starts them again in the new folder.
+    /// Stop a folder's backends and await their exit. The host restarts them only after commit.
     pub async fn release_folder(&self, folder: &str) -> R<()> {
         self.ask("bots.release", json!({ "folder": folder })).await
     }
 
-    /// `bots.relocate(from, to, sessions)`: a bot's folder moved from `from` to `to`; main moves each of its chats'
-    /// `sessions` into `to` (an open chat, stopped by `release_folder`, starts again on its moved file there) and
-    /// answers each session's file now, by its file before. A session it cannot move yet is refused, and the whole
-    /// call with it, to be asked again.
+    /// Move stock sessions and native journal headers, returning the committed path for each chat.
     pub async fn relocate_bot(
         &self,
         from: &str,
@@ -1517,10 +1512,10 @@ impl Host {
         .await
     }
 
-    pub async fn restore_bot_session(&self, session: &str, cwd: &str) -> R<String> {
+    pub async fn restore_bot_session(&self, session: &str, from: &str, cwd: &str) -> R<String> {
         self.ask(
             "bots.restoreSession",
-            json!({ "session": session, "cwd": cwd }),
+            json!({ "session": session, "from":from, "cwd": cwd }),
         )
         .await
     }

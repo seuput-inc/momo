@@ -198,6 +198,9 @@ fn curate(memory: &str, stamp: &str, today: &str, budget: usize) -> Option<TidyP
 
 impl AgentControl {
     pub(crate) fn memory_tool(&self, caller: &ControlTab, action: MemoryAction) -> R<String> {
+        let Ok(_lifecycle) = self.bot_moves.try_read() else {
+            return fail("Bot folders are being updated. Try again.");
+        };
         let folder = Path::new(&caller.cwd);
         if caller.device.is_some() || !folder.is_absolute() || !real_bot_folder(folder) {
             return fail("Memory requires a local session folder.");

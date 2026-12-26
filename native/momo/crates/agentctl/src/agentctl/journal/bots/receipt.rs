@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 
 use serde::{Deserialize, Serialize};
 
-use super::{BotRecord, Bots};
+use super::Bots;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreationReceipt {
@@ -18,17 +18,6 @@ impl Bots {
             return Err("The bot registry is not available.".into());
         }
         self.save_checked()
-    }
-
-    pub fn add_peer(&mut self, bot: BotRecord) -> Result<(), String> {
-        self.bots.push(bot);
-        if let Err(error) = self.save_peer() {
-            self.bots.pop();
-            // Replace a deferred disk-full write with the state the caller actually accepted.
-            self.save();
-            return Err(error);
-        }
-        Ok(())
     }
 
     /// For settling a completed create whose answer was lost. A read error is never a negative receipt.

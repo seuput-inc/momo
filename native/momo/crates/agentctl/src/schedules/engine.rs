@@ -7,7 +7,7 @@
 //! Schedules and runs are held as the JSON they were written as, key order included, so a journal reads back what it
 //! held and writes it the way `JSON.stringify` did; the rules read the members they name.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
@@ -383,6 +383,8 @@ pub struct Engine {
     next: HashMap<String, i64>,
     /// Running starts by schedule id.
     active: HashMap<String, Active>,
+    /// Transient. Keep due times and the owner's enabled state through a bot folder operation.
+    pub(super) moving: HashSet<String>,
     /// Events that came while a routine ran, by schedule id: one more run starts with them when it ends.
     pending: HashMap<String, Vec<String>>,
     /// Event runs in a row each asked for while the one before ran, by schedule id (the loop guard).
@@ -623,6 +625,7 @@ impl Engine {
             runs: Vec::new(),
             next: HashMap::new(),
             active: HashMap::new(),
+            moving: HashSet::new(),
             pending: HashMap::new(),
             chain: HashMap::new(),
             held: HashMap::new(),
@@ -718,6 +721,10 @@ impl Engine {
     fn enabled(&self, at: usize) -> bool {
         !self.schedules[at].contains_key("peerBotRequester")
             && rules::truthy(self.schedules[at].get("enabled"))
+    }
+
+    pub(super) fn busy_for_move(&self, id: &str) -> bool {
+        self.active.contains_key(id) || self.verifying.contains_key(id)
     }
 
     /// The paired device a schedule's starts are charged to, when main charges.
@@ -1140,6 +1147,7 @@ impl Engine {
     fn routine(&self, id: &str) -> Option<usize> {
         let at = self.find(id)?;
         (kind_of(&self.schedules[at]) == Some("event")
+            && !self.moving.contains(id)
             && self.enabled(at)
             && !self.paused
             && !self.closed
@@ -1833,6 +1841,9 @@ impl Engine {
             Some("runNow") => {
                 let at = named(self)?;
                 let id = id_of(&self.schedules[at]).to_owned();
+                if self.moving.contains(&id) {
+                    return Err(fault("The bot's folder is changing."));
+                }
                 if self.active.contains_key(&id) {
                     return Err(fault("This schedule is already running"));
                 }
@@ -2594,6 +2605,9 @@ impl Engine {
             let Some(at) = self.find(&id) else {
                 continue;
             };
+            if self.moving.contains(&id) {
+                continue;
+            }
             match self.active.get(&id) {
                 // Its charge is still being asked: this start is the one waiting.
                 Some(Active { run: None, .. }) => continue,
@@ -2703,6 +2717,7 @@ impl Engine {
         if self.paused
             || self.closed
             || !self.enabled(at)
+            || self.moving.contains(id)
             || self.schedules[at].contains_key("fired")
             || self.active.contains_key(id)
         {

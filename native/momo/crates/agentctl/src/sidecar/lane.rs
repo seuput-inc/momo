@@ -7233,6 +7233,11 @@ impl Lane {
         let cwd = cwd.filter(|cwd| !pinned && !cwd.is_empty());
         let moved = cwd.is_some();
         if let Some(cwd) = cwd {
+            if let Some(handle) = &mut self.agent.resume_handle
+                && resume_session_path.as_deref() == Some(&handle.native_id)
+            {
+                handle.cwd = Some(cwd.clone().into());
+            }
             self.cwd = cwd;
         }
         let path = resume_session_path.or_else(|| {

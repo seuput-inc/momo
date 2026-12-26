@@ -18,7 +18,7 @@ mod catalog;
 mod catalog_watch;
 mod command;
 pub(crate) mod transcript;
-pub use catalog::{AgentPageJournal, journal_ref};
+pub use catalog::{AgentPageJournal, journal_ref, move_bot_journal};
 pub(crate) use catalog::{
     agent_journal_hidden, bot_chat_header_matches, bot_chat_journals, bot_journal_resume,
     delete_journal_id_with_aliases, enabled_accounts, previous_pending_id, transcript_file,

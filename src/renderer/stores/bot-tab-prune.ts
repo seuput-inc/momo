@@ -5,8 +5,9 @@
  * stays open. Loaded on demand only when a bot deletion completes so it stays off the first-screen JS budget.
  */
 import type { BotDeletedSession } from "../../shared/bots";
-import { sameSessionPath, sessionPathOptionsForPlatform } from "../../shared/session-path-match";
+import { sameSessionPath } from "../../shared/session-path-match";
 import { removeTranscriptSnapshots } from "../lib/transcript-snapshot";
+import { sessionPathOptionsForDevice } from "./remote";
 import type { ClosedTab, SessionTab, TabsStore } from "./tabs";
 
 export interface DeletedBotPruneTarget {
@@ -23,14 +24,15 @@ export async function pruneDeletedBotTabs(
 	bot: DeletedBotPruneTarget,
 ): Promise<void> {
 	if (bot.deleted.length === 0) return;
-	const pathOptions = sessionPathOptionsForPlatform();
 	// A tab with a session file counts by that file only: one that held a deleted chat and switched to another session
 	// is not the deleted chat (a tab-only chat, by the tab id core named, has no file yet).
 	const confirmed = (entry: { id?: string; device?: string; sessionPath?: string }): boolean =>
 		bot.deleted.some(
 			item =>
 				(item.device ?? bot.device) === entry.device &&
-				(entry.sessionPath ? sameSessionPath(item.path, entry.sessionPath, pathOptions) : item.path === entry.id),
+				(entry.sessionPath
+					? sameSessionPath(item.path, entry.sessionPath, sessionPathOptionsForDevice(entry.device))
+					: item.path === entry.id),
 		);
 	// The host names these as deleted for good, by whichever computer asked.
 	for (const item of bot.deleted) removeTranscriptSnapshots([item.path], item.device ?? bot.device);

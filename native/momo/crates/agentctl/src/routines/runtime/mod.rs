@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::{mpsc, watch as signal};
+use tokio::sync::{mpsc, oneshot, watch as signal};
 
 use crate::schedules::triggers::Context;
 use crate::server::Scope;
@@ -87,12 +87,19 @@ impl Timing {
 
 pub struct Poll {
     scope: Scope,
+    stopped: Option<oneshot::Receiver<()>>,
     ended: Option<signal::Sender<u64>>,
     /// A GitHub run wait's deadline checks (`Out::Verify`): the ask and the deadline.
     verify: Option<mpsc::UnboundedSender<(u64, i64)>>,
 }
 
 impl Poll {
+    /// A folder operation can wait for just this source's watch, outstanding listing
+    /// and child processes, without shutting down unrelated schedules.
+    pub(crate) fn stop(mut self) -> oneshot::Receiver<()> {
+        self.stopped.take().expect("one owner of the poll")
+    }
+
     /// Asks a GitHub run wait for its deadline's check; false when this source checks no run.
     pub fn verify(&self, ask: u64, by: i64) -> bool {
         self.verify
@@ -147,6 +154,7 @@ impl Source {
             (None, None)
         };
         let working = scope.clone();
+        let (complete, stopped) = oneshot::channel();
         tokio::spawn(async move {
             let get = |name: &str| event[name].as_str().unwrap_or_default();
             match get("source") {
@@ -177,10 +185,12 @@ impl Source {
             }
             drop(working);
             gone.wait().await;
+            let _ = complete.send(());
             drop(drained);
         });
         Self::Poll(Poll {
             scope,
+            stopped: Some(stopped),
             ended,
             verify,
         })

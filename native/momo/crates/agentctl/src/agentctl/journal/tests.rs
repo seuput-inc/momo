@@ -1296,7 +1296,7 @@ fn a_paused_bot_holds_every_chat_of_it() {
 
 #[test]
 fn a_bot_s_folder_name_and_specialty() {
-    assert_eq!(slug("  Ada's  Helper!! "), "ada-s-helper");
+    assert_eq!(slug("  Ada's  Helper!! "), "Ada-s-Helper");
     assert_eq!(slug("!!!"), "bot");
     assert_eq!(slug("한글 봇"), "한글-봇");
     let soul = "# Ada\n\nI keep the release   notes\nin order.\n\nNever push.";

@@ -101,22 +101,25 @@ describe("createOmpApi", () => {
 		]);
 	});
 
-	it("sends only the confirmed counts and membership digest on delete", async () => {
+	it("sends only the confirmed folder, counts and membership digest on delete", async () => {
 		const { api, invoked, answers } = recording();
-		answers.set(BOTS_COMMAND, { ...preview, paths: ["/private/session"] });
+		const managed = { ...preview, deleteFolder: "/bots/모모" };
+		answers.set(BOTS_COMMAND, { ...managed, paths: ["/private/session"] });
 		const expected = await api.bots.deletePreview({ id: "b" });
-		expect(expected).toEqual(preview);
+		expect(expected).toEqual(managed);
 		answers.set(BOTS_COMMAND, { bots: [], items: [] });
 		await api.bots.command({ action: "delete", id: "b", expected });
 		expect(invoked).toEqual([
 			{ channel: BOTS_COMMAND, args: [{ action: "deletePreview", id: "b" }] },
-			{ channel: BOTS_COMMAND, args: [{ action: "delete", id: "b", expected: preview }] },
+			{ channel: BOTS_COMMAND, args: [{ action: "delete", id: "b", expected: managed }] },
 		]);
 	});
 
 	it.each([
 		{ version: "old.1", state: { bots: [], items: [] } },
 		{ ...preview, workers: -1 },
+		{ ...preview, deleteFolder: true },
+		{ ...preview, deleteFolder: "   " },
 		{ chats: 1, workers: 0, kept: 2 },
 		{ ...preview, digest: "A".repeat(64) },
 		{ ...preview, digest: "f".repeat(63) },

@@ -340,7 +340,7 @@ async fn two_answers_at_once_settle_one_and_a_restart_before_delivery_hands_it_o
     // The app restarts between the answer and its delivery: the next pass hands it over once.
     fail_mail.store(false, Ordering::SeqCst);
     let (control, _) = rig_files(
-        bot_world(&root.0.join("ada").to_string_lossy()),
+        bot_world(&root.0.join("Ada").to_string_lossy()),
         Caps::default(),
         &files,
         bots_main(mails.clone(), opener(receiver.clone(), fail_mail.clone())),
@@ -546,7 +546,7 @@ async fn restarted_native_worker_with_new_tab_and_tag_releases_the_persisted_gen
     let receiver = Receiver::default();
     let opening = opener(receiver.clone(), Arc::default());
     let (control, asked) = rig_files(
-        bot_world(&root.0.join("ada").to_string_lossy()),
+        bot_world(&root.0.join("Ada").to_string_lossy()),
         Caps::default(),
         &files,
         bots_main(Mails::default(), move |method, args| {
@@ -1923,7 +1923,7 @@ async fn paired_review_backend_preflight() {
         (Err("private-detail".to_owned()), "lookup failed"),
     ] {
         let root = Scratch::new();
-        let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+        let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
         world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"}]);
         let main = bots_main(Mails::default(), |_, _| None);
         let (control, asked) = rig_files(
@@ -2031,7 +2031,7 @@ async fn paired_item_launch(case: PairedCase) {
     let lose_rollback = case == PairedCase::LostRollback;
     let lose_delivery = case == PairedCase::LostDelivery;
     let root = Scratch::new();
-    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
     world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"},{"id":"d2","name":"Spare","state":"online"}]);
     let receiver = Receiver::default();
     let service = receiver.clone();
@@ -2322,7 +2322,7 @@ async fn paired_item_launch(case: PairedCase) {
 #[tokio::test]
 async fn paired_item_requires_a_first_message_before_host_lookup_or_reservation() {
     let root = Scratch::new();
-    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
     world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"}]);
     let (control, asked) = rig_files(
         world,
@@ -2367,7 +2367,7 @@ async fn paired_item_fence_distinguishes_unsupported_denied_and_lost_links_befor
         ("remote_offline", "offline"),
     ] {
         let root = Scratch::new();
-        let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+        let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
         world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"}]);
         let main = bots_main(Mails::default(), |_, _| None);
         let (control, asked) = rig_files(

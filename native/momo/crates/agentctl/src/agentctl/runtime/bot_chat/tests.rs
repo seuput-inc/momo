@@ -40,7 +40,7 @@ async fn legacy_folder_preflight_and_rollback_keep_chat_launch_available() {
     {
         let dir = tempfile::tempdir().unwrap();
         let old = crate::paths::legacy_bots_root(dir.path()).join("ada");
-        let new = crate::paths::bots_root(dir.path()).join("ada");
+        let new = crate::paths::bots_root(dir.path()).join("Ada");
         let sessions = dir.path().join(".omp/agent/sessions");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::create_dir_all(&sessions).unwrap();
@@ -55,6 +55,7 @@ async fn legacy_folder_preflight_and_rollback_keep_chat_launch_available() {
         let (control, _, calls) = rig(port, json!({}), files, {
             let (old, new, first, moved) = (old.clone(), new.clone(), first.clone(), moved.clone());
             move |method, args| match method {
+                "stored" => Ok(json!([])),
                 "bots.relocate" => {
                     let paths = args["sessions"].as_array().unwrap();
                     if paths.is_empty() {

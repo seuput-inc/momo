@@ -5,6 +5,7 @@
 
 mod bot_delete;
 mod bot_flow;
+mod bot_folders;
 mod bot_memory;
 mod bot_provenance;
 mod dispatch_queue;
@@ -54,8 +55,8 @@ async fn simultaneous_bot_creates_claim_one_name_and_folder() {
         (create(), other.join().unwrap())
     });
     assert_ne!(a, b);
-    assert!(root.0.join("concurrent").is_dir());
-    assert!(!root.0.join("concurrent-2").exists());
+    assert!(root.0.join("Concurrent").is_dir());
+    assert!(!root.0.join("Concurrent-2").exists());
 }
 
 /// A control over a fake main: `reply` answers every ask; what was asked and told is kept in order.
@@ -1849,7 +1850,7 @@ async fn ada_in(
     mails: Mails,
     extra: impl Fn(&str, &Value) -> Option<Value> + Send + 'static,
 ) -> (AgentControl, Asked, String) {
-    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
     let (control, asked) = rig_files(
         bot_world(&folder),
         Caps::default(),
@@ -1882,7 +1883,7 @@ const NOTE: crate::agentctl::rules::mail::MailDelivery =
 #[tokio::test]
 async fn bot_restart_self_is_limited_to_the_calling_live_chat() {
     let root = Scratch::new();
-    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
     let mut state = bot_world(&folder);
     state["tabs"][1]["laneTab"] = json!("ada-lane");
     state["tabs"][1]["busy"] = json!(true);
@@ -1931,7 +1932,7 @@ async fn a_bot_is_made_in_its_own_folder_and_its_first_chat_becomes_its_home_onc
     let root = Scratch::new();
     let (control, asked, _) = ada(&root, Mails::default(), |_, _| None).await;
     control.items_legacy_audience(true, false);
-    assert!(root.0.join("ada").is_dir());
+    assert!(root.0.join("Ada").is_dir());
     let bot = control.bot_named("ada").unwrap();
     assert_eq!(bot.home.as_deref(), Some("/s/bot.jsonl"));
     assert_eq!(bot.sessions, vec!["/s/bot.jsonl"]);
@@ -1952,7 +1953,7 @@ async fn a_bot_is_made_in_its_own_folder_and_its_first_chat_becomes_its_home_onc
     )
     .await;
     assert!(
-        text.contains(&*root.0.join("bo-2").to_string_lossy()),
+        text.contains(&*root.0.join("Bo-2").to_string_lossy()),
         "{text}"
     );
     // An offer makes nothing: the owner's Create bot on its card does; a taken name cannot be offered.
@@ -1972,8 +1973,8 @@ async fn a_bot_is_made_in_its_own_folder_and_its_first_chat_becomes_its_home_onc
     .await;
     assert!(is_error && text.contains("already exists"), "{text}");
     // Another chat joins; the home stays the first.
-    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
-    world["tabs"][3]["cwd"] = json!(root.0.join("ada").to_string_lossy());
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
+    world["tabs"][3]["cwd"] = json!(root.0.join("Ada").to_string_lossy());
     crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
     control.observe_bots();
     let bot = control.bot_named("Ada").unwrap();
@@ -2450,7 +2451,7 @@ async fn deleting_a_bot_drops_its_held_mail_with_a_note_to_its_sender_and_remove
         .await
         .unwrap();
     assert_eq!(state["bots"], json!([]));
-    assert!(root.0.join("ada").is_dir(), "its folder stays");
+    assert!(!root.0.join("Ada").exists(), "the managed folder goes too");
     assert!(
         control
             .host
@@ -2922,7 +2923,7 @@ async fn a_closed_item_writes_its_journal_line_and_items_work_only_in_a_bot_s_ch
         )
         .await;
     assert!(out.text.contains("[done]"), "{}", out.text);
-    let journal = root.0.join("ada").join("memory").join("journal");
+    let journal = root.0.join("Ada").join("memory").join("journal");
     let month = std::fs::read_dir(&journal)
         .unwrap()
         .next()
@@ -3043,7 +3044,7 @@ async fn managed_item_open_recovers_only_a_tab_accepted_by_the_assigner() {
     };
     control.items().commit_work(&id, reservation).unwrap();
     drop(control);
-    let mut state = bot_world(&root.0.join("ada").to_string_lossy());
+    let mut state = bot_world(&root.0.join("Ada").to_string_lossy());
     state["tabs"][3]["formerIds"] = json!(["before-restart"]);
     state["tabs"][3]["processTag"] = json!(crate::hex(&[19; 16]));
     state["tabs"][3]["openedBySession"] = json!("/s/wrong.jsonl");
@@ -3702,7 +3703,7 @@ async fn a_paired_bot_home_never_resolves_its_saved_id_on_another_computer() {
         _ => None,
     })
     .await;
-    let mut world = paired_bot_world(&root.0.join("ada").to_string_lossy(), "");
+    let mut world = paired_bot_world(&root.0.join("Ada").to_string_lossy(), "");
     world["tabs"][2]["sessionPath"] = json!("/local/chat_same1234.jsonl");
     crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
     let tabs = control.host.state().tabs.clone();
@@ -3821,7 +3822,7 @@ async fn a_paired_bot_whose_home_is_a_native_conversation_is_its_open_tab_there(
         (method == "botHome").then(|| json!({ "path": home, "name": "유유" }))
     })
     .await;
-    let world = paired_bot_world(&root.0.join("ada").to_string_lossy(), home);
+    let world = paired_bot_world(&root.0.join("Ada").to_string_lossy(), home);
     crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
     let tabs = control.host.state().tabs.clone();
     let caller = tabs
@@ -3850,7 +3851,7 @@ async fn a_reply_to_a_bot_of_a_paired_computer_by_its_bare_name_reaches_that_com
         (method == "botHome").then(|| json!({ "path": "/s/t_remote.jsonl", "name": "유유" }))
     })
     .await;
-    let world = paired_bot_world(&root.0.join("ada").to_string_lossy(), "/s/t_remote.jsonl");
+    let world = paired_bot_world(&root.0.join("Ada").to_string_lossy(), "/s/t_remote.jsonl");
     crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
     let tabs = control.host.state().tabs.clone();
     let caller = tabs
@@ -4281,7 +4282,7 @@ async fn only_the_owner_narrows_a_bots_host_mcp_and_its_live_chat_has_it_before_
 #[tokio::test]
 async fn a_session_a_bots_chat_opened_is_its_worker_with_its_branch() {
     let root = Scratch::new();
-    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
     let mut world = bot_world(&folder);
     world["tabs"].as_array_mut().unwrap().extend([
         tab("kid1", json!({ "title": "Fix the build", "cwd": "/other-repo", "sessionPath": "/s/worker.jsonl", "openedBySession": "/s/chat2.jsonl", "worktree": worktree("omp/agent/fix"), "busy": true })),
@@ -4400,7 +4401,7 @@ async fn a_saved_worker_restores_only_the_chat_its_journal_named() {
 async fn a_bot_exported_to_a_package_file_comes_back_as_a_new_bot() {
     let root = Scratch::new();
     let (control, _, id) = ada(&root, Mails::default(), |_, _| None).await;
-    let folder = root.0.join("ada");
+    let folder = root.0.join("Ada");
     std::fs::write(
         folder.join("SOUL.md"),
         "# Ada\n\nShe reviews pull requests.\n",
@@ -4512,8 +4513,8 @@ async fn a_session_handed_to_a_bot_gets_its_home_chat_as_opener_and_the_text_fro
         ..bot_files(&root)
     };
     let (control, asked, id) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
-    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
-    let rex = root.0.join("rex").to_string_lossy().into_owned();
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
+    let rex = root.0.join("Rex").to_string_lossy().into_owned();
     world["tabs"].as_array_mut().unwrap().push(tab(
         "rex1",
         json!({ "cwd": rex, "sessionPath": "/s/rex.jsonl" }),
@@ -4578,7 +4579,7 @@ async fn a_session_handed_to_a_bot_gets_its_home_chat_as_opener_and_the_text_fro
 async fn a_hand_over_never_takes_another_computers_tab() {
     let root = Scratch::new();
     let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
-    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
     let away = json!({ "device": "studio", "sessionPath": "/s/away.jsonl" });
     world["tabs"][3] = tab("work1", away);
     crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
@@ -4602,9 +4603,9 @@ async fn a_hand_over_never_takes_another_computers_tab() {
 async fn a_refused_hand_over_leaves_the_session_and_the_bot_as_they_were() {
     let root = Scratch::new();
     let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
-    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
     world["tabs"][3]["hidden"] = json!(true);
-    let rex = root.0.join("rex").to_string_lossy().into_owned();
+    let rex = root.0.join("Rex").to_string_lossy().into_owned();
     world["tabs"].as_array_mut().unwrap().push(tab(
         "rex1",
         json!({ "cwd": rex, "sessionPath": "/s/rex.jsonl" }),
@@ -4681,7 +4682,7 @@ async fn the_owners_create_carries_the_purpose_and_a_refused_seed_makes_no_bot()
         .find(|bot| bot["name"] == "Rex")
         .unwrap();
     assert_eq!(rex["specialty"], json!("Reviews pull requests."));
-    assert!(root.0.join("rex/skills/pr-review/SKILL.md").is_file());
+    assert!(root.0.join("Rex/skills/pr-review/SKILL.md").is_file());
     let refused = control
         .bots_command(json!({ "action": "create", "name": "Bad", "skills": [{ "name": "../x", "content": "x" }] }))
         .await;
@@ -4691,7 +4692,7 @@ async fn the_owners_create_carries_the_purpose_and_a_refused_seed_makes_no_bot()
         !root.0.join("bad").exists(),
         "the folder it made goes with it"
     );
-    let old_picture = root.0.join("rex/picture.png");
+    let old_picture = root.0.join("Rex/picture.png");
     std::fs::write(&old_picture, b"owner's file").unwrap();
     let state = control
         .bots_command(json!({ "action": "update", "id": rex["id"], "picture": null, "quiet": ["done", "nonsense"] }))
@@ -5090,7 +5091,7 @@ async fn paired_create_uses_the_hosts_folder_and_returns_its_copy() {
     }
     assert_eq!(host.bots_share(), original);
     assert!(!absolute.exists() && !inside.exists() && !root.0.join("blocked").exists());
-    let folder = root.0.join("ada-2");
+    let folder = root.0.join("Ada-2");
     let preview = json!({"action":"createFolder","name":"Ada!"});
     let proposed = from(preview.clone()).await.unwrap();
     assert_eq!(proposed, json!({"folder":folder,"peerCreate":true}));
@@ -5123,7 +5124,7 @@ async fn paired_create_uses_the_hosts_folder_and_returns_its_copy() {
     );
     assert!(from(request.clone()).await.is_err());
     assert_eq!(host.bots_share(), created);
-    assert!(!root.0.join("ada-3").exists());
+    assert!(!root.0.join("Ada-3").exists());
 
     let carried = created.clone();
     let expected = proposed.clone();
@@ -5177,7 +5178,7 @@ async fn paired_create_uses_the_hosts_folder_and_returns_its_copy() {
         .await
         .unwrap();
     assert_eq!(
-        std::fs::read_to_string(root.0.join("purpose/SOUL.md")).unwrap(),
+        std::fs::read_to_string(root.0.join("Purpose/SOUL.md")).unwrap(),
         "# Purpose\n\nFind regressions.\n"
     );
     assert!(!host.bot_named("Purpose").unwrap().first_run);
@@ -5222,7 +5223,7 @@ async fn a_lost_peer_create_answer_is_settled_from_its_host_receipt() {
         .await
         .unwrap();
     assert_eq!(host.bots().all().len(), 1);
-    assert!(!root.0.join("ada-2").exists());
+    assert!(!root.0.join("Ada-2").exists());
     std::fs::write(files.bots.as_ref().unwrap(), "{").unwrap();
     assert!(host.bots().peer_created("peer", "host-key").is_err());
 }
@@ -5773,8 +5774,10 @@ fn schedule_book(
                 let mut saved = request["draft"].clone();
                 saved["id"] = row["id"].clone();
                 // Main answers JSON numbers as JavaScript writes them (`5`, never the core's `5.0`, which a flattened
-                // draft's tagged frequency cannot take back); no move changes a frequency.
-                saved["frequency"] = row["frequency"].clone();
+                // draft's tagged frequency cannot take back). Event watches can change their path.
+                if row["frequency"]["kind"] != "event" {
+                    saved["frequency"] = row["frequency"].clone();
+                }
                 *row = saved;
             }
             json!({ "schedules": schedules.clone(), "runs": [], "nextRuns": {} })
@@ -5836,7 +5839,7 @@ fn relocations(asked: &Asked) -> usize {
 #[tokio::test]
 async fn a_tick_without_a_bot_feeds_nothing_and_the_first_bot_brings_its_pass_back() {
     let root = Scratch::new();
-    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
     let (control, _asked) = rig_files(
         bot_world(&folder),
         Caps::default(),
@@ -5903,7 +5906,7 @@ async fn a_new_bot_speaks_first_once_and_its_first_run_ends_with_the_owners_firs
     assert!(bot.first_run && !bot.kickoff_silent);
     assert_eq!(bot_calls(&asked).last().unwrap().1, json!(kickoff));
     // The owner's first turn runs: nothing is asked while main says it is at work, and first run lasts.
-    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
     let mut world = bot_world(&folder);
     world["tabs"][1]["busy"] = json!(true);
     crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
@@ -6027,7 +6030,7 @@ async fn a_bot_without_a_home_renames_its_seeded_title_and_signs_its_next_report
         world
     };
     let (control, asked) = rig_files(
-        world("ada"),
+        world("Ada"),
         Caps::default(),
         &bot_files(&root),
         bots_main(Mails::default(), |_, _| None),
@@ -6049,10 +6052,10 @@ async fn a_bot_without_a_home_renames_its_seeded_title_and_signs_its_next_report
     assert!(!report("first").await.is_error);
     control.rename_bot(&bot, "Bea").await.unwrap();
     assert_eq!(
-        std::fs::read(root.0.join("bea/SOUL.md")).unwrap(),
+        std::fs::read(root.0.join("Bea/SOUL.md")).unwrap(),
         b"# Bea\n\nAsk Ada.\n"
     );
-    crate::ports::apply_state(control.host.port(), 1, &world("bea").to_string()).unwrap();
+    crate::ports::apply_state(control.host.port(), 1, &world("Bea").to_string()).unwrap();
     assert!(!report("second").await.is_error);
     let asked = asked.lock().unwrap();
     let names: Vec<_> = asked
@@ -6067,7 +6070,7 @@ async fn a_bot_without_a_home_renames_its_seeded_title_and_signs_its_next_report
 async fn retrying_the_saved_name_finishes_its_pending_soul_rename() {
     let root = Scratch::new();
     let (control, _, id) = ada(&root, Mails::default(), |_, _| None).await;
-    std::fs::write(root.0.join("ada/SOUL.md"), "# Ada\n\nAda's notes").unwrap();
+    std::fs::write(root.0.join("Ada/SOUL.md"), "# Ada\n\nAda's notes").unwrap();
     let pending = control
         .change_bot(&id, |bot| {
             bot.renamed_from = Some(std::mem::replace(&mut bot.name, "Bea".into()));
@@ -6075,7 +6078,7 @@ async fn retrying_the_saved_name_finishes_its_pending_soul_rename() {
         .unwrap();
     control.rename_bot(&pending, "Bea").await.unwrap();
     assert_eq!(
-        std::fs::read(root.0.join("bea/SOUL.md")).unwrap(),
+        std::fs::read(root.0.join("Bea/SOUL.md")).unwrap(),
         b"# Bea\n\nAda's notes"
     );
     assert_eq!(control.bot_named(&id).unwrap().renamed_from, None);
@@ -6089,7 +6092,9 @@ async fn switched_bot_rename_maps_both_ends_of_unpinned_links() {
         ..bot_files(&root)
     };
     let (host, _, id) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
-    let old = "/s/unpinned.jsonl";
+    let old_path = root.0.join("unpinned.jsonl");
+    std::fs::write(&old_path, "").unwrap();
+    let old = old_path.to_str().unwrap();
     let current = "/s/current.jsonl";
     host.bots().change(&id, |bot| {
         bot.sessions.push(old.into());
@@ -6098,13 +6103,18 @@ async fn switched_bot_rename_maps_both_ends_of_unpinned_links() {
     host.bots_command(json!({"action":"update","id":id,"name":"Bea"}))
         .await
         .unwrap();
-    let folder = root.0.join("bea").display().to_string();
+    let folder = root.0.join("Bea").display().to_string();
     let reopened = crate::agentctl::journal::bots::Bots::new(files.bots);
     let bot = reopened.find(&id).unwrap();
     assert_eq!(bot.folder, folder);
     assert_eq!(
         bot.superseded_sessions,
-        [(moved_to(&folder, old), moved_to(&folder, current))].into()
+        [
+            (moved_to(&folder, old), moved_to(&folder, current)),
+            (current.to_owned(), moved_to(&folder, current)),
+            ("/s/bot.jsonl".to_owned(), moved_to(&folder, "/s/bot.jsonl")),
+        ]
+        .into()
     );
     host.host.port().close();
 }
@@ -6114,7 +6124,7 @@ async fn switched_bot_rename_maps_both_ends_of_unpinned_links() {
 #[tokio::test]
 async fn a_rename_moves_the_bots_folder_its_sessions_and_routines_and_tells_its_home_chat() {
     let root = Scratch::new();
-    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
     let book = Arc::new(Mutex::new(vec![
         routine("r1", "Ada: Weekly report", &folder),
         scheduled(
@@ -6124,14 +6134,14 @@ async fn a_rename_moves_the_bots_folder_its_sessions_and_routines_and_tells_its_
         ),
     ]));
     let (control, asked, id) = ada(&root, Mails::default(), schedule_book(book.clone())).await;
-    std::fs::write(root.0.join("ada").join("SOUL.md"), "I am Ada.").unwrap();
+    std::fs::write(root.0.join("Ada").join("SOUL.md"), "I am Ada.").unwrap();
     control
         .bots_command(json!({ "action": "update", "id": id, "name": "Bea" }))
         .await
         .unwrap();
-    let to = root.0.join("bea").to_string_lossy().into_owned();
-    assert!(root.0.join("bea").join("SOUL.md").is_file());
-    assert!(!root.0.join("ada").exists());
+    let to = root.0.join("Bea").to_string_lossy().into_owned();
+    assert!(root.0.join("Bea").join("SOUL.md").is_file());
+    assert!(!root.0.join("Ada").exists());
     let bot = control.bot_named(&id).unwrap();
     assert_eq!(
         (bot.name.as_str(), bot.folder.as_str()),
@@ -6191,7 +6201,7 @@ async fn new_bots_land_under_momo_bots_and_a_legacy_omp_bot_stays_managed() {
     let rex = control.bot_named("Rex").unwrap();
     assert_eq!(
         Path::new(&rex.folder),
-        crate::paths::bots_root(&home).join("rex")
+        crate::paths::bots_root(&home).join("Rex")
     );
     assert!(
         Path::new(&rex.folder)
@@ -6209,13 +6219,16 @@ async fn new_bots_land_under_momo_bots_and_a_legacy_omp_bot_stays_managed() {
     assert!(!is_error, "{text}");
     let old = control.bot_named("Old").unwrap();
     control
+        .bots()
+        .change(&old.id, |bot| bot.managed_folder = None);
+    control
         .bots_command(json!({ "action": "update", "id": old.id, "name": "Elder" }))
         .await
         .unwrap();
     let elder = control.bot_named(&old.id).unwrap();
     assert_eq!(
         Path::new(&elder.folder),
-        crate::paths::legacy_bots_root(&home).join("elder")
+        crate::paths::legacy_bots_root(&home).join("Elder")
     );
     assert!(!legacy.exists());
 }
@@ -6247,6 +6260,7 @@ async fn legacy_bot(
     .await;
     assert!(!is_error, "{text}");
     let id = control.bot_named(name).unwrap().id;
+    control.bots().change(&id, |bot| bot.managed_folder = None);
     (control, asked, id)
 }
 
@@ -6262,7 +6276,7 @@ async fn an_idle_legacy_bot_moves_to_momo_bots_with_its_files_and_chats() {
     std::fs::create_dir_all(legacy.join("notes")).unwrap();
     std::fs::write(legacy.join("notes").join("a.md"), "kept").unwrap();
     control.bots_tick().await;
-    let target = crate::paths::bots_root(&home).join("old");
+    let target = crate::paths::bots_root(&home).join("Old");
     let bot = control.bot_named(&id).unwrap();
     assert_eq!(Path::new(&bot.folder), target);
     assert_eq!((bot.moving.clone(), bot.renamed_from.clone()), (None, None));
@@ -6318,7 +6332,7 @@ async fn a_legacy_bot_stays_whole_when_it_may_not_move() {
     control.bots_tick().await;
     assert_eq!(
         Path::new(&control.bot_named(&id).unwrap().folder),
-        crate::paths::bots_root(&home).join("busy")
+        crate::paths::bots_root(&home).join("Busy")
     );
 
     // A taken target: both folders stay as they are.
@@ -6363,7 +6377,7 @@ async fn a_legacy_bot_stays_whole_when_it_may_not_move() {
         std::fs::read_to_string(legacy.join("SOUL.md")).unwrap(),
         "I am Cy."
     );
-    assert!(!crate::paths::bots_root(&home).join("cy").exists());
+    assert!(!crate::paths::bots_root(&home).join("Cy").exists());
     assert_eq!(relocations(&asked), 0);
     // Not tried again this launch.
     control.bots_tick().await;
@@ -6457,6 +6471,9 @@ async fn a_bots_root_reached_through_a_link_is_never_managed() {
     assert!(!is_error, "{text}");
     let old = control.bot_named("Old").unwrap();
     control
+        .bots()
+        .change(&old.id, |bot| bot.managed_folder = None);
+    control
         .bots_command(json!({ "action": "update", "id": old.id, "name": "Elder" }))
         .await
         .unwrap();
@@ -6473,10 +6490,10 @@ async fn a_bots_root_reached_through_a_link_is_never_managed() {
 async fn a_renamed_bots_folder_waits_for_a_running_turn() {
     let root = Scratch::new();
     let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
-    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
     let mut busy = bot_world(&folder);
     busy["tabs"][1]["busy"] = json!(true);
-    busy["tabs"][1]["cwd"] = json!(root.0.join("ada").join("child"));
+    busy["tabs"][1]["cwd"] = json!(root.0.join("Ada").join("child"));
     crate::ports::apply_state(control.host.port(), 1, &busy.to_string()).unwrap();
     control
         .bots_command(json!({ "action": "update", "id": id, "name": "Bea" }))
@@ -6486,12 +6503,12 @@ async fn a_renamed_bots_folder_waits_for_a_running_turn() {
     assert_eq!(bot.name, "Bea");
     assert_eq!(bot.folder, folder);
     assert_eq!(bot.renamed_from.as_deref(), Some("Ada"));
-    assert!(root.0.join("ada").is_dir() && !root.0.join("bea").exists());
+    assert!(root.0.join("Ada").is_dir() && !root.0.join("Bea").exists());
     assert_eq!(relocations(&asked), 0);
 
     crate::ports::apply_state(control.host.port(), 2, &bot_world(&folder).to_string()).unwrap();
     control.bots_tick().await;
-    assert!(!root.0.join("ada").exists() && root.0.join("bea").is_dir());
+    assert!(!root.0.join("Ada").exists() && root.0.join("Bea").is_dir());
     assert_eq!(control.bot_named(&id).unwrap().renamed_from, None);
     assert_eq!(relocations(&asked), 1);
 }
@@ -6501,7 +6518,7 @@ async fn a_renamed_bots_folder_waits_for_a_running_turn() {
 async fn a_move_that_fails_leaves_the_old_folder_whole() {
     let root = Scratch::new();
     let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
-    std::fs::write(root.0.join("ada").join("SOUL.md"), "I am Ada.").unwrap();
+    std::fs::write(root.0.join("Ada").join("SOUL.md"), "I am Ada.").unwrap();
     super::bot_move::FAIL_RENAME.with(|fail| fail.set(true));
     let (text, is_error) = run(
         &control,
@@ -6511,12 +6528,12 @@ async fn a_move_that_fails_leaves_the_old_folder_whole() {
     .await;
     assert!(!is_error && text.contains("stays"), "{text}");
     assert_eq!(
-        std::fs::read_to_string(root.0.join("ada").join("SOUL.md")).unwrap(),
+        std::fs::read_to_string(root.0.join("Ada").join("SOUL.md")).unwrap(),
         "I am Ada."
     );
-    assert!(!root.0.join("bea").exists());
+    assert!(!root.0.join("Bea").exists());
     let bot = control.bot_named(&id).unwrap();
-    assert_eq!(bot.folder, root.0.join("ada").to_string_lossy());
+    assert_eq!(bot.folder, root.0.join("Ada").to_string_lossy());
     assert_eq!(bot.moving, None);
     assert_eq!(relocations(&asked), 0);
 }
@@ -6526,8 +6543,8 @@ async fn a_move_that_fails_leaves_the_old_folder_whole() {
 #[tokio::test]
 async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
     let root = Scratch::new();
-    let from = root.0.join("ada").to_string_lossy().into_owned();
-    let to = root.0.join("bea").to_string_lossy().into_owned();
+    let from = root.0.join("Ada").to_string_lossy().into_owned();
+    let to = root.0.join("Bea").to_string_lossy().into_owned();
     {
         let (control, _, id) =
             ada_in(&root, &kept_files(&root), Mails::default(), |_, _| None).await;
@@ -6535,6 +6552,7 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
             record.name = "Bea".to_owned();
             record.sessions.push("/s/other.jsonl".to_owned());
             record.moving = Some(crate::agentctl::journal::bots::FolderMove {
+                pending_rename: true,
                 sessions: None,
                 from: from.clone(),
                 to: to.clone(),
@@ -6576,27 +6594,31 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
                 && args["sessions"] == json!(["/s/bot.jsonl", "/s/other.jsonl"])),
         "the chat open on the old folder moves along"
     );
-    assert!(!root.0.join("ada").exists());
+    assert!(!root.0.join("Ada").exists());
 }
 
-/// No rename record, no move: a `-2` left by a name clash and a folder the owner named stay put across starts.
+/// A clash left by an earlier build heals once, while a custom location stays put.
 #[tokio::test]
-async fn a_bot_never_renamed_keeps_its_folder_across_starts() {
+async fn a_bot_never_renamed_reclaims_its_name_across_starts() {
     let root = Scratch::new();
-    for name in ["ada-2", "my-desk"] {
+    for name in ["Ada-2", "my-desk"] {
         std::fs::create_dir(root.0.join(name)).unwrap();
     }
     let bots = json!([
-        { "id": "bot-a", "name": "Ada", "folder": root.0.join("ada-2") },
+        { "id": "bot-a", "name": "Ada", "folder": root.0.join("Ada-2") },
         { "id": "bot-b", "name": "Bea", "folder": root.0.join("my-desk") },
     ]);
-    for _ in 0..2 {
+    for expected in [1, 0] {
         let (control, asked) = started_with(&root, bots.clone());
         control.bots_tick().await;
-        assert_eq!(relocations(&asked), 0);
+        assert_eq!(relocations(&asked), expected);
+        assert_eq!(
+            control.bot_named("bot-a").unwrap().folder,
+            root.0.join("Ada").to_string_lossy()
+        );
     }
-    assert!(root.0.join("ada-2").is_dir() && root.0.join("my-desk").is_dir());
-    assert!(!root.0.join("ada").exists() && !root.0.join("bea").exists());
+    assert!(root.0.join("Ada").is_dir() && root.0.join("my-desk").is_dir());
+    assert!(!root.0.join("Ada-2").exists() && !root.0.join("Bea").exists());
 }
 
 /// A rename to the same name is how a bot renamed before rename records asks for its move: once, then nothing.
@@ -6614,10 +6636,10 @@ async fn a_same_name_rename_moves_an_old_names_folder_once() {
             .await
             .unwrap();
     }
-    assert!(root.0.join("cy").is_dir() && !root.0.join("old-cy").exists());
+    assert!(root.0.join("Cy").is_dir() && !root.0.join("old-cy").exists());
     assert_eq!(
         control.bot_named("bot-c").unwrap().folder,
-        root.0.join("cy").to_string_lossy()
+        root.0.join("Cy").to_string_lossy()
     );
     assert_eq!(relocations(&asked), 1);
 }
@@ -6681,10 +6703,10 @@ async fn a_nested_folder_moves_beside_itself_unless_another_bots_folder_overlaps
             .await
             .unwrap();
     }
-    assert!(root.0.join("team").join("new").is_dir() && !root.0.join("team").join("old").exists());
+    assert!(root.0.join("team").join("New").is_dir() && !root.0.join("team").join("old").exists());
     assert_eq!(
         control.bot_named("bot-h").unwrap().folder,
-        root.0.join("team").join("new").to_string_lossy()
+        root.0.join("team").join("New").to_string_lossy()
     );
     assert!(root.0.join("crew").join("lead").join("mate").is_dir());
     assert!(!root.0.join("crew").join("boss").exists());

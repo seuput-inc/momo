@@ -569,7 +569,9 @@ export interface BotDeletePreview {
 	chats: number;
 	workers: number;
 	kept: number;
-	/** SHA-256 of this bot's device-qualified sessions and their deletion decisions. */
+	/** Supplied only by the owner host when this confirmation includes permanent folder deletion. */
+	deleteFolder?: string;
+	/** SHA-256 binds the sessions, deletion decisions and the managed directory's identity. */
 	digest: string;
 }
 

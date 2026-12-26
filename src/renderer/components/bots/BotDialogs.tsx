@@ -137,7 +137,11 @@ function DeleteBotDialog({ dialog, onClose }: { dialog: DeleteDialog; onClose: (
 							) : null,
 						)}
 						{expected.kept > 0 && <p>{t("bots.delete.keptHint")}</p>}
-						<p>{t("bots.delete.folder", { folder: bot.folder })}</p>
+						<p className="break-words">
+							{expected.deleteFolder
+								? t("bots.delete.removeFolder", { folder: expected.deleteFolder })
+								: t("bots.delete.folder", { folder: bot.folder })}
+						</p>
 					</div>
 				) : (
 					t(current?.phase === "failed" ? "bots.delete.checkAgain" : "bots.delete.checking")

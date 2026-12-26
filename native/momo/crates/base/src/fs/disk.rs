@@ -219,6 +219,33 @@ pub fn linked(meta: &Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+/// Bind a destructive confirmation to the directory itself, including its birth time when
+/// available. Never open through a final symlink or a Windows junction.
+pub fn directory_identity(path: &Path) -> io::Result<String> {
+    let mut options = File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+        options
+            .access_mode(0x80)
+            .custom_flags(0x0200_0000 | 0x0020_0000);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_dir() || linked(&metadata) {
+        return Err(io::Error::other("Expected a real directory"));
+    }
+    super::mutate::identity_of(&file).map(|(id, _)| id)
+}
+
 /// Whether two entries are one (`lstat` device and inode), which a case-only rename on a case-insensitive disk
 /// finds.
 #[cfg(unix)]

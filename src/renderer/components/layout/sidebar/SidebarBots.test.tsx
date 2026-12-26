@@ -856,7 +856,7 @@ describe("bot deletion confirmation", () => {
 	const button = (label: string) =>
 		[...(dialog()?.querySelectorAll("button") ?? [])].find(b => b.textContent === label);
 
-	it("waits for the preview, hides every zero line and keeps the folder and memory", async () => {
+	it("waits for the preview, hides every zero line and keeps a custom folder and memory", async () => {
 		const pending = Promise.withResolvers<BotDeletePreview>();
 		deletePreview.mockReturnValueOnce(pending.promise);
 		const ada = bot("a", "Ada");
@@ -874,6 +874,17 @@ describe("bot deletion confirmation", () => {
 		expect(dialog()?.textContent).toContain("The folder and its memory files will stay at /b/a.");
 		await click(button("Cancel"));
 		expect(command).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ lang: "en" as const, warning: "including memory, skills and attachments" },
+		{ lang: "ko" as const, warning: "기억, 스킬, 첨부 파일" },
+	])("warns about the exact managed folder on the host in $lang", async row => {
+		deletePreview.mockResolvedValueOnce({ ...preview, deleteFolder: "/bots/모모" });
+		await open(row.lang, vi.fn());
+		expect(dialog()?.textContent).toContain(row.warning);
+		expect(dialog()?.textContent).toContain("/bots/모모");
+		expect(dialog()?.textContent).not.toContain("/b/a");
 	});
 
 	it.each([
@@ -951,7 +962,14 @@ describe("bot deletion confirmation", () => {
 			workers: 2,
 			kept: 3,
 		},
-		{ lang: "ko" as const, confirm: "봇 삭제", changed: "남겨 둘 세션이 바뀌었어요", chats: 0, workers: 3, kept: 1 },
+		{
+			lang: "ko" as const,
+			confirm: "봇 삭제",
+			changed: "삭제 대상 폴더나 세션이 바뀌었어요",
+			chats: 0,
+			workers: 3,
+			kept: 1,
+		},
 	])("requires another confirmation for a replacement plan in $lang", async row => {
 		const replacement = { chats: row.chats, workers: row.workers, kept: row.kept, digest: "b".repeat(64) };
 		const pending = Promise.withResolvers<BotsState>();

@@ -748,6 +748,7 @@ fn peer_bot_routines_wait_for_a_person_and_replay_keeps_their_choice() {
     }
     let original = bot.home.clone().unwrap();
     bot.moving = Some(crate::agentctl::journal::bots::FolderMove {
+        pending_rename: false,
         sessions: None,
         from: bot.folder.clone(),
         to: "/bots/new".into(),
@@ -832,7 +833,7 @@ async fn an_interrupted_routine_install_replays_from_both_real_journals() {
         "peerCreate":{"sessionId":"home","mail":null,"routines":[{"label":"Review","frequency":{"kind":"interval","minutes":120}}]}
     })).unwrap();
     let mut bots = Bots::new(Some(registry.clone()));
-    bots.add_peer(bot.clone()).unwrap();
+    bots.add_checked(bot.clone()).unwrap();
     assert!(bots.install_routines("bot").is_err());
     open();
     // Crash window: schedules are on disk, but the bot journal still carries the install intent.

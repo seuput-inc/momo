@@ -120,12 +120,14 @@ function deletionPreview(preview: BotDeletePreview | undefined): BotDeletePrevie
 	if (
 		!preview ||
 		![preview.chats, preview.workers, preview.kept].every(n => Number.isSafeInteger(n) && n >= 0) ||
+		(preview.deleteFolder !== undefined &&
+			(typeof preview.deleteFolder !== "string" || !preview.deleteFolder.trim())) ||
 		typeof preview.digest !== "string" ||
 		!/^[a-f0-9]{64}$/.test(preview.digest)
 	)
 		throw new Error("The bot's computer did not return a valid deletion preview.");
-	const { chats, workers, kept, digest } = preview;
-	return { chats, workers, kept, digest };
+	const { chats, workers, kept, digest, deleteFolder } = preview;
+	return { chats, workers, kept, digest, ...(deleteFolder && { deleteFolder }) };
 }
 
 /**

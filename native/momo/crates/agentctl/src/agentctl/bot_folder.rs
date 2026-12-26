@@ -21,7 +21,6 @@ struct Tab {
     cwd: String,
     device: Option<String>,
     session_path: Option<String>,
-    backend: Option<Value>,
     facts: Option<Value>,
     compacting: Option<bool>,
     resuming: Option<bool>,
@@ -41,15 +40,37 @@ struct Query {
     paths: HashMap<String, String>,
 }
 
-/// The lexical components compared by Node's path.relative on this host. Windows compares without
-/// case, and neither platform resolves symlink aliases when deciding which working directories match.
+/// Only these system aliases are established before the app starts. Never resolve
+/// a user-controlled symlink to decide which tabs or files can be moved.
+pub(super) fn system_spelling(path: &str) -> &str {
+    if cfg!(target_os = "macos")
+        && let Some(short) = path
+            .strip_prefix("/private")
+            .filter(|suffix| suffix.starts_with('/'))
+        && matches!(short.split('/').nth(1), Some("tmp" | "var" | "etc"))
+        && !short.split('/').any(|part| part == "..")
+    {
+        return short;
+    }
+    path
+}
+
+/// Compare lexical path components without following links. Match case and Unicode
+/// aliases conservatively on the two platforms that normally accept them.
 fn folder_key(path: &str) -> String {
     let resolved = super::service::host::node_resolve(if path.is_empty() { "." } else { path });
-    if cfg!(windows) {
+    #[cfg(windows)]
+    let resolved = super::service::host::windows_session_path(&resolved).unwrap_or(resolved);
+    let resolved = crate::paths::nfc(system_spelling(&resolved));
+    if cfg!(windows) || cfg!(target_os = "macos") {
         resolved.to_lowercase()
     } else {
         resolved
     }
+}
+
+pub fn inside(cwd: &str, folder: &str) -> bool {
+    !cwd.is_empty() && Path::new(&folder_key(cwd)).starts_with(folder_key(folder))
 }
 
 /// `release`, `released`, `relocate` and `restart` over the pool's `rows`.
@@ -112,20 +133,22 @@ fn tabs(method: &str, query: Query) -> Result<Value, Fault> {
             }
             let mut changed = false;
             for (tab, exact) in local {
-                if !exact || tab.backend.as_ref().is_some_and(|b| b["kind"] != "omp") {
+                if !exact
+                    || tab
+                        .session_path
+                        .as_deref()
+                        .is_some_and(|s| crate::wsl_copy::reference::parse_ref(s).is_some())
+                {
                     return Err(refused("A chat in this folder cannot be relocated."));
                 }
                 match &tab.session_path {
-                    Some(path) => {
+                    Some(path) if !path.is_empty() => {
                         if unique.insert(path) {
-                            changed |= !path.is_empty();
+                            changed = true;
                             sessions.push(path);
                         }
-                        if path.is_empty() {
-                            unwritten.push(&tab.tab_id);
-                        }
                     }
-                    None => unwritten.push(&tab.tab_id),
+                    _ => unwritten.push(&tab.tab_id),
                 }
             }
             if !query.preflight && changed {
@@ -174,7 +197,7 @@ fn relocated_session(lookup: Lookup) -> Result<Value, Fault> {
     // and stock id must identify one journal in the new cwd; never restart on an ambiguous match.
     let name = path.file_name().and_then(|n| n.to_str());
     let mut matches = stored.iter().filter(|info| {
-        info.cwd == lookup.cwd
+        crate::agentctl::runtime::same_bot_cwd(&info.cwd, &lookup.cwd)
             && Path::new(&info.path).file_name() == path.file_name()
             && name.is_some_and(|name| name.ends_with(&format!("_{}.jsonl", info.id)))
     });
