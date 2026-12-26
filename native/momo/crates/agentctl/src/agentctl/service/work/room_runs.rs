@@ -15,7 +15,8 @@
 //!
 //! A turn is `asked` until its run ends. The run is known by the tab's last outcome (`ControlTab.last_run`) changing
 //! after the question went in, so a relaunch that finds a delivered question without its run waits `LOST_MS` for it to
-//! go on, then says so. A paired host's member is asked on its host (`roomAsk`), one question at a time as well, in a
+//! go on. An outstanding mail can reach its original chat again with the same id. No activity, even after a receipt,
+//! ends in a visible failure. A paired host's member is asked on its host (`roomAsk`), one question at a time, in a
 //! chat of its own for the room there (`threads` names it too), and answers with `momo_room`. Its host says when the
 //! turn is over (`room_watch`). A member no computer lists any more ends its questions as failed.
 //!
@@ -29,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
-use super::super::fail::{R, fail};
+use super::super::fail::{Fail, R, fail};
 use super::super::host::Deadline;
 use super::super::types::{ControlTab, RunOutcome, TabStatus};
 use super::bots::{WAKING, new_id, session_mail_details};
@@ -37,7 +38,7 @@ use super::room_reviews::ReviewState;
 use super::rooms::{GONE, Member, POST_MAX, ask_text, refuse, room_mail};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
-use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn};
+use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn, TOO_OLD};
 use crate::agentctl::rules::mail::mail_text;
 use crate::agentctl::rules::rooms::{Chain, Mentions, handoffs, mentions, reports_to};
 use crate::agentctl::service::host::for_session;
@@ -57,6 +58,19 @@ const POSTED_WATCH_MS: u64 = 1_000;
 const WATCH_MAX_MS: u64 = 60_000;
 /// The field of a question's mail that names its place (`RoomAsk`).
 const ASK_FIELD: &str = "roomAsk";
+
+/// The host may have taken this question even when the link or a retried quota receipt refused it.
+pub(super) fn uncertain_room_ask(error: &Fail) -> bool {
+    error.unanswered()
+        || [
+            "remote_offline",
+            "remote_timeout",
+            "rpc_delivery_unknown",
+            "quota_duplicate",
+        ]
+        .iter()
+        .any(|code| error.has_code(code))
+}
 
 /// One asked turn: the room, the post's `seq` and the bot.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,8 +109,6 @@ pub struct RoomRun {
     sent: bool,
     /// A tab held the chat since.
     held: bool,
-    /// Found without its run (after a relaunch).
-    found: bool,
     /// Its paired host is asked about it (`room_watch`).
     watched: bool,
     since: f64,
@@ -153,14 +165,15 @@ fn look(run: &RoomRun, tab: Option<&ControlTab>, now: f64) -> Look {
     if goes_on(tab) {
         return Look::Wait;
     }
-    if let Some(outcome) = tab
-        .last_run
-        .as_ref()
-        .filter(|now| run.before.as_ref() != Some(*now))
+    if run.sent
+        && let Some(outcome) = tab
+            .last_run
+            .as_ref()
+            .filter(|now| run.before.as_ref() != Some(*now))
     {
         return Look::Ended(outcome.clone());
     }
-    if tab.cut_off.is_some() || (run.found && !tab.busy && late) {
+    if tab.cut_off.is_some() || (!tab.busy && late) {
         return interrupted();
     }
     Look::Wait
@@ -340,7 +353,18 @@ impl AgentControl {
         let gate = self.room_gate(room_id, bot);
         let _entry = gate.lock().await;
         while let Some((seq, member)) = self.room_waiting(room_id, bot) {
+            if self.host.port().is_closed() {
+                return;
+            }
             let ask = RoomAsk::new(room_id, seq, bot);
+            if self
+                .room_turn(&ask)
+                .is_some_and(|turn| turn.restored && !turn.recent(self.now()))
+            {
+                self.room_end(&ask, "failed", Some(TOO_OLD.to_owned()));
+                self.bots_changed();
+                continue;
+            }
             if self.review_dropped(&ask) {
                 continue;
             }
@@ -349,14 +373,16 @@ impl AgentControl {
                 &member.device,
             ) {
                 (Err(refused), _) => Err(refused),
-                (Ok(()), Some(device)) => {
-                    self.ask_remote(&ask, &member, device).await.map(|()| true)
-                }
+                (Ok(()), Some(device)) => self.ask_remote(&ask, &member, device).await,
                 (Ok(()), None) => self.ask_chat(&ask, &member).await,
             };
             let went = match asked {
                 Ok(went) => went,
                 Err(error) => {
+                    // Retiring the service fails outstanding RPCs. Leave the journal for the next one.
+                    if self.host.port().is_closed() || error.has_code("port_closed") {
+                        return;
+                    }
                     let why = error.message().to_string();
                     // Its answer came all the same.
                     if self.room_turn(&ask).is_some_and(|turn| turn.posted) {
@@ -399,7 +425,10 @@ impl AgentControl {
             .into_iter()
             .find(|member| member.id == bot)?;
         // A report joins its post when the turn that wrote it ends, so the one at work may be on a newer post.
-        if room.open_turns(Some(bot)).any(|(_, turn)| turn.delivered) {
+        if room
+            .open_turns(Some(bot))
+            .any(|(_, turn)| turn.with_member())
+        {
             return None;
         }
         let (message, _) = room.open_turns(Some(bot)).next()?;
@@ -419,7 +448,7 @@ impl AgentControl {
     fn room_current(&self, room: &RoomRecord, bot: &str) -> Option<(RoomAsk, bool)> {
         let open: Vec<(RoomAsk, bool)> = room
             .open_turns(Some(bot))
-            .map(|(message, turn)| (RoomAsk::new(&room.id, message.seq, bot), turn.delivered))
+            .map(|(message, turn)| (RoomAsk::new(&room.id, message.seq, bot), turn.with_member()))
             .collect();
         let mem = self.mem();
         let on_its_way = |ask: &RoomAsk| mem.room_runs.runs.contains_key(ask);
@@ -431,6 +460,23 @@ impl AgentControl {
     /// The asked turn as the room keeps it now.
     fn room_turn(&self, ask: &RoomAsk) -> Option<RoomTurn> {
         ask_at(self.rooms().find(&ask.room)?, &ask.bot, ask.seq).map(|base| base.turn)
+    }
+
+    /// Record the attempt before crossing a process boundary. Stop or a post that arrived first wins.
+    fn room_attempt(&self, ask: &RoomAsk, change: impl FnOnce(&mut RoomTurn)) -> bool {
+        let mut changed = false;
+        self.rooms().change(&ask.room, |room| {
+            let turn = room
+                .messages
+                .iter_mut()
+                .find(|post| post.seq == ask.seq)
+                .and_then(|post| post.turns.iter_mut().find(|turn| turn.bot == ask.bot));
+            if let Some(turn) = turn.filter(|turn| turn.open() && !turn.posted) {
+                change(turn);
+                changed = true;
+            }
+        });
+        changed
     }
 
     /// Its member took the question: the turn is `delivered` and the member has seen the room up to it. False when the
@@ -446,6 +492,8 @@ impl AgentControl {
                 .find(|turn| turn.bot == ask.bot && turn.state != "stopped");
             if let Some(turn) = turn {
                 turn.delivered = true;
+                turn.awaiting_receipt = false;
+                turn.restored = false;
                 wanted = true;
                 let seen = record.seen.entry(ask.bot.clone()).or_default();
                 *seen = ask.seq.max(*seen);
@@ -472,6 +520,7 @@ impl AgentControl {
             {
                 state.clone_into(&mut turn.state);
                 turn.error.clone_from(&error);
+                turn.awaiting_receipt = false;
                 posted |= turn.posted;
             }
             if posted {
@@ -528,7 +577,10 @@ impl AgentControl {
     /// the room from its start. When they do not and the host must make a chat, it asks for the start (`fromStart`)
     /// instead of taking them. A host from before those chats reads neither and asks the home chat. The room is `seen`
     /// only once the host said it took them: what a refused question told is told with the next.
-    async fn ask_remote(&self, ask: &RoomAsk, bot: &Member, device: &str) -> R<()> {
+    async fn ask_remote(&self, ask: &RoomAsk, bot: &Member, device: &str) -> R<bool> {
+        let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
+            return Ok(true);
+        };
         let host = self
             .across()
             .copies
@@ -536,10 +588,14 @@ impl AgentControl {
             .map(|copy| (copy.online, copy.name.clone()));
         let (online, host) = host.unwrap_or_else(|| (false, device.to_owned()));
         if !online {
+            if !turn.offline && turn.recent(self.now()) {
+                // A restored copy starts offline. bots_remote pumps it again when the link is back.
+                return Ok(false);
+            }
             return fail(format!("{host} is offline: {} was not asked.", bot.name));
         }
         let Some(room) = self.rooms().find(&ask.room).cloned() else {
-            return Ok(());
+            return Ok(true);
         };
         let files: Vec<RoomFile> = room
             .question_files(ask.seq, &bot.id)
@@ -549,8 +605,16 @@ impl AgentControl {
         let wanted = || self.room_turn(ask).is_some_and(|turn| turn.open());
         let sent = self.send_room_files(device, &host, &bot.id, &files, wanted);
         // Stopped while they were on their way: nothing was asked.
-        let Some(landed) = sent.await? else {
-            return Ok(());
+        let landed = match sent.await {
+            Ok(Some(paths)) => paths,
+            Ok(None) => return Ok(true),
+            Err(error)
+                if uncertain_room_ask(&error) && !turn.retried && turn.recent(self.now()) =>
+            {
+                self.room_attempt(ask, |turn| turn.retried = true);
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
         };
         let place = |file: &RoomFile| {
             let at = files.iter().position(|sent| sent == file)?;
@@ -563,6 +627,7 @@ impl AgentControl {
             };
             let mut question = json!({
                 "action": "roomAsk",
+                "collectPosts": true,
                 "id": bot.id,
                 "room": room.id,
                 "roomName": room.name,
@@ -577,6 +642,10 @@ impl AgentControl {
             Ok(question)
         };
         let first = question(&room)?;
+        // The quota receipt is not replayable. A crash or lost answer here must probe this mail id first.
+        if !self.room_attempt(ask, |turn| turn.awaiting_receipt = true) {
+            return Ok(true);
+        }
         // Its answer can be here before the host's word that it took the question.
         self.room_sending(ask, None);
         let mut answer = self.host.bots_on(device, &first).await;
@@ -588,6 +657,13 @@ impl AgentControl {
             if let Some(room) = anew {
                 answer = self.host.bots_on(device, &question(&room)?).await;
             }
+        }
+        if self.host.port().is_closed() {
+            return Ok(false);
+        }
+        if answer.as_ref().is_err_and(uncertain_room_ask) && wanted() {
+            self.room_watched(ask, device);
+            return Ok(true);
         }
         let taken = answer.and_then(|answer| {
             if let Some(why) = answer["refused"].as_str() {
@@ -612,7 +688,7 @@ impl AgentControl {
         } else if taken.is_ok() {
             self.room_watched(ask, device);
         }
-        taken
+        taken.map(|()| true)
     }
 
     /// The chat `bot`'s host asked it in for `room`.
@@ -630,7 +706,10 @@ impl AgentControl {
 
     /// Watches the question `ask`, which is with paired host `device`, until it ends. One watch at a time.
     fn room_watched(&self, ask: &RoomAsk, device: &str) {
-        if !self.room_turn(ask).is_some_and(|turn| turn.open()) {
+        if !self
+            .room_turn(ask)
+            .is_some_and(|turn| turn.open() && (turn.with_member() || turn.awaiting_receipt))
+        {
             return;
         }
         {
@@ -661,6 +740,7 @@ impl AgentControl {
                 return;
             };
             let mut wait = every;
+            let mut silent = None;
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
                 let Some(control) = service.upgrade().map(AgentControl) else {
@@ -669,43 +749,170 @@ impl AgentControl {
                 if control.host.port().is_closed() {
                     return;
                 }
-                wait = match control.room_watch(&ask, &device).await {
-                    Some(true) => every,
-                    Some(false) => every.min(POSTED_WATCH_MS),
-                    None if control.room_turn(&ask).is_some_and(|turn| turn.open()) => {
-                        (wait * 2).min(WATCH_MAX_MS)
-                    }
-                    None => return,
+                let Some(turn) = control.room_turn(&ask).filter(RoomTurn::open) else {
+                    return;
                 };
+                let mut online = control
+                    .across()
+                    .copies
+                    .host(&device)
+                    .is_some_and(|copy| copy.online);
+                if online {
+                    match control.room_watch(&ask, &device).await {
+                        Ok(Some(owes)) => {
+                            silent = None;
+                            wait = if owes {
+                                every
+                            } else {
+                                every.min(POSTED_WATCH_MS)
+                            };
+                            continue;
+                        }
+                        Ok(None) => return,
+                        Err(error) if error.has_code("remote_offline") => online = false,
+                        Err(_) => wait = (wait * 2).min(WATCH_MAX_MS),
+                    }
+                }
+                if !online {
+                    silent = None;
+                    wait = every;
+                }
+                if control.host.port().is_closed() {
+                    return;
+                }
+                let now = control.now();
+                let quiet = if online {
+                    now - *silent.get_or_insert(now)
+                } else {
+                    0.0
+                };
+                if !turn.recent(now) || quiet >= LOST_MS {
+                    if control.room_turn(&ask).is_some_and(|turn| turn.posted) {
+                        control.room_end(&ask, "replied", None);
+                    } else {
+                        control.room_end(
+                            &ask,
+                            "failed",
+                            Some(
+                                "The paired computer did not confirm this turn. Ask again.".into(),
+                            ),
+                        );
+                    }
+                    control.bots_changed();
+                    return;
+                }
             }
         });
     }
 
     /// Asks `device` whether its bot's turn for the question is over (`roomAskState`) and ends the turn here as it ended
     /// there: a bot that posted `replied`, one that had nothing to add `passed`, and the next question goes in. While it
-    /// runs: whether it still owes its post. None: it is over, or the host did not say (offline, or an older one, whose
-    /// member ends by its post).
-    async fn room_watch(&self, ask: &RoomAsk, device: &str) -> Option<bool> {
-        self.room_turn(ask).filter(RoomTurn::open)?;
-        let state = json!({
+    /// runs: whether it still owes its post. None ends this watcher, an error backs it off.
+    async fn room_watch(&self, ask: &RoomAsk, device: &str) -> R<Option<bool>> {
+        let mut state = json!({
             "action": "roomAskState",
             "id": ask.bot,
             "room": ask.room,
             "mailId": ask.mail_id(),
         });
-        let answer = self.host.bots_on(device, &state).await.ok()?;
-        let turn = self.room_turn(ask).filter(RoomTurn::open)?;
-        if !answer["over"].as_bool()? {
-            return Some(!turn.posted);
+        {
+            let rooms = self.rooms();
+            let Some(room) = rooms.find(&ask.room) else {
+                return Ok(None);
+            };
+            let received: Vec<_> = room
+                .messages
+                .iter()
+                .filter(|post| post.seq > ask.seq && post.author == ask.bot)
+                .map(|post| &post.id)
+                .collect();
+            if !received.is_empty() {
+                state["received"] = json!(received);
+            }
+        }
+        // Continue observing a running leader, but a closed or unconfirmed item review cannot wake it.
+        if !self.room_may_resume(ask) {
+            state["observeOnly"] = json!(true);
+        }
+        let answer = self.host.bots_on(device, &state).await?;
+        if self.host.port().is_closed() {
+            return Ok(None);
+        }
+        let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
+            return Ok(None);
+        };
+        let Some(over) = answer["over"].as_bool() else {
+            return fail("The host did not report a turn.");
+        };
+        if over && answer["missing"] == true {
+            // Only an explicit negative receipt permits another send. The new attempt keeps the mail id.
+            if !turn.delivered
+                && !turn.posted
+                && !turn.retried
+                && turn.recent(self.now())
+                && self.room_attempt(ask, |turn| {
+                    turn.awaiting_receipt = false;
+                    turn.restored = false;
+                    turn.retried = true;
+                })
+            {
+                self.room_forget(ask);
+                return Ok(None);
+            } else if turn.posted {
+                self.room_end(ask, "replied", None);
+            } else {
+                self.room_end(ask, "failed", Some(INTERRUPTED.to_owned()));
+            }
+            self.bots_changed();
+            return Ok(None);
+        }
+        let accepted =
+            !over || turn.posted || answer["state"] == "passed" || answer["chat"].is_string();
+        if accepted && (!turn.delivered || turn.awaiting_receipt) {
+            if let Some(chat) = answer["chat"].as_str() {
+                let room = self.rooms().find(&ask.room).cloned();
+                if let Some(room) = room {
+                    self.room_chat_told(&room, &ask.bot, chat);
+                }
+            }
+            if !self.room_accepted(ask) {
+                self.stop_remote(device, ask).await;
+                return Ok(None);
+            }
+            self.bots_changed();
+        }
+        // The notification and this response can arrive in either order. Use the original post id and
+        // bind the author and the question to this authenticated request, never to fields in the reply.
+        for post in answer["posts"].as_array().into_iter().flatten() {
+            if !self.room_turn(ask).is_some_and(|turn| turn.open()) {
+                return Ok(None);
+            }
+            if post["id"].as_str().is_none_or(str::is_empty) {
+                return fail("The host did not identify its post.");
+            }
+            self.bots_room_post(&json!({
+                "device":device, "room":ask.room, "bot":ask.bot, "mailId":ask.mail_id(),
+                "id":post["id"], "text":post["text"],
+            }))
+            .await?;
+        }
+        let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
+            return Ok(None);
+        };
+        if !over {
+            return Ok(Some(!turn.posted));
         }
         let error = answer["error"].as_str().map(str::to_owned);
         match answer["state"].as_str() {
+            Some("failed") if turn.posted && error.as_deref() == Some(INTERRUPTED) => {
+                self.room_end(ask, "replied", None)
+            }
             Some(state @ ("stopped" | "failed")) => self.room_end(ask, state, error),
             _ if turn.posted => self.room_end(ask, "replied", None),
             _ => self.room_end(ask, "passed", None),
         }
         self.bots_changed();
-        None
+        Ok(None)
     }
 
     /// Takes a question back from a paired host's bot: its mail there, or the turn it runs for it.
@@ -719,8 +926,8 @@ impl AgentControl {
         let _ = self.host.bots_on(device, &stop).await;
     }
 
-    /// The question is sent now; whether it was before in this launch.
-    fn room_sending(&self, ask: &RoomAsk, tab: Option<&ControlTab>) -> bool {
+    /// The question is sent now. A later outbox pass must not restart the idle deadline.
+    fn room_sending(&self, ask: &RoomAsk, tab: Option<&ControlTab>) {
         let now = self.now();
         let mut mem = self.mem();
         let run = mem
@@ -728,13 +935,12 @@ impl AgentControl {
             .runs
             .entry(ask.clone())
             .or_insert_with(|| waiting_run(now));
-        let again = run.sent;
-        if !again {
+        if !run.sent {
             run.sent = true;
+            run.since = now;
             run.before = tab.and_then(|tab| tab.last_run.clone());
         }
         run.held |= tab.is_some();
-        again
     }
 
     /// Asks a bot of this computer in its chat for the room. False: the chat still runs a turn (one just stopped, or the
@@ -747,8 +953,23 @@ impl AgentControl {
             .take_group_model(&member.id, chat.clone(), tab.as_deref())
             .await
             .unwrap_or(chat);
-        if self.chat_tab(&chat).is_some_and(|tab| tab.busy) {
+        if self
+            .chat_tab(&chat)
+            .is_some_and(|tab| tab.busy || goes_on(&tab))
+        {
             return Ok(false);
+        }
+        // A quit between sending and the receipt can leave the exact payload in the outbox. Do not rebuild
+        // it from a newer roster or a different seen cursor: the receiver checks both the id and the payload.
+        if let Some(mail) = self.kept_question(ask, &chat) {
+            self.mem()
+                .room_runs
+                .runs
+                .insert(ask.clone(), waiting_run(self.now()));
+            if let Some(tab) = tab {
+                self.room_hand(ask, &tab, &mail).await;
+            }
+            return Ok(true);
         }
         let Some(room) = self.rooms().find(&ask.room).cloned() else {
             return Ok(true);
@@ -786,7 +1007,7 @@ impl AgentControl {
             at: mail.at,
         };
         // Kept first and sent from there, now or by a later pass: a stop has one place to take it back from.
-        if !self.room_turn(ask).is_some_and(|turn| turn.open()) {
+        if self.host.port().is_closed() || !self.room_turn(ask).is_some_and(|turn| turn.open()) {
             return Ok(true);
         }
         let now = self.now();
@@ -801,6 +1022,14 @@ impl AgentControl {
         Ok(true)
     }
 
+    fn kept_question(&self, ask: &RoomAsk, chat: &str) -> Option<OutboxMail> {
+        self.host
+            .outbox()?
+            .kept_for(chat)
+            .into_iter()
+            .find(|mail| mail.id == ask.mail_id() && RoomAsk::of(mail).as_ref() == Some(ask))
+    }
+
     /// The outbox's pass over a question. Another question of the member is being handled now: the next pass is its.
     pub(super) async fn room_redeliver(
         &self,
@@ -810,6 +1039,14 @@ impl AgentControl {
     ) -> Option<MailAnswer> {
         let gate = self.room_gate(&ask.room, &ask.bot);
         let _entry = gate.try_lock().ok()?;
+        // A restored queue must pass room_next's ordering, admission and review checks first.
+        if self
+            .room_turn(&ask)
+            .is_some_and(|turn| turn.restored && !turn.with_member())
+            && !self.mem().room_runs.runs.contains_key(&ask)
+        {
+            return None;
+        }
         self.room_hand(&ask, tab_id, mail).await
     }
 
@@ -842,8 +1079,17 @@ impl AgentControl {
             }
         };
         // While they were read the owner may have made the chat the home chat, stopped the room or begun a turn.
-        let (_, tab) = self.room_ready(ask, tab_id, mail)?;
-        let again = self.room_sending(ask, tab.as_ref());
+        let (turn, tab) = self.room_ready(ask, tab_id, mail)?;
+        if (turn.restored || !turn.delivered && !turn.awaiting_receipt)
+            && !self.room_attempt(ask, |turn| {
+                turn.retried |= turn.restored;
+                turn.restored = false;
+                turn.awaiting_receipt = !turn.delivered;
+            })
+        {
+            return None;
+        }
+        self.room_sending(ask, tab.as_ref());
         let before = tab.and_then(|tab| tab.last_run);
         room_feeds::bind(tab_id, &ask.room, &ask.bot);
         let pin = self.host.pin_at(tab_id, chat, None);
@@ -852,6 +1098,9 @@ impl AgentControl {
             .host
             .send_mail_with(tab_id, content, details, mail.delivery, &images);
         let answer = for_session(pin, sent).await;
+        if self.host.port().is_closed() {
+            return None;
+        }
         let wanted = match &answer {
             Ok(Some(_)) => self.room_accepted(ask),
             _ => self.room_turn(ask).is_some_and(|turn| turn.open()),
@@ -874,12 +1123,6 @@ impl AgentControl {
                 return None;
             }
         };
-        if answer.duplicate && !again {
-            // An earlier launch handed it over: its run may be over, or lost with that launch.
-            if let Some(run) = self.mem().room_runs.runs.get_mut(ask) {
-                run.found = true;
-            }
-        }
         self.bots_changed();
         // Its turn can have ended before this answer was back.
         self.schedule_rooms_settle();
@@ -922,6 +1165,11 @@ impl AgentControl {
             self.room_forget(ask);
             return None;
         };
+        if turn.posted
+            || (turn.restored && (turn.retried || turn.with_member() && !self.room_may_resume(ask)))
+        {
+            return None;
+        }
         let thread = {
             let rooms = self.rooms();
             let room = rooms.find(&ask.room)?.clone();
@@ -941,6 +1189,16 @@ impl AgentControl {
             return None;
         }
         let tab = self.chat_tab(chat);
+        if turn.restored
+            && tab.as_ref().is_some_and(|tab| {
+                tab.busy
+                    || goes_on(tab)
+                    || tab.cut_off.is_some()
+                    || (turn.with_member() && tab.last_run.is_some())
+            })
+        {
+            return None;
+        }
         let sent = self
             .mem()
             .room_runs
@@ -1204,7 +1462,7 @@ impl AgentControl {
             runs.settling = true;
         }
         loop {
-            if self.rooms_running() {
+            if !self.host.port().is_closed() && self.rooms_running() {
                 self.settle_rooms_once().await;
             }
             let runs = &mut self.mem().room_runs;
@@ -1269,7 +1527,7 @@ impl AgentControl {
         let Some(turn) = turn.filter(RoomTurn::open) else {
             return;
         };
-        let delivered = turn.delivered;
+        let delivered = turn.with_member();
         let chat = self.room_chat(&room, &member.id);
         let tab_now = || chat.as_ref().and_then(|chat| self.chat_tab(chat));
         if !delivered {
@@ -1279,10 +1537,15 @@ impl AgentControl {
                 mem.room_runs.runs.get_mut(ask).map(|run| {
                     let seen = RoomRun {
                         held,
+                        // No receipt yet. Its last outcome cannot confirm delivery by itself.
+                        sent: false,
                         ..run.clone()
                     };
                     let look = look(&seen, tab.as_ref(), now);
                     run.held |= tab.is_some();
+                    if tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab)) {
+                        run.since = now;
+                    }
                     (run.sent, look)
                 })
             };
@@ -1311,9 +1574,10 @@ impl AgentControl {
             }
             return;
         }
-        let (look, tab) = {
+        let (look, tab, found) = {
             let mut mem = self.mem();
             let tab = tab_now();
+            let found = !mem.room_runs.runs.contains_key(ask);
             let run = mem
                 .room_runs
                 .runs
@@ -1321,7 +1585,6 @@ impl AgentControl {
                 .or_insert_with(|| RoomRun {
                     before: tab.as_ref().and_then(|tab| tab.last_run.clone()),
                     sent: true,
-                    found: true,
                     ..waiting_run(now)
                 });
             let seen = RoomRun {
@@ -1330,23 +1593,91 @@ impl AgentControl {
             };
             let look = look(&seen, tab.as_ref(), now);
             run.held |= tab.is_some();
-            (look, tab)
+            if tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab)) {
+                run.since = now;
+            }
+            (look, tab, found)
         };
         if !self.room_still(ask) {
+            return;
+        }
+        // A post alone is enough to close an idle restored question. If we saw the turn finish,
+        // its final words may still address another member after the answer to the owner (#1055).
+        if turn.restored
+            && turn.posted
+            && !matches!(look, Look::Ended(_))
+            && !tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab))
+        {
+            self.room_end(ask, "replied", None);
+            self.bots_changed();
             return;
         }
         if let Some(tab) = &tab {
             room_feeds::bind(&tab.tab_id, &room.id, &member.id);
         }
+        if found
+            && turn.restored
+            && !turn.retried
+            && !turn.posted
+            && look == Look::Wait
+            && let Some(chat) = chat.as_deref()
+        {
+            self.restore_question(ask, chat).await;
+        }
         match (look, tab) {
             (Look::Lost(why), _) => {
-                self.room_end(ask, "failed", Some(why));
+                if turn.posted && why == INTERRUPTED {
+                    self.room_end(ask, "replied", None);
+                } else {
+                    self.room_end(ask, "failed", Some(why));
+                }
                 self.bots_changed();
             }
             (Look::Ended(outcome), Some(tab)) => {
                 self.settle_run(member, ask, &outcome, &tab).await;
             }
             _ => {}
+        }
+    }
+
+    fn room_may_resume(&self, ask: &RoomAsk) -> bool {
+        matches!(self.review_state(&ask.room, ask.seq), ReviewState::Open)
+    }
+
+    /// The normal outbox pass only sees open tabs. An unanswered turn may still have its original
+    /// mail even if no layout brings the chat back. Never make a new chat for it.
+    async fn restore_question(&self, ask: &RoomAsk, chat: &str) {
+        let Ok(_entry) = self.room_gate(&ask.room, &ask.bot).try_lock_owned() else {
+            return;
+        };
+        let Ok(bot) = self.bot_named(&ask.bot) else {
+            return;
+        };
+        if bot.paused
+            || !self.room_may_resume(ask)
+            || self.kept_room_chat(&bot, chat).is_none()
+            || self.host.port().is_closed()
+        {
+            return;
+        }
+        let Some(mail) = self.kept_question(ask, chat) else {
+            return;
+        };
+        let tab = match self.chat_tab(chat) {
+            Some(tab) => tab.tab_id,
+            None => {
+                let Ok(Some(id)) = self.reach_chat(chat, None).await else {
+                    return;
+                };
+                id
+            }
+        };
+        if let Some(answer) = self.room_hand(ask, &tab, &mail).await
+            && answer.duplicate
+            && answer.journaled
+            && let Some(outbox) = self.host.outbox()
+        {
+            outbox.settle(&mail.id);
         }
     }
 
@@ -1455,7 +1786,14 @@ impl AgentControl {
             .open_turns(bot)
             .map(|(message, turn)| {
                 let ask = RoomAsk::new(&room.id, message.seq, &turn.bot);
-                (ask, turn.delivered)
+                let watching = turn.awaiting_receipt
+                    && self
+                        .mem()
+                        .room_runs
+                        .runs
+                        .get(&ask)
+                        .is_some_and(|run| run.watched);
+                (ask, turn.with_member() || watching)
             })
             .collect();
         // What is with its member, and the outcome its chat showed before. The rest only waited: ending it withdraws it.
@@ -1649,6 +1987,7 @@ pub(super) fn turn_of(member: &Member, at: &str) -> RoomTurn {
         name: member.name.clone(),
         state: "asked".to_owned(),
         at: at.to_owned(),
+        offline: member.offline,
         ..RoomTurn::default()
     }
 }
@@ -1659,7 +1998,6 @@ fn waiting_run(now: f64) -> RoomRun {
         before: None,
         sent: false,
         held: false,
-        found: false,
         watched: false,
         since: now,
     }
@@ -1691,7 +2029,6 @@ mod tests {
             before: Some(ended(1, "old")),
             sent: true,
             held: true,
-            found: false,
             watched: false,
             since: 0.0,
         }
@@ -1702,9 +2039,13 @@ mod tests {
         let old = json!({ "id": 1, "stopReason": "stop", "reply": "old" });
         let new = json!({ "id": 2, "stopReason": "stop", "reply": "new" });
         assert_eq!(
-            look(&run(), Some(&tab(json!({ "lastRun": old }))), 1e9),
+            look(&run(), Some(&tab(json!({ "lastRun": old }))), 1.0),
             Look::Wait
         );
+        assert!(matches!(
+            look(&run(), Some(&tab(json!({ "lastRun": old }))), LOST_MS + 1.0),
+            Look::Lost(_)
+        ));
         assert_eq!(
             look(&run(), Some(&tab(json!({ "lastRun": new }))), 1.0),
             Look::Ended(ended(2, "new"))
@@ -1723,7 +2064,6 @@ mod tests {
         let found = RoomRun {
             before: None,
             held: false,
-            found: true,
             ..run()
         };
         assert_eq!(look(&found, None, 1.0), Look::Wait);

@@ -1,8 +1,8 @@
 //! A paired device's group asks one of this computer's bots (control-tools.md › Bots, items and rooms › Groups and
 //! rooms, a paired host's bot as a member). The question goes to a chat of the bot's own for that group, as one of a
 //! group here does, and never to its home chat (a device from before those chats names none: its question goes there).
-//! The device keeps which chat it is, so nothing of its groups is kept here. The question waits in the mail outbox like
-//! any mail and is kept in `Across.asked`, by which the bot's post finds its way back. The device sends a bot its next
+//! The question waits in the mail outbox. Its route and receipt in `Across.asked` let a bot's post find its way back
+//! after either side restarts. Only the device still watching that question can resume it. It sends the bot its next
 //! question once `roomAskState` says the turn of the one before is over (`room_runs.rs` `room_watch`), so it waits
 //! for no word this computer could lose.
 
@@ -59,6 +59,23 @@ impl AgentControl {
         if room.is_empty() || text("mailId").is_empty() {
             return fail("roomAsk needs room and mailId.");
         }
+        {
+            let mut across = self.across();
+            if across
+                .asked_by(&bot.id, room)
+                .is_some_and(|owner| owner != device)
+            {
+                return fail("That question belongs to another computer.");
+            }
+            across.follow(&bot);
+            if let Some(turn) = across.turn(&bot.id, room, text("mailId")) {
+                return Ok(if turn.room_chat {
+                    json!({"asked":true,"chat":turn.chat})
+                } else {
+                    json!({"asked":true})
+                });
+            }
+        }
         let files = self.asked_files(request, device).await?;
         let own = request.get("chat").is_some();
         let (chat, handle) = if own {
@@ -75,6 +92,9 @@ impl AgentControl {
             let home = Self::message_home(&bot, Some(device), Some(device_name))?;
             (home.to_owned(), None)
         };
+        if self.host.port().is_closed() {
+            return fail(INTERRUPTED);
+        }
         self.across().remember(
             AskedRoom {
                 bot: bot.id.clone(),
@@ -87,6 +107,7 @@ impl AgentControl {
             text("mailId"),
             &chat,
             own,
+            request["collectPosts"] == true,
         );
         let tab = match self.reach_chat(&chat, handle.as_ref()).await {
             Ok(tab) => tab,
@@ -141,12 +162,14 @@ impl AgentControl {
         } else {
             json!({ "asked": true })
         };
+        if self.host.port().is_closed() {
+            return fail(INTERRUPTED);
+        }
         // Stopped while its chat was opening.
-        let stopped = |turn: &mut AskedTurn| turn.stopped;
         if self
             .across()
             .turn(&bot.id, room, &kept.id)
-            .is_some_and(stopped)
+            .is_none_or(|turn| turn.stopped)
         {
             return Ok(answer);
         }
@@ -155,7 +178,7 @@ impl AgentControl {
             outbox.keep(kept.clone());
         }
         if let Some(tab) = tab
-            && let Some(answer) = self.away_redeliver(&asked, &tab, &kept).await
+            && let Some(answer) = self.away_hand(&asked, &tab, &kept, false).await
             && answer.duplicate
             && answer.journaled
             && let Some(outbox) = self.host.outbox()
@@ -210,9 +233,49 @@ impl AgentControl {
         tab_id: &str,
         mail: &OutboxMail,
     ) -> Option<MailAnswer> {
+        // The tab may wake after its device disconnected and stopped the group. For a device that
+        // collects replies, its next status read confirms that an unsent question still belongs there.
+        if self
+            .across()
+            .turn(&asked.bot, &asked.room, &mail.id)
+            .is_some_and(|turn| turn.needs_confirmation())
+        {
+            return None;
+        }
+        self.away_hand(asked, tab_id, mail, false).await
+    }
+
+    async fn away_hand(
+        &self,
+        asked: &AwayAsk,
+        tab_id: &str,
+        mail: &OutboxMail,
+        confirmed: bool,
+    ) -> Option<MailAnswer> {
         let gate = self.room_gate(&asked.room, &asked.bot);
         let _entry = gate.try_lock().ok()?;
         let chat = &mail.session_path;
+        let wanted = |turn: &AskedTurn| {
+            !turn.stopped
+                && !turn.over
+                && !turn.posted
+                && if confirmed {
+                    turn.needs_confirmation() && !turn.retried
+                } else {
+                    !turn.restored
+                }
+        };
+        {
+            let mut across = self.across();
+            let Some(turn) = across.turn(&asked.bot, &asked.room, &mail.id) else {
+                // A legacy outbox entry has no authenticated return route.
+                self.host.outbox()?.discard(&mail.id);
+                return None;
+            };
+            if !wanted(turn) {
+                return None;
+            }
+        }
         let still = |control: &AgentControl, chat: &str| {
             let ours = control.still_asked_in(&asked.bot, chat, asked.room_chat);
             if !ours && let Some(outbox) = control.host.outbox() {
@@ -258,12 +321,20 @@ impl AgentControl {
         let before = tab.and_then(|tab| tab.last_run);
         let was = {
             let mut across = self.across();
-            // One of an earlier launch is known no more, and is handed over all the same.
-            let turn = across.turn(&asked.bot, &asked.room, &mail.id);
-            if turn.is_some_and(|turn| turn.stopped) {
+            let turn = across.turn(&asked.bot, &asked.room, &mail.id)?;
+            if !wanted(turn) || (confirmed && (busy || turn.sent && before.is_some())) {
                 return None;
             }
-            across.hand(&asked.bot, &asked.room, &mail.id, before.as_ref(), busy)
+            if confirmed {
+                turn.retried |= turn.restored || turn.sent;
+                turn.restored = false;
+                turn.sent = false;
+            }
+            let was = across.hand(&asked.bot, &asked.room, &mail.id, before.as_ref(), busy);
+            if was == Some(false) {
+                across.save_asked();
+            }
+            was
         };
         let pin = self.host.pin_at(tab_id, chat, None);
         let (content, details) = (&mail.content, &mail.details);
@@ -271,10 +342,14 @@ impl AgentControl {
             .host
             .send_mail_with(tab_id, content, details, mail.delivery, &images);
         let answer = for_session(pin, sent).await;
+        // A replacement service may already own the journal. It will probe the saved attempt.
+        if self.host.port().is_closed() {
+            return None;
+        }
         let stop = {
             let mut across = self.across();
             let turn = across.turn(&asked.bot, &asked.room, &mail.id);
-            turn.is_some_and(|turn| {
+            let stop = turn.is_some_and(|turn| {
                 match &answer {
                     Ok(Some(_)) => turn.taken = true,
                     // Nobody took it. After an error the chat may have.
@@ -282,7 +357,11 @@ impl AgentControl {
                     Err(_) => {}
                 }
                 turn.stopped && turn.own && turn.sent
-            })
+            });
+            if was == Some(false) {
+                across.save_asked();
+            }
+            stop
         };
         if stop {
             // Stopped while it was on its way (`room_ask_stop`).
@@ -322,78 +401,189 @@ impl AgentControl {
         idle.await;
     }
 
-    /// Whether the turn of a device's question is over (`roomAskState {id, room, mailId}`), and how it ended: `passed`
-    /// (what the bot posted, the device has), `stopped` or `failed` with why. A question this launch does not know is
-    /// lost.
-    pub async fn room_ask_state(&self, request: &Value) -> R<Value> {
+    /// Only an authenticated poll for a still-open question can restart its mail. An old outbox on its
+    /// own does not tell us whether the owner stopped or deleted the room while disconnected.
+    async fn resume_asked(&self, bot: &BotRecord, room: &str, turn: &AskedTurn) {
+        if turn.retried
+            || turn.posted
+            || turn.stopped
+            || turn.over
+            || !turn.room_chat
+            || !turn.recent(self.now())
+            || self.host.port().is_closed()
+        {
+            return;
+        }
+        let Some(chat) = self.kept_room_chat(bot, &turn.chat) else {
+            return;
+        };
+        let Some(outbox) = self.host.outbox() else {
+            return;
+        };
+        let kept = outbox
+            .kept_for(&chat)
+            .into_iter()
+            .find(|mail| mail.id == turn.mail);
+        let Some(mail) = kept else { return };
+        let Some(asked) =
+            AwayAsk::of(&mail).filter(|ask| ask.room == room && ask.bot == bot.id && ask.room_chat)
+        else {
+            return;
+        };
+        if let Ok(Some(tab)) = self.reach_chat(&chat, None).await {
+            self.away_hand(&asked, &tab, &mail, true).await;
+        }
+    }
+
+    /// The status receipt includes any posts that may have been lost in transit. Only the computer that
+    /// asked can read or stop this turn. A negative receipt is distinct from a turn that failed.
+    pub async fn room_ask_state(&self, request: &Value, device: &str) -> R<Value> {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
         let (room, mail) = (text("room"), text("mailId"));
-        self.across().follow(&bot);
-        let ended = |state: &str, error: Option<&str>| {
-            Ok(json!({ "over": true, "state": state, "error": error }))
+        let known = {
+            let mut across = self.across();
+            if across
+                .asked_by(&bot.id, room)
+                .is_some_and(|owner| owner != device)
+            {
+                return fail("That question belongs to another computer.");
+            }
+            across.follow(&bot);
+            across.turn(&bot.id, room, mail).cloned()
         };
-        let _ = self.host.fresh().await;
-        let known = self
-            .across()
-            .turn(&bot.id, room, mail)
-            .map(|turn| (turn.chat.clone(), turn.taken, turn.room_chat));
-        let Some((chat, taken, room_chat)) = known else {
-            return ended("failed", Some(INTERRUPTED));
+        let Some(known) = known else {
+            return Ok(json!({"over":true,"state":"failed","error":INTERRUPTED,"missing":true}));
         };
-        let withdraw = || {
+        if known.stopped {
+            return Ok(json!({"over":true,"state":"stopped"}));
+        }
+        if !super::rooms_shared::takes_from(&bot, device) {
+            return fail("This bot no longer takes requests from that computer.");
+        }
+        let mut result = if let Some(end) = &known.result {
+            end.clone()
+        } else {
+            self.asked_result(&bot, room, &known, request["observeOnly"] != true)
+                .await
+        };
+        if self.host.port().is_closed() {
+            return fail(INTERRUPTED);
+        }
+        let mut across = self.across();
+        let Some(turn) = across.turn(&bot.id, room, mail) else {
+            return fail(INTERRUPTED);
+        };
+        if turn.stopped {
+            return Ok(json!({"over":true,"state":"stopped"}));
+        }
+        let done = result["over"] == true && turn.result.is_none();
+        if done {
+            turn.over = true;
+            turn.result = Some(result.clone());
             if let Some(outbox) = self.host.outbox() {
                 outbox.discard(mail);
             }
-        };
-        if !taken && self.host.holds(&chat, None) {
-            withdraw();
-            if let Some(turn) = self.across().turn(&bot.id, room, mail) {
-                turn.stopped = true;
+        }
+        if turn.room_chat {
+            result["chat"] = json!(turn.chat);
+        }
+        let previous = turn.posts.len();
+        if let Some(received) = request["received"].as_array() {
+            turn.posts.retain(|post| !received.contains(&post["id"]));
+        }
+        if !turn.posts.is_empty() {
+            // Keep each answer below the wire limit even at the maximum post length.
+            const BATCH: usize = 4;
+            result["posts"] = json!(&turn.posts[..BATCH.min(turn.posts.len())]);
+            if turn.posts.len() > BATCH {
+                result["over"] = json!(false);
             }
+        }
+        if done || previous != turn.posts.len() {
+            across.save_asked();
+        }
+        Ok(result)
+    }
+
+    async fn asked_result(
+        &self,
+        bot: &BotRecord,
+        room: &str,
+        known: &AskedTurn,
+        resume: bool,
+    ) -> Value {
+        let ended = |state: &str, error: Option<&str>| json!({ "over": true, "state": state, "error": error });
+        let _ = self.host.fresh().await;
+        let chat = &known.chat;
+        if !known.taken && self.host.holds(chat, None) {
             return ended("failed", Some(&format!("{} is paused.", bot.name)));
         }
-        let tab = self.chat_tab(&chat);
+        let tab = self.chat_tab(chat);
         let idle = !tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab));
+        if tab.as_ref().is_some_and(goes_on) && self.still_asked_in(&bot.id, chat, known.room_chat)
+        {
+            return json!({ "over": false });
+        }
+        let cut_off = tab.as_ref().is_some_and(|tab| tab.cut_off.is_some());
         let last = tab.and_then(|tab| tab.last_run);
         let now = self.now();
         let fate = self
             .across()
-            .turn(&bot.id, room, mail)
+            .turn(&bot.id, room, &known.mail)
             .map_or(Fate::Lost, |turn| turn.fate(last.as_ref(), idle, now));
         match fate {
             // The owner made its chat the home, or deleted it: whatever runs there is not the group's to wait for.
-            Fate::Open if !self.still_asked_in(&bot.id, &chat, room_chat) => {
-                withdraw();
+            Fate::Open if !self.still_asked_in(&bot.id, chat, known.room_chat) => {
                 ended("failed", Some("Its chat was closed."))
             }
-            Fate::Open => Ok(json!({ "over": false })),
-            Fate::Lost => {
-                withdraw();
-                ended("failed", Some(INTERRUPTED))
-            }
-            Fate::Over => {
-                // Under the name its chat had before, no journal would settle it any more.
-                withdraw();
-                match last {
-                    Some(last) if last.stop_reason == "aborted" => ended("stopped", None),
-                    Some(last) if last.stop_reason == "error" => {
-                        let why = last.error_message.filter(|why| !why.trim().is_empty());
-                        ended("failed", Some(why.as_deref().unwrap_or("Its turn failed.")))
-                    }
-                    _ => ended("passed", None),
+            Fate::Open if known.restored && idle && known.posted => ended("passed", None),
+            Fate::Open if cut_off => ended("failed", Some(INTERRUPTED)),
+            Fate::Open => {
+                if resume
+                    && known.needs_confirmation()
+                    && idle
+                    && (!known.sent || last.is_none())
+                    && !bot.paused
+                {
+                    self.resume_asked(bot, room, known).await;
                 }
+                json!({ "over": false })
             }
+            Fate::Lost => ended("failed", Some(INTERRUPTED)),
+            Fate::Over => match last {
+                Some(last) if last.stop_reason == "aborted" => ended("stopped", None),
+                Some(last) if last.stop_reason == "error" => {
+                    let why = last.error_message.filter(|why| !why.trim().is_empty());
+                    ended("failed", Some(why.as_deref().unwrap_or("Its turn failed.")))
+                }
+                _ => ended("passed", None),
+            },
         }
     }
 
     /// A paired device stopped its group (`roomAskStop {id, room, mailId}`): a question still waiting here is withdrawn.
     /// The outbox keeps a mail until the chat's journal has it, so one that is still there can be at work already: the
     /// turn stops whether or not it was, but only while it is the one that question started and its chat is the group's.
-    pub async fn room_ask_stop(&self, request: &Value) -> R<Value> {
+    pub async fn room_ask_stop(&self, request: &Value, device: &str) -> R<Value> {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
         let (room, mail) = (text("room"), text("mailId"));
+        {
+            let mut across = self.across();
+            if across.asked_by(&bot.id, room) != Some(device) {
+                return fail("That question belongs to another computer.");
+            }
+            let Some(turn) = across.turn(&bot.id, room, mail) else {
+                return Ok(json!({"stopped":true}));
+            };
+            if turn.stopped || turn.over {
+                return Ok(json!({"stopped":true}));
+            }
+            turn.stopped = true;
+            turn.posts.clear();
+            across.save_asked();
+        }
         if let Some(outbox) = self.host.outbox() {
             outbox.discard(mail);
         }
@@ -412,7 +602,6 @@ impl AgentControl {
             let mut across = self.across();
             across.turn(&bot.id, room, mail).is_some_and(|turn| {
                 turn.look(last.as_ref());
-                turn.stopped = true;
                 // One that never reached the chat has no turn there, whatever that runs now.
                 turn.sent && turn.own
             })
