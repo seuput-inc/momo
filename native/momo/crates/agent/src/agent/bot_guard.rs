@@ -463,7 +463,8 @@ pub(crate) fn control_tools() -> Vec<String> {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .filter(|name| name.starts_with("momo_"))
-        .chain([crate::agent::tools::MOMO_UI])
+        // Pin the wire names here because momo-cli also compiles these tests without the agent module.
+        .chain(["momo_ui"])
         .map(str::to_owned)
         .collect()
 }
@@ -585,11 +586,7 @@ mod tests {
         }
         let root = Path::new("/bot");
         let input = serde_json::json!({"action": "list", "path": "/elsewhere/a.md"});
-        for name in tools
-            .iter()
-            .map(String::as_str)
-            .chain([crate::agent::tools::LEGACY_MOMO_UI])
-        {
+        for name in tools.iter().map(String::as_str).chain(["momo_a2ui"]) {
             assert!(!file_writer_name(name), "{name}");
             for spelled in [
                 name.to_owned(),
