@@ -46,6 +46,7 @@ import {
 	UsersRound,
 } from "lucide-react";
 import { Fragment, type ReactNode, useId, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { type Bot, type Room, toBot } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
@@ -180,12 +181,11 @@ export function SidebarBots({
 	const t = useT();
 	const view = useBotsView();
 	const command = useBotsStore(s => s.command);
-	const allBots = useBotsStore(s => s.state.bots);
-	const total = allBots.length;
+	const total = useBotsStore(s => s.state.bots.length);
 	// Before this computer's bots are read, none listed says nothing.
 	const live = useBotsStore(s => s.live);
 	const known = useBotsStore(s => s.known);
-	const rooms = useBotsStore(s => s.state.rooms ?? NO_ROOMS);
+	const rooms = useBotsStore(useShallow(s => s.state.rooms ?? NO_ROOMS));
 	// A paired host's bot whose host stays offline reads greyed (its owner label says "offline").
 	const lost = useOfflineBotHosts();
 	const touch = useShellInput() === "touch";

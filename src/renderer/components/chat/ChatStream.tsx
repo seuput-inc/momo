@@ -26,6 +26,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { shallow } from "zustand/vanilla/shallow";
 import type { AgentMessage, MessagesPage, SidecarStatus } from "../../../shared/rpc-types";
 import { hydrateTabSession, loadOlderTranscript } from "../../hooks/session-hydration";
 import { useBotHomeName } from "../../hooks/use-bot-home-name";
@@ -192,21 +193,63 @@ export function ChatStream() {
 	const [transcript, setTranscript] = useState({ sessionId, stores: stores as unknown, generation: 0 });
 	const next = nextTranscriptIdentity(transcript, sessionId, stores, cli?.continuedFromId);
 	if (next !== transcript) setTranscript(next);
-	return (
-		<ChatFilePreview key={`${tabId ?? ""}:${next.generation}`}>
-			<SessionTranscript />
-		</ChatFilePreview>
+	// These hooks also see tab titles, worker steps and panel changes. Only their results affect the transcript.
+	const botChat = useBotChat(tabId);
+	const homeName = useBotHomeName();
+	const cutOff = useCutOff() !== null;
+	const childrenAtWork = useShowsChildrenAtWork();
+	const key = `${tabId ?? ""}:${next.generation}`;
+	return useMemo(
+		() => (
+			<ChatFilePreview key={key}>
+				<SessionTranscript botChat={botChat} homeName={homeName} cutOff={cutOff} childrenAtWork={childrenAtWork} />
+			</ChatFilePreview>
+		),
+		[key, botChat, homeName, cutOff, childrenAtWork],
 	);
+}
+
+// A whole-message update puts its text and thinking in separate buffers and hands us a new, empty content array.
+// Keep an otherwise identical shell stable for the row keys, the live card and the virtual window.
+function useStreamingMessage(live = true) {
+	const select = useMemo(() => {
+		if (!live) return () => null;
+		let source: AgentMessage | null = null;
+		let shell: AgentMessage | null = null;
+		return ({ streamingMessage }: MessagesStore) => {
+			if (streamingMessage === source) return shell; // Ordinary deltas keep the same object.
+			source = streamingMessage;
+			if (
+				source &&
+				shell &&
+				!source.content?.length &&
+				!shell.content?.length &&
+				shallow({ ...source, content: shell.content }, shell)
+			)
+				return shell;
+			shell = source;
+			return shell;
+		};
+	}, [live]);
+	return useMessagesStore(select);
 }
 
 /** Statuses whose session reads its transcript by itself. One that ended or waits for the person has its own banner. */
 const HISTORY_COMES: ReadonlySet<SidecarStatus> = new Set(["ready", "asleep", "restarting"]);
 
-function SessionTranscript() {
+function SessionTranscript({
+	botChat,
+	homeName,
+	cutOff,
+	childrenAtWork,
+}: {
+	botChat: boolean;
+	homeName: string | undefined;
+	cutOff: boolean;
+	childrenAtWork: boolean;
+}) {
 	const t = useT();
 	const tabId = useRuntimeTabId();
-	const botChat = useBotChat(tabId);
-	const homeName = useBotHomeName();
 	const handoff = useMessagesStore(s => s.handoff);
 	const messages = useMessagesStore(s => s.messages);
 	const liveMessages = useMessagesStore(s => s.liveMessages);
@@ -218,7 +261,7 @@ function SessionTranscript() {
 		() => transcriptRows(messages, liveMessages, handoff),
 		[messages, liveMessages, handoff],
 	);
-	const streamingMessage = useMessagesStore(s => s.streamingMessage);
+	const streamingMessage = useStreamingMessage();
 	const hasStreamingText = useMessagesStore(hasStreamingReply);
 	const hasStreamingThinking = useMessagesStore(s => isRenderableMessageText(s.streamingThinking));
 	// Primitive-valued selector over the small live set: only the boolean this
@@ -232,13 +275,11 @@ function SessionTranscript() {
 		return false;
 	});
 	const isStreaming = useSessionStore(s => s.isStreaming);
-	const awaitingModelSince = useSessionStore(s => s.awaitingModelSince);
-	const retryInfo = useSessionStore(s => s.retryInfo);
-	const compactionInfo = useSessionStore(s => s.compactionInfo);
-	const childrenAtWork = useShowsChildrenAtWork();
+	// TurnStatusRow reads the actual retry, compaction and wait details itself.
+	const awaitingModel = useSessionStore(s => s.awaitingModelSince != null);
+	const retryingOrCompacting = useSessionStore(s => s.retryInfo != null || s.compactionInfo != null);
 	const awaitingConnection = useAwaitingConnection();
 	const resuming = useResuming();
-	const cutOff = useCutOff();
 	const status = useSessionStore(s => s.status);
 	const sessionId = useSessionStore(s => s.sessionId);
 	// Shared agent compaction preference and GUI-local transcript detail.
@@ -300,7 +341,7 @@ function SessionTranscript() {
 	);
 	const hiddenCount = collapseCompacted && !preCompactionOpen && lastCompactionIndex > 0 ? lastCompactionIndex : 0;
 	const todoHistory = useTodoStore(s => s.history);
-	const readTargets = useMessagesStore(s => s.readTargets);
+	const readTargets = useMessagesStore(s => (transcriptDetail === "full" ? s.readTargets : undefined));
 	// The previous build's rows by key: rebuilt rows that did not change keep their
 	// object so the memoized row components skip them (see reuseTranscriptRows).
 	const builtRowsRef = useRef<ReadonlyMap<string, HistoryRow>>(new Map());
@@ -363,10 +404,9 @@ function SessionTranscript() {
 	const showStatusRow =
 		awaitingConnection !== null ||
 		resuming !== null ||
-		(cutOff !== null && !isStreaming) ||
-		retryInfo != null ||
-		compactionInfo != null ||
-		(isStreaming && awaitingModelSince != null && !hasStreamedContent) ||
+		(cutOff && !isStreaming) ||
+		retryingOrCompacting ||
+		(isStreaming && awaitingModel && !hasStreamedContent) ||
 		// Between turns, the sessions this one opened still at work: what each is doing.
 		(!isStreaming && childrenAtWork);
 	// While a turn runs, its work stays ONE disclosure: the latest finalized
@@ -379,9 +419,7 @@ function SessionTranscript() {
 	const answerFirst = useMemo(() => endsOnSteer(historyRows), [historyRows]);
 	const tailRowIndex = liveTail ? (hiddenCount > 0 ? 1 : 0) + lastWorkRow : -1;
 	const showStreamingRow = hasStreamedContent && (!liveTail || hasStreamingText);
-	// Streaming deltas rerender this component for the live row, but they do not
-	// change finalized history. Keep the O(history) row/key projection stable so
-	// a long transcript does not get rebuilt for every token.
+	// Only changes to the live row's identity or visibility need a new projection.
 	const { rows, rowKeys } = useMemo(
 		() =>
 			projectTranscriptRows(
@@ -395,9 +433,10 @@ function SessionTranscript() {
 	);
 	// One live card per session: only the newest work row (the live tail, else the
 	// last process/streaming row) may still run; every earlier card is resolved.
-	const currentWorkRow = liveTail
-		? tailRowIndex
-		: rows.findLastIndex(row => row.kind === "process" || row.kind === "streaming");
+	const currentWorkRow = useMemo(
+		() => (liveTail ? tailRowIndex : rows.findLastIndex(row => row.kind === "process" || row.kind === "streaming")),
+		[liveTail, tailRowIndex, rows],
+	);
 	// A session's mail and the run it woke share one row (#294): the work card right under a mail draws inside it.
 	const mailFolds = useMemo(
 		() => mailWorkFolds(rows, transcriptDetail === "compact", !liveTail),
@@ -606,12 +645,14 @@ function SessionTranscript() {
 		estimatesRef.current?.seed(layout);
 		return layout;
 	});
+	// A different getItemKey invalidates TanStack's layout from row zero, even on a scroll with unchanged rows.
+	const getItemKey = useCallback((index: number) => rowKeys[index] ?? index, [rowKeys]);
 	const virtualizer = useVirtualizer({
 		count: rows.length,
 		paddingEnd: 8, // --sc-space-2; include the composer gap in tail-following and restored measurements.
 		initialOffset: restoreView?.pinned ? 0 : (restoreView?.scrollOffset ?? 0),
 		initialMeasurementsCache: restoredLayout,
-		getItemKey: index => rowKeys[index] ?? index,
+		getItemKey,
 		// The reader's gesture is the only thing that may move the viewport away from
 		// the tail, so the virtualizer never anchors on its own: an end anchor
 		// reconciles on every measurement, and one of those reconciliations landing in
@@ -1696,7 +1737,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 		return summarizeMessagesUsage(extra ? [...row.messages, quietUsage] : row.messages);
 	}, [live, row.messages, quietUsage]);
 	// Non-live rows select constants, so tool and token events never re-render them.
-	const streamingMessage = useMessagesStore(s => (live ? s.streamingMessage : null));
+	const streamingMessage = useStreamingMessage(live);
 	const hasThinking = useMessagesStore(s => live && isRenderableMessageText(s.streamingThinking));
 	const hideThinking = useDisplayPreference("hideThinkingBlock");
 	const savedThoughts = useMemo(() => (hideThinking ? 0 : countThoughts(row.messages)), [hideThinking, row.messages]);
@@ -1770,10 +1811,12 @@ export const ProcessGroup = memo(function ProcessGroup({
  * (ProcessGroup, the streaming row's own or the live tail) shows the work.
  * Replaces itself with a finalized MessageBubble on message_end.
  */
-export function StreamingRows() {
-	const streamingMessage = useMessagesStore(s => s.streamingMessage);
-	const streamingThinking = useMessagesStore(s => s.streamingThinking);
+export const StreamingRows = memo(function StreamingRows() {
+	const streamingMessage = useStreamingMessage();
 	const transcriptDetail = useUiStore(s => s.transcriptDetail);
+	const hasThinking = useMessagesStore(
+		s => transcriptDetail === "full" && isRenderableMessageText(s.streamingThinking),
+	);
 	const hasText = useMessagesStore(transcriptDetail === "full" ? hasStreamingReply : showsReplyText);
 	// Live-set subscription is intentional here: this ONE live row renders
 	// every pending/running card. Per-row isolation lives in ToolCard.
@@ -1782,7 +1825,6 @@ export function StreamingRows() {
 	if (transcriptDetail !== "full") return hasText ? <StreamingReply /> : null;
 	const { toolCalls, streamTools, allCards } = liveProcessParts(streamingMessage, liveTools);
 
-	const hasThinking = isRenderableMessageText(streamingThinking);
 	const turnClass = !hasText && !hasThinking ? "omp-assistant-turn--compact" : "omp-assistant-turn";
 
 	// Live read grouping (same predicate as the finalized path): consecutive
@@ -1861,7 +1903,7 @@ export function StreamingRows() {
 			</div>
 		</div>
 	);
-}
+});
 
 /**
  * Live status row for the windows where the agent is busy but the transcript

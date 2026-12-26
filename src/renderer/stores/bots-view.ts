@@ -6,6 +6,7 @@
  */
 import { useMemo } from "react";
 import { create } from "zustand";
+import { shallow } from "zustand/vanilla/shallow";
 import type { Bot } from "../../shared/bots";
 import { type BotChatsView, memberChatsKey } from "../components/bots/bot-projection";
 import { BOT_SORTS, type BotSort } from "../components/bots/bot-view";
@@ -109,11 +110,36 @@ export const useBotsView = create<BotsViewStore>()((set, get) => {
 	};
 });
 
+// A post changes the group row, but only membership and order can move a chat between the two sections.
+// Keep just those fields in the snapshot so it cannot hold on to an old room's messages.
+function selectChatRooms() {
+	let previous: BotChatsView["rooms"];
+	return ({ state: { rooms } }: ReturnType<typeof useBotsStore.getState>) => {
+		if (
+			rooms?.length === previous?.length &&
+			rooms?.every((room, i) => {
+				const held = previous?.[i];
+				return (
+					held?.id === room.id &&
+					held.device === room.device &&
+					shallow(held.members, room.members) &&
+					(held.roster === room.roster ||
+						(held.roster?.length === room.roster?.length &&
+							room.roster?.every((member, j) => shallow(member, held.roster?.[j]))))
+				);
+			})
+		)
+			return previous;
+		previous = rooms?.map(({ id, device, members, roster }) => ({ id, device, members, roster }));
+		return previous;
+	};
+}
+
 /** The two sections' folds with the groups they draw, for the sidebar's projection (`sidebarBotProjection`). */
 export function useBotChatsView(): BotChatsView {
 	const folded = useBotsView(s => s.folded);
 	const groupsFolded = useBotsView(s => s.groupsFolded);
 	const open = useBotsView(s => s.open);
-	const rooms = useBotsStore(s => s.state.rooms);
+	const rooms = useBotsStore(useMemo(selectChatRooms, []));
 	return useMemo(() => ({ folded, groupsFolded, open, rooms }), [folded, groupsFolded, open, rooms]);
 }

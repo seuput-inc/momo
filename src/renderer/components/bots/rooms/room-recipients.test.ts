@@ -36,7 +36,7 @@ test("an answer posted before a handoff stays whole while only the task folds", 
 		text: "@RNGAN 남은 항목을 점검해 회신해 주세요.",
 		turns: [{ bot: other.id, name: other.name, state: "asked", at }],
 	};
-	const writing = (text: string) => writingTo(text, lead.id, question, [question, answer], members, lead.id);
+	const writing = writingTo(lead.id, question, [question, answer], members, lead.id);
 	expect(writing(answer.text).bots).toEqual([]);
 	expect(writing(task.text).bots.map(bot => bot.id)).toEqual([other.id]);
 	for (const message of [question, answer]) {

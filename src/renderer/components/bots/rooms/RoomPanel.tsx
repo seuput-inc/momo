@@ -8,12 +8,12 @@
  */
 import { AtSign, ListFilter, Pencil, Settings2, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { Bot, Room, RoomReplyMode } from "../../../../shared/bots";
 import { useInspectorRoom } from "../../../hooks/use-chat-inspector";
 import { currentShellMode } from "../../../hooks/use-shell-mode";
 import { useT } from "../../../lib/i18n";
 import { roomBots, roomKey, roomMembers, toRoom } from "../../../lib/rooms";
-import type { SessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { pageTabId } from "../../../stores/page-tabs";
 import { useUiStore } from "../../../stores/ui";
@@ -28,7 +28,7 @@ import { ItemsPane } from "../items/ItemsPane";
 import { openItem, showOnly } from "../items/item-store";
 import { runsOf, useRunsLabel } from "./bot-runs";
 import { DeleteGroup } from "./DeleteGroup";
-import { memberDoing, useMemberRuns } from "./member-state";
+import { type MemberRun, memberDoing, useMemberRuns } from "./member-state";
 import { shownReplyMode, useReplyModes } from "./reply-modes";
 import { setRoomMention } from "./room-drafts";
 import { roomAnswering, useRoomAway } from "./room-faces";
@@ -48,16 +48,15 @@ function MemberRow({
 	bot,
 	busy,
 	run,
-	doing,
 }: {
 	room: Room;
 	bot: Bot;
 	/** A question of the room is with it. */
 	busy: boolean;
-	run: SessionRun | null;
-	doing: string;
+	run: MemberRun["run"];
 }) {
 	const t = useT();
+	const doing = useLiveRoom(room, live => (busy || run?.ask ? memberDoing(t, live[bot.id], run) : undefined));
 	const work = useBotWork(useMemo(() => [bot], [bot]));
 	const model = useRunsLabel(runsOf(bot), t);
 	return (
@@ -146,11 +145,9 @@ function MemberRow({
 function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] }) {
 	const t = useT();
 	const [deleting, setDeleting] = useState(false);
-	const runs = useMemberRuns(room, members);
-	const live = useLiveRoom(room);
-	const answering = roomAnswering(room);
-	const bots = useBotsStore(s => s.state.bots);
-	const everyone = useMemo(() => roomMembers(room, bots), [room, bots]);
+	const answering = useMemo(() => roomAnswering(room), [room]);
+	const runs = useMemberRuns(room, members, answering);
+	const everyone = useMemo(() => roomMembers(room, members), [room, members]);
 	const modes = useReplyModes(everyone);
 	const away = useRoomAway(room);
 	const setMode = (replyMode: RoomReplyMode) =>
@@ -165,7 +162,6 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 					<MemberRow
 						bot={bot}
 						busy={answering.has(bot.id)}
-						doing={memberDoing(t, live[bot.id], run)}
 						key={botPageKey(bot.id, bot.device)}
 						room={room}
 						run={run}
@@ -228,7 +224,7 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 export function RoomPanel({ view }: { view: "room-items" | "room-members" }) {
 	const shown = useInspectorRoom();
 	const room = useBotsStore(s => s.state.rooms?.find(known => pageTabId("room", roomKey(known)) === shown));
-	const bots = useBotsStore(s => s.state.bots);
+	const bots = useBotsStore(useShallow(s => s.state.bots));
 	const members = useMemo(() => (room ? roomBots(room, bots) : []), [room, bots]);
 	if (!room) return null;
 	if (view === "room-members") return <RoomMembers key={roomKey(room)} members={members} room={room} />;

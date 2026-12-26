@@ -17,10 +17,10 @@ export const useRoomLive = create<{ room: string | null; live: Live }>()(() => (
 
 const NOBODY: Live = {};
 
-/** The live members of `room`: none while the feed still holds another room's (one shown a moment before). */
-export function useLiveRoom(room: RoomRef): Live {
+/** Select only what this row shows. A feed still holding the previous room's answers has nobody here. */
+export function useLiveRoom<T>(room: RoomRef, select: (live: Live) => T): T {
 	const key = roomKey(room);
-	return useRoomLive(s => (s.room === key ? s.live : NOBODY));
+	return useRoomLive(s => select(s.room === key ? s.live : NOBODY));
 }
 
 /** The members after `change`; null when a push was missed. */

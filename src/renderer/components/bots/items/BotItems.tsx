@@ -17,8 +17,10 @@
  * - Filter: Needs you only (with its chip); Clear filters. A group's items are `rooms/RoomItems`.
  */
 import { ListChecks, ListFilter, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/vanilla/shallow";
 import type { Bot } from "../../../../shared/bots";
 import { activityAt } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
@@ -60,8 +62,10 @@ import {
 } from "./item-model";
 import { rowPlace } from "./item-place";
 
+type ListBot = Pick<Bot, "id" | "device" | "name" | "itemsSeen" | "paused" | "workers">;
+
 /** The bot's seen mark as this list opened, which then marks its items seen. */
-function useSeenAtOpen(bots: readonly Bot[]): ReadonlyMap<string, number> | null {
+function useSeenAtOpen(bots: readonly ListBot[]): ReadonlyMap<string, number> | null {
 	const live = useBotsStore(s => s.live && bots.every(bot => s.hostLive(bot.device)));
 	const command = useBotsStore(s => s.command);
 	const [atOpen, setAtOpen] = useState<ReadonlyMap<string, number> | null>(null);
@@ -79,22 +83,62 @@ function useSeenAtOpen(bots: readonly Bot[]): ReadonlyMap<string, number> | null
 }
 
 export interface BotItemsProps {
-	bots: readonly Bot[];
+	bots: readonly ListBot[];
 	active?: boolean;
 	onOpen: (item: ListedItem) => void;
 	/** The list's order as shown, for the item page's previous and next. */
 	onOrder?: (order: readonly string[], rows: readonly ListedItem[]) => void;
 }
 
-export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
+// BotPageItems rebuilds both the bot list and the array of live workers when another session's status changes.
+export function BotItems({ bots, ...props }: BotItemsProps) {
+	const members = bots.map(({ id, device, name, itemsSeen, paused, workers }) => ({
+		id,
+		device,
+		name,
+		itemsSeen,
+		paused,
+		workers,
+	}));
+	return <GroupedItems {...props} bots={members} />;
+}
+
+function sameBot({ workers: a, ...prev }: ListBot, { workers: b, ...next }: ListBot) {
+	return shallow(prev, next) && shallow(a, b);
+}
+
+const GroupedItems = memo(
+	ItemList,
+	({ bots: prev, ...a }, { bots: next, ...b }) =>
+		shallow(a, b) && prev.length === next.length && prev.every((bot, i) => sameBot(bot, next[i])),
+);
+
+// Keep the visited list's folds and scroll position behind the inspector. On Back, useStore reads the latest feed.
+const hiddenFeed = { ...useBotsStore, subscribe: () => () => {} };
+
+function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 	const t = useT();
-	const state = useBotsStore(s => s.state);
-	const live = useBotsStore(s => s.live);
+	const feed = active ? useBotsStore : hiddenFeed;
+	const live = useStore(feed, s => s.live);
 	const seen = useSeenAtOpen(bots);
 	const [filter, setFilter] = useState<ItemFilter>(NO_FILTER);
-	const counts = useBotsStore(useShallow(() => bots.map(bot => itemCounts(bot.device, bot.id))));
-	useBotsStore(useShallow(s => (active ? bots.map(bot => s.itemRevision(bot.device, bot.id)) : [])));
-	const hosts = useBotsStore(s => s.state.remote);
+	// ItemFeed replaces slots in place. Snapshot just these rows, including for unindexed legacy lists.
+	const items = useStore(
+		feed,
+		useShallow(s => bots.flatMap(bot => listedBotItems(s.state, bot.device, bot.id))),
+	);
+	const counts = useStore(
+		feed,
+		useShallow(() => bots.map(bot => itemCounts(bot.device, bot.id))),
+	);
+	const epochs = useStore(
+		feed,
+		useShallow(() => bots.map(bot => itemEpoch(bot.device ?? null))),
+	);
+	const hostOnline = useStore(
+		feed,
+		useShallow(s => bots.map(bot => !bot.device || s.state.remote?.find(host => host.device === bot.device)?.online)),
+	);
 	const [take, setTake] = useState(0);
 	const [retry, setRetry] = useState(0);
 	const [pages, setPages] = useState<Record<string, { source: string; page: ArchiveSlice }>>({});
@@ -102,21 +146,16 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 		setPages(previous => ({ ...previous, [botPageKey(bot, device)]: { source, page } }));
 	}, []);
 	const now = Date.now();
-	const items = bots.flatMap(bot => listedBotItems(state, bot.device, bot.id));
 	const byBot = new Map(
-		bots.map(bot => [
-			botPageKey(bot.id, bot.device),
-			{ bot, find: bot.workers?.length ? itemWorkerIndex(bot.workers) : undefined },
-		]),
+		bots.map((bot, i) => {
+			const key = botPageKey(bot.id, bot.device);
+			const mark = seen?.get(key) ?? (hostOnline[i] === false ? (bot.itemsSeen ?? 0) : Number.POSITIVE_INFINITY);
+			return [key, { mark, find: bot.workers?.length ? itemWorkerIndex(bot.workers) : undefined }];
+		}),
 	);
 	const sourceOf = (item: ListedItem) => byBot.get(botPageKey(item.bot, item.device));
 	const workersOf = (item: ListedItem) => sourceOf(item)?.find?.(item);
-	const botOf = (item: ListedItem) => sourceOf(item)?.bot;
-	const seenOf = (item: ListedItem) =>
-		seen?.get(botPageKey(item.bot, item.device)) ??
-		(item.device && hosts?.some(host => host.device === item.device && !host.online)
-			? (botOf(item)?.itemsSeen ?? 0)
-			: Number.POSITIVE_INFINITY);
+	const seenOf = (item: ListedItem) => sourceOf(item)?.mark ?? Number.POSITIVE_INFINITY;
 	const archiveRows: ListedItem[] = [];
 	const closedPlaces = new Set<string>();
 	let closedTotal = 0;
@@ -128,7 +167,7 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 	const readers = bots.map((bot, i) => {
 		const count = counts[i];
 		const botKey = botPageKey(bot.id, bot.device);
-		const online = !bot.device || !!hosts?.find(host => host.device === bot.device)?.online;
+		const online = !!hostOnline[i];
 		if (!online && !count && !items.some(row => row.bot === bot.id && row.device === bot.device && "events" in row))
 			totalKnown = false;
 		if (!count?.closedTotal) return null;
@@ -136,7 +175,7 @@ export function BotItems({ bots, active = true, onOpen, onOrder }: BotItemsProps
 		if (filter.needsYou) return null;
 		closedTotal += count.closedTotal;
 		const mark = seen?.get(botKey) ?? bot.itemsSeen ?? 0;
-		const source = JSON.stringify([itemEpoch(bot.device ?? null), bot.device, bot.id, count.archiveRevision, mark]);
+		const source = JSON.stringify([epochs[i], bot.device, bot.id, count.archiveRevision, mark]);
 		const loaded = pages[botKey];
 		if (loaded?.source !== source || loaded.page.unreadTotal === undefined) unreadKnown = false;
 		if (loaded?.source === source) {

@@ -3,12 +3,13 @@
  * a member's card answered in the room, making and changing a group, and nothing left listening once the room closes.
  */
 import { parseHTML } from "linkedom";
-import { act, type ReactNode } from "react";
+import { act, Profiler, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { a2uiMarkerForm } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { Bot, BotsRequest, BotsState, Room, RoomLive, RoomMessage, RoomTurn } from "../../../../shared/bots";
 import type { ExtensionUIResponse } from "../../../../shared/rpc-types";
+import type { SessionSummary } from "../../../../shared/session-summary";
 import type { ExtensionUiStore } from "../../../stores/extension-ui";
 
 const { document, window, Event, CustomEvent, HTMLElement, HTMLTextAreaElement, Node, MouseEvent } =
@@ -76,6 +77,15 @@ const bot = (id: string, name: string): Bot => ({
 });
 const BOTS = [bot("ada", "Ada"), bot("rex", "Rex"), bot("mina", "Mina")];
 const AT = "2026-12-01T00:00:00Z";
+const summary = (sessionPath: string, ask?: "approval"): SessionSummary => ({
+	sessionPath,
+	tabId: sessionPath,
+	cwd: "/w",
+	kind: "agent",
+	status: "running",
+	agents: [],
+	ask,
+});
 const turn = (id: string, state: RoomTurn["state"], over: Partial<RoomTurn> = {}): RoomTurn => ({
 	bot: id,
 	name: BOTS.find(entry => entry.id === id)?.name ?? id,
@@ -205,7 +215,7 @@ afterEach(async () => {
 
 /** Notes what each frame reads of Ada in the room `id`. */
 function LiveReader({ id, seen }: { id: string; seen: string[] }) {
-	seen.push(`${id}:${useLiveRoom({ id }).ada?.text ?? ""}`);
+	seen.push(`${id}:${useLiveRoom({ id }, live => live.ada?.text ?? "")}`);
 	return null;
 }
 
@@ -247,6 +257,128 @@ describe("a room's live answers", () => {
 			["r1", undefined],
 		]);
 		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("First words");
+	});
+
+	it("draws only the member writing, without revisiting the 200 posts on each push", async () => {
+		// A Profiler around the room would also count its live children. Each of these runs once in the
+		// corresponding component's body. Count indexed reads too, including searches for prior hand-offs.
+		const chat = vi.spyOn(await import("./room-opened"), "useOpened");
+		const postBody = vi.spyOn(await import("./room-recipients"), "askedBy");
+		const working = vi.spyOn(await import("./member-state"), "memberDoing");
+		const focus = vi.spyOn(HTMLElement.prototype, "focus");
+		try {
+			const history = Array.from({ length: 200 }, (_, i) => post(i + 1, "owner", `Question ${i + 1}`));
+			history[199].root = 200;
+			history[199].turns.push(turn("ada", "asked"), turn("rex", "asked"));
+			let reads = 0;
+			const messages = new Proxy(history, {
+				get(target, key, receiver) {
+					if (typeof key === "string" && Number.isInteger(Number(key))) reads++;
+					return Reflect.get(target, key, receiver);
+				},
+			});
+			await draw(<BotRoom room={room({ messages, lastSeq: 200 })} />);
+			expect(chat).toHaveBeenCalled();
+			expect(postBody).toHaveBeenCalledTimes(200);
+			expect(reads).toBeGreaterThanOrEqual(200);
+			const input = box();
+			if (!input) throw new Error("Missing composer");
+			await type("@Re");
+			const option = input.getAttribute("aria-activedescendant");
+			expect(option).toBeTruthy();
+			chat.mockClear();
+			postBody.mockClear();
+			working.mockClear();
+			focus.mockClear();
+			reads = 0;
+			for (let at = 0; at < 100; at++)
+				await live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at, text: "x" }] });
+			expect($('[data-bot-room-live="ada"]')?.textContent).toContain("x".repeat(100));
+			expect(box()).toBe(input);
+			expect(focus).not.toHaveBeenCalled();
+			expect(Reflect.get(input, "value")).toBe("@Re");
+			expect(input.getAttribute("aria-activedescendant")).toBe(option);
+			expect({
+				chat: chat.mock.calls.length,
+				posts: postBody.mock.calls.length,
+				working: working.mock.calls.length,
+				reads,
+			}).toEqual({ chat: 0, posts: 0, working: 100, reads: 0 });
+			expect(working.mock.calls.every(([, row]) => row?.tabId === "a")).toBe(true);
+			await type("");
+			expect(chat).not.toHaveBeenCalled();
+		} finally {
+			chat.mockRestore();
+			postBody.mockRestore();
+			working.mockRestore();
+			focus.mockRestore();
+		}
+	});
+
+	it("ignores unrelated session updates but follows the member's run and question", async () => {
+		const asked = post(1, "owner", "go", [turn("rex", "asked")]);
+		const shown = room({ messages: [asked], lastSeq: 1 });
+		const chat = vi.spyOn(await import("./room-opened"), "useOpened");
+		try {
+			await draw(<BotRoom room={shown} />);
+			chat.mockClear();
+			const unrelated = { id: "other", cwd: "/w", kind: "agent", status: "running", unreadDone: false } as const;
+			await act(async () => useTabsStore.setState({ tabs: [{ ...unrelated, title: "New title" }] }));
+			const update = (sessionPath: string, ask?: "approval") =>
+				act(async () =>
+					useHostedSessionsStore.setState({
+						summaries: { "": { version: "v", sessions: [summary(sessionPath, ask)] } },
+					}),
+				);
+			await update("/s/other.jsonl");
+			expect(chat).not.toHaveBeenCalled();
+			const activity = () => $('[data-bot-room-live="rex"] [data-bot-room-doing]')?.textContent;
+			expect(activity()).toContain("Starting");
+			await update(shown.threads.rex);
+			expect(activity()).toContain("Thinking");
+			await update(shown.threads.rex, "approval");
+			expect(activity()).toContain("Waiting for you");
+			expect(document.body.textContent).toContain("Rex wants your approval");
+			chat.mockClear();
+			await update(shown.threads.rex, "approval");
+			expect(chat).not.toHaveBeenCalled();
+			// The same question moves to the local card when this window picks up its tab.
+			const tab = { ...unrelated, id: "rex-tab", sessionPath: shown.threads.rex };
+			await act(async () => useTabsStore.setState({ tabs: [tab] }));
+			expect(document.body.textContent).not.toContain("Rex wants your approval");
+			await act(async () => useTabsStore.setState({ tabs: [] }));
+			expect(document.body.textContent).toContain("Rex wants your approval");
+			await update("/s/other.jsonl");
+			expect(activity()).toContain("Starting");
+		} finally {
+			chat.mockRestore();
+		}
+	});
+
+	it("follows growing answers only at the end and marks new posts read on jumping back", async () => {
+		const asked = post(1, "owner", "go", [turn("ada", "asked")]);
+		await draw(<BotRoom room={room({ messages: [asked], lastSeq: 1, ownerSeen: 1 })} />);
+		const scroller = $("[data-bot-room-messages]");
+		if (!scroller) throw new Error("Missing room scroller");
+		Object.assign(scroller, { scrollHeight: 800, clientHeight: 300, scrollTop: 450 });
+		const push = (at: number) =>
+			live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at, text: "x" }] });
+		await push(0);
+		expect(scroller.scrollTop).toBe(800);
+		scroller.scrollTop = 120;
+		await act(async () => handlers(scroller).onScroll({ currentTarget: scroller }));
+		await push(1);
+		const messages = [asked, post(2, "rex", "Update")];
+		await draw(<BotRoom room={room({ messages, lastSeq: 2, ownerSeen: 1 })} />);
+		expect(scroller.scrollTop).toBe(120);
+		expect(command).not.toHaveBeenCalled();
+		await click($("[data-jump-to-latest]"));
+		expect(scroller.scrollTop).toBe(800);
+		expect(command.mock.calls).toEqual([[{ action: "roomSeen", id: "r1", seq: 2 }]]);
+		Object.assign(scroller, { scrollHeight: 900 });
+		await push(2);
+		expect(scroller.scrollTop).toBe(900);
+		expect(command).toHaveBeenCalledTimes(1);
 	});
 
 	it("never shows the room before it what another room's member was writing", async () => {
@@ -1058,6 +1190,18 @@ describe("a member that asks somewhere else", () => {
 		expect(opened.mock.calls[0]?.[0]).toMatchObject({ sessionPath: "/s/rex-room.jsonl", cwd: "/b/rex" });
 	});
 
+	it("opens the latest thread when both the old and new chats await approval elsewhere", async () => {
+		const shown = room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] });
+		const next = "/s/rex-next.jsonl";
+		const sessions = [summary(shown.threads.rex, "approval"), summary(next, "approval")];
+		useHostedSessionsStore.setState({ summaries: { "": { version: "v", sessions } } });
+		await draw(<BotRoom room={shown} />);
+		expect(document.body.textContent).toContain("Rex wants your approval");
+		await draw(<BotRoom room={{ ...shown, threads: { rex: next } }} />);
+		await click(button("Open"));
+		expect(opened.mock.calls[0]?.[0]).toMatchObject({ sessionPath: next });
+	});
+
 	it("reads a paired host's member on its host only", async () => {
 		const far = { ...bot("far", "Far"), device: "mini", home: "/s/same.jsonl" };
 		useBotsStore.setState({ state: { ...answer, bots: [...BOTS, far] } });
@@ -1086,7 +1230,14 @@ describe("a member that asks somewhere else", () => {
 		await click(button("Open"));
 		expect(opened.mock.calls.at(-1)?.[0]).toMatchObject({ sessionPath: "/s/far-room.jsonl", device: "mini" });
 		// An older host names no chat: its home chat answers, and is the room's only while a question is with it.
-		await draw(<BotRoom room={room({ members: ["far"], messages: asked, threads: {} })} />);
+		const legacy = room({ members: ["far"], threads: {} });
+		const history = vi.fn(() => asked);
+		Object.defineProperty(legacy, "messages", { get: history });
+		await draw(<BotRoom room={legacy} />);
+		expect(history).toHaveBeenCalled();
+		history.mockClear();
+		await asks({ mini: "/s/other.jsonl" });
+		expect(history).not.toHaveBeenCalled();
 		await asks({ mini: "/s/far-home.jsonl" });
 		expect(document.body.textContent).toContain("Far wants your approval");
 		await draw(<BotRoom room={room({ members: ["far"], threads: {} })} />);
@@ -1133,6 +1284,32 @@ describe("a room's members", () => {
 		expect(command.mock.calls).toEqual([[{ action: "roomUpdate", id: "r1", replyMode: "all" }]]);
 		await click(button("Edit group…"));
 		expect(useBotDialogs.getState().dialog).toEqual({ kind: "group", room: "r1" });
+	});
+
+	it("updates a member's activity in the panel only when the displayed status changes", async () => {
+		const shown = room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] });
+		useBotsStore.setState({ state: { ...answer, rooms: [shown] } });
+		await act(async () => openPageTab("room", shown.id));
+		const commits = vi.fn();
+		await draw(
+			<>
+				<BotRoom room={shown} />
+				<Profiler id="members" onRender={commits}>
+					<RoomPanel view="room-members" />
+				</Profiler>
+			</>,
+		);
+		const activity = () => $('[data-room-member="rex"] [data-room-member-doing]')?.textContent;
+		const row = { bot: "rex", tabId: "r", phase: "writing" as const };
+		await live({ room: "r1", live: [{ ...row, at: 0, text: "First" }] });
+		expect(activity()).toContain("Writing");
+		commits.mockClear();
+		await live({ room: "r1", live: [{ ...row, at: 5, text: " words" }] });
+		expect(commits).not.toHaveBeenCalled();
+		await live({ room: "r1", live: [{ ...row, phase: "tool", tool: "bash", at: 11, text: "" }] });
+		expect(activity()).toContain("Using bash");
+		await live({ room: "r1", ended: ["rex"] });
+		expect(activity()).toContain("Starting");
 	});
 
 	it("leave the room itself nothing but the chat: no header, no tabs of its own", async () => {

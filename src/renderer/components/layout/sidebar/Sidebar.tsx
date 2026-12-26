@@ -22,6 +22,7 @@ import {
 import {
 	Fragment,
 	lazy,
+	memo,
 	type KeyboardEvent as ReactKeyboardEvent,
 	type ReactNode,
 	type PointerEvent as ReactPointerEvent,
@@ -32,6 +33,7 @@ import {
 	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { localClosedOpeners, reviewUnmerged } from "../../../../shared/agent-control";
@@ -40,6 +42,7 @@ import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { type Bot as BotRecord, itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { type HostView, type SessionInfo, THIS_COMPUTER_PATH_TAB } from "../../../../shared/ipc-types";
+import type { ListedItem } from "../../../../shared/items-v2";
 import {
 	canDeleteSessionRow,
 	isNativeSessionId,
@@ -47,7 +50,7 @@ import {
 	nativeDeleteTargetOf,
 } from "../../../../shared/native-session";
 import { worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
-import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
+import { normalizeSessionPathKey, sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import type { FooterPin } from "../../../../shared/sidebar-prefs";
 import { isLocalWindowsProject, profileScopedSessions, tabInForeignProject } from "../../../../shared/sidebar-projects";
@@ -122,7 +125,7 @@ import {
 import { useBotChatsView, useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { ensureClosedChildren, useClosedChildrenStore } from "../../../stores/closed-children";
-import { LOCAL_SUMMARIES, summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
+import { LOCAL_SUMMARIES, summariesOf, summaryMap, useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { usePairedHosts, useRemoteStore } from "../../../stores/remote";
 import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
@@ -259,6 +262,119 @@ import { useSidebarListMotion } from "./use-sidebar-list-motion";
  * rename, pin, or delete.
  */
 type SidebarSession = RowSession & { workerBot?: BotRecord };
+
+/** A catalog row can switch from its tab key to its file before the next listing. Match either identity,
+ * plus uncatalogued bot chats and sessions this computer runs for a paired device. */
+function useLocalRowSummaries(
+	sessions: readonly SessionInfo[],
+	tabs: readonly SessionTab[],
+	botChats: ReadonlyMap<string, string>,
+	menu: SessionInfo | undefined,
+) {
+	const listed = useMemo(() => {
+		const paths = new Set<string>();
+		const owners = new Set<string>();
+		const add = (path?: string) => {
+			if (path) paths.add(normalizeSessionPathKey(path));
+		};
+		const include = (row: SessionInfo) => {
+			add(row.path);
+			add(row.id);
+			add(row.viewPath);
+			if (row.ownerTabId) owners.add(row.ownerTabId);
+		};
+		for (const session of sessions) include(session);
+		if (menu) include(menu);
+		for (const tab of tabs) {
+			owners.add(tab.id);
+			add(unsavedSessionKey(tab.id));
+			add(tab.sessionPath);
+			add(tab.sessionId);
+			add(tab.botChatId);
+		}
+		return (summary: SessionSummary) => {
+			if (summary.openFor !== undefined || owners.has(summary.tabId)) return true;
+			const key = normalizeSessionPathKey(summary.sessionPath);
+			return paths.has(key) || botChats.has(key);
+		};
+	}, [sessions, tabs, botChats, menu]);
+	const rows = useHostedSessionsStore(useShallow(s => summariesOf(s, undefined).filter(listed)));
+	return useMemo(() => summaryMap(rows), [rows]);
+}
+
+type BotRow = Omit<SidebarBotEntry, "facts"> & { chatFacts: BotChatFacts[] };
+
+function subscribeBotWork(changed: () => void) {
+	const bots = useBotsStore.subscribe(changed);
+	const summaries = useHostedSessionsStore.subscribe((now, before) => {
+		if (now.summaries !== before.summaries) changed();
+	});
+	return () => {
+		bots();
+		summaries();
+	};
+}
+
+/** The bots' counts and running work change independently of the projects and their chat rows. */
+function SidebarBotList({
+	bots,
+	hosts,
+	query,
+	rowsFor,
+}: {
+	bots: readonly BotRecord[];
+	hosts: readonly HostView[];
+	query: string;
+	rowsFor: (lists: ReturnType<typeof useHostSessionLists>) => BotRow[];
+}) {
+	const devices = useMemo(() => [...new Set(bots.flatMap(bot => (bot.device ? [bot.device] : [])))], [bots]);
+	// A paired host's list names the opener of a worker a bot opened there.
+	const lists = useHostSessionLists(
+		devices,
+		devices.filter(device => hosts.some(host => host.deviceId === device && host.state === "online")),
+	);
+	const rows = useMemo(() => rowsFor(lists), [rowsFor, lists]);
+	// A session and the item that owns it can change independently. Read both together, publishing
+	// the new order and working marks only when those facts change. Each row reads its own counts.
+	const read = useMemo(() => {
+		const readers = rows.map(({ bot, chatFacts, ...entry }) => {
+			const options = bot.device
+				? sessionPathOptionsForPlatform(hosts.find(host => host.deviceId === bot.device)?.platform)
+				: undefined;
+			const listed = bot.device ? lists.get(bot.device) : undefined;
+			let held: readonly ListedItem[] = [];
+			let previous: readonly SessionSummary[] | undefined;
+			let current: SidebarBotEntry | undefined;
+			let needing = 0;
+			let busy = false;
+			return () => {
+				const items = listedBotItems(useBotsStore.getState().state, bot.device, bot.id);
+				const summaries = summariesOf(useHostedSessionsStore.getState(), bot.device);
+				// A feed delta can replace just one slot in place.
+				const same = held.length === items.length && held.every((item, i) => item === items[i]);
+				if (current && previous === summaries && same) return current;
+				if (!same) held = items.slice();
+				previous = summaries;
+				const nextNeeding = itemsNeedingYou(items, null, Date.now()).length;
+				const nextBusy = botWorkRuns(bot, summaries, items, options, listed);
+				if (!current || needing !== nextNeeding || busy !== nextBusy) {
+					needing = nextNeeding;
+					busy = nextBusy;
+					current = { ...entry, bot, facts: botFacts(bot, chatFacts, needing, busy) };
+				}
+				return current;
+			};
+		});
+		let entries: SidebarBotEntry[] = [];
+		return () => {
+			const next = readers.map(reader => reader());
+			if (next.some((entry, i) => entries[i] !== entry)) entries = next;
+			return entries;
+		};
+	}, [rows, hosts, lists]);
+	const entries = useSyncExternalStore(subscribeBotWork, read);
+	return <SidebarBots entries={entries} filtering={query.length > 0} query={query} />;
+}
 
 function sessionRowKey(session: SessionInfo) {
 	return session.device ? `device-session:${session.device}:${session.path}` : `session:${session.path}`;
@@ -428,7 +544,7 @@ function focusRovingItem(item: HTMLElement) {
  * new session at the bottom; status as icon + text; every open tab keeps a row), and a footer with the pinned shortcuts.
  * An open drawer includes the rail.
  */
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
 	desktopChrome = false,
 	rail = false,
 	drawer = false,
@@ -448,8 +564,7 @@ export function Sidebar({
 	const botsAvailable = useBotsAvailable();
 	const botsNavHidden = useSidebarFolds(state => state.navHidden.bots === true);
 	const botsShown = botsAvailable && !botsNavHidden;
-	const botsState = useBotsStore(state => state.state);
-	const bots = botsState.bots;
+	const bots = useBotsStore(useShallow(s => s.state.bots));
 	const hidePausedBots = useBotsView(state => state.hidePaused);
 	const botChatsView = useBotChatsView();
 	useEffect(() => {
@@ -588,12 +703,8 @@ export function Sidebar({
 	useSessionPortsPoll(tabs.map(tab => tab.id));
 	const portsByTab = useSessionPortsStore(s => s.byTab);
 	const activeTabRemote = activeTab?.device !== undefined;
-	// What every row shows of the sessions this computer runs (its windows' tabs, and those it runs for paired devices),
-	// built once by main: a row's run state, prompt and subagents, whether or not a tab of this window holds it.
-	const summaryByPath = useSummaryMap(undefined);
-	const summaryList = useHostedSessionsStore(s => summariesOf(s, undefined));
 	// Sessions paired devices' tabs run on this computer: rows of this device's list, also before the index lists them.
-	const hostedSessions = useMemo(() => hostedSummaries(summaryList), [summaryList]);
+	const hostedSessions = useHostedSessionsStore(useShallow(s => hostedSummaries(summariesOf(s, undefined))));
 	const hostedByKey = useMemo(() => {
 		const index = new Map<string, SessionSummary>();
 		for (const hosted of hostedSessions) {
@@ -603,17 +714,6 @@ export function Sidebar({
 		return index;
 	}, [hostedSessions]);
 	const hosts = usePairedHosts();
-	// Every computer's summaries this window holds: a session a host runs reads its row from that host's.
-	const allSummaries = useHostedSessionsStore(s => s.summaries);
-	// The lists of the hosts whose bots this sidebar shows: each names the opener of a worker a bot opened there.
-	const botHosts = useMemo(
-		() => (botsShown ? [...new Set(bots.flatMap(bot => (bot.device ? [bot.device] : [])))] : []),
-		[bots, botsShown],
-	);
-	const botHostLists = useHostSessionLists(
-		botHosts,
-		botHosts.filter(device => hosts.some(host => host.deviceId === device && host.state === "online")),
-	);
 	// This computer's own name: a session a host's agent opened here is named by it in that host's section.
 	const selfName = useRemoteStore(s => s.state?.host.name);
 	// A tab another window of this computer holds on a paired device that a session here opened (this page's computer's,
@@ -837,6 +937,7 @@ export function Sidebar({
 	// Every bot of this computer keeps its chats out of the projects and Chats while the Bots section shows, paused or
 	// filtered out of it as well (Orca lists a bot's chats under the bot only).
 	const botRows = useMemo(() => botRowOwners(localBots), [localBots]);
+	const summaryByPath = useLocalRowSummaries(sessions, localTabs, botRows.chats, sessionMenu?.session);
 	const homeTitle = t("bots.chats.home");
 	const homeTitleOf = useCallback(
 		(path: string) => t("bots.chats.homeOf", { name: botRows.homeName(path) ?? "" }),
@@ -1071,6 +1172,34 @@ export function Sidebar({
 		}
 		return byRoot;
 	}, [familyTabs, remoteChildTabs]);
+	// Each device section reads its own summaries. Only a child drawn under an opener on another
+	// computer (or its still-open menu) needs a summary across that boundary.
+	const childPaths = useMemo(() => {
+		const paths = new Map<string, Set<string>>();
+		const add = (tab: Pick<SessionTab, "device" | "sessionPath">, here = false) => {
+			if (!tab.sessionPath) return;
+			const device = here ? LOCAL_SUMMARIES : (tab.device ?? "");
+			const wanted = paths.get(device) ?? new Set<string>();
+			wanted.add(tab.sessionPath);
+			paths.set(device, wanted);
+		};
+		for (const children of remoteChildrenOf.values()) for (const child of children) add(child);
+		for (const host of hosts) for (const child of host.remoteOpened ?? []) add(child, child.here);
+		if (remoteChildMenu)
+			add(tabs.find(tab => tab.id === remoteChildMenu.tab.id) ?? remoteChildMenu.tab, remoteChildMenu.here);
+		return paths;
+	}, [remoteChildrenOf, hosts, remoteChildMenu, tabs]);
+	const childSummaries = useHostedSessionsStore(
+		useShallow(s => {
+			const found = new Map<string, SessionSummary>();
+			for (const [device, paths] of childPaths) {
+				for (const summary of summariesOf(s, device)) {
+					if (paths.has(summary.sessionPath)) found.set(reviewKey(device, summary.sessionPath), summary);
+				}
+			}
+			return found;
+		}),
+	);
 	const totalCount = groups.length + chatSessions.length;
 	// Projects with an open tab, or one a paired device's tab here works in, start expanded so every open session is
 	// in view.
@@ -2026,9 +2155,7 @@ export function Sidebar({
 	const remoteChildRun = (tab: SessionTab, here: boolean) =>
 		summaryRowState(
 			tab.sessionPath
-				? allSummaries[here ? LOCAL_SUMMARIES : (tab.device ?? "")]?.sessions.find(
-						summary => summary.sessionPath === tab.sessionPath,
-					)
+				? childSummaries.get(reviewKey(here ? LOCAL_SUMMARIES : tab.device, tab.sessionPath))
 				: undefined,
 		);
 	const remoteFamilyChildFor = (tab: SessionTab): FamilyOpened => {
@@ -2927,90 +3054,76 @@ export function Sidebar({
 	// The Bots section's rows: each bot with what its chats' rows say (`botFacts`) and those rows; a filter keeps a bot
 	// its name or purpose matches (all its chats) or whose chats match (only those). A paired host's bot folds its chats
 	// (the host's sessions in its folder, which the host's section leaves out of its projects) under its row.
-	const botEntries: SidebarBotEntry[] = botsShown
-		? bots.flatMap(bot => {
-				// This computer's bot reads the projection's tree (Home first, then the newest, as a paired host's bot does).
-				const tree = bot.device ? undefined : localBotTree(bot);
-				const all = tree?.all ?? [];
-				const byName = !query || botMatches(bot, query);
-				const showHome = byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase());
-				const shown = tree?.chats ?? [];
-				const homeMissing = showHome && !shown.some(session => botRows.isHome(session.path));
-				const remote = bot.device && showHome;
-				const previous = chatMenu.matches(bot, bot.device ? (botHostLists.get(bot.device) ?? []) : sessions, query);
-				if (!showHome && !previous.length && (bot.device || shown.length === 0)) return [];
-				const chats: BotChatFacts[] = all.map(session => {
-					const state = sessionRowState(session);
-					return {
-						path: session.path,
-						title: botRows.isHome(session.path) ? homeTitleOf(session.path) : sessionDisplayTitle(session, ""),
-						modified: session.modified,
-						waiting: state.waitingLabel,
-						running: state.running,
-						failed: state.failed,
-						unread: state.done,
-					};
-				});
-				const items = listedBotItems(botsState, bot.device, bot.id);
-				const needing = itemsNeedingYou(items, null, Date.now()).length;
-				// Its work no chat row here shows: a paired host's chats, a worker in a project, an item In progress, a
-				// chat no row lists yet; read from the summaries of the computer it lives on, as every row is.
-				const busyElsewhere = botWorkRuns(
+	const botRowsFor = (botHostLists: ReturnType<typeof useHostSessionLists>): BotRow[] =>
+		bots.flatMap(bot => {
+			// This computer's bot reads the projection's tree (Home first, then the newest, as a paired host's bot does).
+			const tree = bot.device ? undefined : localBotTree(bot);
+			const all = tree?.all ?? [];
+			const byName = !query || botMatches(bot, query);
+			const showHome = byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase());
+			const shown = tree?.chats ?? [];
+			const homeMissing = showHome && !shown.some(session => botRows.isHome(session.path));
+			const remote = bot.device && showHome;
+			const previous = chatMenu.matches(bot, bot.device ? (botHostLists.get(bot.device) ?? []) : sessions, query);
+			if (!showHome && !previous.length && (bot.device || shown.length === 0)) return [];
+			const chats: BotChatFacts[] = all.map(session => {
+				const state = sessionRowState(session);
+				return {
+					path: session.path,
+					title: botRows.isHome(session.path) ? homeTitleOf(session.path) : sessionDisplayTitle(session, ""),
+					modified: session.modified,
+					waiting: state.waitingLabel,
+					running: state.running,
+					failed: state.failed,
+					unread: state.done,
+				};
+			});
+			const editingPath = editingBotChat(bot, rename?.chat);
+			return [
+				{
 					bot,
-					summariesOf({ summaries: allSummaries }, bot.device),
-					items,
-					bot.device
-						? sessionPathOptionsForPlatform(hosts.find(host => host.deviceId === bot.device)?.platform)
-						: undefined,
-					bot.device ? botHostLists.get(bot.device) : undefined,
-				);
-				const editingPath = editingBotChat(bot, rename?.chat);
-				return [
-					{
-						bot,
-						facts: botFacts(bot, chats, needing, busyElsewhere),
-						chats: remote ? (
-							<Suspense fallback={previous}>
-								{previous}
-								<RemoteBotChats
-									editingPath={editingPath}
-									onMenu={chatMenu.open}
+					chatFacts: chats,
+					chats: remote ? (
+						<Suspense fallback={previous}>
+							{previous}
+							<RemoteBotChats
+								editingPath={editingPath}
+								onMenu={chatMenu.open}
+								bot={bot}
+								selectionOf={selectionOf}
+								homeOnly={!byName}
+								renameField={(session, tabId) => {
+									const row = { ...session, device: bot.device };
+									const key = sessionRowKey(row);
+									return renderRenameField(row, key, tabId, "omp-sidebar-session-rename-nested", bot);
+								}}
+							/>
+						</Suspense>
+					) : (
+						<>
+							{previous}
+							{homeMissing && (
+								<BotHomeRow
 									bot={bot}
-									selectionOf={selectionOf}
-									homeOnly={!byName}
-									renameField={(session, tabId) => {
-										const row = { ...session, device: bot.device };
-										const key = sessionRowKey(row);
-										return renderRenameField(row, key, tabId, "omp-sidebar-session-rename-nested", bot);
-									}}
+									sidebar
+									onMenu={anchor => chatMenu.open({ anchor, bot, session: null })}
 								/>
-							</Suspense>
-						) : (
-							<>
-								{previous}
-								{homeMissing && (
-									<BotHomeRow
-										bot={bot}
-										sidebar
-										onMenu={anchor => chatMenu.open({ anchor, bot, session: null })}
-									/>
-								)}
-								<LocalBotChats
-									editingPath={editingPath}
-									bot={bot}
-									chats={shown}
-									workers={tree?.children}
-									renderRow={renderSessionRow}
-								/>
-							</>
-						),
-						chatCount:
-							previous.length + (remote ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing)),
-						current: currentBot === bot,
-					},
-				];
-			})
-		: [];
+							)}
+							<LocalBotChats
+								editingPath={editingPath}
+								bot={bot}
+								chats={shown}
+								workers={tree?.children}
+								renderRow={renderSessionRow}
+							/>
+						</>
+					),
+					chatCount:
+						previous.length + (remote ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing)),
+					current: currentBot === bot,
+				},
+			];
+		});
 
 	// This device's own list; once a host is paired it is one of the device sections, under its own header.
 	const localList = (
@@ -3277,7 +3390,7 @@ export function Sidebar({
 					data-sidebar-held-back={rowsHeldBack}
 				>
 					<SidebarHoldContext.Provider value={pointing}>
-						{botsShown && <SidebarBots entries={botEntries} filtering={query.length > 0} query={query} />}
+						{botsShown && <SidebarBotList bots={bots} hosts={hosts} query={query} rowsFor={botRowsFor} />}
 						{/* One tree whether or not a host is paired, so pairing (or the host list's first read at launch)
 					    never remounts this device's list. */}
 						<SidebarDeviceSections
@@ -3645,4 +3758,4 @@ export function Sidebar({
 			/>
 		</>
 	);
-}
+});

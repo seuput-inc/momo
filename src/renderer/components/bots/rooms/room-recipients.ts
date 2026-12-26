@@ -52,31 +52,35 @@ function writtenWords(text: string): string {
 }
 
 /**
+ * Resolve the chain once for the question, then only read the words as they arrive.
  * Whom the words `bot` is writing in answer to `ask` are for: the members it called so far that it can still
  * ask (one bot asks another once in a chain). Before it called any, a member only a bot asked answers the group's leader
  * `lead`, or that bot in a group without one; the leader, and one the owner's own post asked, answer the owner. The chain's bound by the group's size is the core's alone: a call past it
  * is drawn as one until the post is there.
  */
 export function writingTo(
-	text: string,
 	bot: string,
 	ask: RoomMessage,
 	messages: Room["messages"],
 	members: readonly Member[],
 	lead?: string,
-): Recipients {
+): (text: string) => Recipients {
 	const chain = messages.filter(message => ask.root !== undefined && message.root === ask.root);
 	const called = new Set(
 		chain.filter(message => message.author === bot).flatMap(message => message.turns.map(turn => turn.bot)),
 	);
 	const open = members.filter(member => member.id !== bot && !called.has(member.id));
-	const calls = calledIn(writtenWords(text), members);
-	const everyone = calls.find(mention => mention.everyone);
-	if (everyone && open.length > 0) return { everyone: everyone.name, bots: toMembers(open) };
-	const named = open.filter(member => calls.some(mention => mention.name === member.name.trim()));
-	if (named.length > 0) return { bots: toMembers(named) };
 	const began = chain.find(message => message.seq === ask.root);
-	if (!began || (began.author === "owner" && began.turns.some(turn => turn.bot === bot))) return NOBODY;
-	if (lead === bot) return NOBODY;
-	return { bots: toMembers((lead ? members : open).filter(member => member.id === (lead ?? ask.author))) };
+	const fallback =
+		!began || lead === bot || (began.author === "owner" && began.turns.some(turn => turn.bot === bot))
+			? NOBODY
+			: { bots: toMembers((lead ? members : open).filter(member => member.id === (lead ?? ask.author))) };
+	return text => {
+		if (!text.includes("@")) return fallback;
+		const calls = calledIn(writtenWords(text), members);
+		const everyone = calls.find(mention => mention.everyone);
+		if (everyone && open.length > 0) return { everyone: everyone.name, bots: toMembers(open) };
+		const named = open.filter(member => calls.some(mention => mention.name === member.name.trim()));
+		return named.length > 0 ? { bots: toMembers(named) } : fallback;
+	};
 }
