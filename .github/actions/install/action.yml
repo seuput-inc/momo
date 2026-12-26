@@ -9,8 +9,8 @@ inputs:
   native:
     description: "Restore or build and verify Momo's native binaries."
     default: "false"
-  windows-run:
-    description: "Exact-SHA dev CI run accepted by release prepare for the Windows core producer."
+  ci-run:
+    description: "Exact-SHA dev CI run accepted by release prepare for this platform's CLI and core."
     default: ""
   packages:
     description: "Install packages before staging binaries."
@@ -61,17 +61,23 @@ runs:
       if: inputs.native == 'true'
       shell: bash
       env:
-        # The one job whose build a release may reuse: the first attempt of the Windows app job in a ci.yml dispatch on
-        # dev. It never restores the finished binaries, so it always has a fresh build to keep. A restored one is not
-        # kept: v0.18.34 (run 51044698357) followed a failed CI run whose cache its green run hit, and the release
-        # rebuilt for 6 minutes.
+        # Only the first attempt of the two app jobs on dev may hand a build to main. Bypass any finished
+        # binaries in the branch cache so each tests its own build, even after a failed dispatch on the same SHA.
         CANDIDATE: >-
-          ${{ runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' &&
-          github.workflow == 'ci' && github.job == 'win-e2e' && github.run_attempt == '1' }}
+          ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && github.workflow == 'ci' &&
+          github.run_attempt == '1' && ((runner.os == 'Windows' && github.job == 'win-e2e') ||
+          (runner.os == 'macOS' && github.job == 'mac-smoke')) }}
       run: |
+        set -euo pipefail
         digest=$(bun scripts/build-native.ts --source-sha256)
-        echo "digest=$digest" >> "$GITHUB_OUTPUT"
-        echo "candidate=$CANDIDATE" >> "$GITHUB_OUTPUT"
+        {
+          echo "digest=$digest"
+          echo "candidate=$CANDIDATE"
+          case "$RUNNER_OS" in
+            Windows) echo "artifact=windows-core-$GITHUB_SHA-$digest"; echo "target=win32-x64" ;;
+            macOS) echo "artifact=macos-core-$GITHUB_SHA-$digest"; echo "target=darwin-arm64" ;;
+          esac
+        } >> "$GITHUB_OUTPUT"
 
     - name: Restore Momo's native binaries
       id: native-cache
@@ -90,33 +96,42 @@ runs:
         path: ${{ runner.temp }}/shell-policy-bin
         key: shell-policy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/crates/tauri-shell/tests/policy/*.*', 'native/momo/crates/tauri-shell/src/**/*.rs', 'native/momo/crates/shell/src/**/*.rs', 'src/shared/app-compatibility.json') }}
 
-    # A dev cache is invisible on main. Run 50941362616 spent 313 s rebuilding the same sources.
-    # Download outside the checkout so an absent, expired or partial artifact leaves a clean local build.
-    - name: Fetch the Windows build tested by CI
-      id: windows-download
-      if: runner.os == 'Windows' && inputs.native == 'true' && inputs.windows-run != '' && steps.native-cache.outputs.cache-hit != 'true'
+    # A dev cache is invisible on main. Run 51941355142 recompiled the same macOS CLI and core for 388 s.
+    # Download outside the checkout so a failed transfer leaves a clean local build.
+    - name: Fetch the native build tested by CI
+      id: ci-download
+      if: inputs.native == 'true' && inputs.ci-run != '' && steps.native-inputs.outputs.artifact != '' && steps.native-cache.outputs.cache-hit != 'true'
       continue-on-error: true
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         github-token: ${{ github.token }}
-        run-id: ${{ inputs.windows-run }}
-        name: windows-core-${{ github.sha }}-${{ steps.native-inputs.outputs.digest }}
+        run-id: ${{ inputs.ci-run }}
+        name: ${{ steps.native-inputs.outputs.artifact }}
         digest-mismatch: error
-        path: ${{ runner.temp }}/ci-windows-core
+        path: ${{ runner.temp }}/ci-core
 
     # The common --check below verifies the source digest and both files before any cache save.
     - name: Stage only the native build record and its two executables
-      id: windows-stage
-      if: steps.windows-download.outcome == 'success'
+      id: ci-stage
+      if: steps.ci-download.outcome == 'success'
       shell: bash
+      env:
+        TARGET: ${{ steps.native-inputs.outputs.target }}
       run: |
         set -euo pipefail
-        mkdir -p .cache/momo-bin/win32-x64
-        cp "$RUNNER_TEMP/ci-windows-core/"{momo.build.json,momo.exe,momo-core.exe} .cache/momo-bin/win32-x64/
+        dest=".cache/momo-bin/$TARGET"
+        mkdir -p "$dest"
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          cp "$RUNNER_TEMP/ci-core/"{momo.build.json,momo.exe,momo-core.exe} "$dest/"
+        else
+          cp "$RUNNER_TEMP/ci-core/"{momo.build.json,momo,momo-core} "$dest/"
+          # Artifact downloads lose executable bits.
+          chmod +x "$dest/"{momo,momo-core}
+        fi
 
     - if: >-
         inputs.native == 'true' &&
-        ((steps.native-cache.outputs.cache-hit != 'true' && steps.windows-stage.outcome != 'success') ||
+        ((steps.native-cache.outputs.cache-hit != 'true' && steps.ci-stage.outcome != 'success') ||
         (inputs.policy == 'true' && steps.policy-cache.outputs.cache-hit != 'true'))
       uses: ./.github/actions/native-toolchain
       with:
@@ -150,7 +165,7 @@ runs:
 
     - name: Build Momo's native binaries
       id: native-build
-      if: inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.windows-stage.outcome != 'success'
+      if: inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.ci-stage.outcome != 'success'
       shell: bash
       env:
         NATIVE_DIGEST: ${{ steps.native-inputs.outputs.digest }}
@@ -179,12 +194,12 @@ runs:
 
     # Only a fresh build from the landing job, never a branch cache entry. The release verifier
     # requires this job and its whole CI run to succeed before using the artifact.
-    - name: Retain the checked Windows build for release
+    - name: Retain the checked native build for release
       if: steps.native-build.outcome == 'success' && steps.native-inputs.outputs.candidate == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: windows-core-${{ github.sha }}-${{ steps.native-inputs.outputs.digest }}
-        path: .cache/momo-bin/win32-x64
+        name: ${{ steps.native-inputs.outputs.artifact }}
+        path: .cache/momo-bin/${{ steps.native-inputs.outputs.target }}
         include-hidden-files: true
         if-no-files-found: error
         compression-level: 1
