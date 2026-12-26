@@ -2,10 +2,11 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
+import { en } from "../../locales/en";
 import { ko } from "../../locales/ko";
-import { MetricCard, MetricGrid, RouteFrame } from "./shared";
+import { MetricCard, MetricGrid, RouteFrame, ShareList, StatsPageContext } from "./shared";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -55,19 +56,91 @@ describe("RouteFrame", () => {
 		expect(container.textContent).not.toContain("[stats_api_error]");
 		expect(container.textContent).not.toContain(ko["stats.unavailable"]);
 	});
+
+	it("offers the widest range where the chosen one is empty, and nothing where it is already chosen", async () => {
+		container = document.createElement("div") as unknown as HTMLElement;
+		document.body.appendChild(container as never);
+		root = createRoot(container as unknown as Element);
+		const widen = vi.fn();
+		const show = (page: { widen?: () => void }) =>
+			act(async () => {
+				root.render(
+					<I18nProvider>
+						<StatsPageContext value={page}>
+							<RouteFrame
+								empty
+								query={{ data: {}, error: null, isLoading: false, serverDown: false, refetch: () => {} }}
+							>
+								<p>rows</p>
+							</RouteFrame>
+						</StatsPageContext>
+					</I18nProvider>,
+				);
+			});
+		await show({ widen });
+		expect(container.textContent).not.toContain("rows");
+		const button = container.querySelector("button");
+		expect(button?.textContent).toBe(en["stats.showAllTime"]);
+		await act(async () => button?.click());
+		expect(widen).toHaveBeenCalledOnce();
+		await show({});
+		expect(container.querySelector("button")).toBeNull();
+	});
 });
 
-describe("MetricCard", () => {
-	it("wraps its detail line instead of clipping it, in a grid sized by its own width", () => {
+describe("MetricGrid", () => {
+	const strip = (count: number) => {
 		const { document: doc } = parseHTML(
 			renderToStaticMarkup(
 				<MetricGrid>
-					<MetricCard label="Messages" sub="You 12 · Assistant 14" value="26" />
+					{Array.from({ length: count }, (_, index) => (
+						<MetricCard key={index} label={`Figure ${index}`} sub="You 12 · Assistant 14" value="26" />
+					))}
+					{false}
 				</MetricGrid>,
 			),
 		);
-		const sub = [...doc.querySelectorAll("div")].find(node => node.textContent === "You 12 · Assistant 14");
+		return doc.querySelector(".omp-metric-grid");
+	};
+
+	it("wraps a figure's detail line instead of clipping it", () => {
+		const sub = [...(strip(1)?.querySelectorAll("span") ?? [])].find(
+			node => node.textContent === "You 12 · Assistant 14",
+		);
+		expect(sub).toBeDefined();
 		expect(sub?.className).not.toContain("truncate");
-		expect(doc.querySelector("div")?.className).toContain("auto-fill");
+	});
+
+	it.each([
+		// count, columns in the middle width and on one row, and the last figure's span at each width
+		[3, 3, 3, [2, 1, 1]],
+		[4, 2, 4, [1, 1, 1]],
+		[5, 3, 5, [2, 2, 1]],
+		[6, 3, 6, [1, 1, 1]],
+		[7, 4, 4, [2, 2, 2]],
+	])("lays %i figures out with no empty cell at any width", (count, middle, wide, [narrow, mid, one]) => {
+		const style = strip(count)?.getAttribute("style") ?? "";
+		expect(style).toContain(`--middle:${middle};--wide:${wide};`);
+		expect(style).toContain(`--last-narrow:${narrow};--last-middle:${mid};--last-wide:${one}`);
+	});
+});
+
+describe("ShareList", () => {
+	it("shows each row's share of the whole, and a tiny one as under 1% instead of 0%", () => {
+		const { document: doc } = parseHTML(
+			renderToStaticMarkup(
+				<ShareList
+					rows={[
+						{ key: "a", name: "read", value: 995, text: "995" },
+						{ key: "b", name: "edit", value: 5, text: "5" },
+					]}
+					total={1000}
+				/>,
+			),
+		);
+		expect([...doc.querySelectorAll("[data-share-row]")].map(row => row.textContent)).toEqual([
+			"read995100%",
+			"edit5<1%",
+		]);
 	});
 });

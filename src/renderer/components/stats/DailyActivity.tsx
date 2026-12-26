@@ -22,8 +22,8 @@ import { cx, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { copyImageBlob, saveImage } from "../../lib/image-actions";
 import { toast, toastError } from "../../stores/toast";
-import { Button, Card, Modal, SectionLabel } from "../common";
-import { MetricCard, MetricGrid } from "./shared";
+import { Button, Modal } from "../common";
+import { Panel } from "./shared";
 
 export const GRID_DAYS = 42;
 
@@ -113,67 +113,70 @@ export function DailyActivitySection() {
 	if (!grid || grid.activeDays === 0) return null;
 	const locale = uiLocale();
 
+	const facts: [string, string][] = [
+		[t("stats.daily.activeDays"), `${grid.activeDays.toLocaleString(locale)} / ${GRID_DAYS}`],
+		[t("stats.daily.longestStreak"), grid.longestStreak.toLocaleString(locale)],
+		[t("stats.daily.bestDay"), grid.best ? dayLabel(grid.best.day) : "—"],
+		[t("stats.daily.bestDayTokens"), grid.best ? compact(grid.best.tokens) : "—"],
+	];
+
 	return (
-		<section data-stats-daily>
-			<div className="mt-8 mb-3 flex items-center justify-between gap-3">
-				<SectionLabel className="m-0" size="title">
-					{t("stats.daily.title")}
-				</SectionLabel>
-				<Button icon={<Share2 />} onClick={() => setSharing(true)} size="sm" variant="secondary">
+		<Panel
+			action={
+				<Button icon={<Share2 />} onClick={() => setSharing(true)} size="sm" variant="ghost">
 					{t("stats.daily.share")}
 				</Button>
+			}
+			className="flex-[1_1_20rem]"
+			title={t("stats.daily.title")}
+		>
+			<div className="flex flex-wrap items-start gap-x-5 gap-y-3 px-3 pb-3" data-stats-daily>
+				<div className="shrink-0">
+					<div
+						aria-label={t("stats.daily.gridLabel")}
+						className="grid grid-flow-col grid-rows-7 justify-start gap-1"
+						role="img"
+					>
+						{Array.from({ length: grid.firstWeekday }, (_, index) => (
+							// Days before the first one in its week: empty places that keep the rows on their weekdays.
+							<span aria-hidden className="size-4.5" key={`pad-${index}`} />
+						))}
+						{grid.cells.map(cell => (
+							<span
+								className="size-4.5 rounded-(--sc-radius-xs)"
+								data-level={cell.level}
+								key={cell.day}
+								style={{ backgroundColor: levelColor(cell.level) }}
+								title={t("stats.daily.cell", { day: dayLabel(cell.day), tokens: compact(cell.tokens) })}
+							/>
+						))}
+					</div>
+					<div
+						aria-hidden
+						className="mt-2.5 flex items-center justify-end gap-1 text-sc-2xs text-(--sc-text-muted)"
+					>
+						<span className="mr-0.5">{t("stats.daily.less")}</span>
+						{([0, 1, 2, 3, 4] as const).map(level => (
+							<span
+								className="size-2.5 rounded-(--sc-radius-xs)"
+								key={level}
+								style={{ backgroundColor: levelColor(level) }}
+							/>
+						))}
+						<span className="ml-0.5">{t("stats.daily.more")}</span>
+					</div>
+				</div>
+				<dl className="min-w-32 flex-1 divide-y divide-(--sc-line)">
+					{facts.map(([label, value]) => (
+						<div className="flex flex-wrap items-baseline justify-between gap-x-2 py-1.5 first:pt-0" key={label}>
+							<dt className="text-sc-xs text-(--sc-text-muted)">{label}</dt>
+							<dd className="text-sc-md font-semibold tabular-nums text-(--sc-text)">{value}</dd>
+						</div>
+					))}
+				</dl>
 			</div>
-			<MetricGrid>
-				<MetricCard
-					label={t("stats.daily.activeDays")}
-					sub={t("stats.daily.ofDays", { count: GRID_DAYS })}
-					value={grid.activeDays.toLocaleString(locale)}
-				/>
-				<MetricCard label={t("stats.daily.longestStreak")} value={grid.longestStreak.toLocaleString(locale)} />
-				<MetricCard
-					label={t("stats.daily.bestDay")}
-					sub={grid.best ? t("stats.daily.tokens", { count: compact(grid.best.tokens) }) : undefined}
-					value={grid.best ? dayLabel(grid.best.day) : "—"}
-				/>
-			</MetricGrid>
-			<Card className="mt-3" padding="lg">
-				<div
-					aria-label={t("stats.daily.gridLabel")}
-					className="grid grid-flow-col grid-rows-7 justify-start gap-1"
-					role="img"
-				>
-					{Array.from({ length: grid.firstWeekday }, (_, index) => (
-						// Days before the first one in its week: empty places that keep the rows on their weekdays.
-						<span aria-hidden className="size-3.5" key={`pad-${index}`} />
-					))}
-					{grid.cells.map(cell => (
-						<span
-							className="size-3.5 rounded-(--sc-radius-xs)"
-							data-level={cell.level}
-							key={cell.day}
-							style={{ backgroundColor: levelColor(cell.level) }}
-							title={t("stats.daily.cell", { day: dayLabel(cell.day), tokens: compact(cell.tokens) })}
-						/>
-					))}
-				</div>
-				<div aria-hidden className="mt-3 flex items-center gap-1.5 text-sc-xs text-(--sc-text-muted)">
-					<span>{dayLabel(grid.cells[0].day)}</span>
-					<span className="flex-1" />
-					<span>{t("stats.daily.less")}</span>
-					{([0, 1, 2, 3, 4] as const).map(level => (
-						<span
-							className="size-2.5 rounded-(--sc-radius-xs)"
-							key={level}
-							style={{ backgroundColor: levelColor(level) }}
-						/>
-					))}
-					<span>{t("stats.daily.more")}</span>
-					<span className="flex-1" />
-					<span>{dayLabel(grid.cells[GRID_DAYS - 1].day)}</span>
-				</div>
-			</Card>
 			{sharing && <ShareCardDialog grid={grid} onClose={() => setSharing(false)} />}
-		</section>
+		</Panel>
 	);
 }
 

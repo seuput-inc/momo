@@ -90,7 +90,7 @@ export function baseChartOptions(): {
 		x: {
 			grid: { color: string };
 			border: { color: string };
-			ticks: { color: string; maxRotation: number; font: { size: number; family: string } };
+			ticks: { color: string; maxRotation: number; autoSkipPadding: number; font: { size: number; family: string } };
 		};
 		y: {
 			grid: { color: string };
@@ -135,7 +135,7 @@ export function baseChartOptions(): {
 			x: {
 				grid: { color: theme.grid },
 				border: { color: token("--sc-line") },
-				ticks: { color: theme.muted, maxRotation: 0, font },
+				ticks: { color: theme.muted, maxRotation: 0, autoSkipPadding: 16, font },
 			},
 			y: {
 				beginAtZero: true,

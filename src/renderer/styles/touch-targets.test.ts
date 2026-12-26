@@ -336,7 +336,10 @@ describe("controls close enough to take each other's taps", () => {
 		const glyph = rule('html[data-input="touch"] [data-stats-sync] > [data-setting-info]');
 		expect(glyph).toMatch(/--hit-gap-x:\s*20px/);
 		expect(glyph).toMatch(/--hit-gap-y:\s*20px/);
-		declares("../components/stats/AllSessionsStats.tsx", 'className="flex items-center gap-2" data-stats-sync');
+		declares(
+			"../components/insights/InsightsPage.tsx",
+			'className="ml-auto flex min-w-0 items-center justify-end gap-2 @max-2xl:flex-1"',
+		);
 	});
 
 	it("spaces a figure header's buttons 10 px apart on touch, each a 36 px target", () => {

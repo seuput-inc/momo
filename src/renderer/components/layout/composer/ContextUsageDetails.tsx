@@ -292,7 +292,7 @@ export default function ContextUsageDetails({
 					icon={<BarChart3 aria-hidden className="text-(--sc-text-muted)" />}
 					onClick={() => {
 						dismiss();
-						useUiStore.getState().openInsights("stats", "session");
+						useUiStore.getState().openSessionInfo();
 					}}
 					size="sm"
 					trailingIcon={<ArrowUpRight aria-hidden className="ml-auto text-(--sc-text-subtle)" />}

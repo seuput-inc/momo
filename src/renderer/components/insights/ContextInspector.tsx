@@ -1,5 +1,5 @@
 /**
- * Context inspector (Insights › This session › Inspect): a sheet over the
+ * Context inspector (session info › Inspect): a sheet over the
  * bridge's `context.inspect`. A 20×10 block grid shows the window (each block
  * ≈ window / 200 tokens) coloured by category; the category buttons filter
  * the grid and the entry list under it; each entry (tool, skill, context

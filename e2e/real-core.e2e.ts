@@ -6,7 +6,7 @@ import { chromium, expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import type { RpcSessionState } from "../src/shared/rpc-types";
 import { runtimeSelection } from "./fixture/shell-launch";
-import { exitApp, openDestination, watchExternalOpens } from "./harness";
+import { exitApp, openDestination, openSessionInfo, watchExternalOpens } from "./harness";
 
 test("system omp persists settings and sessions and serves every stats route", async () => {
 	test.setTimeout(180_000);
@@ -238,17 +238,17 @@ test("system omp persists settings and sessions and serves every stats route", a
 		await expect(fs.access(seededSession)).rejects.toThrow();
 		await expect(fs.access(artifacts)).rejects.toThrow();
 		await expect(fs.access(`${seededSession}.123.bak`)).rejects.toThrow();
-		// The palette's "context" row opens Stats on This session (its "stats" row opens All sessions).
-		await openDestination(page, "insights", "context");
+		// `/new` replaced the tab's runtime without a tab switch; the session info sheet must read the new session, not
+		// refuse as the old one.
+		const info = await openSessionInfo(page);
+		await expect(info.getByText("Total tokens", { exact: true })).toBeVisible({ timeout: 15000 });
+		await expect(info).not.toContainText("Couldn't load session stats");
+		await page.keyboard.press("Escape");
+		await expect(info).toHaveCount(0);
+		// Stats opens on the dashboard of every session.
+		await openDestination(page, "insights");
 		const stats = page.locator('section[data-destination="insights"]');
 		await expect(stats).toBeVisible();
-		// Stats open on This session. `/new` replaced the tab's runtime without a
-		// tab switch; the page must read the new session, not refuse as the old one.
-		await expect(stats.getByText("Total tokens", { exact: true })).toBeVisible({ timeout: 15000 });
-		await expect(stats).not.toContainText("Couldn't load session stats");
-		// The global dashboard sections live under Stats › All sessions (default scope is This session).
-		await stats.getByRole("tab", { name: "Activity", exact: true }).click();
-		await stats.getByRole("tab", { name: "All sessions", exact: true }).click();
 		for (const label of [
 			"Overview",
 			"Models",

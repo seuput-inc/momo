@@ -17,7 +17,7 @@ import { askSidebar } from "../stores/sidebar-request";
 import { useTabsStore } from "../stores/tabs";
 import { toast, toastError } from "../stores/toast";
 import { useTodoStore } from "../stores/todo";
-import { type AgentsTab, type DockCardId, type InsightsStatsScope, type InsightsTab, useUiStore } from "../stores/ui";
+import { type AgentsTab, type DockCardId, type InsightsTab, useUiStore } from "../stores/ui";
 import { checkForUpdatesInPlace } from "../stores/updater";
 import type { CommandGuard } from "./command-search";
 import { requestComposerAction } from "./composer-actions";
@@ -159,8 +159,10 @@ export interface CommandRegistryContext {
 	openModes: () => void;
 	/** Agents page (Live · Definitions · Pull requests). */
 	openAgents: (tab?: AgentsTab) => void;
-	/** Insights page (Stats with a This session / All sessions scope · Usage). */
-	openInsights: (tab?: InsightsTab, scope?: InsightsStatsScope) => void;
+	/** Insights page (Activity over every session · Usage). */
+	openInsights: (tab?: InsightsTab) => void;
+	/** The focused session's own figures and context window. */
+	openSessionInfo: () => void;
 	openImportDialog: () => void;
 	openProviderConfig: () => void;
 	/** Deep-link a center-dock card (todo): expand + flash. */
@@ -541,7 +543,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	pick("resume", "session", ctx.openSessionPicker, { shortcut: kbd("sessions.search") });
 	win("import", "session", () => ctx.openImportDialog());
 	submenu("session", "session", [
-		subWindow("session info", () => ctx.openInsights("stats", "session")),
+		subWindow("session info", () => ctx.openSessionInfo()),
 		// /session delete + /session pin stay forwarded — need dedicated RPC (P1).
 		sub("session delete", "/session delete", undefined, "destructive"),
 		sub("session pin", "/session pin ", "[account]"),
@@ -661,7 +663,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 			subAction(`shake ${mode}`, () => shakeContextFromGui(mode), { guard: "destructive" }),
 		),
 	);
-	win("context", "insights", () => ctx.openInsights("stats", "session"));
+	win("context", "insights", () => ctx.openSessionInfo());
 	tog(
 		"auto-compact",
 		"context",
@@ -957,7 +959,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	win("websearch", "settings", () => ctx.openSettings("models:setting-providers.webSearch"));
 	win("connect", "settings", () => ctx.openSettings("connections:remote"));
 	win("doctor", "settings", () => ctx.openSettings("updates:setting-machine-setup"));
-	win("stats", "insights", () => ctx.openInsights("stats", "all"));
+	win("stats", "insights", () => ctx.openInsights("stats"));
 	win("feedback", "help", ctx.openFeedback);
 	win("jobs", "panel", () => ui().openJobs());
 	win("changelog", "help", () => ui().openChangelog());
@@ -1302,6 +1304,7 @@ export function createCommandContext(
 		openModes: ui.openModes,
 		openAgents: ui.openAgents,
 		openInsights: ui.openInsights,
+		openSessionInfo: ui.openSessionInfo,
 		openImportDialog: ui.openImportDialog,
 		openProviderConfig: ui.openProviderConfig,
 		focusDockCard: ui.focusDockCard,

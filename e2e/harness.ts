@@ -626,19 +626,26 @@ export async function dragTabToPane(page: Page, tabId: string, targetIndex: numb
  * Open Settings through its footer button, Agents via ⌥A even when its row is hidden, or the requested Stats
  * scope through the palette. Repeat the shortcut if it was pressed before the renderer mounted.
  */
-export async function openDestination(
-	page: Page,
-	destination: "agents" | "insights" | "settings",
-	paletteQuery = "stats",
-): Promise<void> {
+export async function openDestination(page: Page, destination: "agents" | "insights" | "settings"): Promise<void> {
 	const button = page.locator(`[data-sidebar-destinations] button[data-destination="${destination}"]`);
 	if (await button.isVisible()) return button.click();
 	const target = page.locator(`section[data-destination="${destination}"]`);
 	if (destination === "agents") return pressShortcutUntilVisible(page, "Alt+KeyA", target);
 	const search = page.getByRole("dialog").getByRole("combobox");
 	await pressShortcutUntilVisible(page, "ControlOrMeta+k", search);
-	await search.fill(paletteQuery);
+	await search.fill("stats");
 	await search.press("Enter");
+}
+
+/** The session info sheet through the palette's "context" row: the focused session's figures and context window. */
+export async function openSessionInfo(page: Page): Promise<Locator> {
+	const search = page.getByRole("dialog").getByRole("combobox");
+	await pressShortcutUntilVisible(page, "ControlOrMeta+k", search);
+	await search.fill("context");
+	await search.press("Enter");
+	const sheet = page.getByRole("dialog", { name: /^(Session info|세션 정보)$/ });
+	await sheet.waitFor({ state: "visible", timeout: 15_000 });
+	return sheet;
 }
 
 /**

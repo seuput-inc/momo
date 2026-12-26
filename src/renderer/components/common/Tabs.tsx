@@ -5,7 +5,7 @@
  * - `underline` (default): section tabs at the top of a page, panel or
  *   dialog (Agents: Definitions · Live · PRs; inspector: Changes · Files · Logs).
  * - `segmented`: a compact mode switch inside a toolbar (Plan · Goal · Loop,
- *   This session · All sessions), or a row of steps (a question card's).
+ *   Activity · Usage), or a row of steps (a question card's).
  * - `pills`: a strip of things open side by side (a panel's terminals, files, preview pages: `compact`), or a page's
  *   list of sections (`orientation="vertical"`); the chosen one wears the selected wash.
  * Tabs never navigate away and never trigger actions; destinations live in

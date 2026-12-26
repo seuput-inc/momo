@@ -1,5 +1,5 @@
 /**
- * Context breakdown contract (Insights › Stats › This session): the
+ * Context breakdown contract (the session info sheet): the
  * categories (stock's, with tools split by source and context files pulled
  * out) must stay readable even when the host publishes no context window for
  * the model, and Inspect opens every entry with its text. Linkedom harness
@@ -7,7 +7,7 @@
  */
 
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, useState } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcContextInspectResult, RpcResponse } from "../../../shared/rpc-types";
@@ -51,7 +51,18 @@ Object.assign(window, { omp: { rpc: { getContextInspect, getContextEntry } } });
 // After the linkedom globals above: react-dom and the components read `document`/`window` when they load.
 const { createRoot } = await import("react-dom/client");
 const { ContextBreakdown } = await import("./ContextBreakdown");
-const { planBlocks } = await import("./ContextInspector");
+const { ContextInspector, planBlocks } = await import("./ContextInspector");
+
+/** The two as SessionInfoSheet pairs them: Inspect opens the inspector. */
+function Context() {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<ContextBreakdown onInspect={() => setOpen(true)} />
+			<ContextInspector onClose={() => setOpen(false)} open={open} />
+		</>
+	);
+}
 
 let container: InstanceType<typeof HTMLElement>;
 let root: Root;
@@ -76,7 +87,7 @@ async function openWith(data: Omit<RpcContextInspectResult, "entries">): Promise
 	await act(async () => {
 		root.render(
 			<I18nProvider>
-				<ContextBreakdown />
+				<Context />
 			</I18nProvider>,
 		);
 	});

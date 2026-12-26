@@ -10,7 +10,7 @@
  *   "Open in side panel" does the same for another agent;
  * - drag-selecting in the transcript (A105): a drag held past the top edge
  *   scrolls the transcript and the selection survives the rows it scrolled past;
- * - the context inspector (A61/A60, 3410dd8): Stats › This session splits the
+ * - the context inspector (A61/A60, 3410dd8): the session info sheet splits the
  *   context into eight categories, Inspect shows the 200-block grid, filters by
  *   category (an xd:// tool is Deferred), opens an entry's provider text (the
  *   32k cap says so) and warns when the context outgrows the window.
@@ -21,7 +21,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { tinyPptx, tinyXlsx } from "./file-viewer-fixtures";
-import { capture, exitApp, launchApp, openDestination, openSidebarFamily, variants } from "./harness";
+import { capture, exitApp, launchApp, openSessionInfo, openSidebarFamily, variants } from "./harness";
 import { tinyPdf } from "./tiny-pdf";
 
 type Language = "en" | "ko";
@@ -271,13 +271,11 @@ for (const language of variants(["en", "ko"] as const))
 				}
 
 				// ── Context inspector ───────────────────────────────────────────
-				// The palette's "context" row opens Stats for this session, the scope this view reads.
-				await openDestination(page, "insights", "context");
-				const stats = page.locator('section[data-destination="insights"]');
-				await expect(stats.getByText(text.files, { exact: true })).toBeVisible({ timeout: 15_000 });
-				await expect(stats.getByText(text.mcp, { exact: true })).toBeVisible();
+				const info = await openSessionInfo(page);
+				await expect(info.getByText(text.files, { exact: true })).toBeVisible({ timeout: 15_000 });
+				await expect(info.getByText(text.mcp, { exact: true })).toBeVisible();
 				await capture(page, `${language}-${theme}-context-breakdown`);
-				await stats.getByRole("button", { name: text.inspect }).click();
+				await info.getByRole("button", { name: text.inspect }).click();
 				const sheet = page.getByRole("dialog", { name: text.inspector });
 				await expect(sheet.getByTestId("context-grid").locator("span")).toHaveCount(200);
 				if (contextOver) await expect(sheet).toContainText(text.over);

@@ -1145,14 +1145,14 @@ async function pressUntilVisible(page: Page, shortcut: string, target: Locator):
 }
 
 /**
- * A page through the palette's command (`stats` opens Stats › All sessions, `agents` Agents › Definitions; command
+ * A page through the palette's command (`stats` opens Stats, `agents` Agents › Definitions; command
  * names are the same in every UI language), then the page's own tab by its id when one is named, so a Korean look
  * clicks the same tab. ⌥A for Agents missed now and then on a freshly loaded harness page; the palette did not.
  */
 async function openPageTab(
 	page: Page,
 	command: "stats" | "agents",
-	tab: "session" | "usage" | "live" | "prs" | "github" | null,
+	tab: "usage" | "live" | "prs" | "github" | null,
 ): Promise<void> {
 	// The palette's own field: another dialog a harness page left open has a combobox too.
 	const search = page.locator('[role="dialog"]:has([data-palette-index]) [role="combobox"]');
@@ -1163,6 +1163,17 @@ async function openPageTab(
 	await section.waitFor({ state: "visible", timeout: 15_000 });
 	if (!tab) return;
 	await section.locator(`[role="tab"][data-tab-id="${tab}"]`).click();
+}
+
+/** The session info sheet through the palette's `context` row. */
+async function openSessionInfo(page: Page): Promise<void> {
+	const search = page.locator('[role="dialog"]:has([data-palette-index]) [role="combobox"]');
+	await pressUntilVisible(page, "ControlOrMeta+k", search);
+	await search.fill("context");
+	await search.press("Enter");
+	await page
+		.getByRole("dialog", { name: /^(Session info|세션 정보)$/ })
+		.waitFor({ state: "visible", timeout: 15_000 });
 }
 
 async function openSettings(page: Page, section: string): Promise<void> {
@@ -3202,17 +3213,17 @@ export const SURFACES: readonly Surface[] = [
 		parity: { session: "work", after: closeOverlay },
 	},
 	{
-		id: "stats",
+		id: "session-info",
 		area: "B",
-		title: "Insights › Stats (this session)",
-		open: page => openPageTab(page, "stats", "session"),
+		title: "Session info: the open session's figures, advisor and context window",
+		open: openSessionInfo,
 		settle: 900,
-		parity: { session: "work" },
+		parity: { session: "work", after: closeOverlay },
 	},
 	{
 		id: "stats-all",
 		area: "B",
-		title: "Insights › Stats (all sessions)",
+		title: "Insights › Activity",
 		open: page => openPageTab(page, "stats", null),
 		settle: 1200,
 		parity: { session: "work" },

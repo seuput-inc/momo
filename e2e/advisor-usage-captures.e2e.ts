@@ -4,9 +4,9 @@ import { createServer, type ViteDevServer } from "vite";
 import { captureTo } from "./harness";
 
 // The advisor's spend on the dev harness (fixture `ADVISOR_USAGE`: $0.454, 18 calls, concern 2 · nit 1): the Run
-// popover's one-line row (a bottom sheet on a phone) and Insights › This session's Advisor section, desktop 1280×800
+// popover's one-line row (a bottom sheet on a phone) and the session info sheet's Advisor section, desktop 1280×800
 // and phone 390 × light/dark × en/ko. Opt-in: MOMO_ADVISOR_SHOTS=<dir> writes advisor-<shape>-<theme>-<lang>-<surface>.png.
-// Behaviour is pinned by AdvisorUsageRow.test.tsx and the Insights test; this file only captures.
+// Behaviour is pinned by AdvisorUsageRow.test.tsx and SessionInfoSheet.test.tsx; this file only captures.
 
 const captureDir = process.env.MOMO_ADVISOR_SHOTS;
 
@@ -68,14 +68,19 @@ if (captureDir) {
 
 					await page.evaluate(() => {
 						const ui = window.__stores?.ui.getState();
-						if (ui && typeof ui === "object" && "openInsights" in ui && typeof ui.openInsights === "function")
-							ui.openInsights("stats", "session");
+						if (
+							ui &&
+							typeof ui === "object" &&
+							"openSessionInfo" in ui &&
+							typeof ui.openSessionInfo === "function"
+						)
+							ui.openSessionInfo();
 					});
 					const section = page.locator("[data-advisor-insights]");
 					await expect(section).toBeVisible({ timeout: 15_000 });
 					await section.scrollIntoViewIfNeeded();
 					await page.waitForTimeout(400);
-					await captureTo(captureDir, page, `advisor-${look}-insights`);
+					await captureTo(captureDir, page, `advisor-${look}-session-info`);
 					await context.close();
 				});
 			}
