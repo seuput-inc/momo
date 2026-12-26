@@ -3160,6 +3160,7 @@ impl AgentAdapter for DirectApiAdapter {
                 // A request refused as too large: why, and what to say if it cannot be shortened.
                 let mut refused: Option<(Need, AgentEvent)> = None;
                 let mut recoveries = 0;
+                let mut compacted = false;
 
                 let mut tool_rounds = 0;
                 let mut round = 0;
@@ -3252,7 +3253,10 @@ impl AgentAdapter for DirectApiAdapter {
                                 Err(error) => Some(turn_error(&error)),
                                 // Refused, and nothing is left to take out of it.
                                 Ok(false) if need != Need::Pressure => refusal,
-                                Ok(_) => None,
+                                Ok(changed) => {
+                                    compacted |= changed;
+                                    None
+                                }
                             };
                             if let Some(event) = failure {
                                 let _ = tx.send((my_gen, event)).await;
@@ -3267,7 +3271,20 @@ impl AgentAdapter for DirectApiAdapter {
                                     .await;
                                 break;
                             }
-                            let wire = runtime_bg.projection.relock().view(&messages);
+                            let mut wire = runtime_bg.projection.relock().view(&messages);
+                            if compacted && let Some((_, roster)) = input.room_roster.as_deref() {
+                                // Apply to each new wire projection. The journal and the
+                                // history used to align tool rounds must stay unchanged.
+                                if let Some(wake) = wire.iter_mut().find(|m| {
+                                    m.role == ConversationRole::User && m.content == input.prompt
+                                }) {
+                                    wake.content = input.prompt_after_compaction().into_owned();
+                                } else if let Some(summary) = wire.first_mut() {
+                                    // A later tool round can fold the wake itself.
+                                    summary.content.push_str("\n\n");
+                                    summary.content.push_str(roster);
+                                }
+                            }
                             sent_estimate = compaction::estimate(&wire, &limits);
                             match build(&wire) {
                                 Ok(req) => {

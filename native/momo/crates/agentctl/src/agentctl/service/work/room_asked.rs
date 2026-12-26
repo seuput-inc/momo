@@ -16,7 +16,7 @@ use super::super::types::RunOutcome;
 use super::bots::{WAKING, session_mail_details};
 use super::bots_share::{AskedRoom, AskedTurn, Fate};
 use super::room_runs::{INTERRUPTED, STOP_WATCH_MS, goes_on};
-use super::rooms::room_mail;
+use super::rooms::{Roster, room_mail};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::rules::mail::mail_text;
@@ -144,13 +144,18 @@ impl AgentControl {
         };
         let mut details = session_mail_details(&mail, chat);
         details[AWAY_FIELD] = json!(asked);
+        let content = mail_text(&mail);
+        // An older peer has no roster metadata. Keep its full question.
+        if own && let Ok(roster) = serde_json::from_value::<Roster>(request["roomRoster"].clone()) {
+            roster.attach(&mail, &content, &mut details, Some((device, &bot)));
+        }
         let kept = OutboxMail {
             id: mail.id.clone(),
             session_path: chat.to_owned(),
             device: None,
             from: None,
             from_device: None,
-            content: mail_text(&mail),
+            content,
             details,
             delivery: WAKING,
             attachments: media.set,

@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { install, methods } from "../../resources/gui-bridge/agent-control";
 import { MAIL_CUSTOM_TYPE } from "../../resources/gui-bridge/agent-control-contracts";
 import { BOT_ENTRY, BOT_HOME_OBSERVATION } from "../../resources/gui-bridge/modes/bots-contracts";
+import context from "../../resources/gui-bridge/modes/context-compiler.json";
 
 type BridgeEnv = Parameters<NonNullable<(typeof methods)[string]>>[1];
 
@@ -22,7 +23,8 @@ const hooks = new Map<string, ((event: unknown, ctx: unknown) => unknown)[]>();
 const on = (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
 	hooks.set(event, [...(hooks.get(event) ?? []), handler]);
 };
-install({ on: on as Parameters<typeof install>[0]["on"], sendMessage });
+let approval: string | undefined = "write";
+install({ on: on as Parameters<typeof install>[0]["on"], sendMessage }, () => approval);
 /** What stock emits as it hands a queued message to the model at a step boundary. */
 const handedOver = (message: unknown) => {
 	for (const hook of hooks.get("message_end") ?? [])
@@ -67,12 +69,113 @@ function env(
 const mail = methods["agent_control.mail"];
 
 afterEach(() => {
+	approval = "write";
 	sendMessage.mockReset();
 	// Each case is a turn of its own: stock's agent_end ends it.
 	for (const hook of hooks.get("agent_end") ?? []) hook({ type: "agent_end" }, { agent: { kind: "main" } });
 });
 
 describe("agent_control.mail", () => {
+	it("shortens only the confirmed roster in this live branch, preserving the question, files and rules", async () => {
+		const bot = { id: "ada", name: "Ada", folder: "/bot" };
+		const branch = [{ type: "custom", customType: BOT_ENTRY, data: { bot } }];
+		const live = env({ branch }).session();
+		const receiver = { ...env(), session: () => live };
+		const messages: unknown[] = [];
+		live.messages = messages;
+		const image = { type: "image", data: "AAAA", mimeType: "image/png" };
+		const prefix = "Owner: 질문 🐱\n\nMembers:\n- quoted by owner\n\n";
+		const roster = "Members:\n- Ada (you)\n- Bo: Reviews changes.";
+		const suffix = "\n\nEarlier in the room\nOnly @Bo can still be asked.";
+		let seq = 0;
+		let version = "initial";
+		const send = async (stop?: string, handoff = "") => {
+			const previous = `roster-test-${seq}`;
+			const id = `roster-test-${++seq}`;
+			const content = [{ type: "text", text: prefix + roster + suffix }, image];
+			await mail!(
+				{
+					content,
+					triggerTurn: true,
+					context: handoff,
+					details: {
+						id,
+						kind: "question",
+						from: "momo",
+						itemSession: "/sessions/s1.jsonl",
+						roomAway: { bot: bot.id, room: "team" },
+						roomRoster: {
+							previous,
+							version,
+							start: Buffer.byteLength(prefix),
+							end: Buffer.byteLength(prefix + roster),
+						},
+					},
+				},
+				receiver,
+			);
+			const sent = sendMessage.mock.lastCall![0];
+			expect(content[0]).toEqual({ type: "text", text: prefix + roster + suffix });
+			expect(sent.content).toContainEqual(image);
+			if (stop) messages.push({ role: "custom", ...sent }, { role: "assistant", stopReason: stop });
+			return sent.content[handoff ? 1 : 0].text as string;
+		};
+		const full = prefix + roster + suffix;
+		const short = prefix + context.rosterReference + suffix;
+		const ctx = { agent: { kind: "main" }, sessionManager: live.sessionManager };
+		const project = () =>
+			(hooks.get("context") ?? []).flatMap(hook => {
+				const result = hook({ messages }, ctx) as { messages?: { content: unknown }[] } | undefined;
+				return result?.messages?.at(-1)?.content ?? [];
+			});
+		expect(await send()).toBe(full);
+		expect(await send("stop")).toBe(full);
+		expect(await send("error")).toBe(short);
+		messages.push({ role: "user" }, { role: "assistant", stopReason: "stop" });
+		expect(await send("stop")).toBe(full);
+		expect(await send("stop")).toBe(short);
+		expect(project()).toEqual([]);
+		for (const hook of hooks.get("session_compact") ?? []) hook({}, ctx);
+		expect(project()).toEqual([roster]);
+		for (const hook of hooks.get("agent_end") ?? []) hook({}, ctx);
+		expect(project()).toEqual([]);
+		expect(await send("stop")).toBe(full);
+		// Retaining an id after dropping its text is not proof of a live roster.
+		(messages.at(-2) as { content: string }).content = "summarized";
+		expect(await send("stop")).toBe(full);
+		expect(await send("stop")).toBe(short);
+		sendMessage.mockImplementationOnce(() => {
+			throw new Error("not accepted");
+		});
+		await expect(send()).rejects.toThrow("not accepted");
+		for (const hook of hooks.get("session_compact") ?? []) hook({}, ctx);
+		expect(project()).toEqual([]);
+		expect(await send("stop")).toBe(full);
+		expect(await send("stop")).toBe(short);
+		version = "permissions changed";
+		expect(await send("stop")).toBe(full);
+		for (approval of ["always-ask", "always-ask-cached", "yolo", "write"]) {
+			expect(await send("stop")).toBe(full);
+			expect(await send("stop")).toBe(short);
+		}
+		approval = undefined;
+		expect(await send("stop")).toBe(full);
+		expect(await send("stop")).toBe(full);
+		approval = "write";
+		expect(await send("stop")).toBe(full);
+		for (const event of ["session_compact", "session_start", "session_switch", "session_branch", "session_tree"]) {
+			expect(await send("stop")).toBe(short);
+			for (const hook of hooks.get(event) ?? []) hook({}, { agent: { kind: "main" } });
+			expect(await send("stop")).toBe(full);
+		}
+		expect(await send("stop", "Previous conversation")).toBe(full);
+		expect(await send("stop")).toBe(short);
+		messages.splice(0, messages.length - 2);
+		expect(await send("stop")).toBe(full);
+		live.sessionManager.getSessionId = () => "replacement";
+		expect(await send("stop")).toBe(full);
+	});
+
 	it("hands the report to stock sendMessage with main's delivery", async () => {
 		await mail?.(
 			{ content: "<momo-mail …>", details: { id: "m1", kind: "done" }, triggerTurn: true, deliverAs: "aside" },

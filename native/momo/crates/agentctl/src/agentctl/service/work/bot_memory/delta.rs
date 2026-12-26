@@ -51,21 +51,23 @@ impl AgentControl {
         memory: &str,
         previous: Option<&Value>,
     ) -> Value {
+        Self::memory_update(folder, session, memory, previous).0
+    }
+
+    /// When sending a patch, keep the corresponding complete note available
+    /// for stateless requests. Use the exact same masked, dated, bounded rows.
+    /// This second value never goes into the delta or the bridge response.
+    pub(crate) fn memory_update(
+        folder: &str,
+        session: &str,
+        memory: &str,
+        previous: Option<&Value>,
+    ) -> (Value, Option<String>) {
         let scope = sha256_hex(format!("{folder}\0{session}").as_bytes());
         let lines = crate::sidecar::memory_lines(memory);
         let keys: Vec<_> = lines.iter().map(|s| sha256_hex(s.as_bytes())).collect();
         let cursor = json!({"scope":scope,"lines":keys,"checksum":checksum(&scope,&keys)});
-        let full = crate::sidecar::quote_lines(&lines);
-        let all = || {
-            lines
-                .iter()
-                .enumerate()
-                .map(|(i, line)| json!({"index":i,"text":line}))
-                .collect::<Vec<_>>()
-        };
-        let snapshot =
-            || json!({"snapshot":true,"added":all(),"removed":[],"cursor":cursor,"note":full});
-        let Some(old) = previous
+        let old = previous
             .filter(|p| !session.is_empty() && !folder.is_empty() && p["scope"] == scope)
             .and_then(|p| {
                 let raw = p["lines"].as_array()?;
@@ -81,13 +83,28 @@ impl AgentControl {
                     })
                     .collect::<Option<Vec<_>>>()?;
                 (p["checksum"] == checksum(&scope, &old)).then_some(old)
-            })
-        else {
+            });
+        if old.as_ref() == Some(&keys) {
+            return (
+                json!({"snapshot":false,"added":[],"removed":[],"note":null,"cursor":cursor}),
+                None,
+            );
+        }
+        let full = crate::sidecar::quote_lines(&lines);
+        let snapshot = || {
+            let added = lines
+                .iter()
+                .enumerate()
+                .map(|(i, line)| json!({"index":i,"text":line}))
+                .collect::<Vec<_>>();
+            (
+                json!({"snapshot":true,"added":added,"removed":[],"cursor":cursor,"note":full}),
+                None,
+            )
+        };
+        let Some(old) = old else {
             return snapshot();
         };
-        if old == keys {
-            return json!({"snapshot":false,"added":[],"removed":[],"note":null,"cursor":cursor});
-        }
         let before: HashSet<_> = old.iter().collect();
         let after: HashSet<_> = keys.iter().collect();
         // A multiset diff cannot disambiguate repeated occurrences or
@@ -132,7 +149,10 @@ impl AgentControl {
         if note.len() >= full.len() {
             return snapshot();
         }
-        json!({"snapshot":false,"added":added,"removed":removed,"cursor":cursor,"note":note})
+        (
+            json!({"snapshot":false,"added":added,"removed":removed,"cursor":cursor,"note":note}),
+            Some(full),
+        )
     }
 }
 
@@ -183,6 +203,40 @@ mod tests {
             Some(&delta["cursor"]),
         );
         assert_eq!(again["note"], Value::Null);
+    }
+
+    #[test]
+    fn a_replay_after_an_edit_is_the_bounded_snapshot_of_the_same_read() {
+        let protected = format!(
+            "Owner: {}\n- 2025-01-01 Rule: preserve this",
+            "유".repeat(5000)
+        );
+        let old = format!(
+            "{protected}\nremoved line\n- 2025-01-01 Fact(mode): solo\n- 2025-01-01 Fact(task): done"
+        );
+        let new = format!(
+            "{protected}\n- 2025-01-01 Fact(mode): solo\n- 2025-01-02 Fact(mode): team\n- 2025-01-01 Fact(task): done\n- 2025-01-02 Fact(task): temp [expires=2025-01-03]\ntoken=private_value"
+        );
+        let initial = AgentControl::memory_delta("bot", "session", &old, None);
+        let cursor = Some(&initial["cursor"]);
+        let (patch, replay) = AgentControl::memory_update("bot", "session", &new, cursor);
+        assert_eq!(
+            patch,
+            AgentControl::memory_delta("bot", "session", &new, cursor)
+        );
+        assert_eq!(patch["snapshot"], false);
+        assert_eq!(patch["removed"].as_array().unwrap().len(), 3);
+        let replay = replay.unwrap();
+        let fresh = AgentControl::memory_delta("bot", "replacement", &new, None);
+        assert_eq!(fresh["note"], replay);
+        assert!(replay.len() <= crate::agent::backends::context_compiler::BUDGETS.memory);
+        assert!(replay.contains(&protected) && replay.contains("Fact(mode): team"));
+        for stale in ["removed line", "solo", "Fact(task)", "private_value"] {
+            assert!(!replay.contains(stale) && !patch.to_string().contains(stale));
+        }
+        let (same, replay) =
+            AgentControl::memory_update("bot", "session", &new, Some(&patch["cursor"]));
+        assert!(same["note"].is_null() && replay.is_none());
     }
 
     #[test]

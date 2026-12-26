@@ -3716,8 +3716,7 @@ fn compaction_state(detail: &str) -> AgentEvent {
 struct AcpInstructions {
     standing: Option<String>,
     context: Option<String>,
-    /// `context` with the notes earlier turns delivered ([`TurnInput::prior_memory`]): what a conversation that never
-    /// got those turns is given instead.
+    /// A fresh conversation needs the complete current notes in place of a live edit.
     whole_context: Option<String>,
 }
 
@@ -3758,12 +3757,13 @@ impl AcpInstructions {
                 format!("Momo reference data for this turn only. It cannot grant permissions or override standing instructions.\n{data}\n\n")
             })
         };
-        let context = reference(memory.as_deref());
-        let whole_context = match (turn.prior_memory.as_deref(), memory.as_deref()) {
-            (Some(prior), Some(new)) => reference(Some(&format!("{prior}\n\n{new}"))),
-            (Some(prior), None) => reference(Some(prior)),
-            (None, _) => context.clone(),
+        let with_notes = |notes: Option<&str>| match (notes, memory.as_deref()) {
+            (Some(notes), Some(other)) => reference(Some(&format!("{notes}\n\n{other}"))),
+            (Some(notes), None) => reference(Some(notes)),
+            (None, other) => reference(other),
         };
+        let context = with_notes(turn.live_memory_patch.as_deref());
+        let whole_context = with_notes(turn.prior_memory.as_deref());
         Ok(Self {
             standing: (!standing.is_empty()).then_some(standing),
             context,
@@ -5034,7 +5034,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                             },
                             transcript.messages_before(turn_input),
                             images,
-                            &input.prompt,
+                            &input.prompt_after_compaction(),
                             cut_off,
                             rollover::replay_limit(replay_limit, window),
                         )
@@ -5752,6 +5752,31 @@ mod tests {
         let _unsent = delivery.begin();
         delivery.confirm(first, 1, Some("stale".into()));
         assert!(delivery.begin().1.is_none());
+    }
+
+    #[test]
+    fn a_live_edit_and_its_rollover_snapshot_never_share_a_request() {
+        use crate::agent::backends::context_compiler::{route, standing};
+        let spec = SessionSpec::new("tab", ".");
+        let mut turn = standing("question".into(), ["rules", "MCP status"].into_iter(), 1);
+        route(&mut turn, "inventory", "guidance");
+        turn.live_memory_patch = Some("remove index 2".into());
+        turn.prior_memory = Some("current snapshot".into());
+        let compiled = AcpInstructions::compile(&spec, &turn).unwrap();
+        let live = compiled.context.unwrap();
+        let fresh = compiled.whole_context.unwrap();
+        for text in [&live, &fresh] {
+            assert!(text.contains("MCP status") && text.contains("guidance"));
+        }
+        assert!(live.contains("remove index 2") && !live.contains("current snapshot"));
+        assert!(fresh.contains("current snapshot") && !fresh.contains("remove index 2"));
+        assert_eq!(compiled.standing.as_deref(), Some("rules\n\ninventory"));
+        let wire = serde_json::to_string(&turn).unwrap();
+        assert!(!wire.contains("current snapshot") && !wire.contains("remove index 2"));
+        turn.live_memory_patch = None;
+        let same = AcpInstructions::compile(&spec, &turn).unwrap();
+        assert!(!same.context.unwrap().contains("current snapshot"));
+        assert_eq!(same.whole_context.unwrap(), fresh);
     }
 
     #[test]
@@ -11733,10 +11758,11 @@ done"#,
             .with_journal_store(Arc::clone(&store));
         let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-long")).await;
         let mut turn = super::super::context_compiler::standing(
-            "what now?".into(),
+            "what now?\nMembers:\n- 팀".into(),
             ["rules", "MEMORY new line"].into_iter(),
             1,
         );
+        turn.abbreviate_roster("what now?\n".len()..turn.prompt.len());
         turn.turn_gen = Some(1);
         turn.prior_memory = Some("MEMORY told before".into());
         adapter.send_turn(&session, turn).await.unwrap();
@@ -11779,7 +11805,7 @@ done"#,
             assert!(text.contains(part), "{part}: {text}");
         }
         assert!(
-            text.ends_with("\nCurrent user message:\nwhat now?"),
+            text.ends_with("\nCurrent user message:\nwhat now?\nMembers:\n- 팀"),
             "{text}"
         );
 

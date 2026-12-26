@@ -2,6 +2,8 @@
 //! supplies byte offsets. No user text, markup or memory can declare a boundary.
 use super::TurnInput;
 use serde::Deserialize;
+use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// UTF-8 bytes, including labels and truncation markers. The OMP bridge uses
@@ -16,6 +18,7 @@ pub struct Budgets {
     pub active_goals: usize,
     pub recent_events: usize,
     pub memory: usize,
+    pub roster_reference: String,
     pub truncated: String,
 }
 
@@ -37,6 +40,47 @@ pub fn bounded(mut text: String, bytes: usize) -> String {
         text.push_str(marker);
     }
     text
+}
+
+impl TurnInput {
+    /// Replace only the verified, assembler-provided UTF-8 range. Keep the
+    /// original available if this turn itself has to start a new context.
+    pub fn abbreviate_roster(&mut self, range: Range<usize>) {
+        let body = self.prompt[range.clone()].to_owned();
+        self.room_roster = Some(Box::new((range.start, body)));
+        self.prompt.replace_range(range, &BUDGETS.roster_reference);
+    }
+
+    /// Leave room for the full wake when fitting other mail before it.
+    pub fn full_prompt_len(&self) -> usize {
+        self.prompt.len()
+            + self.room_roster.as_deref().map_or(0, |(_, body)| {
+                body.len().saturating_sub(BUDGETS.roster_reference.len())
+            })
+    }
+
+    pub fn prepend_mail(&mut self, prefix: &str) {
+        self.prompt.insert_str(0, prefix);
+        if let Some((start, _)) = self.room_roster.as_deref_mut() {
+            *start += prefix.len();
+        }
+    }
+
+    pub(super) fn prompt_after_compaction(&self) -> Cow<'_, str> {
+        let Some((start, body)) = self.room_roster.as_deref() else {
+            return Cow::Borrowed(&self.prompt);
+        };
+        let mut text = self.prompt.clone();
+        let range = *start..start + BUDGETS.roster_reference.len();
+        if text.get(range.clone()) == Some(&BUDGETS.roster_reference) {
+            text.replace_range(range, body);
+        } else {
+            // Preserve the whole message if a transport changed its framing.
+            text.push_str("\n\n");
+            text.push_str(body);
+        }
+        Cow::Owned(text)
+    }
 }
 
 /// Compile the inspector's sections in order, with one independently
@@ -178,6 +222,23 @@ pub fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_assembled_roster_is_restored_after_other_mail_is_prepended() {
+        let owner = format!("질문 {}\n", BUDGETS.roster_reference);
+        let roster = "Members:\n- 멤버";
+        let full = format!("{owner}{roster}\nend");
+        let mut input = TurnInput::text(&full);
+        input.abbreviate_roster(owner.len()..owner.len() + roster.len());
+        assert!(!serde_json::to_string(&input).unwrap().contains("멤버"));
+        let prefix = "메일\n";
+        input.prepend_mail(prefix);
+        input.prompt.push_str("\nfooter");
+        let restored = input.prompt_after_compaction();
+        assert_eq!(restored, format!("{prefix}{full}\nfooter"));
+        assert_eq!(input.full_prompt_len(), restored.len());
+        assert_eq!(input.prompt.matches(&BUDGETS.roster_reference).count(), 2);
+    }
 
     #[test]
     fn recovery_keeps_the_cache_bytes_and_instruction_digest_after_routing() {

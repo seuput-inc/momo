@@ -1,18 +1,23 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { install as installControl } from "./agent-control";
-import { lookup } from "./omp/pi-coding-agent/config/registry";
+import type { ContextHookHost } from "./context-hook";
+import { lookup, type ScopeLike } from "./omp/pi-coding-agent/config/registry";
 
 export { methods } from "./agent-control";
 
-// Read the worker's current mode on each prompt, including after a downgrade or restore.
+// Both worker instructions and room receipts depend on the current approval mode.
 export function install(pi: ExtensionAPI): void {
-	installControl(pi, () => {
+	// Stock overloads on() for each event. The shared idle hook uses its
+	// generic signature to re-arm a context listener on session changes.
+	installControl(pi as ExtensionAPI & ContextHookHost, () => {
 		try {
 			const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
-			return !!session && lookup("tools.approvalMode")?.get(session.settings) === "yolo";
+			if (!session || !("settings" in session)) return undefined;
+			const mode = lookup("tools.approvalMode")?.get(session.settings as ScopeLike);
+			return typeof mode === "string" ? mode : undefined;
 		} catch {
-			// Keep the folder restriction if the live setting is unavailable.
-			return false;
+			// Keep the folder restriction and send the whole roster.
+			return undefined;
 		}
 	});
 }

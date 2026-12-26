@@ -484,6 +484,7 @@ mod tests {
                 device: None,
                 offline: false,
                 role: None,
+                access: String::new(),
             },
             ready: true,
             taken: true,

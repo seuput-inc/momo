@@ -74,6 +74,13 @@ pub(super) struct Recovery {
     assignment: Option<(String, u64)>,
 }
 
+pub(super) struct MemoryRead {
+    pub folder: String,
+    pub update: Value,
+    /// A patch's resulting snapshot, only for backends that must replay it.
+    pub after_patch: Option<String>,
+}
+
 fn visible(session: &str, backend: Option<BackendId>) -> bool {
     !session.is_empty()
         && !deleted::mutating(session, None)
@@ -308,7 +315,7 @@ impl Recovery {
             .then_some(folder)
     }
 
-    pub(super) fn read_memory(&self, bot: &str, cursor: Option<&Value>) -> Option<(String, Value)> {
+    pub(super) fn read_memory(&self, bot: &str, cursor: Option<&Value>) -> Option<MemoryRead> {
         let folder = self.memory_folder(bot)?;
         let memory = AgentControl::read_bot_memory(&folder)
             .ok()?
@@ -322,12 +329,16 @@ impl Recovery {
             self.stock_id.as_deref().unwrap_or(""),
             bot
         );
-        let update = AgentControl::memory_delta(&folder, &scope, &memory, cursor);
-        Some((folder, update))
+        let (update, after_patch) = AgentControl::memory_update(&folder, &scope, &memory, cursor);
+        Some(MemoryRead {
+            folder,
+            update,
+            after_patch,
+        })
     }
 
     pub fn memory(&self, bot: &str, cursor: Option<&Value>) -> Option<Value> {
-        self.read_memory(bot, cursor).map(|(_, update)| update)
+        self.read_memory(bot, cursor).map(|read| read.update)
     }
 
     /// Receipt validation can walk worktrees. Prepare before acquiring the

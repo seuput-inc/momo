@@ -27,12 +27,14 @@ import {
 	sniffImageType,
 } from "./agent-control-contracts";
 import { crossFamily, JUDGE_ROLES, modelFamily } from "./agent-control-judge-core";
+import { armContextHook, type ContextHookHost, installContextHook } from "./context-hook";
 import { ITEM_WORK, type ItemToolFence, managedWorkerEntry, WORKER_ENTRY } from "./item-work";
 import SECTION from "./modes/bot-section.json" with { type: "json" };
 import { BOT_HOME_OBSERVATION, type BotHomeManager, botHomeOf, requireBotHome } from "./modes/bots-contracts";
 import { latestBot } from "./modes/bots-core";
+import CONTEXT from "./modes/context-compiler.json" with { type: "json" };
 import { completeOnSmol, type ModelLike, type NextPromptSession } from "./modes/next-prompt-engine";
-import { type PromptSectionHost, registerPromptSection } from "./prompt-sections";
+import { type PromptSectionContext, type PromptSectionHost, registerPromptSection } from "./prompt-sections";
 import { turnClock } from "./turn-clock";
 import {
 	clearScopedTurn,
@@ -214,7 +216,7 @@ let mailHost: MailHost | undefined;
 /** The stock package index on the extension's `pi`: the live main session's `Agent`. */
 interface RegistryHost {
 	pi?: {
-		AgentRegistry: { global(): { get(id: string): { session?: { agent?: AsidePeeks } } | undefined } };
+		AgentRegistry: { global(): { get(id: string): { session?: { agent?: object } | null } | undefined } };
 		MAIN_AGENT_ID: string;
 	};
 }
@@ -224,10 +226,39 @@ type AgentContext = { agent: { kind: string } };
 type ControlHost = PromptSectionHost & {
 	on(event: "message_end", handler: (event: { message?: unknown }, ctx: AgentContext) => void): void;
 	on(event: "agent_end", handler: (event: unknown, ctx: AgentContext) => void): void;
-};
+	on(
+		event: "session_compact" | "session_start" | "session_switch" | "session_branch" | "session_tree",
+		handler: (event: unknown, ctx: RoomContext) => void,
+	): void;
+} & ContextHookHost;
 
-export function install(pi: ControlHost & Partial<MailHost> & RegistryHost, fullAccess = () => false): void {
-	if (!mailHost && typeof pi.sendMessage === "function") mailHost = pi as MailHost;
+export function install(
+	pi: ControlHost & Partial<MailHost> & RegistryHost,
+	approvalMode: () => string | undefined = () => undefined,
+): void {
+	if (!mailHost && typeof pi.sendMessage === "function") {
+		mailHost = pi as MailHost;
+		roomApproval = approvalMode;
+	}
+	for (const name of ["session_compact", "session_start", "session_switch", "session_branch", "session_tree"] as const)
+		pi.on(name, (_event, ctx: RoomContext) => {
+			if (ctx.agent.kind !== "main") return;
+			roomAttempts = new WeakMap();
+			if (name === "session_compact" && roomWake && currentWake(ctx)) {
+				roomWake.release ??= armContextHook(ROOM_RESTORE, ctx.sessionManager);
+			} else clearRoomWake();
+		});
+	// An automatic compaction can run after sendMessage queued the short
+	// wake. Restore its roster in the request only, through this run's end.
+	installContextHook(pi, ROOM_RESTORE, (event: { messages: readonly unknown[] }, ctx: RoomContext) => {
+		if (!roomWake?.release || !currentWake(ctx) || !event.messages.length) return;
+		return {
+			messages: [
+				...event.messages,
+				{ role: "custom", customType: ROOM_RESTORE, content: roomWake.body, display: false, timestamp: Date.now() },
+			],
+		};
+	});
 	// A bot already has this guidance in its own section.
 	registerPromptSection(pi, "momo-extensions", ctx =>
 		ctx.agent.kind === "main" && !latestBot(ctx.sessionManager.getBranch()) ? SECTION.extensions : undefined,
@@ -243,7 +274,7 @@ export function install(pi: ControlHost & Partial<MailHost> & RegistryHost, full
 		const data = worker?.data;
 		if (worker && !(data && typeof data === "object" && "worktree" in data && data.worktree === false))
 			return WORKER_CONTRACT;
-		if (fullAccess() && !latestBot(branch)) {
+		if (approvalMode() === "yolo" && !latestBot(branch)) {
 			if (!worker) return WORKER.cleanup;
 			return data && typeof data === "object" && "bot" in data && data.bot === true
 				? BOTS_PLAIN_CONTRACT
@@ -266,7 +297,10 @@ export function install(pi: ControlHost & Partial<MailHost> & RegistryHost, full
 	// A mark whose aside stock never handed over (dropped with its turn) must not make later quiet ones urgent; one
 	// still queued starts the next turn, whose first step reads it before any tool runs.
 	pi.on("agent_end", (_event, ctx) => {
-		if (ctx.agent.kind === "main") urgent.clear();
+		if (ctx.agent.kind === "main") {
+			urgent.clear();
+			clearRoomWake();
+		}
 	});
 }
 
@@ -377,6 +411,147 @@ function mailContent(value: unknown): MailContent | undefined {
 	return blocks.some(block => block.type === "text" && block.text.trim()) ? blocks : undefined;
 }
 
+interface RoomAttempt {
+	id: string;
+	full: string;
+	version: string;
+}
+
+let roomApproval: () => string | undefined = () => undefined;
+let roomAttempts = new WeakMap<BotHomeManager, RoomAttempt>();
+const ROOM_RESTORE = "momo.room-roster";
+type RoomContext = PromptSectionContext & { sessionManager: BotHomeManager };
+let roomWake:
+	| { id: string; session: string; file: string; bot: string; body: string; release?: () => void }
+	| undefined;
+
+function currentWake(ctx: RoomContext): boolean {
+	const manager = ctx.sessionManager;
+	return !!(
+		roomWake &&
+		ctx.agent.kind === "main" &&
+		manager &&
+		manager.getSessionId() === roomWake.session &&
+		manager.getSessionFile() === roomWake.file &&
+		latestBot(manager.getBranch())?.bot.id === roomWake.bot
+	);
+}
+
+function clearRoomWake(): void {
+	roomWake?.release?.();
+	roomWake = undefined;
+}
+
+// sendMessage can merely queue a wake. Require both a successful response
+// after the last question and the original full roster in the live context.
+function hasRoster(messages: readonly unknown[], attempt: RoomAttempt, body: string): boolean {
+	let answered = false;
+	let received = false;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i] as {
+			role?: string;
+			stopReason?: string;
+			customType?: string;
+			details?: { id?: string };
+			content?: MailContent;
+		};
+		if (message?.role === "compactionSummary") return false;
+		if (!received && message?.role === "user") return false;
+		if (!answered && message?.role === "assistant") {
+			if (message.stopReason !== "stop" && message.stopReason !== "length" && message.stopReason !== "toolUse")
+				return false;
+			answered = true;
+		}
+		if (message?.role !== "custom" || message.customType !== MAIL_CUSTOM_TYPE) continue;
+		if (message.details?.id === attempt.id) received = answered;
+		if (message.details?.id === attempt.full) {
+			const content = message.content;
+			return !!(
+				received &&
+				(typeof content === "string"
+					? content.includes(body)
+					: Array.isArray(content) &&
+						content.some(b => b?.type === "text" && typeof b.text === "string" && b.text.includes(body)))
+			);
+		}
+	}
+	return false;
+}
+
+/** Work on the receiving process's copy. The original outbox and display text
+ * stay complete, including on old peers without a versioned UTF-8 range. */
+function roomContent(
+	session: ControlSession,
+	id: string,
+	content: MailContent,
+	details: Record<string, unknown>,
+	handoff: boolean,
+): MailContent {
+	const roster = details.roomRoster as
+		| { start?: number; end?: number; version?: string; previous?: string }
+		| undefined;
+	const ask = (details.roomAsk ?? details.roomAway) as { bot?: string; room?: string } | undefined;
+	if (
+		!roster ||
+		!ask ||
+		typeof ask.room !== "string" ||
+		!ask.room ||
+		details.from !== "momo" ||
+		details.kind !== "question"
+	)
+		return content;
+	const manager = session.sessionManager;
+	const bot = latestBot(manager.getBranch());
+	if (!bot || bot.bot.paused || bot.bot.id !== ask.bot) return content;
+	const block = typeof content === "string" ? undefined : content.find(part => part.type === "text");
+	const text = typeof content === "string" ? content : block?.text;
+	const { start, end, version } = roster;
+	if (
+		!text ||
+		typeof version !== "string" ||
+		!version ||
+		typeof start !== "number" ||
+		typeof end !== "number" ||
+		!Number.isSafeInteger(start) ||
+		!Number.isSafeInteger(end) ||
+		start < 2 ||
+		start >= end
+	)
+		return content;
+	const bytes = Buffer.from(text);
+	if (
+		end > bytes.length ||
+		bytes.toString("utf8", start - 2, start) !== "\n\n" ||
+		(end < bytes.length && (bytes[end]! & 0xc0) === 0x80)
+	)
+		return content;
+	const body = bytes.toString("utf8", start, end);
+	if (!body.startsWith("Members:\n- ")) return content;
+	const sessionId = manager.getSessionId();
+	const file = manager.getSessionFile();
+	const approval = roomApproval();
+	if (!sessionId || !file || !approval) return content;
+	const signature = createHash("sha256")
+		.update(JSON.stringify([sessionId, file, ask.room, ask.bot, version, bot.hostMcp, approval]))
+		.update(body)
+		.digest("hex");
+	const prior = roomAttempts.get(manager);
+	const reuse =
+		!handoff &&
+		prior &&
+		prior.id === roster.previous &&
+		prior.version === signature &&
+		hasRoster(session.messages, prior, body);
+	roomAttempts.set(manager, { id, full: reuse ? prior.full : id, version: signature });
+	clearRoomWake();
+	if (!reuse) return content;
+	roomWake = { id, session: sessionId, file, bot: bot.bot.id, body };
+	const short = bytes.toString("utf8", 0, start) + CONTEXT.rosterReference + bytes.toString("utf8", end);
+	if (!block) return short;
+	block.text = short;
+	return content;
+}
+
 export const methods: BridgeMethods = {
 	[BOT_HOME_OBSERVATION]: async (params, env) => {
 		const manager = env.session().sessionManager;
@@ -445,6 +620,9 @@ export const methods: BridgeMethods = {
 		// Idle, an aside starts a turn (stock), so a no-turn report keeps stock's plain idle delivery: shown at once.
 		const deliverAs = record.deliverAs === "aside" || session.isStreaming ? "aside" : undefined;
 		const triggerTurn = record.triggerTurn === true;
+		if (id && itemSession && triggerTurn && !session.isStreaming && details.roomRoster) {
+			content = roomContent(session, id, content, details, !!record.context);
+		}
 		// Stock's idle mail wake skips before_agent_start; carry the receiver's clock with that message instead.
 		if (!session.isStreaming && (triggerTurn || deliverAs === "aside")) {
 			const clock = turnClock();
@@ -460,7 +638,13 @@ export const methods: BridgeMethods = {
 		const message = { customType: MAIL_CUSTOM_TYPE, content, display: !isSilentMailReceipt(details), details };
 		// A report that asks for a turn (question, blocked, done, review) is read at once; progress and notes wait.
 		if (id && triggerTurn && session.isStreaming) interruptFor(session.agent, `mail:${id}`);
-		mailHost.sendMessage(message, { triggerTurn, ...(deliverAs ? { deliverAs } : {}) });
+		try {
+			mailHost.sendMessage(message, { triggerTurn, ...(deliverAs ? { deliverAs } : {}) });
+		} catch (error) {
+			if (id && roomWake?.id === id) clearRoomWake();
+			if (id && roomAttempts.get(manager)?.id === id) roomAttempts.delete(manager);
+			throw error;
+		}
 		if (id) queuedMail.add(id);
 		return {};
 	},

@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
+import { BOT_HOME_OBSERVATION, BOT_METHOD } from "../../resources/gui-bridge/modes/bots-contracts";
+import context from "../../resources/gui-bridge/modes/context-compiler.json";
 import {
 	commandDrainMs,
 	QUIT_COMMAND_DRAIN_ENV,
@@ -34,6 +36,65 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
  * the omp that replaces the killed one; the bridge answers whether an id is journaled or only queued.
  */
 afterAll(runCleanups, CLEANUP_MS);
+
+it.skipIf(!existsSync(omp))(
+	"the live room gets one roster until its omp restarts",
+	async () => {
+		const provider = await startProvider();
+		atEnd(() => provider.close());
+		const first = await startOmp(provider);
+		const bot = { id: "ada", name: "Ada", folder: first.root };
+		await first.bridge.request(BOT_METHOD, { bot });
+		const ask = async (session: Omp, seq: number) => {
+			const { sessionPath } = await session.bridge.request<{ sessionPath: string }>(BOT_HOME_OBSERVATION, {});
+			expect(sessionPath).toBeTruthy();
+			const prefix = `In the group “팀”, Owner: Q${seq}\n\n`;
+			const roster = "Members:\n- Ada (you)\n- Bo: ZEBRA-ROSTER";
+			const question = {
+				content: prefix + roster,
+				triggerTurn: true,
+				deliverAs: "aside",
+				details: {
+					from: "momo",
+					kind: "question",
+					id: `room-ask-${seq}`,
+					itemSession: sessionPath,
+					roomAsk: { room: "team", bot: bot.id, seq },
+					roomRoster: {
+						start: Buffer.byteLength(prefix),
+						end: Buffer.byteLength(prefix + roster),
+						version: "v1",
+						previous: seq > 1 ? `room-ask-${seq - 1}` : null,
+					},
+				},
+			};
+			const count = () => session.frames.filter(f => f.type === "agent_end").length;
+			const done = count() + 1;
+			await session.bridge.request("agent_control.mail", question);
+			await expect.poll(count, { timeout: 30_000 }).toBe(done);
+			const body = JSON.parse(provider.bodies.at(-1)!) as { messages: { content: unknown }[] };
+			return JSON.stringify(
+				body.messages.findLast(m => JSON.stringify(m.content).includes(`Owner: Q${seq}`))?.content,
+			);
+		};
+		expect(await ask(first, 1)).toContain("ZEBRA-ROSTER");
+		expect(await ask(first, 2)).toContain(context.rosterReference);
+		expect(await ask(first, 3)).toContain(context.rosterReference);
+		let seq = 3;
+		for (const mode of ["write", "always-ask", "always-ask-cached", "yolo"]) {
+			expect(await first.bridge.request("settings_set", { path: "tools.approvalMode", value: mode })).toMatchObject({
+				value: mode,
+			});
+			expect(await ask(first, ++seq)).toContain("ZEBRA-ROSTER");
+			expect(await ask(first, ++seq)).toContain(context.rosterReference);
+		}
+		await first.stop();
+		const [file] = sessionFiles(first.isolated);
+		const next = await startOmp(provider, { isolated: first.isolated, root: first.root, session: file! });
+		expect(await ask(next, ++seq)).toContain("ZEBRA-ROSTER");
+	},
+	180_000,
+);
 
 /**
  * The stop's wait for a running command (quit-journal.ts, 20 s) as these omps have it: the shell call under test sleeps

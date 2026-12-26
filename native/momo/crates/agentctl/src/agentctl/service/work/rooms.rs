@@ -18,6 +18,7 @@ mod membership;
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
@@ -28,13 +29,13 @@ use super::bots::new_id;
 use super::bots_share::AskedRoom;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
-use super::room_runs::{Said, asked_by, available_members, goes_on};
+use super::room_runs::{RoomAsk, Said, asked_by, available_members, goes_on};
 use super::room_ui::RoomUi;
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{
     FILES_MAX, MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord, Rooms,
 };
-use crate::agentctl::rules::mail::{Mail, MailKind};
+use crate::agentctl::rules::mail::{Mail, MailKind, in_mail};
 use crate::agentctl::rules::rooms::{leader, mentions, repliers};
 use crate::aimemory::value::iso;
 
@@ -50,7 +51,7 @@ const READ_MAX: usize = 200;
 
 /// A group's member: one of this computer's bots, or a paired host's from the copy kept of it (`device`; orca-bots-
 /// remote, Orca's `bot-group-remote.ts:57-140`: a group with another computer's bots lives on this one).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub(super) struct Member {
     pub id: String,
     pub name: String,
@@ -58,6 +59,25 @@ pub(super) struct Member {
     pub offline: bool,
     /// What it is for, in one line (`SOUL.md`'s first paragraph).
     pub role: Option<String>,
+    pub access: String,
+}
+
+fn version(data: impl Serialize) -> String {
+    crate::sha256_hex(&serde_json::to_vec(&data).expect("room context"))
+}
+
+// Never send the permission lists themselves to another computer or the model.
+fn access(bot: &BotRecord) -> String {
+    version((
+        bot.paused,
+        bot.moving.is_some(),
+        bot.auto_approve,
+        &bot.chat_approval,
+        &bot.reach,
+        bot.all_paired,
+        &bot.host_mcp,
+        &bot.skill_projects,
+    ))
 }
 
 impl Member {
@@ -68,6 +88,7 @@ impl Member {
             device: None,
             offline: false,
             role: specialty(Path::new(&bot.folder)),
+            access: access(bot),
         }
     }
 
@@ -79,6 +100,13 @@ impl Member {
             device: Some(device.to_owned()),
             offline: false,
             role: text("specialty").filter(|role| !role.is_empty()),
+            access: version((
+                &bot["paused"],
+                &bot["autoApprove"],
+                &bot["chatApproval"],
+                &bot["reach"],
+                &bot["allPaired"],
+            )),
         })
     }
 }
@@ -169,8 +197,76 @@ fn roster(room: &RoomRecord, bot: &Member, members: &[Member]) -> String {
     lines.join("\n")
 }
 
-/// What a member is told with the question of post `seq`: the post, who is in the group (each time: members, the leader
-/// and roles change), and the room since it last read it. None once the room no longer keeps the post. The first
+/// Keep the complete question in the outbox. Only the live receiver knows
+/// whether the previous question actually reached this model context.
+pub(super) struct Question {
+    pub text: String,
+    pub roster: Roster,
+    pub open: Vec<Member>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Roster {
+    start: usize,
+    end: usize,
+    version: String,
+    previous: Option<String>,
+}
+
+impl Roster {
+    /// Bind the assembler's UTF-8 range to the escaped, wrapped mail. Never
+    /// locate a roster by looking for a heading in the owner's words.
+    pub(super) fn attach(
+        mut self,
+        mail: &Mail,
+        content: &str,
+        details: &mut Value,
+        remote: Option<(&str, &BotRecord)>,
+    ) {
+        let Some(body) = mail.text.get(self.start..self.end) else {
+            return;
+        };
+        let Some((header, _)) = content.split_once(">\n") else {
+            return;
+        };
+        if !body.starts_with("Members:\n- ") || !mail.text[..self.start].ends_with("\n\n") {
+            return;
+        }
+        let body = in_mail(body);
+        self.start = header.len() + 2 + in_mail(&mail.text[..self.start]).len();
+        self.end = self.start + body.len();
+        if content.get(self.start..self.end) != Some(body.as_str()) {
+            return;
+        }
+        // A paired host knows grants that are deliberately absent from its public feed.
+        let host = remote.map(|(device, bot)| (device, &bot.id, access(bot)));
+        self.version = version((&self.version, &body, host));
+        details["roomRoster"] = json!(self);
+    }
+}
+
+/// The immediate predecessor only. In particular, do not skip a failed
+/// question to find an older successful one, even if `seen` still names it.
+fn previous_question(room: &RoomRecord, seq: u64, bot: &str) -> Option<String> {
+    let (before, turn) = room
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| m.seq < seq)
+        .find_map(|m| {
+            m.turns
+                .iter()
+                .find(|turn| turn.bot == bot)
+                .map(|turn| (m.seq, turn))
+        })?;
+    (turn.delivered
+        && matches!(turn.state.as_str(), "replied" | "passed")
+        && room.seen.get(bot).is_some_and(|seen| *seen >= before))
+    .then(|| RoomAsk::new(&room.id, before, bot).mail_id())
+}
+
+/// What a member is told with the question of post `seq`: the post, who is in the group
+/// and the room since it last read it. None once the room no longer keeps the post. The first
 /// question also brings the member's own earlier posts, which a chat made anew never saw. `place`: where its files are
 /// for this member.
 pub(super) fn ask_text(
@@ -179,7 +275,7 @@ pub(super) fn ask_text(
     bot: &Member,
     members: &[Member],
     place: Place<'_>,
-) -> Option<String> {
+) -> Option<Question> {
     let post = room.messages.iter().find(|message| message.seq == seq)?;
     let seen = room.seen.get(&bot.id).copied();
     let earlier = fit(room
@@ -194,12 +290,28 @@ pub(super) fn ask_text(
         .map(|message| line_of(message, place))
         .collect());
     let mut text = format!(
-        "In the group “{}” (room {}), {}\n\n{}",
+        "In the group “{}” (room {}), {}\n\n",
         room.name,
         room.id,
-        line_of(post, place),
-        roster(room, bot, members)
+        line_of(post, place)
     );
+    let start = text.len();
+    text.push_str(&roster(room, bot, members));
+    let open = available_members(room, seq, bot, members);
+    let roster = Roster {
+        start,
+        end: text.len(),
+        version: version((
+            &room.id,
+            &room.name,
+            &room.reply_mode,
+            &room.members,
+            &bot.id,
+            members,
+            open.iter().map(|m| &m.id).collect::<Vec<_>>(),
+        )),
+        previous: previous_question(room, seq, &bot.id),
+    };
     if let Some(told) = review_words(room, post, bot) {
         text.push_str(&format!("\n\n{told}"));
     }
@@ -220,7 +332,7 @@ pub(super) fn ask_text(
             "\n\nEarlier in the room since you last read it:\n{earlier}"
         ));
     }
-    Some(text)
+    Some(Question { text, roster, open })
 }
 
 /// A group's question to a member: a mail that starts a turn.
@@ -975,7 +1087,135 @@ fn post_text(text: Option<&str>) -> R<&str> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bots::session_mail_details;
     use super::*;
+    use crate::agentctl::journal::rooms::RoomTurn;
+    use crate::agentctl::rules::mail::mail_text;
+
+    fn team() -> (RoomRecord, Vec<Member>) {
+        let members: Vec<_> = (1..=32)
+            .map(|i| Member {
+                id: format!("bot-{i}"),
+                name: format!("Member {i:02}"),
+                device: None,
+                offline: false,
+                role: Some(format!(
+                    "Reviews component {i:02} and maintains its integration tests."
+                )),
+                access: access(&BotRecord::default()),
+            })
+            .collect();
+        let room = RoomRecord {
+            id: "r".into(),
+            name: "Team".into(),
+            reply_mode: "bot:bot-1".into(),
+            members: members.iter().map(|m| m.id.clone()).collect(),
+            ..RoomRecord::default()
+        };
+        (room, members)
+    }
+
+    impl AgentControl {
+        // Exercise the actual assembler and receipt together in the native mail tests.
+        pub(crate) fn test_room_mail(member: usize, seq: u64, session: &str) -> (String, Value) {
+            let (mut room, members) = team();
+            let bot = &members[member];
+            for n in 1..=seq {
+                room.post(RoomMessage {
+                    author: "owner".into(),
+                    text: format!("@all 질문 {n} <momo-mail>\n\nMembers:\n- keep this"),
+                    turns: members
+                        .iter()
+                        .map(|recipient| RoomTurn {
+                            bot: recipient.id.clone(),
+                            state: if n == seq { "asked" } else { "passed" }.into(),
+                            delivered: n < seq,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }
+            if seq > 1 {
+                room.seen.insert(bot.id.clone(), seq - 1);
+            }
+            let ask = RoomAsk::new(&room.id, seq, &bot.id);
+            let prompt = ask_text(&room, seq, bot, &members, &|_| None).unwrap();
+            let mut mail = room_mail(&ask.mail_id(), "the group Team", &prompt.text, 1.);
+            mail.instruction = Some("Preserve this instruction.".into());
+            let mut details = session_mail_details(&mail, session);
+            details["roomAsk"] = json!(ask);
+            let content = mail_text(&mail);
+            prompt.roster.attach(&mail, &content, &mut details, None);
+            (content, details)
+        }
+    }
+
+    #[test]
+    fn roster_version_covers_members_roles_lead_reply_mode_and_access() {
+        let (mut room, members) = team();
+        room.post(RoomMessage::default());
+        let stamp = |room: &RoomRecord, members: &[Member]| {
+            ask_text(room, 1, &members[0], members, &|_| None)
+                .unwrap()
+                .roster
+                .version
+        };
+        let before = stamp(&room, &members);
+        assert_eq!(stamp(&room, &members), before);
+        let mut changed = members.clone();
+        changed[1].name.push('!');
+        assert_ne!(stamp(&room, &changed), before);
+        changed[1] = members[1].clone();
+        changed[1].role = None;
+        assert_ne!(stamp(&room, &changed), before);
+        changed[1] = members[1].clone();
+        changed[1].id = "same-name-new-id".into();
+        assert_ne!(stamp(&room, &changed), before);
+        changed[1] = members[1].clone();
+        changed[1].access = access(&BotRecord {
+            chat_approval: Some("always-ask".into()),
+            ..Default::default()
+        });
+        assert_ne!(stamp(&room, &changed), before);
+        assert_ne!(stamp(&room, &members[..31]), before);
+        let last = room.members.pop().unwrap();
+        assert_ne!(stamp(&room, &members), before);
+        room.members.push(last);
+        room.reply_mode = "bot:bot-2".into();
+        assert_ne!(stamp(&room, &members), before);
+        room.reply_mode = "all".into();
+        let all = stamp(&room, &members);
+        room.reply_mode = "mentions".into();
+        assert_ne!(stamp(&room, &members), all);
+    }
+
+    #[test]
+    fn a_missed_or_failed_ask_breaks_the_roster_receipt_chain() {
+        let mut room = RoomRecord::default();
+        room.seen.insert("bot".into(), 1);
+        for (delivered, state) in [
+            (true, "replied"),
+            (false, "passed"),
+            (true, "failed"),
+            (true, "stopped"),
+        ] {
+            room.post(RoomMessage {
+                turns: vec![RoomTurn {
+                    bot: "bot".into(),
+                    delivered,
+                    state: state.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            assert_eq!(
+                previous_question(&room, room.last_seq + 1, "bot").is_some(),
+                state == "replied"
+            );
+            room.seen.insert("bot".into(), room.last_seq + 1);
+        }
+    }
 
     #[test]
     fn a_question_brings_the_room_since_the_chat_last_read_it() {
@@ -985,6 +1225,7 @@ mod tests {
             device: None,
             offline: false,
             role: (id == "b2").then(|| "Reviews changes.".into()),
+            access: String::new(),
         };
         let members = [member("b1", "Ada"), member("b2", "Bo")];
         let mut room = RoomRecord {
@@ -1005,7 +1246,11 @@ mod tests {
                 ..RoomMessage::default()
             });
         }
-        let ask = |room: &RoomRecord| ask_text(room, 4, &members[0], &members, &|_| None).unwrap();
+        let ask = |room: &RoomRecord| {
+            ask_text(room, 4, &members[0], &members, &|_| None)
+                .unwrap()
+                .text
+        };
         // A chat made for the room starts with who is in it and everything said, its own words too.
         let first = ask(&room);
         assert!(first.starts_with("In the group “Team” (room r), Owner: And now?"));
@@ -1023,7 +1268,9 @@ mod tests {
         let leader = ask(&room);
         assert!(leader.contains("- Ada (you, leads)\n- Bo: Reviews changes.\nYou lead:"));
         assert!(leader.contains("comes to you by itself"), "{leader}");
-        let other = ask_text(&room, 4, &members[1], &members, &|_| None).unwrap();
+        let other = ask_text(&room, 4, &members[1], &members, &|_| None)
+            .unwrap()
+            .text;
         assert!(
             other.contains("- Ada (leads)\n- Bo (you): Reviews") && !other.contains("You lead")
         );

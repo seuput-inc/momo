@@ -516,7 +516,9 @@ async fn a_refused_request_is_compacted_and_sent_again() {
     let mut session = adapter.start(spec(dir.path())).await.unwrap();
     send_text(&adapter, &session, "earlier").await;
     finished_turn(session.events_mut().unwrap()).await;
-    send_text(&adapter, &session, "latest").await;
+    let mut turn = TurnInput::text("latest\nMembers:\n- 팀");
+    turn.abbreviate_roster("latest\n".len()..turn.prompt.len());
+    adapter.send_turn(&session, turn).await.unwrap();
     let events = finished_turn(session.events_mut().unwrap()).await;
     assert_eq!(reported(&events), ["compacting", "compacted"]);
     assert!(matches!(
@@ -528,6 +530,8 @@ async fn a_refused_request_is_compacted_and_sent_again() {
     ));
     let sent = provider.messages();
     assert_eq!(sent.len(), 4);
+    assert!(!sent[1].contains("팀"));
+    assert_eq!(sent[3].matches("팀").count(), 1);
     assert!(sent[3].contains("Go on") && sent[3].contains("latest"));
     assert!(!sent[3].contains("first answer"));
 }
