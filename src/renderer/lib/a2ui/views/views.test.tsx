@@ -47,6 +47,103 @@ const FORM = [
 ];
 
 describe("A2UI views", () => {
+	it("formats typed numeric strings and updates bound booleans without losing the form", async () => {
+		const amount = { "@path": "/amount" };
+		const session = sessionOf(
+			[
+				{ id: "root", component: "Column", children: ["field", "price", "count", "units", "flag", "send"] },
+				{ id: "field", component: "TextField", label: "Amount", variant: "number", value: amount },
+				{
+					id: "price",
+					component: "Text",
+					text: { "@call": "formatCurrency", args: { value: amount, currency: "USD" } },
+				},
+				{
+					id: "count",
+					component: "Text",
+					text: { "@call": "formatNumber", args: { value: amount, grouping: false, decimals: 2 } },
+				},
+				{
+					id: "units",
+					component: "Text",
+					text: { "@call": "pluralize", args: { value: amount, one: "one unit", other: "many units" } },
+				},
+				{ id: "flag", component: "Text", text: { "@path": "/ready" } },
+				{
+					id: "send",
+					component: "Button",
+					child: "label",
+					action: { event: { name: "send" } },
+					"@checks": [
+						{
+							condition: { "@call": "numeric", args: { value: amount, min: 1 } },
+							message: "Enter a positive amount",
+						},
+					],
+				},
+				{ id: "label", component: "Text", text: "Send" },
+			],
+			{ amount: "0", ready: false },
+		);
+		await mounted(session, false, async document => {
+			const field = labelled(document, "Amount");
+			const send = () => document.querySelector("[data-a2ui-action]") ?? undefined;
+			expect(document.body.textContent).toContain("false");
+			expect(off(send())).toBe(true);
+			await typeValue(field, "1");
+			expect(document.body.textContent).toContain("one unit");
+			await typeValue(field, "1234.5");
+			expect(document.body.textContent).toContain("$1,234.50");
+			expect(document.body.textContent).toContain("1234.50");
+			expect(document.body.textContent).toContain("many units");
+			expect(off(send())).toBe(false);
+			await act(async () => {
+				session.surface("s")?.dataModel.set("/ready", true);
+			});
+			expect(document.body.textContent).toContain("true");
+			expect(labelled(document, "Amount")).toBe(field);
+			await typeValue(field, "");
+			expect(off(send())).toBe(true);
+		});
+	});
+
+	it("checks literal and bound array lengths and requires a boolean validation result", async () => {
+		const session = sessionOf(
+			[
+				{ id: "root", component: "Column", children: ["send"] },
+				{
+					id: "send",
+					component: "Button",
+					child: "label",
+					action: { event: { name: "send" } },
+					"@checks": [
+						{
+							condition: { "@call": "length", args: { value: { "@path": "/selected" }, min: 2 } },
+							message: "Choose two",
+						},
+						{ condition: { "@call": "length", args: { value: ["a", "b"], max: 2 } }, message: "Only two" },
+						{ condition: { "@path": "/status" }, message: "Wait for validation" },
+					],
+				},
+				{ id: "label", component: "Text", text: "Send" },
+			],
+			{ selected: ["long label"], status: { valid: true } },
+		);
+		expect(session.call("c")?.errors).toEqual([]);
+		await mounted(session, false, async document => {
+			const send = () => document.querySelector("[data-a2ui-action]") ?? undefined;
+			expect(off(send())).toBe(true);
+			await act(async () => {
+				session.surface("s")?.dataModel.set("/selected", ["a", "b"]);
+			});
+			expect(off(send())).toBe(false);
+			await act(async () => {
+				session.surface("s")?.dataModel.set("/status", { valid: "false" });
+			});
+			expect(off(send())).toBe(true);
+		});
+	});
+
 	it("binds each input to the data model and gates the Button on its checks", async () => {
 		const session = sessionOf(FORM, { email: "", size: [], volume: 2 });
 		const actions: unknown[] = [];

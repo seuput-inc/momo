@@ -4,11 +4,9 @@
  */
 
 import { useMemo, useState } from "react";
-import { Bar } from "react-chartjs-2";
-import { chartTheme, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
-import "../../lib/chart";
 import type { GainData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { chartTheme, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
 import { formatPercent } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { Card, Select } from "../common";
@@ -73,9 +71,7 @@ export function GainRoute({ range }: { range: StatsRange }) {
 						<MetricCard label={t("stats.gain.reduction")} value={formatPercent(overall.reductionPercent, 0)} />
 						<MetricCard label={t("stats.gain.bytesSaved")} value={compact(overall.savedBytes)} />
 					</MetricGrid>
-					<ChartBox height={260} title={t("stats.gain.daily")}>
-						<Bar data={chart} options={barOptions} />
-					</ChartBox>
+					<ChartBox height={260} title={t("stats.gain.daily")} data={chart} options={barOptions} type="bar" />
 					{sourceEntries.length > 0 && <StatsTitle>{t("stats.gain.bySource")}</StatsTitle>}
 					{sourceEntries.map(([source, totals]) => (
 						<Card className="mb-1.5 flex items-center gap-3 text-sc-xs" key={source} padding="sm">

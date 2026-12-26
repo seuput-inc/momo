@@ -4,7 +4,7 @@
  * functions it declares (docs/design/a2ui.md §2). `openUrl` opens http(s) only, through `openExternal`.
  */
 
-import { Catalog, createFunctionImplementation, type FunctionImplementation } from "@a2ui/web_core";
+import { Catalog, createFunctionImplementation, type FunctionImplementation, withStringValue } from "@a2ui/web_core";
 import { createBasicCatalogFunctions } from "@a2ui/web_core/catalogs/basic/v1";
 import catalogDocument from "../../../../resources/gui-bridge/modes/a2ui-catalog.json";
 import { openExternal } from "../open-external";
@@ -22,7 +22,11 @@ export function createA2uiCatalog(locale: string, openUrl: (url: string) => void
 		const execute = basic.get(api.name)?.execute;
 		// A declared function the renderer cannot run would fall back to the agent; the catalog may only name ours.
 		if (!execute) throw new Error(`a2ui catalog declares '${api.name}', which web_core does not implement`);
-		return createFunctionImplementation(api, execute);
+		const implementation = createFunctionImplementation(api, execute);
+		// Rebinding to Momo's wire schema drops web_core's runtime-only handling of numeric text inputs.
+		return ["numeric", "formatNumber", "formatCurrency", "pluralize"].includes(api.name)
+			? withStringValue(implementation)
+			: implementation;
 	});
 	return declared.withEntries([...declared.components.values()], functions) as Catalog<never>;
 }

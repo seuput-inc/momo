@@ -569,7 +569,18 @@ for (const name of ["tauri"]) {
 
 /** A message only web_core's processor carries: the lit check below inspected the A2UI chunk, not an empty set. */
 const A2UI_ENGINE_MARKER = "Surface not found for message";
-let a2uiEngineSeen = false;
+// JSZip's prebuilt browser entry embeds a second reader if the archive viewer also imports zipEntries.
+const ZIP_READER_MARKER = "Corrupted zip or bug: unexpected signature";
+const deferredLibraries = [
+	["zod", ZOD_MARKER],
+	["zod 3", "invalid_intersection_types"],
+	["web_core", A2UI_ENGINE_MARKER],
+	["Chart.js", "Failed to create chart"],
+	["JSZip", ZIP_READER_MARKER],
+	["mdast-util-to-markdown", "Cannot handle unknown node `"],
+] as const;
+const deferredChunks = new Map<string, string[]>();
+let zipReaders = 0;
 for (const name of await fs.readdir(RENDERER_ASSETS)) {
 	if (!/\.m?js$/.test(name)) continue;
 	const code = await fs.readFile(RENDERER_ASSETS + name, "utf8");
@@ -577,7 +588,13 @@ for (const name of await fs.readdir(RENDERER_ASSETS)) {
 		console.error(`out/renderer/assets/${name} bundles axe-core, which is for the e2e audit only.`);
 		process.exit(1);
 	}
-	a2uiEngineSeen ||= code.includes(A2UI_ENGINE_MARKER);
+	for (const [library, marker] of deferredLibraries) {
+		if (!code.includes(marker)) continue;
+		const chunks = deferredChunks.get(library) ?? [];
+		chunks.push(name);
+		deferredChunks.set(library, chunks);
+	}
+	zipReaders += code.split(ZIP_READER_MARKER).length - 1;
 	const lit = LIT_MARKERS.find(marker => code.includes(marker));
 	if (lit) {
 		console.error(
@@ -587,7 +604,11 @@ for (const name of await fs.readdir(RENDERER_ASSETS)) {
 		process.exit(1);
 	}
 }
-if (!a2uiEngineSeen) {
+if (zipReaders !== 1) {
+	console.error(`Expected one shared JSZip reader, found ${zipReaders}. Check the jszip alias and ZIP_READER_MARKER.`);
+	process.exit(1);
+}
+if (!deferredChunks.has("web_core")) {
 	console.error(
 		`no out/renderer asset carries @a2ui/web_core ("${A2UI_ENGINE_MARKER}"): the A2UI chunk is missing, so the lit ` +
 			"check above proved nothing. Update A2UI_ENGINE_MARKER if web_core changed the message.",
@@ -664,19 +685,18 @@ if (eagerPhoneLazyMatches.length > 0) {
 	);
 	process.exit(1);
 }
-const zodChunks: string[] = [];
-let zodSeen = false;
-for (const name of await fs.readdir(RENDERER_ASSETS)) {
-	if (!name.endsWith(".js") || !(await fs.readFile(RENDERER_ASSETS + name, "utf8")).includes(ZOD_MARKER)) continue;
-	zodSeen = true;
-	if (firstScreen.has(name)) zodChunks.push(name);
+if (!deferredChunks.has("zod")) {
+	console.error(`No out/renderer asset carries "${ZOD_MARKER}", so the zod check proves nothing. Update ZOD_MARKER.`);
+	process.exit(1);
 }
-if (zodChunks.length > 0 || !zodSeen) {
+for (const [library, chunks] of deferredChunks) {
+	const eager = chunks.filter(name => firstScreen.has(name));
+	if (eager.length === 0) continue;
 	console.error(
-		zodSeen
-			? `The paired phone's first screen loads zod (${zodChunks.join(", ")}): a module on it imports a schema by value. ` +
-					"Import its type only, and keep the schema in a module of its own (src/shared/accounts-schema.ts)."
-			: `No out/renderer asset carries "${ZOD_MARKER}", so the zod check proves nothing. Update ZOD_MARKER.`,
+		`The paired phone's first screen loads ${library} (${eager.join(", ")}). ` +
+			(library.startsWith("zod")
+				? "Import its type only, and keep the schema in a module of its own (src/shared/accounts-schema.ts)."
+				: "Keep this library behind the view that needs it."),
 	);
 	process.exit(1);
 }

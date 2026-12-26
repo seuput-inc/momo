@@ -1,7 +1,5 @@
 /**
- * chart.js registration + theme-aware defaults for the Insights stats views.
- * Every stats route imports this module for its side effects before rendering
- * react-chartjs-2 charts.
+ * Theme-aware defaults for the Insights and A2UI charts.
  *
  * Colors come from the momo tokens (`--sc-*`), read when a chart renders,
  * so light/dark and the named themes all apply. Canvas charts don't follow CSS
@@ -10,23 +8,9 @@
  * so they re-render with fresh colors.
  */
 
-import {
-	ArcElement,
-	BarElement,
-	CategoryScale,
-	Chart,
-	Filler,
-	Legend,
-	LinearScale,
-	LineElement,
-	PointElement,
-	Tooltip,
-} from "chart.js";
 import { useSyncExternalStore } from "react";
 import { withAlpha as hexWithAlpha } from "./theme-color";
 import { THEMES, type ThemeTokenKey } from "./themes";
-
-Chart.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Filler, Tooltip, Legend);
 
 /** Scheme fallbacks, used only when the theme stylesheets failed to load: Momo Light / Dark's own tokens. */
 const FALLBACK = { light: THEMES.light.tokens, dark: THEMES.dark.tokens } as const;

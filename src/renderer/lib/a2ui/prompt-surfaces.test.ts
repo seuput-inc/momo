@@ -45,7 +45,7 @@ describe("local extension prompt surfaces", () => {
 		try {
 			expect(surface.protocolVersion).toBe("1.0");
 			expect(keys).toEqual([literal, literal]);
-			expect(surface.componentsModel.get("label-1")?.properties.text).toBe(`${literal}\nSecond`);
+			expect(surface.componentsModel.get("label_1")?.properties.text).toBe(`${literal}\nSecond`);
 			const send = vi.fn();
 			surface.onAction.subscribe(send);
 			const root = getValue(resolver.rootNode);

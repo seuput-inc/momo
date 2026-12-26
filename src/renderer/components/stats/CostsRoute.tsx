@@ -3,11 +3,9 @@
  */
 
 import { useMemo } from "react";
-import { Line } from "react-chartjs-2";
-import { bucketLabels, chartColors, useChartThemeKey, withAlpha } from "../../lib/chart";
-import "../../lib/chart";
 import type { CostsData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { bucketLabels, chartColors, useChartThemeKey, withAlpha } from "../../lib/chart";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { ChartBox, MetricCard, MetricGrid, RouteFrame, SERIES_LINE, type StatsRange, yTickOptions } from "./shared";
@@ -67,9 +65,7 @@ export function CostsRoute({ range }: { range: StatsRange }) {
 					value={formatUsd(series.reduce((acc, point) => acc + point.costCacheRead + point.costCacheWrite, 0))}
 				/>
 			</MetricGrid>
-			<ChartBox height={280} title={t("stats.costs.dailyByProvider")}>
-				<Line data={chart} options={options} />
-			</ChartBox>
+			<ChartBox height={280} title={t("stats.costs.dailyByProvider")} data={chart} options={options} type="line" />
 		</RouteFrame>
 	);
 }

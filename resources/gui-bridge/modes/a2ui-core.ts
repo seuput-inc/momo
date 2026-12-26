@@ -4,7 +4,7 @@
  * free of omp. On top of it, what the schema cannot say or stock does not enforce:
  * - stock treats `unevaluatedProperties` as permissive, so unknown component properties and unknown function-call keys
  *   and arguments are refused here (the renderer's web_core would refuse them, and the person would see a broken card);
- * - stock compiles `\p{…}` patterns without the `u` flag, so metadata extension keys and component ids (UAX #31) are
+ * - stock before 19.8.9 compiles `\p{…}` patterns without the `u` flag, so metadata extension keys and component ids (UAX #31) are
  *   checked here;
  * - the state rules: one `root`, every child reference resolves, no cycles, surface ids unique in the session, a surface
  *   changes only in the turn that created it, and the size caps;
@@ -20,11 +20,12 @@ import {
 	type A2uiError,
 	type A2uiToolDetails,
 } from "./a2ui-contracts";
+import { A2UI_LIMITS, A2UI_SIZE_MESSAGE, exceedsByteLimit } from "./a2ui-limits";
 import { MODEL3D_URL_MESSAGE, model3dFormat } from "./a2ui-model3d-contracts";
 import { a2uiLocalPath, IMAGE_COMPARE_MESSAGE, isComparableImage } from "./a2ui-rich-contracts";
-import schema from "./a2ui-schema.json";
+import wireSchema from "./a2ui-schema.json";
 
-export { A2UI_USE_HINT };
+export { A2UI_LIMITS, A2UI_USE_HINT };
 
 type Rec = Record<string, unknown>;
 
@@ -39,15 +40,6 @@ export type SchemaValidate = (
 	value: unknown,
 	root: unknown,
 ) => { success: boolean; issues: SchemaIssue[] };
-
-export const A2UI_LIMITS = {
-	messagesBytes: 256 * 1024,
-	components: 200,
-	depth: 20,
-	dataModelBytes: 256 * 1024,
-	/** Errors reported per call: enough to fix several at once, few enough to read. */
-	errors: 8,
-} as const;
 
 /** An earlier `a2ui` call on the session's branch. */
 export interface PriorCall {
@@ -80,7 +72,11 @@ const REFUSED_KINDS: Record<string, string> = {
 	agentFunctionResponse: "Momo's surfaces call no agent function; there is nothing to answer.",
 };
 const V08_KINDS = ["surfaceUpdate", "beginRendering", "dataModelUpdate"];
-const UAX31 = /^[\p{XID_Start}_][\p{XID_Continue}]*$/u;
+// Run web_core's ComponentId pattern here for definitions and references. Older stock would
+// recheck it without the Unicode flag. Keep the full generated schema intact for the Rust tool.
+const { pattern: idPattern, ...componentId } = wireSchema.$defs.ComponentId;
+const UAX31 = new RegExp(idPattern, "u");
+const schema = { ...wireSchema, $defs: { ...wireSchema.$defs, ComponentId: componentId } };
 /** Pointer steps that would reach Object.prototype in omp's process (prototype pollution). */
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -149,10 +145,6 @@ function pointer(path: readonly PropertyKey[]): string {
 	return path.map(part => `/${String(part).replace(/~/g, "~0").replace(/\//g, "~1")}`).join("");
 }
 
-function byteLength(value: unknown): number {
-	return new TextEncoder().encode(JSON.stringify(value) ?? "").length;
-}
-
 /** The ids a component names as children, with where. */
 function childRefs(component: Rec): Array<{ id: unknown; path: string[] }> {
 	const refs: Array<{ id: unknown; path: string[] }> = [];
@@ -216,7 +208,7 @@ function checkCalls(value: unknown, path: string[], report: (path: string[], mes
 	for (const [key, item] of Object.entries(value)) checkCalls(item, [...path, key], report);
 }
 
-/** Metadata extensions: the schema's UAX #31 key rule, which stock cannot check. */
+/** Metadata extensions: apply the same UAX #31 rule on every supported version of stock. */
 function checkMetadata(value: unknown, path: string[], report: (path: string[], message: string) => void): void {
 	if (!isRec(value)) {
 		report(path, "Metadata must be an object.");
@@ -386,10 +378,11 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 				);
 				return component;
 			}
-			if (typeof component.id !== "string" || !UAX31.test(component.id)) {
+			for (const ref of [{ id: component.id, path: ["id"] }, ...childRefs(component)]) {
+				if (typeof ref.id === "string" && UAX31.test(ref.id)) continue;
 				local(
-					[...path, "id"],
-					`Component id ${JSON.stringify(component.id)} must be an identifier: letters, digits and _, not starting with a digit.`,
+					[...path, ...ref.path],
+					`Component id ${JSON.stringify(ref.id)} must be an identifier: letters, digits and _, not starting with a digit.`,
 				);
 			}
 			const allowed = COMPONENT_KEYS.get(type) ?? new Set<string>();
@@ -451,7 +444,7 @@ function checkSurface(id: string, surface: Surface, errors: A2uiError[]): void {
 	if (surface.components.size > A2UI_LIMITS.components) {
 		fail("", `Surface ${id} has ${surface.components.size} components; at most ${A2UI_LIMITS.components}.`);
 	}
-	if (byteLength(surface.dataModel) > A2UI_LIMITS.dataModelBytes) {
+	if (exceedsByteLimit(surface.dataModel, A2UI_LIMITS.dataModelBytes)) {
 		fail("", `Surface ${id}'s data model is over ${A2UI_LIMITS.dataModelBytes / 1024} KB.`);
 	}
 	if (!surface.components.has("root")) {
@@ -505,11 +498,11 @@ export function checkA2uiMessages(messages: unknown, validate: SchemaValidate): 
 			path: "/messages",
 			message: "messages must be a non-empty array of A2UI v1.0 messages.",
 		});
-	} else if (byteLength(messages) > A2UI_LIMITS.messagesBytes) {
+	} else if (exceedsByteLimit(messages, A2UI_LIMITS.messagesBytes)) {
 		errors.push({
 			code: "VALIDATION_FAILED",
 			path: "/messages",
-			message: `messages are over ${A2UI_LIMITS.messagesBytes / 1024} KB; send a smaller surface.`,
+			message: A2UI_SIZE_MESSAGE,
 		});
 	} else {
 		for (const [index, envelope] of messages.entries()) {

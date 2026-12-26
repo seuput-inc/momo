@@ -50,7 +50,7 @@
     "package:win:dir": "bun run build && electron-builder --config electron-builder.win.yml --win --x64 --dir"
   },
   "dependencies": {
-    "@a2ui/web_core": "0.17.0",
+    "@a2ui/web_core": "0.19.1",
     "@codemirror/commands": "6.11.2",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-markdown": "6.5.3",
@@ -82,7 +82,6 @@
     "pdfjs-dist": "^6.5.438",
     "qrcode-generator": "^2.0.4",
     "react": "^19.3.1",
-    "react-chartjs-2": "^6.0.2",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "rehype-katex": "^7.0.1",

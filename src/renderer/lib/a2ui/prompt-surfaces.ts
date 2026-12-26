@@ -35,11 +35,11 @@ export function choiceSurface(request: ChoiceRequest, t: Translate) {
 					const description = request.optionDetails?.[index]?.description;
 					return { key, text: description ? `${key}\n${description}` : key };
 				});
-	const children = choices.map((_, index) => `option-${index}`);
+	const children = choices.map((_, index) => `option_${index}`);
 	const { surface, add } = localSurface(request.method, children);
 	choices.forEach(({ text }, index) => {
 		const id = children[index];
-		const child = `label-${index}`;
+		const child = `label_${index}`;
 		add(child, "Text", { text, weight: 1 });
 		add(id, "Button", { child, variant: "borderless", action: { event: { name: "choose", context: { index } } } });
 	});

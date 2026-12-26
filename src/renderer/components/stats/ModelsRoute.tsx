@@ -3,11 +3,9 @@
  */
 
 import { useCallback, useMemo } from "react";
-import { Bar, Line } from "react-chartjs-2";
-import { baseChartOptions, bucketLabels, chartColors, compact, formatMs, useChartThemeKey } from "../../lib/chart";
-import "../../lib/chart";
 import type { ModelRow, ModelsData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
+import { baseChartOptions, bucketLabels, chartColors, compact, formatMs, useChartThemeKey } from "../../lib/chart";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { compactModelText } from "../settings/providers/provider-marks";
@@ -138,14 +136,22 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 		<RouteFrame empty={byModel.length === 0} query={query}>
 			<div className="grid gap-3 xl:grid-cols-2">
 				<div>
-					<ChartBox height={230} title={t("stats.models.requestsByModel")}>
-						<Bar data={usageChart} options={usageOptions} />
-					</ChartBox>
+					<ChartBox
+						height={230}
+						title={t("stats.models.requestsByModel")}
+						data={usageChart}
+						options={usageOptions}
+						type="bar"
+					/>
 				</div>
 				<div>
-					<ChartBox height={230} title={t("stats.models.throughput")}>
-						<Line data={perfChart} options={perfOptions} />
-					</ChartBox>
+					<ChartBox
+						height={230}
+						title={t("stats.models.throughput")}
+						data={perfChart}
+						options={perfOptions}
+						type="line"
+					/>
 				</div>
 			</div>
 			<StatsTitle>{t("stats.models.allModels")}</StatsTitle>

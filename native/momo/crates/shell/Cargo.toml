@@ -29,17 +29,18 @@ harness = false
 [dependencies]
 # float_roundtrip: a number is read as its digits say, as the core's wire does (crates/core).
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = "0.11"
+sha2 = { version = "0.11", default-features = false }
 base64 = "0.23"
 # Electron's safeStorage key on Windows (OSCrypt v10 = AES-256-GCM).
-aes-gcm = "0.11"
+# cipher.rs uses getrandom directly for each nonce.
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 # Chromium's Local Storage is a LevelDB with snappy blocks (migrate/local_storage.rs).
 rusty-leveldb = "4"
 # The IPC token, the Windows safeStorage key a clean profile gets.
 getrandom = "0.4"
 # macOS safeStorage key derivation and the cipher tests (every OS runs them: the vectors are the contract with Electron).
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
-sha1 = "0.11"
+sha1 = { version = "0.11", default-features = false }
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 

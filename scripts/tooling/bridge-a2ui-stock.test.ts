@@ -46,6 +46,32 @@ describe.skipIf(!stockSource("pi-ai", "utils/schema/json-schema-validator.ts"))(
 			expect(verdicts.example).toEqual([]);
 		});
 
+		it("checks nested function arguments against Momo's catalog while keeping @index and Unicode ids", () => {
+			const validator = stockSource("pi-ai", "utils/schema/json-schema-validator.ts");
+			const results = runStock<Record<string, boolean>>(`
+			import { checkA2uiMessages } from ${JSON.stringify(resolve("resources/gui-bridge/modes/a2ui-core.ts"))};
+			import { validateJsonSchemaValue } from ${JSON.stringify(validator)};
+			const valid = component => checkA2uiMessages([{
+				version: "1.0", updateComponents: { surfaceId: "s", components: [{ id: "금액", ...component }] },
+			}], validateJsonSchemaValue).length === 0;
+			const amount = args => ({ component: "Text", text: { "@call": "formatCurrency", args } });
+			console.log(JSON.stringify({
+				index: valid(amount({ value: { "@call": "@index" }, currency: "KRW" })),
+				stringLiteral: valid(amount({ value: "12", currency: "USD" })),
+				noCurrency: valid(amount({ value: 10 })),
+				noText: valid({ component: "Text" }),
+				unknown: valid({ component: "Video", url: "clip.mp4" }),
+			}));
+		`);
+			expect(results).toEqual({
+				index: true,
+				stringLiteral: false,
+				noCurrency: false,
+				noText: false,
+				unknown: false,
+			});
+		});
+
 		it("take Momo's display components and refuse what their schema does not allow", () => {
 			const validator = stockSource("pi-ai", "utils/schema/json-schema-validator.ts");
 			const paths = runStock<{ ok: unknown[]; refused: string[] }>(`

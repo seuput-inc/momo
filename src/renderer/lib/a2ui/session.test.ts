@@ -1,6 +1,7 @@
 import { getValue, NodeResolver } from "@a2ui/web_core";
 import { describe, expect, it } from "vitest";
 import catalogDocument from "../../../../resources/gui-bridge/modes/a2ui-catalog.json";
+import { A2UI_LIMITS } from "../../../../resources/gui-bridge/modes/a2ui-limits";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { createToolsStore, selectToolEntry, toolEntryKey } from "../../stores/tools";
 import { parseStreamingArgs } from "../streaming-json";
@@ -184,6 +185,25 @@ describe("A2uiSession with a reused call id", () => {
 });
 
 describe("A2uiSession", () => {
+	it("bounds streamed and replayed envelopes by UTF-8 bytes before applying them", () => {
+		const update = (value: string) => env({ updateDataModel: { surfaceId: "chart", path: "/week", value } });
+		const limit = A2UI_LIMITS.messagesBytes;
+		const fitting = "x".repeat(limit - JSON.stringify([update("")]).length);
+		const tooLarge = update("한".repeat(Math.ceil(limit / 3)));
+		const session = fold([assistant("c1", CHART), assistant("c2", [update(fitting)])]);
+		expect(session.call("c2")?.errors).toEqual([]);
+		const history = [assistant("c1", CHART), assistant("c2", [update(fitting)])];
+		session.sync(a2uiCalls(history, [{ id: "c3", key: "c3", args: { messages: [tooLarge, {}] } }]));
+		const replay = fold([...history, assistant("c3", [tooLarge])]);
+		for (const current of [session, replay]) {
+			expect(current.call("c3")?.errors).toMatchObject([
+				{ error: { code: "VALIDATION_FAILED", message: expect.stringContaining("256 KB") } },
+			]);
+			expect(current.owner("chart")).toBe("c2");
+			expect(current.surface("chart")?.dataModel.get("/week")).toBe(fitting);
+		}
+	});
+
 	it("uses Momo's default catalog for later components only when createSurface omitted it", () => {
 		const createSurface = { surfaceId: "chart" };
 		const session = fold([assistant("c1", [env({ createSurface })]), assistant("c2", CHART.slice(1))]);

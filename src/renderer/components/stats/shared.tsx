@@ -11,6 +11,7 @@ import { cx, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { AsyncSection, Card, SectionLabel, SettingInfo } from "../common";
+import { ChartCanvas, type ChartCanvasProps } from "../common/ChartCanvas";
 import { ModelLabel } from "../settings/ModelLabel";
 import { compactModelLabels } from "../settings/providers/provider-marks";
 
@@ -228,13 +229,13 @@ export function StatsTitle({ children }: { children: ReactNode }) {
 }
 
 /** Bordered chart container under its heading; `height` is the canvas height in px (charts need a fixed box). */
-export function ChartBox({ title, height = 260, children }: { title: string; height?: number; children: ReactNode }) {
+export function ChartBox({ height = 260, ...chart }: ChartCanvasProps & { height?: number }) {
 	return (
 		<>
-			<StatsTitle>{title}</StatsTitle>
+			<StatsTitle>{chart.title}</StatsTitle>
 			<Card padding="lg">
 				<div className="relative w-full" style={{ height }}>
-					{children}
+					<ChartCanvas {...chart} />
 				</div>
 			</Card>
 		</>
