@@ -68,7 +68,7 @@ export function ProviderGroupItem({
 	embedded?: boolean;
 	/** Accounts held; the count shows beside the name only above one. */
 	count?: number;
-	/** A single-credential provider's detail ("API key · 595 models"), or a note while accounts load. */
+	/** A single credential's identity or authentication method, or a note while accounts load. */
 	detail?: string;
 	detailTitle?: string;
 	badges?: ReactNode;
@@ -187,7 +187,7 @@ export function ConnectedRow({
 	accountTitle?: string;
 	/** Names the ⋯ ("{provider} {account}"); the account's own name when absent. */
 	actionName?: string;
-	/** State marks after the account: in use, and a limit no gauge shows. */
+	/** Service, connection and any quota warning the gauges do not show. */
 	badges?: ReactNode;
 	/** The account's quota cell (QuotaCell); renders nothing for an account without a report. */
 	quota?: ReactNode;

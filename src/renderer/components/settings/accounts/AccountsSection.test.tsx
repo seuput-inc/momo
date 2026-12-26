@@ -383,7 +383,7 @@ describe("AccountsSection", () => {
 			expect(groups()).toEqual(["openai"]);
 			expect(container!.querySelectorAll("[data-account-card]")).toHaveLength(1);
 			expect(container!.querySelector("[data-test-key]")).toBeNull();
-			expect(container!.textContent).toContain(translate("accounts.modelCount", { count: 1 }));
+			expect(container!.textContent).not.toMatch(/\d+ models?/);
 			const refresh = () =>
 				act(async () => {
 					container!.querySelector<HTMLElement>(`[aria-label="${translate("modelPicker.refresh")}"]`)!.click();
@@ -623,7 +623,7 @@ describe("AccountsSection", () => {
 				backend: { kind: "provider_cli", provider: "claude_code" },
 				label: "Claude Work",
 				enabled: true,
-				identity: { email: "work@example.com" },
+				identity: { email: "work@example.com", orgName: "Acme Corp" },
 				storage: { kind: "managed_cli_home", isolated: true },
 				customBaseUrl: null,
 				cachedModels: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic" }],
@@ -648,7 +648,12 @@ describe("AccountsSection", () => {
 				lastVerifiedAtMs: 3,
 			},
 		];
-		sample.splice(1, 0, { ...sample[2], id: "api_second", customBaseUrl: "https://api.example.com/v1" });
+		sample.splice(1, 0, {
+			...sample[2],
+			id: "api_second",
+			customBaseUrl: "https://api.example.com/v1",
+			status: { state: "error", message: "Invalid API key" },
+		});
 		for (const provider of ["codex", "antigravity"] as const) {
 			for (const slot of [1, 2]) {
 				sample.push({
@@ -732,7 +737,20 @@ describe("AccountsSection", () => {
 		expect(container?.textContent).toContain("api.example.com");
 		const limits = container?.querySelectorAll("[data-account-usage-limit]");
 		expect(limits?.length).toBe(1);
-		expect(container?.textContent).toContain(lang === "ko" ? "현재 탭에서 사용 중" : "Active in this tab");
+		const list = container!.querySelector("#settings-accounts-list")!;
+		expect(list.textContent).not.toMatch(
+			/준비됨|Ready|현재 탭에서 사용 중|Active in this tab|모델 \d+개|\d+ models?/,
+		);
+		expect(list.querySelector('[data-account-card="acct_1"] [data-account-meta]')).toBeNull();
+		expect(list.querySelector('[data-account-card="acct_2"] [data-account-meta]')?.textContent).toBe("Acme Corp");
+		const failed = list.querySelector('[data-account-card="api_second"]')!;
+		expect(failed.querySelector("[data-account-identity]")?.textContent).toContain(
+			translate("accounts.status.error"),
+		);
+		expect(failed.textContent).toContain("Invalid API key");
+		expect(list.querySelector('[data-account-enabled="false"]')?.textContent).toContain(
+			translate("accounts.status.disabled"),
+		);
 		expect(container?.textContent).toContain(lang === "ko" ? "한도 제한" : "Limited until");
 		expect(container?.querySelector("#settings-auto-limit-rotation")).toBeNull();
 		const drainBtn = container?.querySelector<HTMLButtonElement>('[data-account-rotation-strategy="drain"]');
@@ -753,9 +771,6 @@ describe("AccountsSection", () => {
 		// The row says who, plan, state and what it serves, never how Momo stores the sign-in.
 		for (const stored of ["분리된 CLI 홈", "Isolated CLI home", "암호화된 API 키", "Encrypted API key"])
 			expect(container?.textContent).not.toContain(stored);
-		expect(container?.querySelector('[data-account-card="acct_1"] [data-account-meta]')?.textContent).toBe(
-			lang === "ko" ? "모델 1개" : "1 models",
-		);
 		// Each window still counting is one line of the grid: name, bar, share, short countdown. The 5h window whose
 		// reset has passed is left out; nothing measured (the API key) draws no usage at all.
 		const windows = (id: string) =>
