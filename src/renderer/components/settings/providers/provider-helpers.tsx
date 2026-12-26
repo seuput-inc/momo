@@ -88,10 +88,6 @@ export async function refreshCatalogOrWarn(
 	}
 }
 
-export function modelCountLabel(count: number, t: Translate): string {
-	return count === 1 ? t("providers.modelOne") : t("providers.models", { count });
-}
-
 export interface HeaderEntry {
 	key: number;
 	name: string;

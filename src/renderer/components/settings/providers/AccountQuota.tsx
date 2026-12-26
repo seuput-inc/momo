@@ -20,8 +20,6 @@ export interface AccountQuotaSource {
 	remainingFraction?: number;
 	/** When stock last read the quota, epoch ms. */
 	fetchedAt?: number;
-	/** This tab's session is pinned to the account. */
-	inUse?: boolean;
 	state?: AccountUsageState;
 	/** While omp skips the account after it hit a limit: when it is tried again. */
 	limitedUntil?: number;
@@ -123,13 +121,12 @@ export function QuotaCell({
 	);
 }
 
-/** In use, and what no gauge of the row says: skipped after a limit, or low, with no window at or near its end. */
+/** Show a limit or low quota only when no gauge on the row already shows it. */
 export function AccountBadges({ account }: { account: AccountQuotaSource }) {
 	const t = useT();
 	const gauges = accountGauges(quotaLimits(account));
 	return (
 		<>
-			{account.inUse && <Badge variant="success">{t("providers.accounts.inUse")}</Badge>}
 			{account.state === "depleted" && !gauges.some(gauge => gauge.fraction >= 1) && (
 				<Badge variant="warning">
 					{account.limitedUntil !== undefined
