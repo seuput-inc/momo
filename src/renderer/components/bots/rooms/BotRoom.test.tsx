@@ -223,6 +223,8 @@ describe("a room's reading position", () => {
 	};
 	const leave = () => act(async () => useUiStore.getState().closeDestination());
 	const show = (key = "r1") => act(async () => openPageTab("room", key));
+	const sendInput = (type: string, fields: object, target = scroller()) =>
+		target.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), fields) as never);
 	const scroll = (top: number) =>
 		act(async () => {
 			const box = scroller();
@@ -241,6 +243,7 @@ describe("a room's reading position", () => {
 		// Linkedom has no layout. A new scroller starts at zero and the browser clamps every write.
 		height = 300;
 		content = 1000;
+		vi.stubGlobal("Element", window.Element);
 		const tops = new WeakMap<HTMLElement, number>();
 		Object.defineProperties(elementPrototype, {
 			clientHeight: { configurable: true, get: () => height },
@@ -337,6 +340,16 @@ describe("a room's reading position", () => {
 		expect(scroller().scrollTop).toBe(510);
 	});
 
+	it("does not confuse the browser clamping a shorter log with the reader returning to the end", async () => {
+		await scroll(420);
+		content = 600;
+		await scroll(300);
+		await resize(scroller().querySelector("[role=log]"));
+		content = 1200;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(420);
+	});
+
 	it("takes the last movement when the tab switches before its scroll event", async () => {
 		scroller().scrollTop = 270;
 		// AppShell reveals the session above the room before removing the room.
@@ -368,6 +381,94 @@ describe("a room's reading position", () => {
 		content += 110;
 		await resize(box.querySelector("[role=log]"));
 		expect(box.scrollTop).toBe(490);
+	});
+
+	it("keeps the reader's movement when posts grow in the same frame as a scroll", async () => {
+		const box = scroller();
+		const log = box.querySelector("[role=log]");
+		await scroll(420);
+		content += 120;
+		await scroll(350);
+		await resize(log);
+		expect(box.scrollTop).toBe(350);
+		// A resize can also run before the browser delivers the next scroll event.
+		content += 60;
+		box.scrollTop = 395;
+		await resize(log);
+		expect(box.scrollTop).toBe(395);
+		await leave();
+		await show();
+		expect(scroller().scrollTop).toBe(395);
+	});
+
+	it.each(["scroll", "live answer"])("lets a reader leave the bottom during streaming, %s first", async first => {
+		const asked = post(3, "owner", "go", [turn("ada", "asked")]);
+		const writing = room({ messages: [...messages, asked], lastSeq: 3, ownerSeen: 3 });
+		await act(async () => useBotsStore.setState({ state: { ...answer, rooms: [writing] } }));
+		const push = (at: number) =>
+			live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at, text: "x" }] });
+		const box = scroller();
+		expect(box.scrollTop).toBe(700);
+		content += 140;
+		box.scrollTop = 605;
+		if (first === "scroll") await scroll(605);
+		await push(0);
+		expect(box.scrollTop).toBe(605);
+		await resize(box.querySelector("[role=log]"));
+		expect(box.scrollTop).toBe(605);
+		if (first === "live answer") await scroll(605);
+		content += 90;
+		await push(1);
+		await resize(box.querySelector("[role=log]"));
+		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("xx");
+		expect(box.scrollTop).toBe(605);
+		expect($("[data-bot-room] [data-jump-to-latest]")?.hasAttribute("aria-hidden")).toBe(false);
+	});
+
+	it.each(["wheel", "touch", "Home"])(
+		"honors %s input that takes the reader all the way to zero as the log grows",
+		async input => {
+			const box = scroller();
+			await act(async () => {
+				if (input === "wheel") sendInput("wheel", { deltaY: -800 });
+				if (input === "Home") sendInput("keydown", { key: "Home" });
+				if (input === "touch") {
+					sendInput("touchstart", { touches: [{ clientX: 10, clientY: 20 }] });
+					sendInput("touchmove", { touches: [{ clientX: 10, clientY: 180 }] });
+				}
+			});
+			content += 120;
+			await scroll(0);
+			await resize(box.querySelector("[role=log]"));
+			expect(box.scrollTop).toBe(0);
+		},
+	);
+
+	it("keeps following on zoom, horizontal swipes and input inside a nested scroll area", async () => {
+		vi.stubGlobal("getComputedStyle", () => ({ overflowY: "auto", overscrollBehaviorY: "contain" }));
+		await act(async () => {
+			sendInput("wheel", { deltaY: -40, ctrlKey: true });
+			sendInput("touchstart", { touches: [{ clientX: 10, clientY: 20 }] });
+			sendInput("touchmove", { touches: [{ clientX: 110, clientY: 25 }] });
+			sendInput("wheel", { deltaY: -40 }, $$("[data-bot-room-post]")[0]);
+		});
+		content += 120;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(820);
+	});
+
+	it("lets even a short upward scroll leave the tail and does not snap a returning scroll", async () => {
+		const box = scroller();
+		await scroll(692);
+		content += 16;
+		await resize(box.querySelector("[role=log]"));
+		expect(box.scrollTop).toBe(692);
+		await scroll(710);
+		await resize(box.querySelector("[role=log]"));
+		expect(box.scrollTop).toBe(710);
+		content += 100;
+		await resize(box.querySelector("[role=log]"));
+		expect(box.scrollTop).toBe(816);
 	});
 
 	it("keeps separate places in same-named tabs on two computers", async () => {
