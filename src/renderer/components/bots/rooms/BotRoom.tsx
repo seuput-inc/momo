@@ -8,17 +8,17 @@
  * - The posts, oldest first, the owner's on the right. Below them each member at work with its face, what it does
  *   (thinking, a tool by name, writing) and the text as it writes it (`room-live.ts`), each with a Stop of its own. A
  *   turn that ended without a post says why under the post that asked it.
- * - What a bot writes to other bots says to whom (`Ada → Rex`, `room-recipients.ts`), under a rule: one line while it
- *   writes, then folded when it is long (`RoomFold`). Work among bots stays apart from what the owner is told, which is
- *   always whole, also a member's answer to the owner that its leader gets too. The `@names` in any post are chips (`room-marks.tsx`); a click on
+ * - What a bot writes to other bots says to whom (`Ada → Rex` with Rex's face, `room-recipients.ts`, `RoomTo.tsx`),
+ *   under a rule: one line while it writes, then folded when it is long (`RoomFold`). Work among bots stays apart from
+ *   what the owner is told, which is always whole, also a member's answer to the owner that its leader gets too. The `@names` in any post are chips (`room-marks.tsx`); a click on
  *   one, or on a name behind the arrow, puts it in the box.
  * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
- * - The box (`RoomBox`) carries Stop for all of them while anyone answers.
+ * - The box (`RoomBox`) has a bot chat's work rail and its one Send button, Stop for all of them while anyone answers.
  * - A post's files are the cards a prompt's are (`FileCard`): pictures, playing videos, turning 3D models, the rest.
  *   What a bot writes of (`![shot](C:/…/shot.png)`) is read on the computer that bot is on (`BotFilesScope`).
  */
-import { ArrowRight, Square, UsersRound } from "lucide-react";
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Square, UsersRound } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Bot, Room, RoomFile, RoomMessage, RoomTurn } from "../../../../shared/bots";
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -27,16 +27,7 @@ import { authorDevice, type RoomRef, roomBots, roomKey, roomMembers, roomUnread,
 import type { SessionRun } from "../../../lib/session-run";
 import { useBotsStore } from "../../../stores/bots";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
-import {
-	Button,
-	EmptyState,
-	IconButton,
-	JumpToLatest,
-	LinkButton,
-	LiveText,
-	StatusDot,
-	WorkingArc,
-} from "../../common";
+import { Button, EmptyState, IconButton, JumpToLatest, LiveText, StatusDot, WorkingArc } from "../../common";
 import { FileCard } from "../../tools/media/FileCard";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
@@ -46,13 +37,14 @@ import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
 import { BotFilesScope, RoomDraftFiles, RoomFilesScope } from "./RoomDraftFiles";
 import { RoomFold, RoomWriting } from "./RoomFold";
+import { HEAD_NAME, RoomTo } from "./RoomTo";
 import { shownReplyMode } from "./reply-modes";
 import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useRoomDraft } from "./room-drafts";
 import { roomAnswering, useRoomAway } from "./room-faces";
 import { type LiveMember, useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
 import { type OpenAsk, useOpened } from "./room-opened";
-import { amongBots, askedBy, type Member, writingTo } from "./room-recipients";
+import { amongBots, askedBy, type Member, type Recipients, writingTo } from "./room-recipients";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -333,32 +325,6 @@ function OwnerPost({
 /** The ends of a turn a post names. One that had nothing to add (`passed`) is not told (owner, #1041). */
 const TURN_KEY = { stopped: "stopped", failed: "failed" } as const;
 
-function AskedNames({ names }: { names: readonly string[] }) {
-	const t = useT();
-	const put = useContext(RoomMention);
-	return (
-		<span className="flex min-w-0 items-baseline gap-1" data-bot-room-to>
-			<ArrowRight aria-hidden className="size-3 shrink-0 self-center text-(--sc-text-subtle)" />
-			<span className="sr-only">{t("bots.groups.to")}</span>
-			<span className="min-w-0 truncate">
-				{names.map((name, index) => (
-					<Fragment key={name}>
-						{index > 0 && ", "}
-						<LinkButton
-							className="font-semibold"
-							onClick={() => put(name)}
-							title={t("bots.groups.mentionOne", { name })}
-							tone="inherit"
-						>
-							{name}
-						</LinkButton>
-					</Fragment>
-				))}
-			</span>
-		</span>
-	);
-}
-
 /** One post. Rooms keep up to 200 and re-render as members write: a post is drawn again only when it changed. */
 const RoomPost = memo(
 	function RoomPost({
@@ -418,9 +384,12 @@ const RoomPost = memo(
 						)}
 						<div className="min-w-0 flex-1">
 							<p className="flex items-baseline gap-1.5 text-sc-sm">
-								<span className="min-w-0 truncate font-semibold">{bot?.name ?? message.name}</span>
-								{asked.length > 0 && <AskedNames names={asked} />}
-								<span className="shrink-0 text-sc-xs text-(--sc-text-subtle)" title={formatClock(message.at)}>
+								<span className={`${HEAD_NAME} truncate font-semibold`}>{bot?.name ?? message.name}</span>
+								<RoomTo to={asked} />
+								<span
+									className="shrink-0 whitespace-nowrap text-sc-xs text-(--sc-text-subtle)"
+									title={formatClock(message.at)}
+								>
 									{formatTimeAgo(message.at)}
 								</span>
 							</p>
@@ -480,8 +449,8 @@ function RoomWorking({
 	live: LiveMember | undefined;
 	marks: MarkdownMarks;
 	run: SessionRun | null;
-	/** The bots its words are for, by name; none: they are for the owner. */
-	to: readonly string[];
+	/** The bots its words are for; none: they are for the owner. */
+	to: Recipients;
 	/** Its words to other bots are shown whole. */
 	open: boolean;
 	onOpen: (open: boolean) => void;
@@ -504,10 +473,13 @@ function RoomWorking({
 			)}
 			<div className="min-w-0 flex-1">
 				<div className="flex items-center gap-1.5 text-sc-sm">
-					<span className="min-w-0 truncate font-semibold">{name}</span>
-					{words && to.length > 0 && <AskedNames names={to} />}
+					<span className={`${HEAD_NAME} truncate font-semibold`}>{name}</span>
+					{words && <RoomTo to={to} />}
 					{!run?.ask && <WorkingArc state="turn" />}
-					<span className="min-w-0 truncate text-sc-xs text-(--sc-text-muted)" data-bot-room-doing>
+					<span
+						className="min-w-0 max-w-max flex-1 truncate text-sc-xs text-(--sc-text-muted)"
+						data-bot-room-doing
+					>
 						<LiveText state={live && !run?.ask ? "turn" : null} text={memberDoing(t, live, run)} />
 					</span>
 					{onStop && (
@@ -520,7 +492,7 @@ function RoomWorking({
 						/>
 					)}
 				</div>
-				{live?.text && to.length > 0 ? (
+				{live?.text && to.bots.length > 0 ? (
 					<RoomWriting onToggle={() => onOpen(!open)} open={open} text={live.text}>
 						{words}
 					</RoomWriting>

@@ -682,6 +682,45 @@
       }
     },
     {
+      "name": "momo_generate_sound",
+      "label": "Generate sound",
+      "description": "Generate a WAV with OpenAI Sound for effects, ambience, music or speech.\nDescribe the sound or delivery in prompt. For speech add the exact transcript and optional voice_id. Use 0.1\u2013180 seconds in tenths (default 5). Optional output_path must be a new .wav in this workspace. Play the returned path inline with momo_a2ui Media(kind: \"audio\").",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "seconds": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 180
+          },
+          "transcript": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8000
+          },
+          "voice_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "output_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "momo_session_answer",
       "label": "Answer Momo session question",
       "description": "Answer a waiting session as an agent. Tool approval requires user permission in Settings, otherwise only the user can approve. Denial always works. Only the requesting bot answers its cards by request id (forms need one answer per field). Escalate owner-only choices. Attachments arrive first or nothing is sent. See skill://momo.",
@@ -2448,6 +2487,44 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
+          "x-trim": true
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "additionalProperties": false
+    },
+    "momo_generate_sound": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "x-trim": true
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 180
+        },
+        "transcript": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000,
+          "x-trim": true
+        },
+        "voice_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-trim": true
+        },
+        "output_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
           "x-trim": true
         }
       },

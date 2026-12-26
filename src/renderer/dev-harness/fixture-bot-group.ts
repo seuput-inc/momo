@@ -5,7 +5,10 @@
  * `&work=<needs_you,working,waiting,planned>`: Mina has that many more items of each, for a row of long counts.
  * `&groups=talk`: the bots at work among themselves; Ada, writing to Rex, has posted it once the owner posts. Mina had
  * nothing to add to the first post, and one that has left the group could not be asked. `&words=<text>` is what Ada's
- * long post says instead.
+ * long post says instead. `&groups=idle`: nobody answers and nothing is in progress. `&workers=1`: the bots carry their
+ * workers, as a host lists them: Ada's and Rex's at work, and Mina's finished one with a branch to merge.
+ * `&groups=asks`: posts to one, two, four and all of six bots, two of them with long names, for the line that says whom a
+ * post is for (`e2e/bot-group-recipients.e2e.ts`).
  */
 import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage, RoomTurn } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
@@ -17,6 +20,10 @@ const ko = () => new URLSearchParams(location.search).get("lang") === "ko";
 const many = () => new URLSearchParams(location.search).get("groups") === "many";
 /** Bots writing to each other: long, short and still being written, beside what they tell the owner. */
 const talk = () => new URLSearchParams(location.search).get("groups") === "talk";
+/** Nobody answers and no item is in progress. */
+const idle = () => new URLSearchParams(location.search).get("groups") === "idle";
+/** Posts to one bot and to many, some with long names. */
+const asks = () => new URLSearchParams(location.search).get("groups") === "asks";
 const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 const bot = (id: string, name: string, specialty: string, over: Partial<Bot> = {}): Bot => ({
@@ -66,16 +73,21 @@ export function groupBots(): Bot[] {
 				"Watches the numbers",
 			];
 	const team = { runs };
-	return [
+	const staffed = new URLSearchParams(location.search).has("workers");
+	const long = ko()
+		? ["릴리스 노트와 배포 문서를 함께 챙기는 도도", "고객 문의와 장애 알림을 밤새 살피는 하루"]
+		: ["Dodo who keeps the release notes and docs", "Haru who watches support and alerts overnight"];
+	const listed = [
 		bot("ada", ko() ? "에이다" : "Ada", text[0], { avatarColor: "iris", avatarShape: "orb", ...team }),
 		bot("rex", ko() ? "렉스" : "Rex", text[1], { avatarColor: "mint", avatarShape: "cat", ...team }),
 		bot("mina", ko() ? "미나" : "Mina", text[2], { avatarColor: "apricot", avatarShape: "cloud", ...team }),
-		bot("doc", ko() ? "도도" : "Dodo", text[3], { avatarColor: "sky", avatarShape: "pebble" }),
+		bot("doc", asks() ? long[0] : ko() ? "도도" : "Dodo", text[3], { avatarColor: "sky", avatarShape: "pebble" }),
 		bot("sora", ko() ? "소라" : "Sora", text[4], { avatarColor: "mint", avatarShape: "orb" }),
-		bot("haru", ko() ? "하루" : "Haru", text[5], { avatarColor: "iris", avatarShape: "cloud" }),
+		bot("haru", asks() ? long[1] : ko() ? "하루" : "Haru", text[5], { avatarColor: "iris", avatarShape: "cloud" }),
 		// In no group, so Bots still lists one beside the groups.
 		...(many() ? [bot("noa", ko() ? "노아" : "Noa", "", { avatarColor: "sky", avatarShape: "orb" })] : []),
 	];
+	return staffed ? listed.map(known => ({ ...known, workers: groupBotHome(known).workers })) : listed;
 }
 
 function groupRoom(): Room {
@@ -147,7 +159,11 @@ function groupRoom(): Room {
 				author: "owner",
 				name: "",
 				text: say ? "@전체 각자 남은 일을 정리해 줘" : "@all list what is left for each of you",
-				turns: [turn(ada, "asked"), turn(rex, "asked"), turn(mina, "replied")],
+				turns: [
+					turn(ada, idle() ? "replied" : "asked"),
+					turn(rex, idle() ? "replied" : "asked"),
+					turn(mina, "replied"),
+				],
 				hops: 0,
 			},
 			{
@@ -224,6 +240,51 @@ function talkMessages(): RoomMessage[] {
 	];
 }
 
+/** Whom each post of `&groups=asks` is for, after the owner's first: `[author, ...asked]`. */
+const ASKS = [
+	["ada", "rex"],
+	["ada", "rex", "mina"],
+	["ada", "rex", "mina", "sora", "doc"],
+	["ada", "doc"],
+	["doc", "haru"],
+	["haru", "doc", "ada", "rex", "mina", "sora"],
+	["rex", "ada"],
+] as const;
+
+function asksRoom(room: Room): Room {
+	const bots = groupBots().slice(0, 6);
+	const say = ko();
+	const of = (id: string) => bots.find(entry => entry.id === id) ?? bots[0];
+	const post = (seq: number, author: Bot, to: readonly Bot[], text: string): RoomMessage => ({
+		id: `ask-${seq}`,
+		seq,
+		at: at(40 - seq * 4),
+		author: author.id,
+		name: author.name,
+		text,
+		turns: to.map(({ id, name }) => ({ bot: id, name, state: "replied", at: at(1) })),
+		hops: 2,
+		root: 1,
+	});
+	const words = say ? "확인할 곳을 정리했어요." : "here is what to check.";
+	const messages = ASKS.map(([author, ...to], index) =>
+		post(index + 2, of(author), to.map(of), `${to.map(id => `@${of(id).name}`).join(" ")} ${words}`),
+	);
+	const [ada, ...rest] = bots;
+	const everyone = post(9, ada, rest, say ? `@전체 ${words}` : `@all ${words}`);
+	everyone.turns[0].state = "asked";
+	return {
+		...room,
+		members: bots.map(({ id }) => id),
+		threads: {},
+		messages: [
+			{ ...room.messages[0], root: 1, turns: [{ bot: ada.id, name: ada.name, state: "replied", at: at(39) }] },
+			...messages,
+			everyone,
+		],
+	};
+}
+
 /** The members' items, of two projects and of none. */
 function groupItems(): Item[] {
 	const say = ko();
@@ -254,10 +315,13 @@ function groupItems(): Item[] {
 		closedAt: at(number * 3),
 		usageTotal: tokens,
 	});
-	return [
-		...extra,
+	const inProgress = [
 		item(31, "ada", "working", say ? "그룹 채팅 화면 다듬기" : "Polish the group chat", "momo"),
 		item(12, "rex", "working", say ? "결제 흐름 검토" : "Review the checkout flow", shop),
+	];
+	return [
+		...extra,
+		...(idle() ? [] : inProgress),
 		item(8, "mina", "waiting", say ? "릴리스 노트 확인 받기" : "Get the release notes checked", "momo"),
 		item(32, "ada", "planned", say ? "장바구니 빈 화면 그리기" : "Draw the empty cart", shop),
 		item(9, "mina", "planned", say ? "주간 회고 정리" : "Write up the weekly review"),
@@ -333,7 +397,19 @@ export function groupBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "bot
 						live,
 					},
 				]
-			: [],
+			: bot.id === "mina" && new URLSearchParams(location.search).has("workers") && !idle()
+				? [
+						{
+							session: "/fixture/sessions/mina-worker.jsonl",
+							tabId: "worker-mina",
+							title: ko() ? "변경 기록 정리" : "Tidy the changelog",
+							cwd: "/fixture",
+							branch: "momo/mina",
+							since: at(12),
+							state: "idle",
+						},
+					]
+				: [],
 		live: item ? [{ item: item.id, session: `/fixture/sessions/${bot.id}-worker.jsonl`, ...live }] : [],
 		routines: [],
 		backgroundTasks: [],
@@ -363,7 +439,7 @@ function moreRooms(room: Room): Room[] {
 }
 
 export function groupState(): BotsState {
-	const room = groupRoom();
+	const room = asks() ? asksRoom(groupRoom()) : groupRoom();
 	const messages = [...(talk() ? talkMessages() : room.messages), ...posted];
 	return {
 		bots: groupBots(),
@@ -373,6 +449,17 @@ export function groupState(): BotsState {
 }
 
 export function groupLive(): RoomLive {
+	if (idle()) return { room: "room-release", reset: true, live: [] };
+	if (asks()) {
+		const [, , mina, doc, , haru] = groupBots();
+		const text = `@${haru.name} @${mina.name} @${doc.name} ${ko() ? "이어서 봐 주세요" : "please carry on"}`;
+		const tool = "mcp__storefront__search_every_order_of_the_week";
+		return {
+			room: "room-release",
+			reset: true,
+			live: [{ bot: "rex", tabId: "room-rex", phase: "tool", tool, at: 0, text }],
+		};
+	}
 	if (talk())
 		return {
 			room: "room-release",

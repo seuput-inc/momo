@@ -53,6 +53,9 @@ use crate::agent::types::{
 static NEXT_SERVER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
 
+/// A synchronous Sound call can outlive the startup handshake.
+pub(crate) const MCP_TOOL_TIMEOUT: Duration = Duration::from_secs(16 * 60);
+
 /// How many parents [`CodexSharedServer::root_of`] follows before it gives a thread up.
 const MAX_SUBAGENT_DEPTH: usize = 16;
 
@@ -261,6 +264,8 @@ impl CodexSharedServer {
             std::time::Duration::from_millis(250)
         } else if method == "turn/steer" {
             STEER_TIMEOUT
+        } else if method == "mcpServer/tool/call" {
+            MCP_TOOL_TIMEOUT
         } else {
             APP_SERVER_HANDSHAKE_TIMEOUT
         };
@@ -336,8 +341,14 @@ impl CodexSharedServer {
                 let cmd_spec =
                     CliCommandSpec::new(self.key().binary.clone(), args, self.key().is_windows);
                 let neutral_cwd = std::env::temp_dir();
-                let mut cmd =
-                    build_tokio_command(&cmd_spec, Some(&neutral_cwd), &self.key().env, &[]);
+                // Codex also accepts a key outside the OPENAI_* namespace.
+                let env = &self.key().env;
+                let remove: &[&str] = if env.contains_key("CODEX_HOME") {
+                    &["CODEX_API_KEY"]
+                } else {
+                    &[]
+                };
+                let mut cmd = build_tokio_command(&cmd_spec, Some(&neutral_cwd), env, remove);
                 self.key().restart.apply(&mut cmd);
                 let (mut child, tree) = spawn_cli_child(
                     &mut cmd,

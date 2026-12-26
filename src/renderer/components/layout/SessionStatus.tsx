@@ -15,7 +15,7 @@ import { Badge, Spinner } from "../common";
  * `offline`: the link to the computer (a phone's page) or to the tab's paired host has stayed down past
  * `LINK_NOTICE_GRACE_MS`: the one place a lost link shows, in the bar's own flow, so it never covers a control.
  */
-type StatusTone = "ready" | "busy" | "pending" | "offline" | "attention" | "error";
+export type StatusTone = "ready" | "busy" | "pending" | "offline" | "attention" | "error";
 
 export function StatusIcon({ tone }: { tone: StatusTone }) {
 	if (tone === "busy")
@@ -56,6 +56,34 @@ export function StatusPill({ tone, label }: { tone: StatusTone; label: string })
 			<StatusIcon tone={tone} />
 			<span className="omp-titlebar-status-label">{label}</span>
 		</span>
+	);
+}
+
+/** The state's place in a page's bar, beside the name: a session's and a bot group's (`PageTabArea`). */
+export function BarStatus({
+	tone,
+	label,
+	title = label,
+	lostDevice,
+}: {
+	tone: StatusTone;
+	label: string;
+	title?: string;
+	/** The paired computer whose lost link it says. */
+	lostDevice?: string;
+}) {
+	return (
+		<div
+			aria-live="polite"
+			className="omp-titlebar-status no-drag flex min-w-0 shrink-0 items-center px-1.5"
+			data-tone={tone}
+			data-remote-reconnecting={lostDevice}
+			aria-label={label}
+			role="status"
+			title={title}
+		>
+			<StatusPill label={label} tone={tone} />
+		</div>
 	);
 }
 

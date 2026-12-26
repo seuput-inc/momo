@@ -50,10 +50,10 @@ import { resumedAgents } from "../../chat/work/work-run";
 import { Kbd, ProgressBar, StatusDot, type StatusTone } from "../../common";
 import { statusMeta, subagentElapsedMs, subagentPrimaryLabel } from "../../panels/subagent-graph";
 import { getToolHeader } from "../../tools/index";
-import { UsageStrip } from "../../usage/UsageStrip";
 import { AccountLimit } from "../AccountLimit";
 import { childUsageText } from "../sidebar/sidebar-family";
 import { BoardRow, BoardSection, CappedRows, elapsedLabel, KindMark, SECTION_CAP, WorkTreeButton } from "./board-parts";
+import { SheetMeters } from "./SheetMeters";
 import { WorkBoardChip } from "./WorkBoardChip";
 import { boardCounts, goalMeta, isWaitingSubagent, liveSubagents, todoBoard, workingSubagents } from "./work-board";
 
@@ -233,24 +233,16 @@ function goalNote(
  */
 export function BoardMeters({ sheet = false }: { sheet?: boolean }) {
 	const spend = useSessionSpend();
+	const charge = hasCharge(spend) ? (
+		<Suspense fallback={null}>
+			<SessionSpendLine spend={spend} />
+		</Suspense>
+	) : null;
+	if (sheet) return <SheetMeters>{charge}</SheetMeters>;
 	return (
-		<div
-			className={sheet ? "omp-work-board-meters omp-work-sheet-meters" : "omp-work-board-meters"}
-			data-work-sheet-meters={sheet ? "" : undefined}
-		>
-			{/* The phone's work sheet reads the accounts as the sidebar's footer does (#242): one line, a tap opens the panel. */}
-			{sheet ? (
-				<div className="w-full min-w-0" data-work-sheet-usage="">
-					<UsageStrip sidebar />
-				</div>
-			) : (
-				<AccountLimit />
-			)}
-			{hasCharge(spend) ? (
-				<Suspense fallback={null}>
-					<SessionSpendLine spend={spend} />
-				</Suspense>
-			) : null}
+		<div className="omp-work-board-meters">
+			<AccountLimit />
+			{charge}
 		</div>
 	);
 }

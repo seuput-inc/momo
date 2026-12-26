@@ -2,6 +2,7 @@
 //! an existing one, even if another request chose the same name while we waited.
 use super::{Arguments, RegisteredAccount, resolve_confined_path};
 use crate::agent::attachments::image_reader as reader;
+use crate::agent::media_output::Output;
 use image::ImageFormat;
 use std::{
     fs,
@@ -11,7 +12,7 @@ use std::{
 
 pub(super) struct Files {
     pub references: Vec<(&'static str, Vec<u8>)>,
-    output: Option<PathBuf>,
+    output: Output,
 }
 
 fn confined(cwd: &Path, raw: &Path) -> Result<PathBuf, String> {
@@ -27,16 +28,9 @@ fn format(path: &Path) -> Result<ImageFormat, String> {
 }
 
 pub(super) fn prepare(cwd: &Path, args: &Arguments) -> Result<Files, String> {
-    let output = args
-        .output_path
-        .as_deref()
-        .map(|name| confined(cwd, Path::new(name)))
-        .transpose()?;
-    if let Some(path) = &output {
+    let output = Output::prepare(cwd, args.output_path.as_deref())?;
+    if let Some(path) = &output.path {
         format(path)?;
-        if !matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-            return Err("Choose a new output path. This file already exists.".into());
-        }
     }
     let mut references = Vec::new();
     let mut remaining = 24 * 1024 * 1024;
@@ -66,7 +60,6 @@ pub(super) fn prepare(cwd: &Path, args: &Arguments) -> Result<Files, String> {
 impl Files {
     pub(super) fn save(
         self,
-        cwd: &Path,
         bytes: Vec<u8>,
         account: &RegisteredAccount,
         model: &str,
@@ -76,37 +69,22 @@ impl Files {
         let input = reader(&bytes)?;
         let source = input.format().ok_or(invalid)?;
         let image = input.decode().map_err(|_| invalid)?;
-        let write = "Could not save the image. Check the folder and choose a new file name.";
-        let parent = self.output.as_deref().and_then(Path::parent).unwrap_or(cwd);
-        let parent = confined(cwd, parent)?;
-        fs::create_dir_all(&parent).map_err(|_| write)?;
-        let parent = confined(cwd, &parent)?;
         let target = self
             .output
+            .path
             .as_deref()
             .map(format)
             .transpose()?
             .unwrap_or(source);
-        let mut temp = tempfile::Builder::new()
-            .prefix("image-")
-            .suffix(&format!(".{}", target.extensions_str()[0]))
-            .tempfile_in(&parent)
-            .map_err(|_| write)?;
-        if source == target {
-            temp.write_all(&bytes).map_err(|_| write)?;
-        } else {
-            image
-                .write_to(temp.as_file_mut(), target)
-                .map_err(|_| write)?;
-        }
-        let size = temp.as_file().metadata().map_err(|_| write)?.len();
-        let path = if let Some(output) = self.output {
-            let output = parent.join(output.file_name().ok_or(write)?);
-            temp.persist_noclobber(&output).map_err(|_| write)?;
-            output
-        } else {
-            temp.keep().map_err(|_| write)?.1
-        };
+        let (path, size) = self
+            .output
+            .save("image", target.extensions_str()[0], |file| {
+                if source == target {
+                    file.write_all(&bytes)
+                } else {
+                    image.write_to(file, target).map_err(std::io::Error::other)
+                }
+            })?;
         Ok(serde_json::json!({
             "path": path, "bytes": size, "width": image.width(), "height": image.height(),
             "model": model, "accountId": account.id, "backend":account.backend,

@@ -22,6 +22,9 @@
  *   (`WorkRailSheet`): the usage meters, the panel's own view and the board's zones that view does not list, at touch
  *   size.
  *
+ * - A bot group's room (#1049) has the same rail over its members' work added up (`rooms/RoomRail.tsx`): the frame,
+ *   the line and the counts are these, its sheet and panel list the group's items.
+ *
  * While the rail counts workers or child sessions, whatever its width, the transcript draws no line per child at work
  * (#72, #415: `railSaysWorkers`, as beside the open panel): the rail and the sheet or panel it opens list them.
  *
@@ -44,7 +47,8 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { type Bot, itemsNeedingYou } from "../../../../shared/bots";
+import { type Bot, type BotWorker, itemsNeedingYou } from "../../../../shared/bots";
+import type { ListedItem } from "../../../../shared/items-v2";
 import { PHONE_WIDTH_PX } from "../../../hooks/shell-queries";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
 import { useBotHome } from "../../../hooks/use-bot-home";
@@ -77,7 +81,7 @@ import { type Repository, repositoryDiff, useRepository } from "../../panels/use
 import { useBoardStatus } from "../work-board/board-status";
 import { devServers } from "../work-board/session-board";
 import { useRecentChecks } from "../work-board/use-turn-check";
-import { botRailModel, sessionRailActive, todoRail, workerRate } from "./work-rail-model";
+import { type BotRailModel, botRailModel, sessionRailActive, todoRail, workerRate } from "./work-rail-model";
 
 // The sheet holds the panel's views (BotInspectorHome, WorkSummaryPanel) and the board: loaded on the first tap, never
 // on a phone's first screen.
@@ -161,12 +165,22 @@ const SWIPE_UP_PX = 24;
 
 /**
  * The compact rail: the one line, and the one sheet it opens (#121). The line ends in the chevron that says it opens
- * (tinted while something waits on the person); the board's own words are read aloud beside
- * it. A tap or a swipe up opens the sheet.
+ * (tinted while something waits on the person); `status` is read aloud beside it. A tap or a swipe up opens the sheet.
  */
-function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefined }) {
+export function SummaryLine({
+	children,
+	facts,
+	status,
+	sheet: drawSheet,
+}: {
+	children: ReactNode;
+	/** The facts name themselves: they are the button's name, after what it opens. */
+	facts: boolean;
+	status: { spoken: string | null; state: "waiting" | "working" | "idle" };
+	/** The sheet, mounted from the first open on; `pane` is the session pane the line stands in. */
+	sheet: (props: { open: boolean; onClose: () => void; pane: HTMLElement }) => ReactNode;
+}) {
 	const t = useT();
-	const status = useBoardStatus();
 	const line = useRef<HTMLButtonElement>(null);
 	const swipe = useRef<number | null>(null);
 	const [sheet, setSheet] = useState(false);
@@ -176,17 +190,13 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 		setPane(line.current?.closest<HTMLElement>(".omp-session-pane") ?? document.body);
 		setSheet(true);
 	};
-	// The saved folds are read before the first open: the sheet's board starts each zone as they leave it.
-	useEffect(() => {
-		void useWorkBoardStore.getState().hydrate();
-	}, []);
 	return (
 		<>
 			{/* controls-ok: the whole summary line is one tap target that opens the work sheet */}
 			<button
 				aria-expanded={sheet}
 				aria-haspopup="dialog"
-				aria-label={bot ? undefined : t("workRail.openSheet")}
+				aria-label={facts ? undefined : t("workRail.openSheet")}
 				className="omp-work-rail-line"
 				data-rail-open-sheet=""
 				data-state={status.state}
@@ -203,7 +213,7 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 				ref={line}
 				type="button"
 			>
-				{bot && <span className="sr-only">{t("workRail.openSheet")}</span>}
+				{facts && <span className="sr-only">{t("workRail.openSheet")}</span>}
 				{children}
 				<span aria-hidden className="omp-work-rail-open">
 					<ChevronUp className="omp-work-rail-icon" />
@@ -216,12 +226,23 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 			)}
 			{pane && (
 				<PanelErrorBoundary>
-					<Suspense fallback={null}>
-						<WorkRailSheet bot={bot} onClose={() => setSheet(false)} open={sheet} pane={pane} />
-					</Suspense>
+					<Suspense fallback={null}>{drawSheet({ open: sheet, onClose: () => setSheet(false), pane })}</Suspense>
 				</PanelErrorBoundary>
 			)}
 		</>
+	);
+}
+
+/** The summary line of a session's or a bot's chat: the board's own words are its status, its sheet holds the board. */
+function ChatLine({ children, bot }: { children: ReactNode; bot?: Bot }) {
+	// The saved folds are read before the first open: the sheet's board starts each zone as they leave it.
+	useEffect(() => {
+		void useWorkBoardStore.getState().hydrate();
+	}, []);
+	return (
+		<SummaryLine facts={!!bot} sheet={props => <WorkRailSheet bot={bot} {...props} />} status={useBoardStatus()}>
+			{children}
+		</SummaryLine>
 	);
 }
 
@@ -255,20 +276,18 @@ function useNarrowRail(root: RefObject<HTMLElement | null>): boolean {
 /**
  * The rail's frame: the line and its pane mark. Its own width is the one switch, whatever the platform, pointer or
  * page (#415, the owner's rule: one responsive component, no second branch): narrower than `COMPACT_RAIL_PX` it draws
- * the one summary line (`line`) whose tap opens the one sheet that holds the board too; wider, the parts (`parts`) and
- * at their end the board's disclosure. Either way, while it names workers the transcript's lines per child step aside.
+ * the one summary line (`line`) whose tap opens the one sheet; wider, the parts (`parts`), in a session's or a bot's
+ * chat with the board's disclosure at their end (`BoardEnd`). Either way, while it names workers the transcript's lines per child step aside.
  */
-function RailFrame({
+export function RailFrame({
 	line,
 	parts,
-	bot,
 	workersOf,
 }: {
-	/** The summary line's facts, parted by middle dots. */
+	/** The `SummaryLine` of a narrow rail, its facts parted by middle dots. */
 	line: ReactNode;
 	/** The desktop parts, each its own button. */
 	parts: ReactNode;
-	bot: Bot | undefined;
 	/** The tab whose workers the rail counts, while it counts any: the transcript's lines per child step aside. */
 	workersOf?: string | null;
 }) {
@@ -291,26 +310,24 @@ function RailFrame({
 			ref={root}
 			role="group"
 		>
-			{compact ? (
-				<SummaryLine bot={bot}>{line}</SummaryLine>
-			) : (
-				<>
-					{parts}
-					<span className="omp-work-rail-end">
-						<WorkBoardHost />
-					</span>
-				</>
-			)}
+			{compact ? line : parts}
 		</div>
 	);
 }
 
-/** Keep the live clock and its renders inside the meter, mounted only while the rail reports work. */
-function BotRate({ bot, line, home }: { bot: Bot; line: boolean; home: () => void }) {
+/** The board's disclosure, a wide rail's last part. */
+function BoardEnd() {
+	return (
+		<span className="omp-work-rail-end">
+			<WorkBoardHost />
+		</span>
+	);
+}
+
+/** The average speed of the workers streaming now; nothing while none is. */
+export function RatePart({ workers, line, home }: { workers: readonly BotWorker[]; line: boolean; home: () => void }) {
 	const t = useT();
-	const online = useBotsStore(s => s.hostLive(bot.device));
-	const snapshot = useBotHome(bot, { online, active: true, hasRunningWork: true });
-	const average = snapshot.fresh ? workerRate(snapshot.workers) : null;
+	const average = workerRate(workers);
 	if (!average) return null;
 	const rate = `${average.estimated ? "~" : ""}${average.rate}`;
 	return (
@@ -320,37 +337,40 @@ function BotRate({ bot, line, home }: { bot: Bot; line: boolean; home: () => voi
 	);
 }
 
-function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
+/** Keep the live clock and its renders inside the meter, mounted only while the rail reports work. */
+function BotRate({ bot, line, home }: { bot: Bot; line: boolean; home: () => void }) {
+	const online = useBotsStore(s => s.hostLive(bot.device));
+	const snapshot = useBotHome(bot, { online, active: true, hasRunningWork: true });
+	return snapshot.fresh && <RatePart home={home} line={line} workers={snapshot.workers} />;
+}
+
+/** A bot's work as its rail counts it, from its listed items and its workers; a group's rail adds its members' up. */
+export function botRail(items: readonly ListedItem[], bot: Bot, routines = 0): BotRailModel<ListedItem> {
+	const listed = items.filter(item => !item.closedAt && !isClosed(item.status));
+	const needs = itemsNeedingYou(listed, null, Date.now());
+	const working = listed.filter(item => item.status === "working").length;
+	const waiting = listed.filter(item => item.status === "planned" || item.status === "waiting").length;
+	return botRailModel({ waiting, needs, workers: bot.workers ?? [], routines, working });
+}
+
+/** What a bot, or a group's members together, have at hand: running, needing the person, waiting and to merge. */
+export function BotCounts({
+	model,
+	line,
+	home,
+	onReply,
+	onMerge,
+}: {
+	model: Pick<BotRailModel<unknown>, "running" | "needs" | "waiting" | "mergeable">;
+	/** Facts of the summary line, never buttons of their own. */
+	line: boolean;
+	home: () => void;
+	/** The wide rail's two actions, where there is something to act on. */
+	onReply?: () => void;
+	onMerge?: () => void;
+}) {
 	const t = useT();
-	// The state itself, not the filtered list: a fresh array per read would re-render without end.
-	const botsState = useBotsStore(state => state.state);
-	const items = useMemo(() => listedBotItems(botsState, bot.device, bot.id), [botsState, bot.device, bot.id]);
-	const schedules = useSchedulesOf(bot.device);
-	const routines = botAutomations(bot, schedules).length;
-	const model = useMemo(() => {
-		const listed = items.filter(item => !item.closedAt && !isClosed(item.status));
-		const needs = itemsNeedingYou(listed, null, Date.now());
-		const working = listed.filter(item => item.status === "working").length;
-		const waiting = listed.filter(item => item.status === "planned" || item.status === "waiting").length;
-		return botRailModel({ waiting, needs, workers: bot.workers ?? [], routines, working });
-	}, [items, bot.workers, routines]);
-	const itemTitle = useWorkerItemTitles(bot, model.mergeable);
-	const first = model.needs.find(item => !item.question);
-	if (model.empty) return null;
-	const home = () => revealBotPanel(bot);
-	const reply = () => {
-		if (first) showBotItemInPanel(bot, first.id);
-	};
-	const mergeable = model.mergeable[0];
-	const merge = () => {
-		if (!mergeable || !tabId) return;
-		const title = workerDisplayTitle(mergeable, itemTitle(mergeable), t("bots.chats.untitled"));
-		handToTab(tabId, {
-			text: t("bots.inspector.workerMergeAsk", { title, branch: mergeable.branch ?? "" }),
-			mode: "append",
-		});
-	};
-	const counts = (line: boolean) => (
+	return (
 		<>
 			{model.running > 0 && (
 				<Part line={line} label={t("workRail.running", { count: model.running })} name="running" onClick={home}>
@@ -364,8 +384,8 @@ function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
 					<b>{model.needs.length}</b>
 				</Part>
 			)}
-			{!line && first && (
-				<Part act name="reply" onClick={reply}>
+			{!line && onReply && (
+				<Part act name="reply" onClick={onReply}>
 					{t("workRail.reply")}
 				</Part>
 			)}
@@ -386,11 +406,48 @@ function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
 					<span>{model.mergeable.length}</span>
 				</Part>
 			)}
-			{!line && mergeable && tabId && (
-				<Part act name="merge" onClick={merge}>
+			{!line && onMerge && (
+				<Part act name="merge" onClick={onMerge}>
 					{t("workRail.merge")}
 				</Part>
 			)}
+		</>
+	);
+}
+
+function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
+	const t = useT();
+	// The state itself, not the filtered list: a fresh array per read would re-render without end.
+	const botsState = useBotsStore(state => state.state);
+	const items = useMemo(() => listedBotItems(botsState, bot.device, bot.id), [botsState, bot.device, bot.id]);
+	const schedules = useSchedulesOf(bot.device);
+	const routines = botAutomations(bot, schedules).length;
+	const model = useMemo(() => botRail(items, bot, routines), [items, bot, routines]);
+	const itemTitle = useWorkerItemTitles(bot, model.mergeable);
+	const first = model.needs.find(item => !item.question);
+	if (model.empty) return null;
+	const home = () => revealBotPanel(bot);
+	const reply = () => {
+		if (first) showBotItemInPanel(bot, first.id);
+	};
+	const mergeable = model.mergeable[0];
+	const merge = () => {
+		if (!mergeable || !tabId) return;
+		const title = workerDisplayTitle(mergeable, itemTitle(mergeable), t("bots.chats.untitled"));
+		handToTab(tabId, {
+			text: t("bots.inspector.workerMergeAsk", { title, branch: mergeable.branch ?? "" }),
+			mode: "append",
+		});
+	};
+	const counts = (line: boolean) => (
+		<>
+			<BotCounts
+				home={home}
+				line={line}
+				model={model}
+				onMerge={mergeable && tabId ? merge : undefined}
+				onReply={first ? reply : undefined}
+			/>
 			{!line && model.routines > 0 && (
 				<Part label={t("workRail.routines", { count: model.routines })} name="routines" onClick={home}>
 					<Repeat aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
@@ -402,12 +459,12 @@ function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
 	);
 	return (
 		<RailFrame
-			bot={bot}
-			line={counts(true)}
+			line={<ChatLine bot={bot}>{counts(true)}</ChatLine>}
 			parts={
 				<>
 					{counts(false)}
 					<span aria-hidden className="omp-work-rail-fill" />
+					<BoardEnd />
 				</>
 			}
 			workersOf={model.workers > 0 ? tabId : null}
@@ -508,8 +565,7 @@ function SessionRail({ tabId }: { tabId: string | null }) {
 	);
 	return (
 		<RailFrame
-			bot={undefined}
-			line={line}
+			line={<ChatLine>{line}</ChatLine>}
 			parts={
 				<>
 					{branch && (
@@ -588,6 +644,7 @@ function SessionRail({ tabId }: { tabId: string | null }) {
 						</Part>
 					)}
 					{!todo && <span aria-hidden className="omp-work-rail-fill" />}
+					<BoardEnd />
 				</>
 			}
 			workersOf={children > 0 ? tabId : null}

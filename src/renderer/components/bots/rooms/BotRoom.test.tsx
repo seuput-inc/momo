@@ -279,7 +279,7 @@ describe("a room's live answers", () => {
 			<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("ada", "asked"), turn("rex", "asked")])] })} />,
 		);
 		await click(button("Stop Rex"));
-		await click($("[data-bot-room-stop]"));
+		await click(button("Stop all"));
 		expect(command.mock.calls.map(([request]) => request)).toEqual([
 			{ action: "roomStop", id: "r1", bot: "rex" },
 			{ action: "roomStop", id: "r1", bot: undefined },
@@ -294,7 +294,7 @@ describe("a room's live answers", () => {
 		];
 		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", turns)] })} />);
 		expect($("[data-bot-room-turns]")?.textContent).toBe("Ada StoppedRex Rex is paused.");
-		expect($("[data-bot-room-stop]")).toBeNull();
+		expect(button("Stop all")).toBeUndefined();
 		expect($("[data-bot-room-live]")).toBeNull();
 		// Nobody had anything to add: the post stands alone.
 		const passed = [turn("ada", "passed"), turn("mina", "passed")];
@@ -355,6 +355,117 @@ describe("a room's box", () => {
 		await key("Enter");
 		expect(Reflect.get(box() as object, "value")).toBe("@a");
 		await type("");
+	});
+});
+
+describe("a room's one action button (#1049)", () => {
+	const actions = () => $$(".omp-composer-actions button");
+	const asked = () => room({ messages: [post(1, "owner", "go", [turn("ada", "asked")])] });
+
+	it("is Send at rest, Stop while a member answers, and Send again once something is typed", async () => {
+		await draw(<BotRoom room={room()} />);
+		expect(actions().map(entry => entry.getAttribute("aria-label"))).toEqual(["Send"]);
+		expect(actions()[0].hasAttribute("disabled")).toBe(true);
+		await draw(<BotRoom room={asked()} />);
+		const [stop] = actions();
+		expect(actions()).toHaveLength(1);
+		expect(stop.getAttribute("aria-label")).toBe("Stop all");
+		await type("and the notes");
+		// The same button, so nothing beside it moves.
+		expect(actions()).toHaveLength(1);
+		expect(actions()[0] === stop).toBe(true);
+		expect(stop.getAttribute("aria-label")).toBe("Send");
+		await click(stop);
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ action: "roomPost", id: "r1", text: "and the notes", messageId: expect.any(String) },
+		]);
+	});
+
+	it("stops from its menu over a draft, which stays, and Enter on an empty box stops nobody", async () => {
+		await draw(<BotRoom room={asked()} />);
+		await key("Enter");
+		expect(command).not.toHaveBeenCalled();
+		await type("later");
+		const [send] = actions();
+		expect(send.querySelector("[data-send-stop-hint]")).not.toBeNull();
+		const press = { preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5, currentTarget: send };
+		await act(async () => handlers(send).onContextMenu(press));
+		await click($('[role="menuitem"]'));
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ action: "roomStop", id: "r1", bot: undefined },
+		]);
+		expect(Reflect.get(box() as object, "value")).toBe("later");
+		await type("");
+	});
+});
+
+describe("a room's work rail (#1049)", () => {
+	const item = (n: number, of: string, status: string) => ({
+		id: `i${n}`,
+		bot: of,
+		number: n,
+		session: `/s/${of}-home.jsonl`,
+		title: `Task ${n}`,
+		status,
+		links: [],
+		events: [],
+		createdAt: AT,
+		updatedAt: AT,
+		version: 1,
+	});
+	const show = async (items: object[]) => {
+		useBotsStore.setState({ state: { ...answer, items } as never });
+		await draw(<BotRoom room={room()} />);
+	};
+	const rail = () => $("[data-bot-room-box] [data-work-rail-line]");
+	const facts = () => $$("[data-rail-part]").map(part => [part.getAttribute("data-rail-part"), part.textContent]);
+	const WORK = [
+		item(1, "ada", "working"),
+		item(2, "rex", "working"),
+		item(3, "mina", "needs_you"),
+		item(4, "mina", "planned"),
+		// Of a bot that is not in the group.
+		item(5, "zoe", "working"),
+	];
+
+	beforeEach(() => useUiStore.setState({ panelVisible: false }));
+
+	it("adds its members' work up over the field, and is not there while none has any", async () => {
+		await show([item(4, "mina", "planned"), item(6, "ada", "done")]);
+		expect(rail()).toBeNull();
+		await show(WORK);
+		expect(facts()).toEqual([
+			["running", "2"],
+			["needs", "1"],
+			["reply", "Reply"],
+			["waiting", "1"],
+		]);
+		// A part opens the side panel, which lists the same: beside it the rail steps aside.
+		await click($('[data-rail-part="running"]'));
+		expect(useUiStore.getState()).toMatchObject({ panelVisible: true, panelTab: "room-items" });
+		expect(rail()).toBeNull();
+	});
+
+	it("is one line on a phone that opens every member's items in a sheet", async () => {
+		const width = vi
+			.spyOn(HTMLElement.prototype as unknown as Element, "getBoundingClientRect")
+			.mockReturnValue({ width: 366, height: 36, top: 0, left: 0, right: 366, bottom: 36 } as DOMRect);
+		try {
+			await show(WORK);
+			expect(facts().map(([name]) => name)).toEqual(["running", "needs", "waiting"]);
+			expect($$("[data-work-rail-line] button")).toHaveLength(1);
+			const line = $("[data-rail-open-sheet]");
+			expect(line?.getAttribute("data-state")).toBe("waiting");
+			await import("./RoomRailSheet");
+			await click(line);
+			await flush();
+			const sheet = $('[data-sheet-kind="work-rail"]');
+			expect(sheet?.textContent).toContain("Crew");
+			const rows = [...(sheet?.querySelectorAll("[data-inspector-items] [data-inspector-item-name]") ?? [])];
+			expect(rows.map(row => row.firstElementChild?.textContent).sort()).toEqual(["#1", "#2", "#3", "#4"]);
+		} finally {
+			width.mockRestore();
+		}
 	});
 });
 
@@ -937,6 +1048,10 @@ describe("a room's members", () => {
 describe("whom a post is for", () => {
 	const say = (messages: RoomMessage[]) => draw(<BotRoom room={room({ messages, lastSeq: messages.length })} />);
 	const to = (seq: number) => $(`[data-bot-room-post="${seq}"] [data-bot-room-to]`);
+	const faces = (seq: number) =>
+		$$(`[data-bot-room-post="${seq}"] [data-bot-room-to] [data-bot-face]`).map(face =>
+			face.getAttribute("data-bot-face"),
+		);
 	const chips = (seq: number) => $$(`[data-bot-room-post="${seq}"] [data-room-mention]`).map(chip => chip.textContent);
 
 	it("names the bots a bot asks behind its own name, and nobody behind an answer to the owner", async () => {
@@ -947,11 +1062,51 @@ describe("whom a post is for", () => {
 			post(4, "ada", "Done, thanks to @Rex"),
 		]);
 		expect(to(1)).toBeNull();
-		expect(to(2)?.textContent).toBe("toRex, Mina");
-		expect(to(3)?.textContent).toBe("toall");
+		expect(to(2)?.textContent).toBe("Rex+1");
+		expect(to(2)?.getAttribute("aria-label")).toBe("to: Rex, Mina");
+		expect(to(2)?.getAttribute("title")).toBe("Rex, Mina");
+		expect(to(3)?.textContent).toBe("all");
+		expect(to(3)?.getAttribute("aria-label")).toBe("to: Rex, Mina");
+		expect(faces(2)).toEqual(["rex", "mina"]);
+		expect(faces(3)).toEqual(["rex", "mina"]);
 		expect(to(4)).toBeNull();
-		await click([...(to(2)?.querySelectorAll("button") ?? [])][1] as unknown as HTMLElement);
-		expect(Reflect.get(box() as object, "value")).toBe("@Mina ");
+		await click(to(2)?.querySelector<HTMLElement>("button"));
+		expect(Reflect.get(box() as object, "value")).toBe("@Rex ");
+		// The count lists every bot asked, each to be called.
+		await click(to(2)?.querySelector<HTMLElement>("[data-bot-room-to-rest]"));
+		const listed = $$("[data-menu-item]");
+		expect(listed.map(entry => entry.textContent)).toEqual(["Rex", "Mina"]);
+		await click(listed[1]);
+		expect(Reflect.get(box() as object, "value")).toBe("@Rex @Mina ");
+	});
+
+	it("shows the face each bot asked has: its own, a paired computer's, its seed's, and none once it left", async () => {
+		const looks: Bot[] = [
+			{ ...BOTS[0], avatarColor: "mint", avatarShape: "cloud" },
+			BOTS[1],
+			{ ...bot("lap", "Ada of the laptop"), device: "laptop", avatarShape: "cat" },
+		];
+		useBotsStore.setState({ state: { ...answer, bots: looks } });
+		const roster = [
+			{ id: "ada", name: "Ada" },
+			{ id: "rex", name: "Rex" },
+			{ id: "lap", name: "Ada of the laptop", device: "laptop" },
+			{ id: "far", name: "Far", device: "elsewhere" },
+		];
+		const members = roster.map(({ id }) => id);
+		const asked = (id: string) => turn(id, "replied", { name: id === "gone" ? "Gone" : id });
+		const messages = [
+			post(1, "rex", "@Ada look", [asked("ada")]),
+			post(2, "rex", "look", [asked("lap"), asked("far")]),
+			post(3, "rex", "look", [asked("gone")]),
+			post(4, "rex", "look", [asked("gone"), asked("ada"), asked("lap"), asked("far")]),
+		];
+		await draw(<BotRoom room={room({ members, roster, messages, lastSeq: 4 })} />);
+		const shape = (seq: number) => to(seq)?.querySelector("[data-bot-face]")?.getAttribute("data-face-shape");
+		expect([shape(1), shape(2)]).toEqual(["cloud", "cat"]);
+		expect([1, 2, 3, 4].map(faces)).toEqual([["ada"], ["lap", "far"], [], ["ada", "lap", "far"]]);
+		expect(to(3)?.textContent).toBe("Gone");
+		expect(to(4)?.textContent).toBe("Gone+3");
 	});
 
 	it("names the bots a post really asked when it quotes the everyone address as code", async () => {
@@ -960,7 +1115,7 @@ describe("whom a post is for", () => {
 			post(2, "ada", "@Rex, see\n\n```\n@all\n```", [turn("rex", "replied")]),
 			post(3, "ada", "`x` @all, `y`", [turn("rex", "replied"), turn("mina", "replied")]),
 		]);
-		expect([1, 2, 3].map(seq => to(seq)?.textContent)).toEqual(["toRex", "toRex", "toall"]);
+		expect([1, 2, 3].map(seq => to(seq)?.textContent)).toEqual(["Rex", "Rex", "all"]);
 	});
 
 	it("marks the members and everyone a post calls, never code, an address or a stranger", async () => {
@@ -1035,7 +1190,7 @@ describe("what a bot is still writing", () => {
 		await show([ownerAsks("asked")]);
 		await writes("ada", LONG);
 		expect(line("ada")).toBe("@Rex look one two three four");
-		expect(to("ada")).toBe("toRex");
+		expect(to("ada")).toBe("Rex");
 		expect(row("ada")?.querySelector("[data-bot-room-doing]")?.textContent).toContain("Writing");
 		await show([ownerAsks("replied"), by(2, "ada", LONG, 1, [turn("rex", "asked")])]);
 		expect(row("ada")).toBeNull();
@@ -1111,14 +1266,14 @@ describe("what a bot is still writing", () => {
 		await show(asked);
 		await writes("rex", "I looked");
 		expect(line("rex")).toBe("I looked");
-		expect(to("rex")).toBe("toAda");
+		expect(to("rex")).toBe("Ada");
 		// Asked by another member, it still answers the leader; without one, who asked.
 		const further = [...asked.slice(0, 1), by(2, "mina", "@Rex look", 1, [turn("rex", "asked")])];
 		await show(further);
 		await writes("rex", "I looked");
-		expect(to("rex")).toBe("toAda");
+		expect(to("rex")).toBe("Ada");
 		await draw(<BotRoom room={room({ messages: further, lastSeq: 2, replyMode: "mentions" })} />);
-		expect(to("rex")).toBe("toMina");
+		expect(to("rex")).toBe("Mina");
 		// The owner asked Ada, which cannot ask Rex again: what it writes now is the report.
 		await show([
 			ownerAsks("replied"),
@@ -1282,7 +1437,7 @@ describe("a paired computer's group", () => {
 		await key("Enter");
 		expect(Reflect.get(box() as object, "value")).toBe("hello");
 		expect(button("Send")?.hasAttribute("disabled")).toBe(true);
-		expect($("[data-bot-room-stop]")).toBeNull();
+		expect(button("Stop all")).toBeUndefined();
 		expect(button("Stop Far")).toBeUndefined();
 		expect(command).not.toHaveBeenCalled();
 		await type("");

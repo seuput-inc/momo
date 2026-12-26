@@ -138,13 +138,18 @@ fn main() -> io::Result<()> {
                 u32::try_from(params["ownPid"].as_u64().unwrap()).unwrap(),
             ),
             "launch.start" => {
+                let now = params["now"].as_i64().unwrap();
                 let (state, result) = launch_protection::LaunchProtection::start(
                     Path::new(params["profile"].as_str().unwrap()),
-                    params["now"].as_i64().unwrap(),
+                    now,
                     params["guard"].as_bool().unwrap(),
                     params["enableGpu"].as_bool().unwrap(),
                     params["disableGpu"].as_bool().unwrap(),
                 );
+                // With no watchdog reports, only a safe-mode launch offers an incident.
+                let incident =
+                    launch_protection::incident(&serde_json::json!([]), state.safe(), now);
+                assert_eq!(result["safeMode"], incident.is_some());
                 launch = Some(state);
                 result
             }

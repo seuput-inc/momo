@@ -31,18 +31,7 @@ import {
 	Square,
 	Zap,
 } from "lucide-react";
-import {
-	type ChangeEvent,
-	type MouseEvent,
-	memo,
-	type ReactNode,
-	type RefObject,
-	useEffect,
-	useId,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { type ChangeEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef } from "react";
 import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
 import { enabledAccounts } from "../../../../shared/accounts";
 import { useShellMode } from "../../../hooks/use-shell-mode";
@@ -63,16 +52,7 @@ import { useTabsStore } from "../../../stores/tabs";
 import { pickerLevels } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
 import { OmpMark } from "../../agent-backends/OmpMark";
-import {
-	anchorFromEvent,
-	Badge,
-	Button,
-	ContextMenu,
-	type ContextMenuAnchor,
-	IconButton,
-	MenuButton,
-	Tooltip,
-} from "../../common";
+import { Badge, Button, IconButton, MenuButton, Tooltip } from "../../common";
 import { ProviderMark } from "../../settings/providers/ProviderMark";
 import { chatModelLabel, stockModelCompany } from "../../settings/providers/provider-marks";
 import { ComposerSend } from "./ComposerLive";
@@ -83,6 +63,7 @@ import { keepFocus } from "./keep-focus";
 import { RunChip } from "./RunChip";
 import { sendSlot } from "./send-slot";
 import { useThinkingLabel } from "./ThinkingControl";
+import { useStopHint } from "./use-stop-hint";
 
 /** Settings row of the stock `stt.enabled` switch; the + menu's Dictation item opens it while dictation is off (stock owns the setting, nothing here writes it). */
 const STT_SETTING_TARGET = "agent:setting-stt.enabled";
@@ -362,26 +343,14 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		hasDraft,
 		micOffered: phone && sttEnabled && !recording,
 	});
-	const stopHintId = useId();
-	/** The long press / right click menu of the button while a turn runs, at the pointer (a bottom sheet on touch). */
-	const [stopMenu, setStopMenu] = useState<ContextMenuAnchor | null>(null);
-	const openStopMenu = slot.stopHint
-		? (event: MouseEvent<HTMLElement>) => setStopMenu(anchorFromEvent(event))
-		: undefined;
-	// The menu belongs to this turn: once Stop is not offered (the turn ended, the draft emptied) it is gone for good,
-	// never reopening on the next turn's draft.
-	if (stopMenu && !slot.stopHint) setStopMenu(null);
-	/** What a long press or right click offers while the button is not Stop: the button is named, and wears a small ■. */
-	const stopHintProps = slot.stopHint ? { "aria-describedby": stopHintId, onContextMenu: openStopMenu } : {};
-	const withStopHint = (glyph: ReactNode) =>
-		slot.stopHint ? (
-			<>
-				{glyph}
-				<span aria-hidden className="omp-send-stop-hint" data-send-stop-hint />
-			</>
-		) : (
-			glyph
-		);
+	const stopHint = useStopHint({
+		offered: slot.stopHint,
+		touch: touchInput,
+		label: t("input.abort"),
+		menuLabel: t("input.stopMenu"),
+		hint: touchInput ? t("input.send.stopHintTouch") : t("input.send.stopHintDesktop"),
+		onStop: () => onStop("send-menu"),
+	});
 	// Only the explicit queue shorthand waits for the end of the turn.
 	const sendLane = isStreaming && slot.state === "send" ? (queued ? "followUp" : "steer") : undefined;
 	const action = !sendLane ? t("input.send") : t(queued ? "input.send.tipFollowUp" : "input.send.tipSteer");
@@ -406,11 +375,11 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 				) : slot.state === "dictation" ? (
 					<IconButton
 						{...hold}
-						{...stopHintProps}
+						{...stopHint.props}
 						className="omp-composer-action relative"
 						data-dictation-send
 						disabled={!routeReady}
-						icon={withStopHint(<ArrowUp />)}
+						icon={stopHint.mark(<ArrowUp />)}
 						label={t("voice.dictation.stopAndSend")}
 						{...micPress.slotProps(onStopAndSend)}
 						variant="primary"
@@ -423,7 +392,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					>
 						<IconButton
 							{...hold}
-							{...stopHintProps}
+							{...stopHint.props}
 							className="omp-composer-action relative"
 							data-send-editing={slot.state === "save" || undefined}
 							data-send-lane={sendLane}
@@ -433,7 +402,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 								stopState ? (
 									<Square className="omp-composer-stop-glyph" fill="currentColor" />
 								) : (
-									withStopHint(slot.state === "save" ? <Check /> : <ArrowUp />)
+									stopHint.mark(slot.state === "save" ? <Check /> : <ArrowUp />)
 								)
 							}
 							label={
@@ -451,35 +420,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					</ComposerSend>
 				)}
 			</span>
-			{slot.stopHint && (
-				<span className="sr-only" id={stopHintId}>
-					{touchInput ? t("input.send.stopHintTouch") : t("input.send.stopHintDesktop")}
-				</span>
-			)}
-			{stopMenu && (
-				<ContextMenu
-					align="end"
-					ariaLabel={t("input.stopMenu")}
-					items={[
-						{
-							id: "stop",
-							label: t("input.abort"),
-							description: t("input.stopKeepsDraft"),
-							icon: Square,
-							onSelect: () => {
-								setStopMenu(null);
-								onStop("send-menu");
-							},
-						},
-					]}
-					keepFocus={touchInput}
-					onClose={() => setStopMenu(null)}
-					side="above"
-					above={stopMenu.y}
-					x={stopMenu.x}
-					y={stopMenu.y}
-				/>
-			)}
+			{stopHint.extras}
 		</div>
 	);
 	/** Everything before Stop/Send: the whole row on the desktop, the sideways scroller on a phone. */

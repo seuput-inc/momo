@@ -85,7 +85,7 @@ jobs:
           exit 1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       # See release.yml's win job: bun's cache on the workspace volume.
       - if: runner.os == 'Windows'
         name: Put bun's cache on the workspace volume

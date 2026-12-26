@@ -491,6 +491,31 @@ fn image_tool_uses_the_control_catalog_and_validates_before_generation() {
 }
 
 #[test]
+fn sound_uses_the_mutating_catalog_and_rejects_invalid_arguments() {
+    use crate::agentctl::service::{text::mutates, types::Tool};
+    let name = "momo_generate_sound";
+    assert_eq!(Tool::from_name(name), Some(Tool::GenerateSound));
+    assert!(mutates(Tool::GenerateSound, &json!({})));
+    let run = |args: Value| parse(&json!({"tool":name,"args":args,"loose":true}));
+    assert_eq!(
+        run(json!({"prompt":" click ", "seconds":0.1, "output_path":" click.wav "}))["args"],
+        json!({"prompt":"click", "seconds":0.1, "output_path":"click.wav"})
+    );
+    for input in [
+        json!({}),
+        json!({"prompt":" "}),
+        json!({"prompt":"a".repeat(4001)}),
+        json!({"prompt":"a","seconds":0}),
+        json!({"prompt":"a","seconds":180.1}),
+        json!({"prompt":"a","transcript":" "}),
+        json!({"prompt":"a","account_id":"bad"}),
+        json!({"prompt":"a","api_key":"bad"}),
+    ] {
+        assert_eq!(run(input)["ok"], false);
+    }
+}
+
+#[test]
 fn bot_schema_only_offers_checked_memory_changes_for_maintenance() {
     let published = TOOLS["hostTools"]
         .as_array()

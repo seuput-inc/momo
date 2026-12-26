@@ -53,6 +53,7 @@ export const AGENT_CONTROL_TOOLS = {
 	answer: "momo_session_answer",
 	focus: "momo_tab_focus",
 	generateImage: "momo_generate_image",
+	generateSound: "momo_generate_sound",
 	stop: "momo_session_stop",
 	compare: "momo_compare",
 	merge: "momo_merge",
