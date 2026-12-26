@@ -80,6 +80,9 @@ it("routes chat, worker and bot requests through Momo's native MCP and skill too
 		expect(prompt).toContain("Default to momo_generate_sound");
 		expect(prompt).toContain("Avoid Python/FFmpeg synthesis");
 		expect(prompt).toContain(playback);
+		expect(prompt).toContain(`In POSIX invoke momo as "\${MOMO_CLI_COMMAND:-momo}"`);
+		expect(prompt).toContain("load_tools when listed");
+		expect(prompt).toContain("Report access denials");
 		expect(prompt).not.toMatch(/a2ui/i);
 		expect(prompt.match(/extensions\.install_mcp/g)).toHaveLength(1);
 		for (const word of ["momo mcp list", "momo mcp add", "momo mcp test", "momo_skill", "~/.momo/skills/"])
@@ -256,6 +259,12 @@ it("keeps coordinator batching guidance aligned with the host plan schema", () =
 	expect(open).toContain("momo_session_open { sessions: [...] }");
 	expect(open).toContain("independent");
 	expect(bot).not.toContain("BEFORE starting step 1");
+	const plan = desktop.hostTools.find(tool => tool.name === "momo_ptc")?.description;
+	for (const source of [bot, orchestration, guide("coordinator"), plan]) {
+		expect(source).toMatch(/dependenc|dependent steps|earlier results/i);
+		expect(source).toMatch(/large intermediate|intermediate results are large/i);
+		expect(source).toContain("directly");
+	}
 	for (const text of [bot, orchestration, guide("bots"), guide("coordinator")]) {
 		for (const term of ["momo_ptc", "group", "$from", "when", "request_id", "select"]) expect(text).toContain(term);
 		expect(text).toContain("momo_session_open { sessions: [...] }");
@@ -277,6 +286,36 @@ it("keeps coordinator batching guidance aligned with the host plan schema", () =
 });
 
 describe("worker system maintenance", () => {
+	it("matches the native worker sections byte for byte and keeps reporting obligations in every mode", async () => {
+		for (const [kind, fields] of [
+			["checkout", { worktree: true }],
+			["plain", { worktree: false }],
+			["delegated", { worktree: false, bot: true }],
+		] as const) {
+			const worker = chat([]);
+			await worker.mark(fields);
+			const section = worker.prompt().match(/<momo-worker>[\s\S]*?<\/momo-worker>/g);
+			expect(section).toHaveLength(1);
+			const contract = section?.[0] ?? "";
+			expect(createHash("sha256").update(contract).digest("hex")).toBe(cases.workerSha256[kind]);
+			for (const term of [
+				"another checkout",
+				"provider and turn restrictions",
+				"MOMO_SCRATCH_DIR",
+				"Never use `git stash`",
+				"never guess approval",
+				"dispatch id",
+				"Wait for sessions you open",
+				"git log --oneline HEAD..",
+				"Result: ok",
+				"Result: problem — <reason>",
+				"Never send a separate done report",
+			]) {
+				expect(contract).toContain(term);
+			}
+		}
+	});
+
 	it("limits automatic OS temp cleanup to the bot and its delegated Full Access worker", async () => {
 		const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
 		const branch: JournalEntry[] = [];

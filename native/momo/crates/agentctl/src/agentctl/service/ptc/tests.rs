@@ -1608,6 +1608,54 @@ async fn find_tools(ctl: &AgentControl, query: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn media_discovery_matches_direct_and_plan_calls_on_every_backend() {
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+    let mut reference = None;
+    for backend in [
+        BackendId::Omp,
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = local_host_on(dir.path(), json!({}), backend);
+        let family = find_tools(&ctl, "momo_generate").await;
+        assert_eq!(family.len(), 2);
+        assert_eq!(reference.get_or_insert_with(|| family.clone()), &family);
+        let plan = json!({"steps":[
+            {"id":"image","tool":"momo_find","args":{"query":"이미지","kinds":["tool"]}},
+            {"id":"sound","tool":"momo_find","args":{"query":"효과음","kinds":["tool"]}}
+        ],"select":["image/tool/0","sound/tool/0"]});
+        let result = ctl.run("a", "momo_ptc", plan, Some(parent("media"))).await;
+        assert!(!result.is_error, "{backend}: {}", result.text);
+        let data: Value = serde_json::from_str(&result.text).unwrap();
+        for (id, query) in [("image", "이미지"), ("sound", "효과음")] {
+            let name = format!("momo_generate_{id}");
+            let rows = find_tools(&ctl, query).await;
+            let hit = &rows[0];
+            assert!(family.iter().any(|cap| cap["name"] == name));
+            assert_eq!(hit["name"], name);
+            assert_eq!(hit["read_only"], false);
+            assert_eq!(hit["status"], "ready");
+            assert_eq!(&data["selected"][format!("{id}/tool/0")], hit);
+            let exact = find_tools(&ctl, &name).await;
+            assert_eq!(rows, exact, "{backend}: {query}");
+            assert_eq!(find_tools(&ctl, &format!("{name}를")).await, exact);
+            assert_eq!(find_tools(&ctl, &format!("momo_{id}")).await, exact);
+            assert_eq!(find_tools(&ctl, &format!("momo {query}")).await, exact);
+            assert!(
+                exact[0]["call_hint"]
+                    .as_str()
+                    .unwrap()
+                    .contains("prompt: string")
+            );
+        }
+        ctl.host.port().close();
+    }
+}
+
+#[tokio::test]
 async fn find_expands_only_the_clear_tool_hit() {
     let dir = tempfile::tempdir().unwrap();
     let ctl = local_host(dir.path(), json!({}));
@@ -1649,8 +1697,13 @@ async fn find_expands_only_the_clear_tool_hit() {
 async fn find_limits_serialized_hints_without_growing_host_schemas() {
     let dir = tempfile::tempdir().unwrap();
     let ctl = local_host(dir.path(), json!({}));
+    assert_eq!(
+        find_tools(&ctl, "momo").await.len(),
+        super::super::Tool::ALL.len()
+    );
     for tool in super::super::Tool::ALL {
         let tools = find_tools(&ctl, tool.name()).await;
+        assert_eq!(tools.len(), 1, "{}", tool.name());
         let first = &tools[0];
         assert_eq!(first["name"], tool.name());
         assert_ne!(first["call_hint"], first["name"]);

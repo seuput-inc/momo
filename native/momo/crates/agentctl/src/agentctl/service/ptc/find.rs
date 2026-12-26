@@ -111,6 +111,22 @@ fn tool_rows(
         .filter(|cap| cap.kind == CapabilityKind::MomoTool)
         .collect();
     let query = query.to_ascii_lowercase();
+    let query = capabilities::identifier(&query);
+    // The shared "momo" word scores every host tool. A qualified lookup
+    // wants one name or a family, while "momo" still browses the catalog.
+    if let Some(subject) = query
+        .strip_prefix("momo_")
+        .or_else(|| query.strip_prefix("momo "))
+    {
+        if tools.iter().any(|cap| cap.name == query) {
+            tools.retain(|cap| cap.name == query);
+        } else if tools.iter().any(|cap| cap.name.starts_with(query)) {
+            tools.retain(|cap| cap.name.starts_with(query));
+        } else {
+            // Keep shorthand searches like momo_image useful without matching on "momo".
+            tools = capabilities::rank(&tools, subject);
+        }
+    }
     // An exact action may not occur in the short momo_app summary.
     if let Some((mut cap, action)) = app {
         let args = signature(&action.args);
@@ -131,12 +147,18 @@ fn tool_rows(
         }
     } else if let Some((first, rest)) = tools.split_first_mut() {
         // rank() places exact and substring hits ahead of description hits.
-        // Require a complete, unambiguous name component for a partial hit.
+        // A single media hit can also come from a translated term (e.g. 효과음).
+        // Other partial hits require a complete, unambiguous name component.
         let strong = first.name == query
+            || (rest.is_empty()
+                && matches!(
+                    Tool::from_name(&first.name),
+                    Some(Tool::GenerateImage | Tool::GenerateSound)
+                ))
             || (query.len() >= 4
                 && (first.name.split('_').any(|part| part == query)
-                    || first.name.strip_prefix("momo_") == Some(&query))
-                && !rest.iter().any(|c| c.name.contains(&query)));
+                    || first.name.strip_prefix("momo_") == Some(query))
+                && !rest.iter().any(|c| c.name.contains(query)));
         if strong && let Some(schema) = TOOLS.iter().find(|s| s.name == first.name) {
             expand(first, signature(&schema.input_schema), &schema.description);
         }

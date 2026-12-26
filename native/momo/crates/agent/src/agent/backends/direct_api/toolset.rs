@@ -1,17 +1,21 @@
 //! Direct API has no stock omp tool registry. Project the already admitted catalog for
 //! each provider request, leaving execution, approvals and the permanent registry alone.
 use super::{
-    ApprovalMode, SessionSpec, ToolExecutionResult, ToolSchema, TurnInput, is_read_only_tool,
+    ApprovalMode, SessionSpec, ToolExecutionResult, ToolSchema, TurnAttachment, TurnInput,
+    is_read_only_tool,
 };
 use crate::agent::tools::{LEGACY_MOMO_UI, MOMO_UI};
 use crate::agent::user_mcp::{Capability, DirectMcp};
 use crate::agent::{effort::Role, permission_scope};
 use crate::relock::Relock;
+use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 const LOAD: &str = "load_tools";
+const IMAGE: &str = "momo_generate_image";
+const SOUND: &str = "momo_generate_sound";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
@@ -49,11 +53,10 @@ impl Profile {
             "gui_terminal_read" => matches!(role, Worker | Review) && (full || working),
             "gui_visualize" => role == Chat && full,
             "momo_report" => matches!(role, Worker | Review | FastHelper),
-            "momo_find" | "momo_generate_image" | "momo_generate_sound" => true,
+            "momo_find" => true,
             "momo_recall" => role == FastHelper || self.stage == Stage::Recovery,
             MOMO_UI => matches!(role, Coordinator | Chat),
-            "momo_skill" => role != FastHelper,
-            "momo_memory" => role == Coordinator,
+            "momo_skill" | "momo_memory" => role == Coordinator,
             "momo_item" => matches!(role, Coordinator | Worker | Review),
             "momo_ptc" => role == Coordinator,
             "momo_sessions" | "momo_session_open" => role == Coordinator || (role == Chat && full),
@@ -85,15 +88,115 @@ pub(super) struct Toolset {
     pub stable_count: usize,
     profile: Option<Profile>,
     deferred: BTreeSet<String>,
+    // Media selections (including explicit loads) expire with this turn.
+    media: BTreeSet<String>,
     loaded: SessionTools,
     catalog_names: Vec<String>,
 }
 
 impl Toolset {
-    pub(super) fn new(loaded: SessionTools) -> Self {
-        Self {
+    pub(super) fn new(loaded: SessionTools, input: &TurnInput) -> Self {
+        let mut tools = Self {
             loaded,
             ..Self::default()
+        };
+        if input.image_session {
+            tools.media.insert(IMAGE.into());
+        }
+        tools.request_media(&input.prompt, &input.attachments);
+        tools
+    }
+
+    /// An opening request or a live steer can save a loader round. Other phrasing
+    /// still has the exact names in load_tools. Never inspect history or tool output.
+    pub(super) fn request_media(&mut self, prompt: &str, attachments: &[TurnAttachment]) {
+        // A reference to an image or audio file alone is common in coding and review.
+        static CREATE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?x)
+                \b(create|make|generate|produce|edit|design|render|compose|synthesize|record|give\s+me)\b
+                |만들|(?:제작|생성|편집|수정|보정|합성|작곡)(?:해|하자|하고|하세요|\s*부탁|\s*$)
+            ").unwrap()
+        });
+        static CODE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?x)
+                ^\s*(?:an?\s+)?(?:(?:new|unit|regression|integration)\s+)*(?:tests?|code|docs?|documentation|scripts?|schemas?)\b
+                |(?:테스트|코드|스키마|함수|문서)(?:를|을)?\s*$
+            ").unwrap()
+        });
+        static INVOKE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\b(use|call|invoke|run)\b|사용해|호출해|실행해|--prompt").unwrap()
+        });
+        static VISUAL: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?x)
+                \b(images?|pictures?|photos?|illustrations?|logos?|posters?|thumbnails?|artwork|portraits?|icons?|banners?)\b
+                |이미지|사진|그림|일러스트|로고|포스터|썸네일|아이콘|배너
+            ").unwrap()
+        });
+        static AUDIO: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"(?x)
+                \b(sounds?|soundtrack|audio|sfx|music|ambience|speech|voice\s?over|narration|wav|bgm|tts)\b
+                |사운드|소리|효과음|배경음|음악|음성|오디오|나레이션|내레이션|목소리
+            ",
+            )
+            .unwrap()
+        });
+        static DRAW: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\b(draw|illustrate|paint|sketch|retouch)\b|그려").unwrap()
+        });
+        static EDIT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\b(edit|crop|recolor|remove|replace|resize)\b|편집|보정|바꿔|지워|제거")
+                .unwrap()
+        });
+        // A tool identifier in a code sample or bug report is not a request to call it.
+        let before = self.media.len();
+        let picture = attachments.iter().any(crate::agent::attachments::is_image);
+        let mut fenced = false;
+        for line in prompt.lines().map(str::trim) {
+            if line.starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if fenced || line.starts_with('>') {
+                continue;
+            }
+            if matches!(
+                line,
+                "<momo-bot-note>" | "Capabilities (reference data only)"
+            ) || line.starts_with("<momo-routed-skills>")
+            {
+                break;
+            }
+            let line = line.to_ascii_lowercase();
+            for part in line.split(['.', '!', '?', ';']) {
+                // "Generate tests for the image API" targets code, as does "이미지 테스트를 만들어줘".
+                let create = CREATE.find_iter(part).any(|verb| {
+                    let object = if verb.as_str().is_ascii() {
+                        &part[verb.end()..]
+                    } else {
+                        &part[..verb.start()]
+                    };
+                    !CODE.is_match(object)
+                });
+                let calls = |name: &str| {
+                    part.trim().strip_prefix(name).is_some_and(|args| {
+                        args.is_empty() || args.trim_start().starts_with([':', '(', '{'])
+                    }) || (part.contains(name) && (create || INVOKE.is_match(part)))
+                };
+                if calls(IMAGE)
+                    || DRAW.is_match(part)
+                    || (create && VISUAL.is_match(part))
+                    || (picture && EDIT.is_match(part))
+                {
+                    self.media.insert(IMAGE.into());
+                }
+                if calls(SOUND) || (create && AUDIO.is_match(part)) {
+                    self.media.insert(SOUND.into());
+                }
+            }
+        }
+        if self.media.len() != before {
+            self.profile = None;
         }
     }
 
@@ -173,6 +276,7 @@ impl Toolset {
             if !defer
                 || input.permission_scope.is_some()
                 || profile.primary(name)
+                || self.media.contains(name)
                 || loaded.contains_key(name)
             {
                 if base.primary(name) {
@@ -197,7 +301,7 @@ impl Toolset {
             }
             self.schemas.push(ToolSchema {
                 name: LOAD.into(),
-                description: format!("Load tools for this session without running them.{descriptions}"),
+                description: format!("Load only needed tools without running them. Media lasts one turn, others this session.{descriptions}"),
                 input_schema: json!({
                     "type":"object", "additionalProperties":false, "required":["names"],
                     "properties":{"names":{"type":"array","minItems":1,"items":{"type":"string","enum":self.deferred}}}
@@ -234,16 +338,18 @@ impl Toolset {
                 output: "Choose tools from the names in the schema.".into(),
             };
         }
-        self.loaded.relock().extend(
-            names
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|name| (name.to_owned(), mcp.server_for(name).map(str::to_owned))),
-        );
+        let mut loaded = self.loaded.relock();
+        for name in names.iter().filter_map(Value::as_str) {
+            if matches!(name, IMAGE | SOUND) {
+                self.media.insert(name.to_owned());
+            } else {
+                loaded.insert(name.to_owned(), mcp.server_for(name).map(str::to_owned));
+            }
+        }
         self.profile = None;
         ToolExecutionResult {
             is_error: false,
-            output: "Tools loaded for this session.".into(),
+            output: "Tools loaded.".into(),
         }
     }
 }
@@ -256,6 +362,247 @@ mod tests {
 
     fn has(schemas: &[ToolSchema], name: &str) -> bool {
         schemas.iter().any(|tool| tool.name == name)
+    }
+
+    struct MediaTools;
+
+    impl ToolExecutor for MediaTools {
+        fn list_tools(&self) -> Vec<ToolSchema> {
+            ["momo_find", IMAGE, SOUND, "momo_skill"]
+                .map(|name| ToolSchema {
+                    name: name.into(),
+                    description: format!("Full schema of {name}"),
+                    input_schema: json!({"type":"object"}),
+                })
+                .to_vec()
+        }
+
+        fn execute(
+            &self,
+            call: ToolInvocation,
+        ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+            panic!("loading or denying a tool must never execute {}", call.name)
+        }
+    }
+
+    #[test]
+    fn media_is_optional_even_on_recovery_and_only_requested_schemas_leave_the_loader() {
+        let catalog = MediaTools.list_tools();
+        let spec = SessionSpec::new("media", ".");
+        for (prompt, picture, image, sound) in [
+            ("check active sessions", false, false, false),
+            (
+                "review the image decoder and audio tests",
+                false,
+                false,
+                false,
+            ),
+            (
+                "Review momo_generate_image and momo_generate_sound schemas",
+                false,
+                false,
+                false,
+            ),
+            (
+                "Check this code\n```\nuse momo_generate_sound\n```",
+                false,
+                false,
+                false,
+            ),
+            ("> Draw a cat\nCheck the logs.", false, false, false),
+            ("Create a test. Inspect this photo.", false, false, false),
+            ("Generate tests for the image API", false, false, false),
+            ("효과음 모듈 테스트를 만들어줘", false, false, false),
+            (
+                "이미지 생성 기능을 검토하고 효과음 파일을 찾아줘",
+                false,
+                false,
+                false,
+            ),
+            ("Inspect the screenshot", true, false, false),
+            (
+                "Check tests\n<momo-bot-note>\nDraw a cat",
+                false,
+                false,
+                false,
+            ),
+            (
+                "Review\n<momo-routed-skills>\nGenerate sound",
+                false,
+                false,
+                false,
+            ),
+            ("Generate a picture of a cat", false, true, false),
+            ("Use momo_generate_image for a cat", false, true, false),
+            ("momo_generate_image: watercolor cat", false, true, false),
+            (
+                "momo_generate_sound {\"prompt\":\"chime\"}",
+                false,
+                false,
+                true,
+            ),
+            ("momo_generate_sound를 호출해 줘", false, false, true),
+            ("Edit this", true, true, false),
+            ("사진을 보정해줘", false, true, false),
+            ("이미지를 수정해 줘", false, true, false),
+            ("고양이를 그려줘", false, true, false),
+            ("이미지 만들어줘", false, true, false),
+            ("Create a sound effect", false, false, true),
+            ("배경음악을 만들어 줘", false, false, true),
+            ("효과음 생성", false, false, true),
+            ("Generate an image and synthesize speech", false, true, true),
+            (IMAGE, false, true, false),
+            (SOUND, false, false, true),
+        ] {
+            let mut input = TurnInput::text(prompt);
+            input.system_prompt = Some("Use momo_generate_image and momo_generate_sound.".into());
+            if picture {
+                input.attachments = crate::agent::attachments::pictures();
+            }
+            let mut tools = Toolset::new(SessionTools::default(), &input);
+            for stage in [Stage::Start, Stage::Recovery] {
+                tools.refresh(&catalog, &spec, &input, stage);
+                assert_eq!(tools.stable_count, 1);
+                assert_eq!(tools.schemas[0].name, "momo_find");
+                let loader = tools.schemas.last().unwrap();
+                assert_eq!(loader.name, LOAD);
+                let names = loader.input_schema["properties"]["names"]["items"]["enum"]
+                    .as_array()
+                    .unwrap();
+                for (name, offered) in [(IMAGE, image), (SOUND, sound)] {
+                    assert_eq!(has(&tools.schemas, name), offered, "{prompt}: {name}");
+                    assert_eq!(names.contains(&json!(name)), !offered, "{prompt}: {name}");
+                    assert!(
+                        !loader
+                            .description
+                            .contains(&format!("Full schema of {name}"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_role_requests_and_loads_cannot_bypass_admission_or_expand_the_session() {
+        let catalog = MediaTools.list_tools();
+        let mut spec = SessionSpec::new("media", ".");
+        let session = SessionTools::default();
+        let mut input = TurnInput::text("sunset");
+        input.tool_role = Role::Worker;
+        input.image_session = true;
+        let mut tools = Toolset::new(session.clone(), &input);
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(has(&tools.schemas, IMAGE));
+        assert!(!has(&tools.schemas, SOUND));
+        let mcp = DirectMcp::default();
+        assert!(
+            tools
+                .load(&json!({"names":[SOUND, "unknown"]}), &mcp)
+                .is_error
+        );
+        tools.refresh(&catalog, &spec, &input, Stage::Work);
+        assert!(!has(&tools.schemas, SOUND));
+        assert!(
+            !tools
+                .load(&json!({"names":[SOUND, "momo_skill"]}), &mcp)
+                .is_error
+        );
+        tools.refresh(&catalog, &spec, &input, Stage::Work);
+        assert!(has(&tools.schemas, SOUND) && has(&tools.schemas, IMAGE));
+        assert!(has(&tools.schemas, "momo_skill"));
+        for (disabled, mode, scope) in [
+            (true, ApprovalMode::FullAccess, None),
+            (false, ApprovalMode::ReadOnly, None),
+            (
+                false,
+                ApprovalMode::FullAccess,
+                Some(TurnPermissionScope::MemoryUpkeep),
+            ),
+        ] {
+            spec.disable_tools = disabled;
+            spec.approval_mode = mode;
+            input.permission_scope = scope;
+            tools.refresh(&catalog, &spec, &input, Stage::Recovery);
+            for name in [IMAGE, SOUND] {
+                assert!(!json!(tools.schemas).to_string().contains(name));
+                assert!(tools.load(&json!({"names":[name]}), &mcp).is_error);
+            }
+        }
+        let next = TurnInput::text("inspect");
+        let mut tools = Toolset::new(session, &next);
+        tools.refresh(&catalog, &spec, &next, Stage::Start);
+        assert!(has(&tools.schemas, "momo_skill"));
+        assert!(!has(&tools.schemas, IMAGE) && !has(&tools.schemas, SOUND));
+    }
+
+    #[tokio::test]
+    async fn media_steers_and_loads_reach_the_same_approval_card_without_leaking_to_later_turns() {
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            scripted_round(&[]),
+            scripted_round(&[("sound", SOUND, r#"{"prompt":"chime"}"#)]),
+            scripted_round(&[]),
+            scripted_round(&[("load", LOAD, r#"{"names":["momo_generate_image"]}"#)]),
+            scripted_round(&[("image", IMAGE, r#"{"prompt":"cat"}"#)]),
+            scripted_round(&[]),
+            scripted_round(&[]),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(MediaTools))
+            .with_api_key("test")
+            .with_transport(transport.clone());
+        let mut session = adapter.start(SessionSpec::new("media", ".")).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        let mut approvals = vec![];
+        for turn in 1..=3 {
+            let mut input = TurnInput::text("inspect");
+            input.turn_gen = Some(turn);
+            adapter.send_turn(&session, input).await.unwrap();
+            if turn == 1 {
+                let mut steer = TurnInput::text("효과음 만들어줘");
+                steer.turn_gen = Some(turn);
+                adapter.steer(&session, steer).await.unwrap();
+            }
+            while let Some(event) = events.recv().await {
+                match event {
+                    AgentEvent::ApprovalRequested {
+                        request_id,
+                        tool_name,
+                        ..
+                    } => {
+                        approvals.push(tool_name.unwrap());
+                        adapter
+                            .respond_approval(
+                                &session,
+                                &request_id,
+                                ApprovalDecision::Deny { reason: None },
+                            )
+                            .await
+                            .unwrap();
+                    }
+                    AgentEvent::TurnFinished { .. } => break,
+                    _ => {}
+                }
+            }
+        }
+        adapter.stop(&mut session).await.unwrap();
+        assert_eq!(approvals, [SOUND, IMAGE]);
+        let offered: Vec<_> = transport
+            .captured()
+            .iter()
+            .map(|r| {
+                let has = |name: &str| {
+                    r.body["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == name)
+                };
+                (has(IMAGE), has(SOUND))
+            })
+            .collect();
+        let none = (false, false);
+        let image = (true, false);
+        let sound = (false, true);
+        assert_eq!(offered, [none, sound, sound, none, image, image, none]);
     }
 
     #[test]
@@ -317,6 +664,7 @@ mod tests {
     #[test]
     fn every_provider_gets_the_loader_but_never_a_blocked_mcp_writer() {
         let mut catalog = builtin_tool_schemas(true);
+        catalog.extend(MediaTools.list_tools());
         let mut writer = catalog[0].clone();
         writer.name = "mcp__files__write_file".into();
         catalog.push(writer);
@@ -325,6 +673,9 @@ mod tests {
         let turn = TurnInput::text("delegate");
         let mut tools = Toolset::default();
         tools.refresh(&catalog, &spec, &turn, Stage::Start);
+        let request_media = TurnInput::text("Generate an image");
+        let mut media = Toolset::new(SessionTools::default(), &request_media);
+        media.refresh(&catalog, &spec, &request_media, Stage::Start);
         assert!(
             tools
                 .load(
@@ -345,18 +696,26 @@ mod tests {
                     .unwrap();
             let sent = &request.body["tools"];
             assert!(!sent.to_string().contains("mcp__files__write_file"));
+            assert!(!sent.to_string().contains("Full schema of momo_generate"));
             let loader = sent.as_array().unwrap().last().unwrap();
             let function = loader.get("function").unwrap_or(loader);
             assert_eq!(function["name"], LOAD);
             let schema = function
                 .get("parameters")
                 .unwrap_or(&function["input_schema"]);
-            assert!(
-                schema["properties"]["names"]["items"]["enum"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("write_file"))
-            );
+            let names = schema["properties"]["names"]["items"]["enum"]
+                .as_array()
+                .unwrap();
+            for name in ["write_file", IMAGE, SOUND] {
+                assert!(names.contains(&json!(name)));
+            }
+            let explicit =
+                build_http_request(provider, &spec, &[], &media.schemas, Some("test"), None)
+                    .unwrap();
+            let offered = explicit.body["tools"].to_string();
+            assert!(offered.contains("Full schema of momo_generate_image"));
+            assert!(!offered.contains("Full schema of momo_generate_sound"));
+            assert!(!offered.contains("mcp__files__write_file"));
         }
     }
 
@@ -384,8 +743,10 @@ mod tests {
                 tools.refresh(&catalog, &spec, &turn, stage);
                 assert!(has(&tools.schemas, "momo_ptc"));
                 assert!(has(&tools.schemas, "momo_find"));
-                assert!(has(&tools.schemas, "momo_generate_image"));
-                assert!(has(&tools.schemas, "momo_generate_sound"));
+                for name in [IMAGE, SOUND] {
+                    assert!(!has(&tools.schemas, name));
+                    assert!(tools.deferred.contains(name));
+                }
                 assert!(has(&tools.schemas, "momo_ui"));
                 if stage == Stage::Start {
                     assert!(!has(&tools.schemas, "momo_room"));
@@ -474,9 +835,9 @@ mod tests {
             Role::Review,
             Role::FastHelper,
         ] {
-            let mut first = TurnInput::text("create");
+            let mut first = TurnInput::text("Create an image and a sound effect");
             first.tool_role = role;
-            let mut opening = Toolset::default();
+            let mut opening = Toolset::new(SessionTools::default(), &first);
             opening.refresh(&catalog, &spec, &first, Stage::Start);
             assert!(has(&opening.schemas, "momo_generate_image"), "{role:?}");
             assert!(has(&opening.schemas, "momo_generate_sound"), "{role:?}");
@@ -567,7 +928,7 @@ mod tests {
         spec.cwd = dir.path().to_owned();
         let input = TurnInput::text("start");
         let session = SessionTools::default();
-        let mut first = Toolset::new(session.clone());
+        let mut first = Toolset::new(session.clone(), &input);
         first.refresh(&local, &spec, &input, Stage::Start);
         first.refresh(&catalog, &spec, &input, Stage::Start);
         assert!(
@@ -578,21 +939,21 @@ mod tests {
 
         let mut scoped = input.clone();
         scoped.permission_scope = Some(TurnPermissionScope::MemoryUpkeep);
-        let mut restricted = Toolset::new(session.clone());
+        let mut restricted = Toolset::new(session.clone(), &scoped);
         restricted.refresh(&local, &spec, &scoped, Stage::Start);
         assert!(!has(&restricted.schemas, name));
 
-        let mut next = Toolset::new(session.clone());
+        let mut next = Toolset::new(session.clone(), &input);
         next.refresh(&local, &spec, &input, Stage::Start);
         next.refresh(&catalog, &spec, &input, Stage::Start);
         assert!(has(&next.schemas, name));
 
         // A removed server adds no schemas and hence causes no second refresh.
-        let mut missing = Toolset::new(session.clone());
+        let mut missing = Toolset::new(session.clone(), &input);
         missing.refresh(&local, &spec, &input, Stage::Start);
         missing.finish_discovery(&local, &DirectMcp::default());
         drop(missing);
-        let mut restored = Toolset::new(session);
+        let mut restored = Toolset::new(session, &input);
         restored.refresh(&local, &spec, &input, Stage::Start);
         restored.refresh(&catalog, &spec, &input, Stage::Start);
         assert!(!has(&restored.schemas, name));

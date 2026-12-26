@@ -35,7 +35,7 @@
     {
       "name": "momo_ptc",
       "label": "Momo plan",
-      "description": "Run a bounded plan. Use unique step ids, group adjacent independent reads, order comparisons and writes. Reference earlier results with {\"$from\":\"step/path\"} in args. Conditions accept {\"at\":\"step/path\",\"eq\":true} or {\"in\":\"step/ids\",\"value\":\"id\"}. Select paths like list/ids or check/mergeReady. Use a stable request_id for writes. Check status, ops and completedWrites. Retry only retryable steps. Never replay completed writes. No rollback.\nOne session per conditional open. For parallel workers call momo_session_open directly. Use momo_find, momo_skill (list, view, match, record_outcome), momo_recall and momo_memory (read only). For mcp {server,tool,arguments}, only explicitly read-only tools. Select untrusted step/output (\u22648 KiB) or pass it only to another read on that server.",
+      "description": "Use a bounded plan for dependent steps or large intermediate results.\nCall simple lookups directly. Use unique ids. Group adjacent independent reads. Order comparisons and writes. Use {\"$from\":\"step/path\"} in args, when {\"at\":\"step/path\",\"eq\":true} or {\"in\":\"step/ids\",\"value\":\"id\"}, select [\"list/ids\"]. Keep request_id stable for writes. Check status, ops and completedWrites. Retry only retryable steps. Never replay completed writes. No rollback.\nOne session per conditional open. Call momo_session_open directly for parallel workers. Limit momo_skill to list/view/match/record_outcome and momo_memory to read. For mcp {server,tool,arguments} require explicit read-only. Select untrusted step/output (\u22648 KiB) or pass only to another read on that server.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -636,7 +636,7 @@
     {
       "name": "momo_generate_image",
       "label": "Generate an image",
-      "description": "Generate or edit one image with the Image generation pool in Settings \u203a Orchestration. Give a prompt, optional aspect_ratio (16:9) or size (pixels such as 1536x1024, Gemini 1K/2K/4K, Imagen 1K/2K), local reference_images and a new output_path inside this workspace. Omit model unless the user named an exact model. Only paid accounts explicitly selected in the pool can be used for API billing. Returns the absolute path, dimensions, bytes, model and account ID.",
+      "description": "Generate or edit one image, photo or illustration via Settings \u203a Orchestration.\nOmit model unless the user named an exact model. API billing requires a paid account explicitly selected in the Image generation pool. Supply prompt, optional local reference_images, a new workspace output_path and aspect_ratio (16:9) or size (pixels like 1536x1024, Gemini 1K/2K/4K, Imagen 1K/2K). Returns absolute path, dimensions, bytes, model and account ID.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -684,7 +684,7 @@
     {
       "name": "momo_generate_sound",
       "label": "Generate sound",
-      "description": "Generate a WAV with OpenAI Sound for effects, ambience, music or speech.\nDescribe the sound or delivery in prompt. For speech add the exact transcript and optional voice_id. Use 0.1\u2013180 seconds in tenths (default 5). Optional output_path must be a new .wav in this workspace. Play the returned path inline with momo_ui Media(kind: \"audio\").",
+      "description": "Generate WAV audio with OpenAI Sound for effects, ambience, music or speech.\nDescribe sound or delivery in prompt. For speech add the exact transcript and optional voice_id. Use 0.1\u2013180 seconds in tenths (default 5). Optional output_path must be a new workspace .wav. Play the returned path inline with momo_ui Media(kind: \"audio\").",
       "parameters": {
         "type": "object",
         "properties": {
