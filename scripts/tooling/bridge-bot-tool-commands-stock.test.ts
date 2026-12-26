@@ -20,9 +20,12 @@ const planTool = CATALOG.hostTools.find(tool => tool.name === "momo_ptc");
 if (!planTool) throw new Error("Missing desktop plan tool");
 const soundTool = CATALOG.hostTools.find(tool => tool.name === "momo_generate_sound");
 if (!soundTool) throw new Error("Missing desktop sound tool");
+const roomTool = CATALOG.hostTools.find(tool => tool.name === "momo_room");
+if (!roomTool) throw new Error("Missing desktop room tool");
 const HOST_TOOLS = {
 	momo_ptc: { ...planTool, answer: "plan complete", mounted: true },
 	momo_generate_sound: { ...soundTool, answer: "clip saved", mounted: true },
+	momo_room: { ...roomTool, answer: "group updated", mounted: true },
 	momo_item: {
 		description: "Track the bot's work items",
 		parameters: tool({ action: { type: "string" }, title: { type: "string" } }),
@@ -59,11 +62,14 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		const windows = String.raw`C:\Users\admin\Desktop\github\momo`;
 		const plan = { steps: [{ id: "list", tool: "momo_sessions", args: {} }], select: ["list/ids"] };
 		const planCommand = `momo_ptc --json '${JSON.stringify(plan)}'`;
+		const createRoom = { action: "create", name: "Crew", members: ["Sol@Desk"], leader: "Sol@Desk" };
 		const steps: Array<{ name?: string; args: Record<string, unknown>; runs: boolean }> = [
 			{ args: { command: planCommand }, runs: true },
 			{ args: { command: `${planCommand} && echo x > ${join(outside, "plan.md")}` }, runs: false },
 			{ args: { command: "momo_item --action list" }, runs: true },
 			{ args: { command: 'momo_generate_sound --prompt "soft click" --seconds 0.5' }, runs: true },
+			{ args: { command: `momo_room --json '${JSON.stringify(createRoom)}'` }, runs: true },
+			{ args: { command: "momo_room --action invite --room Crew --bot Rex" }, runs: true },
 			{ args: { command: `momo_session_open --folder '${windows}' --message "Fix the bot guard"` }, runs: true },
 			{ args: { command: `momo_item --action add --title "A & B | C; D"`, timeout: 30 }, runs: true },
 			{ args: { command: "momo_item --action list && momo_session_open --folder /tmp/x --message hi" }, runs: true },
@@ -106,6 +112,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		expect(provider.bodies[0]).toContain("momo_item");
 		expect(provider.bodies[0]).toContain("momo_ptc");
 		expect(provider.bodies[0]).toContain("momo_generate_sound");
+		expect(provider.bodies[0]).toContain("momo_room");
 
 		const ended = new Map(
 			frames
@@ -124,6 +131,8 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 			{ tool: "momo_ptc", args: plan },
 			{ tool: "momo_item", args: { action: "list" } },
 			{ tool: "momo_generate_sound", args: { prompt: "soft click", seconds: 0.5 } },
+			{ tool: "momo_room", args: createRoom },
+			{ tool: "momo_room", args: { action: "invite", room: "Crew", bot: "Rex" } },
 			{ tool: "momo_session_open", args: { folder: windows, message: "Fix the bot guard" } },
 			{ tool: "momo_item", args: { action: "add", title: "A & B | C; D" } },
 			{ tool: "momo_item", args: { action: "list" } },

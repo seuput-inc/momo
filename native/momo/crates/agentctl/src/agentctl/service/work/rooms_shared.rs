@@ -13,6 +13,7 @@
 //! [`room_home`]: AgentControl::room_home
 
 use std::hash::{Hash, Hasher};
+use std::sync::MutexGuard;
 
 use serde_json::{Value, json};
 
@@ -22,7 +23,7 @@ use super::room_model::{NOT_SET, ROOM_MODEL};
 use super::room_ui::RoomUi;
 use super::rooms::{GONE, Member, owner_post, refuse};
 use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::rooms::RoomRecord;
+use crate::agentctl::journal::rooms::{RoomRecord, Rooms};
 
 /// The owner's changes to a group (`BotsRequest`), on this computer or on the one that owns it.
 const ACTIONS: [&str; 7] = [
@@ -166,7 +167,7 @@ pub(super) fn localize(feed: &mut Value, device: &str) {
     }
 }
 
-fn members_of(room: &Value) -> impl Iterator<Item = &str> {
+pub(super) fn members_of(room: &Value) -> impl Iterator<Item = &str> {
     let members = room["members"].as_array().into_iter().flatten();
     members.filter_map(Value::as_str)
 }
@@ -253,36 +254,52 @@ impl AgentControl {
     /// group, on any computer, holds one that is new to it. Those it has already are let be, also when an older Momo
     /// put one in two groups.
     pub(super) fn free_for(&self, at: Option<&str>, id: &str, members: &[String]) -> R<()> {
-        let kept: Vec<String> = match at {
-            None => {
-                let rooms = self.rooms();
-                let own = rooms.all().iter().find(|room| room.id == id);
-                own.map(|room| room.members.clone()).unwrap_or_default()
-            }
-            Some(device) => {
-                let across = self.across();
-                let room = across.copies.room(device, id);
-                room.map(|room| members_of(room).map(str::to_owned).collect())
-                    .unwrap_or_default()
-            }
-        };
-        for bot in members.iter().filter(|bot| !kept.contains(bot)) {
-            let here = {
-                let rooms = self.rooms();
-                let mut others = rooms.all().iter();
-                let held = others
-                    .find(|room| (at.is_some() || room.id != id) && room.members.contains(bot));
-                held.map(|room| room.name.clone())
-            };
-            let held = here.map(|name| format!("\"{name}\"")).or_else(|| {
-                let across = self.across();
-                across.copies.rooms().find_map(|(device, host, room)| {
-                    let other = at != Some(device) || room["id"] != id;
-                    (other && members_of(room).any(|member| member == bot))
-                        .then(|| format!("\"{}\" on {host}", room["name"].as_str().unwrap_or("")))
+        self.rooms_for(at, id, members).map(drop)
+    }
+
+    /// Hold the local journal from the last membership check through the write. Two concurrent
+    /// invitations to different groups cannot both take the same bot. Never nest the copies lock.
+    pub(super) fn rooms_for(
+        &self,
+        at: Option<&str>,
+        id: &str,
+        members: &[String],
+    ) -> R<MutexGuard<'_, Rooms>> {
+        let away: Vec<_> = {
+            let across = self.across();
+            let kept = at.and_then(|device| across.copies.room(device, id));
+            members
+                .iter()
+                .filter(|bot| {
+                    !kept.is_some_and(|room| members_of(room).any(|member| member == *bot))
                 })
-            });
+                .map(|bot| {
+                    let held = across.copies.rooms().find_map(|(device, host, room)| {
+                        let other = at != Some(device) || room["id"] != id;
+                        (other && members_of(room).any(|member| member == bot)).then(|| {
+                            format!("\"{}\" on {host}", room["name"].as_str().unwrap_or(""))
+                        })
+                    });
+                    (bot, held)
+                })
+                .collect()
+        };
+        let rooms = self.rooms();
+        let own = rooms
+            .all()
+            .iter()
+            .find(|room| at.is_none() && room.id == id);
+        for (bot, remote) in away {
+            if own.is_some_and(|room| room.members.contains(bot)) {
+                continue;
+            }
+            let here = rooms
+                .all()
+                .iter()
+                .find(|room| (at.is_some() || room.id != id) && room.members.contains(bot));
+            let held = here.map(|room| format!("\"{}\"", room.name)).or(remote);
             if let Some(group) = held {
+                drop(rooms);
                 let own = self.bots().find(bot).map(|bot| bot.name.clone());
                 let name = own.or_else(|| Some(self.across().copies.named(bot)?.1));
                 return refuse(
@@ -294,7 +311,7 @@ impl AgentControl {
                 );
             }
         }
-        Ok(())
+        Ok(rooms)
     }
 
     /// The owner's change to a group, on the computer that owns it (`device`; absent or null: this one, and for a new
@@ -342,7 +359,7 @@ impl AgentControl {
     }
 
     /// The change `request` to a group of the host `device`, made there: its answer, which names the group.
-    async fn room_command_on(&self, device: &str, mut request: Value) -> R<Value> {
+    pub(super) async fn room_command_on(&self, device: &str, mut request: Value) -> R<Value> {
         let host = {
             let across = self.across();
             let copy = across.copies.host(device);

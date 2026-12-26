@@ -107,6 +107,24 @@ it("keeps the bot section in sync with the native sidecar fixtures", () => {
 	expect(other.startsWith(`${common}\n\nYou are the bot "Ben"`)).toBe(true);
 });
 
+it("keeps group actions and arguments aligned across the bot prompt, guide and desktop schemas", () => {
+	const tool = desktop.hostTools.find(tool => tool.name === "momo_room");
+	const args = desktop.arguments.momo_room.properties;
+	const schema = tool?.parameters.properties;
+	expect(schema?.action?.enum).toEqual(["list", "read", "post", "create", "invite"]);
+	expect(schema?.action).toEqual(args.action);
+	expect(Object.keys(schema ?? {}).sort()).toEqual(Object.keys(args).sort());
+	expect(schema?.name?.maxLength).toBe(args.name.maxLength);
+	expect(schema?.members?.maxItems).toBe(args.members.maxItems);
+	const guideText = guide("bots").split("## `momo_room`")[1];
+	for (const text of [cases.withSoul, tool?.description, guideText]) {
+		for (const word of ["create", "members", "leader", "invite", "room", "bot", "name@device"]) {
+			expect(text).toContain(word);
+		}
+		expect(text).not.toMatch(/a2ui/i);
+	}
+});
+
 it("guides owner corrections and protects manual memory in both the bot prompt and tool help", () => {
 	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
 	const help = desktop.hostTools.find(tool => tool.name === "momo_memory")?.description;

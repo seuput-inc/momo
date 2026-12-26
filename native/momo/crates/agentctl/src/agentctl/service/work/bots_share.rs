@@ -643,6 +643,20 @@ impl Copies {
         })
     }
 
+    /// Groups whose localized roster identifies this computer's bot, even before its first question.
+    pub(super) fn rooms_of<'a>(
+        &'a self,
+        bot: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a Value)> {
+        self.rooms().filter(move |(_, _, room)| {
+            room["roster"].as_array().is_some_and(|roster| {
+                roster
+                    .iter()
+                    .any(|member| member["id"] == bot && member.get("device").is_none())
+            })
+        })
+    }
+
     /// The group `id` of the host `device`.
     pub fn room(&self, device: &str, id: &str) -> Option<&Value> {
         let rooms = self.host(device)?.rooms.as_ref()?;
@@ -686,22 +700,26 @@ impl Copies {
         })
     }
 
+    pub(super) fn bot_rows(&self) -> impl Iterator<Item = (&str, &HostCopy, &Value)> {
+        self.hosts.iter().flat_map(|(device, copy)| {
+            copy.rows
+                .bots
+                .iter()
+                .map(move |(_, bot)| (device.as_str(), copy, bot))
+        })
+    }
+
     /// A paired host's bot by its id, else its name (any case): its host and its row.
     pub fn bot(&self, key: &str) -> Option<(String, Value)> {
-        let rows = || {
-            self.hosts
-                .iter()
-                .flat_map(|(device, copy)| copy.rows.bots.iter().map(move |(_, bot)| (device, bot)))
-        };
         let named = |bot: &Value| {
             bot.get("name")
                 .and_then(Value::as_str)
                 .is_some_and(|name| name.to_lowercase() == key.to_lowercase())
         };
-        rows()
-            .find(|(_, bot)| bot.get("id").and_then(Value::as_str) == Some(key))
-            .or_else(|| rows().find(|(_, bot)| named(bot)))
-            .map(|(device, bot)| (device.clone(), bot.clone()))
+        self.bot_rows()
+            .find(|(_, _, bot)| bot.get("id").and_then(Value::as_str) == Some(key))
+            .or_else(|| self.bot_rows().find(|(_, _, bot)| named(bot)))
+            .map(|(device, _, bot)| (device.to_owned(), bot.clone()))
     }
 
     /// Every paired host whose copy holds a bot named `name` (any case), with the name that host goes by.

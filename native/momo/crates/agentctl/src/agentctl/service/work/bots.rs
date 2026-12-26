@@ -49,6 +49,14 @@ pub(super) enum BotView {
     Peer,
 }
 
+/// Only an explicit confirmation survives session management being switched off during a peer call.
+#[derive(PartialEq)]
+pub(super) enum BotConsent {
+    Managed,
+    Confirmed,
+    Declined,
+}
+
 /// The longest bot name.
 pub(super) const NAME_MAX: usize = 80;
 /// What a bot chat's omp is given to take its context.
@@ -1600,6 +1608,42 @@ impl AgentControl {
 
     // ---- the tool and the owner's requests ---------------------------------------------------------------------------
 
+    /// Bot and group creation and invitations share the session management switch and the owner's card.
+    pub(super) async fn confirm_bot_change(
+        &self,
+        caller: &ControlTab,
+        title: &str,
+        message: &str,
+        details: &[(&str, &str)],
+    ) -> R<BotConsent> {
+        let state = self.host.state();
+        if state.manage_enabled {
+            return Ok(BotConsent::Managed);
+        }
+        let mut params = details.to_vec();
+        params.push((
+            "caller",
+            if caller.title.is_empty() {
+                "—"
+            } else {
+                &caller.title
+            },
+        ));
+        let confirmed = self
+            .host
+            .confirm(
+                &caller.tab_id,
+                &state.text(title, &[]),
+                &state.text(message, &params),
+            )
+            .await?;
+        Ok(if confirmed {
+            BotConsent::Confirmed
+        } else {
+            BotConsent::Declined
+        })
+    }
+
     /// `momo_bot`.
     pub async fn bot_tool(
         &self,
@@ -1657,35 +1701,15 @@ impl AgentControl {
             }
             "create" => {
                 let name = args.name.as_deref().unwrap_or("").trim().to_owned();
-                if !self.host.state().manage_enabled {
-                    let state = self.host.state();
-                    let approved = self
-                        .host
-                        .confirm(
-                            &caller.tab_id,
-                            &state.text("botTitle", &[]),
-                            &state.text(
-                                "botMessage",
-                                &[
-                                    (
-                                        "caller",
-                                        if caller.title.is_empty() {
-                                            "—"
-                                        } else {
-                                            caller.title.as_str()
-                                        },
-                                    ),
-                                    ("name", &name),
-                                ],
-                            ),
-                        )
-                        .await?;
-                    if !approved {
-                        return Ok(
-                            "The user declined the bot. Do not ask again unless they tell you to."
-                                .to_owned(),
-                        );
-                    }
+                if self
+                    .confirm_bot_change(caller, "botTitle", "botMessage", &[("name", &name)])
+                    .await?
+                    == BotConsent::Declined
+                {
+                    return Ok(
+                        "The user declined the bot. Do not ask again unless they tell you to."
+                            .to_owned(),
+                    );
                 }
                 let bot = self.create_bot(&name, args.folder.as_deref(), args.model.as_deref())?;
                 Ok(format!(
@@ -2545,7 +2569,8 @@ impl AgentControl {
 
     /// A paired device's change to one of this computer's bots (`host.bots.command`): what the owner does on the bot
     /// page, apart from the first access choice of a legacy bot and diagnostics; a change to one of its groups
-    /// (`room_from`); and its own group's question to one of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this
+    /// (`room_from`), a membership check or invitation (`roomCanJoin`, `roomInvite`) and its own group's
+    /// question to one of them (`roomAsk`, `roomAskState`, `roomAskStop`). Answers this
     /// computer's copy, or the payload asked for (`direct_bot_answer`). A session handed over (`handTo`) is one of this
     /// computer's.
     pub async fn bots_from(
@@ -2561,6 +2586,8 @@ impl AgentControl {
             .unwrap_or("")
             .to_owned();
         match action.as_str() {
+            "roomCanJoin" => return self.room_can_join(&request, device, device_name),
+            "roomInvite" => return self.room_invite_from(&request, device, device_name).await,
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
             "roomFile" => return self.room_file_here(&request, device, device_name).await,
             "roomAskState" => return self.room_ask_state(&request, device).await,

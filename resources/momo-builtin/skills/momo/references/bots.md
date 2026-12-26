@@ -63,7 +63,7 @@ Use `momo_ui` to show a chart, form or comparison in chat. Describe the result t
 
 ## `momo_room` (a bot's chat only)
 
-The owner puts bots together in groups. Each group asks you in its own chat, separate from your home chat, with the post, the members and the posts you have not read. The owner's `@Name` asks that member and `@all` asks everyone. Without a mention, the group's reply mode asks everyone, nobody or the leader. If a member hands off to nobody, the leader gets the reply automatically. The leader's reply without a mention goes to the owner.
+Each group asks you in its own chat, separate from your home chat, with the post, the members and the posts you have not read. The owner's `@Name` asks that member and `@all` asks everyone. Without a mention, the group's reply mode asks everyone, nobody or the leader. If a member hands off to nobody, the leader gets the reply automatically. The leader's reply without a mention goes to the owner.
 
 **Keep the owner's answer and a task for another bot in separate messages.** The owner sees the full answer. Momo folds messages between bots.
 
@@ -73,6 +73,12 @@ The owner puts bots together in groups. Each group asks you in its own chat, sep
 
 ### Actions
 
+- `create` — give a unique `name` of 1–80 characters. Optionally supply a `members` array and a `leader` from the group. You join automatically and lead by default. For example, `{"action":"create","name":"Launch","members":["Ada","Sol@Desk"],"leader":"Ada"}`.
+- `invite` — add one `bot` to a `room` you belong to. Use its id or group name. For example, `{"action":"invite","room":"Launch","bot":"Rex"}`. Inviting an existing member again changes nothing. For a group on a paired computer, that computer checks your membership and saves the invitation.
 - `post` — `room` (id or group name), `text`. You can also post later or from another chat. The leader gets the last post when the turn ends if it asks nobody, or immediately outside a turn. A post from another group's chat asks nobody.
 - `read` — `room`, `limit` (newest posts, default 20).
 - `list` — your groups.
+
+Use bot ids or names. Use `name@device` to choose a paired computer. It must be connected and the bot must accept messages from the inviting computer and the computer that hosts the group. Each bot belongs to at most one group. A group holds up to 32 bots, including you. New members can receive earlier posts.
+
+When agent session management is off, Momo asks the owner to confirm creation or an invitation. Respect a refusal. Only the owner can remove members, change access, change an existing group's leader or delete a group.

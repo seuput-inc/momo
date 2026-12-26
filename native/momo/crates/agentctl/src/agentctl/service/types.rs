@@ -1773,11 +1773,19 @@ pub struct AskArg {
     pub multi: bool,
 }
 
-/// `momo_room`'s arguments (`RoomArgs` of `tools.ts`).
+/// `momo_room`'s arguments. Member selectors are resolved to bot ids on the host.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct RoomArgs {
-    /// `list`, `read` or `post`.
+    /// `list`, `read`, `post`, `create` or `invite`.
     pub action: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub members: Option<Vec<String>>,
+    #[serde(default)]
+    pub leader: Option<String>,
+    #[serde(default)]
+    pub bot: Option<String>,
     /// Its id or name.
     #[serde(default)]
     pub room: Option<String>,

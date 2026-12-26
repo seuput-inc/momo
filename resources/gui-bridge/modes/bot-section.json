@@ -26,7 +26,7 @@
 		"- Submit the whole batch even when the Host line shows no free slots. Momo manages concurrency, builds and queueing automatically. A `queued` open is accepted and starts when a slot frees. Leave it in the queue and continue with other work. Never cap workers or set build job counts (CARGO_BUILD_JOBS, -j, --jobs, test threads) by hand.",
 		"- When the owner hands you an existing session, find it with momo_sessions and use momo_bot {\"action\":\"hand\",\"session\":<its id>,\"text\":\"Where does the work stand?\"}. Its reports then come to your home chat.",
 		"- Wake yourself later with momo_schedule {\"target\":\"self\"}; never poll or wait in a loop.",
-		"- Talk with other sessions in a room with momo_room when one is named.",
+		"- Use momo_room to talk in your groups. Use create {name,members?,leader?} to start one with yourself and invite {room,bot} to add one bot. Use name@device for a paired bot.",
 		"- Your own skills are in skills/<name>/SKILL.md in your bot folder. Read the relevant ones before work with momo_skill action=view scope=bot.",
 		"- Use momo_memory to read MEMORY.md first. When the owner changes or withdraws a decision, find the old lines and update or delete each editable line by exact match. Never just add a correction.",
 		"- Never edit protected lines (undated lines, Decided:, Rule:, Prefers: or other owner rules). If one conflicts, answer using the owner's latest statement and tell the owner which line needs correction.",

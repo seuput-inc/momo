@@ -357,6 +357,10 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
         ("momo_recall", json!({"query":"cache"})),
         ("momo_skill", json!({"action":"list"})),
         (
+            "momo_room",
+            json!({"action":"create","name":"Crew","members":["Sol"]}),
+        ),
+        (
             "momo_generate_image",
             json!({"prompt":"test","output_path":"../escape.png"}),
         ),
@@ -400,7 +404,13 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
             .unwrap();
         assert_eq!(json!(mcp)["inputSchema"], public["parameters"]);
         let media = matches!(name, "momo_generate_image" | "momo_generate_sound");
-        if !media {
+        if name == "momo_room" {
+            assert_eq!(
+                schema.input_schema["properties"]["action"],
+                TOOLS["arguments"][name]["properties"]["action"]
+            );
+            assert!(!schema.input_schema.to_string().contains("x-trim"));
+        } else if !media {
             assert_eq!(schema.input_schema, TOOLS["arguments"][name]);
         }
         let call = serde_json::from_value(
@@ -408,7 +418,13 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
         )
         .unwrap();
         let answer = control.native_tool(&tab, lane, session, &call).await;
-        if media {
+        if name == "momo_room" {
+            assert!(
+                answer.is_error && answer.text.contains("bot's chat"),
+                "{}",
+                answer.text
+            );
+        } else if media {
             assert!(
                 answer.is_error && answer.text.contains("working folder"),
                 "{}",
