@@ -533,17 +533,19 @@ impl AgentControl {
             artifacts: Mutex::new(paired_artifacts::Ledger::new(files.items.as_deref())),
             items_feed: Default::default(),
             item_delivery: Default::default(),
-            rooms: Mutex::new(Rooms::new(
+            rooms: Mutex::new(Rooms::at(
                 files
                     .items
                     .as_ref()
                     .map(|items| items.with_file_name("rooms.json")),
+                clock(),
             )),
             across: Mutex::new(work::bots_share::Across::started(
                 files
                     .items
                     .as_ref()
                     .map(|items| items.with_file_name("bots-remote.json")),
+                clock.clone(),
             )),
             replies: Mutex::new(ConnectorReplies::with_clock(
                 files
@@ -2213,6 +2215,7 @@ fn start(
     let (host_tools, gui_tools) = split_host_tools(params.host_tools, params.gui_tools);
     let _ = control.native_tools.set(host_tools);
     let _ = control.gui_tools.set(gui_tools);
+    let resume_rooms = params.runtime.is_some();
     if let Some(config) = params.runtime {
         let invalidate = || -> Box<dyn Fn() + Send + Sync> {
             let port = control.host.port().clone();
@@ -2225,7 +2228,11 @@ fn start(
         crate::agentctl::runtime::start(control.clone(), params.port, config);
     }
     let owner = Arc::downgrade(&control.0);
-    INSTANCES.relock().insert(params.port, control);
+    INSTANCES.relock().insert(params.port, control.clone());
+    if resume_rooms {
+        // Recover even when the layout has no open tab and no new post arrives.
+        control.schedule_rooms_settle();
+    }
     let id = params.port;
     tokio::spawn(async move {
         port.until_closed().await;
