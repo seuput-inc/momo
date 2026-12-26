@@ -1,6 +1,7 @@
 //! Bot groups and their rooms (Orca's bot groups, `BotGroupChat.tsx`, `BotGroupReplyPicker.tsx`,
 //! `BotGroupMembersDialog.tsx`, `shared/bots/bot-group.ts`, re-implemented; control-tools.md › Bots, items and rooms).
 //!
+//! - A bot chat can create a group and invite one member at a time (`membership`).
 //! - The owner makes a group of bots (`roomCreate {name, bots, replyMode?}`), changes any of these
 //!   (`roomUpdate {id, …}`) and deletes it (`roomDelete`): the bots and their chats stay. A bot is in one group at most.
 //! - The owner's post (`roomPost {id, text, messageId, attachments?}`; a repeat of one message id posts once; its files:
@@ -12,6 +13,8 @@
 //!   other forever. One that asks nobody goes to the group's leader, whose own goes to the owner alone.
 //! - A member's question to the owner on one of its items goes to the group's leader first (`room_reviews.rs`).
 //! - Stop (`roomStop {id, bot?}`) ends every ask still open, or that bot's.
+
+mod membership;
 
 use std::path::Path;
 
@@ -28,7 +31,9 @@ use super::room_reviews::review_words;
 use super::room_runs::{Said, asked_by, available_members, goes_on};
 use super::room_ui::RoomUi;
 use crate::agentctl::journal::bots::{BotRecord, specialty};
-use crate::agentctl::journal::rooms::{FILES_MAX, MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord};
+use crate::agentctl::journal::rooms::{
+    FILES_MAX, MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord, Rooms,
+};
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::rules::rooms::{leader, mentions, repliers};
 use crate::aimemory::value::iso;
@@ -234,6 +239,45 @@ pub(super) fn refuse<T>(code: &str, message: impl Into<String>) -> R<T> {
     })
 }
 
+fn group_name(name: &str) -> R<&str> {
+    let name = name.trim();
+    if name.chars().count() > NAME_MAX {
+        return fail(format!("A group's name is at most {NAME_MAX} characters."));
+    }
+    Ok(name)
+}
+
+fn check_name(rooms: &Rooms, name: &str, except: &str) -> R<()> {
+    if name.is_empty() {
+        return fail("A group needs a name.");
+    }
+    let key = name.to_lowercase();
+    if rooms
+        .all()
+        .iter()
+        .any(|room| room.id != except && room.name.to_lowercase() == key)
+    {
+        return refuse(
+            "room_name_taken",
+            format!("There is already a group named \"{name}\"."),
+        );
+    }
+    Ok(())
+}
+
+fn check_size(count: usize) -> R<()> {
+    if count == 0 {
+        return refuse("room_needs_bot", "A group needs at least one bot.");
+    }
+    if count > MEMBERS_MAX {
+        return refuse(
+            "room_full",
+            format!("A group holds up to {MEMBERS_MAX} bots."),
+        );
+    }
+    Ok(())
+}
+
 /// The reply mode the owner picked, checked against the group's members.
 fn mode_of(mode: Option<String>, members: &[String]) -> R<Option<String>> {
     let Some(mode) = mode else { return Ok(None) };
@@ -271,16 +315,31 @@ impl AgentControl {
                 members.push(id);
             }
         }
-        if members.is_empty() {
-            return refuse("room_needs_bot", "A group needs at least one bot.");
-        }
-        if members.len() > MEMBERS_MAX {
-            return refuse(
-                "room_full",
-                format!("A group holds up to {MEMBERS_MAX} bots."),
-            );
-        }
+        check_size(members.len())?;
         Ok(members)
+    }
+
+    /// The editor and the bot tool both create a group from resolved, distinct bot ids.
+    fn create_room(&self, name: String, members: Vec<String>, mode: Option<String>) -> R<String> {
+        check_size(members.len())?;
+        let reply_mode = mode_of(mode, &members)?.unwrap_or_else(|| format!("bot:{}", members[0]));
+        let made = new_id("room");
+        {
+            let mut rooms = self.rooms_for(None, "", &members)?;
+            check_name(&rooms, &name, "")?;
+            rooms.add(RoomRecord {
+                id: made.clone(),
+                name,
+                members,
+                reply_mode,
+                created_at: iso(self.now().max(0.0) as u64),
+                owner_seen: Some(0),
+                ..RoomRecord::default()
+            });
+        }
+        self.review_questions();
+        self.bots_changed();
+        Ok(made)
     }
 
     /// The owner's change to a group of this computer (`BotsRequest` `roomCreate`, `roomUpdate`, `roomDelete`,
@@ -299,64 +358,26 @@ impl AgentControl {
                 .map(str::to_owned)
         };
         let id = text("id").unwrap_or_default();
-        let name = text("name");
-        if let Some(name) = &name
-            && name.chars().count() > NAME_MAX
-        {
-            return fail(format!("A group's name is at most {NAME_MAX} characters."));
-        }
-        let taken = |name: &str, except: &str| {
-            self.rooms()
-                .all()
-                .iter()
-                .any(|room| room.id != except && room.name.to_lowercase() == name.to_lowercase())
-        };
+        let name = group_name(request["name"].as_str().unwrap_or_default())?;
+        let name = (!name.is_empty()).then(|| name.to_owned());
         match request.get("action").and_then(Value::as_str).unwrap_or("") {
             "roomCreate" => {
-                let Some(name) = name else {
-                    return fail("A group needs a name.");
-                };
-                if taken(&name, "") {
-                    return refuse(
-                        "room_name_taken",
-                        format!("There is already a group named \"{name}\"."),
-                    );
-                }
+                let name = name.unwrap_or_default();
+                check_name(&self.rooms(), &name, "")?;
                 let keys = request
                     .get("bots")
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
                 let members = self.room_members(&keys, &[])?;
-                self.free_for(None, "", &members)?;
-                // The first bot picked leads: it answers what the owner asks nobody by name.
-                let reply_mode = mode_of(text("replyMode"), &members)?
-                    .unwrap_or_else(|| format!("bot:{}", members[0]));
-                let made = new_id("room");
-                self.rooms().add(RoomRecord {
-                    id: made.clone(),
-                    name,
-                    members,
-                    reply_mode,
-                    created_at: iso(self.now().max(0.0) as u64),
-                    owner_seen: Some(0),
-                    ..RoomRecord::default()
-                });
-                self.review_questions();
-                self.bots_changed();
-                return Ok(Some(made));
+                return self.create_room(name, members, text("replyMode")).map(Some);
             }
             "roomUpdate" => {
                 let Some(room) = self.rooms().find(&id).cloned() else {
                     return refuse(GONE, "That group is gone.");
                 };
-                if let Some(name) = &name
-                    && taken(name, &room.id)
-                {
-                    return refuse(
-                        "room_name_taken",
-                        format!("There is already a group named \"{name}\"."),
-                    );
+                if let Some(name) = &name {
+                    check_name(&self.rooms(), name, &room.id)?;
                 }
                 let members = match request.get("bots").and_then(Value::as_array) {
                     Some(keys) => Some(self.room_members(keys, &room.members)?),
@@ -374,10 +395,12 @@ impl AgentControl {
                     self.stop_turns(&room, Some(bot)).await;
                 }
                 // Another change may have taken one of them during the stop.
-                if let Some(members) = &members {
-                    self.free_for(None, &room.id, members)?;
+                let mut rooms =
+                    self.rooms_for(None, &room.id, members.as_deref().unwrap_or_default())?;
+                if let Some(name) = &name {
+                    check_name(&rooms, name, &room.id)?;
                 }
-                self.rooms().change(&room.id, |record| {
+                rooms.change(&room.id, |record| {
                     if let Some(name) = name {
                         record.name = name;
                     }
@@ -391,6 +414,7 @@ impl AgentControl {
                         record.reply_mode = mode;
                     }
                 });
+                drop(rooms);
                 self.review_questions();
             }
             "roomDelete" => {
@@ -516,9 +540,9 @@ impl AgentControl {
         true
     }
 
-    /// `momo_room`: a bot's chat lists its groups, reads a room and posts in it. A paired host's chat this computer
-    /// holds is that bot's chat here (its copy names the folder); a group on a paired device that asked one of this
-    /// computer's bots (`roomAsk`) is listed too, and the bot's post to it goes back to that device.
+    /// `momo_room`: a bot's chat creates a group, invites members, lists its groups, reads and posts.
+    /// A paired host's chat this computer holds is that bot's chat here (its copy names the folder).
+    /// A reply to a paired group's question (`roomAsk`) goes back to that device.
     pub async fn room_tool(&self, caller: &ControlTab, args: RoomArgs) -> R<String> {
         let member = match caller.device.as_deref() {
             Some(device) => {
@@ -533,6 +557,9 @@ impl AgentControl {
         let Some(bot) = member else {
             return fail("momo_room works in a bot's chat");
         };
+        if matches!(args.action.as_str(), "create" | "invite") {
+            return self.room_membership(caller, &bot, &args).await;
+        }
         let rooms: Vec<RoomRecord> = self
             .rooms()
             .all()
@@ -540,20 +567,8 @@ impl AgentControl {
             .filter(|room| room.members.contains(&bot.id))
             .cloned()
             .collect();
-        let away: Vec<AskedRoom> = if bot.device.is_none() {
-            let asked = self.across().asked.clone();
-            asked
-                .into_iter()
-                .filter(|asked| asked.bot == bot.id)
-                .collect()
-        } else {
-            Vec::new()
-        };
         if args.action == "list" {
-            if rooms.is_empty() && away.is_empty() {
-                return Ok("You are in no group.".to_owned());
-            }
-            let lines: Vec<String> = rooms
+            let mut lines: Vec<String> = rooms
                 .iter()
                 .map(|room| {
                     let names: Vec<String> = self
@@ -574,13 +589,34 @@ impl AgentControl {
                         room.messages.len()
                     )
                 })
-                .chain(away.iter().map(|asked| {
-                    format!(
-                        "- {} (room {}): on {}; each question brings its posts",
-                        asked.name, asked.room, asked.device_name
-                    )
-                }))
                 .collect();
+            if bot.device.is_none() {
+                let across = self.across();
+                let mut away = |name: &str, id: &str, host: &str| {
+                    lines.push(format!(
+                        "- {name} (room {id}): on {host}. Each question brings its posts."
+                    ));
+                };
+                for (_, host, room) in across.copies.rooms_of(&bot.id) {
+                    if let (Some(name), Some(id)) = (room["name"].as_str(), room["id"].as_str()) {
+                        away(name, id, host);
+                    }
+                }
+                // Older peers only name their groups with a question. Listing a roster alone
+                // must not create a question or grant permission to post on another computer.
+                for asked in across.asked.iter().filter(|asked| asked.bot == bot.id) {
+                    if across
+                        .copies
+                        .host(&asked.device)
+                        .is_none_or(|host| host.rooms.is_none())
+                    {
+                        away(&asked.name, &asked.room, &asked.device_name);
+                    }
+                }
+            }
+            if lines.is_empty() {
+                return Ok("You are in no group.".to_owned());
+            }
             return Ok(lines.join("\n"));
         }
         let Some(key) = args
@@ -597,8 +633,16 @@ impl AgentControl {
             .find(|room| named(&room.id, &room.name))
             .cloned()
         else {
-            if let Some(asked) = away.iter().find(|asked| named(&asked.room, &asked.name)) {
-                return self.room_tool_away(&bot, caller, asked, &args).await;
+            let away = self
+                .across()
+                .asked
+                .iter()
+                .find(|asked| {
+                    bot.device.is_none() && asked.bot == bot.id && named(&asked.room, &asked.name)
+                })
+                .cloned();
+            if let Some(asked) = away {
+                return self.room_tool_away(&bot, caller, &asked, &args).await;
             }
             return fail(format!(
                 "You are in no group \"{key}\". momo_room {{\"action\":\"list\"}} lists yours."

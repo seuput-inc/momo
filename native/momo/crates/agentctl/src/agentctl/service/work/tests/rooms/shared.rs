@@ -98,6 +98,244 @@ fn names<const N: usize>(of: [(&str, Option<&str>); N]) -> Vec<(String, Option<S
         .to_vec()
 }
 
+#[tokio::test]
+async fn a_tool_created_group_with_a_paired_leader_reaches_both_feeds() {
+    let pair = Pair::new().await;
+    let (mini, desk) = (&pair.mini, &pair.desk);
+    let rex = mini.home("Rex").await;
+    let id = &desk.ids["Uma"];
+    mini.tool(
+        &rex,
+        json!({
+            "action":"create","name":"Crew","members":["Uma@Desk",id],"leader":"uma"
+        }),
+    )
+    .await;
+    let first = pair.seen().await;
+    assert_eq!(
+        roster(&first),
+        names([("Rex", Some("Mini")), ("Uma", None)])
+    );
+    assert_eq!(first["replyMode"], format!("bot:{id}"));
+    mini.tool(
+        &rex,
+        json!({"action":"invite","room":first["id"],"bot":"Sol"}),
+    )
+    .await;
+    let second = pair.seen().await;
+    assert_eq!(
+        roster(&second),
+        names([("Rex", Some("Mini")), ("Uma", None), ("Sol", Some("Mini"))])
+    );
+    assert_eq!(second["replyMode"], first["replyMode"]);
+    assert_eq!(
+        roster(&mini.control.rooms_view()[0]),
+        names([("Rex", None), ("Uma", Some("Desk")), ("Sol", None)])
+    );
+    assert!(desk.control.bot_named("Uma").unwrap().home.is_none());
+    assert!(desk.control.rooms().all().is_empty());
+}
+
+#[tokio::test]
+async fn a_member_invites_through_the_group_owner_without_replacing_its_roster() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex", "Uma"]).await;
+    let jim = pair.desk.control.create_bot("Jim", None, None).unwrap();
+    let home = pair.desk.home("Uma").await;
+    let group = pair.seen().await;
+    let invite = |bot: &str| json!({"action":"invite","room":group["id"],"bot":bot});
+    let (mini, desk) = (&pair.mini, &pair.desk);
+    let old_mode = mini.record().reply_mode;
+    // The caller has never received a group question. Authentication uses the paired roster.
+    assert!(desk.control.across().asked.is_empty());
+    let listed = desk.tool(&home, json!({"action":"list"})).await;
+    assert!(
+        listed.contains("Team") && listed.contains("on Mini"),
+        "{listed}"
+    );
+    desk.control
+        .bots()
+        .change(&jim.id, |bot| bot.all_paired = Some(false));
+    desk.room_error(&home, invite("Jim")).await;
+    desk.control
+        .bots()
+        .change(&jim.id, |bot| bot.reach = vec!["Mini".into()]);
+    desk.tool(&home, invite("Jim")).await;
+    // Repeat before the next feed. The owning computer already has Jim.
+    assert!(desk.tool(&home, invite("Jim")).await.contains("already"));
+    let sol = &mini.ids["Sol"];
+    mini.control
+        .bots()
+        .change(sol, |bot| bot.all_paired = Some(false));
+    desk.room_error(&home, invite("Sol@Mini")).await;
+    mini.control
+        .bots()
+        .change(sol, |bot| bot.reach = vec!["Desk".into()]);
+    desk.tool(&home, invite("Sol@Mini")).await;
+    assert_eq!(
+        mini.record().members,
+        [
+            mini.ids["Rex"].clone(),
+            desk.ids["Uma"].clone(),
+            jim.id,
+            sol.clone()
+        ]
+    );
+    assert_eq!(mini.record().reply_mode, old_mode);
+    assert!(desk.control.rooms().all().is_empty());
+    assert_eq!(
+        roster(&pair.seen().await),
+        names([
+            ("Rex", Some("Mini")),
+            ("Uma", None),
+            ("Jim", None),
+            ("Sol", Some("Mini"))
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_third_host_checks_both_the_inviter_and_the_group_host() {
+    let roots = [Scratch::new(), Scratch::new(), Scratch::new()];
+    let link = Link::default();
+    let mut mini = computer(&roots[0], &link, "Mini", &["Rex", "Sol"]).await;
+    let desk = computer(&roots[1], &link, "Desk", &["Uma"]).await;
+    let work = computer(&roots[2], &link, "Work", &["Sol"]).await;
+    mini.follows("Mini", "Desk", &desk).await;
+    mini.follows("Mini", "Work", &work).await;
+    mini.group(&["Rex", "Uma"]).await;
+    desk.follows("Desk", "Mini", &mini).await;
+    desk.follows("Desk", "Work", &work).await;
+    let home = desk.home("Uma").await;
+    let invite = |key: &str| json!({"action":"invite","room":"Team","bot":key});
+    let error = desk.room_error(&home, invite("Sol")).await;
+    assert!(error.contains("Several bots"), "{error}");
+    let id = &work.ids["Sol"];
+    for permitted in ["Mini", "Desk"] {
+        work.control.bots().change(id, |bot| {
+            bot.all_paired = Some(false);
+            bot.reach = vec![permitted.into()];
+        });
+        desk.room_error(&home, invite("Sol@Work")).await;
+        assert_eq!(mini.record().members.len(), 2);
+    }
+    work.control
+        .bots()
+        .change(id, |bot| bot.reach = vec!["Mini".into(), "Desk".into()]);
+    desk.tool(&home, invite("Sol@Work")).await;
+    assert_eq!(mini.record().members.last(), Some(id));
+}
+
+#[tokio::test]
+async fn a_stale_paired_roster_or_a_claimed_device_cannot_authorize_an_invite() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex", "Uma"]).await;
+    let home = pair.desk.home("Uma").await;
+    pair.follow().await;
+    let (mini, desk) = (&pair.mini, &pair.desk);
+    let request = json!({
+        "action":"roomInvite","id":mini.room,"name":"Team","actor":desk.ids["Uma"],
+        "bot":mini.ids["Sol"],"botName":"Sol","yours":true,"device":"Desk",
+    });
+    assert!(
+        mini.control
+            .bots_from(request, "Other", "Desk", None)
+            .await
+            .is_err()
+    );
+    let invite = json!({"action":"invite","room":"Team","bot":"Sol"});
+    desk.control
+        .bots()
+        .change(&desk.ids["Uma"], |bot| bot.all_paired = Some(false));
+    desk.room_error(&home, invite.clone()).await;
+    desk.control
+        .bots()
+        .change(&desk.ids["Uma"], |bot| bot.all_paired = Some(true));
+    mini.update(json!({"bots":["Rex"]})).await;
+    desk.room_error(&home, invite).await;
+    assert_eq!(mini.record().members, [mini.ids["Rex"].clone()]);
+    pair.follow().await;
+    assert_eq!(
+        desk.tool(&home, json!({"action":"list"})).await,
+        "You are in no group."
+    );
+}
+
+#[tokio::test]
+async fn group_tools_check_the_paired_bots_current_reach_even_with_a_stale_feed() {
+    let pair = Pair::new().await;
+    let (mini, desk) = (&pair.mini, &pair.desk);
+    let rex = mini.home("Rex").await;
+    let id = &desk.ids["Uma"];
+    let set_reach = |device: &str| {
+        desk.control
+            .bots()
+            .change(id, |bot| {
+                bot.all_paired = Some(false);
+                bot.reach = vec![device.to_owned()];
+            })
+            .unwrap();
+    };
+    // The feed still says all paired devices. Only the authenticated peer counts, never a supplied name or id.
+    set_reach("Other");
+    let spoof = json!({"action":"roomCanJoin","id":id,"device":"Other"});
+    for device in ["", "Mini"] {
+        assert!(
+            desk.control
+                .bots_from(spoof.clone(), device, "Other", None)
+                .await
+                .is_err()
+        );
+    }
+    let make = json!({"action":"create","name":"Crew","members":["Sol","Uma"]});
+    let denied = mini.room_error(&rex, make).await;
+    assert!(denied.contains("does not take messages"), "{denied}");
+    assert!(mini.control.rooms().all().is_empty());
+    mini.tool(&rex, json!({"action":"create","name":"Crew"}))
+        .await;
+    let invite = json!({"action":"invite","room":"Crew","bot":"uma@desk"});
+    mini.room_error(&rex, invite.clone()).await;
+    assert_eq!(mini.control.rooms().all()[0].members.len(), 1);
+    set_reach("Mini");
+    mini.goes_offline("Desk");
+    let away = mini.room_error(&rex, invite.clone()).await;
+    assert!(away.contains("offline"), "{away}");
+    pair.follow().await;
+    desk.control.bots().change(id, |bot| bot.paused = true);
+    mini.room_error(&rex, invite.clone()).await;
+    desk.control.bots().change(id, |bot| bot.paused = false);
+    mini.tool(&rex, invite.clone()).await;
+    assert_eq!(
+        roster(&pair.seen().await),
+        names([("Rex", Some("Mini")), ("Uma", None)])
+    );
+    mini.goes_offline("Desk");
+    let repeated = mini.tool(&rex, invite).await;
+    assert!(repeated.contains("already"), "{repeated}");
+    assert_eq!(mini.control.rooms().all()[0].members.len(), 2);
+    let uma = desk.control.bot_named("Uma").unwrap();
+    assert_eq!(uma.reach, ["Mini"]);
+    assert_eq!(uma.all_paired, Some(false));
+    assert!(uma.home.is_none());
+}
+
+#[tokio::test]
+async fn a_copy_cannot_add_a_paired_bot_that_disappeared_or_joined_another_group() {
+    let pair = Pair::new().await;
+    let (mini, desk) = (&pair.mini, &pair.desk);
+    let rex = mini.home("Rex").await;
+    let id = &desk.ids["Uma"];
+    let make = json!({"action":"create","name":"Crew","members":[id]});
+    desk.command(json!({"action":"roomCreate","name":"Taken","bots":[id]}))
+        .await;
+    let error = mini.room_error(&rex, make.clone()).await;
+    assert!(error.contains("already in"), "{error}");
+    desk.control.bots().remove(id).unwrap();
+    let error = mini.room_error(&rex, make).await;
+    assert!(error.contains("gone"), "{error}");
+    assert!(mini.control.rooms().all().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_computer_shows_a_group_from_where_it_stands() {
     let mut pair = Pair::new().await;

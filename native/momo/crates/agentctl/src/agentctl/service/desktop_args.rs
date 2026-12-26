@@ -179,7 +179,13 @@ fn check_value(key: &str, s: &Value, v: &mut Value, deferred: bool) -> bool {
             if s["x-trim"] == true {
                 *text = text.trim().to_owned();
             }
-            fits(text.encode_utf16().count(), "minLength", "maxLength")
+            // Group names follow the native room editor's Unicode character limit.
+            let length = if s["x-chars"] == true {
+                text.chars().count()
+            } else {
+                text.encode_utf16().count()
+            };
+            fits(length, "minLength", "maxLength")
                 && (s.get("pattern").is_none() || matches_pattern(key, text))
         }
         Some(t @ ("integer" | "number")) => {
@@ -209,6 +215,15 @@ fn refined(tool: &str, v: &Value) -> bool {
     }
     let has = |k: &str| v.get(k).is_some();
     match tool {
+        "momo_room" => match v["action"].as_str() {
+            Some("create") => {
+                has("name") && !has("room") && !has("bot") && !has("text") && !has("limit")
+            }
+            Some("invite") => {
+                has("room") && has("bot") && v.as_object().is_some_and(|o| o.len() == 3)
+            }
+            _ => !has("name") && !has("members") && !has("leader") && !has("bot"),
+        },
         "momo_session_open" => {
             if let Some(batch) = v["sessions"].as_array() {
                 v.as_object()
@@ -317,6 +332,53 @@ pub(in crate::agentctl::service) fn parse(request: &Value) -> Value {
         json!({"ok":false,"error":"Expected an object with an action"})
     } else {
         json!({"ok":false,"error":format!("Invalid arguments for {name}")})
+    }
+}
+
+#[test]
+fn room_membership_has_one_schema_for_strict_and_loose_arguments() {
+    use crate::agentctl::service::{text::mutates, types::Tool};
+    let room =
+        |args: Value, loose: bool| parse(&json!({"tool":"momo_room","args":args,"loose":loose}));
+    let name = "🍑".repeat(80);
+    let made = room(
+        json!({"action":"create","name":format!(" {name} "),"members":r#"[" Ada ","Sol@Desk"]"#,"leader":" Sol@Desk "}),
+        true,
+    );
+    assert_eq!(
+        made,
+        json!({"ok":true,"args":{"action":"create","name":name,"members":["Ada","Sol@Desk"],"leader":"Sol@Desk"}})
+    );
+    let invite = json!({"action":"invite","room":"Crew","bot":"Sol"});
+    assert_eq!(room(invite.clone(), false)["args"], invite);
+    for args in [
+        json!({"action":"create"}),
+        json!({"action":"create","name":"  "}),
+        json!({"action":"create","name":"🍑".repeat(81)}),
+        json!({"action":"create","name":"Crew","members":vec!["A";33]}),
+        json!({"action":"create","name":"Crew","members":[" "]}),
+        json!({"action":"create","name":"Crew","members":[{"id":"Ada"}]}),
+        json!({"action":"create","name":"Crew","room":"Old"}),
+        json!({"action":"invite","bot":"Sol"}),
+        json!({"action":"invite","room":"Crew"}),
+        json!({"action":"invite","room":"Crew","bot":" "}),
+        json!({"action":"invite","room":"Crew","bot":"Sol","leader":"Ada"}),
+        json!({"action":"invite","room":"Crew","bot":"Sol","reach":["Mini"]}),
+        json!({"action":"invite","room":"Crew","members":["Sol"]}),
+        json!({"action":"post","room":"Crew","text":"Hi","bot":"Ada"}),
+        json!({"action":"delete","room":"Crew"}),
+        json!({"action":"kick","room":"Crew","bot":"Ada"}),
+        json!({"action":"update","room":"Crew","leader":"Ada"}),
+    ] {
+        for loose in [true, false] {
+            assert_eq!(room(args.clone(), loose)["ok"], false, "{args}");
+        }
+    }
+    for action in ["list", "read", "post", "create", "invite"] {
+        assert_eq!(
+            mutates(Tool::Room, &json!({"action":action})),
+            !matches!(action, "list" | "read")
+        );
     }
 }
 

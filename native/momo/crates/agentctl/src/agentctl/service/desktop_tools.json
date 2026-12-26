@@ -1506,7 +1506,7 @@
     {
       "name": "momo_room",
       "label": "Bot room",
-      "description": "In a bot chat, list groups or read a room by id or name (20 latest posts by default). Reply to the owner or @mentions with post {room,text} only when useful. @Name requests a reply; without one, a member's post goes to the group's leader. See skill://momo/references/bots.md.",
+      "description": "In a bot chat, create a group, invite a bot, list your groups, read or post.\nUse create {name,members?,leader?} or invite {room,bot}. You join your group and lead by default. Each bot belongs to one group at a time. Use bot ids, names or name@device for a connected paired computer that allows access. Inviting a member again leaves the group unchanged. Read shows 20 posts by default. Use post {room,text} for useful replies. @Name requests a reply. Without a mention, a member's post goes to the leader. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1515,23 +1515,55 @@
             "enum": [
               "list",
               "read",
-              "post"
+              "post",
+              "create",
+              "invite"
             ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "create only. A unique group name of up to 80 characters."
+          },
+          "members": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "description": "create only. Up to 32 bots including you. Each bot counts once."
+          },
+          "leader": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "create only. A member of the new group. Defaults to you."
+          },
+          "bot": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "invite only. One bot to add to your group."
           },
           "room": {
             "type": "string",
-            "description": "read, post: the room's id or its group's name."
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "For invite, read and post, use the room id or the group name."
           },
           "text": {
             "type": "string",
             "maxLength": 20000,
-            "description": "post: what you say in the room."
+            "description": "post only. What you say in the room, up to 20,000 characters."
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
             "maximum": 200,
-            "description": "read: how many of the newest posts."
+            "description": "read only. How many of the newest posts to show (1–200)."
           }
         },
         "required": [
@@ -3510,8 +3542,39 @@
           "enum": [
             "list",
             "read",
-            "post"
+            "post",
+            "create",
+            "invite"
           ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "x-trim": true,
+          "x-chars": true
+        },
+        "members": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "x-trim": true
+          }
+        },
+        "leader": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "x-trim": true
+        },
+        "bot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "x-trim": true
         },
         "room": {
           "type": "string",

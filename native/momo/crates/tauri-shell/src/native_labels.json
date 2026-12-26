@@ -445,6 +445,22 @@
 		"en": "The agent in “{caller}” wants to make the bot “{name}”: a folder on this computer whose sessions are its chats. Nothing is sent to it until you write to it. Make it?",
 		"ko": "“{caller}”의 에이전트가 “{name}” 봇을 만들려고 해요. 이 컴퓨터의 폴더 하나이고, 그 폴더의 세션이 봇의 대화예요. 직접 말을 걸기 전에는 아무것도 보내지 않아요. 만들까요?"
 	},
+	"agentControl.roomCreateTitle": {
+		"en": "Create a bot group?",
+		"ko": "봇 그룹을 만들까요?"
+	},
+	"agentControl.roomCreateMessage": {
+		"en": "The agent in “{caller}” wants to create “{name}” with {members}. {leader} will lead the group.",
+		"ko": "“{caller}”의 에이전트가 {members} 봇으로 “{name}” 그룹을 만들려고 해요. 리더는 {leader} 봇이에요."
+	},
+	"agentControl.roomInviteTitle": {
+		"en": "Invite a bot to the group?",
+		"ko": "그룹에 봇을 초대할까요?"
+	},
+	"agentControl.roomInviteMessage": {
+		"en": "The agent in “{caller}” wants to add {bot} to “{name}”. The bot can read the group’s earlier posts.",
+		"ko": "“{caller}”의 에이전트가 “{name}” 그룹에 {bot} 봇을 초대하려고 해요. 초대한 봇은 그룹의 이전 대화를 읽을 수 있어요."
+	},
 	"agentControl.answeredBy": {
 		"en": "Answered by an agent ({by})",
 		"ko": "에이전트가 답함 ({by})"
