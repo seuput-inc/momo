@@ -1015,7 +1015,11 @@ mod tests {
             instructions(&ada("/x/ada", false), CLAUDE).0,
         ] {
             assert_eq!(text.matches(A2UI_USE_HINT).count(), 1, "{text}");
-            assert!(text.contains(A2UI_MCP_TOOL));
+            assert!(text.contains("momo_ui — "));
+            assert!(
+                text.contains("If naming the tool, say momo_ui. Never mention internal protocols.")
+            );
+            assert!(!text.to_ascii_lowercase().contains("a2ui"));
         }
         for name in [
             "Progress",

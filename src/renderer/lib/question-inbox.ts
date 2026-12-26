@@ -1,3 +1,4 @@
+import { A2UI_TOOL, isA2uiToolName } from "../../../resources/gui-bridge/modes/a2ui-contracts";
 import { isBotSchedule, waitingAskers } from "../../shared/bot-connectors";
 import { type Bot, type ItemQuestion, itemsNeedingYou } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
@@ -55,10 +56,15 @@ export function questionAttentionKind(row: QuestionRow): "approval" | "question"
 	return row.source === "approval" || row.source === "access" ? "approval" : "question";
 }
 
+/** Display only. Each approval must still send the exact option the host offered. */
+export function approvalToolLabel(name: string): string {
+	return isA2uiToolName(name) ? A2UI_TOOL : name;
+}
+
 export function questionLabel(kind: "input" | "approval", headline: string, t: Translate): string {
 	if (kind === "approval" && headline.startsWith(APPROVAL_TITLE_PREFIX)) {
 		const tool = headline.slice(APPROVAL_TITLE_PREFIX.length).trim();
-		if (tool) return t("workBoard.approve", { tool });
+		if (tool) return t("workBoard.approve", { tool: approvalToolLabel(tool) });
 	}
 	return headline || t(kind === "approval" ? "bots.needs.approval" : "bots.needs.question");
 }
@@ -70,7 +76,9 @@ export function requestLabel(request: ExtensionUIRequest, t: Translate): string 
 			const tool = isApprovalRequest(request)
 				? (request.title.slice(APPROVAL_TITLE_PREFIX.length).split("\n", 1)[0]?.trim() ?? "")
 				: "";
-			return tool ? t("workBoard.approve", { tool }) : request.title.trim() || t("workBoard.question");
+			return tool
+				? t("workBoard.approve", { tool: approvalToolLabel(tool) })
+				: request.title.trim() || t("workBoard.question");
 		}
 		case "confirm":
 		case "input":

@@ -30,7 +30,7 @@ preview and the open list. Full transcript detail retains separate messages and 
 - **#921** brought reasoning, tools, skills, MCP and edits into a single expandable timeline. A new
   streaming reply and its committed work share the same card. Text for the person, including narration,
   stays in the conversation. A steer or an intervening reply can divide one turn into multiple cards.
-  A finalized A2UI view gets its own message row and stays out of the step count. Bot cards for a run
+  A completed `momo_ui` card gets its own message row and stays out of the step count. Bot cards for a run
   follow the run, or its mail row when embedded. See [history rows](../src/renderer/components/chat/chat-stream-utils.ts)
   and [bot cards](../src/renderer/components/chat/bots/BotCards.tsx).
 - **#935** gives the Manus-style timeline a vertical line and a separate status mark per step. The

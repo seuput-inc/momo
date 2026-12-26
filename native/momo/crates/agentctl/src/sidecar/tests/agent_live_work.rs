@@ -63,7 +63,7 @@ fn codex_and_claude_echo_a2ui_input_in_the_live_assistant_step() {
         "surfaceId":"board","components":[{"id":"root","component":"Text","text":"green"}]
     }}]});
     let codex = json!({"jsonrpc":"2.0","method":"item/started","params":{"item":{
-        "id":"view","type":"mcpToolCall","server":"momo","tool":"momo_a2ui","arguments":args
+        "id":"view","type":"mcpToolCall","server":"momo","tool":"momo_ui","arguments":args
     }}});
     let claude = json!({"type":"assistant","message":{"id":"msg_1","content":[{
         "id":"view","type":"tool_use","name":"mcp__momo__momo_a2ui","input":args

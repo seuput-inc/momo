@@ -19,7 +19,7 @@ On iPhone or iPad, use **Share › Add to Home Screen** in Safari. On other supp
 ## Work in a session
 
 - On a phone screen, even at 390 px wide, tap the menu button or swipe in from the left edge to open the session list. Tap a session to join it or **…** for session actions. The side panel opens full screen.
-- Send instructions while a reply is streaming, or stop the task. You can fill in an interactive A2UI form in the chat or skip it. The first answer from any connected view counts. Requests to approve an action have a separate approval card.
+- Send instructions while a reply is streaming, or stop the task. You can fill in a form in the chat or skip it. The first answer from any connected view counts. Requests to approve an action have a separate approval card.
 - Use **Changes** to review a diff and **Files** to edit a file. **Preview** streams the page from the computer and accepts touch and keyboard input. **Terminal** includes touch keys for Esc, Tab, Ctrl, and arrows. The interface language, theme, and font size can differ from the desktop.
 - Open a session on a [paired computer](remote-devices.md) from its section of the sidebar. The connection goes through the computer serving this page. If the other computer is online and offers its own Mobile web link, the button beside its name opens that page directly, subject to its own access settings.
 

@@ -2,7 +2,7 @@
 //! lane registers them with stock `set_host_tools`; a non-OMP tab gets them here: its MCP `tools/list` lists them
 //! (`available_host_tools`), a direct API's tool loop offers them (`gui_host`), and each call runs through main
 //! (`guiTool`, the code omp's `host_tool_call` runs) for the calling tab alone. Like omp's registration they do not
-//! follow the control tools' switch. `momo_a2ui` rides with them (the service adds it to `guiTools` at `open`): an
+//! follow the control tools' switch. `momo_ui` rides with them (the service adds it to `guiTools` at `open`): an
 //! inline card is the chat's own UI, not a control action, so it is offered on every backend with the switch off too,
 //! and runs here through `run_a2ui` instead of main. A turn the core scoped (a bot's memory upkeep) runs one only when its scope allows it
 //! (`permission_scope::tool_refusal`), as omp's bridge guard and a direct API's tool loop decide.
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::fail::{Fail, outcome_of};
 use super::types::ToolOutcome;
 use super::{AgentControl, CallId, INSTANCES, TAB_GONE, a2ui};
+use crate::agent::tools::canonical_gui_tool;
 use crate::agent::{BackendId, ToolSchema};
 
 impl AgentControl {
@@ -30,7 +31,7 @@ impl AgentControl {
         self.gui_tool_call(tab, session, tool, args, None).await
     }
 
-    /// [`Self::gui_tool`] with the backend's own id of the call when it has one (a direct API's tool loop): `momo_a2ui`
+    /// [`Self::gui_tool`] with the backend's own id of the call when it has one (a direct API's tool loop): `momo_ui`
     /// finds that call in the transcript to tell its earlier calls from itself.
     pub async fn gui_tool_call(
         &self,
@@ -40,6 +41,7 @@ impl AgentControl {
         args: Value,
         call_id: Option<&str>,
     ) -> ToolOutcome {
+        let tool = canonical_gui_tool(tool);
         if !self.is_gui_tool(tool) {
             return ToolOutcome {
                 text: format!("{tool} failed: no such tool"),
@@ -136,6 +138,7 @@ pub async fn run_caller_gui_tool(
     tool: &str,
     args: Value,
 ) -> Option<ToolOutcome> {
+    let tool = canonical_gui_tool(tool);
     let control = INSTANCES
         .relock()
         .values()

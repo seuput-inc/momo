@@ -1210,7 +1210,7 @@ async fn a_device_is_found_by_id_name_or_a_unique_part_and_waited_for_while_it_c
 }
 
 #[tokio::test]
-async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interactive_flows() {
+async fn momo_ui_validates_enforces_policies_and_completes_display_and_interactive_flows() {
     let display = json!({
         "messages": [{
             "version": "1.0",
@@ -1281,18 +1281,26 @@ async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interac
         plain_main(method, args)
     });
 
-    // 1. Display-only succeeds immediately on main tab
-    let out = control
-        .run("main-tab", "momo_a2ui", display.clone(), None)
-        .await;
-    assert!(!out.is_error, "{}", out.text);
-    assert!(
-        out.text.contains("Shown to the person: status_1"),
-        "{}",
-        out.text
-    );
+    // Both names reach the same dispatcher and the same validation and worker checks.
+    for name in ["momo_ui", "momo_a2ui"] {
+        let out = control.run("main-tab", name, display.clone(), None).await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(
+            out.text.contains("Shown to the person: status_1"),
+            "{}",
+            out.text
+        );
+        let worker = control.run("worker-tab", name, display.clone(), None).await;
+        assert!(worker.is_error);
+        assert!(
+            worker.text.contains("Worker sessions cannot call momo_ui"),
+            "{}",
+            worker.text
+        );
+        assert!(!worker.text.to_ascii_lowercase().contains("a2ui"));
+    }
 
-    // 2. Invalid payload (Image.url binding) is rejected with Not shown:
+    // Invalid payload (Image.url binding) is rejected with Not shown:
     let bad = json!({
         "messages": [{
             "version": "1.0",
@@ -1305,10 +1313,12 @@ async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interac
     let err = control.run("main-tab", "momo_a2ui", bad, None).await;
     assert!(err.is_error);
     assert!(err.text.starts_with("Not shown:"), "{}", err.text);
+    assert!(err.text.contains("call momo_ui again"));
+    assert!(!err.text.to_ascii_lowercase().contains("a2ui"));
 
-    // 3. Interactive succeeds and returns formatted action JSON from form channel
+    // Interactive succeeds and returns formatted action JSON from form channel
     let ans = control
-        .run("main-tab", "momo_a2ui", interactive.clone(), None)
+        .run("main-tab", "momo_ui", interactive.clone(), None)
         .await;
     assert!(!ans.is_error, "{}", ans.text);
     assert!(ans.text.contains(r#"action "approve""#), "{}", ans.text);
@@ -1318,9 +1328,9 @@ async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interac
         ans.text
     );
 
-    // 4. Interactive on headless tab (no window_of) is refused without hanging
+    // Interactive on headless tab (no window_of) is refused without hanging
     let headless = control
-        .run("headless-tab", "momo_a2ui", interactive.clone(), None)
+        .run("headless-tab", "momo_ui", interactive.clone(), None)
         .await;
     assert!(headless.is_error);
     assert!(
@@ -1329,26 +1339,29 @@ async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interac
         headless.text
     );
 
-    // 5. Worker session cannot call momo_a2ui
-    let worker = control.run("worker-tab", "momo_a2ui", display, None).await;
-    assert!(worker.is_error);
-    assert!(worker.text.contains("worker sessions"), "{}", worker.text);
-
     control.host.port().close();
 }
 
-/// #391 (P0-4): `momo_a2ui` is the chat's own UI, not a control action: it rides with the GUI tools, offered and run
+/// #391 (P0-4): `momo_ui` is the chat's own UI, not a control action: it rides with the GUI tools, offered and run
 /// on every backend with the control tools' switch off, while the control tools stay refused.
 #[tokio::test]
-async fn momo_a2ui_is_offered_and_runs_with_the_control_tools_off() {
+async fn momo_ui_is_offered_and_runs_with_the_control_tools_off() {
     let schema = |name: &str| crate::agent::ToolSchema {
         name: name.to_owned(),
         description: name.to_owned(),
         input_schema: json!({ "type": "object" }),
     };
     let (host, gui) = super::split_host_tools(
-        vec![schema("momo_sessions"), super::a2ui::a2ui_tool_schema()],
-        vec![schema("gui_visualize")],
+        vec![
+            schema("momo_sessions"),
+            schema("momo_a2ui"),
+            super::a2ui::a2ui_tool_schema(),
+        ],
+        vec![
+            schema("gui_visualize"),
+            schema("momo_a2ui"),
+            schema("momo_ui"),
+        ],
     );
     assert_eq!(
         host.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
@@ -1356,7 +1369,7 @@ async fn momo_a2ui_is_offered_and_runs_with_the_control_tools_off() {
     );
     assert_eq!(
         gui.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
-        ["gui_visualize", "momo_a2ui"]
+        ["gui_visualize", "momo_ui"]
     );
 
     let mut main_tab = session_tab("main-tab", "/s/main.jsonl");
@@ -1387,26 +1400,32 @@ async fn momo_a2ui_is_offered_and_runs_with_the_control_tools_off() {
             }
         }]
     });
-    let shown = control
-        .gui_tool_call("main-tab", "/s/main.jsonl", "momo_a2ui", display, None)
-        .await;
-    assert!(!shown.is_error, "{}", shown.text);
-    assert!(shown.text.contains("off_1"), "{}", shown.text);
-    assert!(
-        asked
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(method, args)| method == "command"
-                && args["tabId"] == "main-tab"
-                && args["command"]["type"] == "agent_control_a2ui_call"
-                && args["command"]["display"] == shown.text)
-    );
+    for name in ["momo_ui", "momo_a2ui"] {
+        let shown = control
+            .gui_tool_call("main-tab", "/s/main.jsonl", name, display.clone(), None)
+            .await;
+        assert!(!shown.is_error, "{}", shown.text);
+        assert!(shown.text.contains("off_1"), "{}", shown.text);
+        assert!(
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, args)| method == "command"
+                    && args["tabId"] == "main-tab"
+                    && args["command"]["type"] == "agent_control_a2ui_call"
+                    && args["command"]["display"] == shown.text)
+        );
+        let wrong_session = control
+            .gui_tool("main-tab", "/s/other.jsonl", name, display.clone())
+            .await;
+        assert!(wrong_session.is_error && wrong_session.text.contains(super::TAB_GONE));
+    }
     let unavailable = control
         .gui_tool_call(
             "main-tab",
             "/s/main.jsonl",
-            "momo_a2ui",
+            "momo_ui",
             json!({
                 "messages": [{"version":"1.0", "createSurface":{"surfaceId":"unavailable",
                    "components":[{"id":"root","component":"Text","text":"unavailable"}]}}]

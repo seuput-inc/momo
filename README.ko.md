@@ -34,8 +34,8 @@
 ## 채팅에서 작업 확인
 
 - **작업상자** — Manus 스타일의 세로 타임라인에서 단계별 상태를 확인하세요. 도구 이름과 작업 내용을 한 줄짜리 칩에 표시합니다. 편집 단계를 펼치면 그 자리에서 변경 내역(diff)을 볼 수 있습니다. 기본 접힘 상태에서는 최근 세 줄이 실시간으로 갱신되고 그 앞 단계는 반 줄만 흐리게 보입니다.
-- **시각 자료** — 에이전트가 `Diagram`(Mermaid·SVG), `Media`, `File`, `Diff`, `Chart`, `Table`, `Stat`, `Model3D`, `ImageCompare`(전/후 비교 슬라이더) 등 [A2UI 컴포넌트 34종](resources/gui-bridge/modes/a2ui-catalog.json)을 조합해 답변에 넣습니다. 전체를 감싸는 테두리 없이 각 자료가 대화 사이에 바로 표시됩니다.
-- **질문과 봇 카드** — A2UI 질문에서 선택지를 고르거나 답을 입력하세요. 봇의 작업 메모, 다른 봇에 보낸 요청, 자동화 결과도 같은 형식으로 표시합니다. 권한 요청은 별도 카드에서 승인합니다.
+- **시각 자료** — 에이전트가 `Diagram`(Mermaid·SVG), `Media`, `File`, `Diff`, `Chart`, `Table`, `Stat`, `Model3D`, `ImageCompare`(전/후 비교 슬라이더) 등 [`momo_ui` 컴포넌트 34종](resources/gui-bridge/modes/a2ui-catalog.json)을 조합해 답변에 넣습니다. 전체를 감싸는 테두리 없이 각 자료가 대화 사이에 바로 표시됩니다.
+- **질문과 봇 카드** — 대화에 표시된 질문에서 선택지를 고르거나 답을 입력하세요. 봇의 작업 메모, 다른 봇에 보낸 요청, 자동화 결과도 같은 형식으로 표시합니다. 권한 요청은 별도 카드에서 승인합니다.
 - **첨부 파일** — 파일을 선택하거나 붙여넣거나 끌어 놓으면 지울 수 있는 파일명 칩이 생깁니다. 직접 입력한 경로만 글에 남습니다. 파일만 보내도 됩니다.
 
 ## 워크스페이스 구성
@@ -118,7 +118,7 @@ bun run dev
 ## 문서
 
 - [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
-- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [A2UI](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.45](CHANGELOG.md#01845---2026-12-26)
+- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.45](CHANGELOG.md#01845---2026-12-26)
 
 ## 기여 · 보안 · 라이선스
 

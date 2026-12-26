@@ -135,6 +135,21 @@ const CLI_CARD = JSON.parse(
 ) as ApprovalSelect;
 
 describe("ApprovalCard for a CLI tab's approval", () => {
+	it.each(["a2ui", "momo_a2ui", "mcp__momo__momo_a2ui"])(
+		"shows momo_ui for %s and returns the host's original session option",
+		async name => {
+			const session = `Approve ${name} for this session`;
+			const onRespond = await mount(["Approve", session, "Deny"], `Allow tool: ${name}\nShow a chart`);
+			expect(document.body.textContent).not.toMatch(/a2ui/i);
+			expect(document.body.textContent).toContain("Show a chart");
+			expect(rows()[1]?.text).toContain(translate("approval.approveSession", { subject: "momo_ui" }));
+			await act(async () => {
+				(document.body.querySelector(`[data-choice="${session}"]`) as HTMLButtonElement | null)?.click();
+			});
+			expect(onRespond).toHaveBeenCalledWith({ value: session });
+		},
+	);
+
 	it("is the approval card main routes as one and answers with the option the lane maps back", async () => {
 		expect(isApprovalRequest(CLI_CARD)).toBe(true);
 		const onRespond = await mount(CLI_CARD);

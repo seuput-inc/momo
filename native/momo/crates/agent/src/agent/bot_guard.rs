@@ -451,7 +451,7 @@ pub fn refuses(root: &Path, cwd: &Path, tool: &str, input: &Value) -> bool {
 }
 
 #[cfg(test)]
-/// The core's control tools (`set_host_tools`, every backend's `momo` MCP server) and the A2UI card it adds.
+/// The core's control tools (`set_host_tools`, every backend's `momo` MCP server) and the inline card it adds.
 pub(crate) fn control_tools() -> Vec<String> {
     let catalog: Value = serde_json::from_str(include_str!(
         "../../../agentctl/src/agentctl/service/desktop_tools.json"
@@ -463,7 +463,7 @@ pub(crate) fn control_tools() -> Vec<String> {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .filter(|name| name.starts_with("momo_"))
-        .chain(["momo_a2ui"])
+        .chain([crate::agent::tools::MOMO_UI])
         .map(str::to_owned)
         .collect()
 }
@@ -585,10 +585,14 @@ mod tests {
         }
         let root = Path::new("/bot");
         let input = serde_json::json!({"action": "list", "path": "/elsewhere/a.md"});
-        for name in &tools {
+        for name in tools
+            .iter()
+            .map(String::as_str)
+            .chain([crate::agent::tools::LEGACY_MOMO_UI])
+        {
             assert!(!file_writer_name(name), "{name}");
             for spelled in [
-                name.clone(),
+                name.to_owned(),
                 format!("mcp__momo__{name}"),
                 format!("MCP Tool {name}"),
                 format!("MCP Tool mcp__momo__{name}"),

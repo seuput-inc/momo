@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { getToolRenderer, getToolSummary, preloadOccasionalRenderers } from "./index";
+import { A2uiChatCard, getToolHeader, getToolRenderer, getToolSummary, preloadOccasionalRenderers } from "./index";
 import { GenericRenderer } from "./renderers/GenericRenderer";
 import { ToolCard } from "./ToolCard";
 
@@ -164,6 +164,14 @@ afterEach(async () => {
 });
 
 describe("tool registry coverage", () => {
+	it.each(["momo_ui", "momo_a2ui", "a2ui", "mcp__momo__momo_ui", "mcp__momo__momo_a2ui"])(
+		"uses the chat view and its localized label for %s",
+		name => {
+			expect(getToolRenderer(name)).toBe(A2uiChatCard);
+			expect(getToolHeader(name, {})).toMatchObject({ labelKey: "tools.label.a2ui", target: "" });
+		},
+	);
+
 	it("gives every canonical tool name a rendering decision", () => {
 		const undecided = BUILTIN_TOOL_NAMES.filter(
 			name => getToolRenderer(name) === GenericRenderer && !(GENERIC_BY_DESIGN as readonly string[]).includes(name),

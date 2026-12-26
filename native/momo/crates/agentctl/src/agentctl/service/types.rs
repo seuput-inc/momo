@@ -1845,11 +1845,12 @@ impl Tool {
             Tool::Room => "momo_room",
             Tool::Memory => "momo_memory",
             Tool::Recall => "momo_recall",
-            Tool::A2ui => "momo_a2ui",
+            Tool::A2ui => super::a2ui::A2UI_MCP_TOOL,
         }
     }
 
     pub fn from_name(name: &str) -> Option<Tool> {
+        let name = crate::agent::tools::canonical_gui_tool(name);
         Tool::ALL.into_iter().find(|tool| tool.name() == name)
     }
 }

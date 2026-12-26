@@ -404,12 +404,12 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 	await import("./momo-roles")
 		.then(module => module.settleMomoRoles(pi.pi.Settings.instance as unknown as RoleSettings))
 		.catch(err => pi.logger.error("gui-bridge: Momo roles failed", { error: String(err) }));
-	// The main agent's `a2ui` tool, before stock builds the session (modes/a2ui.ts says why it is not an area hook).
+	// The main agent's `momo_ui` tool, before stock builds the session (modes/a2ui.ts says why it is not an area hook).
 	// Gated: an agent offered surfaces no window draws would wait on a form nobody can answer.
 	if (A2UI_ENABLED || process.env.MOMO_TEST_A2UI === "1")
 		await import("./modes/a2ui")
 			.then(module => module.registerA2ui(pi))
-			.catch(err => pi.logger.error("gui-bridge: a2ui tool failed", { error: String(err) }));
+			.catch(err => pi.logger.error("gui-bridge: momo_ui tool failed", { error: String(err) }));
 
 	const loading = firstUse.promise.then(() => loadMethods(pi));
 	// Requests rethrow a failed table; this logs it once, and a rebind then installs nothing.

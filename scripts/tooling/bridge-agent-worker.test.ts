@@ -73,12 +73,14 @@ it("routes chat, worker and bot requests through Momo's native MCP and skill too
 	await worker.mark({ worktree: true });
 	const bot = { id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false };
 	const coordinator = chat([{ type: "custom", customType: BOT_ENTRY, data: { bot } }]);
+	const playback = 'momo_ui Media(kind: "audio")';
 	for (const prompt of [ordinary, worker.prompt(), coordinator.prompt() + botSection(bot, null)]) {
 		expect(prompt.match(/momo_generate_image/g)).toHaveLength(1);
 		expect(prompt.match(/momo_generate_sound/g)).toHaveLength(1);
 		expect(prompt).toContain("Default to momo_generate_sound");
 		expect(prompt).toContain("Avoid Python/FFmpeg synthesis");
-		expect(prompt).toContain('momo_a2ui (a2ui when listed) Media(kind: "audio")');
+		expect(prompt).toContain(playback);
+		expect(prompt).not.toMatch(/a2ui/i);
 		expect(prompt.match(/extensions\.install_mcp/g)).toHaveLength(1);
 		for (const word of ["momo mcp list", "momo mcp add", "momo mcp test", "momo_skill", "~/.momo/skills/"])
 			expect(prompt).toContain(word);
@@ -89,6 +91,7 @@ it("routes chat, worker and bot requests through Momo's native MCP and skill too
 	expect(description("momo_app")).toContain("extensions.install_mcp");
 	expect(description("momo_skill")).toContain("Skills Hub");
 	expect(description("momo_generate_sound")).toContain("WAV");
+	expect(description("momo_generate_sound")).toContain(playback);
 });
 
 it("keeps the bot section in sync with the native sidecar fixtures", () => {

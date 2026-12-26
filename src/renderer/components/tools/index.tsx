@@ -41,7 +41,7 @@ import {
 	Wrench,
 } from "lucide-react";
 import { type ComponentType, type ReactNode, Suspense } from "react";
-import { A2UI_MCP_TOOL, a2uiToolArgs } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import { A2UI_TOOL, a2uiToolArgs } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { AGENT_CONTROL_TOOLS } from "../../../shared/agent-control";
 import { agentDesktopCommand, agentDesktopSummary, isAgentDesktopTool } from "../../lib/agent-desktop-name";
 import { idleChunk, lazyChunk } from "../../lib/chunk-load";
@@ -428,8 +428,7 @@ export const REGISTRY: Record<string, ComponentType<ToolRendererProps>> = {
 	reject: (props: ToolRendererProps) => <ResolveRenderer {...props} operation="reject" />,
 	think: ThinkRenderer,
 	yield: YieldRenderer,
-	a2ui: A2uiChatCard,
-	[A2UI_MCP_TOOL]: A2uiChatCard,
+	[A2UI_TOOL]: A2uiChatCard,
 	[AGENT_CONTROL_TOOLS.schedule]: ScheduleRenderer,
 	[AGENT_CONTROL_TOOLS.bot]: BotRenderer,
 	...NOTE_DEVICES,
@@ -493,7 +492,7 @@ const LazyA2uiCard = lazyChunk(() => a2uiChunk().then(module => ({ default: modu
 const LazyA2uiWaiting = lazyChunk(() => a2uiChunk().then(module => ({ default: module.A2uiWaiting })));
 
 /**
- * An `a2ui` call's card: `live`, its own row in the chat under the work card (the one that may answer); otherwise the
+ * A `momo_ui` call's card: `live`, its own row in the chat under the work card (the one that may answer); otherwise the
  * step's folded body, drawn inert. While the chunk loads, a block in the card's place, never a spinner.
  */
 export function A2uiChatCard({ toolCallId, live }: { toolCallId?: string; live?: boolean }) {
@@ -504,7 +503,7 @@ export function A2uiChatCard({ toolCallId, live }: { toolCallId?: string; live?:
 	) : null;
 }
 
-/** The dock's row while an `a2ui` call waits for the person (ExtensionDialog); its chunk is the card's. */
+/** The dock's row while a `momo_ui` call waits for the person (ExtensionDialog); its chunk is the card's. */
 export function A2uiWaitingRow(props: { callId: string; onSkip: () => void; remaining: number | null }) {
 	return (
 		<Suspense fallback={null}>
@@ -652,7 +651,7 @@ const VIBE = meta(Sparkles, "other", "vibe");
 /** Human label + kind icon per tool name; unknown tools keep their raw name and a wrench. */
 const TOOL_META: Record<string, ToolMeta> = {
 	read: meta(FileText, "read"),
-	a2ui: meta(AppWindow, "other", "a2ui"),
+	[A2UI_TOOL]: meta(AppWindow, "other", "a2ui"),
 	write: meta(FilePlus2, "edit"),
 	edit: meta(Pencil, "edit"),
 	apply_patch: meta(Pencil, "edit"),
@@ -740,7 +739,7 @@ const FILE_TARGET_TOOLS: Record<string, true> = { read: true, write: true, edit:
 export function getToolHeader(name: string, args: Record<string, unknown>, cwd = ""): ToolHeader {
 	const device = name === "write" ? xdevWriteTarget(args) : undefined;
 	const tool = device || name;
-	const info = TOOL_META[tool] ?? (a2uiToolArgs(tool, args) ? TOOL_META.a2ui : undefined);
+	const info = TOOL_META[tool] ?? (a2uiToolArgs(tool, args) ? TOOL_META[A2UI_TOOL] : undefined);
 	const header: ToolHeader = {
 		tool,
 		labelKey: info ? `tools.label.${info.label ?? tool}` : null,

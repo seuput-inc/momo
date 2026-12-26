@@ -11,7 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { A2UI_CATALOG_ID, type A2uiAction } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { A2uiSurfaceBody } from "../../lib/a2ui/A2uiSurfaceBody";
-import { I18nProvider } from "../../lib/i18n";
+import { I18nProvider, translate } from "../../lib/i18n";
 import { A2uiSurface } from "./A2uiSurface";
 
 const { document, window } = parseHTML("<html><body></body></html>");
@@ -189,9 +189,9 @@ describe("A2uiSurface shared system component", () => {
 			<A2uiSurfaceBody messages={[{ version: "0.8", bad: true }]} onErrors={onErrors} showErrors />,
 		);
 		expect(onErrors).toHaveBeenCalledTimes(1);
-		expect(
-			container.querySelector("[role='alert'], [role='status'], [data-inline-notice]") ?? container.textContent,
-		).toBeTruthy();
+		const notice = container.querySelector("[data-inline-notice]")?.textContent;
+		expect(notice).toContain(translate("a2ui.invalidMessage"));
+		expect(notice).not.toMatch(/a2ui/i);
 	});
 
 	it("loads and renders cleanly through the lazy A2uiSurface wrapper", async () => {

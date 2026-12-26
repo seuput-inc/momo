@@ -8,7 +8,7 @@ In bot chats, register each task with `momo_item` and assign disjoint files. **P
 
 ## Batch other calls with `momo_ptc`
 
-For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_stop`, `momo_find`, `momo_skill`, `momo_recall`, `momo_memory` or `mcp`, prefer one `momo_ptc` plan. Call single steps and other tools (`momo_schedule`, `momo_a2ui`, `momo_bot`) directly.
+For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_stop`, `momo_find`, `momo_skill`, `momo_recall`, `momo_memory` or `mcp`, prefer one `momo_ptc` plan. Call single steps and other tools (`momo_schedule`, `momo_ui`, `momo_bot`) directly.
 
 In plans, `momo_skill` supports `list`, `view`, `match` and `record_outcome`. Use `momo_memory` for `read` only. An `mcp` step takes a literal `server` and `tool` plus optional `arguments`. Only tools currently marked read-only may run. Select MCP output or pass it to a read on the same server. Keep MCP results, including discovery status, out of writes and other servers.
 

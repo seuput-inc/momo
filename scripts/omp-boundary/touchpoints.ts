@@ -1856,7 +1856,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"A2UI: the `a2ui` tool through the extension API (`registerTool` in the factory's main bind, before stock builds the session; `getActiveTools` to refuse a button in a run with `ask` off), the person's answer through `ctx.ui.formDialog` (stock's RPC `form` request carrying Momo's marker form), and A2UI messages checked by pi-ai's root `validateJsonSchemaValue`, which resolves local refs only and treats `unevaluatedProperties` as permissive.",
+			"Register `momo_ui` on the main bind before stock builds the session. Its `legacyName` preserves existing approval restrictions. Check `getActiveTools` before showing a button and use `ctx.ui.formDialog` for the reply. The pi-ai root `validateJsonSchemaValue` resolves local refs only and treats `unevaluatedProperties` as permissive.",
 		files: [
 			"resources/gui-bridge/modes/a2ui.ts",
 			"resources/gui-bridge/index.ts",
@@ -1866,6 +1866,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		stock: [
 			"omp://extensions.md#registerTool",
+			"tools/approval.ts resolvePolicy",
 			"omp://rpc.md#extension_ui_request",
 			"@oh-my-pi/pi-ai",
 			"tools/html-form/parse.ts parseHtmlForm",

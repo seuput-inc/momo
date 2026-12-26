@@ -1,5 +1,5 @@
 /**
- * The `a2ui` / `momo_a2ui` tool call's card (docs/design/a2ui.md §2 › Where it draws). The surfaces are the session's
+ * The `momo_ui` tool call's card (docs/design/a2ui.md §2 › Where it draws). The surfaces are the session's
  * fold of its A2UI calls (`lib/a2ui/session.ts`); a call's card draws each surface it touched while it is the newest
  * call that touched it, and one line "Updated below" otherwise.
  *
@@ -183,7 +183,7 @@ const CardBody = memo(function CardBody({
 });
 
 /**
- * The dock's one row for an `a2ui` form (ExtensionDialog's `form` case): where to answer, and Skip. It lives in this
+ * The dock's one row for a `momo_ui` form (ExtensionDialog's `form` case): where to answer, and Skip. It lives in this
  * chunk, which the call's card in the chat has loaded by the time stock raises the form.
  */
 export function A2uiWaiting({

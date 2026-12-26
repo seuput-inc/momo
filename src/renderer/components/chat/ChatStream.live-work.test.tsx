@@ -240,7 +240,7 @@ describe("a completed A2UI call in the compact transcript", () => {
 		["bound", { "@path": "/shot/url" }, "file:///repo/shots/%ED%95%9C%20face.jpg"],
 	] as const)("keeps %s links inline with and without an A2UI image", async (id, url, href) => {
 		const surfaceId = "preview";
-		const name = "momo_a2ui";
+		const name = "momo_ui";
 		const messages = [
 			{ version: "1.0", createSurface: { surfaceId } },
 			{
@@ -305,17 +305,23 @@ describe("a completed A2UI call in the compact transcript", () => {
 		expect(host.querySelectorAll('img[alt="Inline"]')).toHaveLength(1);
 		expect(host.querySelector("[data-reply-files], [data-file-card]")).toBeNull();
 	});
-	const wrapped = { ServerName: "momo", ToolName: "momo_a2ui", Arguments: payload };
+	const wrapped = { ServerName: "momo", ToolName: "momo_ui", Arguments: payload };
 	it.each([
 		["a2ui", payload],
+		["momo_ui", payload],
+		["mcp__momo__momo_ui", payload],
+		["momo:momo_ui", payload],
+		["momo/momo_ui", payload],
+		["MCP Tool momo_ui", payload],
+		["MCP Tool momo_ui", wrapped],
 		["momo_a2ui", payload],
 		["mcp__momo__momo_a2ui", payload],
 		["momo:momo_a2ui", payload],
 		["momo/momo_a2ui", payload],
+		["MCP Tool momo_a2ui", payload],
+		["MCP Tool momo_a2ui", { ...wrapped, ToolName: "momo_a2ui" }],
 		["call_mcp_tool", wrapped],
 		["default_api:call_mcp_tool", wrapped],
-		["MCP Tool momo_a2ui", payload],
-		["MCP Tool momo_a2ui", wrapped],
 		["MCP Tool", { ...wrapped, Arguments: JSON.stringify(payload) }],
 	] as const)("draws %s once beside the folded work card", async (name, args) => {
 		const read = { type: "toolCall" as const, name: "read", id: "read", arguments: { path: "report.json" } };
@@ -350,6 +356,7 @@ describe("a completed A2UI call in the compact transcript", () => {
 		expect(surfaces).toHaveLength(1);
 		expect(surfaces[0]?.textContent).toBe("Weekly totals");
 		expect(card.contains(surfaces[0] ?? null)).toBe(false);
+		expect(host.textContent).not.toMatch(/a2ui/i);
 		await act(async () => toggle.click());
 		expect(
 			[...card.querySelectorAll("[data-tool-call-id]")].map(step => step.getAttribute("data-tool-call-id")),
@@ -501,7 +508,7 @@ describe("a bot chat on this computer or a paired host", () => {
 
 	it.each([undefined, "paired-host"])("shows one status board live and on reload (device %s)", async device => {
 		const tabId = botTab(device);
-		const name = "MCP Tool momo_a2ui";
+		const name = "MCP Tool momo_ui";
 		const id = "acp-1";
 		const args = {
 			messages: [

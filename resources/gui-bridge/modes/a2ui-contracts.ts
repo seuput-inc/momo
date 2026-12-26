@@ -1,5 +1,5 @@
 /**
- * A2UI (docs/design/a2ui.md): the contract between the bridge's `a2ui` tool (modes/a2ui.ts) and the renderer that
+ * A2UI (docs/design/a2ui.md): the contract between the bridge's `momo_ui` tool (modes/a2ui.ts) and the renderer that
  * draws its surfaces. Dependency-free: main and the renderer import it.
  *
  * The tool waits for the person through stock's blocking form channel: one `extension_ui_request {method: "form"}`
@@ -13,9 +13,11 @@ import { momoToolCall } from "./momo-tool-call";
 /** On since the renderer draws its surfaces (A2uiRenderer); false takes the tool away, `MOMO_TEST_A2UI=1` keeps it for tests. */
 export const A2UI_ENABLED = true;
 
-export const A2UI_TOOL = "a2ui";
-/** Tool name exposed on the Momo MCP server and Direct API for non-OMP sessions. */
-export const A2UI_MCP_TOOL = "momo_a2ui";
+/** Only the current name is advertised. Older calls still identify the same card on replay. */
+export const A2UI_TOOL = "momo_ui";
+export { A2UI_TOOL as A2UI_MCP_TOOL };
+export const A2UI_LEGACY_TOOL = "a2ui";
+export const A2UI_LEGACY_MCP_TOOL = "momo_a2ui";
 /** Fallback marker prefix when a non-OMP MCP call arrives before the backend's toolCallId reaches the lane. */
 export const A2UI_SURFACE_MARKER_PREFIX = "surface:";
 export const A2UI_CATALOG_ID = "https://github.com/seuput-inc/momo/a2ui/v1";
@@ -26,24 +28,16 @@ export const A2UI_ANSWER_MAX_CHARS = 65_536;
 
 /**
  * When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of falling
- * back to a markdown table. A bot's owner-approval question still goes through `momo_item`. `momo_a2ui` says the same
+ * back to a markdown table. A bot's owner-approval question still goes through `momo_item`. `momo_ui` says the same
  * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
  */
 export const A2UI_USE_HINT =
-	"Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Compare two images (before/after screenshots) in one (ImageCompare) slider, never two Images. Use (Progress), (Stat), (KeyValue), (Table), (Chart), (Steps), (Accordion), (Gallery), (FileTree), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals.";
+	"Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Compare two images (before/after screenshots) in one (ImageCompare) slider, never two Images. Use (Progress), (Stat), (KeyValue), (Table), (Chart), (Steps), (Accordion), (Gallery), (FileTree), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals. In replies, describe what you show. If naming the tool, say momo_ui. Never mention internal protocols.";
 
-/**
- * Whether a tool call name belongs to Momo's A2UI tool across all backends:
- * OMP (`a2ui`), Direct API (`momo_a2ui`), or MCP-prefixed forms (`mcp__momo__momo_a2ui`,
- * `mcp_momo_momo_a2ui`, `mcp__momo__a2ui`, `mcp_momo_a2ui`, `momo/momo_a2ui`, `momo:momo_a2ui`).
- */
+/** Match direct calls and Momo's own MCP names, including ACP titles. A suffix alone can belong to another server. */
 export function isA2uiToolName(name: string): boolean {
-	if (name.startsWith("MCP Tool ")) return name === "MCP Tool momo_a2ui" || name === "MCP Tool mcp__momo__momo_a2ui";
-	if (name === A2UI_TOOL || name === A2UI_MCP_TOOL) return true;
-	if (name.endsWith(`_${A2UI_MCP_TOOL}`) || name.endsWith(`/${A2UI_MCP_TOOL}`) || name.endsWith(`:${A2UI_MCP_TOOL}`)) {
-		return true;
-	}
-	return /^(?:(?:[^:]+:)?mcp__?momo__?|momo[/:])a2ui$/i.test(name);
+	const tool = name.replace(/^(?:MCP Tool )?(?:default_api:)?(?:mcp__?momo__?|momo[/:])?/, "");
+	return tool === A2UI_TOOL || tool === A2UI_LEGACY_TOOL || tool === A2UI_LEGACY_MCP_TOOL;
 }
 
 /** Resolves a direct tool call or an MCP dispatcher call to the A2UI arguments it carries.

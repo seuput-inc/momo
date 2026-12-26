@@ -13,7 +13,7 @@ In v0.18.30 the application catalog classifies `cards.answer` as `Never`. A pers
 - The [worker question router](../../native/momo/crates/agentctl/src/agentctl/service/route.rs)
   can send an ordinary ask or form to the bot whose dispatch began the run. The bot names that
   open request to answer or escalate it to the owner. A late answer cannot apply to the next card.
-  Sign-in prompts, approvals, Momo confirmations and A2UI interaction markers stay out of this route.
+  Sign-in prompts, approvals, Momo confirmations and interactive card markers stay out of this route.
 - The [session answer handler](../../native/momo/crates/agentctl/src/agentctl/service/messages.rs)
   filters Momo confirmations out entirely. For an eligible tool approval in another session,
   approving requires the effective approval permission. Denial is allowed without it.
