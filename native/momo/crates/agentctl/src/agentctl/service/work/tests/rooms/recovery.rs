@@ -183,6 +183,32 @@ async fn an_unreadable_room_list_cannot_be_replaced_by_a_new_group() {
 }
 
 #[test]
+fn a_rejected_thread_move_cannot_reappear_in_the_next_snapshot_or_save() {
+    let root = Scratch::new();
+    let file = root.0.join("rooms.json");
+    let saved = root.0.join("before.json");
+    let before = json!([
+        {"id":"a","name":"A","threads":{"bot":"before"}},
+        {"id":"b","name":"B","lastSeq":1,"ownerSeen":0}
+    ]);
+    std::fs::write(&file, before.to_string()).unwrap();
+    let mut rooms = Rooms::new(Some(file.clone()));
+    let initial = rooms.snapshots();
+    // The atomic replacement cannot commit if the destination is a directory.
+    std::fs::rename(&file, &saved).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let moved = std::collections::HashMap::from([("before".into(), "after".into())]);
+    assert!(rooms.move_threads("bot", &moved).is_err());
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(saved, &file).unwrap();
+    assert_eq!(rooms.snapshots()[0].fields, initial[0].fields);
+    rooms.change("b", |room| room.read_to(1));
+    let rooms = Rooms::new(Some(file));
+    assert_eq!(rooms.find("a").unwrap().threads["bot"], "before");
+    assert_eq!(rooms.find("b").unwrap().owner_seen, Some(1));
+}
+
+#[test]
 fn a_partial_journal_keeps_unreadable_rows_through_all_writers_and_defers_file_removal() {
     use std::collections::HashMap;
 

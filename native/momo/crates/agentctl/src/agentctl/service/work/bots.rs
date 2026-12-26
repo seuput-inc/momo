@@ -729,10 +729,7 @@ impl AgentControl {
             .collect();
         let mut metadata = json!({});
         metadata["bots"] = Value::Array(bots_json);
-        metadata["rooms"] = self.rooms_view();
-        if view == BotView::Peer {
-            super::rooms_shared::fit_for_link(&mut metadata["rooms"]);
-        }
+        metadata["rooms"] = self.rooms_view_for(view == BotView::Peer);
         metadata
     }
 

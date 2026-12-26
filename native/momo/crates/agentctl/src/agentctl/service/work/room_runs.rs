@@ -247,35 +247,6 @@ pub(super) enum Said {
 }
 
 impl AgentControl {
-    /// The groups as a page reads them: `threads` names each room chat as it is now (a provider confirms its id late),
-    /// and only while it is one.
-    pub(super) fn rooms_view(&self) -> Value {
-        let mut rooms = self.rooms().all().to_vec();
-        for room in &mut rooms {
-            // Only this computer's own look at them, and it grows.
-            room.reviews.clear();
-            room.messages.retain(RoomUi::show_post);
-            for turn in room.messages.iter_mut().flat_map(|post| &mut post.turns) {
-                turn.clear_pending_ui();
-            }
-            let now: Vec<(String, String)> = room
-                .threads
-                .keys()
-                .filter_map(|bot| Some((bot.clone(), self.room_chat(room, bot)?)))
-                .collect();
-            room.threads = now.into_iter().collect();
-        }
-        let rosters: Vec<Vec<Value>> = rooms.iter().map(|room| self.roster(room)).collect();
-        let mut view = serde_json::to_value(rooms).unwrap_or_else(|_| json!([]));
-        // A page of an older Momo refuses a group without the limits it could set. What it sends back is not read.
-        for (room, roster) in view.as_array_mut().into_iter().flatten().zip(rosters) {
-            room["roster"] = Value::Array(roster);
-            room["maxHandoffDepth"] = json!(5);
-            room["maxHandoffsPerTurn"] = json!(8);
-        }
-        view
-    }
-
     /// The chat of `room` that `bot` answers in, as it is named now, on whichever computer the bot is. None when it has
     /// none, also when the owner made that chat the bot's home chat: a home chat is never asked, read or stopped for a
     /// room.
@@ -665,10 +636,13 @@ impl AgentControl {
         self.room_sending(ask, None);
         let mut answer = self.host.bots_on(device, &first).await;
         if answer.as_ref().is_ok_and(|told| told["fromStart"] == true) && wanted() {
-            let anew = self.rooms().change(&room.id, |record| {
-                record.threads.remove(&bot.id);
-                record.seen.remove(&bot.id);
-            });
+            let anew = self
+                .rooms()
+                .change(&room.id, |record| {
+                    record.threads.remove(&bot.id);
+                    record.seen.remove(&bot.id);
+                })
+                .cloned();
             if let Some(room) = anew {
                 answer = self.host.bots_on(device, &question(&room)?).await;
             }
@@ -1454,10 +1428,14 @@ impl AgentControl {
                 Said::Remote => open.first().map(|base| base.seq).into_iter().collect(),
                 Said::Final(seq) => vec![seq],
             };
-            for message in &mut record.messages {
+            for message in record
+                .messages
+                .iter_mut()
+                .filter(|message| ends.contains(&message.seq))
+            {
                 let seq = message.seq;
                 for turn in message.turns.iter_mut() {
-                    if turn.bot == bot.id && turn.open() && ends.contains(&seq) {
+                    if turn.bot == bot.id && turn.open() {
                         "replied".clone_into(&mut turn.state);
                         turn.delivered = true;
                         turn.clear_pending_ui();

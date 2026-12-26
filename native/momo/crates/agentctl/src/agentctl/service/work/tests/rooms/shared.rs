@@ -4,6 +4,9 @@
 use super::files::upload;
 use super::paired::{Link, computer};
 use super::*;
+use crate::agentctl::journal::rooms::{
+    MESSAGES_KEPT, POST_ENCODINGS, POST_SIZES, POST_VIEWS, RoomTurn,
+};
 use momo_remote::web::uploads::LOCAL_DEVICE;
 
 const FEED: &str = "itemsFeed";
@@ -794,4 +797,204 @@ async fn the_groups_of_a_feed_always_fit_the_link() {
     assert!(kept.len() > 20 && kept.len() < 200);
     assert_eq!(kept.last().unwrap()["seq"], 200);
     assert_eq!(pair.mini.record().messages.len(), 200);
+}
+
+/// Journal encodings, public post values and paired size calculations on this thread.
+fn work_since_last_read() -> (usize, usize, usize) {
+    (
+        POST_ENCODINGS.replace(0),
+        POST_VIEWS.replace(0),
+        POST_SIZES.replace(0),
+    )
+}
+
+#[tokio::test]
+async fn a_cold_paired_feed_never_builds_the_posts_it_will_omit() {
+    let root = Scratch::new();
+    let mut room = RoomRecord {
+        id: "room".into(),
+        name: "News".into(),
+        ..Default::default()
+    };
+    for n in 0..MESSAGES_KEPT {
+        room.post(RoomMessage {
+            id: n.to_string(),
+            text: "글".repeat(8_000),
+            ..Default::default()
+        });
+    }
+    std::fs::write(
+        root.0.join("rooms.json"),
+        serde_json::to_vec(&[room]).unwrap(),
+    )
+    .unwrap();
+    let team = Team::new(&root, &[]).await;
+    work_since_last_read();
+    let peer = team.control.rooms_view_for(true);
+    let kept = peer[0]["messages"].as_array().unwrap().len();
+    assert!(kept > 0 && kept < MESSAGES_KEPT);
+    assert_eq!(work_since_last_read(), (0, kept, MESSAGES_KEPT));
+    let local = team.control.rooms_view_for(false);
+    let all = local[0]["messages"].as_array().unwrap();
+    assert_eq!(all.len(), MESSAGES_KEPT);
+    assert_eq!(peer[0]["messages"], json!(&all[MESSAGES_KEPT - kept..]));
+    assert_eq!(work_since_last_read(), (0, MESSAGES_KEPT - kept, 0));
+    assert_eq!(team.control.rooms_view_for(true), peer);
+    assert_eq!(work_since_last_read(), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn one_changed_post_out_of_two_hundred_rebuilds_only_its_journal_and_feed_entries() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.second_group(&["Ada"]);
+    work_since_last_read();
+    team.control.rooms().change(&team.room, |room| {
+        for n in 0..MESSAGES_KEPT {
+            room.post(RoomMessage {
+                id: format!("m{n}"),
+                text: format!("message {n}"),
+                turns: vec![RoomTurn {
+                    state: "passed".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+    });
+    let first = team.control.rooms_view_for(true);
+    assert_eq!(work_since_last_read(), (200, 200, 200));
+    let old = team.control.rooms().snapshots();
+    assert_eq!(team.control.rooms_view_for(false), first);
+    assert_eq!(team.control.rooms_view_for(true), first);
+    assert_eq!(work_since_last_read(), (0, 0, 0));
+    team.control.rooms().change(&team.room, |room| {
+        let post = room
+            .messages
+            .iter_mut()
+            .find(|post| post.seq == 75)
+            .unwrap();
+        post.turns[0].error = Some("changed".into());
+        post.turns[0].state = "failed".into();
+    });
+    let next = team.control.rooms_view_for(true);
+    assert_eq!(work_since_last_read(), (1, 1, 1));
+    let now = team.control.rooms().snapshots();
+    assert!(!Arc::ptr_eq(&old[0], &now[0]));
+    assert!(Arc::ptr_eq(&old[1], &now[1]));
+    assert_eq!(old[0].messages[74].turns[0].state, "passed");
+    let mut expected = first;
+    expected[0]["messages"][74]["turns"][0]["state"] = json!("failed");
+    expected[0]["messages"][74]["turns"][0]["error"] = json!("changed");
+    assert_eq!(next, expected);
+    let disk: Value =
+        serde_json::from_slice(&std::fs::read(root.0.join("rooms.json")).unwrap()).unwrap();
+    assert_eq!(disk[0]["messages"], next[0]["messages"]);
+    team.control
+        .rooms()
+        .change(&team.room, |room| room.read_to(99));
+    assert_eq!(team.control.rooms_view_for(true)[0]["ownerSeen"], 99);
+    assert_eq!(work_since_last_read(), (0, 0, 0));
+    // Evicting the oldest post moves every index, but changes no surviving post.
+    team.control.rooms().change(&team.room, |room| {
+        room.post(RoomMessage {
+            id: "new".into(),
+            text: "new".into(),
+            ..Default::default()
+        });
+    });
+    let moved = team.control.rooms_view_for(true);
+    assert_eq!(work_since_last_read(), (1, 1, 1));
+    assert_eq!(moved[0]["messages"][0]["seq"], 2);
+    assert_eq!(moved[0]["messages"][199]["seq"], 201);
+}
+
+#[tokio::test]
+async fn the_four_mib_boundary_counts_only_public_json_bytes_and_breaks_ties_as_before() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let other = team.second_group(&["Ada"]);
+    for id in [&team.room, &other] {
+        team.control.rooms().change(id, |room| {
+            for n in 0..100 {
+                let mut post = RoomMessage {
+                    seq: n + 1,
+                    root: n + 1,
+                    id: format!("p{n}"),
+                    text: "줄\n\"\\🍑".into(),
+                    turns: vec![RoomTurn {
+                        state: "passed".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                let target = LIMIT / 200 + usize::from((n as usize) < (LIMIT / 2) % 100);
+                let extra = target - serde_json::to_vec(&post).unwrap().len();
+                post.text.push_str(&"가".repeat(extra / 3));
+                post.text.push_str(&"x".repeat(extra % 3));
+                if n == 0 {
+                    post.turns[0].pending_ui = vec![json!({"private":"unpublished"})];
+                    post.turns[0].pending_layout.text = "not shared".into();
+                    post.turns[0].pending_layout.offsets.push(1);
+                }
+                room.post(post);
+            }
+        });
+    }
+    let size = |view: &Value| -> usize {
+        view.as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|room| room["messages"].as_array().unwrap())
+            .map(|post| serde_json::to_vec(post).unwrap().len())
+            .sum()
+    };
+    let exact = team.control.rooms_view_for(true);
+    assert_eq!(size(&exact), LIMIT);
+    let turn = &exact[0]["messages"][0]["turns"][0];
+    assert!(turn.get("pendingUi").is_none() && turn.get("pendingLayout").is_none());
+    assert_eq!(exact[0]["maxHandoffDepth"], 5);
+    assert_eq!(exact[0]["maxHandoffsPerTurn"], 8);
+    // Over by a byte: the fullest group loses its oldest post, never its newest.
+    let grow = |id: &str| {
+        team.control
+            .rooms()
+            .change(id, |room| room.messages[99].text.push('!'));
+    };
+    grow(&team.room);
+    let over = team.control.rooms_view_for(true);
+    assert_eq!(over[0]["messages"][0]["seq"], 2);
+    assert_eq!(over[1]["messages"][0]["seq"], 1);
+    assert!(size(&over) <= LIMIT);
+    grow(&other);
+    let tied = team.control.rooms_view_for(true);
+    assert_eq!(tied[0]["messages"][0]["seq"], 1);
+    assert_eq!(tied[1]["messages"][0]["seq"], 2);
+    assert_eq!(tied[1]["messages"][98]["seq"], 100);
+    assert_eq!(size(&team.control.rooms_view_for(false)), LIMIT + 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconnect_gets_the_full_current_room_and_the_asking_devices_own_roster() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex", "Uma"]).await;
+    pair.mini.update(json!({"replyMode":"mentions"})).await;
+    pair.mini.post("before").await;
+    let old = pair.seen().await;
+    assert_eq!(old["messages"][0]["text"], "before");
+    pair.desk.goes_offline("Mini");
+    pair.mini.post("during").await;
+    assert_eq!(pair.desk.shown("Mini")[0], old);
+    // A cached room is shared, but the peer-specific roster must never be shared.
+    let desk = pair.mini.feed_for("Desk").await;
+    let third = pair.mini.feed_for("Other").await;
+    assert_eq!(desk["rooms"][0]["roster"][1]["yours"], true);
+    assert_eq!(third["rooms"][0]["roster"][1]["device"], "Desk");
+    assert!(third["rooms"][0]["roster"][1].get("yours").is_none());
+    let now = pair.seen().await;
+    assert_eq!(now["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(now["messages"][0], old["messages"][0]);
+    assert_eq!(now["messages"][1]["text"], "during");
+    assert_eq!(roster(&now), names([("Rex", Some("Mini")), ("Uma", None)]));
 }

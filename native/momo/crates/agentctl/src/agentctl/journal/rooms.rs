@@ -1,6 +1,7 @@
 //! Bot groups and their rooms (`src/shared/bots.ts` `Room`; Orca's bot groups, `bot-group-schema.ts`, re-implemented):
 //! a named set of bots and the one room they talk in with the owner. Kept in `<userData>/rooms.json` beside the items
-//! (mode 0o600, one JSON array, written whole on every change); a room keeps its newest `MESSAGES_KEPT` posts.
+//! (mode 0o600, one atomic JSON array assembled from cached rooms and posts); a room keeps its newest
+//! `MESSAGES_KEPT` posts.
 //!
 //! A post records which members it asked to reply (`turns`) and how each one went. A member answers in a chat of its
 //! own for this room (`threads`), never its home chat; `seen` says up to which post that chat has been shown the room.
@@ -11,10 +12,13 @@
 //! The files of the owner's posts lie in `<userData>/room-files/<room>/<uuid>/<name>`, out of the upload store, whose
 //! files last a day; each goes with its post.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
@@ -178,6 +182,191 @@ pub struct RoomMessage {
     pub review: Option<RoomReview>,
 }
 
+/// Cloning a room for an async operation shares its history. Editing a turn or filling
+/// in late cards detaches just that post. Neither id nor seq changes on such edits.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(from = "Vec<RoomMessage>")]
+pub struct RoomMessages(Arc<Vec<Post>>);
+
+impl From<Vec<RoomMessage>> for RoomMessages {
+    fn from(messages: Vec<RoomMessage>) -> Self {
+        Self(Arc::new(messages.into_iter().map(Post::from).collect()))
+    }
+}
+
+impl Deref for RoomMessages {
+    type Target = Vec<Post>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for RoomMessages {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl RoomMessages {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &RoomMessage> + ExactSizeIterator {
+        self.0.iter().map(Deref::deref)
+    }
+
+    pub fn last(&self) -> Option<&RoomMessage> {
+        self.0.last().map(Deref::deref)
+    }
+
+    pub(crate) fn posts(&self) -> &[Post] {
+        &self.0
+    }
+}
+
+impl Serialize for RoomMessages {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter())
+    }
+}
+
+/// One immutable version of a post, including its private recovery data. The public
+/// copy is built separately, and only when a page actually needs that post.
+#[derive(Clone, Debug)]
+pub struct Post(Arc<PostVersion>);
+
+#[derive(Debug, Default)]
+struct PostVersion {
+    message: RoomMessage,
+    json: OnceLock<Result<Box<RawValue>, String>>,
+    visible: OnceLock<bool>,
+    public: OnceLock<Value>,
+    bytes: OnceLock<usize>,
+}
+
+impl From<RoomMessage> for Post {
+    fn from(message: RoomMessage) -> Self {
+        Self(Arc::new(PostVersion {
+            message,
+            ..Default::default()
+        }))
+    }
+}
+
+impl PartialEq for Post {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.message == other.0.message
+    }
+}
+
+impl Deref for Post {
+    type Target = RoomMessage;
+
+    fn deref(&self) -> &RoomMessage {
+        &self.0.message
+    }
+}
+
+impl DerefMut for Post {
+    fn deref_mut(&mut self) -> &mut RoomMessage {
+        if let Some(version) = Arc::get_mut(&mut self.0) {
+            version.json.take();
+            version.visible.take();
+            version.public.take();
+            version.bytes.take();
+        } else {
+            *self = Self::from(self.0.message.clone());
+        }
+        &mut Arc::get_mut(&mut self.0).expect("exclusive post").message
+    }
+}
+
+impl Serialize for Post {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.json.get() {
+            Some(Ok(json)) => json.serialize(serializer),
+            Some(Err(error)) => Err(serde::ser::Error::custom(error)),
+            // A paired host's record can go straight to a page without a journal.
+            None => self.0.message.serialize(serializer),
+        }
+    }
+}
+
+impl Post {
+    fn cache_json(&self) {
+        self.0.json.get_or_init(|| {
+            #[cfg(test)]
+            POST_ENCODINGS.set(POST_ENCODINGS.get() + 1);
+            serde_json::value::to_raw_value(&self.0.message).map_err(|e| e.to_string())
+        });
+    }
+
+    pub(crate) fn visible(&self, show: fn(&RoomMessage) -> bool) -> bool {
+        *self.0.visible.get_or_init(|| show(self))
+    }
+
+    fn public_message(&self) -> Cow<'_, RoomMessage> {
+        if self
+            .turns
+            .iter()
+            .any(|turn| !turn.pending_ui.is_empty() || !turn.pending_layout.is_empty())
+        {
+            let mut shown = self.0.message.clone();
+            for turn in &mut shown.turns {
+                turn.clear_pending_ui();
+            }
+            Cow::Owned(shown)
+        } else {
+            Cow::Borrowed(&self.0.message)
+        }
+    }
+
+    pub(crate) fn public(&self) -> &Value {
+        self.0.public.get_or_init(|| {
+            #[cfg(test)]
+            POST_VIEWS.set(POST_VIEWS.get() + 1);
+            serde_json::to_value(self.public_message()).expect("public room post")
+        })
+    }
+
+    /// The link counts compact JSON bytes, excluding the journal's recovery fields.
+    pub(crate) fn public_bytes(&self) -> usize {
+        *self.0.bytes.get_or_init(|| {
+            #[cfg(test)]
+            POST_SIZES.set(POST_SIZES.get() + 1);
+            let shown = self.public_message();
+            if matches!(shown, Cow::Borrowed(_))
+                && let Some(Ok(raw)) = self.0.json.get()
+            {
+                return raw.get().len();
+            }
+            // After a restart there may be no cached journal encoding. Count bytes
+            // without building strings or a Value for posts that won't fit the link.
+            let mut bytes = ByteCount(0);
+            serde_json::to_writer(&mut bytes, &shown).expect("public room post");
+            bytes.0
+        })
+    }
+}
+
+struct ByteCount(usize);
+
+impl std::io::Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static POST_ENCODINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static POST_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static POST_SIZES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The question an item of the post's author waits on.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -227,7 +416,7 @@ pub struct RoomRecord {
     /// Who replies to an owner's post that mentions nobody: `all`, `mentions` (nobody) or `bot:<id>` (the leader).
     pub reply_mode: String,
     pub created_at: String,
-    pub messages: Vec<RoomMessage>,
+    pub messages: RoomMessages,
     /// The newest `seq` given.
     pub last_seq: u64,
     /// Per member (bot id): the newest post its chat for this room has been shown.
@@ -258,7 +447,7 @@ impl RoomRecord {
             // Whoever writes in the room has it open.
             self.owner_seen = Some(self.last_seq);
         }
-        self.messages.push(message);
+        self.messages.push(message.into());
         let extra = self.messages.len().saturating_sub(MESSAGES_KEPT);
         self.messages.drain(..extra);
         self.last_seq
@@ -310,10 +499,13 @@ impl RoomRecord {
         &'a mut self,
         bot: Option<&'a str>,
     ) -> impl Iterator<Item = &'a mut RoomTurn> {
+        let wanted = move |turn: &RoomTurn| turn.open() && bot.is_none_or(|bot| turn.bot == bot);
         self.messages
             .iter_mut()
+            // Acquire mutable access only to posts whose turn will actually change.
+            .filter(move |message| message.turns.iter().any(wanted))
             .flat_map(|message| message.turns.iter_mut())
-            .filter(move |turn| turn.open() && bot.is_none_or(|bot| turn.bot == bot))
+            .filter(move |turn| wanted(turn))
     }
 
     /// The calls the bots made in the chain that began at `root`: who called whom, by id.
@@ -338,7 +530,7 @@ impl RoomRecord {
             return;
         };
         let post = self.messages.remove(at);
-        let asked = post.review.unwrap_or_default();
+        let asked = post.review.as_ref().expect("review post");
         if let Some(had) = self.reviews.get_mut(&post.author)
             && let Some(item) = had.items.get_mut(&asked.item)
         {
@@ -368,10 +560,26 @@ impl RoomRecord {
     }
 }
 
+/// A page gets no reviews. Its messages are filled after fitting the paired link, and
+/// its roster and thread aliases depend on the current bots rather than this journal.
+pub(crate) struct RoomSnapshot {
+    pub(crate) header: RoomRecord,
+    pub(crate) fields: Value,
+    pub(crate) messages: RoomMessages,
+}
+
+#[derive(Default)]
+struct RoomCache {
+    json: OnceLock<Result<Box<RawValue>, String>>,
+    snapshot: OnceLock<Arc<RoomSnapshot>>,
+}
+
 /// The rooms.
 pub struct Rooms {
     file: Option<PathBuf>,
     rooms: Vec<RoomRecord>,
+    /// One per record, in journal order. Room ids from disk need not be unique.
+    cache: Vec<RoomCache>,
     /// Rows we cannot interpret, at their original positions among the readable rooms.
     /// Never expose them to a page, normalize their JSON, or assume we know all their files.
     preserved: Vec<(usize, Box<RawValue>)>,
@@ -402,7 +610,7 @@ impl Rooms {
         let loaded = rows.is_some();
         let mut preserved = Vec::new();
         let mut closed = false;
-        let rooms = rows
+        let rooms: Vec<_> = rows
             .unwrap_or_default()
             .into_iter()
             .enumerate()
@@ -416,9 +624,10 @@ impl Rooms {
                 room
             })
             .map(|mut room| {
-                for message in &mut room.messages {
+                for message in room.messages.iter_mut() {
+                    let root = message.root;
                     for turn in message.turns.iter_mut().filter(|turn| turn.open()) {
-                        if message.root == 0 {
+                        if root == 0 {
                             turn.state = "stopped".to_owned();
                         } else if turn.recent(now) {
                             turn.restored = true;
@@ -444,6 +653,7 @@ impl Rooms {
             .collect();
         let rooms = Rooms {
             file,
+            cache: rooms.iter().map(|_| RoomCache::default()).collect(),
             rooms,
             preserved,
             unreadable,
@@ -479,7 +689,7 @@ impl Rooms {
         if folders.is_empty() {
             return;
         }
-        let named = self.rooms.iter().flat_map(|room| &room.messages);
+        let named = self.rooms.iter().flat_map(|room| room.messages.iter());
         let kept: HashSet<PathBuf> = named
             .flat_map(|message| &message.attachments)
             .filter_map(|file| Some(file.at(&root)?.parent()?.to_owned()))
@@ -504,7 +714,7 @@ impl Rooms {
         };
         let kept: HashSet<&str> = room
             .into_iter()
-            .flat_map(|room| &room.messages)
+            .flat_map(|room| room.messages.iter())
             .flat_map(|message| &message.attachments)
             .map(|file| file.path.as_str())
             .collect();
@@ -530,6 +740,38 @@ impl Rooms {
         &self.rooms
     }
 
+    /// Pin each version before releasing the journal lock. No bot or paired-device
+    /// lock is needed until the caller resolves the current names and threads.
+    pub(crate) fn snapshots(&self) -> Vec<Arc<RoomSnapshot>> {
+        self.rooms
+            .iter()
+            .zip(&self.cache)
+            .map(|(room, cache)| {
+                Arc::clone(cache.snapshot.get_or_init(|| {
+                    let header = RoomRecord {
+                        id: room.id.clone(),
+                        name: room.name.clone(),
+                        members: room.members.clone(),
+                        reply_mode: room.reply_mode.clone(),
+                        created_at: room.created_at.clone(),
+                        last_seq: room.last_seq,
+                        seen: room.seen.clone(),
+                        owner_seen: room.owner_seen,
+                        threads: room.threads.clone(),
+                        reviews: BTreeMap::new(),
+                        messages: RoomMessages::default(),
+                    };
+                    let fields = serde_json::to_value(&header).expect("room header");
+                    Arc::new(RoomSnapshot {
+                        header,
+                        fields,
+                        messages: room.messages.clone(),
+                    })
+                }))
+            })
+            .collect()
+    }
+
     /// The room `key` names: its id, else its name in any case.
     pub fn find(&self, key: &str) -> Option<&RoomRecord> {
         let key = key.trim();
@@ -545,6 +787,7 @@ impl Rooms {
             return false;
         }
         self.rooms.push(room);
+        self.cache.push(RoomCache::default());
         self.save();
         true
     }
@@ -562,13 +805,21 @@ impl Rooms {
     }
 
     /// Changes the room `id` and saves; its record as it is now.
-    pub fn change(&mut self, id: &str, change: impl FnOnce(&mut RoomRecord)) -> Option<RoomRecord> {
-        let room = self.rooms.iter_mut().find(|room| room.id == id)?;
-        let before = files_of(room);
+    pub fn change(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut RoomRecord),
+    ) -> Option<&RoomRecord> {
+        let at = self.rooms.iter().position(|room| room.id == id)?;
+        self.cache[at] = RoomCache::default();
+        let room = &mut self.rooms[at];
+        let before = (self.file.is_some() && self.preserved.is_empty()).then(|| files_of(room));
         change(room);
-        let changed = room.clone();
-        if self.save() && self.preserved.is_empty() {
-            self.drop_files(before, Some(&changed));
+        let changed = &self.rooms[at];
+        if self.save()
+            && let Some(before) = before
+        {
+            self.drop_files(before, Some(changed));
         }
         Some(changed)
     }
@@ -576,6 +827,7 @@ impl Rooms {
     pub fn remove(&mut self, id: &str) -> Option<RoomRecord> {
         let at = self.rooms.iter().position(|room| room.id == id)?;
         let removed = self.rooms.remove(at);
+        self.cache.remove(at);
         for (skipped, (index, _)) in self.preserved.iter_mut().enumerate() {
             if *index - skipped > at {
                 *index -= 1;
@@ -602,6 +854,7 @@ impl Rooms {
             if let Some(thread) = room.threads.get_mut(bot)
                 && let Some(new) = moved.get(thread).filter(|next| *next != thread)
             {
+                self.cache[index] = RoomCache::default();
                 previous.push((index, std::mem::replace(thread, new.clone())));
             }
         }
@@ -615,6 +868,7 @@ impl Rooms {
         {
             for (index, thread) in previous {
                 self.rooms[index].threads.insert(bot.into(), thread);
+                self.cache[index] = RoomCache::default();
             }
             return Err(error);
         }
@@ -624,8 +878,9 @@ impl Rooms {
     /// A deleted bot leaves every group it was in.
     pub fn remove_bot(&mut self, bot: &str) {
         let mut changed = false;
-        for room in &mut self.rooms {
+        for (room, cache) in self.rooms.iter_mut().zip(&mut self.cache) {
             if room.members.iter().any(|member| member == bot) {
+                *cache = RoomCache::default();
                 room.drop_member(bot);
                 changed = true;
             }
@@ -637,19 +892,19 @@ impl Rooms {
 
     /// Every writer, including a folder move, must put the original unreadable rows back.
     fn encoded(&self) -> Result<String, String> {
-        if self.unreadable {
+        if self.unreadable || self.rooms.len() != self.cache.len() {
             return Err("The group journal could not be read.".into());
         }
-        if self.preserved.is_empty() {
-            return serde_json::to_string(&self.rooms).map_err(|e| e.to_string());
+        let mut rows = Vec::with_capacity(self.rooms.len() + self.preserved.len());
+        for (room, cache) in self.rooms.iter().zip(&self.cache) {
+            let row = cache.json.get_or_init(|| {
+                for post in room.messages.posts() {
+                    post.cache_json();
+                }
+                serde_json::value::to_raw_value(room).map_err(|e| e.to_string())
+            });
+            rows.push(row.as_deref().map_err(Clone::clone)?);
         }
-        let records = self
-            .rooms
-            .iter()
-            .map(serde_json::value::to_raw_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        let mut rows: Vec<&RawValue> = records.iter().map(AsRef::as_ref).collect();
         for (index, raw) in &self.preserved {
             rows.insert(*index, raw);
         }
