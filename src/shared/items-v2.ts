@@ -328,6 +328,7 @@ const room = z.object({
 			author: text,
 			name: text,
 			text,
+			uiMessages: z.optional(z.array(z.unknown())),
 			turns: z.array(
 				z.object({
 					bot: text,

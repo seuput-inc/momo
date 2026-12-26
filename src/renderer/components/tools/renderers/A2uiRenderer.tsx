@@ -13,7 +13,7 @@
 
 import type { ActionPayload } from "@a2ui/web_core";
 import { AppWindow, Check } from "lucide-react";
-import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
 	A2UI_ANSWER_FIELD,
 	A2UI_ANSWER_MAX_CHARS,
@@ -30,10 +30,12 @@ import { SurfaceView } from "../../../lib/a2ui/views/SurfaceView";
 import { useT } from "../../../lib/i18n";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
-import { toast } from "../../../stores/toast";
+import { focusSessionTab } from "../../../stores/tabs";
+import { toast, toastError } from "../../../stores/toast";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../../stores/tools";
 import { requestRevealStep } from "../../chat/work/reveal-step";
 import { Button } from "../../common";
+import { ForeignPrompt } from "../../dialogs/prompt/ask-dock";
 import { PromptCard, TimeoutFooter } from "../../dialogs/prompt/PromptCard";
 
 /** The pending marker form matching call `callId` (or one of the surfaces this call owns) in this tab. */
@@ -197,6 +199,7 @@ export function A2uiWaiting({
 }) {
 	const t = useT();
 	const tabId = useRuntimeTabId();
+	const inRoom = useContext(ForeignPrompt)?.dockTabId.startsWith("room:");
 	const surfaceId = a2uiMarkerSurfaceId(callId);
 	const entryKey = useToolsStore(state => {
 		if (surfaceId) {
@@ -208,17 +211,19 @@ export function A2uiWaiting({
 		}
 		return state.entryKeyForCallId(callId);
 	});
+	// A room has no live tool row to reveal. Only the requesting chat may answer the marker.
+	const show = () => {
+		if (!tabId) return;
+		if (inRoom) {
+			void focusSessionTab(tabId).catch(error => toastError({ title: t("inbox.openFailed"), error }));
+		} else requestRevealStep({ tabId, key: entryKey });
+	};
 	return (
 		<PromptCard
 			footer={
 				<div className="flex w-full items-center justify-between gap-3" data-a2ui-waiting={callId}>
-					<Button
-						data-a2ui-jump
-						onClick={() => tabId && requestRevealStep({ tabId, key: entryKey })}
-						size="sm"
-						variant="secondary"
-					>
-						{t("a2ui.jump")}
+					<Button data-a2ui-jump onClick={show} size="sm" variant="secondary">
+						{inRoom ? t("bots.needs.open") : t("a2ui.jump")}
 					</Button>
 					<Button data-a2ui-dock-skip onClick={onSkip} size="sm" variant="ghost">
 						{t("a2ui.skip")}
@@ -226,7 +231,7 @@ export function A2uiWaiting({
 				</div>
 			}
 			icon={AppWindow}
-			label={t("a2ui.waiting")}
+			label={inRoom ? t("bots.groups.cardAnswer") : t("a2ui.waiting")}
 			onCancel={onSkip}
 		>
 			<TimeoutFooter remaining={remaining} />

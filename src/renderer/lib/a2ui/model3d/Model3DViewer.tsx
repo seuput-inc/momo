@@ -42,9 +42,7 @@ import {
 	type Model3dView,
 } from "../../../../../resources/gui-bridge/modes/a2ui-model3d-contracts";
 import { type ContextMenuItem, IconButton, MenuButton, Select, Sheet, Skeleton } from "../../../components/common";
-import { useRemoteStore } from "../../../stores/remote";
-import { useRuntimeTabId } from "../../../stores/session-runtime-context";
-import { useTabsStore } from "../../../stores/tabs";
+import { useTabFiles } from "../../../hooks/use-tab-files";
 import { toastError } from "../../../stores/toast";
 import { bytesToBase64 } from "../../base64";
 import { basename, uiLocale } from "../../format";
@@ -139,28 +137,6 @@ function useOwn<T>(source: unknown): [T | undefined, (value: T) => void] {
 	return [Object.is(own.source, source) ? own.value : undefined, value => setOwn({ source, value })];
 }
 
-/**
- * The tab whose computer holds the file, and whether a read must wait for it: a page can draw before the tab is
- * attached on its computer or while the link to it is down (the reply pictures' rule, `useImageReads`).
- */
-function useTabFiles(): { tabId: string | undefined; waiting: boolean } {
-	const tabId = useRuntimeTabId();
-	const device = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device);
-	const attaching = useTabsStore(state => {
-		const tab = state.tabs.find(entry => entry.id === tabId);
-		return (
-			tab?.ghost ||
-			(!!tab?.device && (tab.status === "asleep" || tab.status === "starting" || tab.status === "restarting"))
-		);
-	});
-	const link = useRemoteStore(state =>
-		state.awaitingReconnectState
-			? "connecting"
-			: device && state.state?.hosts.find(entry => entry.deviceId === device)?.state,
-	);
-	return { tabId: tabId ?? undefined, waiting: Boolean(attaching || (link && link !== "online")) };
-}
-
 /** The colour behind an element: its own, else the nearest one an ancestor paints. */
 function backdropColor(element: Element | null): string | undefined {
 	for (let node = element; node; node = node.parentElement) {
@@ -237,8 +213,9 @@ function Viewer({
 	onFailure,
 	near = true,
 	engine = ENGINE,
+	files: { tabId, waiting },
 	onRetry,
-}: Model3DViewerProps & { onRetry: () => void }) {
+}: Model3DViewerProps & { files: ReturnType<typeof useTabFiles>; onRetry: () => void }) {
 	const t = useT();
 	// The stage draws into an element of its own, which moves between the frame and the window-filling view.
 	const [host] = useState(() => {
@@ -250,7 +227,6 @@ function Viewer({
 	const slot = useCallback((node: HTMLDivElement | null) => node?.append(host), [host]);
 	const view = useRef<HTMLDivElement>(null);
 	const opened = useRef<Stage | undefined>(undefined);
-	const { tabId, waiting } = useTabFiles();
 	const [state, setState] = useState<State>({ status: "loading" });
 	const [still] = useState(prefersStill);
 	const [expanded, setExpanded] = useState(false);
@@ -601,8 +577,10 @@ function Viewer({
 	);
 }
 
-/** A retry mounts the viewer again: a lost context cannot draw, so the next stage makes its own canvas. */
+/** A retry needs a fresh canvas. The same path on another computer also needs a fresh stage. */
 export default function Model3DViewer(props: Model3DViewerProps) {
 	const [attempt, setAttempt] = useState(0);
-	return <Viewer key={attempt} {...props} onRetry={() => setAttempt(count => count + 1)} />;
+	const files = useTabFiles();
+	const key = JSON.stringify([files.tabId, files.device, attempt]);
+	return <Viewer key={key} {...props} files={files} onRetry={() => setAttempt(count => count + 1)} />;
 }

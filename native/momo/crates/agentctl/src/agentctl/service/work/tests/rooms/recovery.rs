@@ -61,6 +61,37 @@ impl Launch {
 }
 
 impl Team {
+    // Run the real native tool against the question's mail. Simulate a crash before the
+    // provider could record the tool result or a paired group could read a receipt.
+    async fn native_card(&self, chat: &str) {
+        let tab = tab_id(chat);
+        let details = self
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(method, args)| method == "mail" && args["tabId"] == tab)
+            .unwrap()
+            .1["details"]
+            .clone();
+        self.change_chat(chat, |chat| {
+            chat.busy = true;
+            chat.messages
+                .push(json!({"role":"custom","customType":"momo.mail","details":details}));
+        });
+        let shown = self
+            .control
+            .run(
+                &tab,
+                "momo_ui",
+                json!({"messages":[ui::card("scene")]}),
+                None,
+            )
+            .await;
+        assert!(!shown.is_error, "{}", shown.text);
+    }
+
     /// Crash after the handoff was saved, before the task that pumps it ran.
     fn saved_handoff(&self, bot: &str, name: &str, at: u64) {
         self.control.rooms().change(&self.room, |room| {
@@ -80,6 +111,51 @@ impl Team {
             });
         });
     }
+}
+
+#[tokio::test]
+async fn a_card_survives_a_local_restart_without_post_text_or_an_open_chat() {
+    let launch = Launch::new();
+    let team = launch.open(&["Ada"], Chats::default()).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    team.native_card(&team.thread("Ada")).await;
+    assert_eq!(team.turn_of(1).pending_ui, [ui::card("scene")]);
+    let view = team
+        .control
+        .bots_command(json!({"action":"get"}))
+        .await
+        .unwrap();
+    assert!(
+        view["rooms"][0]["messages"][0]["turns"][0]
+            .get("pendingUi")
+            .is_none()
+    );
+    let team = launch.restart(team, Chats::default()).await;
+    team.settles().await;
+    assert_eq!(team.turn_of(1).state, "replied");
+    assert!(team.turn_of(1).pending_ui.is_empty());
+    assert_eq!(team.last().ui_messages, [ui::card("scene")]);
+    assert_eq!(team.record().messages.len(), 2);
+    assert!(team.questions("Ada").is_empty());
+}
+
+#[tokio::test]
+async fn a_card_survives_a_paired_restart_before_the_first_poll_or_post() {
+    let launch = Launch::new();
+    let team = launch.open(&["Ada"], Chats::default()).await;
+    let request = json!({"action":"roomAsk", "id":team.ids["Ada"], "room":"room-far",
+        "roomName":"Far", "mailId":"far-1", "text":"Show", "chat":null, "whole":true, "collectPosts":true});
+    let chat = team.far(request).await["chat"].as_str().unwrap().to_owned();
+    team.native_card(&chat).await;
+    let team = launch.restart(team, Chats::default()).await;
+    let done = team.far_state("far-1").await;
+    assert_eq!(done["over"], true);
+    assert_eq!(done["state"], "passed");
+    assert_eq!(done["uiMessages"], json!([ui::card("scene")]));
+    let team = launch.restart(team, Chats::default()).await;
+    assert_eq!(team.far_state("far-1").await, done);
+    assert!(team.mailed(&tab_id(&chat)).is_empty());
 }
 
 #[tokio::test]
@@ -331,6 +407,10 @@ async fn a_paired_host_relaunch_keeps_the_route_and_only_the_owner_can_resume_it
     let team = launch.restart(team, chats).await;
     assert_eq!(team.far_state("far-1").await["over"], false);
     assert!(team.mailed(&tab_id(&chat)).is_empty());
+    team.change_chat(&chat, |chat| {
+        chat.question("far-1");
+        chat.shows(ui::card("scene"));
+    });
     team.tool(
         &chat,
         json!({"action":"post","room":"room-far","text":"Done"}),
@@ -338,6 +418,7 @@ async fn a_paired_host_relaunch_keeps_the_route_and_only_the_owner_can_resume_it
     .await;
     let again = team.far_state("far-1").await;
     assert_eq!(again["posts"][0]["text"], "Done");
+    assert_eq!(again["posts"][0]["uiMessages"], json!([ui::card("scene")]));
     {
         let calls = team.asked.lock().unwrap();
         let (_, send) = calls
@@ -345,6 +426,7 @@ async fn a_paired_host_relaunch_keeps_the_route_and_only_the_owner_can_resume_it
             .find(|(method, _)| method == "botsRoomPostTo")
             .unwrap();
         assert_eq!(send["post"]["id"], again["posts"][0]["id"]);
+        assert_eq!(send["post"]["uiMessages"], again["posts"][0]["uiMessages"]);
     }
     // A restart between the notice and the receipt must not erase the post or run a second turn.
     let team = launch.restart(team, Chats::default()).await;
@@ -357,6 +439,7 @@ async fn a_paired_host_relaunch_keeps_the_route_and_only_the_owner_can_resume_it
         "room":"room-far","mailId":"far-1","received":[done["posts"][0]["id"]]}))
         .await;
     assert_eq!(received["state"], "passed");
+    assert_eq!(received["uiMessages"], json!([ui::card("scene")]));
     assert!(received["posts"].is_null());
     assert_eq!(team.far_state("far-1").await, received);
 }
@@ -544,6 +627,10 @@ async fn a_handoff_between_two_cores_recovers_the_post_lost_while_their_link_was
     // A successful enqueue is no guarantee the one-way roomPost reaches the other end.
     link.lock().unwrap().clear();
     mac.hears("Mini", &mini, false);
+    mini.change_chat(&chat, |chat| {
+        chat.question(&mac.mail(2, &mini.ids["Rex"]));
+        chat.shows(ui::card("scene"));
+    });
     mini.answers(&chat, "@Ada confirmed").await;
     assert_eq!(mac.record().messages.len(), 2);
     let ids = mini.ids.clone();
@@ -558,6 +645,7 @@ async fn a_handoff_between_two_cores_recovers_the_post_lost_while_their_link_was
         .await;
     assert_eq!(mac.turn_of(2).state, "replied");
     assert_eq!(mac.last().text, "@Ada confirmed");
+    assert_eq!(mac.last().ui_messages, [ui::card("scene")]);
     assert_eq!(mac.asked_last(), ["Ada"]);
     mac.working(&["Ada"], 2).await;
     mac.says("Ada", "Thanks").await;
@@ -578,6 +666,10 @@ async fn a_restored_active_turn_can_finish_with_a_handoff_after_its_owner_post()
     team.working(&["스풋게임즈"], 1).await;
     let answer = "첫 점검을 마쳤습니다.";
     let task = "@RNGAN 남은 항목을 확인해 주세요.";
+    team.change("스풋게임즈", |chat| {
+        chat.question(&team.mail(1, &team.ids["스풋게임즈"]));
+        chat.shows(ui::card("scene"));
+    });
     team.tool(
         &team.thread("스풋게임즈"),
         json!({"action":"post", "room":team.room, "text":answer}),
@@ -587,11 +679,14 @@ async fn a_restored_active_turn_can_finish_with_a_handoff_after_its_owner_post()
     let team = launch.restart(team, chats).await;
     team.control.settle_rooms().await;
     assert!(team.turn_of(1).open());
+    assert_eq!(team.last().ui_messages, [ui::card("scene")]);
     team.says("스풋게임즈", task).await;
     let room = team.record();
     assert_eq!(room.messages.len(), 3);
     assert_eq!(room.messages[1].text, answer);
     assert_eq!(room.messages[2].text, task);
+    assert_eq!(room.messages[1].ui_messages, [ui::card("scene")]);
+    assert!(room.messages[2].ui_messages.is_empty());
     assert_eq!(team.asked_last(), ["RNGAN"]);
     team.working(&["RNGAN"], 1).await;
     assert_eq!(team.questions("RNGAN").len(), 1);

@@ -6,8 +6,10 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { a2uiMarkerForm } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { Bot, BotsRequest, BotsState, Room, RoomLive, RoomMessage, RoomTurn } from "../../../../shared/bots";
 import type { ExtensionUIResponse } from "../../../../shared/rpc-types";
+import type { ExtensionUiStore } from "../../../stores/extension-ui";
 
 const { document, window, Event, CustomEvent, HTMLElement, HTMLTextAreaElement, Node, MouseEvent } =
 	parseHTML("<html><body></body></html>");
@@ -33,7 +35,7 @@ Object.assign(HTMLTextAreaElement.prototype, { setSelectionRange() {} });
 Object.defineProperty(document, "oninput", { value: null, writable: true, configurable: true });
 
 const { createRoot } = await import("react-dom/client");
-const { I18nProvider } = await import("../../../lib/i18n");
+const { I18nProvider, translate } = await import("../../../lib/i18n");
 const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
 const { useBotsStore } = await import("../../../stores/bots");
 const { useTabsStore } = await import("../../../stores/tabs");
@@ -51,9 +53,8 @@ const { useUiStore } = await import("../../../stores/ui");
 const { useItemsUi } = await import("../items/item-store");
 const { BotRoom } = await import("./BotRoom");
 const { RoomPanel } = await import("./RoomPanel");
-const { BotFilesScope } = await import("./RoomDraftFiles");
-const { sessionOf } = await import("../../../lib/a2ui/views/views-test-kit");
-const { SurfaceView } = await import("../../../lib/a2ui/views/SurfaceView");
+const { roomPreview } = await import("./room-faces");
+await import("../../../lib/a2ui/A2uiSurfaceBody");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
 await Promise.all([import("../../dialogs/prompt/PromptSurface"), import("../../dialogs/prompt/QuestionCard")]);
@@ -559,6 +560,86 @@ describe("a room's files", () => {
 	});
 });
 
+const surface = (components: unknown[], surfaceId = "report") => ({
+	version: "1.0",
+	createSurface: { surfaceId, components },
+});
+
+describe("a bot's inline cards", () => {
+	it("replays a card-only post and its updates once, independently of the next post and its hand-off", async () => {
+		const report = {
+			...post(1, "ada", ""),
+			uiMessages: [
+				surface([{ id: "root", component: "Text", text: "removed" }], "old"),
+				{ version: "1.0", deleteSurface: { surfaceId: "old" } },
+				{ version: "1.0", createSurface: { surfaceId: "report" } },
+				{
+					version: "1.0",
+					updateComponents: {
+						surfaceId: "report",
+						components: [
+							{
+								id: "root",
+								component: "Table",
+								columns: [{ key: "owner", label: "Owner" }],
+								rows: { "@path": "/rows" },
+							},
+						],
+					},
+				},
+				{ version: "1.0", updateDataModel: { surfaceId: "report", value: { rows: [{ owner: "Ada" }] } } },
+			],
+		};
+		const made = room({ messages: [report], lastSeq: 1 });
+		expect(roomPreview(made, BOTS, translate)).toBe("Ada: Shared a card");
+		await draw(<BotRoom room={made} />);
+		await flush();
+		expect($('[data-bot-room-post="1"] .omp-room-text')).toBeNull();
+		expect($('[data-a2ui-surface="old"]')).toBeNull();
+		expect($("tbody td")?.textContent).toBe("Ada");
+
+		const next = {
+			...post(2, "rex", "@Ada check\nline two\nline three", [turn("ada", "replied")]),
+			uiMessages: [surface([{ id: "root", component: "Text", text: "Ready" }])],
+		};
+		const messages = [structuredClone(report), next];
+		await draw(<BotRoom room={{ ...made, messages, lastSeq: 2 }} />);
+		expect($$('[data-a2ui-surface="report"]')).toHaveLength(2);
+		expect($('[data-bot-room-post="1"] tbody td')?.textContent).toBe("Ada");
+		expect($('[data-bot-room-post="2"] [data-folded]')).not.toBeNull();
+		expect($('[data-bot-room-post="2"] [data-a2ui-surface]')?.textContent).toContain("Ready");
+		expect($("[data-bot-room-aside] [data-a2ui-surface]")).toBeNull();
+
+		// A final receipt can append data to the same post while the next member's surface has the same id.
+		const updated = {
+			...report,
+			uiMessages: [
+				...report.uiMessages,
+				{ version: "1.0", updateDataModel: { surfaceId: "report", path: "/rows", value: [{ owner: "Mina" }] } },
+			],
+		};
+		await draw(<BotRoom room={{ ...made, messages: [updated, next], lastSeq: 2 }} />);
+		expect($$("tbody td").map(cell => cell.textContent)).toEqual(["Mina"]);
+		expect($$('[data-a2ui-surface="report"]')).toHaveLength(2);
+		expect($('[data-bot-room-post="2"] [data-a2ui-surface]')?.textContent).toContain("Ready");
+	});
+
+	it("shows a saved button as unavailable and never answers a session from the transcript", async () => {
+		const uiMessages = [
+			surface([
+				{ id: "root", component: "Button", child: "label", action: { event: { name: "send" } } },
+				{ id: "label", component: "Text", text: "Send report" },
+			]),
+		];
+		await draw(<BotRoom room={room({ messages: [{ ...post(1, "ada", "OK"), uiMessages }] })} />);
+		const action = $("[data-a2ui-action]");
+		expect(action?.getAttribute("aria-disabled")).toBe("true");
+		await click(action);
+		expect(respondExtensionUi).not.toHaveBeenCalled();
+		expect(command).not.toHaveBeenCalled();
+	});
+});
+
 describe("the files a bot writes of", () => {
 	const SHOT = "data:image/png;base64,iVBORw0KGgo=";
 	const { fs, system } = window.omp;
@@ -694,9 +775,10 @@ describe("the files a bot writes of", () => {
 		});
 	});
 
+	const host = (state: string) =>
+		act(async () => useRemoteStore.setState({ state: { hosts: [{ deviceId: "peer-win", state }] } } as never));
+
 	it("wait for a computer that is away, and show once it is back", async () => {
-		const host = (state: string) =>
-			act(async () => useRemoteStore.setState({ state: { hosts: [{ deviceId: "peer-win", state }] } } as never));
 		await host("offline");
 		await draw(<BotRoom room={mixed([post(1, "win", "![shot](C:/a.png)"), post(2, "ada", "![here](/a.png)")])} />);
 		await settle();
@@ -707,31 +789,82 @@ describe("the files a bot writes of", () => {
 		expect(pictures(1)).toEqual(["shot"]);
 	});
 
-	it("are read the same way by an A2UI surface as by its words", async () => {
+	it("recovers file and media previews requested before the first connection snapshot", async () => {
+		const { mediaStream, stat } = window.omp.fs;
+		const missing = { ok: false, error: "Not yet connected" } as const;
+		Object.assign(window.omp.fs, {
+			mediaStream: vi.fn(mediaStream).mockResolvedValueOnce(missing),
+			stat: vi.fn(stat).mockResolvedValueOnce({ ...missing, size: 0, mtimeMs: 0 }),
+		});
+		const made = mixed([
+			{
+				...post(1, "win", ""),
+				uiMessages: [
+					surface([
+						{ id: "root", component: "Column", children: ["clip", "shot"] },
+						{ id: "clip", component: "Media", url: "C:/v/clip.mp4" },
+						{ id: "shot", component: "File", path: "C:/v/shot.png" },
+					]),
+				],
+			},
+		]);
+		await draw(<BotRoom room={made} />);
+		await settle();
+		expect($("[data-chat-media-unavailable]")).not.toBeNull();
+		await host("online");
+		await act(() => vi.dynamicImportSettled());
+		await settle();
+		expect($('[data-chat-media="video"][data-state="ready"]')).not.toBeNull();
+		expect($('[data-preview="image"] img')).not.toBeNull();
+		expect(readBy()).toEqual({ "C:/v/clip.mp4": "~bots:peer-win:win", "C:/v/shot.png": "~bots:peer-win:win" });
+	});
+
+	it("read each inline card on its author's computer, including when the paired bot reconnects", async () => {
 		const parts = [
 			{ component: "Media", url: "C:/Users/admin/shot.png" },
 			{ component: "Media", url: "C:\\Users\\admin\\.momo\\shot.png" },
 			{ component: "Media", url: "file:///C:/Users/admin/clip.mp4" },
 			{ component: "Image", url: "C:\\Users\\admin\\image.png" },
+			{ component: "ImageCompare", before: "C:/v/old.png", after: "C:/v/new.png" },
+			{ component: "Gallery", images: [{ url: "C:/v/a.png" }, { url: "C:/v/b.png" }] },
 			{ component: "File", path: "C:/Users/admin/deck.pptx" },
 		].map((part, index) => ({ id: `p${index}`, ...part }));
 		const root = { id: "root", component: "Column", children: parts.map(part => part.id) };
-		const surface = sessionOf([root, ...parts]).surface("s");
-		if (!surface) throw new Error("no surface");
-		await draw(
-			<BotFilesScope bot="win" device="peer-win">
-				<SurfaceView inert={false} surface={surface} />
-			</BotFilesScope>,
+		const made = mixed(
+			[
+				{ ...post(1, "win", ""), uiMessages: [surface([root, ...parts])] },
+				{ ...post(2, "ada", "OK"), uiMessages: [surface([{ id: "root", component: "Image", url: "here.png" }])] },
+			],
+			{ device: "group-host" },
 		);
+		await host("offline");
+		await draw(<BotRoom room={made} />);
+		await settle();
+		expect(readBy()).toEqual({ "here.png": "~bots::ada" });
+		await host("online");
+		await act(() => vi.dynamicImportSettled());
 		await settle();
 		const there = "~bots:peer-win:win";
 		expect(readBy()).toEqual({
+			"here.png": "~bots::ada",
 			"C:/Users/admin/shot.png": there,
 			"C:\\Users\\admin\\.momo\\shot.png": there,
 			"C:/Users/admin/clip.mp4": there,
 			"C:\\Users\\admin\\image.png": there,
+			"C:/v/old.png": there,
+			"C:/v/new.png": there,
+			"C:/v/a.png": there,
+			"C:/v/b.png": there,
 			"C:/Users/admin/deck.pptx": there,
 		});
+		expect($("[data-a2ui-compare-stage] [role=slider]")).not.toBeNull();
+		expect($$("[data-a2ui-gallery] img")).toHaveLength(2);
+		expect($$('[data-preview="image"] img')).toHaveLength(2);
+		const loaded = reads.length;
+		await host("offline");
+		await host("online");
+		await settle();
+		expect(reads.slice(loaded)).toEqual([]);
 	});
 });
 
@@ -746,9 +879,7 @@ describe("a member's card", () => {
 			useHostedSessionsStore.setState({
 				summaries: { "": { sessions: [{ sessionPath: path, status: "running", ask: "question" }] } },
 			} as never);
-			const store = sessionRuntimeStore<
-				ReturnType<typeof import("../../../stores/extension-ui")["useExtensionUiStore"]["getState"]>
-			>("rex-tab", "extensionUi");
+			const store = sessionRuntimeStore<ExtensionUiStore>("rex-tab", "extensionUi");
 			store?.getState().pushRequest({
 				type: "extension_ui_request",
 				id: "ask-1",
@@ -772,6 +903,44 @@ describe("a member's card", () => {
 		await flush();
 		expect(respondExtensionUi.mock.calls).toEqual([[expect.objectContaining({ id: "ask-1" }), "rex-tab"]]);
 	});
+
+	it("opens the member's own chat to answer a pending button, leaving saved room cards inert", async () => {
+		const path = "/s/rex-room.jsonl";
+		const tabId = "rex-button";
+		const { switchTab } = useTabsStore.getState();
+		const focus = vi.fn(async () => {});
+		useTabsStore.setState({
+			tabs: [{ id: tabId, sessionPath: path, cwd: "/b/rex", title: "" }],
+			switchTab: focus,
+		} as never);
+		ensureTabRuntime(tabId);
+		const store = sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi");
+		try {
+			await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] })} />);
+			await act(async () => {
+				useHostedSessionsStore.setState({
+					summaries: { "": { sessions: [{ sessionPath: path, status: "running", ask: "question" }] } },
+				} as never);
+				store?.getState().pushRequest({
+					type: "extension_ui_request",
+					id: "button",
+					method: "form",
+					html: a2uiMarkerForm("room-call"),
+				});
+			});
+			await act(() => vi.dynamicImportSettled());
+			expect($('[data-bot-room-ask="rex"]')?.textContent).toContain(translate("bots.groups.cardAnswer"));
+			await click($('[data-a2ui-waiting="room-call"] [data-a2ui-jump]'));
+			expect(focus).toHaveBeenCalledWith(tabId);
+			expect(respondExtensionUi).not.toHaveBeenCalled();
+			await click($("[data-a2ui-dock-skip]"));
+			expect(respondExtensionUi.mock.calls).toEqual([
+				[expect.objectContaining({ id: "button", cancelled: true }), tabId],
+			]);
+		} finally {
+			useTabsStore.setState({ switchTab });
+		}
+	});
 });
 
 describe("members waiting behind the card shown", () => {
@@ -790,9 +959,7 @@ describe("members waiting behind the card shown", () => {
 					"": { sessions: paths.map(sessionPath => ({ sessionPath, status: "running", ask: "question" })) },
 				},
 			} as never);
-			const store = sessionRuntimeStore<
-				ReturnType<typeof import("../../../stores/extension-ui")["useExtensionUiStore"]["getState"]>
-			>("t1", "extensionUi");
+			const store = sessionRuntimeStore<ExtensionUiStore>("t1", "extensionUi");
 			store?.getState().pushRequest({
 				type: "extension_ui_request",
 				id: "ask-2",

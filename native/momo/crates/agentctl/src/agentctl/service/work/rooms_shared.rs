@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::room_model::{NOT_SET, ROOM_MODEL};
+use super::room_ui::RoomUi;
 use super::rooms::{GONE, Member, owner_post, refuse};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::rooms::RoomRecord;
@@ -99,7 +100,34 @@ fn plain_id(id: &str) -> bool {
 pub(super) fn from_host(rooms: Option<&Value>, device: &str) -> Option<Vec<Value>> {
     let rooms = rooms?.as_array()?;
     let of_host = |room: &Value| {
-        let record: RoomRecord = serde_json::from_value(room.clone()).ok()?;
+        // A malformed or oversized card must not hide the text or invalidate the whole room.
+        // In-progress tool calls belong exclusively to the host's recovery journal.
+        let mut copy = room.clone();
+        for post in copy
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(ui) = post.get("uiMessages")
+                && (post["author"] == "owner" || RoomUi::visibility(ui).is_none())
+                && let Some(fields) = post.as_object_mut()
+            {
+                fields.remove("uiMessages");
+            }
+            for turn in post
+                .get_mut("turns")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(fields) = turn.as_object_mut() {
+                    fields.remove("pendingUi");
+                }
+            }
+        }
+        let mut record: RoomRecord = serde_json::from_value(copy).ok()?;
+        record.messages.retain(RoomUi::show_post);
         if !plain_id(&record.id) || record.name.is_empty() {
             return None;
         }

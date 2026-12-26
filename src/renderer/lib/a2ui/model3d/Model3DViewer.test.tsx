@@ -9,12 +9,15 @@ import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RemoteLinkState, RemoteState } from "../../../../shared/ipc-types";
+import { BotFilesScope } from "../../../components/bots/rooms/RoomDraftFiles";
 import { en } from "../../../locales/en";
 import { ko } from "../../../locales/ko";
 import { useRemoteStore } from "../../../stores/remote";
 import { I18nProvider } from "../../i18n";
-import type { ModelSource } from "./load";
+import { packModel } from "./gltf-pack";
+import { loadModel, type ModelSource } from "./load";
 import Model3DViewer, { type Model3DViewerProps, type Model3dEngine } from "./Model3DViewer";
 import { ModelError, type ModelFailure } from "./model-files";
 import type { ModelStats, Stage, StageClip, StageEvents } from "./scene";
@@ -44,7 +47,7 @@ const ownComputedStyle = globalThis.getComputedStyle;
 afterEach(async () => {
 	await act(async () => root?.unmount());
 	root = undefined;
-	useRemoteStore.setState({ awaitingReconnectState: false });
+	useRemoteStore.getState().reset();
 	document.body.innerHTML = "";
 	Object.assign(window, { matchMedia: undefined, omp: undefined });
 	Object.assign(globalThis, { getComputedStyle: ownComputedStyle });
@@ -545,6 +548,57 @@ describe("Model3DViewer", () => {
 		expect(reads).toEqual([PROPS.path]);
 		expect(transitions).toEqual([false, true]);
 	});
+
+	it.each(["offline", "unknown"])(
+		"reads a group bot's GLB after an %s link, keeping it only for its owner",
+		async start => {
+			const path = "C:/models/robot.glb";
+			const gltf = new TextEncoder().encode('{"asset":{"version":"2.0"}}');
+			const data = new Uint8Array((await packModel("gltf", gltf, "robot.gltf", async () => new Uint8Array())).bytes);
+			const size = data.byteLength;
+			const stat = vi.fn(async () => ({ ok: true, size }));
+			const readModelRange = vi.fn(async () => ({ ok: true, data, size, truncated: false }));
+			Object.assign(window, { omp: { fs: { stat, readModelRange } } });
+			const { engine, calls } = recorder();
+			engine.load = loadModel;
+			const host = (state: RemoteLinkState) =>
+				act(async () => {
+					const hosts = [{ deviceId: "peer-win", name: "Win", state }];
+					useRemoteStore.setState({ state: { hosts } as RemoteState });
+				});
+			root = createRoot(document.body as unknown as Element);
+			const show = (device: string | undefined) =>
+				act(async () =>
+					root?.render(
+						<I18nProvider>
+							<BotFilesScope bot="win" device={device}>
+								<Model3DViewer {...PROPS} path={path} engine={engine} />
+							</BotFilesScope>
+						</I18nProvider>,
+					),
+				);
+
+			if (start === "offline") await host("offline");
+			else stat.mockResolvedValueOnce({ ok: false, size: 0 });
+			await show("peer-win");
+			if (start === "offline") expect(stat).not.toHaveBeenCalled();
+			else expect(failed()).toBe("unreadable");
+			stat.mockClear();
+			await host("online");
+			expect(stat).toHaveBeenCalledExactlyOnceWith(path, "~bots:peer-win:win");
+			expect(readModelRange).toHaveBeenCalledExactlyOnceWith(path, 0, size, "~bots:peer-win:win");
+			expect(calls).toContain("open:stage:robot.glb");
+			await host("offline");
+			await host("online");
+			expect(stat).toHaveBeenCalledTimes(1);
+			expect(calls).not.toContain("dispose");
+
+			await show(undefined);
+			expect(calls).toContain("dispose");
+			expect(stat).toHaveBeenLastCalledWith(path, "~bots::win");
+			expect(readModelRange).toHaveBeenLastCalledWith(path, 0, size, "~bots::win");
+		},
+	);
 
 	it.each([true, false])(
 		"retries once after reconnect (near=%s) and keeps the working stage on the next reconnect",

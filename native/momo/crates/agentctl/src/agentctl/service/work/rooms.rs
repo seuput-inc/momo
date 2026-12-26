@@ -26,6 +26,7 @@ use super::bots_share::AskedRoom;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
 use super::room_runs::{Said, asked_by, available_members, goes_on};
+use super::room_ui::RoomUi;
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{FILES_MAX, MEMBERS_MAX, RoomFile, RoomMessage, RoomRecord};
 use crate::agentctl::rules::mail::{Mail, MailKind};
@@ -87,7 +88,9 @@ fn line_of(message: &RoomMessage, place: Place<'_>) -> String {
     } else {
         message.name.as_str()
     };
-    let text = if message.text.is_empty() {
+    let text = if message.text.is_empty() && !message.ui_messages.is_empty() {
+        "(shared a card)"
+    } else if message.text.is_empty() {
         "(no text)"
     } else {
         message.text.as_str()
@@ -181,6 +184,7 @@ pub(super) fn ask_text(
             message.seq > seen.unwrap_or(0)
                 && message.seq < seq
                 && (seen.is_none() || message.author != bot.id)
+                && RoomUi::show_post(message)
         })
         .map(|message| line_of(message, place))
         .collect());
@@ -617,6 +621,7 @@ impl AgentControl {
                     .messages
                     .iter()
                     .skip(room.messages.len().saturating_sub(limit))
+                    .filter(|post| RoomUi::show_post(post))
                     .map(|message| format!("#{} {}", message.seq, line_of(message, &place)))
                     .collect();
                 if own {
@@ -637,7 +642,19 @@ impl AgentControl {
                     (None, false) if self.speaks_for_a_group(&bot.id, caller) => Said::Elsewhere,
                     (None, false) => Said::Unasked,
                 };
-                let handed = self.member_post(&room.id, &bot, text, None, said)?;
+                let ui = if own
+                    && let Some((ask, _)) = self.room_current(&room, &bot.id)
+                    && let Some(turn) = self.room_turn(&ask)
+                {
+                    let ui = self.room_ui(caller, &ask.mail_id(), &turn.pending_ui).await;
+                    if !self.room_still(&ask) {
+                        return fail("That turn is over.");
+                    }
+                    ui
+                } else {
+                    RoomUi::default()
+                };
+                let handed = self.member_post(&room.id, &bot, text, None, said, ui)?;
                 Ok(match handed.len() {
                     0 if said == Said::Elsewhere => format!(
                         "Posted in {}. A post from another group's question asks nobody.",
@@ -742,6 +759,22 @@ impl AgentControl {
             )),
             "post" => {
                 let text = post_text(args.text.as_deref())?;
+                // Only the chat for this question may export cards. A home chat or a different
+                // group's chat that posts here has no turn to export.
+                let first = asked.turns.iter().find(|turn| {
+                    turn.room_chat
+                        && turn.sent
+                        && !turn.stopped
+                        && !turn.over
+                        && !turn.posted
+                        && caller.session_path.as_deref() == Some(&turn.chat)
+                        && self.still_asked_in(&bot.id, &turn.chat, true)
+                });
+                let ui = if let Some(turn) = first {
+                    self.room_ui(caller, &turn.mail, &turn.pending_ui).await
+                } else {
+                    RoomUi::default()
+                };
                 let mut post = json!({
                     "room": asked.room,
                     "bot": bot.id,
@@ -761,12 +794,15 @@ impl AgentControl {
                         && !turn.stopped
                         && !turn.over
                     {
-                        if turn.collect_posts
-                            && turn.posts.len() < crate::agentctl::journal::rooms::MESSAGES_KEPT
-                        {
-                            turn.posts.push(json!({"id": post["id"], "text":text}));
-                            queued = true;
+                        if first.is_some_and(|turn| turn.mail == *mail) && ui.visible {
+                            // Acknowledging a text-only notice can discard its queued post. Keep
+                            // the bridge's copy for the final receipt even if the chat is gone.
+                            if turn.pending_ui.is_empty() {
+                                turn.pending_ui.clone_from(&ui.messages);
+                            }
+                            post["uiMessages"] = Value::Array(ui.messages);
                         }
+                        queued = turn.keep_post(&post);
                         across.save_asked();
                     }
                     now.or_else(|| across.answered(&bot.id, &asked.room, chat))
@@ -824,7 +860,6 @@ impl AgentControl {
         }) else {
             return fail("That bot is not in the group.");
         };
-        let body = post_text(Some(text("text")))?;
         let id = Some(text("id").to_owned()).filter(|id| !id.is_empty());
         let said = match (text("mailId"), text("said")) {
             ("", "") => Said::Remote,
@@ -832,7 +867,16 @@ impl AgentControl {
             // A question the room no longer keeps has no chain to hand on in.
             (mail, _) => asked_by(&room, &member.id, mail).map_or(Said::Elsewhere, Said::Answer),
         };
-        self.member_post(&room.id, &member, body, id, said)?;
+        let ui = if matches!(said, Said::Answer(_)) {
+            RoomUi::checked(&post["uiMessages"])
+        } else {
+            RoomUi::default()
+        };
+        let body = match text("text").trim() {
+            "" if ui.visible => "",
+            text => post_text(Some(text))?,
+        };
+        self.member_post(&room.id, &member, body, id, said, ui)?;
         Ok(json!({ "posted": true }))
     }
 }

@@ -28,7 +28,6 @@ import {
 } from "react";
 import ReactMarkdown, { type Components, defaultUrlTransform, type ExtraProps, type Options } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
-import { filesTabDevice } from "../../shared/ipc-types";
 import { CodeBlock as SharedCodeBlock, StreamingCodeBlock } from "../components/chat/CodeBlock";
 import { LinkPeek } from "../components/chat/LinkPeek";
 import { MermaidBlock } from "../components/chat/MermaidBlock";
@@ -46,7 +45,7 @@ import { FileCard } from "../components/tools/media/FileCard";
 import { useFileLink } from "../components/tools/media/file-actions";
 import { ChatMedia } from "../components/tools/media/ToolMedia";
 import { useNearViewport } from "../hooks/use-near-viewport";
-import { useRemoteStore } from "../stores/remote";
+import { useTabFiles } from "../hooks/use-tab-files";
 import { useRuntimeTabId, useWorkspaceAccess } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { toastError } from "../stores/toast";
@@ -864,32 +863,18 @@ type ImageReads = ReadonlyMap<string, ImageRead>;
  * Keep successful pictures in place across either transition and retry only missing ones.
  * A2UI's ImageCompare reads its two through it too. */
 export function useImageReads(paths: readonly string[], near: boolean): ImageReads {
-	const tabId = useRuntimeTabId();
+	const { tabId, device, waiting } = useTabFiles();
 	const workspace = useWorkspaceAccess();
-	const ofTab = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device);
-	const device = ofTab ?? filesTabDevice(tabId);
-	const attaching = useTabsStore(state => {
-		const tab = state.tabs.find(entry => entry.id === tabId);
-		return (
-			tab?.ghost ||
-			(!!tab?.device && (tab.status === "asleep" || tab.status === "starting" || tab.status === "restarting"))
-		);
-	});
-	const link = useRemoteStore(state =>
-		state.awaitingReconnectState
-			? "connecting"
-			: device && state.state?.hosts.find(entry => entry.deviceId === device)?.state,
-	);
 	const key = JSON.stringify([tabId, device, paths]);
 	const [state, setState] = useState<{ key: string; reads: ImageReads }>(() => ({ key, reads: new Map() }));
 	const reads = state.key === key ? state.reads : new Map<string, ImageRead>();
 	const missing = useEffectEvent(() => [...new Set(paths)].filter(path => !reads.get(path)));
 	useEffect(() => {
-		if (!workspace || !near || attaching || (link && link !== "online")) return;
+		if (!workspace || !near || waiting) return;
 		let cancelled = false;
 		for (const path of missing()) {
 			window.omp.fs
-				.readImage(path, tabId ?? undefined, true)
+				.readImage(path, tabId, true)
 				.then(
 					result =>
 						result.ok && result.dataUrl ? { src: result.dataUrl, reduced: result.reduced === true } : false,
@@ -906,7 +891,7 @@ export function useImageReads(paths: readonly string[], near: boolean): ImageRea
 		return () => {
 			cancelled = true;
 		};
-	}, [key, tabId, attaching, link, near, workspace]);
+	}, [key, tabId, waiting, near, workspace]);
 	return reads;
 }
 
