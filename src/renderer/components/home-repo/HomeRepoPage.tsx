@@ -7,10 +7,13 @@ import { FolderGit2, Info, PanelLeft, PanelRight, RefreshCw } from "lucide-react
 import { type RefObject, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { lazyChunk } from "../../lib/chunk-load";
+import { copyText } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { openExternal } from "../../lib/open-external";
 import { useHomeWords } from "../../locales/home-repo";
 import { type HomeView, useHomeRepoStore } from "../../stores/home-repo";
+import { toast } from "../../stores/toast";
 import { webRuntime } from "../../web/runtime";
 import {
 	Button,
@@ -29,6 +32,7 @@ import { DocumentAside } from "./DocumentAside";
 import { DocumentPane, type ShowHeading } from "./DocumentPane";
 import { DocumentTree } from "./DocumentTree";
 import { errorText, mayConnect, mayManage, maySave, reportFailure, useHomeAction } from "./home-actions";
+import { homeMcpSnippet } from "./home-mcp-snippet";
 import { newDocumentPath } from "./home-tree";
 import { draftOutline, savedOutline } from "./outline";
 import { PaneDivider } from "./PaneDivider";
@@ -101,6 +105,7 @@ export function HomeRepoPage() {
 type Naming = { kind: "new"; name: string } | { kind: "rename"; path: string };
 
 function HomeWorkspace() {
+	const t = useT();
 	const words = useHomeWords();
 	const phone = useShellMode() === "phone";
 	const store = useHomeRepoStore.getState;
@@ -212,6 +217,17 @@ function HomeWorkspace() {
 										},
 									]
 								: []),
+							{
+								id: "copy-mcp",
+								label: words.copyExternalMcp,
+								onSelect: async () => {
+									const copied = await copyText(homeMcpSnippet());
+									toast({
+										variant: copied ? "success" : "error",
+										message: copied ? t("common.copied") : t("common.copyFailed"),
+									});
+								},
+							},
 							...(mayManage()
 								? [{ id: "reindex", label: words.reindex, onSelect: () => void run({ op: "reindex" }) }]
 								: []),

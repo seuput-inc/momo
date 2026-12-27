@@ -55,6 +55,7 @@ interface Opening {
 	lang?: "en" | "ko";
 	home?: string;
 	phone?: boolean;
+	paired?: boolean;
 	options?: BrowserContextOptions;
 }
 
@@ -63,6 +64,7 @@ async function openHome({
 	lang = "ko",
 	home = "connected",
 	phone,
+	paired,
 	options,
 }: Opening = {}): Promise<Page> {
 	if (!browser) throw new Error("no browser");
@@ -78,7 +80,7 @@ async function openHome({
 	page.on("worker", worker => loaded.push(worker.url()));
 	requests.set(page, loaded);
 	page.on("pageerror", error => faults.push(error.message));
-	const view = phone ? "host=1&quiet=bot" : "platform=darwin";
+	const view = phone || paired ? "host=1&quiet=bot" : "platform=darwin";
 	await page.goto(`${origin}/harness.html?theme=${theme}&lang=${lang}&nav=all&home=${home}&${view}`);
 	if (phone) {
 		await reassertTouch(page);
@@ -93,6 +95,7 @@ async function openHome({
 		"HomeMarkdown",
 		"InboxView",
 		"HomeRepoPage",
+		"home-mcp-snippet",
 	])
 		expect(asked(page, `/home-repo/${part}`), part).toEqual([]);
 	await page.locator('[data-sidebar-nav-row="home"]:visible').click();
@@ -184,6 +187,42 @@ test("a paired phone cannot sign in to the host's waiting repository", async () 
 	await expect(page.locator("[data-home-create]")).toBeDisabled();
 	await shoot(page, "pending-phone-dark");
 });
+
+for (const device of variants(["desktop", "paired", "phone"])) {
+	test(`copy the external MCP config from the repository menu · ${device}`, async () => {
+		const lang = device === "paired" ? "en" : "ko";
+		const page = await openHome({ lang, theme: "light", phone: device === "phone", paired: device === "paired" });
+		await showsDocument(page, "index.md");
+		const menu = page.getByRole("button", { name: "example/home", exact: true });
+		const copy = page.getByText(lang === "ko" ? "외부 MCP 복사" : "Copy external MCP config", { exact: true });
+		// Capture the exact payload without touching the user's clipboard. Refuse the second write.
+		await page.evaluate(() => {
+			let written = false;
+			navigator.clipboard.writeText = async text => {
+				if (written) throw new DOMException("Denied", "NotAllowedError");
+				written = true;
+				sessionStorage.setItem("mcp-copy", text);
+			};
+		});
+		await menu.click();
+		await expect(copy).toBeVisible();
+		await shoot(page, `external-mcp-${device}`);
+		await copy.click();
+		await expect(page.getByText(lang === "ko" ? "복사했어요" : "Copied", { exact: true })).toBeVisible();
+		const payload = await page.evaluate(() => sessionStorage.getItem("mcp-copy"));
+		expect(JSON.parse(payload ?? "")).toEqual({
+			mcpServers: { "momo-home": { command: "momo", args: ["home", "mcp"] } },
+		});
+		await expect(copy).toHaveCount(0);
+		await menu.click();
+		await copy.click();
+		await expect(
+			page.getByText(lang === "ko" ? "클립보드에 복사하지 못했어요" : "Couldn't copy to the clipboard", {
+				exact: true,
+			}),
+		).toBeVisible();
+	});
+}
 
 test("wiki links jump, preview and offer a missing page; code keeps its brackets", async () => {
 	const page = await openHome();
