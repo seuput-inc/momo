@@ -21,6 +21,7 @@ import type {
 	HomeRead,
 	HomeReadResult,
 	HomeReceipt,
+	HomeRefactor,
 	HomeRepository,
 	HomeSave,
 	HomeSaveResult,
@@ -28,6 +29,7 @@ import type {
 } from "../../shared/home-repo";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import { readFrontmatter } from "../components/home-repo/frontmatter";
+import { knowledgeGaps } from "../components/home-repo/graph-model";
 import { draftOutline } from "../components/home-repo/outline";
 import { insideCode, linkIndex, resolveLink, wikiMatches } from "../components/home-repo/wiki-links";
 import { webRuntime } from "../web/runtime";
@@ -52,6 +54,7 @@ const BLOCKED: HomeBlocked | undefined =
 const PUSH_MS = 300;
 const NOW = Date.now();
 const HOUR = 3_600_000;
+const GLOSSARY = "references/glossary.md";
 
 const page = (fields: Record<string, string>, body: string) =>
 	`---\n${Object.entries(fields)
@@ -114,9 +117,9 @@ const DOCUMENTS: Record<string, string> = {
 		{ title: "충돌 해결 순서", status: "active", tags: "[동기화]" },
 		"# 충돌 해결 순서\n\n원격, 로컬, 이전 판을 나란히 비교한다. [[오프라인 동기화]] 참고.\n\n목록의 순서는 검색 순위 규칙과 같다.\n",
 	),
-	"references/glossary.md": page(
-		{ title: "용어집", status: "active", tags: "[참고]" },
-		"# 용어집\n\n아직 연결된 문서가 없다.\n",
+	[GLOSSARY]: page(
+		{ title: "용어집", status: "active", tags: "[참고]", updated: "2024-02-01" },
+		"# 용어집\n\n병합 용어는 충돌 해결 순서를 참고한다.\n",
 	),
 	"references/broken.md": "---\ntitle: [닫히지 않은 목록\n---\n# 형식 오류\n\nYAML을 고쳐야 한다.\n",
 	"archive/search-by-date.md": page(
@@ -269,6 +272,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			5 * HOUR,
 		),
 	];
+	const refactors: HomeRefactor[] = [];
 	const learning: HomeReceipt[] = [
 		{
 			...proposal("조합 중 Enter 처리", "lesson", "조합 중 추천이 확정됨", "입력기 이벤트면 무시", 3 * HOUR),
@@ -410,6 +414,34 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			truncated: items.length > offset + limit,
 		});
 		switch (request.op) {
+			case "health": {
+				const active = nodes.filter(
+					node =>
+						node.status === "active" &&
+						!node.indexError &&
+						!["index.md", "AGENTS.md", "README.md"].includes(node.path),
+				);
+				const orphans = knowledgeGaps(active, edges).orphans.map(node => node.path);
+				const broken = edges.filter(edge => edge.kind === "wiki" && edge.target === null);
+				const stale = documents.get(GLOSSARY)?.includes("updated: 2024-02-01") ? [GLOSSARY] : [];
+				const findings = orphans.length + broken.length + stale.length + inbox.length;
+				return {
+					op: "health",
+					score: findings ? Math.floor((100 * active.length) / (active.length + findings)) : 100,
+					orphans: orphans.length,
+					brokenLinks: broken.length,
+					staleDocs: stale.length,
+					duplicateCandidates: 0,
+					quarantined: 0,
+					pending: inbox.length,
+					samples: {
+						orphans: orphans.slice(0, 5),
+						brokenLinks: broken.slice(0, 5).map(edge => edge.source),
+						staleDocs: stale,
+						duplicateCandidates: [],
+					},
+				};
+			}
 			case "tree": {
 				const { items, truncated } = slice(nodes, request.limit ?? 500, request.offset);
 				return { op: "tree", documents: items, truncated };
@@ -531,7 +563,12 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 					request.limit,
 					request.offset,
 				);
-				return { op: request.op, receipts: items, truncated };
+				return {
+					op: request.op,
+					receipts: items,
+					truncated,
+					...(request.op === "learning" && { refactors: refactors.slice(0, 100) }),
+				};
 			}
 		}
 	};
@@ -576,6 +613,19 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			}
 			inbox = [];
 			return { snapshot: push() };
+		}
+		if (request.op === "runRefactor") {
+			if (OFFLINE) fail("offline");
+			if (conflicts.length > 0) fail("revision_conflict");
+			if (syncBlocked && BLOCKED) return { error: "invalid_path", blocked: BLOCKED };
+			const text = documents.get(GLOSSARY);
+			if (!text || text !== DOCUMENTS[GLOSSARY] || !documents.has("references/conflict-order.md"))
+				return { snapshot: snapshot(), refactored: 0 };
+			const oid = commit("Organize existing knowledge", [
+				[GLOSSARY, `${text}\n## Related\n\n- [[references/conflict-order.md]]\n`],
+			]);
+			refactors.unshift({ commit: oid, curator: { mode: "rules" } });
+			return { snapshot: push(), refactored: 1 };
 		}
 		if (request.op === "revert") {
 			if (request.expectedHead !== head) fail("revision_conflict");

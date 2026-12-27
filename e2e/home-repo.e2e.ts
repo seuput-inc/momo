@@ -163,6 +163,25 @@ const inboxTab = async (page: Page, name: string) => {
 	await page.locator(`[data-tab-id="${name}"]`).click();
 };
 
+async function checkHealthBar(page: Page, phone: boolean) {
+	const bar = page.locator("[data-home-health]");
+	await expect(bar).toBeInViewport({ ratio: 1 });
+	await expect(bar.locator("[data-home-metric]")).toHaveCount(5);
+	await expect(bar.locator("[data-home-refactor]")).toBeEnabled();
+	const layout = await bar.evaluate(row => {
+		const { left, right } = row.getBoundingClientRect();
+		const lines = new Set<number>();
+		const fits = [...row.children].every(item => {
+			const box = item.getBoundingClientRect();
+			lines.add(Math.round(box.top + box.height / 2));
+			return box.width > 0 && box.left >= left && box.right <= right && item.scrollWidth <= item.clientWidth;
+		});
+		return { fits, lines: lines.size };
+	});
+	expect(layout.fits, "all counts and the cleanup button fit in the inbox").toBe(true);
+	expect(layout.lines).toBeLessThanOrEqual(phone ? 2 : 1);
+}
+
 test("the rail opens the page beside the tabs, and leaving it finds the session as it was", async () => {
 	const page = await openHome();
 	const row = page.locator('[data-app-rail] [data-sidebar-nav-row="home"]');
@@ -650,6 +669,31 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 	await showsDocument(page, "references/glossary.md");
 });
 
+for (const device of variants(["desktop", "paired", "phone"])) {
+	test(`one cleanup repairs existing documents, leaves proposals queued and can be undone · ${device}`, async () => {
+		const phone = device === "phone";
+		const page = await openHome({ lang: "en", theme: "light", phone, paired: device === "paired" });
+		await inboxTab(page, "proposals");
+		await checkHealthBar(page, phone);
+		const orphans = page.locator('[data-home-metric="orphans"]');
+		await expect(orphans).toHaveText("Unlinked 1");
+		await shoot(page, `${device}-light-health-en`);
+		if (phone) await orphans.tap();
+		else await orphans.hover();
+		await expect(page.getByRole("tooltip")).toContainText("references/glossary.md");
+		await page.locator("[data-home-refactor]").click();
+		await expect(page.locator("[data-toast-stack]")).toContainText("Applied 1 change");
+		await expect(orphans).toHaveText("Unlinked 0");
+		await expect(page.locator('[data-home-metric="proposals"]')).toContainText("Pending 2");
+		await page.locator('[data-tab-id="history"]').click();
+		if (phone) await page.locator("[data-home-commits] button").first().click();
+		await expect(page.locator("[data-home-commit-curator]")).toHaveText("Rule-based");
+		await expect(page.locator("[data-home-commit]")).toContainText("[[references/conflict-order.md]]");
+		await page.locator("[data-home-revert]").click();
+		await expect(orphans).toHaveText("Unlinked 1");
+	});
+}
+
 test("a refused save keeps the draft and shows only its safe path and reason in the inbox", async () => {
 	const page = await openHome();
 	await showsDocument(page, "index.md");
@@ -812,6 +856,7 @@ for (const look of variants([
 		await expect(badge).toHaveAccessibleName(
 			lang === "ko" ? "사서 설정 · 규칙 기반" : "Curator settings · Rule-based",
 		);
+		await checkHealthBar(page, phone);
 		await capture("inbox-rules");
 
 		await badge.click();

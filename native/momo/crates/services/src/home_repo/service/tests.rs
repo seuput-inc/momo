@@ -595,6 +595,7 @@ async fn offline_save_and_unknown_push_survive_restart_even_after_another_writer
                 oid: oid.clone(),
                 parent,
                 confirmed: false,
+                origin: Default::default(),
                 keys: Vec::new(),
                 curator: None,
                 edits,

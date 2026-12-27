@@ -1,6 +1,6 @@
 /** What this page may do, and how an owner action reports a failure. */
 import { useState } from "react";
-import type { HomeBlocked, HomeManage } from "../../../shared/home-repo";
+import type { HomeBlocked, HomeManage, HomeManageSuccess } from "../../../shared/home-repo";
 import { uiLocale } from "../../lib/format";
 import { fill, type HomeWords } from "../../locales/home-repo";
 import { homeBlocked, homeError, useHomeRepoStore } from "../../stores/home-repo";
@@ -65,7 +65,10 @@ export function reportFailure(words: HomeWords, title: string, error: unknown): 
 
 export function useHomeAction(words: HomeWords): {
 	busy: string | null;
-	run: (request: HomeManage, options?: { title?: string; done?: string }) => Promise<boolean>;
+	run: (
+		request: HomeManage,
+		options?: { title?: string; done?: string | ((result: HomeManageSuccess) => string) },
+	) => Promise<boolean>;
 } {
 	const [busy, setBusy] = useState<string | null>(null);
 	return {
@@ -73,8 +76,9 @@ export function useHomeAction(words: HomeWords): {
 		run: async (request, { title = words.failed, done } = {}) => {
 			setBusy(request.op === "revert" ? request.oid : request.op);
 			try {
-				await useHomeRepoStore.getState().manage(request);
-				if (done) toast({ variant: "success", message: done });
+				const result = await useHomeRepoStore.getState().manage(request);
+				if (!result) return false;
+				if (done) toast({ variant: "success", message: typeof done === "string" ? done : done(result) });
 				return true;
 			} catch (error) {
 				reportFailure(words, title, error);

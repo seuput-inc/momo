@@ -1,6 +1,74 @@
 use super::*;
 use crate::agentctl::service::home_repo::tests::Fixture;
 
+#[tokio::test]
+async fn a_repository_only_refactor_uses_the_ballot_without_a_proposal_or_model() {
+    let fixture = Fixture::new().await;
+    let (_control, _) = fixture.owner();
+    for (path, body) in [
+        (
+            "earlier.md",
+            "---\nsuperseded_by: newer.md\n---\n# Prior decision\n",
+        ),
+        ("newer.md", "---\ncustom: keep\n---\n# Current decision\n"),
+        ("guide.md", "# Database recovery guide\n"),
+        (
+            "how-to.md",
+            "Read Database recovery guide before continuing.\n",
+        ),
+    ] {
+        fixture.save(path, body).await;
+    }
+    let run = async || fixture.manage(json!({"op":"runRefactor"})).await.unwrap();
+    let reply = run().await;
+    assert_eq!(reply["refactored"], 2);
+    assert_eq!(reply["snapshot"]["pendingProposals"], 0);
+    assert!(
+        fixture
+            .server(&["show", "HEAD:earlier.md"])
+            .contains("status: superseded")
+    );
+    let newer = fixture.server(&["show", "HEAD:newer.md"]);
+    assert!(newer.contains("supersedes: earlier.md"));
+    assert!(newer.contains("custom: keep"));
+    assert!(
+        fixture
+            .server(&["show", "HEAD:how-to.md"])
+            .contains("[[guide.md]]")
+    );
+    let learning = fixture.read(json!({"op":"learning"})).await.unwrap();
+    assert_eq!(learning["refactors"][0]["curator"], json!({"mode":"rules"}));
+    assert_eq!(learning["receipts"], json!([]));
+    assert_eq!(run().await["refactored"], 0);
+    assert_eq!(fixture.server(&["rev-list", "--count", "HEAD"]), "3");
+}
+
+#[test]
+fn background_refactors_wait_for_local_work_across_all_windows() {
+    let working = |state: Value| {
+        let mut row = json!({"tabId":"t","status":"ready"});
+        row.as_object_mut()
+            .unwrap()
+            .extend(state.as_object().unwrap().clone());
+        working_here(&serde_json::from_value(row).unwrap())
+    };
+    for row in [
+        json!({"busy":true}),
+        json!({"status":"starting"}),
+        json!({"status":"running","hidden":true}),
+        json!({"status":"restarting"}),
+        json!({"settling":true}),
+        json!({"setupPending":true}),
+        json!({"resuming":true}),
+    ] {
+        assert!(working(row.clone()), "{row}");
+    }
+    assert!(!working(json!({})));
+    assert!(!working(json!({"busy":true, "device":"other"})));
+    assert!(!working(json!({"status":"running", "viewing":true})));
+    assert_eq!(Curator::new(Weak::new(), Weak::new(), None).idle_ms(), 0);
+}
+
 fn round() -> Round {
     Round {
         head: "a".repeat(40),

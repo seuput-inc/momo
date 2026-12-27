@@ -129,22 +129,24 @@ impl HomeAccess {
         .await;
     }
 
+    fn record_signals<T>(&self, action: impl FnOnce(&mut Signals) -> (T, bool)) -> Result<T> {
+        self.home.curator_record(
+            &self.binding,
+            None,
+            Record::Signals(&self.project),
+            &self.access,
+            |state| Ok(action(state)),
+        )
+    }
+
     async fn signals<T: Send + 'static>(
         &self,
         action: impl FnOnce(&mut Signals) -> (T, bool) + Send + 'static,
     ) -> Result<T> {
         let ctx = self.clone();
-        tokio::task::spawn_blocking(move || {
-            ctx.home.curator_record(
-                &ctx.binding,
-                None,
-                Record::Signals(&ctx.project),
-                &ctx.access,
-                |state| Ok(action(state)),
-            )
-        })
-        .await
-        .map_err(|_| Error::IndexRebuilding)?
+        tokio::task::spawn_blocking(move || ctx.record_signals(action))
+            .await
+            .map_err(|_| Error::IndexRebuilding)?
     }
 
     /// The inbox deduplicates equal lessons across retries. Remember the
@@ -305,31 +307,44 @@ impl HomeAccess {
         {
             return false;
         }
-        let key = sha256_hex(path.as_bytes());
-        let cwd = self.cwd.clone();
+        let ctx = self.clone();
+        let path = path.to_owned();
         let scopes = scopes.to_vec();
-        let fingerprint = tokio::task::spawn_blocking(move || changes::fingerprint(&cwd, &scopes))
-            .await
-            .unwrap_or_default();
-        self.signals(move |s| {
-            let changed = verified && fingerprint.is_some() || !s.files.contains_key(&key);
-            if changed {
-                s.files.insert(
-                    key.clone(),
-                    Baseline {
-                        at: wall_ms(),
-                        digest: fingerprint.clone(),
-                    },
-                );
-                truncate(&mut s.files, 512, |v| v.at);
+        tokio::task::spawn_blocking(move || {
+            let revision = ctx.revision();
+            let key = sha256_hex(path.as_bytes());
+            let fingerprint = changes::fingerprint(&ctx.cwd, &scopes);
+            let Ok(drift) = ctx.record_signals(|s| {
+                let update = verified && fingerprint.is_some() || !s.files.contains_key(&key);
+                if update {
+                    s.files.insert(
+                        key.clone(),
+                        Baseline {
+                            at: wall_ms(),
+                            digest: fingerprint.clone(),
+                        },
+                    );
+                    truncate(&mut s.files, 512, |v| v.at);
+                }
+                let drift = s
+                    .files
+                    .get(&key)
+                    .and_then(|entry| entry.digest.as_ref())
+                    .zip(fingerprint.as_ref())
+                    .map(|(baseline, current)| baseline != current);
+                (drift, update)
+            }) else {
+                return true;
+            };
+            // An unresolved symbol still lowers the recall rank, but cannot
+            // prove a code change. Store only an observation of this revision.
+            let observed = if verified { Some(false) } else { drift };
+            if let (Some(revision), Some(changed)) = (revision, observed) {
+                let _ =
+                    ctx.home
+                        .agent_code_drift(&ctx.binding, revision, &path, changed, &ctx.access);
             }
-            (
-                fingerprint.is_none()
-                    || s.files
-                        .get(&key)
-                        .is_none_or(|entry| entry.digest != fingerprint),
-                changed,
-            )
+            drift.unwrap_or(true)
         })
         .await
         .unwrap_or(true)

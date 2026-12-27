@@ -45,7 +45,7 @@ impl Reason {
     }
 }
 
-fn display_path(path: &str) -> &str {
+pub(in crate::home_repo) fn display_path(path: &str) -> &str {
     if path.is_empty() || path.len() > 4096 {
         return "…";
     }

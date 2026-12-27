@@ -3,7 +3,9 @@
 //! target has gone away or a new document makes the name ambiguous.
 
 mod graph;
+mod health;
 mod markdown;
+pub(super) mod refactor;
 mod search;
 mod terms;
 mod update;
@@ -21,6 +23,7 @@ use rusqlite::{CachedStatement, Connection, ErrorCode, OptionalExtension};
 use serde_json::{Value, json};
 
 use super::{Error, Result, firewall, open_database};
+pub(super) use health::{Repair, RepairKind};
 
 pub(super) struct Index {
     db: Connection,
@@ -79,9 +82,9 @@ fn initialize(db: &mut Connection) -> rusqlite::Result<bool> {
         // state row is also unusable even with a valid SQLite header.
         if check != "ok"
             || !db.query_row(
-                "SELECT count(*)=11 FROM sqlite_schema WHERE type='table' AND name IN (
+                "SELECT count(*)=12 FROM sqlite_schema WHERE type='table' AND name IN (
                     'index_state','documents','sections','aliases','tags','scopes','edges',
-                    'document_fts','document_cjk_fts','vocabulary','usage')",
+                    'document_fts','document_cjk_fts','vocabulary','usage','code_drift')",
                 [],
                 |r| r.get::<_, bool>(0),
             )?

@@ -95,7 +95,7 @@ impl Index {
         let mut rows = stmt.query([])?;
         let mut invalid = Broken::new();
         let mut verified = HashSet::new();
-        let mut headings = HashMap::<i64, HashSet<String>>::new();
+        let mut headings = HashMap::new();
         while let Some(row) = rows.next()? {
             let edge = (row.get(0)?, row.get(1)?, row.get(2)?);
             let Some(target) = row.get::<_, Option<i64>>(4)? else {
@@ -109,22 +109,32 @@ impl Index {
                 invalid.insert(edge);
                 continue;
             }
-            if let Some(fragment) = row.get::<_, Option<String>>(3)? {
-                if let std::collections::hash_map::Entry::Vacant(entry) = headings.entry(target) {
-                    let mut stmt = self.db.prepare(
-                        "SELECT heading FROM sections WHERE document_id=? AND heading IS NOT NULL",
-                    )?;
-                    let mut names = HashSet::new();
-                    for title in stmt.query_map([target], |r| r.get::<_, String>(0))? {
-                        names.extend(markdown::anchors(&title?));
-                    }
-                    entry.insert(names);
-                }
-                if !headings[&target].contains(&normalized(&fragment)) {
-                    invalid.insert(edge);
-                }
+            if let Some(fragment) = row.get::<_, Option<String>>(3)?
+                && !self.has_heading(target, &fragment, &mut headings)?
+            {
+                invalid.insert(edge);
             }
         }
         Ok(invalid)
+    }
+
+    // Use exactly the same title and slug lookup for diagnostics and edits.
+    pub(super) fn has_heading(
+        &self,
+        target: i64,
+        fragment: &str,
+        headings: &mut HashMap<i64, HashSet<String>>,
+    ) -> Result<bool> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = headings.entry(target) {
+            let mut stmt = self.db.prepare(
+                "SELECT heading FROM sections WHERE document_id=? AND heading IS NOT NULL",
+            )?;
+            let mut names = HashSet::new();
+            for title in stmt.query_map([target], |r| r.get::<_, String>(0))? {
+                names.extend(markdown::anchors(&title?));
+            }
+            entry.insert(names);
+        }
+        Ok(headings[&target].contains(&normalized(fragment)))
     }
 }

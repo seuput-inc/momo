@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS proposals (
 );
 CREATE INDEX IF NOT EXISTS queue ON proposals(state, created);
 
+-- A pass over existing documents has no submitted proposal or evidence to
+-- replay. Keep the confirmed commit's engine and quorum receipt locally.
+CREATE TABLE IF NOT EXISTS refactors (
+    oid TEXT NOT NULL UNIQUE,
+    key TEXT NOT NULL UNIQUE,
+    engine TEXT NOT NULL,
+    acknowledged INTEGER NOT NULL DEFAULT 0
+);
+
 -- The local fence survives a process restart. Releasing a batch leaves its
 -- generation behind so a delayed result cannot reclaim it.
 CREATE TABLE IF NOT EXISTS leader (

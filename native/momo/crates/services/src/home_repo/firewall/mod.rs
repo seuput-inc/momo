@@ -13,7 +13,7 @@ use super::{Error, Result};
 pub(super) use content::{Redactor, validate_patch, validate_text};
 pub(super) use files::{files, read, staged_files, walk, writable_blob, write};
 pub use report::Blocked;
-pub(super) use report::Reason;
+pub(super) use report::{Reason, display_path};
 
 pub(super) const FILE_LIMIT: usize = 256 * 1024;
 pub(super) const BATCH_LIMIT: usize = 1024 * 1024;

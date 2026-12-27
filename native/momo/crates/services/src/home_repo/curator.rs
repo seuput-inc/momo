@@ -9,6 +9,7 @@ use momo_base::{clock::wall_ms, sha256_hex};
 
 mod admission;
 pub use admission::Admission;
+pub mod markdown;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -212,6 +213,51 @@ pub fn check_prose(text: &str) -> Result<()> {
     firewall::validate_text(text)
 }
 
+pub const REFACTOR_LIMIT: usize = 5;
+
+/// Only prose from eligible, revision-checked pairs reaches the tool-free
+/// adviser. No destination, YAML, journal key or Git object id crosses over.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefactorPair {
+    pub source_title: String,
+    pub source_excerpt: String,
+    pub target_title: String,
+    pub target_excerpt: String,
+}
+
+impl RefactorPair {
+    pub(in crate::home_repo) const MAX_EXCERPT: usize = 1800;
+    pub(in crate::home_repo) const MAX_TITLE: usize = 256;
+
+    pub fn check(&self) -> Result<()> {
+        for (value, limit) in [
+            (&self.source_title, Self::MAX_TITLE),
+            (&self.target_title, Self::MAX_TITLE),
+            (&self.source_excerpt, Self::MAX_EXCERPT),
+            (&self.target_excerpt, Self::MAX_EXCERPT),
+        ] {
+            if value.trim().is_empty() || value.len() > limit {
+                return Err(Error::Forbidden);
+            }
+            check_prose(value)?;
+        }
+        Ok(())
+    }
+}
+
+pub struct RefactorAdvice {
+    pub model: String,
+    pub merge: Vec<usize>,
+}
+
+impl RefactorAdvice {
+    pub fn valid(&self, pairs: usize) -> bool {
+        let mut seen = BTreeSet::new();
+        self.merge.iter().all(|&id| id < pairs && seen.insert(id))
+    }
+}
+
 /// A shared receipt may represent an in-flight push. Only Git ancestry can
 /// distinguish an accepted push from an expired lease with no publication.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -308,6 +354,14 @@ pub trait CuratorPort: Send + Sync {
     fn assist(&self, _lease: &Lease, _proposals: &[Submission]) -> Result<Assistance> {
         Err(Error::Offline)
     }
+    /// Recent keyboard or mouse input, a busy local session or an
+    /// unavailable observation must not start a background pass.
+    fn idle_ms(&self) -> u64 {
+        0
+    }
+    fn advise_refactor(&self, _lease: &Lease, _pairs: &[RefactorPair]) -> Result<RefactorAdvice> {
+        Err(Error::Offline)
+    }
     /// Always deterministic, including when isolating a refused proposal.
     fn prepare(&self, lease: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>>;
     fn release(&self, lease: &Lease);
@@ -352,6 +406,16 @@ pub(super) struct Claim<'a> {
 }
 
 impl Claim<'_> {
+    /// Refactoring is elected for an existing clean revision. Its one
+    /// election key never enters the proposal queue as a fake submission.
+    pub fn proposal_keys(&self) -> &[String] {
+        if self.proposals.is_empty() {
+            &[]
+        } else {
+            &self.election.keys
+        }
+    }
+
     pub fn check(&self, phase: Phase) -> Result<()> {
         if !self.lease.covers(&self.election)
             || !self.port.current(&self.lease, &self.election, phase)

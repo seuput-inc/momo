@@ -9,14 +9,44 @@ fn read_statements_reject_writes_and_incomplete_projections_are_rebuilt() {
         select(&corpus.index.db, "DELETE FROM documents RETURNING path"),
         Err(Error::Forbidden)
     ));
-    for damage in ["DROP TABLE usage", "DELETE FROM index_state"] {
+    for damage in [
+        "DROP TABLE usage",
+        "DROP TABLE code_drift",
+        "DELETE FROM index_state",
+    ] {
         corpus.index.db.execute_batch(damage).unwrap();
         drop(corpus.index);
         corpus.index = Index::open(&corpus.db).unwrap();
         assert_eq!(corpus.index.generation().unwrap(), 0);
         corpus.reconcile();
+        assert!(corpus.index.record_code_drift("portable.md", true).unwrap());
         assert_eq!(corpus.search("Portable")["hits"][0]["path"], "portable.md");
     }
+}
+
+#[test]
+fn code_drift_survives_reopening_the_index_until_the_document_is_removed() {
+    let mut corpus = Corpus::new();
+    let path = "runtime.md";
+    corpus.write(path, "# Runtime");
+    let generation = corpus.reconcile();
+    assert!(corpus.index.record_code_drift(path, true).unwrap());
+    drop(corpus.index);
+    corpus.index = Index::open(&corpus.db).unwrap();
+    assert_eq!(corpus.index.generation().unwrap(), generation);
+    assert_eq!(corpus.reconcile(), generation);
+    assert!(!corpus.index.record_code_drift(path, true).unwrap());
+    fs::remove_file(corpus.root.join(path)).unwrap();
+    corpus.update(&[path]);
+    assert_eq!(
+        corpus
+            .index
+            .db
+            .query_row("SELECT count(*) FROM code_drift", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
