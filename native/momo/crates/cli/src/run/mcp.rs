@@ -8,18 +8,35 @@ use tokio::task::JoinSet;
 // Match the host control server's default per-client in-flight limit.
 const MAX_PENDING: usize = 16;
 
-pub(super) fn serve(io: &mut Io) -> Result<(), String> {
-    let Some(proof) = io.env.get("MOMO_SESSION_LEASE") else {
+const HOME_TOOLS: [&str; 3] = ["momo_home_search", "momo_home_read", "momo_home_links"];
+
+pub(super) fn serve(io: &mut Io, home: bool) -> Result<(), String> {
+    let proof = io.env.get("MOMO_SESSION_LEASE");
+    if !home && proof.is_none() {
         return Err("Momo MCP requires a running Momo session.".into());
-    };
-    let (endpoint, hello) =
-        session_hello(None, None, Some(proof), io).map_err(|why| why.message)?;
+    }
+    // Never downgrade a stale or restricted session to an outside caller.
+    let (endpoint, mut hello) = session_hello(None, None, proof, io).map_err(|why| why.message)?;
+    if home && proof.is_none() {
+        if !local_socket(&endpoint.path, io.platform) {
+            return Err("Home MCP requires a local control socket.".into());
+        }
+        hello.insert("homeMcp".into(), true.into());
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     // Authenticate before advertising any MCP capabilities. Each tool connection authenticates again.
-    drop(runtime.block_on(session(&endpoint.path, &hello))?);
+    let mut stream = runtime.block_on(session(&endpoint.path, &hello))?;
+    // Outside references belong to this exact socket. Keep it through EOF.
+    let home = if home {
+        let tools = runtime.block_on(exchange(&mut stream, 2, json!({"method":"hostTools"})))?;
+        Some((stream, home_tools(tools)?))
+    } else {
+        drop(stream);
+        None
+    };
     let (send, input) = mpsc::channel(MAX_PENDING);
     std::thread::scope(|scope| {
         let stdin = &mut *io.stdin;
@@ -42,7 +59,7 @@ pub(super) fn serve(io: &mut Io) -> Result<(), String> {
                 }
             }
         });
-        runtime.block_on(dispatch(input, io.stdout, &endpoint.path, &hello))?;
+        runtime.block_on(dispatch(input, io.stdout, &endpoint.path, &hello, home))?;
         reader.join().map_err(|_| "MCP input reader stopped.")?
     })
 }
@@ -214,11 +231,12 @@ fn respond(output: &mut dyn Write, id: &Value, result: RpcResult) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
-async fn dispatch(
+async fn dispatch<S: AsyncRead + AsyncWrite + Unpin>(
     mut input: mpsc::Receiver<Vec<u8>>,
     output: &mut dyn Write,
     path: &str,
     hello: &Frame,
+    mut home: Option<(BufReader<S>, Value)>,
 ) -> Result<(), String> {
     let mut calls: JoinSet<(Value, RpcResult)> = JoinSet::new();
     let mut pending = HashMap::<String, tokio::task::AbortHandle>::new();
@@ -265,8 +283,8 @@ async fn dispatch(
             }
             continue;
         };
-        let result = match method {
-            "initialize" => {
+        let result = match (method, &mut home) {
+            ("initialize", _) => {
                 let version = req["params"]["protocolVersion"]
                     .as_str()
                     .filter(|v| {
@@ -280,8 +298,19 @@ async fn dispatch(
                     json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"momo","version":env!("CARGO_PKG_VERSION")}}),
                 )
             }
-            "ping" => Ok(json!({})),
-            "tools/list" | "tools/call" => {
+            ("ping", _) => Ok(json!({})),
+            ("tools/list", Some((_, tools))) => Ok(tools.clone()),
+            ("tools/call", Some((stream, _))) => {
+                if !req["params"]["name"]
+                    .as_str()
+                    .is_some_and(|name| HOME_TOOLS.contains(&name))
+                {
+                    Err((-32602, "Unknown Home tool".into()))
+                } else {
+                    call(stream, &req).await.map_err(|why| (-32000, why))
+                }
+            }
+            ("tools/list" | "tools/call", None) => {
                 let key = id.to_string();
                 if pending.contains_key(&key) {
                     Err((-32600, "Request ID already in use.".into()))
@@ -328,11 +357,19 @@ async fn session(
 ) -> Result<BufReader<impl AsyncRead + AsyncWrite + Unpin>, String> {
     let mut stream = BufReader::new(connect(path).await.map_err(|e| e.to_string())?);
     let result = exchange(&mut stream, 1, Value::Object(hello.clone())).await?;
-    if result["caller"]
-        .as_str()
-        .is_none_or(|id| id.starts_with("outside:"))
-    {
-        return Err("Momo did not authenticate the session lease".into());
+    if result["caller"].as_str().is_none_or(|id| {
+        if hello.contains_key("homeMcp") {
+            !id.starts_with("outside:home.mcp#")
+        } else {
+            id.starts_with("outside:")
+        }
+    }) {
+        return Err(if hello.contains_key("homeMcp") {
+            "Momo did not authenticate the Home MCP connection"
+        } else {
+            "Momo did not authenticate the session lease"
+        }
+        .into());
     }
     Ok(stream)
 }
@@ -354,13 +391,34 @@ fn listed_tools(mut tools: Value) -> Result<Value, String> {
     Ok(json!({"tools":tools}))
 }
 
+fn home_tools(tools: Value) -> Result<Value, String> {
+    let catalog = tools.as_array().ok_or("Invalid Momo tool list")?;
+    let mut reads = Vec::new();
+    for name in HOME_TOOLS {
+        let mut matches = catalog.iter().filter(|tool| tool["name"] == name);
+        let tool = matches.next().ok_or("Home tools unavailable")?;
+        if matches.next().is_some() || tool["annotations"]["readOnlyHint"] != true {
+            return Err("Invalid read-only Home tool".into());
+        }
+        reads.push(tool.clone());
+    }
+    listed_tools(Value::Array(reads))
+}
+
 async fn tool(path: &str, hello: Frame, req: &Value) -> Result<Value, String> {
     let mut stream = session(path, &hello).await?;
     if req["method"] == "tools/list" {
         let tools = exchange(&mut stream, 2, json!({"method":"hostTools"})).await?;
         return listed_tools(tools);
     }
-    let result = exchange(&mut stream, 2, tool_frame(req)?).await?;
+    call(&mut stream, req).await
+}
+
+async fn call<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    req: &Value,
+) -> Result<Value, String> {
+    let result = exchange(stream, 2, tool_frame(req)?).await?;
     Ok(
         json!({"content":[{"type":"text","text":result["text"].as_str().unwrap_or_default()}],"isError":result["isError"].as_bool().unwrap_or(false)}),
     )
@@ -434,6 +492,21 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_discovery_rejects_ambiguous_or_unconfirmed_reads() {
+        let mut tools = HOME_TOOLS
+            .map(|name| json!({"name":name,"inputSchema":{},"annotations":{"readOnlyHint":true}}))
+            .to_vec();
+        assert!(home_tools(json!(&tools[..2])).is_err());
+        tools.push(tools[0].clone());
+        assert!(home_tools(json!(tools)).is_err());
+        tools.pop();
+        for hint in [Value::Null, json!("true"), json!(false)] {
+            tools[0]["annotations"]["readOnlyHint"] = hint;
+            assert!(home_tools(json!(tools)).is_err());
+        }
+    }
 
     #[test]
     fn tools_list_keeps_host_annotations_and_defaults_unknown_hints_to_false() {

@@ -786,8 +786,9 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         put(io.stdout, &response.to_string());
         return EXIT_OK;
     }
-    if argv == ["mcp"] {
-        return match mcp::serve(io) {
+    let home = argv == ["home", "mcp"];
+    if home || argv == ["mcp"] {
+        return match mcp::serve(io, home) {
             Ok(()) => EXIT_OK,
             Err(message) => {
                 put(io.stderr, &line(message));
@@ -1236,6 +1237,14 @@ fn hello_for(command: &RunCommand, io: &Io) -> Result<(crate::endpoint::Endpoint
     )
 }
 
+fn local_socket(path: &str, platform: &str) -> bool {
+    if platform == "win32" {
+        path.starts_with(r"\\.\pipe\")
+    } else {
+        std::path::Path::new(path).is_absolute()
+    }
+}
+
 fn session_hello(
     socket: Option<&str>,
     caller: Option<&str>,
@@ -1249,8 +1258,7 @@ fn session_hello(
     hello.insert("protocol".into(), CONTROL_PROTOCOL_VERSION.into());
     if let Some(lease) = proof {
         if io.env.get("MOMO_SOCKET") != Some(&endpoint.path)
-            || (io.platform != "win32" && !std::path::Path::new(&endpoint.path).is_absolute())
-            || (io.platform == "win32" && !endpoint.path.starts_with(r"\\.\pipe\"))
+            || !local_socket(&endpoint.path, io.platform)
         {
             return Err(Refused {
                 reason: "socket_denied",

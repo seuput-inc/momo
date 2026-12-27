@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 pub(crate) use super::work::skills::correction_text;
 use super::{AgentControl, ControlTab, work::capabilities};
+use crate::control::conn::HOME_MCP_PREFIX;
 use curator::Curator;
 
 type Window = dyn Fn(i64, bool) -> Option<String> + Send + Sync;
@@ -66,13 +67,30 @@ fn assignment(control: &AgentControl, caller: &ControlTab) -> Option<(String, u6
 
 fn window(control: &AgentControl, caller: &ControlTab, write: bool) -> Option<String> {
     let state = control.host.state();
-    let win = state.window_of.get(&caller.tab_id)?.parse::<i64>().ok()?;
+    let win = if caller.tab_id.starts_with(HOME_MCP_PREFIX) {
+        let win = state.outside_window.as_ref()?.parse::<i64>().ok()?;
+        if write || win <= 0 {
+            return None;
+        }
+        win
+    } else {
+        state.window_of.get(&caller.tab_id)?.parse::<i64>().ok()?
+    };
     control.home.window.get()?(win, write)
 }
 
 fn current(control: &AgentControl, caller: &ControlTab, worker: &Option<(String, u64)>) -> bool {
     let state = control.host.state();
-    // No stand-in CLI caller, remote view or restricted turn inherits the
+    if caller.tab_id.starts_with(HOME_MCP_PREFIX) {
+        return state.enabled
+            && !control.host.port().is_closed()
+            && worker.is_none()
+            && state
+                .outside_callers
+                .get(&caller.tab_id)
+                .is_some_and(|live| live.cwd == caller.cwd);
+    }
+    // No ordinary CLI caller, remote view or restricted turn inherits the
     // host's private repository. A caller needs its own live lane.
     capabilities::current(&state, caller)
         && !control.host.port().is_closed()
@@ -145,6 +163,13 @@ impl AgentControl {
     }
 
     pub(crate) async fn home_access(&self, caller: &ControlTab) -> Result<HomeAccess> {
+        if caller.tab_id.starts_with(HOME_MCP_PREFIX) {
+            return Err(Error::Forbidden);
+        }
+        self.open_home(caller).await
+    }
+
+    async fn open_home(&self, caller: &ControlTab) -> Result<HomeAccess> {
         let home = self
             .home
             .connection
