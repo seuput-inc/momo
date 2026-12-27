@@ -15,7 +15,7 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 ## Owner's rules
 
 - **Dense, and no filler.** No introductions, hints or cards inside cards. State is an icon, a count or one short line.
-- **Unconnected, the page is two buttons**: connect an existing private GitHub repo, create a private one. A missing GitHub sign-in shows the app's own sign-in (`GithubSignIn`) in place, and the chosen way goes on after it. A public repo is refused where it was named.
+- **Unconnected, the page is two buttons**: connect an existing private GitHub repo, create a private one. A missing GitHub sign-in shows the app's own sign-in (`GithubSignIn`) in place, and the chosen way goes on after it. A public repo is refused where it was named. A paired page cannot connect, create or disconnect (`mayConnect`): the service takes those from the computer alone.
 - **Nothing waits for approval.** The curator applies proposals by itself. The inbox shows what waits, **Curate now**, every commit with its changes and an **Undo** that makes a reversing commit, conflicts, and gaps (missing pages, unlinked documents, unreadable YAML). Never add an approve step.
 
 ## Page
@@ -34,6 +34,10 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 - A document is drawn as `readOnly` text without a session: it gives no way to this computer's files, media or Run.
 - **A key of an input method never picks a suggestion** (`WikiEditor`, `isImeKeyEvent`, `view.composing`). Clicking one first commits the open syllable.
 - **Typed text is never lost.** A save names the version it was typed on. When another device saved first, `merge3` joins changes to different lines and asks about lines both changed. A failed save keeps the draft. Leaving the document, the page or the window saves.
+- Words typed while another device's version is read are part of the merge, and discarded ones do not come back. One save joins at most three newer versions, then keeps the draft and offers a retry.
+- **The generation, not the head, says that something changed**: a save, an edit outside the app and a new index raise it alone, and the head moves with a push. The list, the open document and every `useHomeRead` follow both.
+- Each document read has a ticket (`newestRead`). An answer that a later read or a save has overtaken is dropped.
+- Settling a conflict with GitHub starts from the draft, when there is one, and then drops it (`resolveConflict`).
 - A change event one generation ahead is taken as it is. A gap reads the status again. Events with `ownerDevice` belong to another computer's repository and are ignored.
 
 ## Graph
@@ -51,4 +55,4 @@ On this page the palette finds documents: names first, then text matches from th
 
 The page adds **no** bytes to the phone's first screen (`scripts/check-main-bundle.ts`). `AppShell` imports only `home-repo/load.ts`, which holds the page's file list. The page is not in the idle preload. Onboarding, graph, inbox, editor and worker are chunks of their own. Its words live in `locales/home-repo.ts`, not in the app's locale files.
 
-Pinned by `home-text.test.ts`, `graph.test.ts`, `HomeMarkdown.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|none|signin`, `homeConflict=1` and `homeDocs=<n>`.
+Pinned by `home-text.test.ts`, `graph.test.ts`, `HomeMarkdown.test.tsx`, `home-page.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|none|signin`, `homeConflict=1`, `homeOffline=1` (saves are never pushed) and `homeDocs=<n>`.

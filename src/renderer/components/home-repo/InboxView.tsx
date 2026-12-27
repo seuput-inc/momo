@@ -4,11 +4,11 @@
  * approval: a proposal is applied by the curator, and a commit is undone by a commit that reverses it.
  */
 import { GitCommitHorizontal, Sparkles, Undo2 } from "lucide-react";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { HomeConflict, HomeProposal, HomeReceipt } from "../../../shared/home-repo";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { fill, useHomeWords } from "../../locales/home-repo";
-import { type HomeInboxTab, readHome, useHomeRepoStore } from "../../stores/home-repo";
+import { type HomeInboxTab, useHomeRepoStore } from "../../stores/home-repo";
 import { toast } from "../../stores/toast";
 import {
 	Badge,
@@ -128,8 +128,7 @@ function Proposals() {
 	const words = useHomeWords();
 	const revision = useHomeRevision();
 	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
-	const generation = useHomeRepoStore(state => state.snapshot?.generation);
-	const inbox = useHomeRead({ op: "inbox" as const, limit: PAGE }, `${revision}:${pending}:${generation}`);
+	const inbox = useHomeRead({ op: "inbox" as const, limit: PAGE }, `${revision}:${pending}`);
 	const learning = useHomeRead({ op: "learning" as const, limit: PAGE }, `${revision}:${pending}`);
 	const { busy, run } = useHomeAction(words);
 	const receipts = inbox.data?.receipts ?? [];
@@ -309,9 +308,17 @@ function Conflicts() {
 
 function Conflict({ conflict, onDone }: { conflict: HomeConflict; onDone: () => void }) {
 	const words = useHomeWords();
-	const { path, base, local, remote, remoteHead } = conflict;
+	const { path, base, remote } = conflict;
+	// Words typed over this computer's version and refused since are its newest text: they are settled here too.
+	const local = useHomeRepoStore(state => state.drafts[path]?.text) ?? conflict.local;
 	const [busy, setBusy] = useState(false);
 	const alive = useRef(true);
+	useEffect(() => {
+		alive.current = true;
+		return () => {
+			alive.current = false;
+		};
+	}, []);
 	const parts = useMemo(() => {
 		// A version that is gone has nothing to merge line by line: the choice is the whole document.
 		if (local === null || remote === null || base === null)
@@ -321,18 +328,9 @@ function Conflict({ conflict, onDone }: { conflict: HomeConflict; onDone: () => 
 	const resolve = async (markdown: string) => {
 		setBusy(true);
 		try {
-			// The save names the text on this computer, which a deletion may have taken away.
-			const current = await readHome({ op: "document", path }).catch(() => null);
-			await window.omp.homeRepo.save({
-				opId: crypto.randomUUID(),
-				path,
-				expectedBlob: current?.blob ?? null,
-				markdown,
-				remoteHead,
-			});
+			await useHomeRepoStore.getState().resolveConflict(conflict, markdown);
 			toast({ variant: "success", message: words.resolved });
-			await useHomeRepoStore.getState().refresh();
-			onDone();
+			if (alive.current) onDone();
 		} catch (error) {
 			reportFailure(words, words.failed, error);
 		} finally {

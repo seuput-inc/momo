@@ -107,6 +107,8 @@ async function openDocument(page: Page, title: string): Promise<void> {
 	// A phone's sheet closes with the pick.
 	if (!(await page.locator("html").getAttribute("data-shell"))?.startsWith("phone")) await filter.fill("");
 }
+const showsRow = (page: Page, title: string) =>
+	expect(page.locator('[data-home-tree] [role="treeitem"]', { hasText: title })).toBeVisible();
 const view = (page: Page, name: "document" | "graph" | "inbox" | "history") =>
 	page.locator(`[data-home-view="${name}"]`).click();
 const inboxTab = async (page: Page, name: string) => {
@@ -257,6 +259,31 @@ test("suggestions after [[ leave a composed syllable alone and write the link on
 		document(page).locator('[data-wiki-link^="decisions/search"], [data-wiki-link^="lessons/search"]').last(),
 	).toBeVisible();
 	await expect(page.locator("[data-home-aside]")).toContainText("Update");
+});
+
+test("offline, a new document and an edit show at once although nothing is pushed", async () => {
+	const page = await openHome({ home: "connected&homeOffline=1" });
+	const head = () =>
+		page.evaluate(async () => {
+			const reply = await window.omp.homeRepo.read({ op: "status" });
+			return reply.op === "status" ? reply.snapshot?.head : null;
+		});
+	const pushed = await head();
+	await page.locator("[data-home-tree]").getByRole("button", { name: "새 문서" }).click();
+	const dialog = page.getByRole("dialog");
+	await dialog.locator("input").fill("projects/오프라인 메모");
+	await dialog.getByRole("button", { name: "생성" }).click();
+	await showsRow(page, "오프라인 메모");
+	const editor = page.locator(".cm-content");
+	await expect(editor).toBeFocused();
+	await page.keyboard.press("ControlOrMeta+a");
+	await page.keyboard.type("# 바뀐 제목\n\n[[용어집]]");
+	await page.keyboard.press("ControlOrMeta+s");
+	await showsRow(page, "바뀐 제목");
+	await expect(page.locator("[data-home-state]")).toHaveAttribute("data-home-state", "offline");
+	expect(await head()).toBe(pushed);
+	await openDocument(page, "용어집");
+	await expect(page.locator('[data-panel-section="home-backlinks"]')).toContainText("바뀐 제목");
 });
 
 test("another device's edit joins typed text, and a line both changed waits for a choice", async () => {

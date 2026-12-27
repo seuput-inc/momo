@@ -28,7 +28,7 @@ import "../../styles/home-repo.css";
 import { DocumentAside } from "./DocumentAside";
 import { DocumentPane, type ShowHeading } from "./DocumentPane";
 import { DocumentTree } from "./DocumentTree";
-import { errorText, mayManage, maySave, reportFailure, useHomeAction } from "./home-actions";
+import { errorText, mayConnect, mayManage, maySave, reportFailure, useHomeAction } from "./home-actions";
 import { newDocumentPath } from "./home-tree";
 import { draftOutline, savedOutline } from "./outline";
 import { PaneDivider } from "./PaneDivider";
@@ -204,8 +204,10 @@ function HomeWorkspace() {
 									]
 								: []),
 							...(mayManage()
+								? [{ id: "reindex", label: words.reindex, onSelect: () => void run({ op: "reindex" }) }]
+								: []),
+							...(mayConnect()
 								? [
-										{ id: "reindex", label: words.reindex, onSelect: () => void run({ op: "reindex" }) },
 										{
 											id: "disconnect",
 											label: words.disconnect,

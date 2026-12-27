@@ -23,12 +23,14 @@ const node = (path: string): HomeNode => ({
 	tags: [],
 	appliesTo: [],
 });
+/** A local save, an edit outside the app or a new index: the service raises the generation and leaves the head. */
 const bump = (): HomeSnapshot => {
 	if (!snapshot) throw new Error("not_connected");
-	const generation = snapshot.generation + 1;
-	snapshot = { ...snapshot, generation, head: `head-${generation}` };
+	snapshot = { ...snapshot, generation: snapshot.generation + 1 };
 	return snapshot;
 };
+/** The next document reads wait here, each with the text it found when it was asked. */
+let heldReads: (() => void)[] | null;
 
 const api = {
 	read: async (request: HomeRead) => {
@@ -44,6 +46,7 @@ const api = {
 				return { op: "tree", documents: [...files.keys()].map(node), truncated: false };
 			case "document": {
 				const markdown = files.get(request.path);
+				if (heldReads) await new Promise<void>(resolve => heldReads?.push(resolve));
 				if (markdown === undefined) throw new Error("invalid_path");
 				return { op: "document", path: request.path, blob: blobOf(markdown), markdown };
 			}
@@ -98,6 +101,7 @@ beforeEach(async () => {
 	listeners = [];
 	saves = [];
 	beforeSave = null;
+	heldReads = null;
 	reads.mockClear();
 	store().reset();
 	await store().refresh();
@@ -180,7 +184,194 @@ describe("saving", () => {
 	});
 });
 
+describe("saving while other things happen", () => {
+	/** Answers the held document reads and holds no more. */
+	const release = async () => {
+		const held = heldReads ?? [];
+		heldReads = null;
+		for (const answer of held) answer();
+		await settled();
+	};
+
+	it("keeps words typed while another device's version is read, and joins them", async () => {
+		store().setEditing(true);
+		store().edit("index.md", "ONE\ntwo\nthree\n");
+		files.set("index.md", "one\ntwo\nTHREE\n");
+		heldReads = [];
+		const saving = store().save("index.md");
+		await settled();
+		store().edit("index.md", "ONE and more\ntwo\nthree\n");
+		await release();
+		expect(await saving).toBe(true);
+		expect(files.get("index.md")).toBe("ONE and more\ntwo\nTHREE\n");
+		expect(store().drafts).toEqual({});
+	});
+
+	it("asks about the words typed meanwhile when they clash", async () => {
+		store().setEditing(true);
+		store().edit("index.md", "ONE\ntwo\nthree\n");
+		files.set("index.md", "one\ntwo\nTHREE\n");
+		heldReads = [];
+		const saving = store().save("index.md");
+		await settled();
+		store().edit("index.md", "ONE\ntwo\nthree, mine\n");
+		await release();
+		expect(await saving).toBe(false);
+		expect(store().clash?.parts).toContainEqual(
+			expect.objectContaining({ local: "three, mine\n", remote: "THREE\n" }),
+		);
+		expect(store().drafts["index.md"]?.text).toBe("ONE\ntwo\nthree, mine\n");
+	});
+
+	it("does not bring back words discarded, or typed back, while the other version is read", async () => {
+		for (const undo of [() => store().discard("index.md"), () => store().edit("index.md", "one\ntwo\nthree\n")]) {
+			files.set("index.md", "one\ntwo\nthree\n");
+			await store().refresh();
+			store().open("index.md");
+			await settled();
+			store().setEditing(true);
+			store().edit("index.md", "ONE\ntwo\nthree\n");
+			files.set("index.md", "one\ntwo\nTHREE\n");
+			heldReads = [];
+			const saving = store().save("index.md");
+			await settled();
+			undo();
+			await release();
+			expect(await saving).toBe(true);
+			expect(files.get("index.md")).toBe("one\ntwo\nTHREE\n");
+			expect(store()).toMatchObject({ drafts: {}, documents: { "index.md": { markdown: "one\ntwo\nTHREE\n" } } });
+		}
+	});
+
+	it("keeps an edit back to the old text that was made during its save", async () => {
+		store().setEditing(true);
+		store().edit("index.md", "changed\n");
+		beforeSave = () => {
+			beforeSave = null;
+			store().edit("index.md", "one\ntwo\nthree\n");
+		};
+		await store().save("index.md");
+		expect(store().drafts["index.md"]).toMatchObject({ text: "one\ntwo\nthree\n", base: { markdown: "changed\n" } });
+		await store().save("index.md");
+		expect(files.get("index.md")).toBe("one\ntwo\nthree\n");
+	});
+
+	it("stops joining after three tries and keeps the words", async () => {
+		store().setEditing(true);
+		store().edit("index.md", "ONE\ntwo\nthree\n");
+		let version = 0;
+		beforeSave = () => void files.set("index.md", `one\ntwo\nthree ${++version}\n`);
+		expect(await store().save("index.md")).toBe(false);
+		expect(saves).toHaveLength(4);
+		expect(homeError(store().saveFailure?.error)).toBe("revision_conflict");
+		expect(store()).toMatchObject({ saving: {}, drafts: { "index.md": { text: "ONE\ntwo\nthree 3\n" } } });
+		beforeSave = null;
+		expect(await store().save("index.md")).toBe(true);
+		expect(files.get("index.md")).toBe("ONE\ntwo\nthree 4\n");
+	});
+
+	it("drops a read that a save has overtaken", async () => {
+		heldReads = [];
+		store().open("index.md");
+		await settled();
+		store().edit("index.md", "saved\n");
+		await store().save("index.md");
+		await release();
+		expect(store().documents["index.md"]?.markdown).toBe("saved\n");
+	});
+
+	it("takes the newest of two reads, whichever answers last, and no failure of the older one", async () => {
+		heldReads = [];
+		files.delete("index.md");
+		store().open("index.md");
+		await settled();
+		files.set("index.md", "second\n");
+		store().open("index.md");
+		await settled();
+		const [older, newer] = heldReads;
+		heldReads = null;
+		newer?.();
+		await settled();
+		older?.();
+		await settled();
+		expect(store()).toMatchObject({
+			documentFailure: null,
+			documents: { "index.md": { markdown: "second\n" } },
+		});
+	});
+
+	it("reads a change again when its notice overtook the save's answer", async () => {
+		store().edit("index.md", "mine\n");
+		const { save } = api;
+		vi.spyOn(api, "save").mockImplementationOnce(async request => {
+			const answer = await save(request);
+			files.set("index.md", "edited outside\n");
+			emit(bump());
+			await settled();
+			return answer;
+		});
+		await store().save("index.md");
+		await settled();
+		expect(store().documents["index.md"]?.markdown).toBe("edited outside\n");
+	});
+
+	it("moves words typed during a rename to the new name", async () => {
+		beforeSave = () => store().edit("index.md", "typed meanwhile\n");
+		await store().rename("index.md", "start.md");
+		expect(store().drafts).toMatchObject({ "start.md": { text: "typed meanwhile\n", base: { path: "start.md" } } });
+		expect(store().drafts["index.md"]).toBeUndefined();
+	});
+
+	it("leaves nothing of a save in the repository that was opened meanwhile", async () => {
+		beforeSave = () => {
+			beforeSave = null;
+			store().reset();
+		};
+		await store().create("new.md", "# New\n");
+		expect(store()).toMatchObject({ phase: "unknown", snapshot: null, documents: {}, path: null });
+	});
+});
+
+it("settles a conflict with GitHub and leaves no older draft, clash or failure behind", async () => {
+	store().setEditing(true);
+	store().edit("index.md", "typed\n");
+	beforeSave = request => {
+		if (!request.remoteHead) throw new Error("revision_conflict");
+	};
+	expect(await store().save("index.md")).toBe(false);
+	expect(store().saveFailure?.path).toBe("index.md");
+	const conflict = { path: "index.md", base: "", local: "", remote: "", remoteHead: "theirs" };
+	await store().resolveConflict(conflict, "typed and theirs\n");
+	expect(saves.at(-1)).toMatchObject({ remoteHead: "theirs", expectedBlob: blobOf("one\ntwo\nthree\n") });
+	expect(store()).toMatchObject({
+		drafts: {},
+		clash: null,
+		saveFailure: null,
+		documents: { "index.md": { markdown: "typed and theirs\n" } },
+	});
+	beforeSave = null;
+	store().saveAll();
+	await settled();
+	expect(files.get("index.md")).toBe("typed and theirs\n");
+});
+
 describe("changes from elsewhere", () => {
+	it("reads the list and the open document again when only the generation moved", async () => {
+		const head = store().snapshot?.head;
+		await store().create("made offline.md", "x\n");
+		await settled();
+		expect(store().nodes.map(item => item.path)).toContain("made offline.md");
+		store().open("index.md");
+		await settled();
+		files.set("index.md", "edited outside\n");
+		files.set("outside.md", "x\n");
+		emit(bump());
+		await settled();
+		expect(store().nodes.map(item => item.path)).toContain("outside.md");
+		expect(store().documents["index.md"]?.markdown).toBe("edited outside\n");
+		expect(store().snapshot?.head).toBe(head);
+	});
+
 	it("takes the next generation as it is and reads the status after a gap", async () => {
 		reads.mockClear();
 		emit(bump());

@@ -59,6 +59,7 @@ export function DocumentPane({
 	const clash = useHomeRepoStore(state => (state.clash?.path === state.path ? state.clash : null));
 	const heading = useHomeRepoStore(state => state.heading);
 	const editing = useHomeRepoStore(state => state.editing) && maySave();
+	const repositoryConflict = useHomeRepoStore(state => state.snapshot?.sync === "conflict");
 	const favourite = useHomeRepoStore(state => state.path !== null && state.marks.favourites.includes(state.path));
 	const canBack = useHomeRepoStore(state => state.back.length > 0);
 	const canForward = useHomeRepoStore(state => state.forward.length > 0);
@@ -293,7 +294,7 @@ export function DocumentPane({
 			{saveFailure && (
 				<InlineNotice
 					action={
-						homeError(saveFailure.error) === "revision_conflict" ? (
+						repositoryConflict && homeError(saveFailure.error) === "revision_conflict" ? (
 							<Button onClick={() => useHomeRepoStore.getState().show("inbox", "conflicts")} size="sm">
 								{words.conflicts}
 							</Button>

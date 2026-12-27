@@ -12,7 +12,7 @@ import { useGithubAuthStore } from "../../stores/github-auth";
 import { homeError, readHome, useHomeRepoStore } from "../../stores/home-repo";
 import { Button, IconButton, InlineNotice, Input, ListRow, SearchField } from "../common";
 import { GithubSignIn } from "../onboarding/GithubSignIn";
-import { errorText, mayManage } from "./home-actions";
+import { errorText, mayConnect } from "./home-actions";
 import { Rows } from "./Rows";
 
 const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
@@ -25,7 +25,7 @@ export function HomeOnboarding() {
 	const [failure, setFailure] = useState<unknown>(null);
 	const [busy, setBusy] = useState(false);
 	const authenticated = useGithubAuthStore(state => state.state.status?.authenticated === true);
-	const allowed = mayManage();
+	const allowed = mayConnect();
 
 	const failed = (error: unknown) => {
 		if (homeError(error) === "auth_required") {
@@ -74,7 +74,7 @@ export function HomeOnboarding() {
 				<Button
 					data-home-connect
 					disabled={!allowed}
-					disabledReason={allowed ? undefined : words.offlineReadOnly}
+					disabledReason={allowed ? undefined : words.computerOnly}
 					icon={<Link2 />}
 					onClick={() => setWay("connect")}
 					size="lg"
@@ -85,7 +85,7 @@ export function HomeOnboarding() {
 				<Button
 					data-home-create
 					disabled={!allowed}
-					disabledReason={allowed ? undefined : words.offlineReadOnly}
+					disabledReason={allowed ? undefined : words.computerOnly}
 					icon={<GitBranchPlus />}
 					onClick={() => setWay("create")}
 					size="lg"

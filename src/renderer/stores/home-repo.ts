@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import type {
 	HomeChanged,
+	HomeConflict,
 	HomeErrorCode,
 	HomeManage,
 	HomeNode,
@@ -172,6 +173,8 @@ interface HomeRepoState {
 	save: (path: string) => Promise<boolean>;
 	saveAll: () => void;
 	resolveClash: (text: string) => Promise<boolean>;
+	/** Saves the text a conflict with GitHub was settled with; what was typed before it is part of that text. */
+	resolveConflict: (conflict: HomeConflict, markdown: string) => Promise<void>;
 	create: (path: string, markdown: string) => Promise<void>;
 	rename: (path: string, to: string) => Promise<void>;
 	/** One owner action; the snapshot it answers is taken over. */
@@ -202,6 +205,8 @@ const EMPTY = {
 
 /** Documents kept in memory besides the ones with typed text. */
 const DOCUMENT_LIMIT = 24;
+/** How often one save joins another device's newer version before it asks the person to try again. */
+const CONFLICT_RETRIES = 3;
 
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
 	const { [key]: _gone, ...rest } = record;
@@ -213,6 +218,13 @@ let unsubscribe: (() => void) | null = null;
 let era = 0;
 let listRead: Promise<void> | null = null;
 let listAgain = false;
+/** The newest read of each document. An answer that a later read or a save has overtaken is dropped. */
+const documentReads = new Map<string, number>();
+let reads = 0;
+function newestRead(path: string): number {
+	documentReads.set(path, ++reads);
+	return reads;
+}
 
 export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 	const saveMarks = (marks: HomeMarks) => {
@@ -264,9 +276,11 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 
 	const readDocument = async (path: string): Promise<void> => {
 		const at = era;
+		const mine = newestRead(path);
+		const current = () => at === era && documentReads.get(path) === mine;
 		try {
 			const { blob, markdown, indexError } = await readHome({ op: "document", path });
-			if (at !== era) return;
+			if (!current()) return;
 			set(state => {
 				const documents = { ...without(state.documents, path), [path]: { path, blob, markdown, indexError } };
 				for (const old of Object.keys(documents)) {
@@ -279,7 +293,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 				};
 			});
 		} catch (error) {
-			if (at === era) set({ documentFailure: { path, error } });
+			if (current()) set({ documentFailure: { path, error } });
 		}
 	};
 
@@ -310,6 +324,8 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		});
 		const moved =
 			before?.binding !== snapshot.binding ||
+			// A save, an edit outside the app and a new index raise this alone: the head moves with a push.
+			before.generation !== snapshot.generation ||
 			before.head !== snapshot.head ||
 			before.indexReady !== snapshot.indexReady ||
 			!get().listed;
@@ -343,65 +359,106 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		else void readStatus();
 	};
 
+	/** Takes over what a save answered. A change that overtook the answer is in no read that still counts: read it. */
+	const adoptSave = (path: string, snapshot: HomeSnapshot) => {
+		adopt(snapshot);
+		const now = get().snapshot;
+		if (now?.binding === snapshot.binding && now.generation > snapshot.generation) void readDocument(path);
+	};
+
+	/** Saves one text over the version it was typed on, joining what another device saved first. */
+	const saveText = async (path: string, text: string, base: HomeDocument, at: number): Promise<boolean> => {
+		for (let retries = 0; ; retries++) {
+			try {
+				const { blob, snapshot } = await window.omp.homeRepo.save({
+					opId: crypto.randomUUID(),
+					path,
+					expectedBlob: base.blob,
+					markdown: text,
+				});
+				if (at !== era) return true;
+				const saved: HomeDocument = { path, blob, markdown: text };
+				newestRead(path);
+				set(state => {
+					const draft = state.drafts[path];
+					return {
+						documents: { ...state.documents, [path]: saved },
+						// Words typed while the save was on its way stay typed, now over the saved text.
+						drafts:
+							!draft || draft.text === text
+								? without(state.drafts, path)
+								: { ...state.drafts, [path]: { ...draft, base: saved } },
+						clash: state.clash?.path === path ? null : state.clash,
+					};
+				});
+				adoptSave(path, snapshot);
+				return true;
+			} catch (error) {
+				if (at !== era) return false;
+				if (homeError(error) !== "revision_conflict" || retries === CONFLICT_RETRIES) {
+					set({ saveFailure: { path, error } });
+					return false;
+				}
+				const mine = newestRead(path);
+				const theirs = await readHome({ op: "document", path }).catch(() => null);
+				if (at !== era) return false;
+				if (!theirs || theirs.blob === base.blob) {
+					// The same text, refused: the repository itself holds a conflict on this document.
+					set({ saveFailure: { path, error } });
+					return false;
+				}
+				const overtaken = documentReads.get(path) !== mine;
+				newestRead(path);
+				const document: HomeDocument = {
+					path,
+					blob: theirs.blob,
+					markdown: theirs.markdown,
+					indexError: theirs.indexError,
+				};
+				// Typing went on while the other version was read. No draft means it was discarded: theirs stands.
+				const latest = get().drafts[path]?.text;
+				const parts = latest === undefined ? [] : merge3(base.markdown, latest, theirs.markdown);
+				const joined = latest === undefined ? theirs.markdown : mergedText(parts, []);
+				if (joined === null) {
+					set({ clash: { path, parts, theirs: document } });
+					return false;
+				}
+				set(state => ({
+					documents: { ...state.documents, [path]: document },
+					drafts:
+						state.drafts[path]?.text !== latest
+							? state.drafts
+							: joined === theirs.markdown
+								? without(state.drafts, path)
+								: { ...state.drafts, [path]: { text: joined, base: document } },
+				}));
+				if (joined === theirs.markdown) {
+					if (overtaken) void readDocument(path);
+					return true;
+				}
+				text = joined;
+				base = document;
+			}
+		}
+	};
+
 	const write = async (path: string, text: string, base: HomeDocument): Promise<boolean> => {
 		const at = era;
 		set(state => ({ saving: { ...state.saving, [path]: true }, saveFailure: null }));
-		try {
-			const { blob, snapshot } = await window.omp.homeRepo.save({
-				opId: crypto.randomUUID(),
-				path,
-				expectedBlob: base.blob,
-				markdown: text,
-			});
-			if (at !== era) return true;
-			const saved: HomeDocument = { path, blob, markdown: text };
-			set(state => {
-				const draft = state.drafts[path];
-				return {
-					documents: { ...state.documents, [path]: saved },
-					// Words typed while the save was on its way stay typed, now over the saved text.
-					drafts:
-						!draft || draft.text === text
-							? without(state.drafts, path)
-							: { ...state.drafts, [path]: { ...draft, base: saved } },
-					clash: state.clash?.path === path ? null : state.clash,
-				};
-			});
-			adopt(snapshot);
-			return true;
-		} catch (error) {
-			if (at !== era) return false;
-			if (homeError(error) !== "revision_conflict") {
-				set({ saveFailure: { path, error } });
-				return false;
-			}
-			const theirs = await readHome({ op: "document", path }).catch(() => null);
-			if (at !== era) return false;
-			if (!theirs || theirs.blob === base.blob) {
-				// The same text, refused: the repository itself holds a conflict on this document.
-				set({ saveFailure: { path, error } });
-				return false;
-			}
-			const document: HomeDocument = { path, blob: theirs.blob, markdown: theirs.markdown };
-			const parts = merge3(base.markdown, text, theirs.markdown);
-			const joined = mergedText(parts, []);
-			if (joined === null) {
-				set({ clash: { path, parts, theirs: document } });
-				return false;
-			}
-			set(state => ({
-				documents: { ...state.documents, [path]: document },
-				drafts: { ...state.drafts, [path]: { text: joined, base: document } },
-			}));
-			if (joined !== theirs.markdown) return write(path, joined, document);
-			get().discard(path);
-			return true;
-		} finally {
-			set(state => ({ saving: without(state.saving, path) }));
-			const { path: shown, editing, drafts, saveFailure, clash } = get();
-			// Words typed during the save of a document that was left since have no other moment to be written.
-			if (drafts[path] && !(editing && shown === path) && !saveFailure && !clash) void get().save(path);
-		}
+		const done = await saveText(path, text, base, at);
+		// Another repository since then has saves of its own.
+		if (at !== era) return done;
+		set(state => {
+			const draft = state.drafts[path];
+			return {
+				saving: without(state.saving, path),
+				drafts: draft && draft.text === draft.base.markdown ? without(state.drafts, path) : state.drafts,
+			};
+		});
+		const { path: shown, editing, drafts, saveFailure, clash } = get();
+		// Words typed during the save of a document that was left since have no other moment to be written.
+		if (drafts[path] && !(editing && shown === path) && !saveFailure && !clash) void get().save(path);
+		return done;
 	};
 
 	const goTo = (path: string, heading: string | null) => {
@@ -460,9 +517,12 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			set(state => {
 				const base = state.drafts[path]?.base ?? state.documents[path];
 				if (!base) return state;
+				// While a save is on its way its text is not the base's: going back to the base is an edit like any other.
 				return {
 					drafts:
-						text === base.markdown ? without(state.drafts, path) : { ...state.drafts, [path]: { text, base } },
+						text === base.markdown && !state.saving[path]
+							? without(state.drafts, path)
+							: { ...state.drafts, [path]: { text, base } },
 				};
 			}),
 		discard: path =>
@@ -493,18 +553,40 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			}));
 			return write(path, text, theirs);
 		},
+		resolveConflict: async ({ path, remoteHead }, markdown) => {
+			const at = era;
+			// The save names the text on this computer, which a deletion may have taken away.
+			const current = await readHome({ op: "document", path }).catch(() => null);
+			const { blob, snapshot } = await window.omp.homeRepo.save({
+				opId: crypto.randomUUID(),
+				path,
+				expectedBlob: current?.blob ?? null,
+				markdown,
+				remoteHead,
+			});
+			if (at !== era) return;
+			newestRead(path);
+			set(state => ({ documents: { ...state.documents, [path]: { path, blob, markdown } } }));
+			// The resolution was made from the draft, whose base is gone.
+			get().discard(path);
+			adoptSave(path, snapshot);
+		},
 		create: async (path, markdown) => {
+			const at = era;
 			const { blob, snapshot } = await window.omp.homeRepo.save({
 				opId: crypto.randomUUID(),
 				path,
 				expectedBlob: null,
 				markdown,
 			});
+			if (at !== era) return;
+			newestRead(path);
 			set(state => ({ documents: { ...state.documents, [path]: { path, blob, markdown } }, editing: true }));
 			adopt(snapshot);
 			get().open(path);
 		},
 		rename: async (path, to) => {
+			const at = era;
 			const document = get().drafts[path]?.base ?? get().documents[path];
 			if (!document) throw new Error("revision_conflict");
 			const markdown = get().drafts[path]?.text ?? document.markdown;
@@ -515,17 +597,26 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 				markdown,
 				renameFrom: path,
 			});
+			if (at !== era) return;
+			newestRead(path);
+			newestRead(to);
 			const moved = (list: string[]) => list.map(item => (item === path ? to : item));
-			set(state => ({
-				documents: { ...without(state.documents, path), [to]: { path: to, blob, markdown } },
-				drafts: without(state.drafts, path),
-				path: state.path === path ? to : state.path,
-				back: moved(state.back),
-				forward: moved(state.forward),
-			}));
+			set(state => {
+				const saved: HomeDocument = { path: to, blob, markdown };
+				const text = state.drafts[path]?.text;
+				const drafts = without(state.drafts, path);
+				return {
+					documents: { ...without(state.documents, path), [to]: saved },
+					// Words typed during the rename go with the document.
+					drafts: text === undefined || text === markdown ? drafts : { ...drafts, [to]: { text, base: saved } },
+					path: state.path === path ? to : state.path,
+					back: moved(state.back),
+					forward: moved(state.forward),
+				};
+			});
 			const { marks } = get();
 			saveMarks({ favourites: moved(marks.favourites), recents: moved(marks.recents) });
-			adopt(snapshot);
+			adoptSave(to, snapshot);
 		},
 		manage: async request => {
 			const { snapshot } = await window.omp.homeRepo.manage(request);
@@ -554,6 +645,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			unsubscribe = null;
 			era++;
 			listRead = null;
+			documentReads.clear();
 			set({
 				...EMPTY,
 				phase: "unknown",

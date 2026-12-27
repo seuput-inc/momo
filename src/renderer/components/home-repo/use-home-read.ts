@@ -9,9 +9,11 @@ export interface HomeReading<Result> {
 	retry: () => void;
 }
 
-/** Changes when what a read answers may have changed: the commit, or the index over it. */
+/** Changes when what a read answers may have changed: a local edit (generation), the pushed commit or the index. */
 export function useHomeRevision(): string {
-	return useHomeRepoStore(({ snapshot }) => `${snapshot?.binding}:${snapshot?.head}:${snapshot?.indexReady}`);
+	return useHomeRepoStore(
+		({ snapshot }) => `${snapshot?.binding}:${snapshot?.generation}:${snapshot?.head}:${snapshot?.indexReady}`,
+	);
 }
 
 /** Reads `request` now and again whenever `revision` changes. Null reads nothing. */
@@ -32,7 +34,13 @@ export function useHomeRead<Request extends HomeRead>(
 		if (key === null || !asked) return;
 		let current = true;
 		readHome(asked).then(
-			data => current && setAnswer({ key, data, error: null }),
+			data =>
+				current &&
+				setAnswer(last => {
+					// The same answer again stays the same object: a graph keeps its place when only a push went by.
+					const same = last?.key === key && JSON.stringify(last.data) === JSON.stringify(data);
+					return { key, data: same ? last.data : data, error: null };
+				}),
 			(error: unknown) => current && setAnswer(last => ({ key, data: last?.key === key ? last.data : null, error })),
 		);
 		return () => {

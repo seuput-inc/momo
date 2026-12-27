@@ -18,6 +18,7 @@ const en = {
 	connecting: "Connecting…",
 	creating: "Creating…",
 	onlyPrivate: "Private repos only",
+	computerOnly: "Only in Momo on the computer",
 	publicBlocked: "Public repos can't be connected. Choose a private one you can write to.",
 	nameTaken: "That name is taken on GitHub.",
 	retry: "Try again",
@@ -143,7 +144,6 @@ const en = {
 	saveFailed: "Couldn't save “{name}”",
 	paletteSearch: "Find a home repo document, > for commands",
 	paletteEmpty: "No documents found",
-	offlineReadOnly: "Read only on this device",
 };
 
 const syncEn: Record<HomeSync, string> = {
@@ -201,6 +201,7 @@ const ko: typeof en = {
 	connecting: "연결 중…",
 	creating: "생성 중…",
 	onlyPrivate: "Private 레포 전용",
+	computerOnly: "컴퓨터의 Momo에서만 가능",
 	publicBlocked: "Public 레포는 연결할 수 없어요. 쓰기 가능한 Private 레포를 선택하세요.",
 	nameTaken: "GitHub에서 이미 쓰는 이름이에요.",
 	retry: "다시 시도",
@@ -326,7 +327,6 @@ const ko: typeof en = {
 	saveFailed: "“{name}” 저장 실패",
 	paletteSearch: "홈 레포 문서 찾기, >로 명령",
 	paletteEmpty: "맞는 문서 없음",
-	offlineReadOnly: "이 기기에서는 읽기 전용",
 };
 const syncKo: typeof syncEn = {
 	clean: "동기화됨",

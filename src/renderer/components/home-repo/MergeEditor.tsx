@@ -17,6 +17,12 @@ export function MergeEditor({
 }) {
 	const words = useHomeWords();
 	const [choices, setChoices] = useState<(MergeChoice | undefined)[]>([]);
+	// Other versions make other parts: a choice made for the old ones says nothing about them.
+	const [chosenFor, setChosenFor] = useState(parts);
+	if (chosenFor !== parts) {
+		setChosenFor(parts);
+		setChoices([]);
+	}
 	const text = useMemo(() => mergedText(parts, choices), [parts, choices]);
 	const conflicts = parts.filter(part => part.kind === "conflict");
 	const version = (label: string, value: string, chosen: boolean) => (

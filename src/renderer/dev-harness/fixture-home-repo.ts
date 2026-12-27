@@ -1,7 +1,8 @@
 /**
  * The dev harness's home repo (`shared/home-repo.ts`), all of it invented: `?home=connected` opens a small knowledge
  * repository, `?home=signin` asks for a GitHub sign-in first, and without the parameter nothing is connected yet.
- * `?homeDocs=<n>` adds that many documents, for the graph and the list at scale. Saves, renames, undo and the curator
+ * A save moves only the generation, as the service's does: the head follows a moment later with the push, and never
+ * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale. Saves, renames, undo and the curator
  * change the state here and are announced as the native service announces them.
  */
 import { EMPTY_GITHUB_AUTH_STATE, type GithubAuthState } from "../../shared/github-auth";
@@ -27,6 +28,8 @@ import { insideCode, linkIndex, resolveLink, wikiMatches } from "../components/h
 const query = new URLSearchParams(location.search);
 const MODE = query.get("home");
 const EXTRA = Number(query.get("homeDocs") ?? 0);
+const OFFLINE = query.get("homeOffline") === "1";
+const PUSH_MS = 300;
 const NOW = Date.now();
 const HOUR = 3_600_000;
 
@@ -252,6 +255,11 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 				]
 			: [];
 
+	/** The newest commit GitHub has; the ones over it wait for a push. */
+	let head = commits[0]?.oid ?? "";
+	let pushing: ReturnType<typeof setTimeout> | undefined;
+	const published = () => commits.slice(commits.findIndex(({ oid }) => oid === head));
+
 	let cache: { nodes: HomeNode[]; edges: HomeEdge[] } | null = null;
 	const graph = () => {
 		if (!cache) {
@@ -266,8 +274,8 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 	const snapshot = (): HomeSnapshot => ({
 		binding: "home-1",
 		generation,
-		head: commits[0]?.oid ?? null,
-		sync: conflicts.length > 0 ? "conflict" : "clean",
+		head,
+		sync: conflicts.length > 0 ? "conflict" : head === commits[0]?.oid ? "clean" : OFFLINE ? "offline" : "pending",
 		pendingProposals: inbox.length,
 		indexReady: true,
 	});
@@ -277,6 +285,11 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		const now = snapshot();
 		queueMicrotask(() => emit(IPC_EVENTS.HOME_REPO_CHANGED, now));
 		return now;
+	};
+	/** Everything committed so far is on GitHub. */
+	const push = (): HomeSnapshot => {
+		head = commits[0]?.oid ?? head;
+		return changed();
 	};
 	const commit = (subject: string, edits: [string, string | null][]) => {
 		const undo = edits.map(([path]): [string, string | null] => [path, documents.get(path) ?? null]);
@@ -433,7 +446,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			}
 			case "history": {
 				const { path } = request;
-				const own = path ? commits.filter(({ diff }) => diff.includes(` b/${path}\n`)) : commits;
+				const own = path ? published().filter(({ diff }) => diff.includes(` b/${path}\n`)) : published();
 				return {
 					op: "history",
 					commits: own
@@ -488,13 +501,13 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 				learning.unshift({ ...receipt, state: "published", commit: oid });
 			}
 			inbox = [];
-			return { snapshot: changed() };
+			return { snapshot: push() };
 		}
 		if (request.op === "revert") {
-			if (request.expectedHead !== commits[0]?.oid) fail("revision_conflict");
+			if (request.expectedHead !== head) fail("revision_conflict");
 			const target = commits.find(({ oid }) => oid === request.oid) ?? fail("invalid_path");
 			commit(`Revert "${target.subject}"`, target.undo ?? []);
-			return { snapshot: changed() };
+			return { snapshot: push() };
 		}
 		return { snapshot: changed() };
 	};
@@ -514,6 +527,10 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			...(renameFrom ? [[renameFrom, null] as [string, null]] : []),
 			[path, markdown],
 		]);
+		if (!OFFLINE) {
+			clearTimeout(pushing);
+			pushing = setTimeout(push, PUSH_MS);
+		}
 		return { snapshot: changed(), blob: hash(markdown) };
 	};
 
@@ -551,7 +568,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		/** Another device's save: the text changes under the page. */
 		remoteEdit(path: string, markdown: string) {
 			commit("Update knowledge documents", [[path, markdown]]);
-			changed();
+			push();
 		},
 	};
 }

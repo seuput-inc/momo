@@ -4,11 +4,13 @@ import type { HomeManage } from "../../../shared/home-repo";
 import type { HomeWords } from "../../locales/home-repo";
 import { homeError, useHomeRepoStore } from "../../stores/home-repo";
 import { toast, toastError } from "../../stores/toast";
-import { pageMayUse } from "../../web/runtime";
+import { pageMayUse, webRuntime } from "../../web/runtime";
 
 /** Saving is a host change and managing an account one, as the native service checks for a paired page. */
 export const maySave = (): boolean => pageMayUse("host-admin");
 export const mayManage = (): boolean => maySave() && pageMayUse("accounts-admin");
+/** Which repository this computer uses is decided at the computer: the service refuses a paired page. */
+export const mayConnect = (): boolean => mayManage() && webRuntime() === null;
 
 /** The contract's sentence for a failure, or `fallback` when the cause is not one of its codes. */
 export function errorText(words: HomeWords, error: unknown, fallback = words.failed): string {
