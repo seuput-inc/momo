@@ -13,6 +13,7 @@
  *              check already passed; a fresh build takes minutes, so otherwise the output says it was skipped
  *   tables     scripts/check-captured-tables.ts on the pushed commit, when it touched `momo_app`'s Rust tables or
  *              their captured TypeScript copy (a second; otherwise only CI's `cargo test` finds a mismatch)
+ *   peers      the paired request contract on changes to either side, and on every release bump
  *
  *   rustfmt    check formatting across the pushed Rust workspace without writing to the checkout.
  *   clippy     changed Rust workspace crates, including tests, on the commit copy with its locally installed pinned
@@ -38,10 +39,10 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { withoutGitSelectors } from "../src/shared/git-env";
-import { inputHash, rebuildReason } from "./build-cache";
 import { pinnedClippy } from "./cargo";
 import { biomeFiles, changedScope } from "./changed-scope";
 import { CAPTURED_TABLE_INPUT } from "./check-captured-tables";
+import { bundleSkipReason, PEER_CHECK, PEER_CONTRACT } from "./check-contracts";
 import { processAlive } from "./process-alive";
 
 const ZERO_SHA = /^0+$/;
@@ -99,6 +100,7 @@ export interface Plan {
 	budget: boolean;
 	/** The Rust tables `momo_app` keeps or their captured TypeScript copy changed (scripts/check-captured-tables.ts). */
 	tables: boolean;
+	peers: boolean;
 }
 
 /** A change to a lint itself or to the duplicate rules' allow list: the per-file rules run on the whole tree. */
@@ -110,8 +112,9 @@ const SURFACE_INPUT =
 const TYPE_INPUT = /\.[cm]?tsx?$|^tsconfig[^/]*\.json$|^package\.json$|^bun\.lock$|^(?:src|e2e|scripts)\/.*\.json$/;
 
 /** Which checks a change needs, from its changed files (repository-relative, forward slashes). */
-export function planGate(files: readonly string[]): Plan {
+export function planGate(files: readonly string[], deleted: readonly string[] = []): Plan {
 	const scope = changedScope(files);
+	const inputs = [...files, ...deleted];
 	const lintChanged = scope.files.some(file => LINT_SOURCE.test(file));
 	const surfaceFiles = scope.files.filter(file => SURFACE_INPUT.test(file));
 	return {
@@ -119,7 +122,15 @@ export function planGate(files: readonly string[]): Plan {
 		surfaces: lintChanged || surfaceFiles.length > 0 ? { only: lintChanged ? null : surfaceFiles } : null,
 		types: scope.files.some(file => TYPE_INPUT.test(file)),
 		budget: scope.files.some(file => /^src\/(?:renderer|shared)\//.test(file)),
-		tables: files.some(file => CAPTURED_TABLE_INPUT.test(file)),
+		tables: inputs.some(file => CAPTURED_TABLE_INPUT.test(file)),
+		// The contract scans every crate for callers, including callers removed by this push.
+		peers: inputs.some(
+			file =>
+				file === "package.json" ||
+				file === PEER_CONTRACT ||
+				file === "scripts/check-contracts.ts" ||
+				/^native\/momo\/crates\/[^/]+\/src\/.*\.rs$|^src\/shared\/.*\.tsx?$/.test(file),
+		),
 	};
 }
 
@@ -251,6 +262,18 @@ function copiedPaths(cwd: string, sha: string): string[] {
 	return paths;
 }
 
+/** A rename removes one input and adds another. Keep deleted paths out of file-by-file lints. */
+function changedPaths(root: string, from: string, to: string) {
+	const entries = git(root, ["diff", "--no-renames", "--name-status", "-z", from, to]).toString("utf8").split("\0");
+	const files: string[] = [];
+	const deleted: string[] = [];
+	for (let at = 0; at + 1 < entries.length; at += 2) {
+		const file = entries[at + 1];
+		if (file) (entries[at] === "D" ? deleted : files).push(file);
+	}
+	return { files, deleted };
+}
+
 /**
  * Make `tree` hold `sha`'s files: all of them the first time (or after a move that failed half way), afterwards only
  * the files that differ from the commit it held, so the typecheck's cache and the node_modules link survive.
@@ -263,15 +286,9 @@ export function syncTree(cwd: string, tree: string, sha: string): void {
 	if (held === sha) return;
 	fs.rmSync(marker, { force: true });
 	if (held && hasCommit(cwd, held)) {
-		const entries = git(cwd, ["diff", "--no-renames", "--name-status", "-z", held, sha]).toString("utf8").split("\0");
-		const changed: string[] = [];
-		for (let at = 0; at + 1 < entries.length; at += 2) {
-			const file = entries[at + 1] ?? "";
-			if (!isCopied(file)) continue;
-			if (entries[at] === "D") fs.rmSync(path.join(tree, file), { force: true });
-			else changed.push(file);
-		}
-		extract(cwd, tree, sha, changed);
+		const { files, deleted } = changedPaths(cwd, held, sha);
+		for (const file of deleted.filter(isCopied)) fs.rmSync(path.join(tree, file), { force: true });
+		extract(cwd, tree, sha, files.filter(isCopied));
 	} else {
 		for (const entry of fs.readdirSync(tree)) {
 			if (!KEPT_IN_COPY.includes(entry)) fs.rmSync(path.join(tree, entry), { recursive: true, force: true });
@@ -347,18 +364,10 @@ export function worktreeHolds(root: string, sha: string): boolean {
 	}
 }
 
-/**
- * The first-screen budget's verdict without a build: `out/` carries the pushed inputs' stamp (written only after
- * `check-main-bundle.ts` passed on it) when the working tree is the pushed commit and `bun run build` left `out/` as it is.
- */
-function budgetSkipReason(root: string, inPlace: boolean): string | undefined {
-	if (!inPlace) return "this working tree is not the pushed commit";
-	return rebuildReason(root, inputHash(root, process.env), process.env);
-}
-
 /** The static checks, run in `dir`; `types` is the typecheck's command. */
 function staticChecks(plan: Plan, dir: string, modules: string, types: string[]): Array<Promise<StepResult>> {
 	const steps: Array<Promise<StepResult>> = [];
+	if (plan.peers) steps.push(runStep("paired request contract", PEER_CHECK, dir));
 	if (plan.biome.length > 0) {
 		const biome = path.join(modules, "@biomejs", "biome", "bin", "biome");
 		const command = [process.execPath, biome, "check", "--no-errors-on-unmatched", ...plan.biome];
@@ -475,13 +484,11 @@ type Verdict = "passed" | "SKIPPED" | "FAILED";
 async function gate(root: string, gitDir: string, ref: PushRef): Promise<Verdict> {
 	const started = performance.now();
 	const base = rangeBase(root, ref);
-	const files = gitText(root, ["diff", "--no-renames", "--name-only", "--diff-filter=ACMR", base, ref.localSha])
-		.split("\n")
-		.filter(Boolean);
-	const plan = planGate(files);
+	const { files, deleted } = changedPaths(root, base, ref.localSha);
+	const plan = planGate(files, deleted);
 	const range = base === EMPTY_TREE ? ref.localSha : `${base}..${ref.localSha}`;
 	say(
-		`${ref.localRef} -> ${ref.remoteRef}: ${files.length} changed file(s), ${range.replaceAll(SHA, sha => sha.slice(0, 9))}`,
+		`${ref.localRef} -> ${ref.remoteRef}: ${files.length + deleted.length} changed file(s), ${range.replaceAll(SHA, sha => sha.slice(0, 9))}`,
 	);
 	const probes = probesInPush(root, ref, base);
 	if (probes.length > 0) {
@@ -507,18 +514,8 @@ async function gate(root: string, gitDir: string, ref: PushRef): Promise<Verdict
 	const gateDir = path.join(gitDir, "momo-gate");
 	fs.mkdirSync(gateDir, { recursive: true });
 	// Include deleted modules: removing one can introduce a warning in a crate that otherwise did not change.
-	const rust = gitText(root, [
-		"diff",
-		"--no-renames",
-		"--name-only",
-		base,
-		ref.localSha,
-		"--",
-		`:(glob)${WORKSPACE}/crates/**/*.rs`,
-	])
-		.split("\n")
-		.filter(Boolean);
-	const staticPlanned = plan.biome.length > 0 || plan.surfaces !== null || plan.types;
+	const rust = [...files, ...deleted].filter(file => file.startsWith(`${WORKSPACE}/crates/`) && file.endsWith(".rs"));
+	const staticPlanned = plan.biome.length > 0 || plan.surfaces !== null || plan.types || plan.peers;
 	const inPlace = (staticPlanned || plan.budget) && worktreeHolds(root, ref.localSha);
 	if (staticPlanned) {
 		const modules = path.join(root, "node_modules");
@@ -566,7 +563,7 @@ async function gate(root: string, gitDir: string, ref: PushRef): Promise<Verdict
 		}
 	}
 	if (plan.budget) {
-		const reason = budgetSkipReason(root, inPlace);
+		const reason = bundleSkipReason(root, inPlace);
 		if (reason) skipped.push(`first-screen budget: ${reason}`);
 		else say("ok     first-screen budget: out/ was built from the pushed inputs");
 	}

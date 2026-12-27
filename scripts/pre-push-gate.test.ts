@@ -51,7 +51,21 @@ describe("planGate", () => {
 			"native/momo/crates/core/src/lib.rs",
 			".github/workflows/ci.yml",
 		]);
-		expect(plan).toEqual({ biome: [], surfaces: null, types: false, budget: false, tables: false });
+		expect(plan).toEqual({ biome: [], surfaces: null, types: false, budget: false, tables: false, peers: true });
+	});
+
+	it("checks peer callers, the shared API and release bumps, including deleted callers", () => {
+		for (const input of [
+			"native/momo/crates/remote/src/remote/devices/routes.rs",
+			"native/momo/crates/future/src/caller.rs",
+			"src/shared/omp-api.ts",
+			"scripts/tooling/peer-contract.test.ts",
+			"package.json",
+		]) {
+			expect(planGate([input]).peers, input).toBe(true);
+			expect(planGate([], [input]), input).toMatchObject({ biome: [], types: false, peers: true });
+		}
+		expect(planGate(["AGENTS.md", ".github/workflows/release.yml"]).peers).toBe(false);
 	});
 
 	it("checks momo_app's tables when a commit touches the Rust tables or their captured copy", () => {
@@ -68,6 +82,7 @@ describe("planGate", () => {
 			types: true,
 			budget: true,
 			tables: false,
+			peers: false,
 		});
 	});
 
@@ -179,6 +194,29 @@ describe("the gate's copy of a pushed commit", () => {
 	afterEach(() => {
 		fs.rmSync(repo, { recursive: true, force: true });
 		fs.rmSync(tree, { recursive: true, force: true });
+	});
+
+	it("refuses a peer contract failure on the pushed tree even when the local copy is fixed", async () => {
+		const file = "src/shared/caller.ts";
+		write(file, "paired request");
+		const base = commit("with a peer caller");
+		fs.unlinkSync(path.join(repo, file));
+		const tip = commit("remove the caller");
+		write(file, "local fix");
+		write(
+			"node_modules/vitest/vitest.mjs",
+			`import { existsSync } from "node:fs";
+			if (process.argv.at(-1) !== "scripts/tooling/peer-contract.test.ts") throw Error("wrong selection");
+			if (!existsSync("${file}")) { console.error("missing peer caller"); process.exitCode = 1; }`,
+		);
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const ref = `HEAD ${tip} refs/heads/probe/contract ${base}`;
+			expect(await gatePush(repo, path.join(repo, ".git"), ref)).toBe(1);
+			expect(error).toHaveBeenCalledWith(expect.stringContaining("missing peer caller"));
+		} finally {
+			error.mockRestore();
+		}
 	});
 
 	it("allows an unprovisioned push without calling it passed, and still refuses a failed check", async () => {
